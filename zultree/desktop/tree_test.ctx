@@ -303,8 +303,9 @@ fn shows_a_thread_unfolded_and_in_view { mut t: Test, mut mem: Mem, mut threads:
     @expect(&t, editor.rect.y >= tree.rect.y and editor.rect.y + editor.rect.h <= tree.rect.y + tree.rect.h)
     // a thread made: shown when the server lists it
     @require(&t, desk::set_folded{ settings = &app.settings, server = sh, project = 2, folded = true })
-    desk::find_client{ app = &app, server = 0 }.made_thread = 400
-    @expect(&t, desk::take_made_thread{ &app, &mailbox, &mem })
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 2, .. }, group = ui::DOCK_NONE }
+    @require(&t, app.new_tabs.len == 1)
+    desk::make_tab_thread{ &app, &mailbox, &mem, tab = list::items{ list = app.new_tabs }[0].tab, thread = desk::ThreadRef{ id = 400, .. } }
     step_panel{ &p, &app, &mailbox, &mem, count = 2 }
     // not listed yet: waiting, kotor still folded
     @expect(&t, app.tree_reveal == desk::ThreadRef{ id = 400, .. } and desk::is_folded{ settings = app.settings, server = sh, project = 2 })
@@ -317,8 +318,9 @@ fn shows_a_thread_unfolded_and_in_view { mut t: Test, mut mem: Mem, mut threads:
 
 // ---- new threads
 
-// Ctrl+N: the New thread dialog on the project of the thread focused last, else the first
-// project; a project's button: on that project, at once (no menu).
+// Ctrl+N: a new-thread tab on the project of the thread tab focused last (a new-thread tab's
+// own), else the project a thread was last made in, else the first project; a project's button:
+// on that project, at once (no menu), the project's row staying as it was.
 #test
 fn starts_a_thread_in_the_project_of_the_thread_focused_last { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
@@ -326,6 +328,10 @@ fn starts_a_thread_in_the_project_of_the_thread_focused_last { mut t: Test, mut 
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     // no thread focused: the first project
     @expect(&t, desk::find_new_thread_project{ app } == desk::ProjectRef{ id = 1, .. })
+    // the project a thread was last made in
+    app.last_project = desk::ProjectRef{ id = 2, .. }
+    @expect(&t, desk::find_new_thread_project{ app } == desk::ProjectRef{ id = 2, .. })
+    app.last_project = desk::ProjectRef{ .. }
     desk::show_thread{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 5, .. } }
     app.focus.tab = app.want
     // kotor's thread focused: kotor
@@ -333,14 +339,19 @@ fn starts_a_thread_in_the_project_of_the_thread_focused_last { mut t: Test, mut 
     _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
     desk::do_command{ &app, &mailbox, &mem, command = desk::Command::new_thread }
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    // Ctrl+N: the dialog on kotor, nothing asked yet
-    @expect(&t, app.new_thread.open and app.new_thread.project == desk::ProjectRef{ id = 2, .. } and sent.len == 0)
-    app.new_thread.open = false
-    // zlang's button: the dialog on zlang
+    // Ctrl+N: a tab on kotor, wanted focused, nothing asked yet
+    @require(&t, app.new_tabs.len == 1)
+    let first = list::items{ list = app.new_tabs }[0]
+    @expect(&t, first.project == desk::ProjectRef{ id = 2, .. } and app.want == first.tab and sent.len == 0)
+    // that tab focused: its project again
+    app.focus.tab = first.tab
+    @expect(&t, desk::find_new_thread_project{ app } == desk::ProjectRef{ id = 2, .. })
+    // zlang's button: a tab on zlang
     let mut p = try make_tree_ui{ heap = &h, width = 300, height = 400, scale = 1.0 }
     step_panel{ &p, &app, &mailbox, &mem, count = 3 }
     @require(&t, click_labeled{ &p, &app, &mailbox, &mem, label = "New thread in zlang", button = 0 })
-    @expect(&t, app.new_thread.open and app.new_thread.project == desk::ProjectRef{ id = 1, .. })
+    @require(&t, app.new_tabs.len == 2)
+    @expect(&t, list::items{ list = app.new_tabs }[1].project == desk::ProjectRef{ id = 1, .. })
     // the button is not the row: zlang stays open
     @expect(&t, not desk::is_folded{ settings = app.settings, server = get_local_hash{}, project = 1 })
 }
@@ -507,7 +518,7 @@ fn lists_archived_threads_under_their_row { mut t: Test, mut mem: Mem, mut threa
     @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
 }
 
-// A project's menu (M8 step 7): New thread…, Todos, Roles, Project settings…, Copy path; Roles
+// A project's menu (M8 step 7): New thread, Todos, Roles, Project settings…, Copy path; Roles
 // shows that project's roles, Todos its list, each panel focused; Copy path copies its folder;
 // an archived thread's Unarchive brings its tab forward, its box saying how it goes.
 #test

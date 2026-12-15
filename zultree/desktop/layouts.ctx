@@ -6,7 +6,7 @@
 // Roles starts hidden in the thread group, where it has the room for a role's brief; and one tab
 // for each open thread, numbered from THREAD_TAB_FIRST by `ThreadTabs`, which gives each thread a
 // tab of its own while the app runs (a thread is its server's and its id there, ThreadRef, so a
-// tab is not made of it). The
+// tab is not made of it), and each new-thread tab one that its thread takes when made. The
 // thread group is the group in the main window kept when its last tab goes (`keep_when_empty`), so
 // a thread always has a place to open, and it shows "No thread open" then.
 //
@@ -71,7 +71,8 @@ namespace desk {
     // ---- thread tabs
 
     // The threads that have had a tab while the app runs: thread `threads[k]`'s tab is
-    // THREAD_TAB_FIRST + k, for as long as the app runs.
+    // THREAD_TAB_FIRST + k, for as long as the app runs. A new-thread tab (new_thread.ctx) has its
+    // place too, its thread id 0 until the thread it starts is made; then it is that thread's tab.
     struct ThreadTabs { threads: list::List(ThreadRef, heap::Heap) }
 
     fn make_thread_tabs { heap: *mut heap::Heap } -> ThreadTabs {
@@ -85,19 +86,48 @@ namespace desk {
         return THREAD_TAB_FIRST + @as(u64, tabs.threads.len - 1)
     }
 
+    // A new-thread tab, a place of its own.
+    fn take_new_tab { mut tabs: ThreadTabs } -> !u64 {
+        try list::push{ list = &tabs.threads, item = ThreadRef{ .. } }
+        return THREAD_TAB_FIRST + @as(u64, tabs.threads.len - 1)
+    }
+
+    // New-thread tab `tab` made `thread`'s tab, in place.
+    fn set_tab_thread { mut tabs: ThreadTabs, tab: u64, thread: ThreadRef } {
+        if not is_thread_tab{ tab } { return }
+        let k = tab - THREAD_TAB_FIRST
+        let items = list::items{ list = tabs.threads }
+        if k < @as(u64, items.len) { items[@as(usize, k)] = thread }
+    }
+
+    // A thread tab no longer anyone's (its thread took another tab): it names no thread, nor a
+    // new-thread tab, for as long as the app runs.
+    const RETIRED_TAB: ThreadRef = ThreadRef{ server = 4294967295, id = 18446744073709551615 }
+
+    fn retire_tab { mut tabs: ThreadTabs, tab: u64 } { set_tab_thread{ &tabs, tab, thread = RETIRED_TAB } }
+
     // `thread`'s tab, or null when it never had one.
     fn find_thread_tab { tabs: ThreadTabs, thread: ThreadRef } -> ?u64 {
+        if thread.id == 0 { return null }
         for th at k in list::items{ list = tabs.threads } { if th == thread { return THREAD_TAB_FIRST + @as(u64, k) } }
         return null
     }
 
-    // The thread a tab is for, or null for a panel's.
+    // The thread a tab is for, or null for a panel's and a new-thread tab's.
     fn get_tab_thread { tabs: ThreadTabs, tab: u64 } -> ?ThreadRef {
         if not is_thread_tab{ tab } { return null }
         let k = tab - THREAD_TAB_FIRST
         let items = list::items{ list = tabs.threads }
-        if k >= @as(u64, items.len) { return null }
+        if k >= @as(u64, items.len) or items[@as(usize, k)].id == 0 or items[@as(usize, k)] == RETIRED_TAB { return null }
         return items[@as(usize, k)]
+    }
+
+    // Whether `tab` is a new-thread tab whose thread isn't made yet.
+    fn is_new_tab { tabs: ThreadTabs, tab: u64 } -> bool {
+        if not is_thread_tab{ tab } { return false }
+        let k = tab - THREAD_TAB_FIRST
+        let items = list::items{ list = tabs.threads }
+        return k < @as(u64, items.len) and items[@as(usize, k)].id == 0
     }
 
     fn is_thread_tab { tab: u64 } -> bool { return tab >= THREAD_TAB_FIRST }

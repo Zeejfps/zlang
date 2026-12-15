@@ -99,7 +99,7 @@ shot ui/out/zultree-manage-roles-restored.png
 
 # ---- Project settings
 
-# zlang's menu in Threads (the Menu key on its row): New thread…, Todos, Roles, Project
+# zlang's menu in Threads (the Menu key on its row): New thread, Todos, Roles, Project
 # settings…, Copy path.
 click zlang
 frames 2

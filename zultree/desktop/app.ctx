@@ -25,9 +25,12 @@ namespace desk {
     // draft had before (`kept`), and the editor's version the recall left (another version: the
     // text was edited, and the recall is the draft). The `@` completion: the editor's version it
     // was closed at (0: none), its lit row and whether that moved, whether it is offering, and
-    // what it offers (`offered`, for `offered_key`: list_offered).
+    // what it offers (`offered`, for `offered_key`: list_offered). A new-thread draft (`fresh`,
+    // new_thread.ctx) is a project's, `thread` its server's with id 0: new-thread tab `tab`'s, or
+    // (tab 0) kept for the project's next new-thread tab.
     struct Draft {
         thread: ThreadRef, edit: ui::TextEdit,
+        fresh: bool = false, tab: u64 = 0, project: u32 = 0,
         attachments: list::List(Attachment, heap::Heap), viewing: usize,
         notes: list::List(u8, heap::Heap),
         agent: u32 = 0,
@@ -140,13 +143,16 @@ namespace desk {
         // `add_opened` counts the dialog's openings: each is a dialog of its own.
         browse_wanted: bool = false, browsing: bool = false, browse_ticket: u32 = 0, browse_server: u32 = 0, browse_dialog: u32 = 0,
         add_opened: u32 = 0,
-        new_thread: NewThread,              // the New thread dialog (new_thread.ctx)
+        // The new-thread tabs (new_thread.ctx); the agent that started each project's last thread
+        // made in this run; the project of the last one made (id 0: none yet).
+        new_tabs: list::List(NewTab, heap::Heap), new_picks: list::List(NewPick, heap::Heap), last_project: ProjectRef = ProjectRef{ .. },
         name: [64]u8, name_len: usize,      // Save layout as's field
         drafts: list::List(Draft, heap::Heap),
         views: list::List(TranscriptView, heap::Heap),
         opened: list::List(u8, heap::Heap),     // a link clicked in a transcript: the host opens it (main.ctx) and empties this
         dropped: list::List(u8, heap::Heap),    // files dropped on a thread's tab, each path followed by a zero byte: the host reads them into the draft (read_dropped_pictures)
         dropped_thread: ThreadRef,              // that thread
+        dropped_tab: u64 = 0,                   // or that new-thread tab (0: a thread's)
         released: list::List(ui::Image, heap::Heap),   // textures of pictures whose draft went with no Ui at hand: the next frame gives them back
         // Threads' tree as a row list (panels.ctx), its rows made each frame, and the scratch
         // lists that makes them with; a thread to show (its project unfolded, its row in view), the
@@ -184,6 +190,7 @@ namespace desk {
         // (demo.ctx's answer_demo_asks).
         demo: bool = false, demo_frames: u32 = 0,
         demo_waits: u32 = 0, demo_threads: u32 = 0,     // a dialog's request waiting, and the new threads asked (answer_demo_dialogs)
+        demo_first_waits: u32 = 0,                      // a made thread's first message waiting (answer_demo_first)
         // This machine's paired devices (answer_demo_devices): those revoked (a bit a device), the
         // frames a revoke has waited, the frames since a code was given (0: none given), whether
         // the tablet paired with it, and the version of the list sent last.
@@ -268,7 +275,7 @@ namespace desk {
             changes = make_changes_panel{ heap }, entry_act = null, deny = DenyDraft{ .. },
             can_start = false, start_data = "", start_open = false, start_offered = false, start_service = false,
             devices_rows = ui::make_row_cache{ heap, guess = DEVICE_ROW, follow = false }, devices_keys = list::new(u64){ realloc = heap::alloc, heap },
-            adding_agent = make_add_agent{ heap }, new_thread = make_new_thread{ heap }, naming_model = ModelDialog{ .. },
+            adding_agent = make_add_agent{ heap }, new_tabs = list::new(NewTab){ realloc = heap::alloc, heap }, new_picks = list::new(NewPick){ realloc = heap::alloc, heap }, naming_model = ModelDialog{ .. },
             shown = list::new(SentPicture){ realloc = heap::alloc, heap }, sent_view = NO_VIEW, drafts_dirty = false, drafts_frozen = false,
             draft_files = list::new(u8){ realloc = heap::alloc, heap }, sending = list::new(Sending){ realloc = heap::alloc, heap }, files_at = 0, next_asking = false,
             todos = make_todo_panel{ heap }, roles = make_roles_panel{ heap }, demo_roles = list::new(DemoRoleVersion){ realloc = heap::alloc, heap },
@@ -299,11 +306,18 @@ namespace desk {
             +% @as(u64, app.pair.open) +% @as(u64, app.pair.job) +% @as(u64, app.renaming_open) +% @as(u64, app.removing_open) +% @as(u64, app.servers.len)
             +% @as(u64, app.start_open) +% @as(u64, app.start_service) +% @as(u64, app.devices.open)
             +% @as(u64, @as(u8, app.devices.view)) +% @as(u64, app.devices.confirm) +% @as(u64, app.devices.code_request) +% @as(u64, app.devices.revoke_request) +% @as(u64, app.devices.copied)
-            +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open) +% @as(u64, app.new_thread.open)
+            +% @as(u64, app.adding_agent.open) +% @as(u64, app.naming_model.open) +% hash_new_tabs{ app }
             +% @as(u64, app.agent_edit.renaming) +% @as(u64, app.agent_edit.removing)
             +% @as(u64, app.todos.changes) +% @as(u64, app.todos.looks) +% @as(u64, app.todos.dialog.open)
             +% @as(u64, app.revert.open) +% @as(u64, app.revert.request) +% @as(u64, app.changes.picked)
             +% @as(u64, app.roles.changes) +% @as(u64, @as(u8, app.roles.dialog)) +% @as(u64, app.unarchives.len) +% @as(u64, app.fields.confirm) +% @as(u64, app.quit_asked) +% @as(u64, app.archive_stops.len)
+    }
+
+    // The new-thread tabs' requests, as count_rest takes them.
+    fn hash_new_tabs { app: App } -> u64 {
+        let mut h: u64 = @as(u64, app.new_tabs.len)
+        for n in list::items{ list = app.new_tabs } { h = h *% 31 +% @as(u64, n.request) +% @hash(n.project) }
+        return h
     }
 
     // ---- opening threads
@@ -411,7 +425,7 @@ namespace desk {
         let mut i: usize = 0
         while i < app.drafts.len {
             let d = list::items{ list = app.drafts }[i]
-            if is_thread_listed{ app, thread = d.thread } {
+            if (d.fresh and is_fresh_draft_kept{ app, d }) or (not d.fresh and is_thread_listed{ app, thread = d.thread }) {
                 i = i + 1
                 continue
             }
@@ -427,29 +441,35 @@ namespace desk {
         }
     }
 
+    // Whether a new-thread draft stays: its server is not removed, and its tab is open or the
+    // server lists its project (or has listed no thread or no project yet).
+    fn is_fresh_draft_kept { app: App, d: Draft } -> bool {
+        if not is_server_live{ app, server = d.thread.server } { return false }
+        if d.tab != 0 { return true }
+        let c = get_client{ app, server = d.thread.server }
+        return c.listings == 0 or c.projects.len == 0 or find_project_of{ app, project = ProjectRef{ server = d.thread.server, id = d.project } } != null
+    }
+
     // Whether `thread`'s server, not removed, lists it (or has sent no list yet).
     fn is_thread_listed { app: App, thread: ThreadRef } -> bool {
         if not is_server_live{ app, server = thread.server } { return false }
         return get_client{ app, server = thread.server }.listings == 0 or find_thread{ app, thread } != null
     }
 
-    // The project a new thread goes to (Ctrl+N): the project of the thread focused last (the one
-    // followed), else the one picked in Threads, else the first of the first server connected that
-    // has one. Null when there is none.
+    // The project a new thread goes to (Ctrl+N, the File menu, an empty group's New thread): the
+    // project of the thread tab focused last (a new-thread tab's own), else the one a thread was
+    // last made in, else the first of the first server that has one. Null when there is none.
     fn find_new_thread_project { app: App } -> ?ProjectRef {
-        let followed = find_followed_thread{ app }
-        if let th = find_thread{ app, thread = followed } { return ProjectRef{ server = followed.server, id = th.project } }
-        let picked = app.tree_menu
-        if picked.kind == TreeKind::project and has_link{ app, server = picked.server } { return ProjectRef{ server = picked.server, id = picked.project } }
-        for s at k in list::items{ list = app.servers } {
-            if not has_link{ app, server = @as(u32, k) } { continue }
-            let projects = list::items{ list = s.client.projects }
-            if projects.len > 0 { return ProjectRef{ server = @as(u32, k), id = projects[0].id } }
+        let tab = find_followed_tab{ layout = app.layouts.layout, focus = app.focus }
+        if let thread = get_tab_thread{ tabs = app.tabs, tab } {
+            if let th = find_thread{ app, thread } { return ProjectRef{ server = thread.server, id = th.project } }
         }
-        return null
+        for n in list::items{ list = app.new_tabs } { if n.tab == tab and find_project_of{ app, project = n.project } != null { return n.project } }
+        if find_project_of{ app, project = app.last_project } != null { return app.last_project }
+        return find_first_project{ app }
     }
 
-    // The New thread dialog (new_thread.ctx) on the project of find_new_thread_project; with no
+    // A new-thread tab (new_thread.ctx) on the project of find_new_thread_project; with no
     // project, Add project's dialog.
     fn ask_thread { mut app: App } {
         ask_thread_here{ &app, group = ui::DOCK_NONE }
@@ -465,12 +485,9 @@ namespace desk {
         ask_thread_in{ &app, project, group }
     }
 
-    // The New thread dialog on `project`, its thread's tab opened and its row shown in Threads
-    // when it comes (take_made_thread): in `group` (kept with the request as its tag, the group's
-    // serial, ui's DockNode.serial, so a reply finds the group only while it lives and never a
-    // group made since at its index), or with DOCK_NONE in the thread group focused last.
+    // A new-thread tab on `project`, opened in `group` (DOCK_NONE: the thread group focused last).
     fn ask_thread_in { mut app: App, project: ProjectRef, group: u8 } {
-        open_new_thread{ &app, project, group }
+        open_new_tab{ &app, project, group }
     }
 
     // ---- commands
@@ -547,26 +564,6 @@ namespace desk {
         ui::end{ &ui, scope = d }
     }
 
-    // The thread the last new thread made, opened and shown in Threads: at the turn's start.
-    fn take_made_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> bool {
-        let mut taken = false
-        for k in 0..app.servers.len {
-            let server = @as(u32, k)
-            let tag = get_client{ app, server }.made_tag
-            let made = client::take_made_thread{ client = find_client{ &app, server } } ifnull { continue }
-            let thread = ThreadRef{ server, id = made }
-            // The group its request was asked from (ask_thread_in's tag, its serial), while it
-            // lives; else the thread group focused last.
-            let group = if tag == 0 or tag > 4294967295 { ui::DOCK_NONE } else { ui::find_dock_serial{ layout = app.layouts.layout, serial = @as(u32, tag) } }
-            show_thread_in{ &app, &mailbox, &mem, thread, group }
-            app.tree_reveal = thread
-            // The New thread dialog's: its first message goes next.
-            note_made_thread{ &app, server, made }
-            taken = true
-        }
-        return taken
-    }
-
     // The server the File menu's Devices… is of: the followed thread's, else the first connected.
     fn find_devices_server { app: App } -> u32 {
         let followed = find_followed_thread{ app }
@@ -617,6 +614,8 @@ namespace desk {
         let shown = app.layouts.layout.nodes[g].shown
         let name = if let thread = get_tab_thread{ tabs = app.tabs, tab = shown } {
             if let th = find_thread{ app, thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
+        } else if is_new_tab{ tabs = app.tabs, tab = shown } {
+            get_new_tab_label{ lang }
         } else {
             get_panel_name{ tab = shown, lang }
         }
@@ -637,7 +636,7 @@ namespace desk {
 
     // The draft of `thread`'s composer, made empty the first time.
     fn find_draft { mut app: App, thread: ThreadRef } -> ?*mut Draft from app {
-        for &d in list::items{ list = app.drafts } { if d.thread == thread { return &d } }
+        for &d in list::items{ list = app.drafts } { if not d.fresh and d.thread == thread { return &d } }
         let draft = make_draft{ thread, heap = app.heap }
         list::push{ list = &app.drafts, item = draft } iferr { return null }
         let items = list::items{ list = app.drafts }
@@ -654,6 +653,9 @@ namespace desk {
         // While no server is connected and one is being connected to or started, the app still
         // works: the arrow says it is busy.
         if is_app_busy{ app } { ui::show_busy{ &ui } }
+        // The new-thread tabs' requests followed, and those closed taken away, before any dock
+        // draws them.
+        if root == 0 { follow_new_tabs{ &app, &mailbox, &mem } }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         if root == 0 {
             show_menu_bar{ &ui, &app, &mailbox, &mem }
@@ -675,7 +677,6 @@ namespace desk {
             }
             follow_unarchives{ &app }
             show_add_project{ &ui, &app, &mailbox, &mem }
-            show_new_thread{ &ui, &app, &mailbox, &mem }
             show_add_server{ &ui, &app, &mailbox }
             show_rename_server{ &ui, &app }
             show_remove_server{ &ui, &app, &mailbox }
@@ -745,6 +746,17 @@ namespace desk {
                             if let x = th { add_archive_item{ &ui, &app, &mailbox, &mem, server = thread.server, th = x } }
                         }
                         ui::end{ &ui, scope = menu }
+                    } else if is_new_tab{ tabs = app.tabs, tab = id } {
+                        ui::set_dock_tab{ &ui, &dock, label = get_new_tab_label{ lang }, dot = t.text_disabled, closable = true }
+                        if id == pick_strip_thread_tab{ app, layout = app.layouts.layout, group = dock.group } {
+                            if let n = find_new_tab{ &app, tab = id } {
+                                if let p = find_project_of{ app, project = n.project } {
+                                    ui::write_fmt{ &ui, text = tr::threads_new_in{ lang, project = get_project_name{ path = list::items{ list = p.path } }, _ } }
+                                    let tip = ui::take_text{ &ui }
+                                    ui::set_dock_strip_button{ &ui, &dock, icon = ui::lucide::plus, tip, key = id }
+                                }
+                            }
+                        }
                     } else {
                         let label = get_panel_name{ tab = id, lang }
                         ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
@@ -754,6 +766,8 @@ namespace desk {
                 panel{ id } => {
                     if let thread = get_tab_thread{ tabs = app.tabs, tab = id } {
                         show_thread_panel{ &ui, &app, &mailbox, &mem, thread }
+                    } else if is_new_tab{ tabs = app.tabs, tab = id } {
+                        show_new_tab_panel{ &ui, &app, &mailbox, &mem, tab = id }
                     } else if id == TAB_THREADS {
                         show_threads_panel{ &ui, &app, &mailbox, &mem, followed }
                     } else {
@@ -792,9 +806,15 @@ namespace desk {
         app.dirty = true
     }
 
-    // A strip's "+" pressed in `group`, drawn for thread tab `tab`: a new thread in that thread's
-    // project, on its server, to open in `group` (the New thread dialog).
+    // A strip's "+" pressed in `group`, drawn for thread tab `tab`: a new-thread tab in that
+    // thread's project (a new-thread tab's own), on its server, opened in `group`.
     fn ask_strip_thread { mut app: App, group: u8, tab: u64 } {
+        for n in list::items{ list = app.new_tabs } {
+            if n.tab == tab and find_project_of{ app, project = n.project } != null {
+                ask_thread_in{ &app, project = n.project, group }
+                return
+            }
+        }
         let thread = get_tab_thread{ tabs = app.tabs, tab } ifnull { return }
         let th = find_thread{ app, thread } ifnull { return }
         ask_thread_in{ &app, project = ProjectRef{ server = thread.server, id = th.project }, group }
@@ -805,10 +825,10 @@ namespace desk {
     fn pick_strip_thread_tab { app: App, layout: ui::DockLayout, group: u8 } -> u64 {
         if not ui::is_dock_group{ layout, node = group } { return 0 }
         let shown = layout.nodes[group].shown
-        if get_tab_thread{ tabs = app.tabs, tab = shown } != null { return shown }
+        if get_tab_thread{ tabs = app.tabs, tab = shown } != null or is_new_tab{ tabs = app.tabs, tab = shown } { return shown }
         let mut tabs: [256]u64 = [0; 256]
         let n = ui::list_dock_tabs{ layout, group, into = tabs[..] }
-        for k in 0..n { if get_tab_thread{ tabs = app.tabs, tab = tabs[k] } != null { return tabs[k] } }
+        for k in 0..n { if get_tab_thread{ tabs = app.tabs, tab = tabs[k] } != null or is_new_tab{ tabs = app.tabs, tab = tabs[k] } { return tabs[k] } }
         return 0
     }
 

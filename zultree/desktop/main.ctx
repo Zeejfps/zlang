@@ -508,7 +508,6 @@ fn take_turn {
             let sending = shell.app.sending.len
             desk::follow_sends{ app = &shell.app }
             if shell.app.sending.len != sending { changed = true }
-            if desk::take_made_thread{ app = &shell.app, &mailbox, &mem } { changed = true }
             if desk::match_thread_tabs{ app = &shell.app } { changed = true }
             if desk::follow_start{ app = &shell.app } { changed = true }
             if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, main = ui } {

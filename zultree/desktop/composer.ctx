@@ -41,8 +41,9 @@ namespace desk {
     const OFFERED_MOST: usize = 50
     const SETTING_MOST: usize = 100
 
-    // The Other model dialog: whether it is open, the thread and agent it changes, its field.
-    struct ModelDialog { open: bool = false, thread: ThreadRef = ThreadRef{ .. }, agent: u32 = 0, text: [100]u8 = [0; 100], len: usize = 0 }
+    // The Other model dialog: whether it is open, the thread and agent it changes (or the
+    // new-thread tab, `tab` not 0), its field.
+    struct ModelDialog { open: bool = false, thread: ThreadRef = ThreadRef{ .. }, agent: u32 = 0, tab: u64 = 0, text: [100]u8 = [0; 100], len: usize = 0 }
 
     // A picture of one of your messages, as the transcript shows it: its thread and name, and
     // once fetched its decoded picture (`have`), or that it can't be shown (`failed`).
@@ -50,8 +51,10 @@ namespace desk {
 
     // A message on its way: its thread, its send's request, and the draft's pictures and text it
     // took, kept until the server answers: taken, they go; refused (or the connection dropped
-    // before the answer), they come back into the draft, with why (follow_sends).
-    struct Sending { thread: ThreadRef, request: u32, attachments: list::List(Attachment, heap::Heap), text: list::List(u8, heap::Heap) }
+    // before the answer), they come back into the draft before what was typed since, with why
+    // (follow_sends). A thread's first message from a new-thread tab (`first`) is kept, once the
+    // server took it (`taken`), until the transcript has it: the transcript shows it till then.
+    struct Sending { thread: ThreadRef, request: u32, attachments: list::List(Attachment, heap::Heap), text: list::List(u8, heap::Heap), first: bool = false, taken: bool = false }
 
     // How long the slot's files the `@` list offers are taken as they are before a new `@` asks
     // for them again, in milliseconds.
@@ -456,7 +459,7 @@ namespace desk {
             list::push{ list = &pictures, item = client::SendPicture{ media = to_media{ kind = a.media }, bytes = list::items{ list = a.sent } } } iferr { return }
         }
         let text = trim{ text = ui::get_edit_text{ edit = draft.edit } }
-        let mut held = Sending{ thread, request = 0, attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }, text = list::new(u8){ realloc = heap::alloc, heap = app.heap } }
+        let mut held = Sending{ thread, request = 0, attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }, text = list::new(u8){ realloc = heap::alloc, heap = app.heap }, .. }
         push_bytes{ list = &held.text, bytes = text }
         if held.text.len != text.len or list::reserve{ list = &app.sending, extra = 1 } is err {
             list::free{ list = &held.text }
@@ -480,35 +483,70 @@ namespace desk {
         app.drafts_dirty = true
     }
 
-    // Each message on its way the server answered: taken, its pictures go; refused, its pictures
-    // come back into its thread's draft (after any added since) and its text where the draft has
-    // none, with a note of why.
+    // Each message on its way the server answered: taken, it goes (the drafts written again, so a
+    // message delivered never comes back as a draft); refused, its text comes back into its
+    // thread's draft before what was typed since and its pictures before those added since, with a
+    // note of why. A first message taken waits, out of the drafts, until the transcript has your
+    // message (or the thread is no longer followed, its server removed).
     fn follow_sends { mut app: App } {
         let mut i: usize = 0
         while i < app.sending.len {
             let s = list::items{ list = app.sending }[i]
+            if s.taken {
+                let followed = is_server_live{ app, server = s.thread.server } and client::find_transcript{ client = get_client{ app, server = s.thread.server }, thread = s.thread.id } != null
+                if followed and not has_your_message{ app, thread = s.thread } {
+                    i = i + 1
+                    continue
+                }
+                drop_sending{ &app, at = i }
+                continue
+            }
             let result = client::take_send_result{ client = find_client{ &app, server = s.thread.server }, request = s.request } ifnull {
                 i = i + 1
+                continue
+            }
+            app.drafts_dirty = true
+            if result.ok and s.first and not has_your_message{ app, thread = s.thread } {
+                list::items{ list = app.sending }[i].taken = true
+                i = i + 1
+                continue
+            }
+            if result.ok {
+                drop_sending{ &app, at = i }
                 continue
             }
             let items = list::items{ list = app.sending }
             let mut gone = items[i]
             for k in i + 1..items.len { items[k - 1] = items[k] }
             app.sending.len = app.sending.len - 1
-            if result.ok {
-                for &a in list::items{ list = gone.attachments } { release_attachment{ &app, &a } }
-            } else if let draft = find_draft{ &app, thread = gone.thread } {
-                for &a in list::items{ list = gone.attachments } { list::push{ list = &draft.attachments, item = a } iferr { release_attachment{ &app, &a } } }
-                if ui::get_edit_text{ edit = draft.edit }.len == 0 { ui::set_edit_text{ edit = &draft.edit, text = list::items{ list = gone.text } } iferr {} }
+            if let draft = find_draft{ &app, thread = gone.thread } {
+                put_back_message{ &app, draft, text = list::items{ list = gone.text }, pictures = &gone.attachments }
                 draft.notes.len = 0
                 add_draft_note{ draft, note = AttachNote::not_sent, name = result.why[..result.why_len] }
-                app.drafts_dirty = true
             } else {
                 for &a in list::items{ list = gone.attachments } { release_attachment{ &app, &a } }
+                list::free{ list = &gone.attachments }
             }
-            list::free{ list = &gone.attachments }
             list::free{ list = &gone.text }
         }
+    }
+
+    // Message on its way `at` taken away, its pictures given back.
+    fn drop_sending { mut app: App, at: usize } {
+        let items = list::items{ list = app.sending }
+        let mut gone = items[at]
+        for k in at + 1..items.len { items[k - 1] = items[k] }
+        app.sending.len = app.sending.len - 1
+        for &a in list::items{ list = gone.attachments } { release_attachment{ &app, &a } }
+        list::free{ list = &gone.attachments }
+        list::free{ list = &gone.text }
+    }
+
+    // Whether `thread`'s transcript has a message of yours.
+    fn has_your_message { app: App, thread: ThreadRef } -> bool {
+        let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } ifnull { return false }
+        for e in list::items{ list = tr.entries } { if e.kind == client::Kind::you { return true } }
+        return false
     }
 
     // A picture's kind as the protocol names it.
@@ -834,6 +872,7 @@ namespace desk {
         d.open = true
         d.thread = thread
         d.agent = agent
+        d.tab = 0
         let n = @min(model.len, d.text.len)
         for c at i in model[..n] { d.text[i] = c }
         d.len = n
@@ -870,7 +909,13 @@ namespace desk {
             if ui::add_button{ &ui, label = tr::button_cancel{ lang }, opts = ui::Opts{ .. } } { m.open = false }
             let set = ui::add_button{ &ui, label = tr::button_set{ lang }, opts = ui::Opts{ enabled = good, .. } }
             ui::end{ &ui, scope = buttons }
-            if (set or entered) and good {
+            if (set or entered) and good and m.tab != 0 {
+                let mut kept: [100]u8 = [0; 100]
+                let k = copy_setting{ into = kept[..], text = name }
+                let tab = m.tab
+                m.open = false
+                set_new_model{ &app, tab, model = kept[..k] }
+            } else if (set or entered) and good {
                 client::ask_change_agent{ client = find_client{ &app, server = m.thread.server }, &mailbox, &mem, thread = m.thread.id, agent = m.agent, kind = null, model = name, effort = null, name = null } iferr {}
                 m.open = false
                 let running = if let a = find_agent{ agents = list::items{ list = get_client{ app, server = m.thread.server }.agents }, thread = m.thread.id, number = m.agent } { a.running } else { false }

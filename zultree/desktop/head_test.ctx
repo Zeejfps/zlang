@@ -108,10 +108,11 @@ namespace head_tests {
 
 // The review's findings (M8 step 1): each a test that failed before its fix.
 namespace head_review_tests {
-    // A strip's "+" asks on the server of the thread it was drawn for, and its tag keeps the
-    // group: the thread made opens there though another group was focused since.
+    // A strip's "+" opens a new-thread tab at once in its group, on the project and server of the
+    // thread it was drawn for; its thread asked on that server alone; made, the thread takes the
+    // same tab wherever it was moved since.
     #test
-    fn a_strips_plus_asks_its_threads_server_and_opens_in_its_group { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    fn a_strips_plus_opens_its_threads_project_in_its_group { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try servers_tests::make_two{ heap = &h }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
@@ -125,29 +126,29 @@ namespace head_review_tests {
         // the "+" drawn for the build box's thread, whatever the group shows when it is handled
         _ = ui::show_dock_tab{ layout = &app.layouts.layout, tab = a }
         desk::ask_strip_thread{ &app, group = g, tab = b }
-        // the New thread dialog on the build box's project, its message written and started
-        @expect(&t, app.new_thread.open and app.new_thread.project == desk::ProjectRef{ server = 1, id = 1 })
-        try start_dialog_thread{ &app, &mailbox, &mem }
+        // plus: a new-thread tab at once, in that group, on the build box's project
+        @require(&t, app.new_tabs.len == 1)
+        let tab = list::items{ list = app.new_tabs }[0].tab
+        @expect(&t, list::items{ list = app.new_tabs }[0].project == desk::ProjectRef{ server = 1, id = 1 })
+        @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab } == g and app.want == tab)
+        let draft = desk::find_tab_draft{ &app, tab } ifnull { return alloc::out_of_memory }
+        try ui::set_edit_text{ edit = &draft.edit, text = "hi" }
+        desk::send_new_thread{ &app, &mailbox, &mem, tab }
         let on_here: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
         let on_there: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
         let want: []u8 = "{\"type\":\"new_thread\""
         // plus: asked on the build box alone
         @expect(&t, on_here.len == 0 and on_there.len > want.len and on_there[..want.len] == want)
-        // plus: the request's tag is the group's serial; another group focused before the reply
-        let c = desk::find_client{ &app, server = 1 }
-        @require(&t, c.pending.len > 0)
-        let serial = @as(u64, ui::get_dock_serial{ layout = app.layouts.layout, node = g })
-        @expect(&t, serial != 0 and list::items{ list = c.pending }[c.pending.len - 1].tag == serial)
-        @require(&t, ui::move_dock_tab{ layout = &app.layouts.layout, tab = a, to = ui::DockPlace::beside{ group = g, side = ui::DockSide::right } })
-        let other = ui::find_dock_group{ layout = app.layouts.layout, tab = a } ifnull ui::DOCK_NONE
+        // the tab moved to a group of its own before the reply
+        @require(&t, ui::move_dock_tab{ layout = &app.layouts.layout, tab, to = ui::DockPlace::beside{ group = g, side = ui::DockSide::right } })
+        let other = ui::find_dock_group{ layout = app.layouts.layout, tab } ifnull ui::DOCK_NONE
         @require(&t, other != g and other != ui::DOCK_NONE)
-        desk::set_focus_group{ focus = &app.focus, layout = app.layouts.layout, group = other }
-        c.made_thread = 5
-        c.made_tag = serial
-        @expect(&t, desk::take_made_thread{ &app, &mailbox, &mem })
-        let made = desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::there{ id = 5 } } ifnull { return alloc::out_of_memory }
-        // plus: the new tab in the group the "+" was pressed in, not the one focused
-        @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab = made } == g)
+        let request = list::items{ list = app.new_tabs }[0].request
+        try client::add_result{ client = desk::find_client{ &app, server = 1 }, request, asked = client::Asked::new_thread, ok = true, why = "", made = 5 }
+        desk::follow_new_tabs{ &app, &mailbox, &mem }
+        // made: the thread's tab is that tab, where it is now
+        @expect(&t, desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::there{ id = 5 } } == tab)
+        @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab } == other and app.new_tabs.len == 0)
     }
 
     // A running thread listed without its agents (an older server): the header's Stop stops its
@@ -346,40 +347,3 @@ namespace composer_row_tests {
     fn the_composer_row_shows_its_pickers_when_wide { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! { try check_row{ &t, &mem, &threads, width = 900, xa = false, collapsed = false } }
 }
 
-// The review's findings on M8 step 2: each a test that failed before its fix.
-namespace dock_review_tests {
-    // A new thread asked from a group that closed before the reply opens in the thread group
-    // focused last, never in a group made since at the closed one's index: the request keeps the
-    // group's serial, not its index.
-    #test
-    fn a_reply_for_a_closed_group_skips_a_group_made_at_its_index { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-        let mut h = heap::new{ &mem }
-        let mut app = try servers_tests::make_two{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        desk::show_thread{ &app, &mailbox, &mem, thread = servers_tests::here{ id = 1 } }
-        desk::show_thread{ &app, &mailbox, &mem, thread = servers_tests::there{ id = 1 } }
-        let g = desk::find_thread_group{ layout = app.layouts.layout }
-        let a = desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::here{ id = 1 } } ifnull { return alloc::out_of_memory }
-        let b = desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::there{ id = 1 } } ifnull { return alloc::out_of_memory }
-        // the build box's thread in a window of its own, and a new thread asked from its group
-        @require(&t, ui::float_dock_tab{ layout = &app.layouts.layout, tab = b, place = ui::Placement{ width = 400.0, height = 300.0, .. } } == 1)
-        let floating = ui::find_dock_group{ layout = app.layouts.layout, tab = b } ifnull ui::DOCK_NONE
-        desk::ask_strip_thread{ &app, group = floating, tab = b }
-        try start_dialog_thread{ &app, &mailbox, &mem }
-        let c = desk::find_client{ &app, server = 1 }
-        @require(&t, c.pending.len > 0)
-        let tag = list::items{ list = c.pending }[c.pending.len - 1].tag
-        // the window closed before the reply, and This machine's thread torn off into a new window,
-        // its group at the closed one's index
-        @require(&t, ui::close_dock_root{ layout = &app.layouts.layout, root = 1 })
-        @require(&t, ui::float_dock_tab{ layout = &app.layouts.layout, tab = a, place = ui::Placement{ width = 400.0, height = 300.0, .. } } == 1)
-        @require(&t, ui::find_dock_group{ layout = app.layouts.layout, tab = a } == floating)
-        desk::set_focus_group{ focus = &app.focus, layout = app.layouts.layout, group = g }
-        c.made_thread = 5
-        c.made_tag = tag
-        @expect(&t, desk::take_made_thread{ &app, &mailbox, &mem })
-        let made = desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::there{ id = 5 } } ifnull { return alloc::out_of_memory }
-        // the new tab in the thread group focused, not in the window that took the index
-        @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab = made } == g)
-    }
-}

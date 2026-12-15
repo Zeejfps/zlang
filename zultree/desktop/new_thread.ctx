@@ -1,308 +1,1133 @@
-// The New thread dialog (DESIGN.md §6.1, §4.8, M8 step 6): from a project's new-thread button in
-// Threads, Ctrl+N (the project of the thread followed, find_new_thread_project), a strip's + and
-// an empty thread group's New thread (their thread's project, the thread opened in that group).
+// The new-thread tab (DESIGN.md §6.1, §6.2, §6.3): New thread (Ctrl+N, a project's + in
+// Threads, a strip's +, an empty group's New thread, the File menu) opens one at once, focused,
+// its composer's editor with the keys. It looks like a thread tab with nothing in it yet:
 //
-// Top to bottom: the server (while the app has several), the project (the server's) and the
-// branch the thread starts from (empty: the project's settings', else its current one); the first message, which takes the keys as it opens (Enter
-// starts, Shift+Enter breaks a line; its first line is the thread's title, so a thread is never
-// empty); the agent's fields (add_agent.ctx: a saved role, a new role or a plain agent, its
-// program, model, effort and mode); the status line (form.ctx); Cancel and Start.
+//  - Its label "New thread". Its header: "New thread", then the project (a menu of the projects,
+//    grouped by server while the app has several) and the branch the thread starts from (empty:
+//    the project's).
+//  - Where the transcript would be: one quiet line, that the first message starts the thread and
+//    its first line is the title; once sent, the message as yours, waiting, and that the thread is
+//    starting; a question the server asks back (a full pool) as a card with its choices; a
+//    refusal as a card that says why, the message back in the composer.
+//  - The composer, as a thread's (its frame, rows and height): its agent chip picks who starts
+//    the thread (the project's saved roles, each with what it suggests, then plain Claude or
+//    Codex), its model, effort and mode are the usual pickers (a role picked fills them with its
+//    suggestions); its editor and pictures as any thread's. `@` has no list before the thread has
+//    its slot (the server lists a thread's slot's files), and the status row says so.
 //
-// Start asks the server (new_thread, its agent's settings with it) and the dialog stays, its
-// fields held, saying it is starting the thread. Every slot busy and the pool at its most, the
-// server asks first: the question is the dialog's status line, and Start becomes Make a slot
-// (yes; Cancel or Escape is no). Refused, the line says why and Start tries again. Made, the
-// thread's tab opens (take_made_thread; in the group the dialog came from), the first message is
-// sent to its agent 1 as the composer sends one, and the dialog closes with its fields cleared.
-// Closed while the server works, its request goes on: the message is sent when the thread comes,
-// and a question it asks is the question dialog's (pool.ctx). One size in every state.
+// Send asks the server (new_thread, the agent's settings with it) and the message and its pictures
+// wait in the tab. Made, the tab is the thread's tab in place (the same tab, ThreadTabs'
+// set_tab_thread), and the message goes to its agent 1 as the composer sends one (a Sending); a
+// question is answered in the tab; refused, the message comes back. While the server can't be
+// reached, Send is off and the composer says why.
+//
+// The tab's text and pictures are a draft (`Draft.fresh`, drafts.ctx): closed with something in
+// it, the draft is kept as its project's new-thread draft (joined to one kept already within a
+// message's limits, else apart), which the next new-thread tab of that project starts with;
+// closed empty, it goes. A server removed takes its tabs, requests and drafts with it; nothing
+// typed for one server goes to another by itself. Escape in an empty one closes it. Closed while its
+// request waits, the request goes on: the thread is made and its message sent, a question goes to
+// the question dialog (pool.ctx), a refusal puts the message back in the project's draft.
+//
+// A new tab's project: the one asked for (a project's +, a strip's +), else the focused thread
+// tab's, else the project a thread was last made in, else the first (find_new_thread_project). Its
+// agent: the last that started a thread of that project in this run, else plain Claude with
+// Default.
 
-use std::{Mem, heap, list, sync}
+use std::{Mem, heap, list, slice, sync}
 
 namespace desk {
-    // The first message's lines, and the agent's box, in the New thread dialog (logical units).
-    const FIRST_LINES: u32 = 3
-    const NEW_THREAD_BOX: f32 = 3.0 * ROLE_ROW + 2.0
-
-    // The dialog: open; its project and the tag its request goes with (the dock group the thread
-    // opens in, by its serial; 0: the thread group focused last); the first message, the branch,
-    // the agent's fields; the request sent (0: none waits; its server the project's) and the last
-    // one refused; the thread the request made, whose first message is still to send (id 0:
-    // none); and whether the message takes the focus at its next frame.
-    struct NewThread {
-        open: bool = false, project: ProjectRef = ProjectRef{ .. }, tag: u64 = 0,
-        message: ui::TextEdit, branch: [256]u8 = [0; 256], branch_len: usize = 0,
-        fields: AgentFields,
-        request: u32 = 0, refused: u32 = 0, made: ThreadRef = ThreadRef{ .. }, focus: bool = false,
+    // Who starts a new thread: a saved role (its id; 0: none, a plain agent), the program, the
+    // model and the effort by their names (empty: Default, the program's own), the mode (null:
+    // the role's or the project's).
+    struct NewAgent {
+        role: u64 = 0, program: proto::Agent = proto::Agent::claude,
+        model: [100]u8 = [0; 100], model_len: usize = 0, effort: [100]u8 = [0; 100], effort_len: usize = 0,
+        mode: ?proto::Mode = null,
     }
 
-    fn make_new_thread { heap: *mut heap::Heap } -> NewThread {
-        return NewThread{ message = ui::make_text_edit{ heap }, fields = make_agent_fields{ heap }, .. }
+    // A new-thread tab: its tab (its place in ThreadTabs, which its thread takes when made); its
+    // project and the branch it starts from (empty: the project's); who starts it; the request
+    // sent and its server (request 0: none waits); why the last was refused (empty: none); the
+    // message and its pictures sent (`held`, `held_pictures`), until the thread is made or the
+    // request ends without one; whether its editor takes the keys at its next frame; whether its
+    // tab was closed while its request waits.
+    struct NewTab {
+        tab: u64, project: ProjectRef, branch: [256]u8 = [0; 256], branch_len: usize = 0,
+        agent: NewAgent = NewAgent{ .. },
+        request: u32 = 0, server: u32 = 0,
+        why: list::List(u8, heap::Heap), held: list::List(u8, heap::Heap), held_pictures: list::List(Attachment, heap::Heap),
+        focus: bool = false, closed: bool = false,
     }
 
-    // The dialog opened on `project`, its thread to open in `group` (DOCK_NONE: the thread group
-    // focused last). While a request of its waits it opens as it is; else what was typed stays, and
-    // another project's agent fields start afresh.
-    fn open_new_thread { mut app: App, project: ProjectRef, group: u8 } {
-        let d = &app.new_thread
-        d.open = true
-        d.focus = true
-        if d.request != 0 { return }
-        d.tag = @as(u64, ui::get_dock_serial{ layout = app.layouts.layout, node = group })
-        if d.project != project {
-            set_thread_project{ d, app = app, project }
-            d.branch_len = 0
+    // The agent that started the project's last thread made in this run.
+    struct NewPick { project: ProjectRef, agent: NewAgent }
+
+    // The question or refusal card's height, in logical units: one in every state.
+    const NEW_CARD_HEIGHT: f32 = 112.0
+
+    fn make_new_tab { tab: u64, project: ProjectRef, heap: *mut heap::Heap } -> NewTab {
+        return NewTab{ tab, project, why = list::new(u8){ realloc = heap::alloc, heap }, held = list::new(u8){ realloc = heap::alloc, heap }, held_pictures = list::new(Attachment){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn find_new_tab { mut app: App, tab: u64 } -> ?*mut NewTab from app {
+        for &n in list::items{ list = app.new_tabs } { if n.tab == tab { return &n } }
+        return null
+    }
+
+    // The draft of new-thread tab `tab`.
+    fn find_tab_draft { mut app: App, tab: u64 } -> ?*mut Draft from app {
+        for &d in list::items{ list = app.drafts } { if d.fresh and d.tab == tab { return &d } }
+        return null
+    }
+
+    // ---- opening
+
+    // A new-thread tab on `project`, opened in `group` where that is a group of thread tabs (DOCK_NONE:
+    // the thread group focused last), focused, its editor with the keys; its draft the project's
+    // new-thread draft where it has one, its agent the project's last.
+    fn open_new_tab { mut app: App, project: ProjectRef, group: u8 } {
+        let tab = take_new_tab{ tabs = &app.tabs } iferr { return }
+        let mut n = make_new_tab{ tab, project, heap = app.heap }
+        n.agent = normalize_new_agent{ app, server = project.server, a = get_new_agent_default{ app, project } }
+        n.focus = true
+        list::push{ list = &app.new_tabs, item = n } iferr { return }
+        claim_new_draft{ &app, tab, project }
+        let mut focus = app.focus
+        if is_thread_group{ layout = app.layouts.layout, group } { set_focus_group{ &focus, layout = app.layouts.layout, group } }
+        let at = open_tab{ layout = &app.layouts.layout, focus, tab } ifnull { return }
+        app.want = tab
+        app.raise = ui::find_dock_root{ layout = app.layouts.layout, node = at }
+        app.dirty = true
+    }
+
+    // Tab `tab`'s draft: the project's new-thread draft (one kept, its tab's no longer open), else
+    // an empty one.
+    fn claim_new_draft { mut app: App, tab: u64, project: ProjectRef } {
+        for &d in list::items{ list = app.drafts } {
+            if d.fresh and d.tab == 0 and d.thread.server == project.server and d.project == project.id {
+                d.tab = tab
+                return
+            }
+        }
+        let mut draft = make_draft{ thread = ThreadRef{ server = project.server, id = 0 }, heap = app.heap }
+        draft.fresh = true
+        draft.tab = tab
+        draft.project = project.id
+        list::push{ list = &app.drafts, item = draft } iferr {}
+    }
+
+    // The agent a new tab of `project` starts with: the last that started one of its threads in
+    // this run, else plain Claude with Default.
+    fn get_new_agent_default { app: App, project: ProjectRef } -> NewAgent {
+        for p in list::items{ list = app.new_picks } { if p.project == project { return p.agent } }
+        return NewAgent{ .. }
+    }
+
+    fn set_new_pick { mut app: App, project: ProjectRef, agent: NewAgent } {
+        let agent = normalize_new_agent{ app, server = project.server, a = agent }
+        for &p in list::items{ list = app.new_picks } {
+            if p.project == project {
+                p.agent = agent
+                return
+            }
+        }
+        list::push{ list = &app.new_picks, item = NewPick{ project, agent } } iferr {}
+    }
+
+    // ---- the agent
+
+    // Role `r`'s agent: its id, and what it suggests (its program, model, effort and mode).
+    fn make_role_agent { r: client::Role } -> NewAgent {
+        let v = r.latest
+        let mut a = NewAgent{ role = r.id, .. }
+        if let p = v.agent { if p == proto::Agent::codex { a.program = p } }
+        a.model_len = copy_setting{ into = a.model[..], text = list::items{ list = v.model } }
+        a.effort_len = copy_setting{ into = a.effort[..], text = list::items{ list = v.effort } }
+        a.mode = v.mode
+        return a
+    }
+
+    // `text`, as much as fits, into `into`: how much.
+    fn copy_setting { into: []mut u8, text: []u8 } -> usize {
+        let n = @min(text.len, into.len)
+        slice::copy(u8){ dst = into[..n], src = text[..n] }
+        return n
+    }
+
+    // The saved role `role` of the project, not deleted, if it has it.
+    fn find_live_role { app: App, project: ProjectRef, role: u64 } -> ?client::Role {
+        if role == 0 or not is_server_live{ app, server = project.server } { return null }
+        for r in list::items{ list = get_client{ app, server = project.server }.roles } { if r.project == project.id and r.id == role and not r.latest.deleted { return r } }
+        return null
+    }
+
+    // The agent's name on its chip: its role's, else its program's.
+    fn get_new_agent_label { mut ui: ui::Ui, app: App, project: ProjectRef, a: NewAgent } -> []u8 {
+        if let r = find_live_role{ app, project, role = a.role } { return list::items{ list = r.latest.name } }
+        ui::write_fmt{ &ui, text = tr::entry_agent{ lang = ui.lang, agent = if a.program == proto::Agent::codex { "codex" } else { "claude" }, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // Whether the effort picked is one its model takes (else "" is asked for: Default).
+    fn is_new_effort_taken { app: App, server: u32, a: NewAgent } -> bool {
+        if a.effort_len == 0 { return false }
+        let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &efforts }
+        list_efforts{ app, server, program = a.program, model = a.model[..a.model_len], into = &efforts } iferr {}
+        for e in list::items{ list = efforts } { if e == a.effort[..a.effort_len] { return true } }
+        return false
+    }
+
+    // The agent with an effort its model doesn't take (now: a role's suggestion, a project's
+    // last, a list that came since) put back to Default, so what is shown is what is sent and
+    // remembered.
+    fn normalize_new_agent { app: App, server: u32, a: NewAgent } -> NewAgent {
+        let mut x = a
+        if x.effort_len > 0 and not is_new_effort_taken{ app, server, a = x } { x.effort_len = 0 }
+        return x
+    }
+
+    // ---- following
+
+    // Each new tab's request followed, open or not; each tab closed taken away. At the frame's
+    // start in the main window. Made: the tab is the thread's (make_tab_thread). Refused: the
+    // message back in the composer and why. A server removed: its requests end so too.
+    fn follow_new_tabs { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        let mut i: usize = 0
+        while i < app.new_tabs.len {
+            let n = list::items{ list = app.new_tabs }[i]
+            if n.request != 0 {
+                if not is_server_live{ app, server = n.server } {
+                    end_new_request{ &app, tab = n.tab, why = "" }
+                } else if let result = client::take_result{ client = find_client{ &app, server = n.server }, request = n.request } {
+                    if result.ok and result.made != 0 {
+                        make_tab_thread{ &app, &mailbox, &mem, tab = n.tab, thread = ThreadRef{ server = n.server, id = result.made } }
+                        continue
+                    }
+                    end_new_request{ &app, tab = n.tab, why = result.why[..result.why_len] }
+                }
+            }
+            let now = list::items{ list = app.new_tabs }[i]
+            if not now.closed and ui::find_dock_tab_at{ layout = app.layouts.layout, tab = now.tab } == null { close_new_tab{ &app, tab = now.tab } }
+            let after = list::items{ list = app.new_tabs }
+            if i < after.len and after[i].tab == now.tab and after[i].closed and after[i].request == 0 {
+                drop_new_tab{ &app, tab = now.tab }
+                continue
+            }
+            i = i + 1
         }
     }
 
-    // The dialog's project (another server's or another project of the same): its agent fields
-    // afresh (a role, a sentence, a model or a mode is a project's own), a saved role first where
-    // it has one; the refusal of the last no longer said.
-    fn set_thread_project { mut d: NewThread, app: App, project: ProjectRef } {
-        d.project = project
-        clear_agent_fields{ f = &d.fields, kind = pick_first_kind{ app, server = project.server, project = project.id }, program = 0 }
-        d.refused = 0
+    // New tab `tab`'s request ended without a thread: its message and pictures back in its draft
+    // (the text before what was typed since), and `why` (empty: no refusal, a no to its question).
+    fn end_new_request { mut app: App, tab: u64, why: []u8 } {
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        n.request = 0
+        list::clear{ list = &n.why }
+        push_bytes{ list = &n.why, bytes = why }
+        n.focus = true
+        let held = n.held
+        let pictures = n.held_pictures
+        n.held = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+        n.held_pictures = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }
+        let project = n.project
+        let closed = n.closed
+        let mut held_text = held
+        let mut held_pictures = pictures
+        defer list::free{ list = &held_text }
+        let found = if closed { find_joinable_draft{ &app, project, j = measure_joining{ text = held_text.len, pictures = held_pictures } } } else { find_tab_draft{ &app, tab } }
+        if let draft = found {
+            put_back_message{ &app, draft, text = list::items{ list = held_text }, pictures = &held_pictures }
+            return
+        }
+        for &a in list::items{ list = held_pictures } { release_attachment{ &app, &a } }
+        list::free{ list = &held_pictures }
     }
 
-    // The projects a new thread on `server` may go to, in the server's order.
-    fn list_server_projects { app: App, server: u32, mut into: list::List(ProjectRef, heap::Heap) } {
-        if not is_server_live{ app, server } { return }
-        for p in list::items{ list = get_client{ app, server }.projects } { list::push{ list = &into, item = ProjectRef{ server, id = p.id } } iferr { return } }
+    // A message that wasn't sent back in `draft`: its text before what the draft has, its pictures
+    // before the draft's (`pictures` taken).
+    fn put_back_message { mut app: App, mut draft: Draft, text: []u8, mut pictures: list::List(Attachment, heap::Heap) } {
+        let now: []u8 = ui::get_edit_text{ edit = draft.edit }
+        if now.len == 0 {
+            ui::set_edit_text{ edit = &draft.edit, text } iferr {}
+        } else if text.len > 0 {
+            let mut joined = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &joined }
+            push_bytes{ list = &joined, bytes = text }
+            push_bytes{ list = &joined, bytes = "\n\n" }
+            push_bytes{ list = &joined, bytes = now }
+            ui::set_edit_text{ edit = &draft.edit, text = list::items{ list = joined } } iferr {}
+        }
+        for &a in list::items{ list = draft.attachments } { list::push{ list = &pictures, item = a } iferr { release_attachment{ &app, &a } } }
+        list::free{ list = &draft.attachments }
+        draft.attachments = pictures
+        draft.viewing = NO_VIEW
+        app.drafts_dirty = true
     }
 
-    // Whether the server's question is the dialog's: its request's pool_full.
-    fn is_new_thread_question { app: App, server: u32, q: client::Question } -> bool {
-        let d = app.new_thread
-        return d.request != 0 and server == d.project.server and q.ask == client::Ask::pool_full and q.pending.asked == client::Asked::new_thread and q.pending.request == d.request
+    // What a message adds to a draft it joins: its text's bytes, its pictures and their bytes.
+    struct Joining { text: usize = 0, count: usize = 0, bytes: usize = 0 }
+
+    fn measure_joining { text: usize, pictures: list::List(Attachment, heap::Heap) } -> Joining {
+        let mut j = Joining{ text, count = pictures.len, .. }
+        for a in list::items{ list = pictures } { j.bytes = j.bytes + a.sent.len }
+        return j
     }
 
-    // A question about the dialog's request answered (here or in the question dialog): a yes sent
-    // it again as a new request, which the dialog follows; a no ends it.
-    fn note_new_thread_answer { mut app: App, server: u32, q: client::Question, yes: bool } {
-        if not is_new_thread_question{ app, server, q } { return }
-        app.new_thread.request = if yes { client::get_answer{ client = get_client{ app, server }, asked = client::Asked::new_thread }.request } else { 0 }
+    // Whether a message joins `draft` within what one message takes: its pictures, their bytes,
+    // its text.
+    fn can_join { draft: Draft, j: Joining } -> bool {
+        if draft.attachments.len + j.count > MOST_PICTURES { return false }
+        let mut bytes = j.bytes
+        for a in list::items{ list = draft.attachments } { bytes = bytes + a.sent.len }
+        if bytes > proto::MESSAGE_PICTURES_MOST { return false }
+        return draft.edit.bytes.len + 2 + j.text <= proto::TEXT_MOST
     }
 
-    // The thread `made` on `server`, at the turn's start (take_made_thread): the dialog's when it
-    // is its request's, whose first message goes next frame.
-    fn note_made_thread { mut app: App, server: u32, made: u64 } {
-        let d = app.new_thread
-        if d.request == 0 or server != d.project.server { return }
-        let answer = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::new_thread }
-        if answer.request != d.request or not answer.done or answer.error.len > 0 { return }
-        app.new_thread.made = ThreadRef{ server, id = made }
-        app.new_thread.request = 0
+    // A draft kept for the project's next new-thread tab that a message joins within a message's
+    // limits; else one of its own (a project may keep several).
+    fn find_joinable_draft { mut app: App, project: ProjectRef, j: Joining } -> ?*mut Draft from app {
+        for &d in list::items{ list = app.drafts } { if d.fresh and d.tab == 0 and d.thread.server == project.server and d.project == project.id and can_join{ draft = d, j } { return &d } }
+        let mut draft = make_draft{ thread = ThreadRef{ server = project.server, id = 0 }, heap = app.heap }
+        draft.fresh = true
+        draft.project = project.id
+        list::push{ list = &app.drafts, item = draft } iferr { return null }
+        let items = list::items{ list = app.drafts }
+        return &items[items.len - 1]
     }
 
-    // What keeps the thread from being asked for, with `roles` roles to pick from.
-    fn find_new_thread_problem { app: App, lang: l10n::Lang, roles: usize } -> Problem {
-        let d = app.new_thread
-        if trim{ text = ui::get_edit_text{ edit = d.message } }.len == 0 { return Problem{ text = tr::new_thread_need_message{ lang }, .. } }
-        return find_agent_problem{ f = d.fields, lang, roles }
+    // The project's new-thread draft kept with no tab open, made empty where it has none.
+    fn find_parked_draft { mut app: App, project: ProjectRef } -> ?*mut Draft from app {
+        for &d in list::items{ list = app.drafts } { if d.fresh and d.tab == 0 and d.thread.server == project.server and d.project == project.id { return &d } }
+        let mut draft = make_draft{ thread = ThreadRef{ server = project.server, id = 0 }, heap = app.heap }
+        draft.fresh = true
+        draft.project = project.id
+        list::push{ list = &app.drafts, item = draft } iferr { return null }
+        let items = list::items{ list = app.drafts }
+        return &items[items.len - 1]
     }
 
-    fn show_new_thread { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    // New tab `tab`'s thread made: the tab is `thread`'s in place, its draft the thread's (what
+    // was typed since Send), the thread followed and shown in Threads, and the message sent to its
+    // agent 1 as the composer sends one (a refusal puts it back in the thread's draft, saying why).
+    // Its agent is its project's from now on. The thread listed and opened before the reply came
+    // (a tab and a draft of its own): that tab closes into this one, its draft joined to this one's.
+    fn make_tab_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64, thread: ThreadRef } {
+        let first = find_new_tab{ &app, tab } ifnull { return }
+        let project = first.project
+        let agent = first.agent
+        let closed = first.closed
+        // The message and its pictures, out of the tab.
+        let mut held = first.held
+        let mut held_pictures = first.held_pictures
+        first.held = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+        first.held_pictures = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }
+        drop_new_tab{ &app, tab }
+        set_new_pick{ &app, project, agent }
+        app.last_project = project
+        // One tab for the thread: an earlier one's closed, this one shown in its place.
+        if let other = find_thread_tab{ tabs = app.tabs, thread } {
+            if other != tab {
+                let shown = ui::find_dock_tab_at{ layout = app.layouts.layout, tab = other } != null
+                _ = ui::close_dock_tab{ layout = &app.layouts.layout, tab = other }
+                retire_tab{ tabs = &app.tabs, tab = other }
+                settle_thread_groups{ layout = &app.layouts.layout }
+                if shown and not closed {
+                    _ = ui::show_dock_tab{ layout = &app.layouts.layout, tab }
+                    app.want = tab
+                }
+                app.dirty = true
+            }
+        }
+        set_tab_thread{ tabs = &app.tabs, tab, thread }
+        // One draft for the thread: this tab's joins one the thread has already.
+        if let d = find_tab_draft{ &app, tab } {
+            let mut moved = d.*
+            let mut at: usize = 0
+            for x at k in list::items{ list = app.drafts } { if x.fresh and x.tab == tab { at = k } }
+            let items = list::items{ list = app.drafts }
+            if let had = find_existing_draft{ app, thread } {
+                items[at] = items[items.len - 1]
+                app.drafts.len = app.drafts.len - 1
+                if let into = find_draft{ &app, thread } {
+                    put_back_message{ &app, draft = into, text = ui::get_edit_text{ edit = moved.edit }, pictures = &moved.attachments }
+                    moved.attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }
+                }
+                free_draft{ &app, draft = &moved }
+                _ = had
+            } else {
+                items[at].fresh = false
+                items[at].tab = 0
+                items[at].project = 0
+                items[at].thread = thread
+            }
+            app.drafts_dirty = true
+        }
+        app.tree_reveal = thread
+        client::follow{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr {}
+        // Every picture or none, and room to follow the send, before it is asked.
+        let mut pictures = list::new(client::SendPicture){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &pictures }
+        let mut whole = list::reserve{ list = &app.sending, extra = 1 } is ok
+        for a in list::items{ list = held_pictures } { list::push{ list = &pictures, item = client::SendPicture{ media = to_media{ kind = a.media }, bytes = list::items{ list = a.sent } } } iferr { whole = false } }
+        let mut why: []u8 = tr::composer_not_sent_memory{ lang = l10n::Lang{ .. } }
+        if whole {
+            let sent = client::ask_send_pictures{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = 1, text = list::items{ list = held }, pictures = list::items{ list = pictures } }
+            if let request = sent iferr { null } {
+                list::push{ list = &app.sending, item = Sending{ thread, request, attachments = held_pictures, text = held, first = true, .. } } iferr {}
+                app.drafts_dirty = true
+                return
+            }
+            if sent is err{ error } { if error is client::too_long { why = client::SEND_TOO_LONG } }
+        }
+        // Not asked (too long, out of memory): it stays the thread's draft, saying so.
+        defer list::free{ list = &held }
+        let draft = find_draft{ &app, thread } ifnull {
+            let mut gone = held_pictures
+            for &a in list::items{ list = gone } { release_attachment{ &app, &a } }
+            list::free{ list = &gone }
+            return
+        }
+        put_back_message{ &app, draft, text = list::items{ list = held }, pictures = &held_pictures }
+        draft.notes.len = 0
+        add_draft_note{ draft, note = AttachNote::not_sent, name = why }
+    }
+
+    // Whether `thread` has a draft already (find_draft makes one).
+    fn find_existing_draft { app: App, thread: ThreadRef } -> ?usize {
+        for d at k in list::items{ list = app.drafts } { if not d.fresh and d.thread == thread { return k } }
+        return null
+    }
+
+    // New tab `tab` closed: its draft kept as its project's new-thread draft (joined to one kept
+    // already where the two make one message within its limits, else kept on its own) where it
+    // holds anything, else gone. Its request, if one waits, goes on (`closed`).
+    fn close_new_tab { mut app: App, tab: u64 } {
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        n.closed = true
+        let project = n.project
+        let mut at: ?usize = null
+        for d at k in list::items{ list = app.drafts } { if d.fresh and d.tab == tab { at = k } }
+        let k = at ifnull { return }
+        app.drafts_dirty = true
+        let items = list::items{ list = app.drafts }
+        let mine = items[k]
+        let mut kept: ?usize = null
+        for d at j in items { if j != k and d.fresh and d.tab == 0 and d.thread.server == project.server and d.project == project.id and can_join{ draft = d, j = measure_joining{ text = mine.edit.bytes.len, pictures = mine.attachments } } { kept = j } }
+        if has_draft{ d = mine } and kept == null {
+            items[k].tab = 0
+            return
+        }
+        let mut gone = items[k]
+        items[k] = items[items.len - 1]
+        app.drafts.len = app.drafts.len - 1
+        if has_draft{ d = gone } {
+            if let into = find_joinable_draft{ &app, project, j = measure_joining{ text = gone.edit.bytes.len, pictures = gone.attachments } } {
+                put_back_message{ &app, draft = into, text = ui::get_edit_text{ edit = gone.edit }, pictures = &gone.attachments }
+                gone.attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }
+            }
+        }
+        free_draft{ &app, draft = &gone }
+    }
+
+    // A draft freed, its pictures' textures kept for the next frame to give back.
+    fn free_draft { mut app: App, mut draft: Draft } {
+        ui::free_text_edit{ edit = &draft.edit }
+        free_draft_pictures{ &app, draft = &draft }
+        list::free{ list = &draft.kept }
+        list::free{ list = &draft.offered }
+    }
+
+    // New tab `tab` taken away, what it holds freed.
+    fn drop_new_tab { mut app: App, tab: u64 } {
+        let items = list::items{ list = app.new_tabs }
+        for n at k in items {
+            if n.tab != tab { continue }
+            let mut gone = items[k]
+            for &a in list::items{ list = gone.held_pictures } { release_attachment{ &app, &a } }
+            list::free{ list = &gone.held_pictures }
+            list::free{ list = &gone.held }
+            list::free{ list = &gone.why }
+            for j in k + 1..items.len { items[j - 1] = items[j] }
+            app.new_tabs.len = app.new_tabs.len - 1
+            return
+        }
+    }
+
+    // Whether the server's question `q` is that of a new tab's request whose tab is open: the tab
+    // asks it, not the question dialog.
+    fn is_new_tab_question { app: App, server: u32, q: client::Question } -> bool {
+        if q.ask == client::Ask::none or q.pending.asked != client::Asked::new_thread { return false }
+        for n in list::items{ list = app.new_tabs } { if n.request != 0 and n.server == server and n.request == q.pending.request and not n.closed { return true } }
+        return false
+    }
+
+    // A question about a new tab's request answered (in the tab or the question dialog): a yes
+    // sent it again as a new request, which the tab follows; a no ends it, the message back.
+    fn note_new_tab_answer { mut app: App, server: u32, q: client::Question, yes: bool } {
+        if q.pending.asked != client::Asked::new_thread { return }
+        let mut tab: u64 = 0
+        for n in list::items{ list = app.new_tabs } { if n.request != 0 and n.server == server and n.request == q.pending.request { tab = n.tab } }
+        if tab == 0 { return }
+        if not yes {
+            end_new_request{ &app, tab, why = "" }
+            return
+        }
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        n.request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::new_thread }.request
+    }
+
+    // ---- sending
+
+    // New tab `tab`'s message asked of the server as a new thread's first: its text and pictures
+    // held in the tab, out of the draft (Ctrl+Z brings the text back), until the thread comes or
+    // the request ends. The text is copied whole before anything is asked or cleared: without the
+    // memory for it, nothing is asked and the draft stays, saying so.
+    fn send_new_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
+        let lang = l10n::Lang{ .. }
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        if n.request != 0 { return }
+        let project = n.project
+        n.agent = normalize_new_agent{ app, server = project.server, a = n.agent }
+        let a = n.agent
+        let branch = trim{ text = n.branch[..n.branch_len] }
+        let mut base: [256]u8 = [0; 256]
+        let base_len = copy_setting{ into = base[..], text = branch }
+        let role: ?u64 = if find_live_role{ app, project, role = a.role } != null { a.role } else { null }
+        let effort: []u8 = a.effort[..a.effort_len]
+        let draft = find_tab_draft{ &app, tab } ifnull { return }
+        let text = trim{ text = ui::get_edit_text{ edit = draft.edit } }
+        let mut held = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+        push_bytes{ list = &held, bytes = text }
+        if held.len != text.len {
+            list::free{ list = &held }
+            draft.notes.len = 0
+            add_draft_note{ draft, note = AttachNote::not_sent, name = tr::composer_not_sent_memory{ lang } }
+            return
+        }
+        client::ask_new_thread_with{ client = find_client{ &app, server = project.server }, &mailbox, &mem, project = project.id, agent = a.program, base = if base_len > 0 { base[..base_len] } else { null }, role, new_role = null, tag = 0,
+            mode = a.mode, model = trim{ text = a.model[..a.model_len] }, effort, name = null } iferr {
+            list::free{ list = &held }
+            return
+        }
+        let request = client::get_answer{ client = get_client{ app, server = project.server }, asked = client::Asked::new_thread }.request
+        let draft2 = find_tab_draft{ &app, tab } ifnull {
+            list::free{ list = &held }
+            return
+        }
+        let pictures = draft2.attachments
+        draft2.attachments = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }
+        draft2.viewing = NO_VIEW
+        ui::set_edit_text{ edit = &draft2.edit, text = "" } iferr {}
+        draft2.notes.len = 0
+        app.drafts_dirty = true
+        let m = find_new_tab{ &app, tab } ifnull { return }
+        m.request = request
+        m.server = project.server
+        list::clear{ list = &m.why }
+        list::free{ list = &m.held }
+        for &x in list::items{ list = m.held_pictures } { release_attachment{ &app, a = &x } }
+        list::free{ list = &m.held_pictures }
+        m.held = held
+        m.held_pictures = pictures
+    }
+
+    // ---- the tab
+
+    // The tab's label in its strip.
+    fn get_new_tab_label { lang: l10n::Lang } -> []u8 { return tr::thread_untitled{ lang } }
+
+    // A new-thread tab: the bar of a server that can't be reached, its header, the body (where the
+    // transcript would be), the composer.
+    fn show_new_tab_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        // A project that went: its server's first (never another server's: what is typed goes
+        // only where it was written for).
+        if n.request == 0 and find_project_of{ app, project = n.project } == null {
+            if let p = find_server_project{ app, server = n.project.server } { set_new_tab_project{ &app, tab, project = p } }
+        }
+        let m = find_new_tab{ &app, tab } ifnull { return }
+        let server = m.project.server
+        // Files dropped on the tab: pictures for its composer.
+        let pane_id = ui::make_id{ ui, name = "thread-pane" }
+        let target = ui::accept_file_drop{ &ui, id = pane_id }
+        if let d = target.drop {
+            app.dropped.len = 0
+            app.dropped_thread = ThreadRef{ .. }
+            app.dropped_tab = tab
+            for i in 0..d.count {
+                push_bytes{ list = &app.dropped, bytes = ui::get_drop_path{ drop = d, index = i } }
+                list::push{ list = &app.dropped, item = 0 } iferr {}
+            }
+        }
+        let pane = ui::begin_column{ &ui, opts = ui::Opts{ id = "thread-pane", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        if is_server_live{ app, server } { _ = show_link_bar{ &ui, &app, &mailbox, server } }
+        show_new_tab_head{ &ui, &app, tab }
+        show_new_tab_body{ &ui, &app, &mailbox, &mem, tab }
+        show_new_composer{ &ui, &app, &mailbox, &mem, tab }
+        ui::end{ &ui, scope = pane }
+    }
+
+    // The first project of `server`, while it is live.
+    fn find_server_project { app: App, server: u32 } -> ?ProjectRef {
+        if not is_server_live{ app, server } { return null }
+        let projects = list::items{ list = get_client{ app, server }.projects }
+        if projects.len == 0 { return null }
+        return ProjectRef{ server, id = projects[0].id }
+    }
+
+    // `server` removed (Remove from this app…): its new-thread tabs closed, their requests and
+    // messages forgotten, and its new-thread drafts with them, never another server's.
+    fn forget_server_new_tabs { mut app: App, server: u32 } {
+        let mut i: usize = 0
+        while i < app.new_tabs.len {
+            let n = list::items{ list = app.new_tabs }[i]
+            if n.project.server != server and not (n.request != 0 and n.server == server) {
+                i = i + 1
+                continue
+            }
+            _ = ui::close_dock_tab{ layout = &app.layouts.layout, tab = n.tab }
+            drop_new_tab{ &app, tab = n.tab }
+        }
+        let mut k: usize = 0
+        while k < app.drafts.len {
+            let d = list::items{ list = app.drafts }[k]
+            if not d.fresh or d.thread.server != server {
+                k = k + 1
+                continue
+            }
+            let items = list::items{ list = app.drafts }
+            let mut gone = items[k]
+            items[k] = items[items.len - 1]
+            app.drafts.len = app.drafts.len - 1
+            free_draft{ &app, draft = &gone }
+        }
+        settle_thread_groups{ layout = &app.layouts.layout }
+        app.drafts_dirty = true
+    }
+
+    // The first project of the first live server that has one.
+    fn find_first_project { app: App } -> ?ProjectRef {
+        for s at k in list::items{ list = app.servers } {
+            if s.gone { continue }
+            let projects = list::items{ list = s.client.projects }
+            if projects.len > 0 { return ProjectRef{ server = @as(u32, k), id = projects[0].id } }
+        }
+        return null
+    }
+
+    // New tab `tab`'s project changed: its branch typed goes (a project's own), its agent is that
+    // project's last, its draft goes with the tab.
+    fn set_new_tab_project { mut app: App, tab: u64, project: ProjectRef } {
+        let agent = normalize_new_agent{ app, server = project.server, a = get_new_agent_default{ app, project } }
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        if n.project == project { return }
+        n.project = project
+        n.branch_len = 0
+        n.agent = agent
+        list::clear{ list = &n.why }
+        if let d = find_tab_draft{ &app, tab } {
+            d.thread = ThreadRef{ server = project.server, id = 0 }
+            d.project = project.id
+            app.drafts_dirty = true
+        }
+    }
+
+    // The header, as a thread's is high: "New thread"; then the project's menu and the branch.
+    fn show_new_tab_head { mut ui: ui::Ui, mut app: App, tab: u64 } {
+        let t = ui.theme
         let lang = ui.lang
-        follow_new_thread{ &ui, &app, &mailbox, &mem }
-        let was_open = app.new_thread.open
-        let d = ui::begin_dialog{ &ui, title = tr::new_thread_title{ lang }, open = &app.new_thread.open, opts = ui::Opts{ id = "new thread dialog", box = get_dialog_box{ width = 680.0 }, .. } }
-        let server = app.new_thread.project.server
-        let q = client::find_question{ client = get_client{ app, server }, request = app.new_thread.request }
-        let asking = is_new_thread_question{ app, server, q }
-        if d.open {
-            let n = &app.new_thread
-            let waiting = n.request != 0 and not asking
-            // The server (with several), the project and the branch.
-            let mut servers: [SERVERS_MOST]u32
-            let server_count = list_servers{ app = app, into = &servers }
-            let mut server_names: [SERVERS_MOST][]u8
-            let mut server_at: i32 = 0
-            for k in 0..server_count {
-                server_names[k] = get_server_name{ app = app, server = servers[k], lang }
-                if servers[k] == n.project.server { server_at = @as(i32, k) }
-            }
-            let mut projects = list::new(ProjectRef){ realloc = heap::alloc, heap = app.heap }
-            defer list::free{ list = &projects }
-            list_server_projects{ app = app, server = n.project.server, into = &projects }
-            let places = list::items{ list = projects }
-            let mut names = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
-            defer list::free{ list = &names }
-            let mut at: i32 = 0
-            let mut exists = false
-            for p at i in places {
-                let path: []u8 = if let pr = find_project_of{ app = app, project = p } { list::items{ list = pr.path } } else { "" }
-                list::push{ list = &names, item = get_project_name{ path } } iferr {}
-                if p == n.project {
-                    at = @as(i32, i)
-                    exists = true
-                }
-            }
-            // A project that isn't the server's (none was, or it went): its first, once it has one.
-            // Start stays off while the dialog has none.
-            if not exists and places.len > 0 and not waiting and not asking {
-                set_thread_project{ d = n, app = app, project = places[0] }
-                exists = true
-            }
-            let mut entered = false
-            let fixed = not waiting and not asking
-            let third = ui::take{ part = 1.0 / 3.0 }
-            let half = ui::take{ part = 0.5 }
-            {
-                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
-                if server_count > 1 {
-                    let field = begin_field{ &ui, label = tr::add_project_server{ lang }, width = third }
-                    let before = server_at
-                    _ = ui::add_combo{ &ui, label = "thread server", value = &server_at, items = server_names[..server_count], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = fixed, .. } }
-                    if server_at != before and @as(usize, server_at) < server_count {
-                        // Another server: its first project (none: Start off until it has one).
-                        let to = servers[@as(usize, server_at)]
-                        let first = list::items{ list = get_client{ app = app, server = to }.projects }
-                        set_thread_project{ d = n, app = app, project = ProjectRef{ server = to, id = if first.len > 0 { first[0].id } else { 0 } } }
-                        exists = first.len > 0
-                    }
-                    ui::end{ &ui, scope = field }
-                }
-                let field = begin_field{ &ui, label = tr::new_thread_project{ lang }, width = if server_count > 1 { third } else { half } }
-                let before = at
-                _ = ui::add_combo{ &ui, label = "thread project", value = &at, items = list::items{ list = names }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = fixed and places.len > 0, .. } }
-                if at != before and @as(usize, at) < places.len { set_thread_project{ d = n, app = app, project = places[@as(usize, at)] } }
-                ui::end{ &ui, scope = field }
-                let branch_field = begin_field{ &ui, label = tr::new_thread_branch{ lang }, width = if server_count > 1 { third } else { half } }
-                let mut branch = ui::TextBuf{ bytes = n.branch[..], len = n.branch_len }
-                entered = ui::add_text_field{ &ui, label = "thread branch", text = &branch, rules = ui::TextRules{ hint = tr::new_thread_branch_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = fixed, tip = tr::new_thread_branch_tip{ lang }, .. } }
-                n.branch_len = branch.len
-                ui::end{ &ui, scope = branch_field }
+        let head = ui::begin_column{ &ui, opts = ui::Opts{ id = "thread head", box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 10.0 }, gap = 8.0,
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height - 2.0 }, gap = 10.0, align_y = ui::Align::center, .. }, .. } }
+            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+            ui::add_text{ &ui, text = tr::thread_untitled{ lang }, style = ui::TextStyle{ font = bold, size = t.font_size + 2.0, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = row }
+        }
+        {
+            // As high as a thread's row of agent chips, so the body starts where its transcript does.
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height - 4.0 }, gap = 6.0, align_y = ui::Align::center, clip = true, .. }, .. } }
+            let n = find_new_tab{ &app, tab } ifnull {
                 ui::end{ &ui, scope = row }
+                ui::end{ &ui, scope = head }
+                return
             }
-            // The first message, which has the keys as the dialog opens.
-            let message_id = ui::make_id{ ui, name = "first message" }
-            if n.focus {
-                ui::set_focus{ &ui, id = message_id }
-                n.focus = false
+            let fixed = n.request == 0
+            let small = t.font_size * 0.85
+            ui::add_text{ &ui, text = tr::new_tab_project{ lang }, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+            show_project_menu{ &ui, &app, tab, enabled = fixed }
+            ui::add_text{ &ui, text = tr::new_tab_branch{ lang }, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ padding = ui::Insets{ left = 8.0, .. }, .. } }
+            let m = find_new_tab{ &app, tab } ifnull {
+                ui::end{ &ui, scope = row }
+                ui::end{ &ui, scope = head }
+                return
             }
-            let e = ui::add_text_editor{ &ui, label = "first message", edit = &n.message, rules = ui::EditorRules{ hint = tr::new_thread_message_hint{ lang }, min_lines = FIRST_LINES, max_lines = FIRST_LINES, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, read_only = waiting or asking, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-            // The agent.
-            let server_now = n.project.server
+            let mut branch = ui::TextBuf{ bytes = m.branch[..], len = m.branch_len }
+            _ = ui::add_text_field{ &ui, label = "branch", text = &branch, rules = ui::TextRules{ hint = tr::new_tab_branch_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 200.0 }, height = ui::fix{ size = t.control_height - 4.0 }, .. }, enabled = fixed, tip = tr::new_tab_branch_tip{ lang }, .. } }
+            m.branch_len = branch.len
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = head }
+    }
+
+    // The project's menu: the projects of every server not removed, under its name while the app
+    // has several, each by its server and id; the one picked checked.
+    fn show_project_menu { mut ui: ui::Ui, mut app: App, tab: u64, enabled: bool } {
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let now = n.project
+        let name: []u8 = if let p = find_project_of{ app, project = now } { get_project_name{ path = list::items{ list = p.path } } } else { tr::new_tab_no_project{ lang } }
+        let tip: []u8 = if let p = find_project_of{ app, project = now } { list::items{ list = p.path } } else { "" }
+        let open = add_menu_button{ &ui, name = "project", label = name, icon = ui::lucide::folder_git_2, tip, enabled, most = 220.0 }
+        let menu = ui::begin_button_menu{ &ui, id = "project menu", anchor = ui::make_id{ ui, name = "project" }, open, opts = ui::Opts{ .. } }
+        let mut picked: ?ProjectRef = null
+        if menu.open {
+            let several = count_servers{ app } > 1
+            for s at k in list::items{ list = app.servers } {
+                if s.gone { continue }
+                let server = @as(u32, k)
+                let scope = ui::push_key{ &ui, key = @as(u64, server) }
+                if several {
+                    let heading = get_server_name{ app, server, lang }
+                    _ = ui::add_menu_item{ &ui, label = heading, opts = ui::Opts{ id = "server", icon = ui::lucide::server, enabled = false, .. } }
+                }
+                for p in list::items{ list = s.client.projects } {
+                    let inner = ui::push_key{ &ui, key = @as(u64, p.id) }
+                    let at = ProjectRef{ server, id = p.id }
+                    if ui::add_menu_item{ &ui, label = get_project_name{ path = list::items{ list = p.path } }, opts = ui::Opts{ id = "project item", icon = if at == now { ui::lucide::check } else { null }, tip = list::items{ list = p.path }, .. } } { picked = at }
+                    ui::end{ &ui, scope = inner }
+                }
+                ui::end{ &ui, scope }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+        if let p = picked { set_new_tab_project{ &app, tab, project = p } }
+    }
+
+    // Where the transcript would be: the quiet line, or the message sent and how the request
+    // stands; the question card, or the refusal card.
+    fn show_new_tab_body { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let waiting = n.request != 0
+        let server = n.server
+        let q = if waiting { client::find_question{ client = get_client{ app, server }, request = n.request } } else { client::Question{ .. } }
+        let asking = waiting and q.ask != client::Ask::none
+        let outer = ui::begin_column{ &ui, opts = ui::Opts{ id = "new thread body", box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 20.0 }, align_x = ui::Align::center, clip = true, .. }, .. } }
+        // The card has its room below whatever the message takes: the message scrolls.
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, height = ui::GROW, gap = 12.0, .. }, .. } }
+        let project_name: []u8 = if let p = find_project_of{ app, project = n.project } { get_project_name{ path = list::items{ list = p.path } } } else { "" }
+        if waiting {
+            ui::write_fmt{ &ui, text = tr::new_tab_starting{ lang, project = project_name, _ } }
+            let said = ui::take_text{ &ui }
+            show_first_pending{ &ui, heap = app.heap, text = list::items{ list = n.held }, pictures = &n.held_pictures, said = if asking { "" } else { said } }
+        } else {
+            ui::add_text{ &ui, text = tr::new_tab_empty{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        let m = find_new_tab{ &app, tab } ifnull {
+            ui::end{ &ui, scope = col }
+            ui::end{ &ui, scope = outer }
+            return
+        }
+        if asking {
+            let card = begin_new_card{ &ui, fill = ui::get_warning_surface{ theme = t } }
+            match q.ask {
+                pool_full => { ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project = project_name, most = @as(i64, q.most), _ } } }
+                else => { ui::write_fmt{ &ui, text = @fmt("{}", q.why[..q.why_len]) } }
+            }
+            let text = ui::take_text{ &ui }
+            ui::add_text{ &ui, text, style = ui::TextStyle{ wrap = true, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+            let buttons = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, .. }, .. } }
+            ui::add_spacer{ &ui }
+            let no = add_fixed_button{ &ui, label = tr::question_not_now{ lang }, id = "not now", enabled = true }
+            let yes = add_fixed_button{ &ui, label = tr::question_make_slot{ lang }, id = "make slot", enabled = has_link{ app, server } }
+            ui::end{ &ui, scope = buttons }
+            ui::end{ &ui, scope = card }
+            if no or yes {
+                client::answer_request_question{ client = find_client{ &app, server }, &mailbox, &mem, request = q.pending.request, yes } iferr {}
+                note_new_tab_answer{ &app, server, q, yes }
+            }
+        } else if not waiting and m.why.len > 0 {
+            let card = begin_new_card{ &ui, fill = ui::get_danger_surface{ theme = t } }
+            ui::add_text{ &ui, text = tr::new_tab_refused{ lang }, style = ui::TextStyle{ color = t.danger, font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = list::items{ list = m.why }, style = ui::TextStyle{ wrap = true, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+            ui::end{ &ui, scope = card }
+        }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = outer }
+    }
+
+    // A card of the body, NEW_CARD_HEIGHT high whatever it says.
+    fn begin_new_card { mut ui: ui::Ui, fill: ui::Color } -> ui::Scope {
+        let t = ui.theme
+        return ui::begin_column{ &ui, opts = ui::Opts{ id = "new thread card", box = ui::Box{ width = ui::GROW, height = ui::fix{ size = NEW_CARD_HEIGHT }, padding = ui::inset{ by = 12.0 }, gap = 8.0, fill, radius = ui::round{ radius = t.radius * 2.0 }, .. }, .. } }
+    }
+
+    // A thread's first message before the server has it, as yours shows in a transcript: its
+    // bubble on the right ("You", its text, its pictures), and under it `said` (none: empty); in a
+    // region that scrolls, taking what room its column leaves (a card below keeps its own).
+    fn show_first_pending { mut ui: ui::Ui, heap: *mut heap::Heap, text: []u8, mut pictures: list::List(Attachment, heap::Heap), said: []u8 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let area = ui::begin_scroll{ &ui, id = "first message area", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        let small = t.font_size * 0.8
+        let width = get_bubble_width{ &ui, text, label = tr::entry_you{ lang }, label_size = small, pictures = pictures.len, room = READING_MOST }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "first message", box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let bubble = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::fix{ size = width }, padding = ui::Insets{ left = 12.0, right = 12.0, top = 8.0, bottom = 10.0 }, gap = 4.0, fill = ui::get_info_surface{ theme = t }, radius = ui::round{ radius = 10.0 }, ..
+        }, .. } }
+        ui::add_text{ &ui, text = tr::entry_you{ lang }, style = ui::TextStyle{ color = t.info, size = small, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if pictures.len > 0 {
+            let strip = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = t.gap, .. }, .. } }
+            for i in 0..pictures.len {
+                let scope = ui::push_key{ &ui, key = @as(u64, i) }
+                let a = &list::items{ list = pictures }[i]
+                _ = ui_pic::add_thumbnail{ &ui, heap, pic = &a.pic, label = "sent picture", side = ATTACH_SIDE, opts = ui::Opts{ .. } }
+                ui::end{ &ui, scope }
+            }
+            ui::end{ &ui, scope = strip }
+        }
+        ui::end{ &ui, scope = bubble }
+        ui::end{ &ui, scope = row }
+        let state = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.4 }, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        ui::add_spacer{ &ui }
+        ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = state }
+        ui::end{ &ui, scope = area }
+    }
+
+    // ---- its composer
+
+    // The new tab's composer, a thread's frame of three rows as high: who starts the thread and
+    // its model, effort and mode (in one settings menu where the row is short); the editor; the
+    // status row (the connection's trouble, the pictures, notes, that `@` has no list yet) and
+    // Send, off while the request waits, the server can't be reached or nothing is written.
+    fn show_new_composer { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, tab: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let edge = if ui::is_dragging_files{ ui } { t.accent } else { t.border }
+        let foot = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 12.0 }, gap = 0.0,
+            align_x = ui::Align::center, border = ui::color_sides{ color = edge }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
+        if find_tab_draft{ &app, tab } == null { claim_new_draft{ &app, tab, project = if let x = find_new_tab{ &app, tab } { x.project } else { ProjectRef{ .. } } } }
+        let n = find_new_tab{ &app, tab } ifnull {
+            ui::end{ &ui, scope = foot }
+            return
+        }
+        let project = n.project
+        let server = project.server
+        let waiting = n.request != 0
+        // A role deleted since it was picked: plain, with what it filled in.
+        if n.agent.role != 0 and find_live_role{ app, project, role = n.agent.role } == null and get_client{ app, server }.roles.len > 0 { n.agent.role = 0 }
+        n.agent = normalize_new_agent{ app, server, a = n.agent }
+        let a = n.agent
+        let who = get_new_agent_label{ &ui, app, project, a }
+        let frame = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, gap = 6.0, fill = t.surface,
+            border = ui::color_sides{ color = ui::get_border_strong{ theme = t } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 8.0 }, ..
+        }, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "composer top", box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            let collapse = is_new_row_short{ &ui, who, a }
+            show_new_agent_picker{ &ui, &app, tab, who, enabled = not waiting }
+            ui::add_spacer{ &ui }
+            if collapse {
+                show_new_settings_menu{ &ui, &app, tab, enabled = not waiting }
+            } else {
+                show_new_model_picker{ &ui, &app, tab, enabled = not waiting }
+                show_new_effort_picker{ &ui, &app, tab, enabled = not waiting }
+                show_new_mode_picker{ &ui, &app, tab, enabled = not waiting }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        let draft = find_tab_draft{ &app, tab } ifnull {
+            ui::end{ &ui, scope = frame }
+            ui::end{ &ui, scope = foot }
+            return
+        }
+        let editor = ui::make_id{ ui, name = "message" }
+        if let x = find_new_tab{ &app, tab } {
+            if x.focus {
+                x.focus = false
+                ui::set_focus{ &ui, id = editor }
+            }
+        }
+        ui::write_fmt{ &ui, text = tr::new_tab_hint{ lang, who, _ } }
+        let hint = ui::take_text{ &ui }
+        let rules = ui::EditorRules{ hint, min_lines = COMPOSER_LINES, max_lines = COMPOSER_LINES, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, images = true, .. }
+        let before = draft.edit.version
+        let e = ui::add_text_editor{ &ui, label = "message", edit = &draft.edit, rules, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::new_tab_tooltip{ lang }, .. } }
+        if draft.edit.version != before { app.drafts_dirty = true }
+        if e.image {
+            if let p = ui::take_paste_image{ &ui } {
+                let note = add_attachment{ draft, heap = app.heap, bytes = p.bytes, kind = if p.dib { image::Kind::dib } else { image::Kind::unknown }, name = tr::attach_pasted{ lang } }
+                draft.notes.len = 0
+                add_draft_note{ draft, note, name = tr::attach_pasted{ lang } }
+                app.drafts_dirty = true
+            }
+        }
+        let text_now: []u8 = ui::get_edit_text{ edit = draft.edit }
+        let at_word = find_at_word{ text = text_now, caret = draft.edit.caret } != null
+        let empty = trim{ text = text_now }.len == 0 and draft.attachments.len == 0
+        // Escape in an empty one closes it.
+        let mut close = false
+        if empty and not waiting and ui::is_focused{ ui, id = editor } and ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } { close = true }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            let live = is_server_live{ app, server }
+            let linked = has_link{ app, server }
+            if live and not linked { show_link_trouble{ &ui, app, server } }
+            let said = show_attachment_chips{ &ui, &app, draft }
+            let notes = show_draft_notes{ &ui, draft = draft.* }
+            if at_word and not said and not notes { add_status_text{ &ui, name = "no files", text = tr::new_tab_no_files{ lang }, color = t.text_muted, tip = tr::new_tab_no_files_tip{ lang } } }
+            ui::add_spacer{ &ui }
+            let wrote = trim{ text = ui::get_edit_text{ edit = draft.edit } }.len > 0
+            let has_project = find_project_of{ app, project } != null
+            let can = wrote and not waiting and linked and has_project and is_setting_text{ text = trim{ text = a.model[..a.model_len] } }
+            let send = ui::add_button{ &ui, label = tr::composer_send{ lang }, opts = ui::Opts{ id = "send", icon = ui::lucide::send_horizontal, enabled = can, tip = tr::new_tab_send_tip{ lang }, .. } }
+            ui::end{ &ui, scope = row }
+            if (e.submitted or send) and can { send_new_thread{ &app, &mailbox, &mem, tab } }
+        }
+        ui::end{ &ui, scope = frame }
+        if let d = find_tab_draft{ &app, tab } { show_attachment_view{ &ui, &app, draft = d } }
+        ui::end{ &ui, scope = foot }
+        if close {
+            _ = ui::close_dock_tab{ layout = &app.layouts.layout, tab }
+            note_layout_moved{ &app }
+        }
+    }
+
+    // Whether the top row is too short for the agent and the three pickers (as the last frame
+    // laid it out): they go in one settings menu then.
+    fn is_new_row_short { mut ui: ui::Ui, who: []u8, a: NewAgent } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let width = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "composer top" } } { @as(f32, r.w) / ui::get_scale{ ui } - ROW_SPARE } else { 0.0 }
+        if width <= 0.0 { return false }
+        let gap: f32 = 6.0
+        let picker = 8.0 + 6.0 + measure_words{ &ui, text = tr::composer_to{ lang }, size = t.font_size * 0.85 } + 8.0 + t.font_size * 0.8 + 3.0 * gap + 2.0
+        let who_w = @min(measure_words{ &ui, text = who, size = t.font_size * 0.9 }, WHO_MOST)
+        let model: []u8 = a.model[..a.model_len]
+        let effort: []u8 = a.effort[..a.effort_len]
+        let mut menus = measure_menu_button{ &ui, label = if model.len > 0 { model } else { tr::composer_model_own{ lang } }, most = 140.0 } + gap
+        menus = menus + measure_menu_button{ &ui, label = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }, most = 120.0 } + gap
+        menus = menus + measure_menu_button{ &ui, label = get_new_mode_label{ &ui, mode = a.mode }, most = 120.0 } + gap
+        return picker + who_w + gap + menus > width
+    }
+
+    // The mode's words on its picker: the mode's name, or Default mode.
+    fn get_new_mode_label { mut ui: ui::Ui, mode: ?proto::Mode } -> []u8 {
+        if let m = mode { return get_mode_name{ &ui, mode = m } }
+        return tr::new_tab_mode_default{ lang = ui.lang }
+    }
+
+    // Who starts the thread, "To: ● Builder ▾": a menu of the project's saved roles (each with what
+    // it suggests; picked, its suggestions fill the model, effort and mode), then Claude and Codex.
+    fn show_new_agent_picker { mut ui: ui::Ui, mut app: App, tab: u64, who: []u8, enabled: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let project = n.project
+        let now = n.agent
+        let id = ui::make_id{ ui, name = "agent" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let mark = get_agent_mark{ theme = t, number = 1 }
+        let fill = if enabled and it.hovered { ui::get_control_hovered{ theme = t } } else { ui::get_mark_fill{ theme = t, mark } }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 8.0, right = 6.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = ui::get_mark_border{ theme = t, mark } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        ui::add_text{ &ui, text = tr::composer_to{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        add_dot{ &ui, color = mark.color }
+        ui::add_text{ &ui, text = who, style = ui::TextStyle{ color = get_agent_color{ theme = t, number = 1 }, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = WHO_MOST, .. }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::chevron_down, size = t.font_size * 0.8, color = t.text_muted }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::combo, label = "agent", value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::new_tab_agent_tooltip{ lang } }
+        let open = enabled and (it.clicked or ui::take_activation{ &ui, it })
+        let menu = ui::begin_button_menu{ &ui, id = "new agents", anchor = id, open, opts = ui::Opts{ .. } }
+        let mut picked: ?NewAgent = null
+        if menu.open {
             let mut roles = list::new(client::Role){ realloc = heap::alloc, heap = app.heap }
             defer list::free{ list = &roles }
-            list_live_roles{ app = app, server = server_now, project = n.project.id, into = &roles }
-            let live = list::items{ list = roles }
-            let keys = show_agent_fields{ &ui, app = app, f = &n.fields, roles = live, look = AgentLook{ server = server_now, box = NEW_THREAD_BOX, lines = 4, plain = tr::new_thread_plain_box{ lang }, named = false, enabled = not waiting and not asking } }
-            // The status line.
-            let project_name = if let pr = find_project_of{ app = app, project = n.project } { get_project_name{ path = list::items{ list = pr.path } } } else { "" }
-            let problem = find_new_thread_problem{ app = app, lang, roles = live.len }
-            let answer = client::get_answer{ client = get_client{ app, server = server_now }, asked = client::Asked::new_thread }
-            let refused: []u8 = if n.refused != 0 and answer.request == n.refused { list::items{ list = answer.error } } else { "" }
-            let linked = has_link{ app, server = server_now }
-            let typed = trim{ text = n.branch[..n.branch_len] }
-            let mut status: []u8 = ""
-            let mut tone = Tone::hint
-            if asking {
-                ui::write_fmt{ &ui, text = tr::question_pool_full{ lang, slots = @as(i64, q.slots), project = project_name, most = @as(i64, q.most), _ } }
-                status = ui::take_text{ &ui }
-                tone = Tone::ask
-            } else if waiting {
-                ui::write_fmt{ &ui, text = tr::new_thread_starting{ lang, project = project_name, _ } }
-                status = ui::take_text{ &ui }
-                tone = Tone::busy
-            } else if not linked {
-                ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app = app, server = server_now, lang }, _ } }
-                status = ui::take_text{ &ui }
-                tone = Tone::bad
-            } else if problem.text.len > 0 and (problem.bad or refused.len == 0) {
-                status = problem.text
-                tone = if problem.bad { Tone::bad } else { Tone::hint }
-            } else if refused.len > 0 {
-                status = refused
-                tone = Tone::bad
-            } else {
-                let from = if typed.len > 0 { typed } else { tr::new_thread_its_branch{ lang } }
-                ui::write_fmt{ &ui, text = tr::new_thread_hint{ lang, project = project_name, branch = from, _ } }
-                status = ui::take_text{ &ui }
+            list_live_roles{ app, server = project.server, project = project.id, into = &roles }
+            for r in list::items{ list = roles } {
+                let scope = ui::push_key{ &ui, key = r.id }
+                ui::write_fmt{ &ui, text = tr::new_tab_role_item{ lang, role = list::items{ list = r.latest.name }, says = write_role_suggestion{ &ui, r }, _ } }
+                let label = ui::take_text{ &ui }
+                if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "role item", icon = if now.role == r.id { ui::lucide::check } else { ui::lucide::user }, .. } } { picked = make_role_agent{ r } }
+                ui::end{ &ui, scope }
             }
-            add_form_status{ &ui, id = "new thread status", text = status, tone, lines = 2 }
-            // The buttons.
-            let go_labels: [3][]u8 = [tr::new_thread_start{ lang }, tr::new_thread_starting_button{ lang }, tr::question_make_slot{ lang }]
-            let width = measure_form_button{ &ui, labels = go_labels[..] }
-            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
-            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
-            let can = if asking { linked } else { not waiting and linked and exists and problem.text.len == 0 }
-            let buttons = begin_buttons{ &ui }
-            let cancel = add_cancel_button{ &ui, width = cancel_width }
-            let label = if asking { go_labels[2] } else if waiting { go_labels[1] } else { go_labels[0] }
-            let go = add_go_button{ &ui, label, id = "start thread", width, enabled = can }
-            ui::end{ &ui, scope = buttons }
-            if cancel { n.open = false }
-            if (go or entered or e.submitted or keys.go) and can {
-                if asking {
-                    client::answer_request_question{ client = find_client{ &app, server = server_now }, &mailbox, &mem, request = q.pending.request, yes = true } iferr {}
-                    note_new_thread_answer{ &app, server = server_now, q, yes = true }
-                } else {
-                    send_new_thread{ &app, &mailbox, &mem, live }
+            if roles.len > 0 { ui::add_menu_separator{ &ui } }
+            for program in [proto::Agent::claude, proto::Agent::codex] {
+                ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = if program == proto::Agent::codex { "codex" } else { "claude" }, _ } }
+                let label = ui::take_text{ &ui }
+                let check = now.role == 0 and now.program == program
+                if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = if program == proto::Agent::codex { "plain codex" } else { "plain claude" }, icon = if check { ui::lucide::check } else { null }, .. } } {
+                    // A program picked keeps the mode; its model and effort are its own.
+                    let mut x = NewAgent{ program, .. }
+                    x.mode = now.mode
+                    picked = x
                 }
             }
         }
-        ui::end{ &ui, scope = d }
-        // Closed (Cancel, Escape, its cross) while its question was up: the answer is no, which
-        // sends nothing, so it is taken with the connection lost too.
-        if was_open and not app.new_thread.open and asking {
-            client::answer_request_question{ client = find_client{ &app, server }, &mailbox, &mem, request = q.pending.request, yes = false } iferr {}
-            note_new_thread_answer{ &app, server, q, yes = false }
+        ui::end{ &ui, scope = menu }
+        // Picked: the editor has the keys again.
+        if let x = picked {
+            let n = find_new_tab{ &app, tab } ifnull { return }
+            n.agent = x
+            n.focus = true
         }
     }
 
-    // The dialog's thread asked of the server.
-    fn send_new_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, live: []client::Role } {
-        let n = &app.new_thread
-        let f = n.fields
+    // The model's picker: the model picker's items (model_picker.ctx), the one picked checked, and
+    // Other…, the Other model dialog for this tab.
+    fn show_new_model_picker { mut ui: ui::Ui, mut app: App, tab: u64, enabled: bool } {
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let model: []u8 = n.agent.model[..n.agent.model_len]
+        let open = add_menu_button{ &ui, name = "model", label = if model.len > 0 { model } else { tr::composer_model_own{ lang } }, icon = ui::lucide::cpu, tip = tr::new_tab_model_tooltip{ lang }, enabled, most = 140.0 }
+        let menu = ui::begin_button_menu{ &ui, id = "new model", anchor = ui::make_id{ ui, name = "model" }, open, opts = ui::Opts{ .. } }
+        if menu.open { add_new_model_items{ &ui, &app, tab } }
+        ui::end{ &ui, scope = menu }
+    }
+
+    fn add_new_model_items { mut ui: ui::Ui, mut app: App, tab: u64 } {
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let a = n.agent
         let server = n.project.server
-        // The model and effort always said, "" for Default (send_add_agent).
-        let model = trim{ text = f.model[..f.model_len] }
-        let branch = trim{ text = n.branch[..n.branch_len] }
-        let effort: []u8 = if is_effort_taken{ app = app, server, f } { f.effort[..f.effort_len] } else { "" }
-        let role: ?u64 = if f.kind == ROLE_SAVED and live.len > 0 { live[@as(usize, f.role)].id } else { null }
-        let sentence = trim{ text = ui::get_edit_text{ edit = f.sentence } }
-        let new_role: ?[]u8 = if f.kind == ROLE_NEW { sentence } else { null }
-        client::ask_new_thread_with{ client = find_client{ &app, server }, &mailbox, &mem, project = n.project.id, agent = get_program{ f }, base = if branch.len > 0 { branch } else { null }, role, new_role, tag = n.tag,
-            mode = get_picked_mode{ f }, model, effort, name = null } iferr { return }
-        n.request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::new_thread }.request
-        n.refused = 0
+        let model: []u8 = a.model[..a.model_len]
+        let mut items = make_model_items{ heap = app.heap }
+        defer free_model_items{ &items }
+        list_model_items{ &ui, app, server, program = a.program, model, into = &items } iferr {}
+        let mut chosen: ?usize = null
+        for i in 0..count_model_items{ items } {
+            let m = get_model_id{ items, i }
+            let check: ?ui::Icon = if m == model { ui::lucide::check } else { null }
+            let scope = ui::push_key{ &ui, key = @as(u64, i) }
+            if ui::add_menu_item{ &ui, label = get_model_label{ items, i }, opts = ui::Opts{ id = if i == 0 { "own model" } else { m }, icon = check, .. } } { chosen = i }
+            ui::end{ &ui, scope }
+        }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::model_other{ lang }, opts = ui::Opts{ id = "other model", icon = ui::lucide::pencil, .. } } { open_tab_model_dialog{ &app, tab, model } }
+        if let i = chosen {
+            let m = get_model_id{ items, i }
+            set_new_model{ &app, tab, model = m }
+        }
     }
 
-    // The dialog's request followed, open or not: refused, the line says why; made, its first
-    // message goes to the thread's agent 1 as the composer sends one, and the dialog closes with
-    // its fields cleared.
-    fn follow_new_thread { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-        let n = &app.new_thread
-        if n.request != 0 {
-            let server = n.project.server
-            let c = get_client{ app, server }
-            let answer = client::get_answer{ client = c, asked = client::Asked::new_thread }
-            let q = client::find_question{ client = c, request = n.request }
-            let mine = answer.request == n.request and answer.done
-            if mine and answer.error.len > 0 and not is_new_thread_question{ app, server, q } {
-                // The message takes the keys again (it was held while the server worked).
-                n.refused = n.request
-                n.request = 0
-                n.focus = true
-            }
-            // A server removed: nothing more comes of it.
-            if not is_server_live{ app, server } { n.request = 0 }
+    // The tab's model, by its name ("": Default); its effort stays only where the model takes it.
+    fn set_new_model { mut app: App, tab: u64, model: []u8 } {
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let mut kept: [100]u8 = [0; 100]
+        let k = copy_setting{ into = kept[..], text = model }
+        n.agent.model_len = copy_setting{ into = n.agent.model[..], text = kept[..k] }
+        if not is_new_effort_taken{ app, server = n.project.server, a = n.agent } { n.agent.effort_len = 0 }
+    }
+
+    fn open_tab_model_dialog { mut app: App, tab: u64, model: []u8 } {
+        let d = &app.naming_model
+        d.open = true
+        d.tab = tab
+        d.thread = ThreadRef{ .. }
+        d.agent = 0
+        d.len = copy_setting{ into = d.text[..], text = model }
+    }
+
+    // The effort's picker: Default, then those the model takes.
+    fn show_new_effort_picker { mut ui: ui::Ui, mut app: App, tab: u64, enabled: bool } {
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let effort: []u8 = n.agent.effort[..n.agent.effort_len]
+        let open = add_menu_button{ &ui, name = "effort", label = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }, icon = ui::lucide::gauge, tip = tr::new_tab_effort_tooltip{ lang }, enabled, most = 120.0 }
+        let menu = ui::begin_button_menu{ &ui, id = "new effort", anchor = ui::make_id{ ui, name = "effort" }, open, opts = ui::Opts{ .. } }
+        if menu.open { add_new_effort_items{ &ui, &app, tab } }
+        ui::end{ &ui, scope = menu }
+    }
+
+    fn add_new_effort_items { mut ui: ui::Ui, mut app: App, tab: u64 } {
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let a = n.agent
+        let effort: []u8 = a.effort[..a.effort_len]
+        let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &efforts }
+        list_efforts{ app, server = n.project.server, program = a.program, model = a.model[..a.model_len], into = &efforts } iferr {}
+        let mut chosen: ?usize = null
+        let mut own = false
+        if ui::add_menu_item{ &ui, label = tr::composer_effort_own{ lang }, opts = ui::Opts{ id = "own effort", icon = if effort.len == 0 { ui::lucide::check } else { null }, .. } } { own = true }
+        for e at i in list::items{ list = efforts } {
+            let scope = ui::push_key{ &ui, key = @as(u64, i) }
+            if ui::add_menu_item{ &ui, label = e, opts = ui::Opts{ id = "effort item", icon = if e == effort { ui::lucide::check } else { null }, .. } } { chosen = i }
+            ui::end{ &ui, scope }
         }
-        if n.made.id == 0 { return }
-        let thread = n.made
-        n.made = ThreadRef{ .. }
-        let text = ui::get_edit_text{ edit = n.message }
-        if let draft = find_draft{ &app, thread } {
-            ui::set_edit_text{ edit = &draft.edit, text } iferr {}
-            send_draft{ &ui, &app, &mailbox, &mem, draft, thread, agent = 1 }
+        let m = find_new_tab{ &app, tab } ifnull { return }
+        if own { m.agent.effort_len = 0 }
+        if let i = chosen {
+            let mut kept: [100]u8 = [0; 100]
+            let k = copy_setting{ into = kept[..], text = list::items{ list = efforts }[i] }
+            m.agent.effort_len = copy_setting{ into = m.agent.effort[..], text = kept[..k] }
         }
-        let d = &app.new_thread
-        ui::set_edit_text{ edit = &d.message, text = "" } iferr {}
-        ui::clear_edit_history{ edit = &d.message }
-        clear_agent_fields{ f = &d.fields, kind = ROLE_PLAIN, program = 0 }
-        d.branch_len = 0
-        d.refused = 0
-        d.open = false
+    }
+
+    // The mode's picker: Default (the role's or the project's), then the four modes.
+    fn show_new_mode_picker { mut ui: ui::Ui, mut app: App, tab: u64, enabled: bool } {
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let open = add_menu_button{ &ui, name = "mode", label = get_new_mode_label{ &ui, mode = n.agent.mode }, icon = ui::lucide::shield, tip = tr::new_tab_mode_tooltip{ lang }, enabled, most = 120.0 }
+        let menu = ui::begin_button_menu{ &ui, id = "new mode", anchor = ui::make_id{ ui, name = "mode" }, open, opts = ui::Opts{ .. } }
+        if menu.open { add_new_mode_items{ &ui, &app, tab } }
+        ui::end{ &ui, scope = menu }
+    }
+
+    fn add_new_mode_items { mut ui: ui::Ui, mut app: App, tab: u64 } {
+        let lang = ui.lang
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let now = n.agent.mode
+        let default = ui::add_menu_item{ &ui, label = tr::new_tab_mode_default{ lang }, opts = ui::Opts{ id = "default mode", icon = if now is null { ui::lucide::check } else { null }, tip = tr::new_tab_mode_default_tip{ lang }, .. } }
+        let picked = add_mode_items{ &ui, now = now ifnull proto::Mode::unknown }
+        let m = find_new_tab{ &app, tab } ifnull { return }
+        if default { m.agent.mode = null }
+        if let x = picked { m.agent.mode = x }
+    }
+
+    // The model, effort and mode in one menu, where the top row is short.
+    fn show_new_settings_menu { mut ui: ui::Ui, mut app: App, tab: u64, enabled: bool } {
+        let lang = ui.lang
+        let t = ui.theme
+        let n = find_new_tab{ &app, tab } ifnull { return }
+        let a = n.agent
+        let id = ui::make_id{ ui, name = "settings" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        ui::add_title_button{ &ui, it, icon = ui::lucide::sliders_horizontal, size = t.font_size, side = t.control_height - 4.0, label = "settings", enabled, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::composer_settings_tooltip{ lang } }
+        let open = enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+        let menu = ui::begin_button_menu{ &ui, id = "new settings", anchor = id, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            let model: []u8 = a.model[..a.model_len]
+            ui::write_fmt{ &ui, text = tr::composer_model_menu{ lang, model = if model.len > 0 { model } else { tr::composer_model_own{ lang } }, _ } }
+            let model_label = ui::take_text{ &ui }
+            let m = ui::begin_menu{ &ui, label = model_label, opts = ui::Opts{ id = "model menu", icon = ui::lucide::cpu, .. } }
+            if m.open { add_new_model_items{ &ui, &app, tab } }
+            ui::end{ &ui, scope = m }
+            let effort: []u8 = a.effort[..a.effort_len]
+            ui::write_fmt{ &ui, text = tr::composer_effort_menu{ lang, effort = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }, _ } }
+            let effort_label = ui::take_text{ &ui }
+            let e = ui::begin_menu{ &ui, label = effort_label, opts = ui::Opts{ id = "effort menu", icon = ui::lucide::gauge, .. } }
+            if e.open { add_new_effort_items{ &ui, &app, tab } }
+            ui::end{ &ui, scope = e }
+            ui::write_fmt{ &ui, text = tr::composer_mode_menu{ lang, mode = get_new_mode_label{ &ui, mode = a.mode }, _ } }
+            let mode_label = ui::take_text{ &ui }
+            let md = ui::begin_menu{ &ui, label = mode_label, opts = ui::Opts{ id = "mode menu", icon = ui::lucide::shield, .. } }
+            if md.open { add_new_mode_items{ &ui, &app, tab } }
+            ui::end{ &ui, scope = md }
+        }
+        ui::end{ &ui, scope = menu }
     }
 }

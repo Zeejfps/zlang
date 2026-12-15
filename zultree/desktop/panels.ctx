@@ -489,7 +489,7 @@ namespace desk {
     }
 
     // The menu of a row (app.tree_menu): a thread's Archive… or Unarchive (pool.ctx); a server's
-    // own items (servers.ctx); a project's New thread…, Todos, Roles (each that project's panel,
+    // own items (servers.ctx); a project's New thread, Todos, Roles (each that project's panel,
     // brought forward), Project settings… and Copy path; then for a server's or a project's
     // Fold all, Unfold all and Fold others. `opened`: a row opened it this frame.
     fn show_tree_menu { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, opened: bool } {
@@ -655,8 +655,8 @@ namespace desk {
 
     // A project's row: its chevron, its icon, its name in bold (cut with dots; its path in a
     // tooltip), how many threads it has, and folded, what they are doing ("1 running", "1
-    // approval"); then its new-thread button, whose menu picks the agent: Claude or Codex (M7
-    // brings the full agent picker). Whether the row's menu opened.
+    // approval"); then its new-thread button, which opens a new-thread tab on the project. Whether
+    // the row's menu opened.
     fn show_project_row { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, r: TreeRow, index: u32, top: f32 } -> bool {
         let t = ui.theme
         let lang = ui.lang
@@ -698,7 +698,7 @@ namespace desk {
         ui::end{ &ui, scope = spaced }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
         ui::add_tooltip{ &ui, anchor = id, text = path }
-        // The New thread dialog on this project (its program, role and the rest are picked there).
+        // A new-thread tab on this project (its agent and the rest are picked in its composer).
         if asked { ask_thread_in{ &app, project = ProjectRef{ server = r.server, id = r.project }, group = ui::DOCK_NONE } }
         if touch.it.clicked or touch.key == TreeKey::activate { fold_tree_row{ &app, r, folded = not is_row_folded{ app, r } } }
         if touch.menu { app.tree_menu = r }
@@ -870,6 +870,7 @@ namespace desk {
         if let d = target.drop {
             app.dropped.len = 0
             app.dropped_thread = thread
+            app.dropped_tab = 0
             for i in 0..d.count {
                 push_bytes{ list = &app.dropped, bytes = ui::get_drop_path{ drop = d, index = i } }
                 list::push{ list = &app.dropped, item = 0 } iferr {}
@@ -1022,6 +1023,22 @@ namespace desk {
         let device = get_client{ app, server = thread.server }.device
         let offline = not has_link{ app, server = thread.server }
         let view = find_view{ &app, thread } ifnull { return }
+        // Its first message on its way from a new-thread tab (§6.1), until the transcript has a
+        // message of yours: shown as that tab showed it, whatever else came first (its agent
+        // added).
+        let mut sent: ?usize = null
+        for x at k in list::items{ list = app.sending } { if x.thread == thread and x.first and sent == null { sent = k } }
+        if let k = sent {
+            if not has_your_message{ app, thread } {
+                let outer = ui::begin_column{ &ui, opts = ui::Opts{ id = "new thread body", box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 20.0 }, align_x = ui::Align::center, clip = true, .. }, .. } }
+                let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, height = ui::GROW, gap = 12.0, .. }, .. } }
+                let x = &list::items{ list = app.sending }[k]
+                show_first_pending{ &ui, heap = app.heap, text = list::items{ list = x.text }, pictures = &x.attachments, said = tr::new_tab_sending{ lang } }
+                ui::end{ &ui, scope = col }
+                ui::end{ &ui, scope = outer }
+                return
+            }
+        }
         if entries.len == 0 {
             let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 20.0 }, .. }, .. } }
             ui::add_text{ &ui, text = tr::transcript_empty{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
@@ -1988,7 +2005,7 @@ namespace desk {
 
     // ---- the thread group with no tab
 
-    // "No thread open", and New thread · Ctrl+N, whose thread opens in this group (`group`).
+    // "No thread open", and New thread · Ctrl+N, whose new-thread tab opens in this group (`group`).
     fn show_empty_group { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, group: u8 } {
         let t = ui.theme
         let lang = ui.lang

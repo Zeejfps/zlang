@@ -625,7 +625,7 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   desktop's Project settings dialog (the project's context menu; §6.1, M8 step 7).
 - The server makes slots ahead of need, one at a time, while a project has fewer free slots than
   it keeps ready and fewer slots than its most. When all slots are busy and the pool is full,
-  zultree asks before making another (the desktop in the New thread dialog's status line, §6.1);
+  zultree asks before making another (the desktop in the new-thread tab's card, §6.1);
   while a slot is being made ahead of need, a new thread waits for it instead.
 - **A project's setup script** runs once when a slot is made (for example, to create junctions or
   build tools). **A teardown script** runs before a slot is removed. **An optional script** runs
@@ -1114,13 +1114,13 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   filter field. Each level hangs under the one above on a guide line; a thread an agent started
   hangs under the thread that started it. With one server its row is not shown and projects are
   the top level (the status bar shows the connection); with several, each server is a labelled
-  root. Each project's row has a new-thread button ("New thread in zlang", the New thread dialog
-  on it), so it is clear which project a thread is made in. "Add project…" (a git repo's path on
+  root. Each project's row has a new-thread button ("New thread in zlang", a new-thread tab on
+  it), so it is clear which project a thread is made in. "Add project…" (a git repo's path on
   the server's machine; with several servers it asks which) and Add a server (§5.2) are at the
   panel's bottom. Clicking a
   thread brings its tab to the front wherever it is, a floating window raised; without one, its
-  tab opens in the thread group focused last. Ctrl+N opens the New thread dialog on the project of
-  the thread focused last.
+  tab opens in the thread group focused last. Ctrl+N opens a new-thread tab on the project of the
+  thread focused last.
 - **Servers** (`desktop/servers.ctx`, M7 step 6): the app is linked to several at once, each with
   its own client's data and link. Ids are each server's: everything the app names of a server's
   (a thread, a project, a draft, a tab, a notification's tag, a todo panel's pick, Changes, an
@@ -1201,8 +1201,8 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   wherever it is, or where it was when hidden. The thread group is kept when its
   last tab goes ("No thread open", "New thread · Ctrl+N"), unless another group of the main window
   holds a thread tab, which is the thread group then: the last one never closes.
-- Ctrl+N opens the New thread dialog on the project of the thread followed, else the one picked
-  in Threads, else the first.
+- Ctrl+N opens a new-thread tab (below) on the project of the thread tab focused last (a
+  new-thread tab's own project), else the project a thread was last made in, else the first.
 - A status bar, 24 units high, of the chrome (the tab strips' colour), ruled along its top, its
   words small and muted: the connection (with one server a dot in the colour of how it stands and
   its name, the word only while it isn't connected; with several, the worst one's dot and how many
@@ -1235,10 +1235,9 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   its foot; tabs are flat, the shown one's label bright with a 2-unit line along its foot (the
   accent in the focused group, grey in the others), the others muted; a thread tab has its dot
   before its title; × (12 in a 20-unit square) on the shown tab and under the pointer. The thread
-  group's strip has + right after its tabs (a tab stop; the New thread dialog on the project of the
-  thread it shows, or of its first thread tab while it shows a panel, on that thread's server, as the +
-  was drawn when it was pressed; opened in that group when the server makes it, the group kept
-  with the request as its tag, `client::ask_new_thread`'s `tag`, through a question too); ▾ (every tab) and ⋮ (the group's menu) at the strip's end. Threads: the
+  group's strip has + right after its tabs (a tab stop; a new-thread tab on the project of the
+  thread tab it shows, or of its first thread tab while it shows a panel, on that thread's server,
+  as the + was drawn when it was pressed, opened in that group at once); ▾ (every tab) and ⋮ (the group's menu) at the strip's end. Threads: the
   filter behind a search icon; projects' names in bold, their folder icon purple; thread rows a
   dot, the title and a muted status on the right, the selected one on the selection's fill;
   guides; Add project… at the foot. Where it departs from the board, for the better: the native
@@ -1280,12 +1279,12 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   only while another group of the main window holds a thread tab, which is the thread group from
   then on (`settle_thread_groups`, after a dock's change and after the host's: a window docked by
   its title bar, closed or moved): the last group there that can hold threads never closes, and
-  shows "No thread open" and "New thread · Ctrl+N", whose thread opens in that group. The thread
+  shows "No thread open" and "New thread · Ctrl+N", whose new-thread tab opens in that group. The thread
   group is the main window's group with ui's mark `THREAD_MARK` (a layout read from a file has
   none, and its first kept group is marked), never the first kept group by its index, so a
   placeholder kept for threads before it is not taken for it. What keeps a group across frames or
   requests keeps its serial (ui's `DockNode.serial`), never its index, which a group made later
-  may take: the focused thread group (`Focus.serial`), a new thread's request (its tag), and in ui
+  may take: the focused thread group (`Focus.serial`), and in ui
   the dock's focused group and its strips' state. Dock back for a group's or a closed window's
   tabs keeps their order (the review of this step). Where it
   departs from the board, for the better: no insert line, and the ghost tab where the tab lands
@@ -1299,41 +1298,81 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   dark, light and en-XA): a split's preview, an edge's, a thread tab's menu, the View menu, the
   empty thread group, and a floating window with two tabs; the tour (`desktop/tour.txt`) switches
   to Review and back by the View menu.
-- **New thread, Add project, Add agent** (M8 step 6, after the wireframes' NewThread, AddProject
-  and AddAgent boards; `desktop/new_thread.ctx`, `add_project.ctx`, `add_agent.ctx`, what they
-  share in `form.ctx`). Each is one size in every state: fields with their labels above them; a
-  status line of fixed lines on a tinted ground that holds the hint, the progress (info), a
-  question (warning) or what is wrong (danger), its whole text in its tooltip; Cancel and the main
+- **New thread** is a tab, not a dialog (the owner's, 2026-12-15; `desktop/new_thread.ctx`). A
+  project's + in Threads, Ctrl+N, a strip's +, an empty thread group's New thread and the File
+  menu open a new-thread tab at once, focused, its editor with the keys: in the group asked for
+  (a strip's, an empty group's), else the thread group focused last. With no project, Add
+  project's dialog instead. It looks like a thread tab with nothing in it yet:
+  - Its label "New thread". Its header: "New thread", then Project (a menu of the projects of every
+    server not removed, under each server's name while the app has several, each by its server
+    and id, the one picked checked) and Branch from (empty: the project settings' branch, else
+    the one its folder has checked out), as high as a thread's header.
+  - Where the transcript would be: one quiet line, "Your first message starts the thread. Its
+    first line is the thread's title." Sent, the message shows there as yours (its text and
+    pictures, on the right) with "Starting the thread in zlang: taking a slot and making its
+    branch…" under it. Every slot busy and the pool at its most, the server's question is a card
+    there ("All 4 of zlang's slots are in use…", Not now and Make a slot; Make a slot off while
+    the server can't be reached; a yes asks again with `more`, the agent's settings kept). A
+    refusal is a card there too ("The thread wasn't started" and the server's words), the message
+    back in the editor (before what was typed since), which has the keys; Send tries again. Each
+    card is one height, with its room below the message, which scrolls where it is long.
+  - The composer, a thread's (§6.3; its frame, rows and height): its chip ("To: ● Reviewer ▾")
+    picks who starts the thread, the project's saved roles not deleted (each "Reviewer · Codex ·
+    gpt-5.1-codex · high · Plan"), then plain Claude and Codex; a role picked fills the program,
+    model, effort and mode with its suggestions, a program picked keeps the mode and its own model
+    and effort; the editor has the keys again after a pick. An effort the model doesn't take (a
+    role's suggestion, a project's last, a model list that came since) is Default: what the picker
+    shows is what is sent and remembered. Then the model ▾ (the model picker's
+    items; Other… the Other model dialog, for the tab), effort ▾ (Default, then those the model
+    takes) and mode ▾ (Default mode, the role's or the project's, then the four), in one settings
+    menu where the row is short. The editor and its pictures are any thread's; its hint "Message
+    Reviewer to start the thread". `@` has no list before the thread has its slot (the server lists
+    a thread's slot's files): the status row says "@ lists files once the thread has started".
+    While the server can't be reached the status row says so first and Send is off; Send is off
+    too with nothing written, without a project, and while the request waits.
+  - A new tab's project: the one asked for, else the focused thread tab's, else the project a
+    thread was last made in, else the first. Its agent: the last that started a thread of that
+    project in this run (role or program, with model, effort and mode), else plain Claude with
+    Default. Another project picked: its agent, the branch emptied; the tab's text stays.
+  - Send (Enter) asks `new_thread` with the program, the role, the model and effort (Default said
+    as "", never left for the server to fill from the role), the mode and the branch; the message
+    and its pictures leave the editor (Ctrl+Z brings the text back) and wait in the tab. Each
+    request's outcome is its own (`client::take_result`, the thread made in its `made`), so tabs
+    start threads side by side. Made, the tab is the thread's tab in place (`ThreadTabs`'
+    `set_tab_thread`: the same tab, in the same group, wherever it was moved since; the thread
+    listed and its tab opened from Threads before the reply, that tab closes into this one, which
+    shows in its place, and its draft joins this one's: one tab and one draft), the thread
+    followed and shown in Threads, and the message goes to its agent 1 as the composer sends one
+    (a Sending, every picture or none, the text copied whole before the editor empties; refused, it
+    comes back to the thread's composer before what was typed since, saying why); until the
+    transcript has it, the transcript shows it as the tab did, "Sending…" under it. What was typed
+    meanwhile is the thread's draft.
+  - The tab's text and pictures are a draft (§6.3), the project's new-thread draft: closed with
+    something in it, it is kept for the project (joined to one kept already where the two make one
+    message within its limits, else kept apart: a project may keep several), and the project's
+    next new-thread tab starts with one; closed empty, it goes. A server removed takes its
+    new-thread tabs, their requests and their drafts with it: what was written for one server never
+    goes to another's project by itself (a project that went is replaced only by another of the
+    same server's). Escape in an empty tab closes it.
+    Closed while its request waits, the request goes on: a question it asks is the question
+    dialog's (pool.ctx), whose answer the tab's record follows; made, the thread gets the message
+    (its tab not opened again; Threads shows it); refused, the message goes to the project's
+    draft.
+  - `desktop/newtab.txt` makes the pictures (`ui/out/zultree-newtab-*.png`): the tab opened, the
+    agent menu, a role picked and a message typed, starting, the pool's question, the thread made
+    in the tab and its agent at work; the demo answers the requests itself (`demo.ctx`'s
+    `answer_demo_dialogs`: the first try asks, the yes makes the thread, its first message is
+    taken and its agent starts). `desktop/new_tab_test.ctx` checks the states.
+- **Add project, Add agent** (M8 step 6, after the wireframes' AddProject and AddAgent boards;
+  `desktop/add_project.ctx`, `add_agent.ctx`, what they share in `form.ctx`). Each is one size
+  in every state: fields with their labels above them; a status line of fixed lines on a tinted
+  ground that holds the hint, the progress (info) or what is wrong (danger), its whole text in
+  its tooltip; Cancel and the main
   action (ui's primary button), each as wide as its widest label in the language shown, so nothing
   moves. The first field has the keys as a dialog opens, Tab goes top to bottom, Enter works the
-  main action (from a field, the message, the sentence or a role; a combo's Enter opens it), and
+  main action (from a field, the sentence or a role; a combo's Enter opens it), and
   Escape is Cancel. Every dialog fits a window of 760 by 480. The main window has no least
   size (the owner's, 2026-12-15): made smaller, it cuts what doesn't fit.
-  - **New thread** opens from a project's new-thread button in Threads (at once, no menu), Ctrl+N
-    (the project of the thread followed, else the one picked in Threads, else the first), a strip's
-    + and an empty thread group's New thread (their thread's project; the thread opens in that
-    group). With no project, Add project's dialog. Top to bottom: the server (while the app has
-    several), the project (that server's) and the branch it starts from (empty: the project's
-    settings', else its current one); the first message, three lines, with the keys (Enter starts,
-    Shift+Enter breaks a line; Start is off until there is one, its first line the thread's
-    title); the agent, as Add agent's fields but its name (a saved role first where the project has
-    one; another server or project picked starts them afresh, a role, a sentence, a model or a mode
-    being a project's own; Start off while the server picked has no project, which the dialog takes
-    once one comes); the status line; Cancel and Start. Start
-    asks `new_thread` with the agent's program, role or new role, model, effort and mode, and the
-    dialog stays, its fields held, saying it is starting the thread. Every slot busy and the pool
-    at its most, the server's question is the status line ("All 4 of zlang's slots are in use…")
-    and Start is Make a slot (its yes asks again with `more`, the agent's settings kept through the
-    question; off while the connection is lost); Cancel or Escape is its no, taken with the
-    connection lost too. The question is the request's own (`client::find_question`), whatever
-    other questions of the server wait before or after it: the question dialog asks those
-    meanwhile (`get_shown_question`), each answered by its request (`answer_request_question`). Refused, the line says why, Start tries again and the
-    message has the keys. Made, the thread's tab opens and its first message goes to its agent 1 as
-    the composer sends one (a message refused stays in its composer's draft, saying why); the
-    dialog closes, cleared. Closed while the server works, its request goes on: a question it asks
-    is the question dialog's (pool.ctx), whose answer the dialog follows, and the first message is
-    sent when the thread comes. What is typed stays until a thread is made; another project's
-    agent fields start afresh.
   - **Add project:** the server (while the app has several), then the path, which has the keys;
     the line says what a project is, then, as a path is typed, where its slots go
     ("…-pool/1, /2…"); no server, no connection to the one picked, or a project there already at
@@ -1345,21 +1384,15 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
     dialog stays ("Asking git on This machine…", Adding…), then closes once the project is added,
     or says why it was refused, the path with the keys again.
   - Where they depart from the boards, for the better or by the owner's word: the native title
-    bar and no tinted frame round a focused group (the owner's); New thread's project is a field,
-    not only its title, and the server a field of its own while there are several, so a thread is
-    never started on a project the dialog guessed without showing it; the agent's kind is the same
-    segments and box in both dialogs (the NewThread board's Role combo is Add agent's segments),
-    with effort beside model and mode; New thread has no name field (one agent, renamed from its
-    chip); the segments' order is the AddAgent board's, a saved role picked first only where the
-    project has one; no progress bar or steps while a thread starts (the server says none until its
-    reply), and no "Show what uses them" beside the question (Project settings lists the slots);
-    Add project closes on success with no notice and shows no Open it for a project there already
-    (Threads lists it); the git error is the server's words in the line, not a second mono line;
-    the role list has no line of each brief (the role list carries only its size; the Roles panel,
-    M8 step 7, reads briefs). `desktop/dialogs.txt` makes the pictures (`ui/out/zultree-dialogs-*.png`,
-    each in dark, light and en-XA): each dialog's states, its errors, the pool's question, and New
-    thread and Add agent in the least window; the demo answers their requests itself
-    (`demo.ctx`'s `answer_demo_dialogs`).
+    bar and no tinted frame round a focused group (the owner's); the agent's kind is segments and
+    a box, with effort beside model and mode; the segments' order is the AddAgent board's, a saved
+    role picked first only where the project has one; Add project closes on success with no notice
+    and shows no Open it for a project there already (Threads lists it); the git error is the
+    server's words in the line, not a second mono line; the role list has no line of each brief
+    (the role list carries only its size; the Roles panel, M8 step 7, reads briefs).
+    `desktop/dialogs.txt` makes the pictures (`ui/out/zultree-dialogs-*.png`, each in dark, light
+    and en-XA): each dialog's states, its errors, and Add agent and Add project in the least
+    window; the demo answers their requests itself (`demo.ctx`'s `answer_demo_dialogs`).
 - **Roles, archive and a project's settings** (M8 step 7, after the wireframes' Roles, Archive
   and ProjectSettings boards; `desktop/roles.ctx`, `pool.ctx`, `form.ctx`'s pieces).
   - **Roles** is a panel like Todos: once in the app (Ctrl+4, the View menu, a project's menu in
@@ -1428,7 +1461,7 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
     reply refused and the thread's transcript's last unarchive saying the work didn't go back),
     the foot says so where the composer would be, with Copy ref name (the hidden ref; the line then says how to put the
     work back by hand) and Continue without it (the composer, with the keys).
-  - **Project settings** (a project's menu: New thread…, Todos, Roles, Project settings…, Copy
+  - **Project settings** (a project's menu: New thread, Todos, Roles, Project settings…, Copy
     path): the project's folder and server under the title, then in an area that scrolls (248
     units at the least window, up to 520 in a taller one, one height for a window's size) its
     sections, each field's label above it: Slots (the slot folder, the free slots kept ready, the
@@ -1536,8 +1569,9 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
 - M6 step 7 built this; M7 step 1 the transcript (§6.2), M7 step 2 the composer (§6.3), M7 step 4
   the todo lists (§6.4), M7 step 5 the diff view (§6.5), M7 step 6 several servers, M7 step 7 the
   transcript's and the composer's look, M8 step 1 the main window's look, M8 step 2 docking, M8
-  step 6 the New thread, Add project and Add agent dialogs, M8 step 7 Roles, archive and project
-  settings, M8 step 8 the servers' dialogs and Devices.
+  step 6 the Add project and Add agent dialogs, M8 step 7 Roles, archive and project settings, M8
+  step 8 the servers' dialogs and Devices; after M9, the new-thread tab in place of the New thread
+  dialog.
 - The Threads tree hangs a thread under the thread that started it (core's `Thread`'s `parent`,
   which the thread list carries since M5 step 3). `--demo N` shows made-up data on N servers (1
   to 5: This machine; a laptop that dropped, with a project 1 and a thread 1 of its own; a build
@@ -1572,6 +1606,10 @@ as one foldout.
   between, and goes on under a new heading after it; the first row loaded has its group's heading.
   The heading names the agent as the turn began (its name, else its program). Pieces of a group are 6 units apart, groups
   and everything else 14; the transcript has 20 units of padding.
+- **A thread with no events yet.** "Nothing yet."; but a thread just made from a new-thread tab
+  (§6.1), whose first message is on its way: that message as the tab showed it (yours, on the
+  right, its pictures under it, scrolled where it is long) with "Sending…", until the transcript
+  has a message of yours, whatever comes before it (its agent joining, the send's reply).
 - **Work a frame.** What waits (approvals, your messages) and the loaded rows' versions are
   looked at again only when the transcript changed (`Transcript.changes`); else a frame does only
   what is in view.
@@ -1862,6 +1900,8 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
 
 - **One frame of three rows**, rounded, on the surface, with a strong border, as high in every
   state: the top row and the status row each a control's height, the editor four lines between.
+  A new-thread tab's composer (§6.1) is the same frame, its top row who starts the thread and its
+  model, effort and mode.
 - **The top row.** "To: ● Builder ▾": the agent the message goes to, by its dot and name as the
   transcript shows them, on its mark's fill; its menu lists the thread's agents not taken out,
   each by its dot and name, the one picked checked, and Add agent…. Then + Agent. On the right the
@@ -1918,7 +1958,8 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
   buttons stay put. Once the server has added the agent the dialog closes and the picker picks it;
   closed and opened again for the same thread meanwhile, it still waits for that answer.
 - **The model picker** (`desktop/model_picker.ctx`), wherever a model is chosen: the agent's
-  fields of New thread and Add agent, the Roles panel's suggestions and the composer's model menu.
+  fields of Add agent, the Roles panel's suggestions and the composers' model menus (a thread's and
+  a new-thread tab's).
   Its items: Default, the program's own model, with what that is where the server knows it
   ("Default · gpt-6.2-sol", §4.1); the program's models as the server lists them, each by its
   name, its id after it where the two differ ("GPT-6.2-Sol Mini (gpt-6.2-sol-mini)"); a model set
@@ -1950,9 +1991,9 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
   as binary messages just before it (§5.3); the server keeps them in the thread's folder and gives
   them to the agent (§4.1). A message of pictures alone may go without text. Once on its way, the
   message's text and pictures leave the draft, and the app keeps them until the server answers:
-  taken, they go; refused, or the connection dropped before the answer, they come back into the
-  draft (after any pictures added since; the text where the draft has none), with a note that
-  says why. A message longer than the server takes (4 MiB) isn't sent, and says so.
+  taken, they go (and the drafts on disk are written again without them); refused, or the
+  connection dropped before the answer, they come back into the draft, the text before what was
+  typed since and the pictures before those added since, with a note that says why. A message longer than the server takes (4 MiB) isn't sent, and says so.
 - **`@` paths.** An `@` at the start of a word, and what follows it up to the caret, offers the
   thread's slot's files in a list that floats above the text (§5.3's `list_files`, asked for again
   at each new `@`; the paths it had stay until the answer comes): those whose file name starts
@@ -1969,8 +2010,14 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
 - **Drafts on disk.** Each thread's draft (its text, the agent picked and its pictures) is kept in
   the app's folder, beside `settings.json` (`%LOCALAPPDATA%\zultree\desktop`,
   `~/.local/share/zultree/desktop`, or `--app-data`): `drafts.json` lists them by server and thread,
-  and `drafts/` holds their pictures as they are sent, each a file named by its bytes' SHA-1. A
-  message on its way is still its draft's until the server takes it. Each write reads the file
+  and `drafts/` holds their pictures as they are sent, each a file named by its bytes' SHA-1; a
+  project's new-thread draft (§6.1) by server and project, thread 0: each kept draft, an open
+  new-thread tab's, and apart from it the message a tab sent while its thread is being made (its
+  tab open or closed). Read back, one project's drafts are joined where they make one message
+  within a message's limits (20 pictures, 20 MiB of them, its text), else kept apart; a picture
+  that can't come back (its file gone, past those limits) is said under its draft's pictures. A
+  message on its way is still its draft's until the server takes it (its text before what was
+  typed since); one taken is not written. Each write reads the file
   first and keeps other servers' drafts as they are (another run of the app has them). The file is
   written whole to `drafts.json.TAG.new` (TAG the run's own) and renamed over the old, at most once
   a second while drafts change and as the app ends; a picture's file too (`NAME.TAG.part`), unless

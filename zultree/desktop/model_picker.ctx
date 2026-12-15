@@ -1,6 +1,6 @@
 // The model picker (DESIGN.md §6.1, §6.3): one list of a program's models wherever a model is
-// chosen, the agent's fields of New thread and Add agent (add_agent.ctx), the Roles panel's
-// suggestions (roles.ctx) and the composer's model menu (composer.ctx).
+// chosen, the agent's fields of Add agent (add_agent.ctx), the Roles panel's suggestions
+// (roles.ctx) and the composers' model menus (composer.ctx, new_thread.ctx).
 //
 // Its items, in order: Default, which runs the program's own model, with what that is where the
 // server knows it ("Default · gpt-6.2-sol"); the program's models as the server lists them (a

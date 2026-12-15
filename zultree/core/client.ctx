@@ -255,16 +255,17 @@ namespace client {
         mode: ?proto::Mode = null, model: [100]u8 = [0; 100], model_len: usize = 0, has_model: bool = false, effort: [100]u8 = [0; 100], effort_len: usize = 0, has_effort: bool = false, name: [200]u8 = [0; 200], name_len: usize = 0,
     }
 
-    // How a request of a kind a view follows by its own number came out (take_result): a stop
-    // that names its turn, an unarchive, a role's save, restore, delete, copy and a read that
-    // failed; done, or refused with why (DROPPED where the connection dropped before its reply),
-    // and the role a role's request saved (`made`, 0: none). Its kind's answer (get_answer) is
+    // How a request of a kind a view follows by its own number came out (take_result): a new
+    // thread, a stop that names its turn, an unarchive, a role's save, restore, delete, copy and a
+    // read that failed; done, or refused with why (DROPPED where the connection dropped before its
+    // reply), and the thread a new thread made or the role a role's request saved (`made`, 0:
+    // none). A reply that asks a question first gives none: the yes is a request of its own. Its kind's answer (get_answer) is
     // only its kind's last, which another request of the kind takes over.
     struct RequestResult { request: u32, asked: Asked, ok: bool, why: [512]u8 = [0; 512], why_len: usize = 0, made: u64 = 0 }
 
     // Whether requests of `asked` come out as RequestResults.
     fn is_followed_kind { asked: Asked } -> bool {
-        return match asked { stop | unarchive | save_role | restore_role | delete_role | copy_role | read_role => true, else => false }
+        return match asked { new_thread | stop | unarchive | save_role | restore_role | delete_role | copy_role | read_role => true, else => false }
     }
 
     // The last request of a kind (by Asked), and its reply: whether it came, and why it failed
@@ -1016,7 +1017,7 @@ namespace client {
                     return
                 }
                 if asked == Asked::send { try add_send_result{ &client, request, ok = error == null, why = error ifnull "" } }
-                if is_followed_kind{ asked } and (asked != Asked::read_role or error != null) { try add_result{ &client, request, asked, ok = error == null, why = error ifnull "", made = made ifnull 0 } }
+                if is_followed_kind{ asked } and (asked != Asked::read_role or error != null) { try add_result{ &client, request, asked, ok = error == null, why = error ifnull "", made = if asked == Asked::new_thread { thread ifnull 0 } else { made ifnull 0 } } }
                 if asked == Asked::change_todos { try add_todo_result{ &client, request, ok = error == null, why = error ifnull "" } }
                 // An answer taken: the card says it was this client's. Refused (answered already,
                 // by another client or the server, or the thread gone): its card stops waiting

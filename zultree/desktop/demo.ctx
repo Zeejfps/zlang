@@ -753,11 +753,16 @@ namespace desk {
     // How many frames a demo's dialog request waits for its answer, so its busy state shows.
     const DIALOG_DEMO_FRAMES: u32 = 12
 
-    // Answers the dialogs' requests a demo gets (M8 step 6), each after DIALOG_DEMO_FRAMES frames:
-    // a new thread's first try asks whether to make a slot past the pool's most (all 4 of
-    // zlang's in use), and the yes is refused as git would refuse it; a project is refused as
-    // no git repo; a Codex agent is refused (no codex on the server), a Claude one added.
+    // The first id of the threads a demo's new-thread tabs make.
+    const DEMO_MADE_FIRST: u64 = 40
+
+    // Answers the requests a demo gets from its dialogs and new-thread tabs, each after
+    // DIALOG_DEMO_FRAMES frames: a new thread's first try asks whether to make a slot past the
+    // pool's most (all 4 of zlang's in use), and the yes makes it (its agent as asked); its first
+    // message is taken, and its agent starts on it; a project is refused as no git repo; a Codex
+    // agent is refused (no codex on the server), a Claude one added.
     fn answer_demo_dialogs { mut app: App } -> ! {
+        try answer_demo_first{ &app }
         let mut found: ?client::Pending = null
         for p in list::items{ list = get_client{ app, server = 0 }.pending } {
             if found != null { continue }
@@ -777,7 +782,7 @@ namespace desk {
                 if app.demo_threads % 2 == 1 {
                     try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = "all 4 of the project's slots are in use", project = null, thread = null, question = proto::Question::pool_full{ slots = 4, most = 4 }, agent = null, made = null } }
                 } else {
-                    try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = "can't make the thread's branch: fatal: a branch named 'agent/15' already exists (the slot is free again)", project = null, thread = null, question = null, agent = null, made = null } }
+                    try add_demo_made{ &app, p }
                 }
             }
             add_project => {
@@ -791,6 +796,84 @@ namespace desk {
                 }
             }
         }
+    }
+
+    // A new thread made as `p` asks: listed with its agent 1 (its program, model, effort, mode and
+    // role as asked), and the reply that names it.
+    fn add_demo_made { mut app: App, p: client::Pending } -> ! {
+        let id = DEMO_MADE_FIRST + @as(u64, app.demo_threads / 2)
+        let c = find_client{ &app, server = 0 }
+        try add_demo_thread{ c, d = DemoThread{ id, project = p.project, title = "", mode = p.mode ifnull proto::Mode::auto_edit, .. }, now = app.now }
+        let program = p.agent ifnull proto::Agent::claude
+        let mut agent = client::Agent{
+            thread = id, number = 1, agent = program, model = client::new_text{ client = c.* }, effort = client::new_text{ client = c.* }, mode = p.mode ifnull proto::Mode::auto_edit, name = client::new_text{ client = c.* },
+            running = false, approvals = 0, process = false, removed = false, role = client::new_text{ client = c.* }, new_role = client::new_text{ client = c.* }, role_id = p.role, ..
+        }
+        try client::add_text{ text = &agent.model, bytes = p.model[..p.model_len] }
+        try client::add_text{ text = &agent.effort, bytes = p.effort[..p.effort_len] }
+        for r in list::items{ list = c.roles } {
+            if r.id == p.role and r.project == p.project {
+                try client::add_text{ text = &agent.role, bytes = list::items{ list = r.latest.name } }
+                agent.role_version = r.latest.n
+                // The role's suggestions fill what the request left out.
+                if agent.model.len == 0 { try client::add_text{ text = &agent.model, bytes = list::items{ list = r.latest.model } } }
+            }
+        }
+        try list::push{ list = &c.agents, item = agent }
+        c.listings = c.listings + 1
+        try client::apply{ client = c, message = proto::ToClient::reply{ request = p.request, error = null, project = null, thread = id, question = null, agent = null, made = null } }
+    }
+
+    // A made thread's first message on its way (the app's Sending), once its transcript is
+    // followed: taken, its agent's turn started on it, the thread titled by its first line.
+    fn answer_demo_first { mut app: App } -> ! {
+        let mut found: ?usize = null
+        for s at k in list::items{ list = app.sending } { if found == null and s.thread.server == 0 and s.thread.id >= DEMO_MADE_FIRST { found = k } }
+        let k = found ifnull {
+            app.demo_first_waits = 0
+            return
+        }
+        app.demo_first_waits = app.demo_first_waits + 1
+        if app.demo_first_waits < DIALOG_DEMO_FRAMES { return }
+        app.demo_first_waits = 0
+        let s = list::items{ list = app.sending }[k]
+        let c = find_client{ &app, server = 0 }
+        let tr = client::find_transcript{ client = c.*, thread = s.thread.id } ifnull { return }
+        let text: []u8 = list::items{ list = s.text }
+        let mut line = text
+        for ch at i in text { if (ch == '\n' or ch == '\r') and line.len == text.len { line = text[..i] } }
+        let mut program = proto::Agent::claude
+        let mut mode = proto::Mode::auto_edit
+        let mut model: []u8 = ""
+        let mut role: []u8 = ""
+        for x in list::items{ list = c.agents } {
+            if x.thread != s.thread.id { continue }
+            program = x.agent
+            mode = x.mode
+            model = list::items{ list = x.model }
+            role = list::items{ list = x.role }
+        }
+        let events: [_]proto::Event = [
+            proto::Event::agent_added{ agent = program, model, effort = "", mode, name = "", role, role_id = null, role_version = null, new_role = null },
+            proto::Event::user_text{ text, by = null, pictures = null },
+            proto::Event::turn_started{ turn = 1 },
+            proto::Event::text{ item = 1, text = "On it. I'll read the code this touches first, then say what I plan to change." },
+        ]
+        for e in events {
+            tr.received = tr.received + 1
+            tr.changes = tr.changes +% 1
+            try client::apply_event{ client = c.*, entries = &tr.entries, n = tr.received, agent = 1, time = app.now, event = e }
+        }
+        for &th in list::items{ list = c.threads } {
+            if th.id != s.thread.id { continue }
+            list::clear{ list = &th.title }
+            try client::add_text{ text = &th.title, bytes = line }
+            th.running = true
+            th.process = true
+        }
+        for &a in list::items{ list = c.agents } { if a.thread == s.thread.id { a.running = true } }
+        c.listings = c.listings + 1
+        try client::apply{ client = c, message = proto::ToClient::reply{ request = s.request, error = null, project = null, thread = null, question = null, agent = null, made = null } }
     }
 
     // The changes asked: thread 9's (all, turn 1's or turn 2's), none of another's.

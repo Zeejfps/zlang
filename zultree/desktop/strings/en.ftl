@@ -102,7 +102,7 @@ threads-add-server = Add a server…
 threads-no-projects = No projects yet. Add a git repo with Add project… below.
 threads-no-threads = No threads.
 threads-no-match = No thread matches.
-# A project's button that opens the New thread dialog on it.
+# A project's button that opens a new-thread tab on it.
 threads-new-in = New thread in { $project }
 threads-add-project = Add project…
     .tooltip = Add a git repo on a server's machine
@@ -264,9 +264,8 @@ model-hint = opus, gpt-6.2-sol…
 model-bad = A model is at most 100 letters, digits and . _ : / [ ] -
 button-set = Set
 
-## The Add agent dialog (DESIGN.md §4.3, M8 step 6), and the agent's fields the New thread dialog
-## shares: what the agent is (segments), the box under them, the name, program, model, effort
-## and mode, the status line's words, and the buttons.
+## The Add agent dialog (DESIGN.md §4.3, M8 step 6): what the agent is (segments), the box under
+## them, the name, program, model, effort and mode, the status line's words, and the buttons.
 add-agent-title = Add an agent
 add-agent-kind-saved = Saved role
 add-agent-kind-new = New role
@@ -302,21 +301,34 @@ add-agent-adding = Adding the agent…
 add-agent-research = Add and research
 add-agent-adding-button = Adding…
 
-## The New thread dialog (DESIGN.md §6.1, M8 step 6).
-new-thread-title = New thread
-new-thread-project = Project
-new-thread-branch = Branch from
-new-thread-branch-hint = The project's branch
-new-thread-branch-tip = The branch the thread's own branch starts from. Empty: the project settings' branch, else the one its folder has checked out.
-new-thread-message-hint = The first message: its first line is the thread's title
-new-thread-need-message = Write the first message: the agent gets it as the thread starts, and its first line is the title.
-# $branch is the branch typed, or new-thread-its-branch.
-new-thread-hint = Takes a free slot of { $project }'s and branches from { $branch }. Enter starts; Shift+Enter breaks a line.
-new-thread-its-branch = its branch
-new-thread-starting = Starting the thread in { $project }: taking a slot and making its branch…
-new-thread-plain-box = A plain agent has no brief: it works from your first message.
-new-thread-start = Start
-new-thread-starting-button = Starting…
+## The new-thread tab (DESIGN.md §6.1): its header, where the transcript would be, its composer.
+new-tab-project = Project
+new-tab-no-project = No project
+new-tab-branch = Branch from
+new-tab-branch-hint = The project's branch
+new-tab-branch-tip = The branch the thread's own branch starts from. Empty: the project settings' branch, else the one its folder has checked out.
+new-tab-empty = Your first message starts the thread. Its first line is the thread's title.
+# Under your first message, while the server makes the thread.
+new-tab-starting = Starting the thread in { $project }: taking a slot and making its branch…
+# Under a just-made thread's first message, until its transcript has it.
+new-tab-sending = Sending…
+new-tab-refused = The thread wasn't started
+# The editor's hint: $who is the role or the program that starts the thread.
+new-tab-hint = Message { $who } to start the thread
+new-tab-tooltip = Enter starts the thread, Shift+Enter starts a new line. Its first line is the thread's title.
+new-tab-no-files = @ lists files once the thread has started
+new-tab-no-files-tip = The server lists the files of a thread's slot, which the thread takes as it starts.
+new-tab-send-tip = Starts the thread with this message
+new-tab-agent-tooltip = Who starts the thread: a saved role of the project, or Claude or Codex with no role
+# A saved role in the agent menu: its name, then what it suggests.
+# @arg role: []u8
+# @arg says: []u8
+new-tab-role-item = { $role } · { $says }
+new-tab-model-tooltip = The agent's model
+new-tab-effort-tooltip = How hard the agent thinks
+new-tab-mode-tooltip = What the agent asks before it does something
+new-tab-mode-default = Default mode
+new-tab-mode-default-tip = The role's suggestion, else the mode the project's settings give new agents
 ## The composer's pictures (attach.ctx): a picture's tooltip (what is sent: its name, its kind,
 ## its size in pixels, its bytes), its remove button, and why one was not added.
 # @arg name: []u8
@@ -1372,7 +1384,7 @@ slot-remove-ask = Remove slot { $n }? Its teardown script runs, then { $path } l
 slot-removing = Removing slot { $n }…
 
 ## A project's menu in Threads.
-project-menu-new-thread = New thread…
+project-menu-new-thread = New thread
 project-menu-copy-path = Copy path
 
 ## Modes (DESIGN.md §4.9): what an agent asks before it does something.

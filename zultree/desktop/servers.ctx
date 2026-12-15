@@ -674,6 +674,7 @@ namespace desk {
         let remembered = s.remembered
         link_server{ &app, &mailbox, server }
         close_server_tabs{ &app, server }
+        forget_server_new_tabs{ &app, server }
         drop_unlisted_views{ &app }
         app.dirty = true
         app.drafts_dirty = true

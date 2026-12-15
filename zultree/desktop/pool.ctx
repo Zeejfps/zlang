@@ -10,7 +10,7 @@
 //    question (while its tab shows: the question dialog leaves it to the foot), and a failure, in
 //    the same foot. Back without its saved work (a conflict), the foot says so until it is set
 //    aside, with Copy ref name.
-//  - A reply's question (the first of those waiting but the New thread dialog's own while it is
+//  - A reply's question (the first of those waiting but a new-thread tab's own while it is
 //    open and an unarchive's whose thread's tab shows, get_shown_question) is a dialog: make a slot
 //    past the project's most, throw away a slot's changes git won't remove it with, revert a
 //    thread's files to a turn, or revoke the device the app is (devices.ctx). Its answer sends
@@ -592,15 +592,12 @@ namespace desk {
     // The question the dialog shows: its server and its request.
     struct QuestionShown { server: u32 = 0, request: u32 = 0 }
 
-    // The question of `server` the question dialog asks next: its first, but the New thread
-    // dialog's own while that dialog is open (its status line asks it, new_thread.ctx) and an
-    // unarchive's while its thread's tab is shown (its box asks it), whatever waits before or
-    // after them.
+    // The question of `server` the question dialog asks next: its first, but a new-thread tab's
+    // own while that tab is open (it asks it, new_thread.ctx) and an unarchive's while its
+    // thread's tab is shown (its box asks it), whatever waits before or after them.
     fn get_shown_question { app: App, server: u32 } -> client::Question {
-        let d = app.new_thread
-        let skip = if d.open and d.request != 0 and d.project.server == server { d.request } else { 0 }
         for q in list::items{ list = get_client{ app, server }.questions } {
-            if skip != 0 and q.pending.request == skip { continue }
+            if is_new_tab_question{ app, server, q } { continue }
             if is_boxed_question{ app, server, q } { continue }
             return q
         }
@@ -623,7 +620,7 @@ namespace desk {
         // server's (or another of its own) waits its turn, in a dialog of its own.
         let mut server = app.question.server
         let mut q = client::find_question{ client = get_client{ app, server }, request = app.question.request }
-        if not is_server_live{ app, server } or q.ask == client::Ask::none or (app.new_thread.open and is_new_thread_question{ app, server, q }) or is_boxed_question{ app, server, q } {
+        if not is_server_live{ app, server } or q.ask == client::Ask::none or is_new_tab_question{ app, server, q } or is_boxed_question{ app, server, q } {
             server = find_question_server{ app } ifnull { return }
             q = get_shown_question{ app, server }
             app.question = QuestionShown{ server, request = q.pending.request }
@@ -659,7 +656,7 @@ namespace desk {
         if let yes = answered {
             if yes and is_cut_off{ app, server } { return }
             client::answer_request_question{ client = find_client{ &app, server }, &mailbox, &mem, request = q.pending.request, yes } iferr {}
-            note_new_thread_answer{ &app, server, q, yes }
+            note_new_tab_answer{ &app, server, q, yes }
             note_unarchive_answer{ &app, server, q, yes }
         }
     }

@@ -204,7 +204,8 @@ namespace desk {
         if app.dropped.len == 0 { return }
         let thread = app.dropped_thread
         let paths = list::items{ list = app.dropped }
-        let mut draft = find_draft{ &app, thread } ifnull {
+        let found = if app.dropped_tab != 0 { find_tab_draft{ &app, tab = app.dropped_tab } } else { find_draft{ &app, thread } }
+        let mut draft = found ifnull {
             app.dropped.len = 0
             return
         }

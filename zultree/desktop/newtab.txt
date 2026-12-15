@@ -1,0 +1,52 @@
+# The new-thread tab (DESIGN.md §6.1, new_thread.ctx), on the demo's This machine with thread 9
+# ("std: json reader", in zlang) open: Ctrl+N opens a new tab on zlang, its composer with the
+# keys; a saved role picked from the agent chip; a message typed and sent; the demo asks whether
+# to make a slot past the pool's most, which the tab asks in its card; Make a slot; the thread made
+# takes the tab in place, its first message on its way, then its agent starting on it. The demo
+# answers each request itself after a few frames (demo.ctx's answer_demo_dialogs). It names no
+# node by its words, so it runs in every language and palette.
+#
+#   kotor/tools/ctxc run zultree/desktop -- --demo 1 --headless --thread 9 --app-data DIR --script zultree/desktop/newtab.txt
+#
+# The pictures go to ui/out/zultree-newtab-*.png.
+
+frames 10
+
+# Ctrl+N: a tab "New thread" on zlang, at once; the editor has the keys; the quiet line says what
+# the first message does.
+key n ctrl
+frames 4
+expect "message" focused
+shot ui/out/zultree-newtab-1-empty.png
+
+# The agent chip: zlang's saved roles, each with what it suggests, then Claude and Codex.
+click "agent"
+frames 3
+shot ui/out/zultree-newtab-2-agents.png
+
+# The first role (Reviewer): its suggestions fill the model, effort and mode; the editor has the
+# keys again.
+click "#1/role item"
+frames 3
+expect "message" focused
+type "Review the json reader's error paths"
+frames 2
+shot ui/out/zultree-newtab-3-typed.png
+
+# Send (Enter): the message waits in the tab, the thread starting.
+key enter
+frames 3
+shot ui/out/zultree-newtab-4-starting.png
+
+# Every slot busy and the pool at its most: the tab's card asks.
+frames 14
+shot ui/out/zultree-newtab-5-pool-full.png
+
+# Make a slot: the thread made takes the tab in place, its first message on its way.
+click "make slot"
+frames 14
+shot ui/out/zultree-newtab-6-made.png
+
+# Its agent starts on it; the tab is the thread's, titled by the message's first line.
+frames 16
+shot ui/out/zultree-newtab-7-thread.png

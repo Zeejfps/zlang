@@ -1,12 +1,12 @@
-# The New thread, Add project and Add agent dialogs of M8 step 6 (DESIGN.md §6.1, §6.3), each in its
-# states, on the demo's three servers with thread 9 ("std: json reader", in zlang on This machine)
-# open: the main window at its default size (1440 by 900 units), then at the least the app allows
-# (760 by 480), where every dialog still fits. The demo answers the dialogs' requests itself after
-# a few frames (demo.ctx's answer_demo_dialogs): a new thread asks whether to make a slot past the
-# pool's most, then is refused by git; a project is refused as no git repo; a Codex agent is
-# refused. Add project's Browse… is answered by the script's `folder` lines: a scripted run keeps
-# the folder picker's ask and shows no picker (ui/PLAN.md §12.20). It names no node by its words, so it runs in every language and palette; run it once
-# each, renaming the pictures after each run (-light, -en-XA):
+# The Add project and Add agent dialogs of M8 step 6 (DESIGN.md §6.1, §6.3), each in its states,
+# on the demo's three servers with thread 9 ("std: json reader", in zlang on This machine) open:
+# the main window at its default size (1440 by 900 units), then at the least the app allows (760
+# by 480), where every dialog still fits. The demo answers the dialogs' requests itself after a
+# few frames (demo.ctx's answer_demo_dialogs): a project is refused as no git repo; a Codex agent
+# is refused. Add project's Browse… is answered by the script's `folder` lines: a scripted run
+# keeps the folder picker's ask and shows no picker (ui/PLAN.md §12.20). It names no node by its
+# words, so it runs in every language and palette; run it once each, renaming the pictures after
+# each run (-light, -en-XA). New thread is a tab, not a dialog: newtab.txt.
 #
 #   kotor/tools/ctxc run zultree/desktop -- --demo 3 --headless --thread 9 --app-data DIR --script zultree/desktop/dialogs.txt
 #   (then again with --theme light, and with --lang en-XA)
@@ -14,70 +14,6 @@
 # The pictures go to ui/out/zultree-dialogs-*.png.
 
 frames 10
-
-# ---- New thread
-
-# Ctrl+N: thread 9's project, zlang, on This machine; its first saved role picked (zlang has
-# some), its suggestions filled in; the first message has the keys, and the line says it is still
-# to write.
-key n ctrl
-frames 4
-expect "first message" focused
-shot ui/out/zultree-dialogs-new-empty.png
-
-# The message typed: the line says what Start does.
-type "Pairing and device tokens for zultree-server (PLAN §5.2)"
-frames 2
-shot ui/out/zultree-dialogs-new-compose.png
-
-# A saved role: the project's roles, the first picked, its suggestions in the row below.
-click "saved role"
-frames 3
-shot ui/out/zultree-dialogs-new-role.png
-
-# A new role: the job's sentence, not written yet.
-click "new role"
-frames 3
-shot ui/out/zultree-dialogs-new-new-role.png
-
-# The model picker open: Default with Codex's or Claude's own model, the program's models, Other….
-click "plain"
-frames 2
-click "agent model"
-frames 3
-shot ui/out/zultree-dialogs-new-models.png
-
-# Other… (the list's last): the picker is a field for a model by its name, at its size. A model
-# typed wrong: the line says so in red, and Start is off.
-key end
-key enter
-frames 2
-type "gpt 6!"
-frames 2
-shot ui/out/zultree-dialogs-new-bad-model.png
-key backspace
-key backspace
-key backspace
-key backspace
-key backspace
-key backspace
-frames 2
-
-# Start (Enter, from the model's field): starting, the fields held.
-key enter
-frames 3
-shot ui/out/zultree-dialogs-new-starting.png
-
-# Every slot busy and the pool at its most: the question is the status line, Start is Make a slot.
-frames 14
-shot ui/out/zultree-dialogs-new-pool-full.png
-
-# Make a slot: refused by git; the line says why, Start tries again.
-click "start thread"
-frames 16
-shot ui/out/zultree-dialogs-new-refused.png
-key escape
-frames 2
 
 # ---- Add project
 
@@ -174,11 +110,6 @@ frames 2
 
 resize 760 480
 frames 6
-key n ctrl
-frames 4
-shot ui/out/zultree-dialogs-narrow-new.png
-key escape
-frames 2
 click "add agent"
 frames 4
 shot ui/out/zultree-dialogs-narrow-agent.png

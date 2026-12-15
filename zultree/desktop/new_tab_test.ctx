@@ -1,0 +1,428 @@
+// The new-thread tab (new_thread.ctx; DESIGN.md §6.1): opened at once, focused; its thread asked
+// with the composer's agent and settings, on its project's server; the message held in the tab;
+// the thread made in the same tab; the server's question and its refusals in the tab, the
+// composer as high in every state; closed, its text kept as its project's draft (on disk too),
+// Escape closing an empty one; a request that goes on with its tab closed.
+
+use std::{Fs, Mem, Test, Threads, alloc, fs, heap, list, sync, test, utf8}
+
+struct TabRig { ui: ui::Ui, d: ui_test::Driver, windows: ui::DockWindows }
+
+fn make_tab_rig { heap: *mut heap::Heap } -> !TabRig {
+    let mut ui = try make_transcript_ui{ heap }
+    ui::give_heap{ &ui, heap }
+    let d = try ui_test::make_driver{ realloc = heap::alloc, heap, width = 1200, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 }
+    return TabRig{ ui, d, windows = ui::DockWindows{ .. } }
+}
+
+// `count` frames of the main window.
+fn step_tab { mut r: TabRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+    for _ in 0..count { ui_test::step_frame{ d = &r.d, ui = &r.ui, show = desk::show_window{ &app, &mailbox, &mem, root = 0, windows = &r.windows, active = true, _ } } }
+}
+
+fn click_tab { mut r: TabRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, path: []u8 } -> bool {
+    return ui_test::click{ d = &r.d, ui = &r.ui, path, show = desk::show_window{ &app, &mailbox, &mem, root = 0, windows = &r.windows, active = true, _ } }
+}
+
+fn press_tab_key { mut r: TabRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, key: ui::Key, mods: u8 } {
+    _ = ui_test::tap_key{ ui = &r.ui, key, mods }
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+}
+
+fn type_tab { mut r: TabRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } {
+    _ = ui_test::type_text{ ui = &r.ui, text }
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+}
+
+// The server's reply to `request` on link `link` into server `server`'s client: `rest` its
+// fields after the request's number (`,"thread":15}`).
+fn reply_to { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32, link: u32, request: u32, rest: []u8 } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"reply\",\"request\":{}{}", request, rest) }
+    try answer_on{ &app, &mailbox, &mem, server, link, bytes = utf8::view{ b }.bytes }
+}
+
+// The only new tab, and its request.
+fn get_tab { app: desk::App } -> u64 { return list::items{ list = app.new_tabs }[0].tab }
+fn get_request { app: desk::App } -> u32 { return list::items{ list = app.new_tabs }[0].request }
+
+// The text of new tab `tab`'s editor ("" without one).
+fn get_tab_text { mut app: desk::App, tab: u64 } -> []u8 from app {
+    let d = desk::find_tab_draft{ &app, tab } ifnull { return "" }
+    return ui::get_edit_text{ edit = d.edit }
+}
+
+fn is_rig_clean { r: TabRig } -> bool {
+    return r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0
+}
+
+// Ctrl+N: a tab on zlang at once, shown and focused, its editor with the keys, Send off, the quiet
+// line; plain Codex picked on its chip and Plan; Enter asks the thread with them, the message held
+// in the tab as yours, the thread starting; made, the same tab in the same group is the thread's,
+// its first message sent to agent 1 and shown as on its way until the transcript has it.
+#test
+fn opens_a_tab_and_starts_its_thread_in_place { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::new_thread }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    @require(&t, app.new_tabs.len == 1)
+    let tab = get_tab{ app }
+    let group = ui::find_dock_group{ layout = app.layouts.layout, tab } ifnull ui::DOCK_NONE
+    // open: shown in its group, on zlang, the editor with the keys, Send off, the quiet line
+    @require(&t, group != ui::DOCK_NONE and app.layouts.layout.nodes[group].shown == tab)
+    @expect(&t, list::items{ list = app.new_tabs }[0].project == desk::ProjectRef{ id = 1, .. })
+    @expect(&t, is_node_focused{ ui = r.ui, path = "message" })
+    @expect(&t, has_node_flag{ ui = r.ui, path = "send", flag = ui::NODE_DISABLED })
+    @expect(&t, count_text_with{ ui = r.ui, part = "Your first message starts the thread" } == 1)
+    // plain Codex on the chip, then Plan
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "agent" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "plain codex" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    list::items{ list = app.new_tabs }[0].agent.mode = proto::Mode::plan
+    // the chip gave the editor the keys back
+    @expect(&t, is_node_focused{ ui = r.ui, path = "message" })
+    type_tab{ &r, &app, &mailbox, &mem, text = "Pairing tokens" }
+    @expect(&t, not has_node_flag{ ui = r.ui, path = "send", flag = ui::NODE_DISABLED })
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    let request = get_request{ app }
+    // Enter: asked with the chip's agent and settings
+    @expect(&t, request != 0 and has_part{ text = sent, part = "\"project\":1,\"agent\":\"codex\",\"more\":false,\"mode\":\"plan\",\"model\":\"\",\"effort\":\"\"}" })
+    // held: yours in the tab, the thread starting, the editor empty, Send off
+    @expect(&t, count_text_with{ ui = r.ui, part = "Pairing tokens" } == 1 and count_text_with{ ui = r.ui, part = "Starting the thread in zlang" } == 1)
+    @expect(&t, get_tab_text{ &app, tab }.len == 0 and has_node_flag{ ui = r.ui, path = "send", flag = ui::NODE_DISABLED })
+    // made: the tab is thread 15's, where it was
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request, rest = ",\"thread\":15}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    @expect(&t, desk::find_thread_tab{ tabs = app.tabs, thread = desk::ThreadRef{ id = 15, .. } } == tab and app.new_tabs.len == 0)
+    @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab } == group and app.layouts.layout.nodes[group].shown == tab)
+    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    // its first message to agent 1, shown on its way until the transcript has it
+    @expect(&t, has_part{ text = asked, part = "\"thread\":15,\"agent\":1,\"text\":\"Pairing tokens\"" })
+    @expect(&t, count_text_with{ ui = r.ui, part = "Pairing tokens" } >= 1 and count_text_with{ ui = r.ui, part = "Sending" } == 1)
+    // its project's agent from now on
+    @expect(&t, desk::get_new_agent_default{ app, project = desk::ProjectRef{ id = 1, .. } }.program == proto::Agent::codex and app.last_project == desk::ProjectRef{ id = 1, .. })
+    @expect(&t, is_rig_clean{ r })
+}
+
+// Every slot busy and the pool at its most: the tab's card asks (no question dialog), Make a slot
+// asks again with `more`; refused, the card says why and the message is back in the editor, which
+// has the keys; asked again, Not now ends it, the message back. The composer is as high in every
+// state, Send where it was.
+#test
+fn asks_and_refuses_in_the_tab { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    let tab = get_tab{ app }
+    let mut sends: [4]ui::Rect = [ui::Rect{ .. }; 4]
+    sends[0] = find_rect{ ui = r.ui, path = "send" }
+    type_tab{ &r, &app, &mailbox, &mem, text = "Fix the reader" }
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    sends[1] = find_rect{ ui = r.ui, path = "send" }
+    let first = get_request{ app }
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = first, rest = ",\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    // the card asks; the question dialog stays away
+    @expect(&t, count_text_with{ ui = r.ui, part = "All 4 of zlang's slots are in use" } == 1)
+    @expect(&t, ui::find_node{ ui = r.ui, path = "question" } == null)
+    sends[2] = find_rect{ ui = r.ui, path = "send" }
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "make slot" })
+    let again: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    let second = get_request{ app }
+    // yes: asked again past the most, the tab following the new request
+    @expect(&t, has_part{ text = again, part = "\"type\":\"new_thread\"" } and has_part{ text = again, part = "\"more\":true" } and second != first and second != 0)
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = second, rest = ",\"error\":\"fatal: a branch named 'agent/15' already exists\"}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    // refused: why in the card, the message back, the keys in the editor, Send again
+    @expect(&t, count_text_with{ ui = r.ui, part = "The thread wasn't started" } == 1 and get_request{ app } == 0)
+    @expect(&t, get_tab_text{ &app, tab } == "Fix the reader" and is_node_focused{ ui = r.ui, path = "message" })
+    @expect(&t, not has_node_flag{ ui = r.ui, path = "send", flag = ui::NODE_DISABLED })
+    sends[3] = find_rect{ ui = r.ui, path = "send" }
+    // one height: Send where it was in each state
+    @expect(&t, sends[0].w > 0 and sends[1] == sends[0] and sends[2] == sends[0] and sends[3] == sends[0])
+    // asked again, the question, and Not now: nothing sent, the message back, no card
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = get_request{ app }, rest = ",\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "not now" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    let after: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @expect(&t, after.len == 0 and get_request{ app } == 0 and get_tab_text{ &app, tab } == "Fix the reader")
+    @expect(&t, client::get_question{ client = desk::get_client{ app = app, server = 0 } }.ask == client::Ask::none)
+    @expect(&t, count_text_with{ ui = r.ui, part = "All 4 of" } == 0 and count_text_with{ ui = r.ui, part = "The thread wasn't started" } == 0)
+    @expect(&t, is_rig_clean{ r })
+}
+
+// Closed with text, the tab's draft is its project's, which the next tab of that project starts
+// with; Escape in an empty tab closes it, and it leaves no draft.
+#test
+fn keeps_a_closed_tabs_text_for_the_next { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    type_tab{ &r, &app, &mailbox, &mem, text = "Later" }
+    @require(&t, ui::close_dock_tab{ layout = &app.layouts.layout, tab = get_tab{ app } })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    // closed: no tab, its text kept as zlang's
+    @expect(&t, app.new_tabs.len == 0 and count_fresh{ app, project = 1 } == 1)
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    // the next tab of zlang starts with it
+    @expect(&t, get_tab_text{ &app, tab = get_tab{ app } } == "Later" and count_fresh{ app, project = 1 } == 1)
+    // kotor's, empty: Escape closes it, leaving nothing
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 2, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    @require(&t, app.new_tabs.len == 2 and is_node_focused{ ui = r.ui, path = "message" })
+    let kotor = list::items{ list = app.new_tabs }[1].tab
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, ui::find_dock_tab_at{ layout = app.layouts.layout, tab = kotor } == null and app.new_tabs.len == 1 and count_fresh{ app, project = 2 } == 0)
+    @expect(&t, is_rig_clean{ r })
+}
+
+// How many new-thread drafts project `project` of This machine has.
+fn count_fresh { app: desk::App, project: u32 } -> u32 {
+    let mut n: u32 = 0
+    for d in list::items{ list = app.drafts } { if d.fresh and d.thread.server == 0 and d.project == project { n = n + 1 } }
+    return n
+}
+
+// Closed while its request waits, the request goes on: its question is the question dialog's,
+// whose yes the tab follows, and the thread made gets the message.
+#test
+fn follows_a_closed_tabs_request_through_the_question_dialog { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    type_tab{ &r, &app, &mailbox, &mem, text = "Behind" }
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let first = get_request{ app }
+    @require(&t, ui::close_dock_tab{ layout = &app.layouts.layout, tab = get_tab{ app } })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, app.new_tabs.len == 1 and list::items{ list = app.new_tabs }[0].closed and get_request{ app } == first)
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = first, rest = ",\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "question/yes" })
+    let second = get_request{ app }
+    @expect(&t, second != 0 and second != first)
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = second, rest = ",\"thread\":15}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @expect(&t, has_part{ text = asked, part = "\"thread\":15,\"agent\":1,\"text\":\"Behind\"" } and app.new_tabs.len == 0)
+    @expect(&t, is_rig_clean{ r })
+}
+
+// A question of another request waiting before the tab's (an unarchive's): the tab still asks its
+// own, and the question dialog the other; its yes is the tab's request again.
+#test
+fn keeps_its_question_behind_another_waiting { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    type_tab{ &r, &app, &mailbox, &mem, text = "Behind" }
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let first = get_request{ app }
+    try client::ask_unarchive{ client = desk::find_client{ &app, server = 0 }, &mailbox, &mem, thread = 4 }
+    let unarchive = client::get_answer{ client = desk::get_client{ app = app, server = 0 }, asked = client::Asked::unarchive }.request
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = unarchive, rest = ",\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = first, rest = ",\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    // the tab's own in its card; the question dialog asks the unarchive's
+    @expect(&t, app.question.request == unarchive and ui::find_node{ ui = r.ui, path = "question/no" } != null)
+    @expect(&t, ui::find_node{ ui = r.ui, path = "make slot" } != null)
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "question/no" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, get_request{ app } == first and ui::find_node{ ui = r.ui, path = "make slot" } != null)
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "make slot" })
+    let again: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @expect(&t, has_part{ text = again, part = "\"type\":\"new_thread\"" } and get_request{ app } != first and get_request{ app } != 0)
+    @expect(&t, is_rig_clean{ r })
+}
+
+// The connection lost while the tab asks: Make a slot off, Send off and the composer says why;
+// Not now is taken without the connection, and the question dialog doesn't ask it again.
+#test
+fn says_no_without_a_connection { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    type_tab{ &r, &app, &mailbox, &mem, text = "Lost" }
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = get_request{ app }, rest = ",\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+    desk::find_client{ &app, server = 0 }.state = client::State::down
+    desk::find_server{ &app, server = 0 }.reached = true
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    @expect(&t, has_node_flag{ ui = r.ui, path = "make slot", flag = ui::NODE_DISABLED })
+    @expect(&t, count_text_with{ ui = r.ui, part = "Connection lost · reconnecting in" } == 1)
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "not now" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, get_request{ app } == 0 and get_tab_text{ &app, tab = get_tab{ app } } == "Lost")
+    @expect(&t, client::get_question{ client = desk::get_client{ app = app, server = 0 } }.ask == client::Ask::none)
+    @expect(&t, ui::find_node{ ui = r.ui, path = "question" } == null)
+    // Send off while the server can't be reached
+    @expect(&t, has_node_flag{ ui = r.ui, path = "send", flag = ui::NODE_DISABLED })
+    @expect(&t, is_rig_clean{ r })
+}
+
+// A project of another server: the request and the first message go on that server's link alone.
+#test
+fn starts_a_thread_on_its_projects_server { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try servers_tests::make_two{ heap = &h }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ server = 1, id = 1 }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    type_tab{ &r, &app, &mailbox, &mem, text = "There" }
+    _ = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
+    _ = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let here: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
+    let there: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
+    @expect(&t, not has_part{ text = here, part = "\"type\":\"new_thread\"" } and has_part{ text = there, part = "{\"type\":\"new_thread\"" })
+    try reply_to{ &app, &mailbox, &mem, server = 1, link = 1, request = get_request{ app }, rest = ",\"thread\":7}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    let here2: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
+    let there2: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
+    @expect(&t, not has_part{ text = here2, part = "\"type\":\"send\"" } and has_part{ text = there2, part = "\"thread\":7,\"agent\":1,\"text\":\"There\"" })
+    @expect(&t, desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::there{ id = 7 } } != null)
+    @expect(&t, is_rig_clean{ r })
+}
+
+// A project's new-thread draft on disk: written for its server and project, read back as the
+// project's, which its next tab starts with.
+#test
+fn keeps_a_projects_new_thread_draft_on_disk { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+    try utf8::push_fmt{ b = &db, text = @fmt("{}/new_tab_drafts", test::dir{ &t }) }
+    let dir = utf8::view{ b = db }.bytes
+    defer {
+        let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        utf8::push_fmt{ b = &pb, text = @fmt("{}/drafts.json", dir) } iferr {}
+        _ = fs::remove{ &fs, path = utf8::view{ b = pb }.bytes } iferr {}
+        let mut qb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        utf8::push_fmt{ b = &qb, text = @fmt("{}/drafts", dir) } iferr {}
+        _ = fs::remove_dir{ &fs, path = utf8::view{ b = qb }.bytes } iferr {}
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 2, .. }, group = ui::DOCK_NONE }
+    let tab = get_tab{ app }
+    let d = desk::find_tab_draft{ &app, tab } ifnull { return alloc::out_of_memory }
+    try ui::set_edit_text{ edit = &d.edit, text = "Port the audio mixer" }
+    try desk::save_drafts{ &fs, &mem, &app, dir, tag = "t1" }
+    let mut back = try make_demo_app{ heap = &h, servers = 1 }
+    _ = desk::load_drafts{ &fs, &mem, app = &back, dir }
+    @expect(&t, count_fresh{ app = back, project = 2 } == 1)
+    desk::ask_thread_in{ app = &back, project = desk::ProjectRef{ id = 2, .. }, group = ui::DOCK_NONE }
+    @expect(&t, get_tab_text{ app = &back, tab = get_tab{ app = back } } == "Port the audio mixer")
+}
+
+// A picture with the first message: held in the tab under it, then sent as the thread's first
+// message's (a binary message before its send), and kept on its way until the server takes it.
+#test
+fn sends_the_first_messages_pictures { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    let tab = get_tab{ app }
+    let p = try make_blend{ heap = &h, width = 40, height = 30, alpha = false }
+    let bytes = try encode_png{ heap = &h, p }
+    try add_tab_picture{ &app, heap = &h, tab, bytes }
+    type_tab{ &r, &app, &mailbox, &mem, text = "Look at this" }
+    press_tab_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    // held in the tab, out of the draft
+    @expect(&t, list::items{ list = app.new_tabs }[0].held_pictures.len == 1)
+    let d2 = desk::find_tab_draft{ &app, tab } ifnull { return alloc::out_of_memory }
+    @expect(&t, d2.attachments.len == 0 and ui::find_node{ ui = r.ui, path = "first message/#0/sent picture" } != null)
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    try reply_to{ &app, &mailbox, &mem, server = 0, link = 0, request = get_request{ app }, rest = ",\"thread\":15}" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 3 }
+    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    // the send names its picture, which went before it; on its way, it is the Sending's
+    @expect(&t, has_part{ text = asked, part = "\"thread\":15,\"agent\":1,\"text\":\"Look at this\",\"pictures\":1" })
+    @require(&t, app.sending.len == 1)
+    @expect(&t, list::items{ list = app.sending }[0].attachments.len == 1 and list::items{ list = app.sending }[0].thread == desk::ThreadRef{ id = 15, .. })
+    @expect(&t, is_rig_clean{ r })
+}
+
+// The tab's model: the model picker's items in its menu (a listed one picked), Other… the Other
+// model dialog for this tab, whose name is the tab's model, never an agent's of a thread; the
+// thread asked with it.
+#test
+fn picks_the_tabs_model_from_its_menu_and_by_name { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_tab_rig{ heap = &h }
+    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
+    step_tab{ &r, &app, &mailbox, &mem, count = 4 }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "model" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    // Claude's: Default with its own model, the aliases
+    @expect(&t, count_text_with{ ui = r.ui, part = "Default · claude-opus-5-5" } == 1)
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "sonnet" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    let a = list::items{ list = app.new_tabs }[0].agent
+    @expect(&t, a.model[..a.model_len] == "sonnet")
+    // Other…: the dialog for this tab, its name the tab's model
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "model" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "other model" })
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, app.naming_model.open and app.naming_model.tab == get_tab{ app })
+    app.naming_model.len = desk::copy_setting{ into = app.naming_model.text[..], text = "claude-x-2" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "Set" })
+    let none: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    let b = list::items{ list = app.new_tabs }[0].agent
+    // no agent of a thread changed; the tab's model
+    @expect(&t, none.len == 0 and not app.naming_model.open and b.model[..b.model_len] == "claude-x-2")
+    let d = desk::find_tab_draft{ &app, tab = get_tab{ app } } ifnull { return alloc::out_of_memory }
+    try ui::set_edit_text{ edit = &d.edit, text = "go" }
+    step_tab{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_tab{ &r, &app, &mailbox, &mem, path = "send" })
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @expect(&t, has_part{ text = sent, part = "\"type\":\"new_thread\"" } and has_part{ text = sent, part = "\"model\":\"claude-x-2\"" })
+    @expect(&t, is_rig_clean{ r })
+}
+
+// A picture of `bytes` in new tab `tab`'s draft, as a paste adds it.
+fn add_tab_picture { mut app: desk::App, heap: *mut heap::Heap, tab: u64, bytes: []u8 } -> ! {
+    let mut d = desk::make_draft{ thread = desk::ThreadRef{ .. }, heap }
+    _ = desk::add_attachment{ draft = &d, heap, bytes, kind = image::Kind::unknown, name = "shot.png" }
+    let into = desk::find_tab_draft{ &app, tab } ifnull { return alloc::out_of_memory }
+    for a in list::items{ list = d.attachments } { try list::push{ list = &into.attachments, item = a } }
+}

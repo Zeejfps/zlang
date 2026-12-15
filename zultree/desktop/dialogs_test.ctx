@@ -1,11 +1,9 @@
-// The New thread, Add project and Add agent dialogs (new_thread.ctx, add_project.ctx,
-// add_agent.ctx, form.ctx; DESIGN.md §6.1, M8 step 6): a thread started with its agent's settings
-// and its first message, through the pool's question in its status line, on its project's server;
-// a project added, refused, or there already; one size in every state; the keys (the first field
-// focused, Tab in order, Enter the main action, Escape Cancel); every dialog inside the least
-// window the app allows.
+// The Add project and Add agent dialogs (add_project.ctx, add_agent.ctx, form.ctx; DESIGN.md
+// §6.1, M8 step 6): a project added, refused, or there already; one size in every state; the keys
+// (the first field focused, Tab in order, Enter the main action, Escape Cancel); every dialog
+// inside the least window the app allows. The new-thread tab is new_tab_test.ctx's.
 
-use std::{Fs, Mem, Test, Threads, alloc, heap, list, slice, sync, test}
+use std::{Fs, Mem, Test, Threads, alloc, heap, slice, sync, test}
 
 struct DialogRig { ui: ui::Ui, d: ui_test::Driver }
 
@@ -19,7 +17,6 @@ fn make_dialog_rig { heap: *mut heap::Heap, width: i32, height: i32 } -> !Dialog
 // The main window's dialogs, as show_window draws them.
 fn show_dialogs { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
     desk::show_add_project{ &ui, &app, &mailbox, &mem }
-    desk::show_new_thread{ &ui, &app, &mailbox, &mem }
     desk::show_add_agent{ &ui, &app, &mailbox, &mem }
     desk::show_question{ &ui, &app, &mailbox, &mem }
 }
@@ -57,215 +54,6 @@ fn answer_on { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), 
 // Whether the node at `path` has the focus.
 fn is_node_focused { ui: ui::Ui, path: []u8 } -> bool {
     return has_node_flag{ ui, path, flag = ui::NODE_FOCUSED }
-}
-
-// The New thread dialog's message written and its thread asked for, as Start does (the strip's
-// "+" tests in head_test.ctx).
-fn start_dialog_thread { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
-    try ui::set_edit_text{ edit = &app.new_thread.message, text = "hi" }
-    desk::send_new_thread{ &app, &mailbox, &mem, live = [] }
-}
-
-// Ctrl+N: the dialog on the project, its message with the keys and Start off until it is written;
-// Enter in the message starts it with the agent's settings, the dialog stays, held, saying so; the
-// thread made, its tab opens, its first message goes to its agent 1, and the dialog closes,
-// cleared.
-#test
-fn starts_a_thread_and_sends_its_first_message { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::new_thread }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    // open on zlang, the message with the keys, Start off, the line saying what is missing
-    @require(&t, app.new_thread.open and app.new_thread.project == desk::ProjectRef{ id = 1, .. })
-    @expect(&t, is_node_focused{ ui = r.ui, path = "first message" })
-    @expect(&t, has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
-    @expect(&t, count_text_with{ ui = r.ui, part = "Write the first message" } == 1)
-    // a plain agent (zlang's saved role is picked first)
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "plain" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = ui::MOD_SHIFT }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "Pairing tokens\nthe rest" }
-    @expect(&t, not has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
-    // Codex in Plan, picked before it starts
-    app.new_thread.fields.program = 1
-    app.new_thread.fields.mode = 4
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    // Enter: asked with its agent's settings
-    @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":1,\"project\":1,\"agent\":\"codex\",\"more\":false,\"mode\":\"plan\",\"model\":\"\",\"effort\":\"\"}")
-    // the dialog stays, its fields held, Start saying it starts
-    @expect(&t, app.new_thread.open and has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
-    @expect(&t, count_text_with{ ui = r.ui, part = "Starting the thread in zlang" } == 1)
-    // made: its tab, its first message to agent 1, the dialog closed and cleared
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":1,\"thread\":15}" }
-    @expect(&t, desk::take_made_thread{ &app, &mailbox, &mem })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @expect(&t, has_part{ text = asked, part = "{\"type\":\"send\",\"request\":2,\"thread\":15,\"agent\":1,\"text\":\"Pairing tokens\\nthe rest\"}" })
-    @expect(&t, desk::find_thread_tab{ tabs = app.tabs, thread = desk::ThreadRef{ id = 15, .. } } != null)
-    @expect(&t, not app.new_thread.open and ui::get_edit_text{ edit = app.new_thread.message }.len == 0 and app.new_thread.fields.program == 0)
-    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
-}
-
-// Every slot busy and the pool at its most: the question is the dialog's status line (the question
-// dialog stays away), Start is Make a slot, whose yes asks again with `more` and the same agent;
-// refused, the line says why and the message has the keys again; Escape on the question is its no.
-#test
-fn asks_about_a_full_pool_in_its_status_line { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "plain" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = ui::MOD_SHIFT }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "Fix the reader" }
-    app.new_thread.fields.mode = 1
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "start thread" })
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    // the question in the line, no question dialog, Make a slot
-    @expect(&t, count_text_with{ ui = r.ui, part = "All 4 of zlang's slots are in use" } == 1)
-    @expect(&t, ui::find_node{ ui = r.ui, path = "question" } == null)
-    @expect(&t, count_text_with{ ui = r.ui, part = "Make a slot" } == 1)
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    let again: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    // yes: asked again, past the most, with the same mode
-    @expect(&t, again == "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"claude\",\"more\":true,\"mode\":\"ask\",\"model\":\"\",\"effort\":\"\"}")
-    @expect(&t, app.new_thread.request == 2)
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":2,\"error\":\"fatal: a branch named 'agent/15' already exists\"}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    // refused: the line says why, Start again, the message with the keys
-    @expect(&t, app.new_thread.open and app.new_thread.request == 0 and count_text_with{ ui = r.ui, part = "already exists" } == 1)
-    @expect(&t, not has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
-    @expect(&t, is_node_focused{ ui = r.ui, path = "first message" })
-    // asked once more, the question again, and Escape: its no, the dialog closed, nothing sent
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":3,\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
-    let after: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @expect(&t, not app.new_thread.open and app.new_thread.request == 0 and after.len == 0)
-    @expect(&t, client::get_question{ client = desk::get_client{ app = app, server = 0 } }.ask == client::Ask::none)
-    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
-}
-
-// A question about the dialog's request answered in the question dialog (the New thread dialog
-// closed while the server worked): its yes is followed, and the thread made still gets its first
-// message.
-#test
-fn follows_its_request_through_the_question_dialog { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "Fix the reader" }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    // closed while the server works
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "cancel" })
-    @expect(&t, not app.new_thread.open and app.new_thread.request == 1)
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    // the question dialog asks it, and its yes is the dialog's new request
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "question/yes" })
-    @expect(&t, app.new_thread.request == 2)
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":2,\"thread\":15}" }
-    @expect(&t, desk::take_made_thread{ &app, &mailbox, &mem })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @expect(&t, has_part{ text = asked, part = "\"thread\":15,\"agent\":1,\"text\":\"Fix the reader\"" })
-    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
-}
-
-// A project of another server: the dialog names the server, the request and the first message go
-// on that server's link alone.
-#test
-fn starts_a_thread_on_its_projects_server { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try servers_tests::make_two{ heap = &h }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ server = 1, id = 1 }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    // several servers: the server's field, the build box picked
-    @expect(&t, count_text_with{ ui = r.ui, part = "build box" } == 1)
-    type_dialog{ &r, &app, &mailbox, &mem, text = "There" }
-    _ = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
-    _ = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    let here: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
-    let there: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
-    @expect(&t, here.len == 0 and has_part{ text = there, part = "{\"type\":\"new_thread\"" })
-    let request = app.new_thread.request
-    @require(&t, request != 0)
-    let mut reply: [64]u8
-    let n = std::utf8::fmt_u64{ n = @as(u64, request), into = reply[..] }
-    let mut bytes = list::new(u8){ realloc = heap::alloc, heap = &h }
-    for c in "{\"type\":\"reply\",\"request\":" { try list::push{ list = &bytes, item = c } }
-    for c in n.bytes { try list::push{ list = &bytes, item = c } }
-    for c in ",\"thread\":7}" { try list::push{ list = &bytes, item = c } }
-    try answer_on{ &app, &mailbox, &mem, server = 1, link = 1, bytes = list::items{ list = bytes } }
-    @expect(&t, desk::take_made_thread{ &app, &mailbox, &mem })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    let here2: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
-    let there2: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
-    // the first message on the build box's link, to its thread 7
-    @expect(&t, not has_part{ text = here2, part = "\"type\":\"send\"" } and has_part{ text = there2, part = "\"thread\":7,\"agent\":1,\"text\":\"There\"" })
-    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
-}
-
-// The New thread dialog is one size whatever is picked, typed, asked or answered.
-#test
-fn the_new_thread_dialog_keeps_one_size { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    let mut sizes: [8]ui::Rect = [ui::Rect{ .. }; 8]
-    sizes[0] = find_rect{ ui = r.ui, path = "new thread dialog" }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "A long first message that wraps past the end of its first line, and goes on" }
-    sizes[1] = find_rect{ ui = r.ui, path = "new thread dialog" }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "saved role" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    sizes[2] = find_rect{ ui = r.ui, path = "new thread dialog" }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "new role" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    sizes[3] = find_rect{ ui = r.ui, path = "new thread dialog" }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "plain" })
-    app.new_thread.fields.model_len = 3
-    app.new_thread.fields.model[0] = ' '
-    app.new_thread.fields.model[1] = '!'
-    app.new_thread.fields.model[2] = '?'
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    // a model typed wrong: said in the line, Start off
-    @expect(&t, count_text_with{ ui = r.ui, part = "A model is at most" } == 1 and has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
-    sizes[4] = find_rect{ ui = r.ui, path = "new thread dialog" }
-    app.new_thread.fields.model_len = 0
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "start thread" })
-    sizes[5] = find_rect{ ui = r.ui, path = "new thread dialog" }
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    sizes[6] = find_rect{ ui = r.ui, path = "new thread dialog" }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":2,\"error\":\"can't make the thread's branch: fatal: a branch named 'agent/15' already exists, and here is more of git's output so the line runs long past two lines of the dialog's status line\"}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    sizes[7] = find_rect{ ui = r.ui, path = "new thread dialog" }
-    @expect(&t, sizes[0].w > 0 and sizes[0].h > 0)
-    for s in sizes { @expect(&t, s == sizes[0]) }
-    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
 
 // Add project: the path has the keys; the line says where the slots go; Enter adds, the dialog
@@ -474,33 +262,15 @@ fn starts_only_in_a_folder_its_links_followed { mut t: Test, mut fs: Fs, mut mem
     @expect(&t, not desk::is_folder_here{ &fs, &mem, path = "relative/path" })
 }
 
-// The keys: New thread's message first, Shift+Tab back to the branch and the project, Tab on to
-// the agent's kind (the one chosen), the roles' list and its program; Add agent's kind first, Tab
-// to the roles' list, whose Down picks a role, the arrows moving the kind; Escape closes each.
+// The keys: Add agent's kind first, Tab to the roles' list, whose Down picks a role, the arrows
+// moving the kind; Escape closes it.
 #test
 fn takes_the_keys_in_order { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    @expect(&t, is_node_focused{ ui = r.ui, path = "first message" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = ui::MOD_SHIFT }
-    @expect(&t, is_node_focused{ ui = r.ui, path = "thread branch" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = ui::MOD_SHIFT }
-    @expect(&t, is_node_focused{ ui = r.ui, path = "thread project" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
-    // past the message: the kind chosen (a saved role: zlang has some), the roles' list, then the
-    // program
-    @expect(&t, is_node_focused{ ui = r.ui, path = "saved role" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
-    @expect(&t, is_node_focused{ ui = r.ui, path = "program" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
-    @expect(&t, not app.new_thread.open)
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
     // Add agent on thread 9 (zlang has saved roles): the kind first, a saved role
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
     step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
@@ -529,10 +299,6 @@ fn every_dialog_fits_the_least_window { mut t: Test, mut mem: Mem, mut threads: 
     let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
     let mut r = try make_dialog_rig{ heap = &h, width = 760, height = 480 }
     let window = ui::Rect{ x = 0, y = 0, w = 760, h = 480 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    @expect(&t, is_inside{ a = find_rect{ ui = r.ui, path = "new thread dialog" }, b = window })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
     desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
     step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
     @expect(&t, is_inside{ a = find_rect{ ui = r.ui, path = "Add a project" }, b = window })
@@ -549,101 +315,6 @@ fn is_inside { a: ui::Rect, b: ui::Rect } -> bool {
 }
 
 // ---- the review's findings (M8 step 6): each a test that failed before its fix
-
-// #1: a question of another request waiting before the dialog's (an unarchive's): the dialog
-// still asks its own, its yes is followed and the thread gets its first message; the question
-// dialog asks the other.
-#test
-fn keeps_its_question_behind_another_waiting { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "Behind" }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    // an unarchive asked meanwhile, whose question comes first
-    try client::ask_unarchive{ client = desk::find_client{ &app, server = 0 }, &mailbox, &mem, thread = 4 }
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":2,\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    // the dialog's own question, its request kept; the question dialog asks the unarchive's
-    @expect(&t, app.new_thread.request == 1 and app.new_thread.open)
-    @expect(&t, app.question.request == 2 and ui::find_node{ ui = r.ui, path = "question/no" } != null)
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "question/no" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    @expect(&t, app.new_thread.request == 1)
-    @expect(&t, count_text_with{ ui = r.ui, part = "Make a slot" } == 1)
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "start thread" })
-    let again: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    // its yes: its own request again
-    @expect(&t, has_part{ text = again, part = "\"type\":\"new_thread\",\"request\":3" } and app.new_thread.request == 3)
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":3,\"thread\":15}" }
-    @expect(&t, desk::take_made_thread{ &app, &mailbox, &mem })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    @expect(&t, has_part{ text = sent, part = "\"thread\":15,\"agent\":1,\"text\":\"Behind\"" })
-    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
-}
-
-// #2 and #7: another project's agent fields start afresh, a saved role first where it has one.
-#test
-fn starts_another_projects_agent_afresh { mut t: Test, mut mem: Mem } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
-    // zlang has saved roles: one first
-    @expect(&t, app.new_thread.fields.kind == desk::ROLE_SAVED)
-    let f = &app.new_thread.fields
-    f.kind = desk::ROLE_NEW
-    try ui::set_edit_text{ edit = &f.sentence, text = "review" }
-    f.program = 1
-    f.model[0] = 'x'
-    f.model_len = 1
-    f.mode = 3
-    // kotor with no roles (the demo's has some: the Roles panel's copy)
-    try client::set_roles{ client = desk::find_client{ &app, server = 0 }, project = 2, roles = [] }
-    desk::set_thread_project{ d = &app.new_thread, app = app, project = desk::ProjectRef{ id = 2, .. } }
-    let g = app.new_thread.fields
-    // kotor has none: plain, nothing of zlang's kept
-    @expect(&t, g.kind == desk::ROLE_PLAIN and ui::get_edit_text{ edit = g.sentence }.len == 0 and g.program == 0 and g.model_len == 0 and g.mode == 0)
-}
-
-// #2 and #3: another server picked by its field: the agent's fields afresh; a server with no
-// project: Start off whatever is typed, until a project comes, which the dialog then takes.
-#test
-fn takes_no_project_that_isnt_there { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try servers_tests::make_two{ heap = &h }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    // the build box with no project
-    list::clear{ list = &desk::find_client{ &app, server = 1 }.projects }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ server = 0, id = 1 }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "Go" }
-    app.new_thread.fields.mode = 3
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "thread server" })
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "build box" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    // the build box, no project: the fields afresh, Start off
-    @expect(&t, app.new_thread.project == desk::ProjectRef{ server = 1, id = 0 } and app.new_thread.fields.mode == 0)
-    @expect(&t, has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
-    // a project comes: taken, Start on
-    try add_listed_project{ &app, server = 1, id = 4 }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    @expect(&t, app.new_thread.project == desk::ProjectRef{ server = 1, id = 4 })
-    @expect(&t, not has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
-    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
-}
-
-// A project `server` lists, by its id.
-fn add_listed_project { mut app: desk::App, server: u32, id: u32 } -> ! {
-    let c = desk::find_client{ &app, server }
-    try list::push{ list = &c.projects, item = client::Project{ id, path = client::new_text{ client = c.* }, slots = list::new(client::Slot){ realloc = heap::alloc, heap = app.heap } } }
-}
 
 // #4: Down and Enter in one frame on the role list: the role moved to is sent with its own
 // suggestions, never the one before's.
@@ -666,36 +337,6 @@ fn sends_the_role_the_keys_moved_to_with_its_own_settings { mut t: Test, mut mem
     // Doc writer's: Claude and sonnet, its id
     @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"claude\",\"model\":\"sonnet\",\"effort\":\"\",\"role\":2}")
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
-}
-
-// #5: the connection lost while the dialog asks: Make a slot off; Escape is its no, taken
-// without the connection, and the question dialog doesn't ask it again.
-#test
-fn says_no_to_its_question_without_a_connection { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
-    let mut h = heap::new{ &mem }
-    let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::ask_thread_in{ &app, project = desk::ProjectRef{ id = 1, .. }, group = ui::DOCK_NONE }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "Lost" }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 4 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
-    desk::find_client{ &app, server = 0 }.state = client::State::down
-    find_server_reached{ &app }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    @expect(&t, has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    @expect(&t, not app.new_thread.open and app.new_thread.request == 0)
-    @expect(&t, client::get_question{ client = desk::get_client{ app = app, server = 0 } }.ask == client::Ask::none)
-    @expect(&t, ui::find_node{ ui = r.ui, path = "question" } == null)
-    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
-}
-
-// The demo's This machine as reached once (so its state down is the connection lost).
-fn find_server_reached { mut app: desk::App } {
-    desk::find_server{ &app, server = 0 }.reached = true
 }
 
 // #6: a path that names a project's folder another way (another case of a Windows path,

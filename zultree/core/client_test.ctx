@@ -202,6 +202,32 @@ namespace client_tests {
         @expect(&t, client::take_made_thread{ client = &c } == 9)
     }
 
+    // Each new thread's outcome is kept by its request until taken, several at once: the thread
+    // one made, why one was refused; a reply that asks a question first gives none, and its yes
+    // (a request of its own) gives the outcome.
+    #test
+    fn each_new_threads_outcome_is_kept_by_its_request { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        for _ in 0..3 { try client::ask_new_thread{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::claude, base = null, role = null, new_role = null, tag = 0 } }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"thread\":7}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"git said no\"}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let made = client::take_result{ client = &c, request = 1 } ifnull { return alloc::out_of_memory }
+        @expect(&t, made.ok and made.made == 7)
+        let refused = client::take_result{ client = &c, request = 2 } ifnull { return alloc::out_of_memory }
+        let why: []u8 = refused.why[..refused.why_len]
+        @expect(&t, not refused.ok and why == "git said no")
+        @expect(&t, client::take_result{ client = &c, request = 3 } is null and client::take_result{ client = &c, request = 1 } is null)
+        try client::answer_request_question{ client = &c, &mailbox, &mem, request = 3, yes = true }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"thread\":8}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let again = client::take_result{ client = &c, request = 4 } ifnull { return alloc::out_of_memory }
+        @expect(&t, again.ok and again.made == 8)
+    }
+
     // A role copied under a name of its own there: the name goes with the request, and the role it
     // made there comes back once for take_made_role; one copied under its own name sends none.
     #test

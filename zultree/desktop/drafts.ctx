@@ -3,10 +3,16 @@
 // `drafts` folder, each a file named by its bytes (proto::make_picture_name), as they are sent.
 //
 //   {"version":1,"drafts":[{"server":"127.0.0.1:7421","thread":9,"agent":2,"text":"Look at",
-//    "pictures":[{"file":"0123456789abcdef.png","media":"png","name":"Pasted picture"}]}]}
+//    "pictures":[{"file":"0123456789abcdef.png","media":"png","name":"Pasted picture"}]},
+//    {"server":"127.0.0.1:7421","thread":0,"project":1,"text":"Port the parser"}]}
 //
 // A draft is its text, the agent picked for it (0: none) and its pictures (with those of a
 // message on its way until the server takes it), kept for its server (its address) and thread;
+// a project's new-thread draft (new_thread.ctx) for its server and project, thread 0: each kept
+// draft, an open tab's, and apart from it the message a tab sent while its thread is being made
+// (its tab open or closed); read back, one project's are joined where they make one message within
+// a message's limits, else kept apart, and a picture that can't come back is said under its
+// draft. A message on its way is written before what was typed since; one the server took is not;
 // one with no text, no picture and no agent picked isn't written. Each write reads the file first
 // and keeps the drafts of servers the app hasn't (another run's) as they are; those of a server
 // removed in this run (Remove from this app…) go, and their pictures this run read with them. The app's own hold at most DRAFTS_MOST bytes of text and pictures in
@@ -34,7 +40,7 @@ namespace desk {
     struct StoredDrafts { version: u32, drafts: []StoredDraft }
 
     #json_gen::codec
-    struct StoredDraft { server: []u8, thread: u64, agent: u32 = 0, text: []u8, pictures: []StoredPicture = slice::empty(StoredPicture){} }
+    struct StoredDraft { server: []u8, thread: u64, project: u32 = 0, agent: u32 = 0, text: []u8, pictures: []StoredPicture = slice::empty(StoredPicture){} }
 
     #json_gen::codec
     struct StoredPicture { file: []u8, media: proto::Media, name: []u8 }
@@ -92,18 +98,52 @@ namespace desk {
         let mut count: usize = 0
         for d in list::items{ list = app.drafts } { count = count + d.attachments.len }
         for s in list::items{ list = app.sending } { count = count + s.attachments.len }
+        for n in list::items{ list = app.new_tabs } { count = count + n.held_pictures.len }
         try list::reserve{ list = &pictures, extra = count }
         let mut size: usize = 0
+        // Texts joined for the file (a message on its way and what was typed since), freed after.
+        let mut joined = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
+        defer {
+            for b in list::items{ list = joined } { _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = b, count = 0 } iferr {} }
+            list::free{ list = &joined }
+        }
         for d in list::items{ list = app.drafts } {
-            // A message on its way is still the draft's until the server takes it.
-            let mut text: []u8 = ui::get_edit_text{ edit = d.edit }
-            let mut own = text.len
+            // A message on its way is still the draft's until the server takes it: its text before
+            // what was typed since, its pictures before those added since. One the server took
+            // (a first message the transcript doesn't have yet) is not.
+            let typed: []u8 = ui::get_edit_text{ edit = d.edit }
+            let mut text = typed
+            let mut own = typed.len
             let mut sending = false
+            let mut parts: usize = 0
             for s in list::items{ list = app.sending } {
-                if s.thread != d.thread { continue }
+                if d.fresh or s.thread != d.thread or s.taken { continue }
                 sending = true
+                parts = parts + s.text.len + 2
                 for a in list::items{ list = s.attachments } { own = own + a.sent.len }
-                if text.len == 0 { text = list::items{ list = s.text } }
+            }
+            if sending {
+                let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = parts + typed.len }
+                try list::push{ list = &joined, item = buf }
+                let mut n: usize = 0
+                for s in list::items{ list = app.sending } {
+                    if d.fresh or s.thread != d.thread or s.taken { continue }
+                    for c in list::items{ list = s.text } {
+                        buf[n] = c
+                        n = n + 1
+                    }
+                    if n > 0 and (typed.len > 0 or n + 2 < parts) {
+                        buf[n] = '\n'
+                        buf[n + 1] = '\n'
+                        n = n + 2
+                    }
+                }
+                for c in typed {
+                    buf[n] = c
+                    n = n + 1
+                }
+                text = buf[..n]
+                own = own + n - typed.len
             }
             for a in list::items{ list = d.attachments } { own = own + a.sent.len }
             if not has_draft{ d } and not sending { continue }
@@ -111,11 +151,23 @@ namespace desk {
             size = size + own
             let first = pictures.len
             for s in list::items{ list = app.sending } {
-                if s.thread != d.thread { continue }
+                if d.fresh or s.thread != d.thread or s.taken { continue }
                 for &a in list::items{ list = s.attachments } { try keep_picture{ &fs, &mem, &app, folder, a = &a, tag, &pictures } }
             }
             for &a in list::items{ list = d.attachments } { try keep_picture{ &fs, &mem, &app, folder, a = &a, tag, &pictures } }
-            try list::push{ list = &kept, item = StoredDraft{ server = get_server_address{ app, server = d.thread.server }, thread = d.thread.id, agent = d.agent, text, pictures = list::items{ list = pictures }[first..] } }
+            try list::push{ list = &kept, item = StoredDraft{ server = get_server_address{ app, server = d.thread.server }, thread = d.thread.id, project = d.project, agent = d.agent, text, pictures = list::items{ list = pictures }[first..] } }
+        }
+        // A new-thread tab's message on its way (its thread not made yet), a project's draft of its
+        // own, whether the tab is open or closed and whatever its editor holds now.
+        for &n in list::items{ list = app.new_tabs } {
+            if n.request == 0 or (n.held.len == 0 and n.held_pictures.len == 0) { continue }
+            let mut own = n.held.len
+            for a in list::items{ list = n.held_pictures } { own = own + a.sent.len }
+            if size + own > DRAFTS_MOST { continue }
+            size = size + own
+            let first = pictures.len
+            for &a in list::items{ list = n.held_pictures } { try keep_picture{ &fs, &mem, &app, folder, a = &a, tag, &pictures } }
+            try list::push{ list = &kept, item = StoredDraft{ server = get_server_address{ app, server = n.project.server }, thread = 0, project = n.project.id, agent = 0, text = list::items{ list = n.held }, pictures = list::items{ list = pictures }[first..] } }
         }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
@@ -205,9 +257,10 @@ namespace desk {
         return got == bytes
     }
 
-    // What reading the drafts found: how many drafts of the app's servers, and whether the file
-    // is a later version's (the app then writes none).
-    struct DraftsRead { count: usize = 0, newer: bool = false }
+    // What reading the drafts found: how many drafts of the app's servers, how many of their
+    // pictures couldn't come back (each said under its draft), and whether the file is a later
+    // version's (the app then writes none).
+    struct DraftsRead { count: usize = 0, lost: usize = 0, newer: bool = false }
 
     // The drafts in the app's folder `dir` for the app's servers, into their drafts (made for their
     // threads): each one's text (its undo history starting there), its agent and its pictures,
@@ -234,10 +287,28 @@ namespace desk {
         let mut fb: [4096]u8
         let folder = join_path{ into = fb[..], dir, name = DRAFTS_DIR } iferr { return DraftsRead{ .. } }
         let mut n: usize = 0
+        let mut lost: usize = 0
         for s in stored.drafts {
             let server = find_server_at{ app, address = s.server } ifnull { continue }
-            let draft = find_draft{ &app, thread = ThreadRef{ server, id = s.thread } } ifnull { continue }
-            ui::set_edit_text{ edit = &draft.edit, text = s.text } iferr { continue }
+            if s.thread == 0 and s.project == 0 { continue }
+            // A project's new-thread draft: joined to one read already where the two make one
+            // message within its limits (its text and its pictures' count and bytes), else kept on
+            // its own.
+            let mut j = Joining{ text = s.text.len, count = s.pictures.len, .. }
+            for p in s.pictures {
+                let mut ab: [4096]u8
+                let file = join_path{ into = ab[..], dir = folder, name = p.file } iferr { continue }
+                j.bytes = j.bytes + @as(usize, fs::size{ &fs, path = file } iferr { 0 })
+            }
+            let found = if s.thread == 0 { find_joinable_draft{ &app, project = ProjectRef{ server, id = s.project }, j } } else { find_draft{ &app, thread = ThreadRef{ server, id = s.thread } } }
+            let draft = found ifnull { continue }
+            let had: []u8 = ui::get_edit_text{ edit = draft.edit }
+            if had.len > 0 {
+                let mut none = list::new(Attachment){ realloc = heap::alloc, heap = app.heap }
+                put_back_message{ &app, draft, text = s.text, pictures = &none }
+            } else {
+                ui::set_edit_text{ edit = &draft.edit, text = s.text } iferr { continue }
+            }
             ui::clear_edit_history{ edit = &draft.edit }
             draft.agent = s.agent
             for p in s.pictures {
@@ -248,12 +319,22 @@ namespace desk {
                 }
                 let mut ab: [4096]u8
                 let file = join_path{ into = ab[..], dir = folder, name = p.file } iferr { continue }
-                let bytes = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = file } iferr { continue }
-                _ = add_attachment{ draft, heap = app.heap, bytes, kind = image::Kind::unknown, name = p.name }
+                // A picture that can't come back (its file gone, past a message's most) is said
+                // under the draft's pictures, never dropped unsaid.
+                let bytes = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = file } iferr {
+                    add_draft_note{ draft, note = AttachNote::unreadable, name = p.name }
+                    lost = lost + 1
+                    continue
+                }
+                let note = add_attachment{ draft, heap = app.heap, bytes, kind = image::Kind::unknown, name = p.name }
+                if note != AttachNote::none {
+                    add_draft_note{ draft, note, name = p.name }
+                    lost = lost + 1
+                }
                 _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 } iferr {}
             }
             n = n + 1
         }
-        return DraftsRead{ count = n, .. }
+        return DraftsRead{ count = n, lost, .. }
     }
 }
