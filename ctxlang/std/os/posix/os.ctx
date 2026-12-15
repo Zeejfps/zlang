@@ -242,8 +242,11 @@ namespace std {
                 write      => { O_WRONLY | sys::O_CREAT | sys::O_TRUNC }
                 append     => { O_WRONLY | sys::O_CREAT | sys::O_APPEND }
                 create     => { O_RDWR | sys::O_CREAT | sys::O_EXCL }
+                create_private => { O_RDWR | sys::O_CREAT | sys::O_EXCL }
             }
-            let fd = sys::open{ &fs, path = p, flags = flags | sys::O_CLOEXEC, mode = 438 }      // 0666, less the umask
+            // 0666 less the umask; a private file 0600, which the umask can only take from.
+            let permissions: u32 = match mode { create_private => { 384 } else => { 438 } }
+            let fd = sys::open{ &fs, path = p, flags = flags | sys::O_CLOEXEC, mode = permissions }
             if fd < 0 { return failed{ code = sys::errno{ &fs }.* } }
             return @as(u64, fd)
         }

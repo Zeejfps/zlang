@@ -16,7 +16,10 @@
 // without close_notify, `truncated`; and a client that reconnects offering its session, which a
 // server resumes unless it asks for a certificate: then it checks each connection's, and no
 // session is resumed (before, OpenSSL failed the second handshake with internal_error, 80, for
-// want of a session id context). close_notify goes both ways each time a line says so.
+// want of a session id context). The same in TLS 1.2, whose tickets are the session, kept by
+// the client: resumed by a server that asks for no certificate, and not by one that does
+// (before, OpenSSL's TLS 1.2 tickets were still issued, and the resumed session skipped the
+// check of the client's certificate). close_notify goes both ways each time a line says so.
 //# needs: python
 //# build program: main.ctx
 //# $ {program} {home}/tests/helpers/tls_peer.py {home}/tests/data/tls
@@ -60,5 +63,13 @@
 //| python: second connection: resumed True
 //| resuming, a certificate asked for: read from python, alpn none, a certificate of the client's: true
 //| resuming, a certificate asked for: read from python, alpn none, a certificate of the client's: true
+//| python: first connection: resumed False
+//| python: second connection: resumed False
+//| resuming in TLS 1.2: read from python, alpn none, a certificate of the client's: false
+//| resuming in TLS 1.2: read from python, alpn none, a certificate of the client's: false
+//| python: first connection: resumed False
+//| python: second connection: resumed True
+//| resuming in TLS 1.2, a certificate asked for: read from python, alpn none, a certificate of the client's: true
+//| resuming in TLS 1.2, a certificate asked for: read from python, alpn none, a certificate of the client's: true
 //| python: first connection: resumed False
 //| python: second connection: resumed False

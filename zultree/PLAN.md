@@ -2336,7 +2336,7 @@ it looks.
 ### M9: Encryption (TLS)
 
 - [x] 1. net.md steps 9 to 11: OpenSSL on Windows, Linux and macOS (macOS compiled, not run).
-- [ ] 2. std for §5.4: a trust that takes one certificate by its fingerprint, whatever names it
+- [x] 2. std for §5.4: a trust that takes one certificate by its fingerprint, whatever names it
   has; making a P-256 key and a certificate signed by it, as PEM; SHA-256, HMAC-SHA256 and PBKDF2
   (written in ctxlang, as std's SHA-1 is). Designed in net.md first.
 - [ ] 3. The server (§5.4): its certificate and `new-certificate`, encryption by the address a

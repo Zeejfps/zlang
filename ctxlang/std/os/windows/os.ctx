@@ -238,12 +238,42 @@ namespace std {
             let p = try wide_path{ &fs, path, small = small[..] }
             defer free_wide{ &fs, wide = p }
             if is_dir{ &fs, path = p.ptr } { return fs::is_directory }
-            let access = match mode { read => { GENERIC_READ } read_write => { GENERIC_READ | GENERIC_WRITE } write => { GENERIC_WRITE } append => { FILE_APPEND_DATA } create => { GENERIC_READ | GENERIC_WRITE } }
-            let disposition = match mode { read => { OPEN_EXISTING } read_write => { OPEN_EXISTING } write => { CREATE_ALWAYS } append => { OPEN_ALWAYS } create => { CREATE_NEW } }
-            let h = CreateFileW{ &fs, name = p.ptr, access, share = SHARE_ALL, security = null, disposition, flags = ATTRIBUTE_NORMAL, template = 0 }
+            let access = match mode { read => { GENERIC_READ } read_write => { GENERIC_READ | GENERIC_WRITE } write => { GENERIC_WRITE } append => { FILE_APPEND_DATA } create => { GENERIC_READ | GENERIC_WRITE } create_private => { GENERIC_READ | GENERIC_WRITE } }
+            let disposition = match mode { read => { OPEN_EXISTING } read_write => { OPEN_EXISTING } write => { CREATE_ALWAYS } append => { OPEN_ALWAYS } create => { CREATE_NEW } create_private => { CREATE_NEW } }
+            let private = match mode { create_private => { true } else => { false } }
+            if not private {
+                let h = CreateFileW{ &fs, name = p.ptr, access, share = SHARE_ALL, security = null, disposition, flags = ATTRIBUTE_NORMAL, template = 0 }
+                if h == INVALID_HANDLE { return failed{ code = GetLastError{ &fs } } }
+                return h
+            }
+            // A private file (fs::Mode::create_private): created with a protected DACL whose one
+            // entry gives its owner full access.
+            let mut sddl: [16]u16                 // PRIVATE_SDDL and its NUL
+            for c at k in PRIVATE_SDDL { sddl[k] = @as(u16, c) }
+            sddl[PRIVATE_SDDL.len] = 0
+            let mut descriptor: u64 = 0
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW{ &fs, sddl = &sddl[0], revision = 1, descriptor = &descriptor, size = null } == 0 {
+                return failed{ code = GetLastError{ &fs } }
+            }
+            defer _ = free_descriptor{ &fs, p = descriptor }
+            let security = PrivateSecurity{ size = @as(u32, @size_of(PrivateSecurity)), descriptor, inherit = 0 }
+            let h = CreateFileW{ &fs, name = p.ptr, access, share = SHARE_ALL, security = @cast(*u8, &security), disposition, flags = ATTRIBUTE_NORMAL, template = 0 }
             if h == INVALID_HANDLE { return failed{ code = GetLastError{ &fs } } }
             return h
         }
+
+        // A private file's security descriptor, in SDDL: a protected DACL ("P", nothing
+        // inherited from its folder) of one entry, allowing ("A") all access ("FA") to its owner
+        // ("OW", Owner Rights).
+        const PRIVATE_SDDL: []u8 = "D:P(A;;FA;;;OW)"
+
+        // SECURITY_ATTRIBUTES, for a file's security descriptor.
+        struct PrivateSecurity { size: u32, descriptor: u64, inherit: i32 }
+
+        // advapi32's, which the C compiler links into every program.
+        extern fn ConvertStringSecurityDescriptorToSecurityDescriptorW { mut fs: Fs, sddl: *u16, revision: u32, mut descriptor: u64, size: ?*mut u32 } -> i32
+        #c_symbol{ name = "LocalFree" }
+        extern fn free_descriptor { mut fs: Fs, p: u64 } -> u64
 
         // Reads at most into.len bytes, which aren't none. Returns how many; 0 at the end.
         fn file_read { mut fs: Fs, file: u64, into: []mut u8 } -> fs::Error!usize {

@@ -22,6 +22,8 @@
 //| CTX_SYMBOL("SSL_do_handshake")
 //# file linux.c has:
 //| CTX_SYMBOL("SSL_CTX_set_default_verify_paths")
+//# file linux.c has:
+//| CTX_SYMBOL("EVP_PKEY_generate")
 //# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt linux.c
 //# exit: 0
 
@@ -48,6 +50,8 @@
 //| CTX_SYMBOL("SecTrustSetNetworkFetchAllowed")
 //# file macos.c has:
 //| CTX_SYMBOL("pthread_create")
+//# file macos.c has:
+//| CTX_SYMBOL("EVP_PKEY_generate")
 //# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt macos.c
 //# exit: 0
 

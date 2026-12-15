@@ -1,0 +1,15 @@
+// derive_pbkdf2 makes at most MOST_DERIVED bytes (2^32 - 1 blocks of 32, RFC 8018 §5.2): asked
+// for one more, it panics before writing anything (the view here is one byte of memory with a
+// length it hasn't: a write would be out of bounds). Its last block's index, 2^32 - 1, isn't
+// incremented past, since nothing comes after it; that can't be run here (137 GB).
+//# panic: std/sha256.ctx:{n}:{n}: panic: sha256::derive_pbkdf2: more than sha256::MOST_DERIVED bytes
+//# path:
+//|   at std::sha256::derive_pbkdf2 (std/sha256.ctx:{n}:{n})
+//|   at main (pbkdf2_too_many_bytes.ctx:14:26)
+
+use std::{sha256}
+
+fn main {} {
+    let mut one: [1]u8
+    sha256::derive_pbkdf2{ password = "p", salt = "s", rounds = 1, into = @slice(&one[0], 137438953441) }
+}

@@ -1,0 +1,45 @@
+use std::{Fs, Io, Proc, fs, io, proc}
+
+// Runs `python check.py FILES...` and prints what it prints.
+fn check { mut io: Io, mut proc: Proc } -> ! {
+    let options = proc::Options{ stdout = proc::Stdio::pipe, .. }
+    let mut child = try proc::spawn{ &proc, argv = ["python", "check.py", "secret.key", "plain.txt", "taken.key"], options }
+    if let out = child.stdout {
+        let mut said: [4096]u8
+        let mut n: usize = 0
+        while n < said.len {
+            let got = try proc::read{ &proc, pipe = out, into = said[n..] }
+            if got == 0 { break }
+            n = n + got
+        }
+        for c in said[..n] {
+            if c != '\r' {
+                let one: [1]u8 = [c]
+                io::write{ &io, to = io::Stream::out, bytes = one[..] }
+            }
+        }
+    }
+    _ = try proc::wait{ &proc, &child }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut proc: Proc } -> i32 {
+    _ = fs::write_private{ &fs, path = "secret.key", bytes = "a secret\n" } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("write_private: {}\n", error) }
+        return 1
+    }
+    io::print_fmt{ &io, text = @fmt("written: secret.key\n") }
+    // Once there, it is never written again, nor opened as one's own.
+    _ = fs::write_private{ &fs, path = "secret.key", bytes = "another\n" } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("again: {}\n", error) }
+    }
+    _ = fs::write_all{ &fs, path = "plain.txt", bytes = "not a secret\n" } iferr { return 2 }
+    _ = fs::write_all{ &fs, path = "taken.key", bytes = "made by another\n" } iferr { return 3 }
+    _ = fs::write_private{ &fs, path = "taken.key", bytes = "a secret\n" } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("over a file already there: {}\n", error) }
+    }
+    check{ &io, &proc } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("check.py: {}\n", error) }
+        return 4
+    }
+    return 0
+}

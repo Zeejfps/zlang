@@ -271,7 +271,13 @@ fn servers { mut io: Io, mut net: Net, mut proc: Proc, run: Run } -> i32 {
     // checks each connection's, and which a client offering one doesn't fail.
     r = server_for{ &io, &net, &proc, run, what = "resuming", config, mode = "client_twice", alpn = "-", cert = "", times = 2 }
     if r != 0 { return r }
-    return server_for{ &io, &net, &proc, run, what = "resuming, a certificate asked for", config = asking, mode = "client_twice", alpn = "client", cert = "", times = 2 }
+    r = server_for{ &io, &net, &proc, run, what = "resuming, a certificate asked for", config = asking, mode = "client_twice", alpn = "client", cert = "", times = 2 }
+    if r != 0 { return r }
+    // The same in TLS 1.2, whose session tickets hold the session for the server: one that asks
+    // for a certificate issues none, or a resumed session would skip the check.
+    r = server_for{ &io, &net, &proc, run, what = "resuming in TLS 1.2", config, mode = "client_twice12", alpn = "-", cert = "", times = 2 }
+    if r != 0 { return r }
+    return server_for{ &io, &net, &proc, run, what = "resuming in TLS 1.2, a certificate asked for", config = asking, mode = "client_twice12", alpn = "client", cert = "", times = 2 }
 }
 
 fn main { mut io: Io, mut fs: Fs, mut net: Net, mut proc: Proc, args: Args } -> i32 {

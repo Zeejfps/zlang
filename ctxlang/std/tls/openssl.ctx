@@ -24,6 +24,8 @@
 // own store. Trust::system is OpenSSL's with the distribution's roots where the layer has no
 // verifier of its own (os::TLS_VERIFIER false, Linux), and the operating system's elsewhere: a
 // verify callback hands the chain the peer sent to os::tls_verify, with the name it must be for.
+// Trust::pinned is a verify callback of its own, on every platform, in place of any verification:
+// the leaf's SHA-256 is the pin, or the chain is refused.
 
 namespace std {
     namespace openssl {
@@ -106,6 +108,32 @@ namespace std {
         extern fn ERR_get_error { mut tls: os::Tls } -> u32
         extern fn ERR_clear_error { mut tls: os::Tls }
 
+        // For a key and a certificate of one's own (engine::make_certificate). X509_set_version's
+        // version and X509_time_adj_ex's seconds are C's `long`, declared i64 as the header says:
+        // every argument has a 64-bit register or stack slot of its own on Windows x64 too, whose
+        // low half Windows' 32-bit `long` reads, and the values passed (2, and 0) fit in it.
+        extern fn RAND_bytes { mut tls: os::Tls, buf: *mut u8, size: i32 } -> i32
+        extern fn EVP_PKEY_CTX_new_from_name { mut tls: os::Tls, libctx: ?*mut u8, name: cstr, properties: ?cstr } -> ?*mut u8
+        extern fn EVP_PKEY_CTX_free { mut tls: os::Tls, ctx: *mut u8 }
+        extern fn EVP_PKEY_keygen_init { mut tls: os::Tls, ctx: *mut u8 } -> i32
+        extern fn EVP_PKEY_CTX_set_group_name { mut tls: os::Tls, ctx: *mut u8, name: cstr } -> i32
+        extern fn EVP_PKEY_generate { mut tls: os::Tls, ctx: *mut u8, mut key: ?*mut u8 } -> i32
+        extern fn EVP_sha256 { mut tls: os::Tls } -> *mut u8
+        extern fn X509_new { mut tls: os::Tls } -> ?*mut u8
+        extern fn X509_set_version { mut tls: os::Tls, cert: *mut u8, version: i64 } -> i32
+        extern fn X509_get_serialNumber { mut tls: os::Tls, cert: *mut u8 } -> *mut u8
+        extern fn ASN1_INTEGER_set_uint64 { mut tls: os::Tls, integer: *mut u8, value: u64 } -> i32
+        extern fn X509_getm_notBefore { mut tls: os::Tls, cert: *mut u8 } -> *mut u8
+        extern fn X509_getm_notAfter { mut tls: os::Tls, cert: *mut u8 } -> *mut u8
+        extern fn X509_time_adj_ex { mut tls: os::Tls, time: *mut u8, days: i32, seconds: i64, from: ?*mut u8 } -> ?*mut u8
+        extern fn X509_get_subject_name { mut tls: os::Tls, cert: *mut u8 } -> *mut u8
+        extern fn X509_NAME_add_entry_by_txt { mut tls: os::Tls, name: *mut u8, field: cstr, kind: i32, bytes: *u8, size: i32, at: i32, set: i32 } -> i32
+        extern fn X509_set_issuer_name { mut tls: os::Tls, cert: *mut u8, name: *mut u8 } -> i32
+        extern fn X509_set_pubkey { mut tls: os::Tls, cert: *mut u8, key: *mut u8 } -> i32
+        extern fn X509_sign { mut tls: os::Tls, cert: *mut u8, key: *mut u8, digest: *mut u8 } -> i32
+        extern fn PEM_write_bio_X509 { mut tls: os::Tls, bio: *mut u8, cert: *mut u8 } -> i32
+        extern fn PEM_write_bio_PrivateKey { mut tls: os::Tls, bio: *mut u8, key: *mut u8, cipher: ?*u8, password: ?*u8, size: i32, callback: ?*u8, arg: ?*u8 } -> i32
+
         // The verify callback (SSL_CTX_set_cert_verify_callback) and ALPN's selection
         // (SSL_CTX_set_alpn_select_cb), which OpenSSL calls inside SSL_do_handshake, on the thread
         // that calls it, which holds the Tls.
@@ -131,6 +159,7 @@ namespace std {
         const TLS1_3_VERSION: i32 = 0x0304
         const SSL_OP_NO_COMPRESSION: u64 = 0x20000        // 1 << 17
         const SSL_OP_NO_RENEGOTIATION: u64 = 0x40000000   // 1 << 30
+        const SSL_OP_NO_TICKET: u64 = 0x4000              // 1 << 14: no TLS 1.2 session tickets
         const SSL_VERIFY_PEER: i32 = 1
         const SSL_VERIFY_FAIL_IF_NO_PEER_CERT: i32 = 2
         const BIO_C_SET_BUF_MEM_EOF_RETURN: i32 = 130
@@ -170,6 +199,13 @@ namespace std {
         const X509_V_ERR_HOSTNAME_MISMATCH: i32 = 62
         const X509_V_ERR_IP_ADDRESS_MISMATCH: i32 = 64
         const X509_V_ERR_APPLICATION_VERIFICATION: i32 = 50
+        const X509_V_ERR_CERT_REJECTED: i32 = 28
+        const X509_V_OK: i32 = 0
+
+        // X509_NAME_add_entry_by_txt's type for bytes of UTF-8 (asn1.h's MBSTRING_UTF8), and
+        // X509_set_version's for v3.
+        const MBSTRING_UTF8: i32 = 0x1000
+        const X509_VERSION_3: i64 = 2
     }
 
     namespace tls {
@@ -195,18 +231,18 @@ namespace std {
 
             // A client's context: its trust, its ALPN names, and the identity it shows a server
             // that asks.
-            fn make_client { mut tls: os::Tls, options: tls::ClientOptions, names: ?*mut u8 } -> tls::Error!*mut u8 {
+            fn make_client { mut tls: os::Tls, options: tls::ClientOptions, shared: ?*mut u8 } -> tls::Error!*mut u8 {
                 let ctx = try make_context{ &tls, method = openssl::TLS_client_method{ &tls } }
-                set_up_client{ &tls, ctx, options, names } iferr err{ error } {
+                set_up_client{ &tls, ctx, options, shared } iferr err{ error } {
                     openssl::SSL_CTX_free{ &tls, ctx }
                     return error
                 }
                 return ctx
             }
 
-            fn set_up_client { mut tls: os::Tls, ctx: *mut u8, options: tls::ClientOptions, names: ?*mut u8 } -> tls::Error! {
-                try set_trust{ &tls, ctx, trust = options.trust, mode = openssl::SSL_VERIFY_PEER }
-                let wire = names_wire{ names }
+            fn set_up_client { mut tls: os::Tls, ctx: *mut u8, options: tls::ClientOptions, shared: ?*mut u8 } -> tls::Error! {
+                try set_trust{ &tls, ctx, trust = options.trust, mode = openssl::SSL_VERIFY_PEER, shared }
+                let wire = shared_names{ shared }
                 // 0 is success, here alone.
                 if wire.len > 0 and openssl::SSL_CTX_set_alpn_protos{ &tls, ctx, protos = wire.ptr, size = @as(u32, wire.len) } != 0 { return failed_now{ &tls } }
                 if let identity = options.identity { try use_identity{ &tls, ctx, identity } }
@@ -215,9 +251,9 @@ namespace std {
             // A server's context: its identity, its ALPN names, which its selection reads, and the
             // clients it asks for a certificate. Sessions are resumed under one context id; with
             // `clients`, none is, so that each connection's certificate is checked.
-            fn make_server { mut tls: os::Tls, options: tls::ServerOptions, names: ?*mut u8 } -> tls::Error!*mut u8 {
+            fn make_server { mut tls: os::Tls, options: tls::ServerOptions, shared: ?*mut u8 } -> tls::Error!*mut u8 {
                 let ctx = try make_context{ &tls, method = openssl::TLS_server_method{ &tls } }
-                set_up_server{ &tls, ctx, options, names } iferr err{ error } {
+                set_up_server{ &tls, ctx, options, shared } iferr err{ error } {
                     openssl::SSL_CTX_free{ &tls, ctx }
                     return error
                 }
@@ -228,42 +264,52 @@ namespace std {
             // requires of one that asks clients for a certificate.
             const SESSION_CONTEXT: []u8 = "ctxlang std::tls"
 
-            fn set_up_server { mut tls: os::Tls, ctx: *mut u8, options: tls::ServerOptions, names: ?*mut u8 } -> tls::Error! {
+            fn set_up_server { mut tls: os::Tls, ctx: *mut u8, options: tls::ServerOptions, shared: ?*mut u8 } -> tls::Error! {
                 try use_identity{ &tls, ctx, identity = options.identity }
                 if openssl::SSL_CTX_set_session_id_context{ &tls, ctx, id = SESSION_CONTEXT.ptr, size = @as(u32, SESSION_CONTEXT.len) } != 1 { return failed_now{ &tls } }
                 if let clients = options.clients {
-                    try set_trust{ &tls, ctx, trust = clients, mode = openssl::SSL_VERIFY_PEER | openssl::SSL_VERIFY_FAIL_IF_NO_PEER_CERT }
+                    try set_trust{ &tls, ctx, trust = clients, mode = openssl::SSL_VERIFY_PEER | openssl::SSL_VERIFY_FAIL_IF_NO_PEER_CERT, shared }
+                    // No session to resume, so that each connection's certificate is checked:
+                    // no TLS 1.3 tickets, no TLS 1.2 tickets (which SSL_OP_NO_TICKET alone stops:
+                    // they are the session, kept by the client), and no cache.
                     if openssl::SSL_CTX_set_num_tickets{ &tls, ctx, count = 0 } != 1 { return failed_now{ &tls } }
+                    _ = openssl::SSL_CTX_set_options{ &tls, ctx, options = openssl::SSL_OP_NO_TICKET }
                     _ = openssl::SSL_CTX_ctrl{ &tls, ctx, cmd = openssl::SSL_CTRL_SET_SESS_CACHE_MODE, larg = openssl::SSL_SESS_CACHE_OFF, parg = null }
                 }
-                if names != null { openssl::SSL_CTX_set_alpn_select_cb{ &tls, ctx, callback = select_protocol, arg = names } }
+                if shared_names{ shared }.len > 0 { openssl::SSL_CTX_set_alpn_select_cb{ &tls, ctx, callback = select_protocol, arg = shared } }
             }
 
             fn free_context { mut tls: os::Tls, ctx: *mut u8 } {
                 openssl::SSL_CTX_free{ &tls, ctx }
             }
 
-            // ---- ALPN names, a config's, which its streams share: OpenSSL's allocation of a
-            // Names and the names as ALPN writes them, each after its length, counted, so that the
-            // config may be freed while its streams' handshakes still read them.
+            // ---- what a config shares with its streams: its ALPN names, which a server's
+            // selection reads in each handshake, and the fingerprint Trust::pinned takes, which
+            // its verify callback reads. OpenSSL's allocation of a Shared and the names as ALPN
+            // writes them, each after its length, counted, so that the config may be freed while
+            // its streams' handshakes still read them.
 
-            struct Names { refs: u32, size: u32 }
+            struct Shared { refs: u32, size: u32, pinned: bool, pin: [32]u8 }
 
-            // `protocols` as counted Names, one reference held; null for none. A name is 1 to 255
-            // bytes, and all of them at most 65535, or it panics.
-            fn make_names { mut tls: os::Tls, protocols: [][]u8 } -> tls::Error!?*mut u8 {
-                if protocols.len == 0 { return null }
+            // `protocols` and `pin` as a counted Shared, one reference held; null for neither. A
+            // name is 1 to 255 bytes, and all of them at most 65535, or it panics.
+            fn make_shared { mut tls: os::Tls, protocols: [][]u8, pin: ?[32]u8 } -> tls::Error!?*mut u8 {
+                if protocols.len == 0 and pin == null { return null }
                 let mut size: usize = 0
                 for p in protocols {
                     if p.len == 0 or p.len > 255 { @panic("tls: an ALPN name is 1 to 255 bytes") }
                     size = size + 1 + p.len
                 }
                 if size > 65535 { @panic("tls: the ALPN names are longer than 65535 bytes") }
-                let at = openssl::CRYPTO_zalloc{ &tls, size = @size_of(Names) + size, file = null, line = 0 } ifnull { return failed_now{ &tls } }
-                let names = @cast(*mut Names, at)
-                names.refs = 1
-                names.size = @as(u32, size)
-                let wire = @slice(at + @size_of(Names), size)
+                let at = openssl::CRYPTO_zalloc{ &tls, size = @size_of(Shared) + size, file = null, line = 0 } ifnull { return failed_now{ &tls } }
+                let shared = @cast(*mut Shared, at)
+                shared.refs = 1
+                shared.size = @as(u32, size)
+                if let fingerprint = pin {
+                    shared.pinned = true
+                    shared.pin = fingerprint
+                }
+                let wire = @slice(at + @size_of(Shared), size)
                 let mut n: usize = 0
                 for p in protocols {
                     wire[n] = @trunc(u8, p.len)
@@ -273,25 +319,25 @@ namespace std {
                 return at
             }
 
-            fn hold_names { names: ?*mut u8 } {
-                let at = names ifnull { return }
-                _ = @atomic_add(&@cast(*mut Names, at).refs, 1)
+            fn hold_shared { shared: ?*mut u8 } {
+                let at = shared ifnull { return }
+                _ = @atomic_add(&@cast(*mut Shared, at).refs, 1)
             }
 
-            fn drop_names { mut tls: os::Tls, names: ?*mut u8 } {
-                let at = names ifnull { return }
-                if @atomic_subtract(&@cast(*mut Names, at).refs, 1) == 1 { openssl::CRYPTO_free{ &tls, p = at, file = null, line = 0 } }
+            fn drop_shared { mut tls: os::Tls, shared: ?*mut u8 } {
+                let at = shared ifnull { return }
+                if @atomic_subtract(&@cast(*mut Shared, at).refs, 1) == 1 { openssl::CRYPTO_free{ &tls, p = at, file = null, line = 0 } }
             }
 
             // The names as ALPN writes them; empty for none.
-            fn names_wire { names: ?*mut u8 } -> []u8 {
-                let at = names ifnull { return "" }
-                return @slice(@cast(*u8, at + @size_of(Names)), @as(usize, @cast(*Names, at).size))
+            fn shared_names { shared: ?*mut u8 } -> []u8 {
+                let at = shared ifnull { return "" }
+                return @slice(@cast(*u8, at + @size_of(Shared)), @as(usize, @cast(*Shared, at).size))
             }
 
             // Whether `name` is one of them.
-            fn names_have { names: ?*mut u8, name: []u8 } -> bool {
-                let wire = names_wire{ names }
+            fn names_have { shared: ?*mut u8, name: []u8 } -> bool {
+                let wire = shared_names{ shared }
                 let mut i: usize = 0
                 while i < wire.len {
                     let size = @as(usize, wire[i])
@@ -302,9 +348,14 @@ namespace std {
             }
 
             // Whom ctx's peers must be vouched for by, and how it asks: SSL_VERIFY_PEER, and for a
-            // server SSL_VERIFY_FAIL_IF_NO_PEER_CERT too.
-            fn set_trust { mut tls: os::Tls, ctx: *mut u8, trust: tls::Trust, mode: i32 } -> tls::Error! {
+            // server SSL_VERIFY_FAIL_IF_NO_PEER_CERT too. Trust::pinned's check is verify_pinned's,
+            // which reads the pin in `shared`: neither OpenSSL's verification nor the operating
+            // system's is asked.
+            fn set_trust { mut tls: os::Tls, ctx: *mut u8, trust: tls::Trust, mode: i32, shared: ?*mut u8 } -> tls::Error! {
                 match trust {
+                    pinned => {
+                        openssl::SSL_CTX_set_cert_verify_callback{ &tls, ctx, callback = verify_pinned, arg = shared }
+                    }
                     system => {
                         if os::TLS_VERIFIER {
                             openssl::SSL_CTX_set_cert_verify_callback{ &tls, ctx, callback = verify_by_os, arg = null }
@@ -333,7 +384,7 @@ namespace std {
             // no_application_protocol; one that offered none never comes here, and is served without.
             #c_callback
             fn select_protocol { mut out: *u8, mut out_size: u8, input: *u8, in_size: u32, arg: ?*mut u8 } -> i32 {
-                let ours = names_wire{ names = arg }
+                let ours = shared_names{ shared = arg }
                 if ours.len == 0 { return openssl::SSL_TLSEXT_ERR_NOACK }
                 let theirs = @slice(input, @as(usize, in_size))
                 let mut i: usize = 0
@@ -419,6 +470,31 @@ namespace std {
                 }
                 // Suspended: the callback says so with 1, a chain not refused, as OpenSSL asks.
                 return 1
+            }
+
+            // Trust::pinned's check, in place of any verification of a chain: the peer's
+            // certificate (the leaf) is the one whose SHA-256 the config's Shared holds, whatever
+            // else the chain holds, whoever signed it, whatever names and dates it has. Another is
+            // refused as X509_V_ERR_CERT_REJECTED, whose alert is bad_certificate (42) and whose
+            // error is untrusted. The handshake still checks that the peer has the certificate's
+            // key (its CertificateVerify).
+            #c_callback
+            fn verify_pinned { mut tls: os::Tls, store: *mut u8, arg: ?*mut u8 } -> i32 {
+                let at = arg ifnull { return reject{ &tls, store } }
+                let shared = @cast(*Shared, at)
+                if not shared.pinned { return reject{ &tls, store } }
+                let leaf = openssl::X509_STORE_CTX_get0_cert{ &tls, store } ifnull { return reject{ &tls, store } }
+                let der = to_der{ &tls, cert = leaf } ifnull { return reject{ &tls, store } }
+                let fingerprint = sha256::hash{ bytes = der }
+                openssl::CRYPTO_free{ &tls, p = der.ptr, file = null, line = 0 }
+                if fingerprint != shared.pin { return reject{ &tls, store } }
+                openssl::X509_STORE_CTX_set_error{ &tls, store, error = openssl::X509_V_OK }
+                return 1
+            }
+
+            fn reject { mut tls: os::Tls, store: *mut u8 } -> i32 {
+                openssl::X509_STORE_CTX_set_error{ &tls, store, error = openssl::X509_V_ERR_CERT_REJECTED }
+                return 0
             }
 
             // `host` into the stream, if it fits.
@@ -537,6 +613,16 @@ namespace std {
                 return key
             }
 
+            // The SHA-256 of the DER of the identity's leaf, as OpenSSL writes it and sends it.
+            fn compute_identity_fingerprint { mut tls: os::Tls, identity: tls::Identity } -> tls::Error![32]u8 {
+                let certs = identity.certs ifnull { @panic("tls: an Identity that load_identity didn't make") }
+                let leaf = openssl::OPENSSL_sk_value{ &tls, stack = certs, index = 0 } ifnull { @panic("tls: an Identity without a certificate") }
+                openssl::ERR_clear_error{ &tls }
+                let der = to_der{ &tls, cert = leaf } ifnull { return failed_now{ &tls } }
+                defer openssl::CRYPTO_free{ &tls, p = der.ptr, file = null, line = 0 }
+                return sha256::hash{ bytes = der }
+            }
+
             fn free_identity { mut tls: os::Tls, identity: tls::Identity } {
                 if let certs = identity.certs { free_certificates{ &tls, certs } }
                 if let key = identity.key { openssl::EVP_PKEY_free{ &tls, key } }
@@ -560,6 +646,70 @@ namespace std {
                     openssl::ERR_clear_error{ &tls }
                     return tls::key_mismatch
                 }
+            }
+
+            // ---- certificates of one's own
+
+            // A P-256 key and a certificate for it signed by it, as tls::make_certificate says, as
+            // PEM into `certificate` and `key`, which are long enough.
+            fn make_certificate { mut tls: os::Tls, name: []u8, days: u32, certificate: []mut u8, key: []mut u8 } -> tls::Error!tls::MadeCertificate {
+                openssl::ERR_clear_error{ &tls }
+                let pkey = try make_key{ &tls }
+                defer openssl::EVP_PKEY_free{ &tls, key = pkey }
+                let cert = openssl::X509_new{ &tls } ifnull { return failed_now{ &tls } }
+                defer openssl::X509_free{ &tls, cert }
+                try fill_certificate{ &tls, cert, pkey, name, days }
+                let bio = openssl::BIO_new{ &tls, method = openssl::BIO_s_mem{ &tls } } ifnull { return failed_now{ &tls } }
+                defer _ = openssl::BIO_free{ &tls, bio }
+                if openssl::PEM_write_bio_X509{ &tls, bio, cert } != 1 { return failed_now{ &tls } }
+                let certificate_len = try drain{ &tls, bio, into = certificate }
+                if openssl::PEM_write_bio_PrivateKey{ &tls, bio, key = pkey, cipher = null, password = null, size = 0, callback = null, arg = null } != 1 { return failed_now{ &tls } }
+                let key_len = try drain{ &tls, bio, into = key }
+                return tls::MadeCertificate{ certificate = certificate_len, key = key_len }
+            }
+
+            // A new P-256 key, which the caller frees.
+            fn make_key { mut tls: os::Tls } -> tls::Error!*mut u8 {
+                let ctx = openssl::EVP_PKEY_CTX_new_from_name{ &tls, libctx = null, name = "EC", properties = null } ifnull { return failed_now{ &tls } }
+                defer openssl::EVP_PKEY_CTX_free{ &tls, ctx }
+                if openssl::EVP_PKEY_keygen_init{ &tls, ctx } != 1 { return failed_now{ &tls } }
+                if openssl::EVP_PKEY_CTX_set_group_name{ &tls, ctx, name = "P-256" } != 1 { return failed_now{ &tls } }
+                let mut pkey: ?*mut u8 = null
+                if openssl::EVP_PKEY_generate{ &tls, ctx, key = &pkey } != 1 { return failed_now{ &tls } }
+                let made = pkey ifnull { return failed_now{ &tls } }
+                return made
+            }
+
+            // cert as v3, with a random serial of 63 bits (a positive INTEGER of at most 8
+            // bytes, RFC 5280 §4.1.2.2), drawn again if 0, valid from now for `days`
+            // days, `name` as its subject's and its issuer's CN, pkey's public key, and signed
+            // by pkey with SHA-256.
+            fn fill_certificate { mut tls: os::Tls, cert: *mut u8, pkey: *mut u8, name: []u8, days: u32 } -> tls::Error! {
+                if openssl::X509_set_version{ &tls, cert, version = openssl::X509_VERSION_3 } != 1 { return failed_now{ &tls } }
+                let mut serial: u64 = 0
+                while serial == 0 {
+                    let mut random: [8]u8
+                    if openssl::RAND_bytes{ &tls, buf = &random[0], size = 8 } != 1 { return failed_now{ &tls } }
+                    for b in random { serial = (serial << 8) | @as(u64, b) }
+                    serial = serial >> 1
+                }
+                if openssl::ASN1_INTEGER_set_uint64{ &tls, integer = openssl::X509_get_serialNumber{ &tls, cert }, value = serial } != 1 { return failed_now{ &tls } }
+                if openssl::X509_time_adj_ex{ &tls, time = openssl::X509_getm_notBefore{ &tls, cert }, days = 0, seconds = 0, from = null } == null { return failed_now{ &tls } }
+                if openssl::X509_time_adj_ex{ &tls, time = openssl::X509_getm_notAfter{ &tls, cert }, days = @as(i32, days), seconds = 0, from = null } == null { return failed_now{ &tls } }
+                let subject = openssl::X509_get_subject_name{ &tls, cert }
+                if openssl::X509_NAME_add_entry_by_txt{ &tls, name = subject, field = "CN", kind = openssl::MBSTRING_UTF8, bytes = name.ptr, size = @as(i32, name.len), at = -1, set = 0 } != 1 { return failed_now{ &tls } }
+                if openssl::X509_set_issuer_name{ &tls, cert, name = subject } != 1 { return failed_now{ &tls } }
+                if openssl::X509_set_pubkey{ &tls, cert, key = pkey } != 1 { return failed_now{ &tls } }
+                if openssl::X509_sign{ &tls, cert, key = pkey, digest = openssl::EVP_sha256{ &tls } } <= 0 { return failed_now{ &tls } }
+            }
+
+            // All that `bio` holds, into `into`: how many bytes. More than fits panics.
+            fn drain { mut tls: os::Tls, bio: *mut u8, into: []mut u8 } -> tls::Error!usize {
+                let n = openssl::BIO_ctrl_pending{ &tls, bio }
+                if n > into.len { @panic("tls::make_certificate: the PEM is longer than its buffer") }
+                if n == 0 { return 0 }
+                if openssl::BIO_read{ &tls, bio, buf = into.ptr, size = @as(i32, n) } != @as(i32, n) { return failed_now{ &tls } }
+                return n
             }
 
             // ---- sessions

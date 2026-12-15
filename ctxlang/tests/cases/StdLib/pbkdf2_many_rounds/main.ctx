@@ -1,0 +1,22 @@
+use std::{Io, io, sha256}
+
+const HEX: []u8 = "0123456789abcdef"
+
+fn print_derived { mut io: Io, what: []u8, password: []u8, salt: []u8, rounds: u32, size: usize } {
+    let mut derived: [64]u8
+    sha256::derive_pbkdf2{ password, salt, rounds, into = derived[..size] }
+    let mut out: [128]u8
+    for b at i in derived[..size] {
+        out[2 * i] = HEX[b >> 4]
+        out[2 * i + 1] = HEX[b & 15]
+    }
+    io::print_fmt{ &io, text = @fmt("{}: {}\n", what, out[..2 * size]) }
+}
+
+fn main { mut io: Io } {
+    print_derived{ &io, what = "password, 4096 rounds", password = "password", salt = "salt", rounds = 4096, size = 32 }
+    print_derived{ &io, what = "long, 4096 rounds, 40 bytes", password = "passwordPASSWORDpassword", salt = "saltSALTsaltSALTsaltSALTsaltSALTsalt", rounds = 4096, size = 40 }
+    print_derived{ &io, what = "with NULs, 4096 rounds, 16 bytes", password = "pass\0word", salt = "sa\0lt", rounds = 4096, size = 16 }
+    print_derived{ &io, what = "RFC 7914, 80000 rounds, 64 bytes", password = "Password", salt = "NaCl", rounds = 80000, size = 64 }
+    print_derived{ &io, what = "a pairing code, 200000 rounds", password = "ABCDE12345", salt = "zultree pair", rounds = 200000, size = 32 }
+}

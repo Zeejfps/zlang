@@ -1,4 +1,4 @@
-// Every one of tls's functions, so that each layer's are checked and lowered.
+// Every one of tls's functions, and each Trust, so that each layer's are checked and lowered.
 
 use std::{Io, Net, net, task, tls, io}
 
@@ -14,6 +14,12 @@ fn main { mut io: Io, mut net: Net } -> i32 {
             else => { return 7 }
         }
     }
+    let mut made_certificate: [tls::MADE_CERTIFICATE]u8
+    let mut made_key: [tls::MADE_KEY]u8
+    let made = tls::make_certificate{ &net, name = "every layer", days = 1, certificate = made_certificate[..], key = made_key[..] } iferr { return 10 }
+    let pin = tls::compute_fingerprint_pem{ pem = made_certificate[..made.certificate] } iferr { return 10 }
+    let pinning = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, .. } } iferr { return 10 }
+    tls::free_client_config{ &net, config = pinning }
     let client = tls::make_client_config{ &net, options = tls::ClientOptions{ protocols = ["h2"], identity, .. } } iferr { return 6 }
     let server = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, clients = tls::Trust::system, .. } } iferr { return 7 }
     tls::free_identity{ &net, identity }
@@ -28,7 +34,7 @@ fn main { mut io: Io, mut net: Net } -> i32 {
     _ = tls::write{ &net, &stream, bytes = "hi" } iferr { 0 }
     let mut got: [16]u8
     let n = tls::read{ &net, &stream, into = got[..] } iferr { 0 }
-    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", n, tls::get_protocol{ stream }, tls::get_version{ stream }, tls::get_peer_certificate{ stream }.len) }
+    io::print_fmt{ &io, text = @fmt("{} {} {} {}\n", n, tls::get_protocol{ stream }, tls::get_version{ stream }, tls::compute_fingerprint{ der = tls::get_peer_certificate{ stream } }[0]) }
     tls::finish{ &net, &stream } iferr {}
     tls::close{ &net, &stream } iferr { tls::free{ &net, &stream } }
     tls::free_client_config{ &net, config = client }

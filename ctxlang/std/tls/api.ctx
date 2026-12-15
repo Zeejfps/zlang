@@ -9,6 +9,7 @@ namespace std {
         union Trust {
             system,                         // the operating system's trust store and verifier
             roots{ pem: []u8 },             // only these CA certificates, PEM: a private CA, or a test's
+            pinned{ fingerprint: [32]u8 },  // only the certificate with this SHA-256 (of its DER): no signer, name or date checked
         }
 
         // A certificate chain, leaf first, and its private key, loaded for the engine. Zero is
@@ -41,7 +42,7 @@ namespace std {
 
         // ---- errors
 
-        error untrusted                 // the chain reaches no root this end trusts, or the peer sent none it was asked for
+        error untrusted                 // the chain reaches no root this end trusts, isn't the pinned certificate, or the peer sent none it was asked for
         error wrong_host                // the certificate isn't for `host`
         error expired                   // a certificate of the chain is outside its dates
         error revoked                   // the OS's verifier found one revoked (Windows, macOS)
@@ -66,6 +67,24 @@ namespace std {
 
         fn load_identity { mut net: Net, chain_pem: []u8, key_pem: []u8 } -> Error!Identity
         fn free_identity { mut net: Net, identity: Identity }
+
+        // ---- certificates of one's own, and fingerprints
+
+        // At least this many bytes for make_certificate's `certificate`, and for its `key`.
+        const MADE_CERTIFICATE: usize = 1024
+        const MADE_KEY: usize = 512
+
+        // The most days a made certificate is valid for: about 1900 years, so that its end is
+        // before the year 4000, well short of the 9999 X.509 can write.
+        const MOST_DAYS: u32 = 700000
+
+        // How many bytes of make_certificate's buffers its PEM took.
+        struct MadeCertificate { certificate: usize, key: usize }
+
+        fn make_certificate { mut net: Net, name: []u8, days: u32, certificate: []mut u8, key: []mut u8 } -> Error!MadeCertificate
+        fn compute_fingerprint { der: []u8 } -> [32]u8
+        fn compute_fingerprint_pem { pem: []u8 } -> Error![32]u8
+        fn compute_identity_fingerprint { mut net: Net, identity: Identity } -> Error![32]u8
 
         fn make_client_config { mut net: Net, options: ClientOptions } -> Error!ClientConfig
         fn free_client_config { mut net: Net, config: ClientConfig }

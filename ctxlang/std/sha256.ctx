@@ -1,0 +1,305 @@
+// std: sha256. SHA-256 as FIPS 180-4 defines it, a 32-byte digest of any bytes; HMAC-SHA256
+// (RFC 2104), a digest keyed by a secret; and PBKDF2-HMAC-SHA256 (RFC 8018 §5.2), a key made
+// from a password, slowly on purpose. Pure, with no capability, so it runs in the interpreter
+// and while compiling.
+//
+//   let digest = sha256::hash{ bytes }                         // [32]u8
+//
+//   let mut sha = sha256::new{}                                // the same, in pieces
+//   sha256::update{ &sha, bytes = first }
+//   sha256::update{ &sha, bytes = second }
+//   let digest = sha256::finish{ sha }
+//
+//   let mac = sha256::compute_hmac{ key, bytes }               // [32]u8; new_hmac, update_hmac
+//                                                              // and finish_hmac in pieces
+//   let mut derived: [32]u8
+//   sha256::derive_pbkdf2{ password, salt, rounds = 200000, into = derived[..] }
+//
+// "abc" gives ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad. A digest or a MAC
+// compared with one an attacker sent is compared with every byte looked at whatever differs
+// (`equal_secret`), so the time taken says nothing of where they differ.
+
+namespace std {
+    namespace sha256 {
+        // A digest's size in bytes, and a block's: what the hash works on at a time.
+        const SIZE: usize = 32
+        const BLOCK: usize = 64
+
+        // The most bytes a hash may be given: SHA-256's message is less than 2^64 bits, which
+        // its padding writes as a u64. More panics.
+        const MOST_BYTES: u64 = 0x1FFFFFFFFFFFFFFF
+
+        // The most bytes derive_pbkdf2 makes: 2^32 - 1 blocks of 32 bytes (RFC 8018 §5.2, a
+        // block's index is 4 bytes). More panics.
+        const MOST_DERIVED: u64 = 0xFFFFFFFF * 32
+
+        // A hash in progress, made by `new`: the state after the whole blocks so far, the bytes
+        // of the block not yet whole, and how many bytes were given in all.
+        struct Sha256 {
+            state: [8]u32,
+            block: [64]u8,
+            filled: usize,              // block[..filled] waits for the rest of its block
+            length: u64,                // bytes given so far
+        }
+
+        // The first 32 bits of the fractional parts of the square roots of the first 8 primes.
+        const START: [8]u32 = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+
+        // The first 32 bits of the fractional parts of the cube roots of the first 64 primes.
+        const K: [64]u32 = [
+            0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+            0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+            0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+            0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+            0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+            0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+            0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+            0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
+        ]
+
+        // A hash of nothing yet.
+        fn new {} -> Sha256 {
+            let mut block: [64]u8
+            return Sha256{ state = START, block, filled = 0, length = 0 }
+        }
+
+        // Adds `bytes` to what the hash has been given. More than MOST_BYTES in all panics.
+        fn update { mut sha: Sha256, bytes: []u8 } {
+            if @as(u64, bytes.len) > MOST_BYTES - sha.length { @panic("sha256::update: more than sha256::MOST_BYTES bytes") }
+            absorb{ &sha, bytes }
+        }
+
+        // update's work, unchecked: finish's padding comes after a message of MOST_BYTES too.
+        fn absorb { mut sha: Sha256, bytes: []u8 } {
+            sha.length = sha.length +% bytes.len
+            let mut i: usize = 0
+            if sha.filled > 0 {
+                let take = @min(BLOCK - sha.filled, bytes.len)
+                slice::copy(u8){ dst = sha.block[sha.filled..sha.filled + take], src = bytes[..take] }
+                sha.filled = sha.filled + take
+                i = take
+                if sha.filled < BLOCK { return }
+                compress_bytes{ state = &sha.state, block = sha.block[..] }
+                sha.filled = 0
+            }
+            while bytes.len - i >= BLOCK {
+                compress_bytes{ state = &sha.state, block = bytes[i..i + BLOCK] }
+                i = i + BLOCK
+            }
+            let rest = bytes.len - i
+            slice::copy(u8){ dst = sha.block[..rest], src = bytes[i..] }
+            sha.filled = rest
+        }
+
+        // The digest of everything the hash was given: the padding (a 1 bit, zeros, and the length
+        // in bits as a big-endian u64) and the state's words, big-endian.
+        fn finish { sha: Sha256 } -> [32]u8 {
+            let mut s = sha
+            let bits = s.length *% 8
+            let mut pad: [72]u8
+            pad[0] = 0x80
+            // Zeros up to 56 bytes into a block, then the length.
+            let zeros = if s.filled < 56 { 56 - s.filled } else { 120 - s.filled }
+            for k in 0..8 { pad[zeros + k] = @trunc(u8, bits >> (56 - 8 * k)) }
+            absorb{ sha = &s, bytes = pad[..zeros + 8] }
+            return to_bytes{ words = s.state }
+        }
+
+        // The digest of `bytes`.
+        fn hash { bytes: []u8 } -> [32]u8 {
+            let mut sha = new{}
+            update{ &sha, bytes }
+            return finish{ sha }
+        }
+
+        // ---- HMAC-SHA256 (RFC 2104)
+
+        // A MAC in progress, made by `new_hmac`: the inner hash, given the key's inner block and
+        // then the message, and the outer one, given the key's outer block.
+        struct Hmac { inner: Sha256, outer: Sha256 }
+
+        // A MAC keyed by `key`, of any length: one longer than a block is its digest.
+        fn new_hmac { key: []u8 } -> Hmac {
+            let mut padded: [64]u8
+            if key.len > BLOCK {
+                let digest = hash{ bytes = key }
+                slice::copy(u8){ dst = padded[..SIZE], src = digest[..] }
+            } else {
+                slice::copy(u8){ dst = padded[..key.len], src = key }
+            }
+            let mut inner = new{}
+            let mut outer = new{}
+            let mut pad: [64]u8
+            for b at k in padded { pad[k] = b ^ 0x36 }
+            update{ sha = &inner, bytes = pad[..] }
+            for b at k in padded { pad[k] = b ^ 0x5C }
+            update{ sha = &outer, bytes = pad[..] }
+            return Hmac{ inner, outer }
+        }
+
+        // Adds `bytes` to the message.
+        fn update_hmac { mut hmac: Hmac, bytes: []u8 } {
+            update{ sha = &hmac.inner, bytes }
+        }
+
+        // The MAC of everything the message was given.
+        fn finish_hmac { hmac: Hmac } -> [32]u8 {
+            let inner = finish{ sha = hmac.inner }
+            let mut outer = hmac.outer
+            update{ sha = &outer, bytes = inner[..] }
+            return finish{ sha = outer }
+        }
+
+        // The MAC of `bytes` keyed by `key`.
+        fn compute_hmac { key: []u8, bytes: []u8 } -> [32]u8 {
+            let mut hmac = new_hmac{ key }
+            update_hmac{ &hmac, bytes }
+            return finish_hmac{ hmac }
+        }
+
+        // ---- PBKDF2-HMAC-SHA256 (RFC 8018 §5.2)
+
+        // A key of into.len bytes made from `password` and `salt` with `rounds` rounds of
+        // HMAC-SHA256 for each 32 bytes of it, into `into`. Panics, before writing anything, if
+        // rounds is 0 or into.len is more than MOST_DERIVED. `salt` and `password` may be bytes of
+        // `into`: both are read before it is written.
+        //
+        // Each round after a block's first MACs the 32 bytes the last one gave, so its two
+        // hashes are each one block from the key's inner and outer states, made once: the
+        // message and its padding are laid out as words and compressed, with no copying of bytes.
+        fn derive_pbkdf2 { password: []u8, salt: []u8, rounds: u32, into: []mut u8 } {
+            if rounds == 0 { @panic("sha256::derive_pbkdf2: rounds is 0") }
+            if @as(u64, into.len) > MOST_DERIVED { @panic("sha256::derive_pbkdf2: more than sha256::MOST_DERIVED bytes") }
+            let keyed = new_hmac{ key = password }
+            // The salt, given once: each block's first MAC goes on from here.
+            let mut salted = keyed
+            update_hmac{ hmac = &salted, bytes = salt }
+            let mut done: usize = 0
+            let mut index: u32 = 1
+            while done < into.len {
+                // U1 = HMAC(password, salt ++ index, big-endian).
+                let mut first = salted
+                let count: [4]u8 = [@trunc(u8, index >> 24), @trunc(u8, index >> 16), @trunc(u8, index >> 8), @trunc(u8, index)]
+                update_hmac{ hmac = &first, bytes = count[..] }
+                let u1 = finish_hmac{ hmac = first }
+                let mut u = to_words{ bytes = u1 }
+                let mut sum = u
+                // The rest: U(j) = HMAC(password, U(j - 1)), each a 32-byte message, so a block
+                // of the message, a 1 bit, zeros, and the length: 64 + 32 bytes, in bits.
+                let mut w: [16]u32
+                w[8] = 0x80000000
+                w[15] = 768
+                let mut r: u32 = 1
+                while r < rounds {
+                    for k in 0..8 { w[k] = u[k] }
+                    let mut state = keyed.inner.state
+                    compress{ &state, block = w }
+                    for k in 0..8 { w[k] = state[k] }
+                    state = keyed.outer.state
+                    compress{ &state, block = w }
+                    u = state
+                    for k in 0..8 { sum[k] = sum[k] ^ u[k] }
+                    r = r + 1
+                }
+                let bytes = to_bytes{ words = sum }
+                let take = @min(SIZE, into.len - done)
+                slice::copy(u8){ dst = into[done..done + take], src = bytes[..take] }
+                done = done + take
+                // Only if there is another: the last block's index may be 2^32 - 1.
+                if done < into.len { index = index + 1 }
+            }
+        }
+
+        // ---- comparing
+
+        // Whether `a` and `b` are the same bytes, looking at every byte whatever differs, so the
+        // time it takes depends on their lengths alone: for a MAC or a digest an attacker sent.
+        fn equal_secret { a: []u8, b: []u8 } -> bool {
+            if a.len != b.len { return false }
+            let mut differ: u8 = 0
+            for x at k in a { differ = differ | (x ^ b[k]) }
+            return differ == 0
+        }
+
+        // ---- the compression
+
+        fn to_bytes { words: [8]u32 } -> [32]u8 {
+            let mut digest: [32]u8
+            for w at k in words {
+                digest[4 * k] = @trunc(u8, w >> 24)
+                digest[4 * k + 1] = @trunc(u8, w >> 16)
+                digest[4 * k + 2] = @trunc(u8, w >> 8)
+                digest[4 * k + 3] = @trunc(u8, w)
+            }
+            return digest
+        }
+
+        fn to_words { bytes: [32]u8 } -> [8]u32 {
+            let mut words: [8]u32
+            for k in 0..8 {
+                words[k] = (@as(u32, bytes[4 * k]) << 24) | (@as(u32, bytes[4 * k + 1]) << 16) | (@as(u32, bytes[4 * k + 2]) << 8) | @as(u32, bytes[4 * k + 3])
+            }
+            return words
+        }
+
+        // `x` rotated right by `n` bits, 0 < n < 32.
+        fn rotate { x: u32, n: u32 } -> u32 {
+            return (x >> n) | (x <<% (32 - n))
+        }
+
+        // One 64-byte block into the state.
+        fn compress_bytes { mut state: [8]u32, block: []u8 } {
+            let mut w: [16]u32
+            for t in 0..16 {
+                w[t] = (@as(u32, block[4 * t]) << 24) | (@as(u32, block[4 * t + 1]) << 16) | (@as(u32, block[4 * t + 2]) << 8) | @as(u32, block[4 * t + 3])
+            }
+            compress{ &state, block = w }
+        }
+
+        // One block, as its 16 big-endian words, into the state (FIPS 180-4 §6.2.2). The
+        // schedule's words are made as the rounds need them, in a ring of 16.
+        fn compress { mut state: [8]u32, block: [16]u32 } {
+            let mut w = block
+            let mut a = state[0]
+            let mut b = state[1]
+            let mut c = state[2]
+            let mut d = state[3]
+            let mut e = state[4]
+            let mut f = state[5]
+            let mut g = state[6]
+            let mut h = state[7]
+            for t in 0..64 {
+                let i = t & 15
+                if t >= 16 {
+                    let w15 = w[(t + 1) & 15]
+                    let w2 = w[(t + 14) & 15]
+                    let s0 = rotate{ x = w15, n = 7 } ^ rotate{ x = w15, n = 18 } ^ (w15 >> 3)
+                    let s1 = rotate{ x = w2, n = 17 } ^ rotate{ x = w2, n = 19 } ^ (w2 >> 10)
+                    w[i] = w[i] +% s0 +% w[(t + 9) & 15] +% s1
+                }
+                let big1 = rotate{ x = e, n = 6 } ^ rotate{ x = e, n = 11 } ^ rotate{ x = e, n = 25 }
+                let choose = (e & f) ^ (~e & g)
+                let t1 = h +% big1 +% choose +% K[t] +% w[i]
+                let big0 = rotate{ x = a, n = 2 } ^ rotate{ x = a, n = 13 } ^ rotate{ x = a, n = 22 }
+                let majority = (a & b) ^ (a & c) ^ (b & c)
+                let t2 = big0 +% majority
+                h = g
+                g = f
+                f = e
+                e = d +% t1
+                d = c
+                c = b
+                b = a
+                a = t1 +% t2
+            }
+            state[0] = state[0] +% a
+            state[1] = state[1] +% b
+            state[2] = state[2] +% c
+            state[3] = state[3] +% d
+            state[4] = state[4] +% e
+            state[5] = state[5] +% f
+            state[6] = state[6] +% g
+            state[7] = state[7] +% h
+        }
+    }
+}

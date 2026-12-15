@@ -1,0 +1,78 @@
+// Tests of std's sha256 (spec §17): digests and MACs in pieces, PBKDF2's blocks, equal_secret,
+// and hashing while compiling. The known answers are cases/StdLib/sha256 and
+// cases/StdLib/pbkdf2_many_rounds.
+
+use std::{Test, sha256}
+
+namespace sha256_tests {
+    #test
+    fn gives_the_same_digest_in_any_pieces { mut t: Test } {
+        let text: []u8 = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+        let whole = sha256::hash{ bytes = text }
+        for cut in 0..text.len + 1 {
+            let mut sha = sha256::new{}
+            sha256::update{ &sha, bytes = text[..cut] }
+            sha256::update{ &sha, bytes = text[cut..] }
+            @expect(&t, sha256::finish{ sha } == whole)
+        }
+        let mut sha = sha256::new{}
+        for i in 0..text.len { sha256::update{ &sha, bytes = text[i..i + 1] } }
+        @expect(&t, sha256::finish{ sha } == whole)
+        // Lengths around a block's end, where the padding takes a block of its own.
+        let long: []u8 = "0123456789012345678901234567890123456789012345678901234567890123456789"
+        for n in 54..long.len {
+            let mut s = sha256::new{}
+            sha256::update{ sha = &s, bytes = long[..n - 54] }
+            sha256::update{ sha = &s, bytes = long[n - 54..n] }
+            @expect(&t, sha256::finish{ sha = s } == sha256::hash{ bytes = long[..n] })
+        }
+    }
+
+    #test
+    fn gives_the_same_mac_in_any_pieces { mut t: Test } {
+        let key: []u8 = "a key of the HMAC"
+        let text: []u8 = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopq"
+        let whole = sha256::compute_hmac{ key, bytes = text }
+        for cut in 0..text.len + 1 {
+            let mut hmac = sha256::new_hmac{ key }
+            sha256::update_hmac{ &hmac, bytes = text[..cut] }
+            sha256::update_hmac{ &hmac, bytes = text[cut..] }
+            @expect(&t, sha256::finish_hmac{ hmac } == whole)
+        }
+    }
+
+    #test
+    fn derives_each_block_alike { mut t: Test } {
+        // A key of 3 blocks and a bit: each prefix is the shorter key's.
+        let mut long: [100]u8
+        sha256::derive_pbkdf2{ password = "password", salt = "salt", rounds = 3, into = long[..] }
+        for size in [1, 31, 32, 33, 64, 65, 99] {
+            let mut short: [100]u8
+            sha256::derive_pbkdf2{ password = "password", salt = "salt", rounds = 3, into = short[..size] }
+            @expect(&t, short[..size] == long[..size])
+        }
+        // Nothing asked for is nothing written.
+        let mut none: [0]u8
+        sha256::derive_pbkdf2{ password = "password", salt = "salt", rounds = 3, into = none[..] }
+    }
+
+    #test
+    fn compares_secrets { mut t: Test } {
+        @expect(&t, sha256::equal_secret{ a = "", b = "" })
+        @expect(&t, sha256::equal_secret{ a = "abc", b = "abc" })
+        // One byte differing, at each end and in the middle.
+        @expect(&t, not sha256::equal_secret{ a = "abc", b = "abd" })
+        @expect(&t, not sha256::equal_secret{ a = "abc", b = "xbc" })
+        @expect(&t, not sha256::equal_secret{ a = "abc", b = "axc" })
+        @expect(&t, not sha256::equal_secret{ a = "abc", b = "ab" })
+    }
+
+    #test
+    fn runs_while_compiling { mut t: Test } {
+        @expect(&t, ABC == sha256::hash{ bytes = "abc" })
+        @expect(&t, MAC == sha256::compute_hmac{ key = "Jefe", bytes = "what do ya want for nothing?" })
+    }
+
+    const ABC: [32]u8 = sha256::hash{ bytes = "abc" }
+    const MAC: [32]u8 = sha256::compute_hmac{ key = "Jefe", bytes = "what do ya want for nothing?" }
+}

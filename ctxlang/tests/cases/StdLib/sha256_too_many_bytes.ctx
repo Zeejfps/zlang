@@ -1,0 +1,22 @@
+// sha256 takes at most MOST_BYTES bytes (2^61 - 1): its padding writes the message's length in
+// bits as a u64, which more would wrap. A hash told it has MOST_BYTES - 1 takes one more, and
+// finishes; the next byte panics, rather than give the digest of a length that wrapped.
+//# stdout:
+//| one more: taken, and finished
+//# panic: std/sha256.ctx:{n}:{n}: panic: sha256::update: more than sha256::MOST_BYTES bytes
+//# path:
+//|   at std::sha256::update (std/sha256.ctx:{n}:{n})
+//|   at main (sha256_too_many_bytes.ctx:21:19)
+
+use std::{Io, io, sha256}
+
+fn main { mut io: Io } {
+    let mut sha = sha256::new{}
+    sha.length = sha256::MOST_BYTES - 1
+    sha256::update{ &sha, bytes = "a" }
+    _ = sha256::finish{ sha }
+    io::print_fmt{ &io, text = @fmt("one more: taken, and finished\n") }
+    sha256::update{ &sha, bytes = "" }
+    // The empty update is no more: the next byte is.
+    sha256::update{ &sha, bytes = "b" }
+}

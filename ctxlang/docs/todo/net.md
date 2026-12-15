@@ -896,6 +896,7 @@ namespace tls {
     union Trust {
         system,                         // the operating system's trust store and verifier
         roots{ pem: []u8 },             // only these CA certificates, PEM: a private CA, or a test's
+        pinned{ fingerprint: [32]u8 },  // only this certificate, by its SHA-256 (Pinned certificates)
     }
 
     // A certificate chain, leaf first, and its private key, loaded for the engine. PEM.
@@ -1008,7 +1009,7 @@ the name too, so a test's certificate is for `localhost` or `127.0.0.1`.
 
 ```
 namespace tls {
-    error untrusted                 // the chain reaches no root this end trusts
+    error untrusted                 // the chain reaches no root this end trusts, or isn't the pinned certificate
     error wrong_host                // the certificate isn't for `host`
     error expired                   // a certificate of the chain is outside its dates
     error revoked                   // the OS's verifier found one revoked (Windows, macOS)
@@ -1060,6 +1061,88 @@ fn fetch_banner { mut net: Net, config: tls::ClientConfig, host: []u8, into: []m
 }
 ```
 
+### Pinned certificates
+
+A program that makes its own certificate, as zultree's server does (zultree/PLAN.md, 5.4), has no
+CA and no name to be checked against: its clients take exactly that certificate, which they
+learned some other way (zultree's pairing). So:
+
+```
+namespace tls {
+    // In Trust: only the certificate whose SHA-256 (of its DER) this is.
+    pinned{ fingerprint: [32]u8 }
+
+    // A new P-256 key and a certificate for it, signed by it, as PEM into the caller's buffers.
+    const MADE_CERTIFICATE: usize = 1024
+    const MADE_KEY: usize = 512
+    const MOST_DAYS: u32 = 700000
+    struct MadeCertificate { certificate: usize, key: usize }   // how many bytes of each
+    fn make_certificate { mut net: Net, name: []u8, days: u32, certificate: []mut u8, key: []mut u8 } -> Error!MadeCertificate
+
+    // A certificate's fingerprint: of its DER (get_peer_certificate's), of its PEM, or of the one
+    // a loaded identity serves.
+    fn compute_fingerprint { der: []u8 } -> [32]u8
+    fn compute_fingerprint_pem { pem: []u8 } -> Error![32]u8
+    fn compute_identity_fingerprint { mut net: Net, identity: Identity } -> Error![32]u8
+}
+```
+
+- **What a pin checks**: that the peer's certificate (the leaf it sends) is the one whose SHA-256 is
+  the pin, and nothing else: no chain, signer, name, date, key usage or revocation. The handshake
+  still checks that the peer holds the certificate's key (its CertificateVerify), so a pin can't
+  be passed by a peer that only has a copy of the certificate. It is OpenSSL's verify callback
+  (`SSL_CTX_set_cert_verify_callback`) in place of any verification, on every platform, so on
+  Windows and macOS the operating system's verifier is never asked.
+- **`host` with a pin** is what it is otherwise but for the check: a name is sent as SNI, an
+  address's text sends none, and either must be a name or an address's text (anything else is
+  `wrong_host` before the handshake), but the certificate isn't checked for it. zultree passes
+  the address it connects to.
+- **Another certificate** is `untrusted`, as a chain that reaches no root is: the peer is sent
+  bad_certificate (42) (`X509_V_ERR_CERT_REJECTED`). A pin is a `Trust`, so a server takes clients
+  by one too (`ServerOptions`' `clients`); a client refused so sees the server's alert at its
+  first read in TLS 1.3, as with any `clients`.
+- **The pin is a config's**, kept with its ALPN names in the counted block a config shares with its
+  streams (`Shared`), which the callback reads, so that a config may be freed while a stream's
+  handshake still checks against it.
+- **`make_certificate`**: a P-256 key (`EVP_PKEY_generate`) and an X.509 v3 certificate for it,
+  signed by it with SHA-256 (`X509_sign`), whose subject and issuer are `name` as a CN (1 to 64
+  bytes of UTF-8), valid from now for `days` days (1 to `MOST_DAYS`, about 1900 years), with a
+  random 63-bit serial and no extensions: it names no host, so `Trust::roots` never takes it (it
+  checks names, never a CN), only a pin. The certificate is PEM, the key PKCS #8 PEM, unencrypted
+  (`PEM_write_bio_X509`, `PEM_write_bio_PrivateKey`): `load_identity` loads them, and so does
+  Python's `ssl`. Buffers shorter than `MADE_CERTIFICATE` and `MADE_KEY` panic, as do a name or
+  days out of bounds; OpenSSL's failures are `other`. The serial is 63 random bits, a positive
+  INTEGER of at most 8 bytes (RFC 5280, 4.1.2.2), drawn again if 0.
+- **The key is a secret**: a program that keeps it in a file writes it with `fs::write_private`
+  (spec §17, fs), which creates a file only its owner may open: 0600 on POSIX, and on Windows a
+  protected DACL whose one entry is its owner's (Owner Rights). A file already there fails with
+  `exists`, so one with other permissions is never written to; a program replacing its key writes
+  a new file and renames it over the old one. Otherwise another user of the machine could read
+  the key and be the server its pin names.
+- **Which fingerprint**: `compute_identity_fingerprint` is the SHA-256 of OpenSSL's DER of the
+  certificate an identity serves, the bytes a peer's `get_peer_certificate` gives, so a server
+  shows and pins that one (zultree's server: of the identity it loaded). `compute_fingerprint_pem`
+  is pure, as `sha256` is, and runs in the interpreter: it hashes the bytes the first
+  `CERTIFICATE` (or `X509 CERTIFICATE`, which OpenSSL reads too) block's base64 stands for, lines
+  ended by CR, LF or CRLF (RFC 7468, 3). OpenSSL reads a block differently from its bytes when
+  they hold more than the certificate (it ignores the rest) or a length in more bytes than DER's
+  (it writes it anew), and would serve a certificate of another fingerprint, so such a block is
+  `bad_pem`: its bytes must be one DER SEQUENCE, its length in the fewest bytes, and nothing after
+  it. What's inside isn't parsed: a certificate whose inner encoding isn't DER can still be served
+  with another fingerprint than its PEM's, which fails closed (the pin is refused), and is why a
+  program pins what `compute_identity_fingerprint` gives. No such block, or text in it that isn't
+  padded base64 (spaces and line breaks aside) or that DER, is `bad_pem` at the block's start, or
+  0 for none. A fingerprint's text is the program's: zultree writes it as 43 characters
+  of URL-safe base64 without padding (`base64::encode` with `Alphabet::url` and `pad = false`).
+- **SHA-256, HMAC-SHA256 and PBKDF2-HMAC-SHA256** are std's `sha256`, in ctxlang, pure, as `sha1`
+  is (spec §17), not OpenSSL's: they need no `Net` and run in the interpreter and while compiling.
+  PBKDF2 makes each round's two hashes from the key's inner and outer states, made once, with
+  the message laid out as words: 200,000 rounds take about 230 ms compiled (`-O1`, on the machine
+  this was built on). It reads its salt once, before writing, so `salt` and `into` may share
+  bytes; it makes at most 2^32 - 1 blocks (`MOST_DERIVED` bytes) and refuses more before writing,
+  and a hash takes at most 2^61 - 1 bytes (`MOST_BYTES`), whose length in bits its padding writes
+  as a u64: more panics rather than wrap.
+
 ### Built
 
 Order of work 9 to 11, as declared above but for what building settled:
@@ -1095,8 +1178,11 @@ Order of work 9 to 11, as declared above but for what building settled:
   block is `bad_pem`; OpenSSL's own would ask on the terminal.
 - **Sessions**: a server's are resumed under one session id context (`SSL_CTX_set_session_id_context`,
   which OpenSSL requires of a server that asks for certificates). A server with `clients` issues
-  no tickets and keeps no cache, so every connection's certificate is checked; a client offering a
-  session from elsewhere gets a full handshake.
+  no tickets, TLS 1.3's (`SSL_CTX_set_num_tickets` 0) or TLS 1.2's (`SSL_OP_NO_TICKET`: a 1.2
+  ticket is the session itself, kept by the client, which neither of the others stops), and keeps
+  no cache, so every connection's certificate is checked; a client offering a session from
+  elsewhere gets a full handshake. (First built without `SSL_OP_NO_TICKET`, a TLS 1.2 client
+  resumed its session, and skipped the check.)
 
 ## The Evented backend
 
@@ -1213,6 +1299,16 @@ tests/data/tls/make.sh made with the `openssl` command (3.4 or later) and which 
 - `tls_shared_stream`: a stream freed by its reader while its writer waits in a send under
   backpressure, and closed by its writer while its reader waits; `close` after a failed read.
 - `tls_names`: the host names a client accepts and refuses.
+- `tls_pinned` (Pinned certificates): a made certificate served by Python and by ctxlang, its
+  identity's fingerprint its PEM's, and made serials; a client pinning it by name and by address;
+  another certificate than the pinned one (`untrusted`, the peer sent bad_certificate), and
+  another leaf with the pinned one after it in its chain; pinned certificates that are expired,
+  for another name and from a CA nobody trusts, each taken; a pinned config freed during its
+  handshake; a server that takes clients by a pin, the pinned one, another, and another with the
+  pinned one after it. `tls_python_peers` has TLS 1.2 resumption with and without `clients`.
+  Run on Windows (where the OS's verifier, which would refuse all three, isn't asked) and Linux.
+  tests/cases/StdLib/sha256 (compiled and interpreted) and pbkdf2_many_rounds (compiled) hold
+  `sha256`'s known answers, and `compute_fingerprint_pem`'s, against Python's.
 - `tls_system_verifier` (Windows): the chain policy's statuses as errors; a server's chain whose
   check waits on a fetch from 127.0.0.1:47321, which never answers, ended by a deadline at once;
   a client's chain that would need the same fetch, refused at once.

@@ -17,6 +17,12 @@
 #                       close_notify
 #   client_twice PORT CERT  connects as `client` (ALPN "-"), then again offering the session the
 #                       first one got, and says whether the second resumed it
+#   client_twice12 PORT CERT   client_twice in TLS 1.2, whose session tickets are a server's
+#                       state the client keeps
+#   client_self PORT CERT   connects as `client`, trusting CERT.pem alone, a self-signed certificate
+#                       that names no host, so with no name checked, and showing none
+#
+# CERT is a name in DATA, or a path without its ".pem" (an absolute one is taken as it is).
 #
 # A client's handshake that fails because of an alert the server sent prints "python: handshake
 # failed: alert N", the alert's number (OpenSSL's message callback sees it); any other failure
@@ -145,8 +151,8 @@ def connect(port, alpn, cert, context=None, session=None):
         return None
 
 
-def client(port, alpn, cert):
-    conn = connect(port, alpn, cert)
+def client(port, alpn, cert, context=None):
+    conn = connect(port, alpn, cert, context)
     if conn is None:
         return
     try:
@@ -163,8 +169,10 @@ def client(port, alpn, cert):
     conn.close()
 
 
-def client_twice(port, cert):
+def client_twice(port, cert, tls12=False):
     context = client_context("-", cert)
+    if tls12:
+        context.maximum_version = ssl.TLSVersion.TLSv1_2
     session = None
     for n in ("first", "second"):
         conn = connect(port, "-", cert, context, session)
@@ -181,6 +189,14 @@ def client_twice(port, cert):
             conn.close()
             return
         conn.close()
+
+
+def self_signed_context(cert):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.load_verify_locations(path(cert + ".pem"))
+    context._msg_callback = note_alert
+    return context
 
 
 def client_abrupt(port):
@@ -214,3 +230,7 @@ if __name__ == "__main__":
         client_abrupt(int(sys.argv[3]))
     elif mode == "client_twice":
         client_twice(int(sys.argv[3]), sys.argv[4])
+    elif mode == "client_twice12":
+        client_twice(int(sys.argv[3]), sys.argv[4], True)
+    elif mode == "client_self":
+        client(int(sys.argv[3]), "-", "-", self_signed_context(sys.argv[4]))

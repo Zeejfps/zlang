@@ -47,7 +47,19 @@ namespace std {
             write,      // creates the file, or empties an existing one, to write
             append,     // creates the file, or writes after its end
             create,     // creates the file, to read and write; fails with `exists` if it is already there
+            create_private, // as `create`, a file only its owner may open (below)
         }
+
+        // A private file, Mode::create_private's, is one that only the user who made it may
+        // open, for a secret, as a private key: on POSIX its permissions are 0600 (read and write
+        // for its owner, nothing for its group or others; the umask can only take away), and on
+        // Windows its DACL is protected (it inherits nothing from its folder) and has one entry,
+        // full access for its owner (Owner Rights, S-1-3-4), so no other user, nor its folder's
+        // entries, reach it; an administrator can still take it, as anywhere. It is made so
+        // when it is created, never loosened after, and a file already there fails with
+        // `exists`, so that one made by another, or with other permissions, is never written
+        // to: to replace a secret, write a new private file beside it and rename it over the
+        // old one.
 
         // What is at a path, as `get_kind` and `list_entries` say: a file, a directory, a link (a
         // symbolic link; on Windows a junction too), which they don't follow, or something else,
@@ -493,6 +505,15 @@ namespace std {
         // Creates or empties the file at `path` and writes `bytes` to it.
         fn write_all { mut fs: Fs, path: []u8, bytes: []u8 } -> !usize {
             let file = try open{ &fs, path, mode = Mode::write }
+            defer _ = close{ &fs, file }
+            return write{ &fs, file, bytes }
+        }
+
+        // Creates the file at `path` as a private file (Mode::create_private), only its owner
+        // may open, and writes `bytes` to it: how many. A file already there fails with
+        // `exists`, and is left as it was.
+        fn write_private { mut fs: Fs, path: []u8, bytes: []u8 } -> !usize {
+            let file = try open{ &fs, path, mode = Mode::create_private }
             defer _ = close{ &fs, file }
             return write{ &fs, file, bytes }
         }

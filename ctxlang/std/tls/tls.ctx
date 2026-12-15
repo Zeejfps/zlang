@@ -1,7 +1,9 @@
 // std: tls. TLS 1.2 and 1.3 over a connected net::Socket, as a client and as a server
 // (docs/todo/net.md, TLS): the handshake, with SNI and ALPN; reading and writing; close_notify; the
-// peer's certificate checked against the operating system's trust or against roots the program
-// gives; client certificates both ways. Its engine is OpenSSL 3 on every platform (openssl.ctx).
+// peer's certificate checked against the operating system's trust, against roots the program
+// gives, or against one certificate the program pins; client certificates both ways; and a
+// certificate of one's own, made with its key. Its engine is OpenSSL 3 on every platform
+// (openssl.ctx).
 //
 //   fn fetch { mut net: Net, config: tls::ClientConfig, address: net::Address, host: []u8, into: []mut u8 } -> !usize {
 //       let socket = try net::connect{ &net, address }
@@ -32,8 +34,9 @@
 //
 // Configs are made once. Loading trust and parsing certificates is the expensive part of TLS, so
 // it is a config's, which many streams and tasks share at once. Freeing one while streams use it
-// is safe: OpenSSL counts its context's users, and the config's ALPN names are counted here.
-// An Identity is copied into the configs that use it, and may be freed once they are made.
+// is safe: OpenSSL counts its context's users, and what the config shares with its streams, its
+// ALPN names and pin, is counted here. An Identity is copied into the configs that use it, and
+// may be freed once they are made.
 //
 // A stream is the caller's, as its buffer is: at least BUFFER bytes, half for what is received
 // and half for what is sent. It doesn't own the socket. One task may read it while another
@@ -65,24 +68,25 @@ namespace std {
         // An identity: OpenSSL's stack of the chain's certificates, leaf first, and its key.
         struct Identity { certs: ?*mut u8, key: ?*mut u8 }
 
-        // A client's OpenSSL context, and its ALPN names (engine::make_names), counted.
-        struct ClientConfig { ctx: ?*mut u8, names: ?*mut u8 }
+        // A client's OpenSSL context, and what its sessions share with it (engine::make_shared):
+        // its ALPN names and its pin, counted.
+        struct ClientConfig { ctx: ?*mut u8, shared: ?*mut u8 }
 
         // A server's OpenSSL context, and its ALPN names, which the context's ALPN selection
-        // reads, counted.
-        struct ServerConfig { ctx: ?*mut u8, names: ?*mut u8 }
+        // reads, and the pin of the clients it takes, counted.
+        struct ServerConfig { ctx: ?*mut u8, shared: ?*mut u8 }
 
         struct Stream {
             made: bool,                 // begun once: its mutexes are made
             socket: net::Socket,
             session: ?*mut u8,          // OpenSSL's SSL, with its memory BIOs; null once freed
-            lock: mutex::Mutex,         // the engine, and the fields below it to `names`
+            lock: mutex::Mutex,         // the engine, and the fields below it to `shared`
             sending: mutex::Mutex,      // held by who sends: a writer for all of a write, a reader for what it made
             buffer: []mut u8,           // received bytes in its first half, those to send in its second
             users: u32,                 // calls inside read, write or finish
             dropped: bool,              // free or close was called: the last user out frees
             finished: bool,             // close_notify was made: no more writes
-            names: ?*mut u8,            // the config's ALPN names, a counted reference
+            shared: ?*mut u8,           // the config's ALPN names and pin, a counted reference
             protocol: []u8,             // ALPN's choice, in the session's memory; empty if none
             version: u8,                // 12 or 13
             peer: []mut u8,             // the peer's certificate's DER, OpenSSL's allocation; empty if none
@@ -160,22 +164,171 @@ namespace std {
             engine::free_identity{ tls = &net, identity }
         }
 
+        // ---- certificates of one's own, and fingerprints
+
+        // A new P-256 key, and a certificate for it signed by it (self-signed, SHA-256): its
+        // subject and its issuer `name` (a CN of 1 to 64 bytes of UTF-8), valid from now for
+        // `days` days (1 to MOST_DAYS), with a random serial and no extension, so it names no host
+        // and is a CA of nothing. Its PEM goes into `certificate` and the key's (PKCS #8,
+        // unencrypted) into `key`, which hold at least MADE_CERTIFICATE and MADE_KEY bytes: how
+        // many bytes of each it took. load_identity loads them, and Trust::pinned takes the
+        // certificate by its fingerprint; Trust::roots can't, since it checks a name and the
+        // certificate has none. A `name`, `days` or buffer out of these bounds panics. The key is
+        // the program's secret: written to a file, it is written with fs::write_private, which
+        // only its owner may open, or another user who reads it can be this end.
+        fn make_certificate { mut net: Net, name: []u8, days: u32, certificate: []mut u8, key: []mut u8 } -> Error!MadeCertificate {
+            check_supported{}
+            if name.len == 0 or name.len > 64 { @panic("tls::make_certificate: a name is 1 to 64 bytes") }
+            _ = utf8::from{ bytes = name } iferr { @panic("tls::make_certificate: a name is UTF-8") }
+            if days == 0 or days > MOST_DAYS { @panic("tls::make_certificate: days is 1 to tls::MOST_DAYS") }
+            if certificate.len < MADE_CERTIFICATE { @panic("tls::make_certificate: certificate is shorter than tls::MADE_CERTIFICATE") }
+            if key.len < MADE_KEY { @panic("tls::make_certificate: key is shorter than tls::MADE_KEY") }
+            return engine::make_certificate{ tls = &net, name, days, certificate, key }
+        }
+
+        // A certificate's fingerprint: the SHA-256 of its DER, as get_peer_certificate gives it.
+        // What Trust::pinned takes.
+        fn compute_fingerprint { der: []u8 } -> [32]u8 {
+            return sha256::hash{ bytes = der }
+        }
+
+        // The fingerprint of the first certificate in `pem`, as load_identity reads it: the first
+        // block between "-----BEGIN CERTIFICATE-----" and "-----END CERTIFICATE-----" lines, or
+        // "X509 CERTIFICATE" ones, which OpenSSL takes too, each line ended by CR, LF or CRLF (RFC
+        // 7468 §3), text before it skipped. The SHA-256 of the bytes its base64 stands for, which
+        // must be one DER SEQUENCE, its length written in the fewest bytes, and nothing after it:
+        // a block OpenSSL would read differently (bytes after the certificate, which it ignores, or
+        // a length it would write anew) fails rather than give another fingerprint than the one
+        // served. What's inside isn't parsed; compute_identity_fingerprint gives what a loaded
+        // identity serves, from OpenSSL's DER. No such block, or one whose text isn't padded base64
+        // (spaces and line breaks aside) or isn't that DER, fails with bad_pem at the block's start,
+        // or 0 for none. Pure, as sha256 is: no capability, and it runs in the interpreter.
+        fn compute_fingerprint_pem { pem: []u8 } -> Error![32]u8 {
+            let found = find_block{ pem } ifnull { return bad_pem{ at = 0 } }
+            let start = found.start
+            let mut sha = sha256::new{}
+            let mut group: [4]u8
+            let mut filled: usize = 0
+            let mut ended = false           // a group with padding was the last
+            let mut bytes: usize = 0
+            let mut head: [6]u8             // the DER's first bytes: its tag and its length
+            for c in pem[found.body..found.stop] {
+                if c == ' ' or c == '\t' or c == '\r' or c == '\n' { continue }
+                if ended { return bad_pem{ at = start } }
+                group[filled] = c
+                filled = filled + 1
+                if filled == 4 {
+                    let mut out: [3]u8
+                    let n = base64::decode{ text = group[..], into = out[..], alphabet = base64::Alphabet::standard } iferr { return bad_pem{ at = start } }
+                    for b at k in out[..n] {
+                        if bytes + k < head.len { head[bytes + k] = b }
+                    }
+                    sha256::update{ &sha, bytes = out[..n] }
+                    bytes = bytes + n
+                    ended = n < 3
+                    filled = 0
+                }
+            }
+            if filled > 0 or not is_one_sequence{ head = head[..@min(bytes, head.len)], size = bytes } { return bad_pem{ at = start } }
+            return sha256::finish{ sha }
+        }
+
+        // Where a certificate's PEM block is: its BEGIN line's start, its text's, and its END
+        // line's start.
+        struct Block { start: usize, body: usize, stop: usize }
+
+        // The first block labelled CERTIFICATE or X509 CERTIFICATE, with its END line; null if
+        // the first has none.
+        fn find_block { pem: []u8 } -> ?Block {
+            let labels: [2][]u8 = ["CERTIFICATE", "X509 CERTIFICATE"]
+            let mut best: ?usize = null
+            let mut label: []u8 = ""
+            for l in labels {
+                let mut line: [32]u8
+                let n = boundary{ kind = "BEGIN", label = l, into = line[..] }
+                if let at = find_line{ text = pem, line = line[..n], from = 0 } {
+                    let earlier = if let b = best { at < b } else { true }
+                    if earlier {
+                        best = at
+                        label = l
+                    }
+                }
+            }
+            let start = best ifnull { return null }
+            let mut begin: [32]u8
+            let body = start + boundary{ kind = "BEGIN", label, into = begin[..] }
+            let mut end: [32]u8
+            let n = boundary{ kind = "END", label, into = end[..] }
+            let stop = find_line{ text = pem, line = end[..n], from = body } ifnull { return Block{ start, body = start, stop = start } }
+            return Block{ start, body, stop }
+        }
+
+        // "-----KIND LABEL-----" into `into`: how many bytes.
+        fn boundary { kind: []u8, label: []u8, into: []mut u8 } -> usize {
+            let parts: [5][]u8 = ["-----", kind, " ", label, "-----"]
+            let mut n: usize = 0
+            for p in parts {
+                slice::copy(u8){ dst = into[n..n + p.len], src = p }
+                n = n + p.len
+            }
+            return n
+        }
+
+        // Whether `size` bytes starting with `head` are one DER SEQUENCE (tag 0x30) whose length
+        // is written in the fewest bytes (X.690 §10.1) and ends where they do.
+        fn is_one_sequence { head: []u8, size: usize } -> bool {
+            if head.len < 2 or head[0] != 0x30 { return false }
+            let first = head[1]
+            if first < 0x80 { return size == 2 + @as(usize, first) }
+            let count = @as(usize, first & 0x7F)
+            // More than 4 length bytes is more than a certificate, and 0x80 alone is BER's
+            // indefinite length.
+            if count == 0 or count > 4 or head.len < 2 + count { return false }
+            if head[2] == 0 { return false }
+            let mut length: usize = 0
+            for b in head[2..2 + count] { length = (length << 8) | @as(usize, b) }
+            if length < 0x80 { return false }
+            return size == 2 + count + length
+        }
+
+        // The fingerprint of the certificate `identity` serves, its chain's first: the SHA-256 of
+        // OpenSSL's DER of it, what a peer's get_peer_certificate gives. What a server pins its
+        // clients to and shows them is this one.
+        fn compute_identity_fingerprint { mut net: Net, identity: Identity } -> Error![32]u8 {
+            check_supported{}
+            return engine::compute_identity_fingerprint{ tls = &net, identity }
+        }
+
+        // Where `line` starts in `text`, from `from` on, at the start of a line of its own: what
+        // follows it is the text's end or a line break.
+        fn find_line { text: []u8, line: []u8, from: usize } -> ?usize {
+            let mut i = from
+            while i + line.len <= text.len {
+                let starts = i == 0 or text[i - 1] == '\n' or text[i - 1] == '\r'
+                let after = i + line.len
+                let ends = after == text.len or text[after] == '\n' or text[after] == '\r'
+                if starts and ends and slice::eq_bytes{ a = text[i..after], b = line } { return i }
+                i = i + 1
+            }
+            return null
+        }
+
         // What a client's streams share. Trust::roots that holds no certificate fails with
         // bad_pem, at the offset where reading stopped.
         fn make_client_config { mut net: Net, options: ClientOptions } -> Error!ClientConfig {
             check_supported{}
-            let names = try engine::make_names{ tls = &net, protocols = options.protocols }
-            let ctx = engine::make_client{ tls = &net, options, names } iferr err{ error } {
-                engine::drop_names{ tls = &net, names }
+            let shared = try engine::make_shared{ tls = &net, protocols = options.protocols, pin = pin_of{ trust = options.trust } }
+            let ctx = engine::make_client{ tls = &net, options, shared } iferr err{ error } {
+                engine::drop_shared{ tls = &net, shared }
                 return error
             }
-            return ClientConfig{ ctx, names }
+            return ClientConfig{ ctx, shared }
         }
 
         fn free_client_config { mut net: Net, config: ClientConfig } {
             check_supported{}
             if let ctx = config.ctx { engine::free_context{ tls = &net, ctx } }
-            engine::drop_names{ tls = &net, names = config.names }
+            engine::drop_shared{ tls = &net, shared = config.shared }
         }
 
         // What a server's streams share. With `protocols`, a client that offers ALPN names, none
@@ -185,18 +338,27 @@ namespace std {
         // and no session is resumed, so that each connection's certificate is checked.
         fn make_server_config { mut net: Net, options: ServerOptions } -> Error!ServerConfig {
             check_supported{}
-            let names = try engine::make_names{ tls = &net, protocols = options.protocols }
-            let ctx = engine::make_server{ tls = &net, options, names } iferr err{ error } {
-                engine::drop_names{ tls = &net, names }
+            let pin = if let clients = options.clients { pin_of{ trust = clients } } else { null }
+            let shared = try engine::make_shared{ tls = &net, protocols = options.protocols, pin }
+            let ctx = engine::make_server{ tls = &net, options, shared } iferr err{ error } {
+                engine::drop_shared{ tls = &net, shared }
                 return error
             }
-            return ServerConfig{ ctx, names }
+            return ServerConfig{ ctx, shared }
         }
 
         fn free_server_config { mut net: Net, config: ServerConfig } {
             check_supported{}
             if let ctx = config.ctx { engine::free_context{ tls = &net, ctx } }
-            engine::drop_names{ tls = &net, names = config.names }
+            engine::drop_shared{ tls = &net, shared = config.shared }
+        }
+
+        // The fingerprint Trust::pinned takes; null for any other trust.
+        fn pin_of { trust: Trust } -> ?[32]u8 {
+            match trust {
+                pinned{ fingerprint } => { return fingerprint }
+                else => { return null }
+            }
         }
 
         // ---- streams
@@ -221,7 +383,7 @@ namespace std {
                 engine::end{ tls = &net, ssl }
                 return error
             }
-            try start{ &net, &stream, socket, ssl, names = config.names, buffer }
+            try start{ &net, &stream, socket, ssl, shared = config.shared, buffer }
         }
 
         // The handshake, as the server, over `socket`, as begin_client's.
@@ -230,22 +392,22 @@ namespace std {
             check_buffer{ buffer }
             let ctx = config.ctx ifnull { @panic("tls::begin_server: a ServerConfig that make_server_config didn't make") }
             let ssl = try engine::begin{ tls = &net, ctx, server = true }
-            try start{ &net, &stream, socket, ssl, names = config.names, buffer }
+            try start{ &net, &stream, socket, ssl, shared = config.shared, buffer }
         }
 
         fn check_buffer { buffer: []mut u8 } {
             if buffer.len < BUFFER { @panic("tls: a stream's buffer is shorter than tls::BUFFER") }
         }
 
-        // Makes `stream` session ssl's over socket, holding the config's ALPN names, and runs its
-        // handshake. Failed, it sends what the engine had for the peer, an alert, as far as the
-        // socket takes it, and frees the session.
-        fn start { mut net: Net, mut stream: Stream, socket: net::Socket, ssl: *mut u8, names: ?*mut u8, buffer: []mut u8 } -> Error! {
-            engine::hold_names{ names }
+        // Makes `stream` session ssl's over socket, holding what the config shares (its ALPN names
+        // and pin), and runs its handshake. Failed, it sends what the engine had for the peer, an
+        // alert, as far as the socket takes it, and frees the session.
+        fn start { mut net: Net, mut stream: Stream, socket: net::Socket, ssl: *mut u8, shared: ?*mut u8, buffer: []mut u8 } -> Error! {
+            engine::hold_shared{ shared }
             let mut chain: [CHAIN_MOST][]mut u8
             stream = Stream{
                 made = true, socket, session = ssl, lock = mutex::make{}, sending = mutex::make{}, buffer,
-                users = 0, dropped = false, finished = false, names, protocol = "", version = 0, peer = slice::empty(u8){},
+                users = 0, dropped = false, finished = false, shared, protocol = "", version = 0, peer = slice::empty(u8){},
                 verifying = NOT_ASKED, verdict = Verdict{ kind = VERDICT_OK, code = 0 }, chain, chain_len = 0, host = [0; 256], host_len = 0,
             }
             engine::attach{ tls = &net, ssl, stream = &stream }
@@ -260,7 +422,7 @@ namespace std {
         fn settle { mut net: Net, mut stream: Stream, ssl: *mut u8 } -> Error! {
             try shake{ &net, &stream, ssl }
             stream.protocol = engine::chosen_protocol{ tls = &net, ssl }
-            if stream.protocol.len > 0 and not engine::names_have{ names = stream.names, name = stream.protocol } { return incompatible }
+            if stream.protocol.len > 0 and not engine::names_have{ shared = stream.shared, name = stream.protocol } { return incompatible }
             stream.version = engine::version{ tls = &net, ssl }
             if let der = try engine::peer_der{ tls = &net, ssl } { stream.peer = der }
         }
@@ -330,9 +492,9 @@ namespace std {
             engine::free_bytes{ tls = &net, bytes = stream.peer }
             engine::drop_chain{ tls = &net, &stream }
             engine::end{ tls = &net, ssl }
-            engine::drop_names{ tls = &net, names = stream.names }
+            engine::drop_shared{ tls = &net, shared = stream.shared }
             stream.session = null
-            stream.names = null
+            stream.shared = null
             stream.peer = slice::empty(u8){}
             stream.protocol = ""
         }

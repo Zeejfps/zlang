@@ -1,0 +1,430 @@
+use std::{Args, Fs, Io, Net, Proc, Threads, arena, base64, fs, io, net, proc, slice, task, thread, tls, utf8}
+
+// What a scenario runs with: the peer's script, the test certificates' directory, and the
+// directory the made certificate is written to, for Python.
+struct Run { peer: []u8, data: []u8, dir: []u8 }
+
+// `dir`/`name`, in `heap`.
+fn join { mut heap: arena::Arena, dir: []u8, name: []u8 } -> []u8 {
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try! utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) }
+    return utf8::view{ b }.bytes
+}
+
+// The file `name` in `dir`, read whole into `heap`.
+fn load { mut fs: Fs, mut heap: arena::Arena, dir: []u8, name: []u8 } -> ![]u8 {
+    let path = join{ &heap, dir, name }
+    return fs::read_all{ &fs, &heap, realloc = arena::alloc, path }
+}
+
+// The fingerprint of the certificate `name`.pem in `dir`.
+fn pin_of { mut fs: Fs, mut heap: arena::Arena, dir: []u8, name: []u8 } -> ![32]u8 {
+    let pem = try load{ &fs, &heap, dir, name }
+    return tls::compute_fingerprint_pem{ pem }
+}
+
+// Starts `python PEER DATA MODE A B` with its standard output a pipe.
+fn start_peer { mut proc: Proc, run: Run, mode: []u8, a: []u8, b: []u8 } -> !proc::Child {
+    let options = proc::Options{ stdout = proc::Stdio::pipe, .. }
+    return proc::spawn{ &proc, argv = ["python", run.peer, run.data, mode, a, b], options }
+}
+
+// The port on the first line a server peer prints.
+fn read_port { mut proc: Proc, child: proc::Child } -> !u16 {
+    let out = child.stdout ifnull { return 0 }
+    let mut port: u32 = 0
+    let mut c: [1]u8
+    while true {
+        if try proc::read{ &proc, pipe = out, into = c[..] } == 0 { break }
+        if c[0] == '\n' { break }
+        if c[0] >= '0' and c[0] <= '9' { port = port * 10 + @as(u32, c[0] - '0') }
+    }
+    return @trunc(u16, port)
+}
+
+// Prints what the peer prints until it ends, without "\r", and waits for it.
+fn finish_peer { mut io: Io, mut proc: Proc, mut child: proc::Child } {
+    if let out = child.stdout {
+        let mut said: [4096]u8
+        let mut n: usize = 0
+        while n < said.len {
+            let got = proc::read{ &proc, pipe = out, into = said[n..] } iferr { 0 }
+            if got == 0 { break }
+            n = n + got
+        }
+        for c in said[..n] {
+            if c != '\r' {
+                let one: [1]u8 = [c]
+                io::write{ &io, to = io::Stream::out, bytes = one[..] }
+            }
+        }
+    }
+    _ = proc::wait{ &proc, &child } iferr { -1 }
+}
+
+// Reads until close_notify, into `into`: how many bytes.
+fn read_to_end { mut net: Net, mut stream: tls::Stream, into: []mut u8 } -> !usize {
+    let mut n: usize = 0
+    while n < into.len {
+        let got = try tls::read{ &net, &stream, into = into[n..] }
+        if got == 0 { break }
+        n = n + got
+    }
+    return n
+}
+
+// Without the line break at its end.
+fn chomp { s: []u8 } -> []u8 {
+    if s.len > 0 and s[s.len - 1] == '\n' { return s[..s.len - 1] }
+    return s
+}
+
+// ---- a ctxlang client, pinning, of Python's servers
+
+// Connects to Python's server of the certificate `cert`, for `host`, pinning `pin`: what the
+// handshake and a line's exchange gave, or the error.
+fn client_of { mut io: Io, mut net: Net, mut proc: Proc, run: Run, what: []u8, pin: [32]u8, host: []u8, cert: []u8 } -> i32 {
+    let config = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, .. } } iferr { return 1 }
+    defer tls::free_client_config{ &net, config }
+    let mut child = start_peer{ &proc, run, mode = "server", a = cert, b = "-" } iferr { return 2 }
+    defer finish_peer{ &io, &proc, &child }
+    let port = read_port{ &proc, child } iferr { return 3 }
+    let socket = net::connect{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port } } iferr { return 4 }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    tls::begin_client{ &net, &stream, socket, config, host, buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) }
+        return 0
+    }
+    let seen = tls::compute_fingerprint{ der = tls::get_peer_certificate{ stream } }
+    _ = tls::write{ &net, &stream, bytes = "hello\n" } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: write: {}\n", what, error) }
+        tls::free{ &net, &stream }
+        return 0
+    }
+    let mut got: [256]u8
+    let n = read_to_end{ &net, &stream, into = got[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: read: {}\n", what, error) }
+        tls::free{ &net, &stream }
+        return 0
+    }
+    io::print_fmt{ &io, text = @fmt("{}: TLS 1.{}, the peer's certificate is the pinned one: {}, read {}\n", what, tls::get_version{ stream } - 10, seen == pin, chomp{ s = got[..n] }) }
+    tls::close{ &net, &stream } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: close: {}\n", what, error) }
+    }
+    return 0
+}
+
+// ---- ctxlang servers
+
+// Accepts one connection, reads a line, answers "ctxlang got: LINE", and sends close_notify.
+fn serve_line { mut net: Net, listener: net::Listener, config: tls::ServerConfig } -> ! {
+    let socket = try net::accept{ &net, listener }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    tls::begin_server{ &net, &stream, socket, config, buffer = buffer[..] } iferr err{ error } {
+        // The alert goes first: drained, the socket isn't reset under it.
+        drain{ &net, socket }
+        return error
+    }
+    let mut line: [256]u8
+    let mut n: usize = 0
+    while n < line.len {
+        let got = tls::read{ &net, &stream, into = line[n..] } iferr err{ error } {
+            tls::free{ &net, &stream }
+            return error
+        }
+        if got == 0 { break }
+        n = n + got
+        if line[n - 1] == '\n' { break }
+    }
+    let mut answer: [300]u8
+    let mut heap = arena::new{ buf = answer[..] }
+    let mut b = utf8::builder{ realloc = arena::alloc, &heap }
+    try! utf8::push_fmt{ &b, text = @fmt("ctxlang got: {}", line[..n]) }
+    _ = tls::write{ &net, &stream, bytes = utf8::view{ b }.bytes } iferr err{ error } {
+        tls::free{ &net, &stream }
+        return error
+    }
+    try tls::close{ &net, &stream }
+}
+
+// Finishes sending and reads until the peer closes, or fails.
+fn drain { mut net: Net, socket: net::Socket } {
+    net::shutdown{ &net, socket, how = net::Shutdown::send } iferr {}
+    let mut sink: [4096]u8
+    while true {
+        let n = net::receive{ &net, socket, into = sink[..] } iferr { return }
+        if n == 0 { return }
+    }
+}
+
+// A ctxlang client of a ctxlang server (serve_line, in a task of its own), with `config`: what
+// the handshake and a line's exchange gave, or the error, and then what the server's task
+// ended with.
+fn both_ends { mut io: Io, mut net: Net, mut threads: Threads, what: []u8, listener: net::Listener, server: tls::ServerConfig, client: tls::ClientConfig } -> i32 {
+    let at = net::listener_address{ &net, listener } iferr { return 30 }
+    let mut server_task: task::Task(!)
+    task::start_concurrent{ &threads, task = &server_task, run = serve_line{ &net, listener, config = server, _ } } iferr { return 31 }
+    exchange{ &io, &net, what, at, client }
+    task::wait{ &threads, task = &server_task } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("its server: {}\n", error) }
+        return 0
+    }
+    io::print_fmt{ &io, text = @fmt("its server: close_notify sent\n") }
+    return 0
+}
+
+// The client's end of both_ends: "ping", and the answer until close_notify. Its socket is
+// closed before it returns, so that a server draining it after a failed handshake ends.
+fn exchange { mut io: Io, mut net: Net, what: []u8, at: net::Address, client: tls::ClientConfig } {
+    let socket = net::connect{ &net, address = at } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: connect: {}\n", what, error) }
+        return
+    }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    tls::begin_client{ &net, &stream, socket, config = client, host = "zultree.invalid", buffer = buffer[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) }
+        return
+    }
+    defer tls::free{ &net, &stream }
+    _ = tls::write{ &net, &stream, bytes = "ping\n" } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: write: {}\n", what, error) }
+        return
+    }
+    let mut got: [64]u8
+    let n = read_to_end{ &net, &stream, into = got[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: the handshake ended and ping was written, then the first read: {}\n", what, error) }
+        return
+    }
+    io::print_fmt{ &io, text = @fmt("{}: TLS 1.{}, read {}\n", what, tls::get_version{ stream } - 10, chomp{ s = got[..n] }) }
+}
+
+// A client's handshake and a line's exchange, in a task: what the server answers must be its
+// "ctxlang got: ping".
+fn shake_and_ping { mut net: Net, at: net::Address, config: tls::ClientConfig } -> ! {
+    let socket = try net::connect{ &net, address = at }
+    defer net::close{ &net, socket }
+    let mut buffer: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_client{ &net, &stream, socket, config, host = "zultree.invalid", buffer = buffer[..] }
+    defer tls::free{ &net, &stream }
+    _ = try tls::write{ &net, &stream, bytes = "ping\n" }
+    let mut got: [64]u8
+    let n = try read_to_end{ &net, &stream, into = got[..] }
+    let answer: []u8 = got[..n]
+    if answer != "ctxlang got: ping\n" { return tls::protocol }
+}
+
+// The serial number of the certificate in `pem`, a made one: whether it is a positive INTEGER
+// of at most 8 bytes of value, and its last byte. Certificate ::= SEQUENCE { tbsCertificate
+// SEQUENCE { [0] version, serialNumber INTEGER, ... } ... } (RFC 5280 §4.1).
+struct Serial { positive: bool, last: u8 }
+
+fn read_serial { pem: []u8 } -> !Serial {
+    let mut text: [1024]u8
+    let mut n: usize = 0
+    let header: []u8 = "-----BEGIN CERTIFICATE-----\n"
+    for c in pem[header.len..] {
+        if c == '-' { break }
+        if c != '\n' {
+            text[n] = c
+            n = n + 1
+        }
+    }
+    let mut der: [768]u8
+    let size = try base64::decode{ text = text[..n], into = der[..], alphabet = base64::Alphabet::standard }
+    let mut i = skip_header{ der = der[..size], at = 0 }        // the certificate's SEQUENCE
+    i = skip_header{ der = der[..size], at = i }                // tbsCertificate's
+    i = i + 5                                                   // [0] { INTEGER 2 }
+    if der[i] != 0x02 { return tls::bad_certificate }
+    let length = @as(usize, der[i + 1])
+    let value = der[i + 2..i + 2 + length]
+    let positive = (value[0] & 0x80) == 0 and (length <= 8 or (length == 9 and value[0] == 0))
+    return Serial{ positive, last = value[length - 1] }
+}
+
+// Where the contents of the DER element at `at` start: after its tag and its length.
+fn skip_header { der: []u8, at: usize } -> usize {
+    let first = der[at + 1]
+    if first < 0x80 { return at + 2 }
+    return at + 2 + @as(usize, first & 0x7F)
+}
+
+// A made certificate and key, loaded as an identity.
+fn make_identity { mut net: Net, name: []u8, certificate: []mut u8, key: []mut u8 } -> !tls::Identity {
+    let made = try tls::make_certificate{ &net, name, days = 1, certificate, key }
+    return tls::load_identity{ &net, chain_pem = certificate[..made.certificate], key_pem = key[..made.key] }
+}
+
+// The PEM in a made certificate's buffer: up to the zeros after it.
+fn pem_in { buffer: []u8 } -> []u8 {
+    let mut n: usize = 0
+    while n < buffer.len and buffer[n] != 0 { n = n + 1 }
+    return buffer[..n]
+}
+
+fn main { mut io: Io, mut fs: Fs, mut net: Net, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
+    let run = Run{ peer = args[0], data = args[1], dir = args[2] }
+    let mut space: [65536]u8
+    let mut heap = arena::new{ buf = space[..] }
+
+    // A certificate of one's own, as a server makes it: written for Python, and its fingerprint
+    // from its PEM, as 43 characters of URL-safe base64.
+    let mut certificate: [tls::MADE_CERTIFICATE]u8
+    let mut key: [tls::MADE_KEY]u8
+    let made = tls::make_certificate{ &net, name = "ctxlang pinned test", days = 36525, certificate = certificate[..], key = key[..] } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("make_certificate: {}\n", error) }
+        return 1
+    }
+    let made_pem = certificate[..made.certificate]
+    let made_key = key[..made.key]
+    _ = fs::write_all{ &fs, path = join{ &heap, dir = run.dir, name = "made.pem" }, bytes = made_pem } iferr { return 2 }
+    _ = fs::write_all{ &fs, path = join{ &heap, dir = run.dir, name = "made.key" }, bytes = made_key } iferr { return 2 }
+    let pin = tls::compute_fingerprint_pem{ pem = made_pem } iferr { return 3 }
+    let mut text: [64]u8
+    let n = base64::encode{ bytes = pin[..], into = text[..], alphabet = base64::Alphabet::url, pad = false }
+    let pem_both = begins{ s = made_pem, prefix = "-----BEGIN CERTIFICATE-----\n" } and begins{ s = made_key, prefix = "-----BEGIN PRIVATE KEY-----\n" }
+    io::print_fmt{ &io, text = @fmt("made: a certificate and a key, as PEM: {}; its fingerprint, as text: {} characters\n", pem_both, n) }
+    let identity = tls::load_identity{ &net, chain_pem = made_pem, key_pem = made_key } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("load_identity: {}\n", error) }
+        return 4
+    }
+    let serving = tls::compute_identity_fingerprint{ &net, identity } iferr { return 4 }
+    io::print_fmt{ &io, text = @fmt("the identity serves the certificate its PEM's fingerprint is of: {}\n", serving == pin) }
+
+    // Serials: 63 random bits, a positive INTEGER, so about half are even.
+    let mut even = false
+    let mut positive = true
+    for _ in 0..32 {
+        let mut c: [tls::MADE_CERTIFICATE]u8
+        let mut k: [tls::MADE_KEY]u8
+        let m = tls::make_certificate{ &net, name = "a serial", days = 1, certificate = c[..], key = k[..] } iferr { return 4 }
+        let serial = read_serial{ pem = c[..m.certificate] } iferr { return 4 }
+        positive = positive and serial.positive
+        even = even or (serial.last & 1) == 0
+    }
+    io::print_fmt{ &io, text = @fmt("32 serials: all positive: {}, some even: {}\n", positive, even) }
+
+    // Another leaf, with the pinned certificate after it in its chain, signed by the leaf's own
+    // key: what is pinned is the leaf, so it is refused.
+    let mut leaf_certificate: [tls::MADE_CERTIFICATE]u8
+    let mut leaf_key: [tls::MADE_KEY]u8
+    let leaf = tls::make_certificate{ &net, name = "another leaf", days = 1, certificate = leaf_certificate[..], key = leaf_key[..] } iferr { return 4 }
+    let mut chain: [2 * tls::MADE_CERTIFICATE]u8
+    let leaf_pem = leaf_certificate[..leaf.certificate]
+    slice::copy(u8){ dst = chain[..leaf_pem.len], src = leaf_pem }
+    slice::copy(u8){ dst = chain[leaf_pem.len..leaf_pem.len + made_pem.len], src = made_pem }
+    _ = fs::write_all{ &fs, path = join{ &heap, dir = run.dir, name = "chain.pem" }, bytes = chain[..leaf_pem.len + made_pem.len] } iferr { return 2 }
+    _ = fs::write_all{ &fs, path = join{ &heap, dir = run.dir, name = "chain.key" }, bytes = leaf_key[..leaf.key] } iferr { return 2 }
+
+    // Python's servers, and the pin.
+    let made_path = join{ &heap, dir = run.dir, name = "made" }
+    let mut r: i32 = 0
+    r = client_of{ &io, &net, &proc, run, what = "pinned, by name", pin, host = "localhost", cert = made_path }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "pinned, by address", pin, host = "127.0.0.1", cert = made_path }
+    if r != 0 { return r }
+    let server_pin = pin_of{ &fs, &heap, dir = run.data, name = "server.pem" } iferr { return 5 }
+    r = client_of{ &io, &net, &proc, run, what = "another certificate than the pinned one", pin = server_pin, host = "localhost", cert = made_path }
+    if r != 0 { return r }
+    r = client_of{ &io, &net, &proc, run, what = "another leaf, the pinned certificate after it", pin, host = "localhost", cert = join{ &heap, dir = run.dir, name = "chain" } }
+    if r != 0 { return r }
+    let expired_pin = pin_of{ &fs, &heap, dir = run.data, name = "expired.pem" } iferr { return 5 }
+    r = client_of{ &io, &net, &proc, run, what = "pinned, expired", pin = expired_pin, host = "localhost", cert = "expired" }
+    if r != 0 { return r }
+    let wrong_name_pin = pin_of{ &fs, &heap, dir = run.data, name = "wrong_name.pem" } iferr { return 5 }
+    r = client_of{ &io, &net, &proc, run, what = "pinned, for another name", pin = wrong_name_pin, host = "localhost", cert = "wrong_name" }
+    if r != 0 { return r }
+    let untrusted_pin = pin_of{ &fs, &heap, dir = run.data, name = "untrusted.pem" } iferr { return 5 }
+    r = client_of{ &io, &net, &proc, run, what = "pinned, from a CA nobody trusts", pin = untrusted_pin, host = "localhost", cert = "untrusted" }
+    if r != 0 { return r }
+
+    // A ctxlang server of the made identity, for Python's client, which trusts that certificate
+    // alone.
+    let server = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, .. } } iferr { return 6 }
+    defer tls::free_server_config{ &net, config = server }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 7 }
+    defer net::close_listener{ &net, listener }
+    let at = net::listener_address{ &net, listener } iferr { return 7 }
+    let mut port: [8]u8
+    let port_text = utf8::fmt_u64{ n = @as(u64, at.port), into = port[..] }
+    let mut child = start_peer{ &proc, run, mode = "client_self", a = port_text.bytes, b = made_path } iferr { return 8 }
+    let mut served = true
+    serve_line{ &net, listener, config = server } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("a server of the made certificate: {}\n", error) }
+        served = false
+    }
+    if served { io::print_fmt{ &io, text = @fmt("a server of the made certificate: served python\n") } }
+    finish_peer{ &io, &proc, &child }
+
+    // ctxlang at both ends: a client pinning the made certificate, and one pinning another.
+    let pinning = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, .. } } iferr { return 9 }
+    defer tls::free_client_config{ &net, config = pinning }
+    r = both_ends{ &io, &net, &threads, what = "ctxlang to ctxlang, pinned", listener, server, client = pinning }
+    if r != 0 { return r }
+    let pinning_another = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = server_pin }, .. } } iferr { return 10 }
+    defer tls::free_client_config{ &net, config = pinning_another }
+    r = both_ends{ &io, &net, &threads, what = "ctxlang to ctxlang, another pin", listener, server, client = pinning_another }
+    if r != 0 { return r }
+
+    // A pinned config freed while a handshake uses it: the client has sent its hello, and the
+    // server, not yet accepted, hasn't answered; the config is freed; then the server answers,
+    // and the client's check reads the pin its stream holds.
+    let brief = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, .. } } iferr { return 16 }
+    let mut client_task: task::Task(!)
+    task::start_concurrent{ &threads, task = &client_task, run = shake_and_ping{ &net, at, config = brief, _ } } iferr { return 16 }
+    thread::sleep{ &threads, nanoseconds = 200000000 }
+    tls::free_client_config{ &net, config = brief }
+    let mut server_task: task::Task(!)
+    task::start_concurrent{ &threads, task = &server_task, run = serve_line{ &net, listener, config = server, _ } } iferr { return 17 }
+    task::wait{ &threads, task = &client_task } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("a pinned config freed in its handshake: {}\n", error) }
+        _ = task::wait{ &threads, task = &server_task } iferr {}
+        return 18
+    }
+    task::wait{ &threads, task = &server_task } iferr { return 18 }
+    io::print_fmt{ &io, text = @fmt("a pinned config freed in its handshake: pinned, and read ctxlang got: ping\n") }
+
+    // A server that takes one client's certificate by its pin: that client's, and another's.
+    let mut client_certificate: [tls::MADE_CERTIFICATE]u8
+    let mut client_key: [tls::MADE_KEY]u8
+    let client_identity = make_identity{ &net, name = "a device", certificate = client_certificate[..], key = client_key[..] } iferr { return 11 }
+    let client_pin = tls::compute_identity_fingerprint{ &net, identity = client_identity } iferr { return 11 }
+    let mut other_certificate: [tls::MADE_CERTIFICATE]u8
+    let mut other_key: [tls::MADE_KEY]u8
+    let other_identity = make_identity{ &net, name = "another device", certificate = other_certificate[..], key = other_key[..] } iferr { return 12 }
+    // Another device's certificate, with the pinned one after it in its chain.
+    let mut device_chain: [2 * tls::MADE_CERTIFICATE]u8
+    let other_pem = pem_in{ buffer = other_certificate[..] }
+    let client_pem = pem_in{ buffer = client_certificate[..] }
+    slice::copy(u8){ dst = device_chain[..other_pem.len], src = other_pem }
+    slice::copy(u8){ dst = device_chain[other_pem.len..other_pem.len + client_pem.len], src = client_pem }
+    let chained_identity = tls::load_identity{ &net, chain_pem = device_chain[..other_pem.len + client_pem.len], key_pem = pem_in{ buffer = other_key[..] } } iferr { return 12 }
+    let checking = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, clients = tls::Trust::pinned{ fingerprint = client_pin }, .. } } iferr { return 13 }
+    defer tls::free_server_config{ &net, config = checking }
+    let device = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, identity = client_identity, .. } } iferr { return 14 }
+    defer tls::free_client_config{ &net, config = device }
+    let stranger = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, identity = other_identity, .. } } iferr { return 15 }
+    defer tls::free_client_config{ &net, config = stranger }
+    let chained = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, identity = chained_identity, .. } } iferr { return 15 }
+    defer tls::free_client_config{ &net, config = chained }
+    tls::free_identity{ &net, identity = client_identity }
+    tls::free_identity{ &net, identity = other_identity }
+    tls::free_identity{ &net, identity = chained_identity }
+    tls::free_identity{ &net, identity }
+    r = both_ends{ &io, &net, &threads, what = "a pinned client's certificate", listener, server = checking, client = device }
+    if r != 0 { return r }
+    r = both_ends{ &io, &net, &threads, what = "another client's certificate", listener, server = checking, client = stranger }
+    if r != 0 { return r }
+    return both_ends{ &io, &net, &threads, what = "another client's, the pinned one after it", listener, server = checking, client = chained }
+}
+
+// Whether `s` starts with `prefix`.
+fn begins { s: []u8, prefix: []u8 } -> bool {
+    return s.len >= prefix.len and s[..prefix.len] == prefix
+}

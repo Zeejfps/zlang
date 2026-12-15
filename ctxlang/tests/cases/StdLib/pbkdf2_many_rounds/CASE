@@ -1,0 +1,13 @@
+// PBKDF2-HMAC-SHA256 (std's sha256) with many rounds, compiled alone, since the interpreter
+// would take minutes: the 4096-round vectors every implementation publishes, RFC 7914 §11's
+// second (80000 rounds, 64 bytes), and a pairing code as zultree makes its key (docs/../zultree/
+// PLAN.md §5.4: the salt "zultree pair", 200000 rounds), whose value is Python's
+// hashlib.pbkdf2_hmac's. cases/StdLib/sha256 has the few-round ones, in the interpreter too.
+//# build program: main.ctx
+//# $ {program}
+//# stdout:
+//| password, 4096 rounds: c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a
+//| long, 4096 rounds, 40 bytes: 348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9
+//| with NULs, 4096 rounds, 16 bytes: 89b69d0516f829893c696226650a8687
+//| RFC 7914, 80000 rounds, 64 bytes: 4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d
+//| a pairing code, 200000 rounds: d2bb6c31985f026dc40ea3a3d7151b01a3e013342ad2bd5748ec360ae1502e17

@@ -1,0 +1,223 @@
+// std's sha256, compiled and in the interpreter alike: SHA-256 on FIPS 180's examples (the empty
+// message, "abc", 448 and 896 bits) and on a million `a`s; HMAC-SHA256 on RFC 4231's test cases
+// 1 to 7 (case 5's MAC is truncated to 128 bits there: its first 16 bytes are these), one of
+// them in pieces; PBKDF2-HMAC-SHA256 on RFC 7914 §11's first vector (64 bytes: two blocks) and
+// the 1 and 2 rounds every implementation publishes (cases/StdLib/pbkdf2_many_rounds has the
+// many-round ones, compiled alone), and into a buffer that holds its own salt, which must be
+// read before the first block is written; SHA-256 of 55, 56, 63, 64 and 65 bytes, around where
+// the padding takes a block of its own, against Python's; equal_secret with one byte differing
+// at each end and in the middle; and tls's fingerprint of a PEM certificate, pure as sha256
+// is, whose bytes Python's ssl gives the same SHA-256 of: the test CA's, with text before it, in
+// CRLF lines and in CR lines (RFC 7468 §3 takes either, and LF), labelled X509 CERTIFICATE (as
+// OpenSSL takes it), and what isn't one, as OpenSSL reads it: bytes after the certificate in its
+// block, which OpenSSL ignores, and a length written in more bytes than DER's, which it writes
+// anew, so that either would give another fingerprint than the one served.
+//# stdout:
+//| sha256 empty: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+//| sha256 abc: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+//| sha256 448 bits: 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+//| sha256 896 bits: cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1
+//| sha256 million: cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+//| sha256 55 bytes: f34d5a0f80c0cbf84c8c0b90218c22637abd199965249da736a20143c8c9c9d9
+//| sha256 56 bytes: 83aa034bda83e458a0dc9cbce0d4e354716aa0ff770ed37ac0ed2b292052e4af
+//| sha256 63 bytes: 074f6e9ac301d5d1b6df6f1dfb8c6f89c187ea945d352ce6a29279a9c630680b
+//| sha256 64 bytes: 9674d9e078535b7cec43284387a6ee39956188e735a85452b0050b55341cda56
+//| sha256 65 bytes: 52774b57c10e45040a61c14d35c1c8ebefe880082313aa0a21ebb077734cd067
+//| hmac 1: b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7
+//| hmac 2: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+//| hmac 3: 773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe
+//| hmac 4: 82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b
+//| hmac 5: a3b6167473100ee06e0c796c2955552b
+//| hmac 6: 60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54
+//| hmac 7: 9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2
+//| hmac 2 in pieces: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+//| pbkdf2 passwd, 1 round, 64 bytes: 55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783
+//| pbkdf2 password, 1 round: 120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b
+//| pbkdf2 password, 2 rounds: ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43
+//| pbkdf2 password, 2 rounds, 20 bytes: ae4d0c95af6b46d32d0adff928f06dd02a303f8e
+//| pbkdf2 into the salt's own bytes, 64: ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43830651afcb5c862f0b249bd031f7a67520d136470f5ec271ece91c07773253d9
+//| equal_secret: true; the last byte, the first, a middle one, a byte fewer: false false false false
+//| fingerprint of the test CA: 3e677ca8a56d6cb894be4bda2ee0807f3b2169452bb78b6f1f2429502b3c3f8d
+//| as text: Pmd8qKVtbLiUvkvaLuCAfzshaUUrt4tvHyQpUCs8P40
+//| with text before it, in CRLF lines: the same: true
+//| in CR lines: the same: true
+//| labelled X509 CERTIFICATE, as OpenSSL takes too: the same: true
+//| the first of the two labels: the same: true
+//| no certificate: std::tls::bad_pem{ at = 0 }
+//| a private key: std::tls::bad_pem{ at = 0 }
+//| no end: std::tls::bad_pem{ at = 6 }
+//| not base64: std::tls::bad_pem{ at = 6 }
+//| more after its padding: std::tls::bad_pem{ at = 0 }
+//| a short last group: std::tls::bad_pem{ at = 0 }
+//| a byte after the certificate: std::tls::bad_pem{ at = 0 }
+//| its length in more bytes than it needs: std::tls::bad_pem{ at = 0 }
+//| not a SEQUENCE: std::tls::bad_pem{ at = 0 }
+
+use std::{Io, base64, io, sha256, slice, tls}
+
+const HEX: []u8 = "0123456789abcdef"
+
+fn print_hex { mut io: Io, what: []u8, bytes: []u8 } {
+    let mut out: [128]u8
+    for b at i in bytes {
+        out[2 * i] = HEX[b >> 4]
+        out[2 * i + 1] = HEX[b & 15]
+    }
+    io::print_fmt{ &io, text = @fmt("{}: {}\n", what, out[..2 * bytes.len]) }
+}
+
+const CA: []u8 = "-----BEGIN CERTIFICATE-----\nMIIBnDCCAUGgAwIBAgIUDoVSueLGBmE8GV1jATRKp4kOjEowCgYIKoZIzj0EAwIw\nGjEYMBYGA1UEAwwPY3R4bGFuZyB0ZXN0IENBMCAXDTI2MTIxNTA0MDg1OVoYDzIx\nMjYxMTIxMDQwODU5WjAaMRgwFgYDVQQDDA9jdHhsYW5nIHRlc3QgQ0EwWTATBgcq\nhkjOPQIBBggqhkjOPQMBBwNCAAQBzhk/8ONCVmgFRC5MFP3hz/uuOXt2HzQG68Gc\nNi4TQDzO0gfiyjnJFECF3qCV55OGMPi8q99jhG6fbrWD6sNto2MwYTAdBgNVHQ4E\nFgQURk4StnzFHWg3vNP0o6GqBO9l2TIwHwYDVR0jBBgwFoAURk4StnzFHWg3vNP0\no6GqBO9l2TIwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwCgYIKoZI\nzj0EAwIDSQAwRgIhANTMMvq3O/1yQBBeH8kdc2BwLazisrqy5CuXJ14pV4XPAiEA\nlTZ0dQXZKow/yvq1FnTS5BH3QyZRYKXXB41Tig91IjY=\n-----END CERTIFICATE-----\n"
+
+const CA_CRLF: []u8 = "Subject: CN=ctxlang test CA\r\n-----BEGIN CERTIFICATE-----\r\nMIIBnDCCAUGgAwIBAgIUDoVSueLGBmE8GV1jATRKp4kOjEowCgYIKoZIzj0EAwIw\r\nGjEYMBYGA1UEAwwPY3R4bGFuZyB0ZXN0IENBMCAXDTI2MTIxNTA0MDg1OVoYDzIx\r\nMjYxMTIxMDQwODU5WjAaMRgwFgYDVQQDDA9jdHhsYW5nIHRlc3QgQ0EwWTATBgcq\r\nhkjOPQIBBggqhkjOPQMBBwNCAAQBzhk/8ONCVmgFRC5MFP3hz/uuOXt2HzQG68Gc\r\nNi4TQDzO0gfiyjnJFECF3qCV55OGMPi8q99jhG6fbrWD6sNto2MwYTAdBgNVHQ4E\r\nFgQURk4StnzFHWg3vNP0o6GqBO9l2TIwHwYDVR0jBBgwFoAURk4StnzFHWg3vNP0\r\no6GqBO9l2TIwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwCgYIKoZI\r\nzj0EAwIDSQAwRgIhANTMMvq3O/1yQBBeH8kdc2BwLazisrqy5CuXJ14pV4XPAiEA\r\nlTZ0dQXZKow/yvq1FnTS5BH3QyZRYKXXB41Tig91IjY=\r\n-----END CERTIFICATE-----\r\n"
+
+// The test CA's certificate with a byte after it in its block, and with its outer length in
+// three bytes (0x83 00 01 9c) where DER's is two.
+const TRAILING: []u8 = "-----BEGIN CERTIFICATE-----\nMIIBnDCCAUGgAwIBAgIUDoVSueLGBmE8GV1jATRKp4kOjEowCgYIKoZIzj0EAwIw\nGjEYMBYGA1UEAwwPY3R4bGFuZyB0ZXN0IENBMCAXDTI2MTIxNTA0MDg1OVoYDzIx\nMjYxMTIxMDQwODU5WjAaMRgwFgYDVQQDDA9jdHhsYW5nIHRlc3QgQ0EwWTATBgcq\nhkjOPQIBBggqhkjOPQMBBwNCAAQBzhk/8ONCVmgFRC5MFP3hz/uuOXt2HzQG68Gc\nNi4TQDzO0gfiyjnJFECF3qCV55OGMPi8q99jhG6fbrWD6sNto2MwYTAdBgNVHQ4E\nFgQURk4StnzFHWg3vNP0o6GqBO9l2TIwHwYDVR0jBBgwFoAURk4StnzFHWg3vNP0\no6GqBO9l2TIwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwCgYIKoZI\nzj0EAwIDSQAwRgIhANTMMvq3O/1yQBBeH8kdc2BwLazisrqy5CuXJ14pV4XPAiEA\nlTZ0dQXZKow/yvq1FnTS5BH3QyZRYKXXB41Tig91IjYA\n-----END CERTIFICATE-----\n"
+const LONG_LENGTH: []u8 = "-----BEGIN CERTIFICATE-----\nMIMAAZwwggFBoAMCAQICFA6FUrnixgZhPBldYwE0SqeJDoxKMAoGCCqGSM49BAMC\nMBoxGDAWBgNVBAMMD2N0eGxhbmcgdGVzdCBDQTAgFw0yNjEyMTUwNDA4NTlaGA8y\nMTI2MTEyMTA0MDg1OVowGjEYMBYGA1UEAwwPY3R4bGFuZyB0ZXN0IENBMFkwEwYH\nKoZIzj0CAQYIKoZIzj0DAQcDQgAEAc4ZP/DjQlZoBUQuTBT94c/7rjl7dh80BuvB\nnDYuE0A8ztIH4so5yRRAhd6gleeThjD4vKvfY4Run261g+rDbaNjMGEwHQYDVR0O\nBBYEFEZOErZ8xR1oN7zT9KOhqgTvZdkyMB8GA1UdIwQYMBaAFEZOErZ8xR1oN7zT\n9KOhqgTvZdkyMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqG\nSM49BAMCA0kAMEYCIQDUzDL6tzv9ckAQXh/JHXNgcC2s4rK6suQrlydeKVeFzwIh\nAJU2dHUF2SqMP8r6tRZ00uQR90MmUWCl1weNU4oPdSI2\n-----END CERTIFICATE-----\n"
+
+// `pem` with its CERTIFICATE label, BEGIN's and END's, as `label`, into `into`: how many bytes.
+fn relabel { pem: []u8, label: []u8, into: []mut u8 } -> usize {
+    let mut n: usize = 0
+    let mut i: usize = 0
+    while i < pem.len {
+        let word: []u8 = "CERTIFICATE-----"
+        if i + word.len <= pem.len and pem[i..i + word.len] == word {
+            slice::copy(u8){ dst = into[n..n + label.len], src = label }
+            n = n + label.len
+            slice::copy(u8){ dst = into[n..n + 5], src = "-----" }
+            n = n + 5
+            i = i + word.len
+        } else {
+            into[n] = pem[i]
+            n = n + 1
+            i = i + 1
+        }
+    }
+    return n
+}
+
+// What compute_fingerprint_pem fails with for `pem`.
+fn print_refusal { mut io: Io, what: []u8, pem: []u8 } {
+    _ = tls::compute_fingerprint_pem{ pem } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) }
+        return
+    }
+    io::print_fmt{ &io, text = @fmt("{}: taken\n", what) }
+}
+
+fn main { mut io: Io } -> ! {
+    let empty = sha256::hash{ bytes = "" }
+    print_hex{ &io, what = "sha256 empty", bytes = empty[..] }
+    let abc = sha256::hash{ bytes = "abc" }
+    print_hex{ &io, what = "sha256 abc", bytes = abc[..] }
+    let two = sha256::hash{ bytes = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq" }
+    print_hex{ &io, what = "sha256 448 bits", bytes = two[..] }
+    let long = sha256::hash{ bytes = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu" }
+    print_hex{ &io, what = "sha256 896 bits", bytes = long[..] }
+    let mut piece: [1000]u8
+    for &c in piece { c = 'a' }
+    let mut sha = sha256::new{}
+    for _ in 0..1000 { sha256::update{ &sha, bytes = piece[..] } }
+    let million = sha256::finish{ sha }
+    print_hex{ &io, what = "sha256 million", bytes = million[..] }
+    let digits: []u8 = "0123456789012345678901234567890123456789012345678901234567890123456789"
+    let d55 = sha256::hash{ bytes = digits[..55] }
+    print_hex{ &io, what = "sha256 55 bytes", bytes = d55[..] }
+    let d56 = sha256::hash{ bytes = digits[..56] }
+    print_hex{ &io, what = "sha256 56 bytes", bytes = d56[..] }
+    let d63 = sha256::hash{ bytes = digits[..63] }
+    print_hex{ &io, what = "sha256 63 bytes", bytes = d63[..] }
+    let d64 = sha256::hash{ bytes = digits[..64] }
+    print_hex{ &io, what = "sha256 64 bytes", bytes = d64[..] }
+    let d65 = sha256::hash{ bytes = digits[..65] }
+    print_hex{ &io, what = "sha256 65 bytes", bytes = d65[..] }
+
+    // RFC 4231 §4.2 to §4.8.
+    let mut key: [131]u8
+    let mut data: [50]u8
+    for &b in key[..20] { b = 0x0b }
+    let h1 = sha256::compute_hmac{ key = key[..20], bytes = "Hi There" }
+    print_hex{ &io, what = "hmac 1", bytes = h1[..] }
+    let h2 = sha256::compute_hmac{ key = "Jefe", bytes = "what do ya want for nothing?" }
+    print_hex{ &io, what = "hmac 2", bytes = h2[..] }
+    for &b in key[..20] { b = 0xaa }
+    for &b in data { b = 0xdd }
+    let h3 = sha256::compute_hmac{ key = key[..20], bytes = data[..] }
+    print_hex{ &io, what = "hmac 3", bytes = h3[..] }
+    for k in 0..25 { key[k] = @trunc(u8, k + 1) }
+    for &b in data { b = 0xcd }
+    let h4 = sha256::compute_hmac{ key = key[..25], bytes = data[..] }
+    print_hex{ &io, what = "hmac 4", bytes = h4[..] }
+    for &b in key[..20] { b = 0x0c }
+    let h5 = sha256::compute_hmac{ key = key[..20], bytes = "Test With Truncation" }
+    print_hex{ &io, what = "hmac 5", bytes = h5[..16] }
+    for &b in key { b = 0xaa }
+    let h6 = sha256::compute_hmac{ key = key[..], bytes = "Test Using Larger Than Block-Size Key - Hash Key First" }
+    print_hex{ &io, what = "hmac 6", bytes = h6[..] }
+    let h7 = sha256::compute_hmac{ key = key[..], bytes = "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm." }
+    print_hex{ &io, what = "hmac 7", bytes = h7[..] }
+    let mut hmac = sha256::new_hmac{ key = "Jefe" }
+    sha256::update_hmac{ &hmac, bytes = "what do ya " }
+    sha256::update_hmac{ &hmac, bytes = "" }
+    sha256::update_hmac{ &hmac, bytes = "want for nothing?" }
+    let pieces = sha256::finish_hmac{ hmac }
+    print_hex{ &io, what = "hmac 2 in pieces", bytes = pieces[..] }
+
+    let mut derived: [64]u8
+    sha256::derive_pbkdf2{ password = "passwd", salt = "salt", rounds = 1, into = derived[..] }
+    print_hex{ &io, what = "pbkdf2 passwd, 1 round, 64 bytes", bytes = derived[..] }
+    sha256::derive_pbkdf2{ password = "password", salt = "salt", rounds = 1, into = derived[..32] }
+    print_hex{ &io, what = "pbkdf2 password, 1 round", bytes = derived[..32] }
+    sha256::derive_pbkdf2{ password = "password", salt = "salt", rounds = 2, into = derived[..32] }
+    print_hex{ &io, what = "pbkdf2 password, 2 rounds", bytes = derived[..32] }
+    sha256::derive_pbkdf2{ password = "password", salt = "salt", rounds = 2, into = derived[..20] }
+    print_hex{ &io, what = "pbkdf2 password, 2 rounds, 20 bytes", bytes = derived[..20] }
+
+    let mut own: [64]u8
+    own[0] = 's'
+    own[1] = 'a'
+    own[2] = 'l'
+    own[3] = 't'
+    sha256::derive_pbkdf2{ password = "password", salt = own[..4], rounds = 2, into = own[..] }
+    print_hex{ &io, what = "pbkdf2 into the salt's own bytes, 64", bytes = own[..] }
+
+    // Each differs from h2 in one byte only.
+    let mut last = h2
+    last[31] = last[31] ^ 1
+    let mut first = h2
+    first[0] = first[0] ^ 0x80
+    let mut middle = h2
+    middle[13] = middle[13] ^ 0x10
+    io::print_fmt{ &io, text = @fmt("equal_secret: {}; the last byte, the first, a middle one, a byte fewer: {} {} {} {}\n", sha256::equal_secret{ a = h2[..], b = pieces[..] }, sha256::equal_secret{ a = h2[..], b = last[..] }, sha256::equal_secret{ a = h2[..], b = first[..] }, sha256::equal_secret{ a = middle[..], b = h2[..] }, sha256::equal_secret{ a = h2[..], b = h2[..31] }) }
+
+    let fingerprint = try tls::compute_fingerprint_pem{ pem = CA }
+    print_hex{ &io, what = "fingerprint of the test CA", bytes = fingerprint[..] }
+    let mut text: [43]u8
+    let n = base64::encode{ bytes = fingerprint[..], into = text[..], alphabet = base64::Alphabet::url, pad = false }
+    io::print_fmt{ &io, text = @fmt("as text: {}\n", text[..n]) }
+    let again = try tls::compute_fingerprint_pem{ pem = CA_CRLF }
+    io::print_fmt{ &io, text = @fmt("with text before it, in CRLF lines: the same: {}\n", again == fingerprint) }
+    let mut cr: [1024]u8
+    for c at k in CA { cr[k] = if c == '\n' { '\r' } else { c } }
+    let in_cr = try tls::compute_fingerprint_pem{ pem = cr[..CA.len] }
+    io::print_fmt{ &io, text = @fmt("in CR lines: the same: {}\n", in_cr == fingerprint) }
+    let mut old: [1024]u8
+    let n_old = relabel{ pem = CA, label = "X509 CERTIFICATE", into = old[..] }
+    let in_old = try tls::compute_fingerprint_pem{ pem = old[..n_old] }
+    io::print_fmt{ &io, text = @fmt("labelled X509 CERTIFICATE, as OpenSSL takes too: the same: {}\n", in_old == fingerprint) }
+    // The X509 CERTIFICATE block first, and then another certificate: the first is the one.
+    let mut both: [2048]u8
+    slice::copy(u8){ dst = both[..n_old], src = old[..n_old] }
+    slice::copy(u8){ dst = both[n_old..n_old + TRAILING.len], src = TRAILING }
+    let first_block = try tls::compute_fingerprint_pem{ pem = both[..n_old + TRAILING.len] }
+    io::print_fmt{ &io, text = @fmt("the first of the two labels: the same: {}\n", first_block == fingerprint) }
+    print_refusal{ &io, what = "no certificate", pem = "no PEM here" }
+    print_refusal{ &io, what = "a private key", pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n" }
+    print_refusal{ &io, what = "no end", pem = "text\r\n-----BEGIN CERTIFICATE-----\nAAAA\n" }
+    print_refusal{ &io, what = "not base64", pem = "text\r\n-----BEGIN CERTIFICATE-----\nAA*A\n-----END CERTIFICATE-----\n" }
+    print_refusal{ &io, what = "more after its padding", pem = "-----BEGIN CERTIFICATE-----\nAA==\nAAAA\n-----END CERTIFICATE-----\n" }
+    print_refusal{ &io, what = "a short last group", pem = "-----BEGIN CERTIFICATE-----\nAAAAAA\n-----END CERTIFICATE-----\n" }
+    print_refusal{ &io, what = "a byte after the certificate", pem = TRAILING }
+    print_refusal{ &io, what = "its length in more bytes than it needs", pem = LONG_LENGTH }
+    print_refusal{ &io, what = "not a SEQUENCE", pem = "-----BEGIN CERTIFICATE-----\nAgEB\n-----END CERTIFICATE-----\n" }
+}

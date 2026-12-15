@@ -1,0 +1,58 @@
+// Trust::pinned and a certificate of one's own (docs/todo/net.md, TLS, Pinned certificates). A
+// P-256 key and a certificate signed by it, from make_certificate, as PEM: written for Python,
+// whose ssl serves them, and its fingerprint from its PEM, 43 characters as URL-safe base64
+// without padding, the same as the loaded identity's (compute_identity_fingerprint, what it
+// serves). 32 made certificates' serials, each a positive INTEGER, some even (before, every
+// serial was odd: 62 random bits, not 63). A ctxlang client pinning a certificate, of Python's
+// servers (tests/helpers/tls_peer.py, as tls_python_peers starts it): the made one, by name and
+// by address, though it names neither, the peer's certificate's fingerprint the pin; another
+// certificate than the pinned one, `untrusted`, and Python's handshake failing with the alert it
+// was sent, bad_certificate (42); another leaf with the pinned certificate after it in its chain,
+// the same; and, each pinned, the test certificates that are expired, for another name, and from
+// a CA nobody trusts, which connect, since a pin checks no date, name or signer: on Windows,
+// Windows' verifier, which refuses all three, isn't asked. A ctxlang server of the made identity
+// for Python's client, which trusts that certificate alone. ctxlang at both ends: a client
+// pinning the server's certificate, and one pinning another, refused with the server seeing
+// bad_certificate; a pinned client config freed while its handshake waits for the server, whose
+// check then reads the pin the stream holds; a server that takes clients by a pin (ServerOptions'
+// `clients`): the pinned client's certificate, made too, another's, and another's with the
+// pinned one after it in its chain, each refused one's handshake ending in TLS 1.3 before the
+// server's check, its write taken, and its first read failing with the server's alert. A server
+// whose handshake failed drains its socket before it closes, so that the alert isn't lost to a
+// reset.
+//# needs: python
+//# build program: main.ctx
+//# $ {program} {home}/tests/helpers/tls_peer.py {home}/tests/data/tls {dir}
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| made: a certificate and a key, as PEM: true; its fingerprint, as text: 43 characters
+//| the identity serves the certificate its PEM's fingerprint is of: true
+//| 32 serials: all positive: true, some even: true
+//| pinned, by name: TLS 1.3, the peer's certificate is the pinned one: true, read python got: hello
+//| python: alpn none, the peer's close_notify came
+//| pinned, by address: TLS 1.3, the peer's certificate is the pinned one: true, read python got: hello
+//| python: alpn none, the peer's close_notify came
+//| another certificate than the pinned one: std::tls::untrusted
+//| python: handshake failed: SSLV3_ALERT_BAD_CERTIFICATE
+//| another leaf, the pinned certificate after it: std::tls::untrusted
+//| python: handshake failed: SSLV3_ALERT_BAD_CERTIFICATE
+//| pinned, expired: TLS 1.3, the peer's certificate is the pinned one: true, read python got: hello
+//| python: alpn none, the peer's close_notify came
+//| pinned, for another name: TLS 1.3, the peer's certificate is the pinned one: true, read python got: hello
+//| python: alpn none, the peer's close_notify came
+//| pinned, from a CA nobody trusts: TLS 1.3, the peer's certificate is the pinned one: true, read python got: hello
+//| python: alpn none, the peer's close_notify came
+//| a server of the made certificate: served python
+//| python: received 'ctxlang got: from python\n', alpn none, ended with close_notify
+//| ctxlang to ctxlang, pinned: TLS 1.3, read ctxlang got: ping
+//| its server: close_notify sent
+//| ctxlang to ctxlang, another pin: std::tls::untrusted
+//| its server: std::tls::alert{ code = 42 }
+//| a pinned config freed in its handshake: pinned, and read ctxlang got: ping
+//| a pinned client's certificate: TLS 1.3, read ctxlang got: ping
+//| its server: close_notify sent
+//| another client's certificate: the handshake ended and ping was written, then the first read: std::tls::alert{ code = 42 }
+//| its server: std::tls::untrusted
+//| another client's, the pinned one after it: the handshake ended and ping was written, then the first read: std::tls::alert{ code = 42 }
+//| its server: std::tls::untrusted
