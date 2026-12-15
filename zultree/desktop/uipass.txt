@@ -73,7 +73,7 @@ shot ui/out/zultree-uipass-claude.png
 
 # Claude 1's two foldouts of steps opened (by their headings' places in this picture, the lower
 # first, so the upper doesn't move it): its thinking and read, then its command and edit, each a
-# row on its foldout's rail; the read opened, its output in the inset.
+# row on its foldout's guide line; the read opened, its output in the inset.
 move 160 753
 frames 1
 down

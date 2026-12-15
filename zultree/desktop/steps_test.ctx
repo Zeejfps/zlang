@@ -5,7 +5,9 @@
 // while the turn runs; folded and unfolded by a click, Enter and Space, its heading held under
 // the pointer; a copy of a folded foldout its line, of an open one its rows; Show the call
 // opening the fold; a run longer than the rows loaded, its heading on the first loaded and moved
-// up as older rows load; the hover's contrast in both palettes; the test language.
+// up as older rows load; the hover's contrast in both palettes; the test language; an open
+// foldout's guide line, the Threads tree's (branches, an elbow, beside a row's details) at
+// scales 1 and 1.5.
 
 use std::{Mem, Test, alloc, heap, json, list, map}
 
@@ -601,5 +603,107 @@ namespace steps {
         @expect(&t, pseudo >= 4)
         @expect(&t, not has_shape{ ui = p.ui, text = FIRST_LINE })
         @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    // An open foldout's guides as drawn (the theme's border colour): the lines (filled), the
+    // branches (a bottom border alone) and the elbows (a left and a bottom border, a round
+    // corner), each at most 8, in paint order.
+    struct StepGuides { lines: [8]ui::Rect, line_count: usize, ticks: [8]ui::Rect, tick_count: usize, elbows: [8]ui::Rect, elbow_count: usize }
+
+    fn list_step_guides { ui: ui::Ui } -> StepGuides {
+        let b = ui.theme.border
+        let mut g = StepGuides{ lines = [ui::Rect{ .. }; 8], line_count = 0, ticks = [ui::Rect{ .. }; 8], tick_count = 0, elbows = [ui::Rect{ .. }; 8], elbow_count = 0 }
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            let rect{ rect, style, clip } = c else { continue }
+            let s = style.border
+            if style.fill == b and s.left == 0 and s.bottom == 0 and g.line_count < 8 {
+                g.lines[g.line_count] = rect
+                g.line_count = g.line_count + 1
+            }
+            if style.fill.a == 0 and s.left == 0 and s.top == 0 and s.right == 0 and s.bottom > 0 and style.border_color.bottom == b and g.tick_count < 8 {
+                g.ticks[g.tick_count] = rect
+                g.tick_count = g.tick_count + 1
+            }
+            if style.fill.a == 0 and s.left > 0 and s.bottom > 0 and s.top == 0 and s.right == 0 and style.radius.bottom_left > 0.0 and style.border_color.left == b and g.elbow_count < 8 {
+                g.elbows[g.elbow_count] = rect
+                g.elbow_count = g.elbow_count + 1
+            }
+        }
+        return g
+    }
+
+    // An open run of three steps (a read, make, which failed, and ls) at `scale`, make opened to
+    // its details: the Threads tree's guides. The line under the foldout's chevron (RAIL_LEFT in
+    // from its heading, the theme's border wide) runs from under the heading down each row; the
+    // read and make each have a branch from the line's right to the stub's end, ending at half
+    // their heading's height; make's details have the line beside them down to ls; ls has the
+    // elbow, as high as a branch, and nothing below it (not beside its details either). Each
+    // step's heading starts a tree's column past the line. Folded, none of it is drawn.
+    fn check_step_guides { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        let events: [_]proto::Event = [
+            read_tool{ item = 1, id = "a", path = "{\"file_path\":\"a.txt\"}" },
+            proto::Event::tool_ended{ item = 1, output = json::Raw{ text = "\"one\"" }, failed = false, exit_code = null },
+            proto::Event::tool_started{ item = 2, id = "b", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"make\"}" } },
+            proto::Event::tool_ended{ item = 2, output = json::Raw{ text = "\"bad\"" }, failed = true, exit_code = 2 },
+            proto::Event::tool_started{ item = 3, id = "c", name = "Bash", kind = proto::ToolKind::command, input = json::Raw{ text = "{\"command\":\"ls\"}" } },
+            proto::Event::tool_ended{ item = 3, output = json::Raw{ text = "\"x\"" }, failed = false, exit_code = 0 },
+            proto::Event::text{ item = 4, text = "end" },
+        ]
+        let agents: [_]u32 = [1, 1, 1, 1, 1, 1, 1]
+        try blocks::add_two_agents{ &app }
+        try blocks::add_events{ &app, events = events[..], agents = agents[..] }
+        let pane_ui = try make_transcript_ui{ heap = &h }
+        let mut p = blocks::Pane{ ui = pane_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 600, height = 1000, scale, dt = 0.125, clipboard = 65536 } }
+        blocks::settle{ &p, &app }
+        let label = "Ran 2 commands, read 1 file · 1 failed"
+        @require(&t, blocks::click{ &p, &app, label })
+        @require(&t, blocks::click{ &p, &app, label = "Command make (Failed, exit code 2)" })
+        let fold = find_labeled{ ui = p.ui, label } ifnull { return }
+        let read = find_labeled{ ui = p.ui, label = "Read a.txt (Done)" } ifnull { return }
+        let make = find_labeled{ ui = p.ui, label = "Command make (Failed, exit code 2)" } ifnull { return }
+        let ls = find_labeled{ ui = p.ui, label = "Command ls (Done)" } ifnull { return }
+        @require(&t, blocks::is_open{ ui = p.ui, label = "Command make (Failed, exit code 2)" } and not blocks::is_open{ ui = p.ui, label = "Command ls (Done)" })
+        let tree = ui::TreeGuides{ .. }
+        let x = fold.rect.x + ui::to_pixels{ ui = p.ui, length = desk::RAIL_LEFT }
+        let w = ui::to_pixels{ ui = p.ui, length = p.ui.theme.border_width }
+        let stub = ui::to_pixels{ ui = p.ui, length = tree.step - tree.at - tree.gap }
+        let g = list_step_guides{ ui = p.ui }
+        @require(&t, g.line_count == 3 and g.tick_count == 2 and g.elbow_count == 1)
+        // the line: the read's heading, make's heading, make's details down to ls, unbroken
+        @expect(&t, g.lines[0] == ui::Rect{ x, y = read.rect.y, w, h = read.rect.h })
+        @expect(&t, g.lines[1] == ui::Rect{ x, y = make.rect.y, w, h = make.rect.h })
+        @expect(&t, g.lines[2] == ui::Rect{ x, y = make.rect.y + make.rect.h, w, h = ls.rect.y - make.rect.y - make.rect.h })
+        @expect(&t, make.rect.y == read.rect.y + read.rect.h and ls.rect.y > make.rect.y + make.rect.h)
+        // a branch into the read and into make, at their heading's middle
+        let half = g.elbows[0].h
+        @expect(&t, half * 2 == ls.rect.h or half * 2 == ls.rect.h + 1)
+        @expect(&t, g.ticks[0] == ui::Rect{ x = x + w, y = read.rect.y, w = stub - w, h = half })
+        @expect(&t, g.ticks[1] == ui::Rect{ x = x + w, y = make.rect.y, w = stub - w, h = half })
+        // the elbow into ls, nothing after it
+        @expect(&t, g.elbows[0] == ui::Rect{ x, y = ls.rect.y, w = stub, h = half })
+        // the headings a tree's column in, past the line
+        let column = ui::to_pixels{ ui = p.ui, length = desk::RAIL_LEFT + tree.step - tree.at }
+        @expect(&t, read.rect.x == fold.rect.x + column and make.rect.x == read.rect.x and ls.rect.x == read.rect.x)
+        // ls opened too: still its elbow, no line beside its details
+        @require(&t, blocks::click{ &p, &app, label = "Command ls (Done)" })
+        let opened = list_step_guides{ ui = p.ui }
+        @expect(&t, opened.line_count == 3 and opened.tick_count == 2 and opened.elbow_count == 1)
+        // folded: none of it
+        @require(&t, blocks::click{ &p, &app, label })
+        let folded = list_step_guides{ ui = p.ui }
+        @expect(&t, folded.line_count == 0 and folded.tick_count == 0 and folded.elbow_count == 0)
+        @expect(&t, p.ui.stats.problems == 0 and p.ui.stats.dropped == 0)
+    }
+
+    #test
+    fn an_open_foldout_draws_the_trees_guides_at_scale_1 { mut t: Test, mut mem: Mem } -> ! {
+        try check_step_guides{ &t, &mem, scale = 1.0 }
+    }
+
+    #test
+    fn an_open_foldout_draws_the_trees_guides_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! {
+        try check_step_guides{ &t, &mem, scale = 1.5 }
     }
 }

@@ -1482,8 +1482,13 @@ as one foldout.
   - While a step runs, the line says that step instead ("Running ctxc test zultree/server…",
     "Reading json.ctx…", "Thinking…", "Waiting for your approval: rm x"), with a spinner in the
     info colour and how long so far, which goes on each second; it stays folded unless opened.
-  - Open, each step is a row on a rule that runs down from the foldout's chevron, the rows
-    touching: no frames, one indent, one spacing. Every step's row looks alike: a chevron, the
+  - Open, each step is a row on a guide line that runs down from the foldout's chevron, the rows
+    touching: no frames, one indent, one spacing. The line is the Threads tree's (ui's
+    `TreeGuides`: its colour, stroke, elbow and stub), with a short branch into each row and an
+    elbow into the last; a row opened to its details keeps its branch at its heading, the line
+    passing down beside the details to the next row and ending at the last row's elbow, above its
+    details. Each row draws its own piece of the line, so it stays whole as rows load and leave
+    the view. Every step's row looks alike: a chevron, the
     icon of its kind, what kind it is, what it acts on (muted, in the monospace face for a tool),
     and on the right how it came out. Each row opens to its details as before.
   - A waiting approval is never in a fold: its card shows in the open after the foldout its call

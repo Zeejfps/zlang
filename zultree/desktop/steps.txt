@@ -53,7 +53,7 @@ frames 10
 shot ui/out/zultree-steps-folded.png
 
 # Open: both foldouts opened (the lower first, so the upper doesn't move it), each step a row on
-# its foldout's rail: the thinking by its first line, the read, the command, the edit.
+# its foldout's guide line (a branch into each, an elbow into the last): the thinking by its first line, the read, the command, the edit.
 move 160 753
 frames 1
 down

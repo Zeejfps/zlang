@@ -892,19 +892,21 @@ namespace desk {
         let mark = get_answer_mark{ theme = t, a }
         let all: []u8 = list::items{ list = e.text }
         let what = get_answer_what{ text = all, plan = a.kind == proto::ApprovalKind::plan }
+        let row = begin_step_line{ &ui, steps = look.steps }
         let head = begin_block_head{ &ui, label = line, shown }
         if head.toggled { act = EntryAct::toggle{ flag = SHOWN_OPEN } }
         add_step_words{ &ui, head, icon = mark.icon, icon_color = get_head_color{ theme = t, hovered = head.hovered, color = mark.color }, kind = short, target = what, mono = true }
         end_block_head{ &ui, head }
+        ui::end{ &ui, scope = row }
         ui::add_tooltip{ &ui, anchor = head.id, text = answered }
         if head.open {
-            let body = begin_step_body{ &ui, gap = 8.0 }
+            let body = begin_step_body{ &ui, gap = 8.0, steps = look.steps }
             if add_card_head{ &ui, e, look, a, waiting = false, part = PART_WHO } {
                 if let call = look.call { act = EntryAct::reveal{ entry = call } }
             }
             if add_card_body{ &ui, e, a, key, &lines, &output, shown, doc, edge = t.border } { act = EntryAct::toggle{ flag = SHOWN_ALL } }
             ui::add_selectable_text{ &ui, key, part = PART_ANSWER, text = answered, style = ui::TextStyle{ color = mark.color, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            ui::end{ &ui, scope = body }
+            end_step_body{ &ui, body }
         }
         ui::end{ &ui, scope = col }
         return act

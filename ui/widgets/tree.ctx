@@ -143,10 +143,11 @@ namespace ui {
     // `width` units wide `at` units from the level's left, in `color` (null: the theme's border
     // width and colour). A last child's line turns towards it by a quarter circle of `radius` and
     // ends `gap` units before the row's content; it turns at the middle of the row below `top`
-    // units (the row's content's own padding above it).
+    // units (the row's content's own padding above it). With `tick`, a row with a sibling after it
+    // has a branch too: a stub as long as the elbow's from its line at the same height.
     struct TreeGuides {
         step: f32 = 18.0, at: f32 = 7.0, width: ?f32 = null, color: ?Color = null,
-        radius: f32 = 4.0, gap: f32 = 2.0, top: f32 = 0.0,
+        radius: f32 = 4.0, gap: f32 = 2.0, top: f32 = 0.0, tick: bool = false,
     }
 
     // The levels a guide line goes 64 deep: past them a row's columns are empty.
@@ -158,27 +159,46 @@ namespace ui {
     // row (bit k of `continues`: the row's ancestor at depth k + 1 has a sibling after it), else
     // nothing; the row's own level (the last column) is a line the whole height when a sibling
     // follows the row, else (`last`) an elbow: the line from the row's top down to its middle,
-    // turning by a quarter circle into a stub towards the row's content. Recorded first in the
+    // turning by a quarter circle into a stub towards the row's content; with `guides.tick`, a
+    // line with a sibling after the row has a branch at the elbow's height, a stub with no turn
+    // that ends where the elbow's does. Recorded first in the
     // row's element, whose axis is a row with no gap and no padding across it (the content after
     // the guides pads itself), so rows stacked with no gap between them join their lines.
     fn add_tree_guides { mut ui: Ui, depth: u32, continues: u64, last: bool, guides: TreeGuides } {
         let t = ui.theme
         let color = guides.color ifnull t.border
         let width = guides.width ifnull t.border_width
+        let stub = guides.step - guides.at - guides.gap
         for k in 0..depth {
             let own = k + 1 == depth
             let goes_on = k < TREE_GUIDE_LEVELS and (if own { not last } else { (continues >> @as(u64, k)) & 1 != 0 })
-            let level = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = fix{ size = guides.step }, height = GROW, padding = Insets{ left = guides.at, .. }, .. } }
+            let tick = own and goes_on and guides.tick and stub > width
+            let level = begin_element{ &ui, id = NO_ID, axis = if tick { Axis::row } else { Axis::column }, box = Box{ width = fix{ size = guides.step }, height = GROW, padding = Insets{ left = guides.at, .. }, .. } }
             if goes_on {
                 let line = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = fix{ size = width }, height = GROW, fill = color, .. } }
                 end{ &ui, scope = line }
+                if tick {
+                    // The branch's room is cut as the elbow's (below), so it turns off at the same
+                    // height: its bottom border the elbow's.
+                    let branch = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = fix{ size = stub - width }, height = GROW, .. } }
+                    if guides.top > 0.0 {
+                        let above = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ height = fix{ size = guides.top }, .. } }
+                        end{ &ui, scope = above }
+                    }
+                    let arm = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{
+                        width = GROW, height = GROW, border = color_sides{ color }, border_width = Insets{ bottom = width, .. }, ..
+                    } }
+                    end{ &ui, scope = arm }
+                    let below = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ height = GROW, .. } }
+                    end{ &ui, scope = below }
+                    end{ &ui, scope = branch }
+                }
             } else if own and k < TREE_GUIDE_LEVELS {
                 if guides.top > 0.0 {
                     let above = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = fix{ size = width }, height = fix{ size = guides.top }, fill = color, .. } }
                     end{ &ui, scope = above }
                 }
                 // The elbow and the room below it share the rest alike: the turn at its middle.
-                let stub = guides.step - guides.at - guides.gap
                 let elbow = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{
                     width = fix{ size = if stub > width { stub } else { width } }, height = GROW,
                     border = color_sides{ color }, border_width = Insets{ left = width, bottom = width, .. },
@@ -187,6 +207,27 @@ namespace ui {
                 end{ &ui, scope = elbow }
                 let below = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ height = GROW, .. } }
                 end{ &ui, scope = below }
+            }
+            end{ &ui, scope = level }
+        }
+    }
+
+    // The indent of what a row at `depth` shows below its heading (an opened row's details, in an
+    // element of their own after the heading's): its columns as add_tree_guides' with no elbow
+    // and no branch, column k a line the whole height when bit k of `continues` says level k + 1
+    // goes on below (for the row's own level, the last column: a sibling follows the row), else
+    // nothing. So a line passes down beside the details to the next row, and a last row's elbow
+    // ends its line above them.
+    fn add_tree_indent { mut ui: Ui, depth: u32, continues: u64, guides: TreeGuides } {
+        let t = ui.theme
+        let color = guides.color ifnull t.border
+        let width = guides.width ifnull t.border_width
+        for k in 0..depth {
+            let goes_on = k < TREE_GUIDE_LEVELS and (continues >> @as(u64, k)) & 1 != 0
+            let level = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = fix{ size = guides.step }, height = GROW, padding = Insets{ left = guides.at, .. }, .. } }
+            if goes_on {
+                let line = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{ width = fix{ size = width }, height = GROW, fill = color, .. } }
+                end{ &ui, scope = line }
             }
             end{ &ui, scope = level }
         }

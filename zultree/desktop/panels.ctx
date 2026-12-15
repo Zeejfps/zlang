@@ -1556,7 +1556,7 @@ namespace desk {
     }
 
     // An agent's piece in its group's text column (show_entry). A step: its foldout's heading where
-    // its row has it, then while the foldout is open its own row on the foldout's rail.
+    // its row has it, then while the foldout is open its own row on the foldout's guide line.
     fn show_piece { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), thread: ThreadRef, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
         let t = ui.theme
         let key = look.key
@@ -1567,9 +1567,7 @@ namespace desk {
                 if add_steps_head{ &ui, steps = s, sum = look.sum, line = look.line } { act = EntryAct::fold{ start = s.start } }
             }
             if s.open {
-                let rail = begin_steps_rail{ &ui }
                 let own = show_step{ &ui, e, look, &lines, &output, shown, doc, thread, &deny, &keyed }
-                end_steps_rail{ &ui, rail }
                 if own != null { act = own }
             }
             ui::end{ &ui, scope = col }
@@ -1578,11 +1576,11 @@ namespace desk {
         match e.kind {
             approval => { return show_approval_card{ &ui, e, look, thread, &deny, &lines, &output, shown, doc, &keyed } }
             tool => {
-                let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking }
+                let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking, steps = look.steps }
                 return if flag != 0 { EntryAct::toggle{ flag } } else { null }
             }
             reasoning => {
-                if show_reasoning{ &ui, e, key, &lines, shown } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+                if show_reasoning{ &ui, e, key, &lines, shown, steps = look.steps } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
                 return null
             }
             error => {
@@ -1611,16 +1609,17 @@ namespace desk {
         return null
     }
 
-    // A step's own row (show_piece): a tool call's, thinking's or an answered approval's.
+    // A step's own row (show_piece): a tool call's, thinking's or an answered approval's, on its
+    // foldout's guide line.
     fn show_step { mut ui: ui::Ui, e: client::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, thread: ThreadRef, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
         let key = look.key
         match e.kind {
             tool => {
-                let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking }
+                let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking, steps = look.steps }
                 return if flag != 0 { EntryAct::toggle{ flag } } else { null }
             }
             reasoning => {
-                if show_reasoning{ &ui, e, key, &lines, shown } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+                if show_reasoning{ &ui, e, key, &lines, shown, steps = look.steps } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
                 return null
             }
             approval => { return show_approval_card{ &ui, e, look, thread, &deny, &lines, &output, shown, doc, &keyed } }

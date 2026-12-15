@@ -365,10 +365,52 @@ namespace desk {
         ui::add_text{ &ui, text = target, style = ui::TextStyle{ font, size = small, color = get_head_muted{ theme = t, head }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
     }
 
+    // An open foldout's guides: the Threads tree's (ui's TreeGuides: its stroke, colour, elbow and
+    // stub), with a branch into each row but the last, the line under the foldout's chevron.
+    fn get_step_guides {} -> ui::TreeGuides {
+        let tree = ui::TreeGuides{ .. }
+        return ui::TreeGuides{ step = RAIL_LEFT + tree.step - tree.at, at = RAIL_LEFT, tick = true, .. }
+    }
+
+    // Whether a step's row is on its open foldout's guide line (`steps`: its run, null for none).
+    fn has_step_guide { steps: ?Steps } -> bool {
+        let s = steps ifnull { return false }
+        return s.open
+    }
+
+    // A step's heading row: on its open foldout's guide line (`steps`), the line's piece first (a
+    // branch into the heading, an elbow for the run's last step), the heading after it; else the
+    // heading alone. Each row draws its own piece, the rows touching, so the line runs unbroken
+    // however many are loaded. The caller records the heading and ends the row.
+    fn begin_step_line { mut ui: ui::Ui, steps: ?Steps } -> ui::Scope {
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+        if has_step_guide{ steps } {
+            let last = if let s = steps { s.last } else { true }
+            ui::add_tree_guides{ &ui, depth = 1, continues = 0, last, guides = get_step_guides{} }
+        }
+        return row
+    }
+
+    // What an open step shows under its row (begin_step_body): beside it its foldout's line going
+    // on to the next step (none after the last), then a column lined up with its icon.
+    struct StepBody { beside: ui::Scope, body: ui::Scope }
+
     // What an open step shows under its row: a column lined up with its icon (past the chevron),
-    // `gap` between its parts; the caller ends it.
-    fn begin_step_body { mut ui: ui::Ui, gap: f32 } -> ui::Scope {
-        return ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = STEP_BODY_LEFT, top = 2.0, bottom = 4.0, .. }, gap, .. }, .. } }
+    // `gap` between its parts, on its foldout's guide line where it has one (`steps`, as
+    // begin_step_line); end it with end_step_body.
+    fn begin_step_body { mut ui: ui::Ui, gap: f32, steps: ?Steps } -> StepBody {
+        let beside = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+        if has_step_guide{ steps } {
+            let last = if let s = steps { s.last } else { true }
+            ui::add_tree_indent{ &ui, depth = 1, continues = if last { 0 } else { 1 }, guides = get_step_guides{} }
+        }
+        let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = STEP_BODY_LEFT, top = 2.0, bottom = 4.0, .. }, gap, .. }, .. } }
+        return StepBody{ beside, body }
+    }
+
+    fn end_step_body { mut ui: ui::Ui, body: StepBody } {
+        ui::end{ &ui, scope = body.body }
+        ui::end{ &ui, scope = body.beside }
     }
 
     // A tool call's row, row `key` (a step: in its steps' foldout): its heading (part PART_HEAD to
@@ -379,8 +421,9 @@ namespace desk {
     // diff fills (part PART_TEXT, from `lines`) where the client has them, else its input; then
     // its output (part PART_MORE, in `output`), cut short as get_shown_output says, with Show all
     // or Show less. While it waits for its approval (`asking`), its outcome says so. What of its
-    // look (`shown`) was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0.
-    fn show_tool_block { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, asking: bool } -> u8 {
+    // look (`shown`) was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0. On its open foldout's
+    // guide line where `steps` says so (begin_step_line).
+    fn show_tool_block { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, asking: bool, steps: ?Steps } -> u8 {
         let t = ui.theme
         let lang = ui.lang
         let tool = e.tool ifnull { return 0 }
@@ -389,6 +432,7 @@ namespace desk {
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
         let summary: []u8 = list::items{ list = tool.summary }
         let head_text = write_tool_head{ &ui, tool = tool.* }
+        let row = begin_step_line{ &ui, steps }
         let head = begin_block_head{ &ui, label = head_text, shown }
         let mut asked: u8 = if head.toggled { SHOWN_OPEN } else { 0 }
         add_step_words{ &ui, head, icon = get_tool_icon{ kind = tool.kind }, icon_color = get_head_muted{ theme = t, head }, kind = get_tool_title{ &ui, tool = tool.* }, target = summary, mono = true }
@@ -406,12 +450,13 @@ namespace desk {
             ui::add_text{ &ui, text = outcome, style = ui::TextStyle{ color = get_head_color{ theme = t, hovered = head.hovered, color }, size = small, .. }, box = ui::Box{ .. } }
         }
         end_block_head{ &ui, head }
+        ui::end{ &ui, scope = row }
         let name: []u8 = list::items{ list = tool.name }
         ui::write_fmt{ &ui, text = tr::tool_tip{ lang, name, _ } }
         let tip = ui::take_text{ &ui }
         ui::add_tooltip{ &ui, anchor = head.id, text = tip }
         if head.open {
-            let around = begin_step_body{ &ui, gap = 0.0 }
+            let around = begin_step_body{ &ui, gap = 0.0, steps }
             let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
                 width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 6.0, bottom = 8.0 }, gap = 4.0, fill = t.field, radius = ui::round{ radius = 6.0 }, ..
             }, .. } }
@@ -447,7 +492,7 @@ namespace desk {
                 }
             }
             ui::end{ &ui, scope = body }
-            ui::end{ &ui, scope = around }
+            end_step_body{ &ui, body = around }
         }
         ui::end{ &ui, scope = col }
         return asked
@@ -456,19 +501,21 @@ namespace desk {
     // An agent's thinking, row `key` (a step: in its steps' foldout), as a tool's row: a brain,
     // "Reasoning summary" ("Thinking…" while it comes), and its first line, muted (part PART_HEAD
     // to a copy); open, its text under it, muted and small (part PART_TEXT). Whether it was asked
-    // to open or close.
-    fn show_reasoning { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, shown: u8 } -> bool {
+    // to open or close. On its open foldout's guide line where `steps` says so (begin_step_line).
+    fn show_reasoning { mut ui: ui::Ui, e: client::Entry, key: u64, mut lines: ui::TextLines, shown: u8, steps: ?Steps } -> bool {
         let t = ui.theme
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
         let label = get_reasoning_head{ ui, e }
         let text: []u8 = list::items{ list = e.text }
+        let row = begin_step_line{ &ui, steps }
         let head = begin_block_head{ &ui, label, shown }
         add_step_words{ &ui, head, icon = ui::lucide::brain, icon_color = get_head_muted{ theme = t, head }, kind = label, target = get_first_words{ text }, mono = false }
         end_block_head{ &ui, head }
+        ui::end{ &ui, scope = row }
         if head.open {
-            let body = begin_step_body{ &ui, gap = 0.0 }
+            let body = begin_step_body{ &ui, gap = 0.0, steps }
             ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
-            ui::end{ &ui, scope = body }
+            end_step_body{ &ui, body }
         }
         ui::end{ &ui, scope = col }
         return head.toggled
@@ -699,10 +746,9 @@ namespace desk {
     const AVATAR_SIDE: f32 = 24.0
     const AVATAR_GAP: f32 = 10.0
     const BUBBLE_MOST: f32 = 520.0
-    // An open foldout's rail (begin_steps_rail): its rule under the middle of the foldout's
-    // chevron (a heading's padding and half its 16 units), its steps this far past the rule.
+    // An open foldout's guide line (get_step_guides): under the middle of the foldout's chevron
+    // (a heading's padding and half its 16 units, less half the line).
     const RAIL_LEFT: f32 = 11.5
-    const RAIL_IN: f32 = 4.0
     // An entry's texts in its row (ui's selection parts): what leads the row (the group's heading,
     // a turn's start), the foldout of steps its row heads (its line while it is folded), the
     // entry's own heading, its text, and what more it has (a tool's output, a catch-up's text).
@@ -791,7 +837,7 @@ namespace desk {
 
     // The space above entry `at`'s row: none for the first entry, for a turn's start your
     // message draws and for a step after the first of its foldout (its steps touch, on their
-    // rail); PIECE_GAP inside a group (a turn's end whose buttons belong to its group too);
+    // guide line); PIECE_GAP inside a group (a turn's end whose buttons belong to its group too);
     // GROUP_GAP between the rest.
     fn get_entry_top { entries: []client::Entry, at: usize, first: usize } -> f32 {
         if at == 0 or at >= entries.len or is_start_with_message{ entries, at, first } { return 0.0 }
@@ -817,7 +863,8 @@ namespace desk {
     // their colours, and how long they took. While one runs it says that one instead ("Running
     // make test…" and how long so far). Its text, an error, a waiting approval or anything else
     // ends the run, so the transcript reads in order, the agent's words between its foldouts.
-    // Open, each step is a row hung on a rule from the foldout's chevron, opening to its details.
+    // Open, each step is a row hung on a guide line from the foldout's chevron (the Threads tree's:
+    // a branch into each row, an elbow into the last), opening to its details.
     //
     // The runs are an index the view keeps (index_steps), made again only when the transcript's
     // entries change or a foldout opens or closes: each entry's run, and each run's ends, whether
@@ -847,8 +894,9 @@ namespace desk {
 
     // A run of steps as entry `at`'s row sees it: its run's place in the index and ends; whether
     // this row draws the foldout's heading (a folded run's one row; an open run's first row
-    // loaded, from `first`); whether the foldout is open.
-    struct Steps { run: u32, start: usize, end: usize, head: bool, open: bool }
+    // loaded, from `first`); whether the foldout is open; whether the entry is the run's last
+    // (its row's guide an elbow, not a branch).
+    struct Steps { run: u32, start: usize, end: usize, head: bool, open: bool, last: bool }
 
     // What a run of steps did, as its foldout says it: how many of each kind (thinking, commands,
     // files read and files edited, each file once, searches, the web, sub-agents, other tools,
@@ -891,7 +939,7 @@ namespace desk {
         if r == NO_RUN or @as(usize, r) >= index.runs.len { return null }
         let run = index.runs[r]
         let head = if run.open { at == @max(run.start, first) } else { at == run.start }
-        return Steps{ run = r, start = run.start, end = run.end, head, open = run.open }
+        return Steps{ run = r, start = run.start, end = run.end, head, open = run.open, last = at + 1 == run.end }
     }
 
     // The version entry `at`'s row is measured at: its entry's, and how its steps' foldout has it
@@ -1199,26 +1247,6 @@ namespace desk {
         end_block_head{ &ui, head }
         ui::add_tooltip{ &ui, anchor = head.id, text = tr::steps_tip{ lang } }
         return head.toggled
-    }
-
-    // The rail an open foldout's steps hang on: a rule down from under the foldout's chevron, the
-    // steps in past it. Each step's row has its own piece of it, the rows touching, so it runs
-    // unbroken; end it with end_steps_rail.
-    struct Rail { outer: ui::Scope, inner: ui::Scope }
-
-    fn begin_steps_rail { mut ui: ui::Ui } -> Rail {
-        let t = ui.theme
-        let outer = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = RAIL_LEFT, .. }, gap = 0.0, .. }, .. } }
-        let inner = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
-            width = ui::GROW, padding = ui::Insets{ left = RAIL_IN, top = 1.0, bottom = 1.0, .. }, gap = 0.0,
-            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ left = t.border_width, .. }, ..
-        }, .. } }
-        return Rail{ outer, inner }
-    }
-
-    fn end_steps_rail { mut ui: ui::Ui, rail: Rail } {
-        ui::end{ &ui, scope = rail.inner }
-        ui::end{ &ui, scope = rail.outer }
     }
 
     // An agent's program as the group's heading names it ("Claude", "Codex").
