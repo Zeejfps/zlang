@@ -12,6 +12,8 @@ use std::{Fs, Mem, Net, Proc, Random, Test, Threads, fs, heap, list, net, proc, 
 namespace detached_tests {
     const SECOND: u64 = 1000000000
     const TOKEN: []u8 = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+    // The server's own options here: no real Codex (e2e_tests::NO_CODEX).
+    const NO_CODEX_ARGS: [2][]u8 = ["--codex", e2e_tests::NO_CODEX]
 
     // Runs the server's program with `args`: its exit code, and what it wrote, into `out`.
     fn run_server { mut proc: Proc, mut heap: heap::Heap, server: []u8, args: [][]u8, mut out: []u8 } -> !i32 {
@@ -75,7 +77,7 @@ namespace detached_tests {
 
         // `start` ends once its server answers; the server runs on.
         let mut out: []u8 = ""
-        let started = try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", port], &out }
+        let started = try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", port, "--codex", e2e_tests::NO_CODEX], &out }
         // Whatever fails below, the server is stopped.
         defer {
             let mut ignored: []u8 = ""
@@ -95,7 +97,7 @@ namespace detached_tests {
         _ = task::cancel{ &threads, task = &link }
 
         // A second start finds it answering, and starts nothing.
-        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", port], &out } == 0)
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", port, "--codex", e2e_tests::NO_CODEX], &out } == 0)
         @expect(&t, contains{ text = out, part = "runs already" })
         // On another port the folder is the running server's: refused, its start.log kept.
         let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -103,7 +105,7 @@ namespace detached_tests {
         let log_path = utf8::view{ b = lb }.bytes
         let before: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = log_path }
         let other = try find_free_port{ &net, &h }
-        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", other], &out } == 1)
+        @expect(&t, try run_server{ &proc, heap = &h, server, args = ["start", "--data", data, "--port", other, "--codex", e2e_tests::NO_CODEX], &out } == 1)
         let after: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = log_path }
         @expect(&t, before.len > 0 and after == before)
         // The devices, through the running server.
@@ -191,7 +193,7 @@ namespace detached_tests {
 
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = client::launch_server{ &proc, &fs, exe = server, data, address, _ }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = client::launch_server{ &proc, &fs, exe = server, data, address, more = NO_CODEX_ARGS[..], _ }, wake = ignore_wake, _ } }
         try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_absent{ _ }, run = take_nothing{ _ }, _ } }
         client::ask_start{ &mailbox, link = 0, service = false }
         try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_connected{ _ }, run = take_nothing{ _ }, _ } }

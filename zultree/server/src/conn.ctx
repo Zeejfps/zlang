@@ -23,8 +23,8 @@
 //   `refused`, a wrong token or proof after WRONG_TOKEN_NS, and the connection closes. A paired
 //   device's hello is its last seen (devices.json).
 // - Then two tasks (§4.10): this one reads the client's messages and answers each request with
-//   a `reply`; the sending task sends the project and thread lists and Codex's models whenever
-//   they change, every project's roles whenever any changes (role.ctx), the events of the threads
+//   a `reply`; the sending task sends the project and thread lists and each agent's models
+//   (Claude's on connecting) whenever they change, every project's roles whenever any changes (role.ctx), the events of the threads
 //   the client follows, each after the last it was sent, and the records of the todo lists of the
 //   projects it follows (whole first where it asked so, or can't go on from its version:
 //   todo.ctx). It waits for them in the hub (sync::when), and
@@ -1107,6 +1107,7 @@ namespace conn {
             if c.revoked { return true }
             if c.seen_projects < value.projects_version or c.seen_threads < value.threads_version { return true }
             if c.seen_models < value.models_version or c.seen_roles < value.roles_version { return true }
+            if c.seen_claude < value.claude_version or not c.sent_codex { return true }
             if c.seen_devices < value.devices_version { return true }
             for s in list::items{ list = c.subs } {
                 for t in list::items{ list = value.threads } {
@@ -1190,9 +1191,20 @@ namespace conn {
             try write_threads{ value, &writer, &mem }
             return try copy{ &mem, bytes = json::view{ writer } }
         }
-        if c.seen_models < value.models_version {
+        // Codex's models: on connecting always, an empty list where none came yet (a client that
+        // connected before keeps none of what another server, or this one before it started
+        // again, listed), then whenever they change.
+        if c.seen_models < value.models_version or not c.sent_codex {
             c.seen_models = value.models_version
-            return try copy{ &mem, bytes = list::items{ list = value.models } }
+            c.sent_codex = true
+            if value.models.len > 0 { return try copy{ &mem, bytes = list::items{ list = value.models } } }
+            try codex::write_models{ &writer, models = [] }
+            return try copy{ &mem, bytes = json::view{ writer } }
+        }
+        if c.seen_claude < value.claude_version {
+            c.seen_claude = value.claude_version
+            try claude::write_models{ &writer, default = list::items{ list = value.claude_default } }
+            return try copy{ &mem, bytes = json::view{ writer } }
         }
         // The paired devices, unasked, once welcomed and after any change (request 0), `you` the
         // connection's: a client that connects again has them as they are.

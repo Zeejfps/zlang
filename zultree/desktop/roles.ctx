@@ -55,11 +55,11 @@ namespace desk {
         versions_of: RoleKey = RoleKey{ .. },
         doc: ui_md::Doc, doc_version: u32 = 1,
         // The draft: the role and version it began from (its server, project, role and version),
-        // its suggestions (program 0 none, 1 Claude, 2 Codex; mode 0 none, else MODES' place + 1),
-        // whether the brief is being edited and its editor; what that version was (`base_*`, its
+        // its suggestions (program 0 none, 1 Claude, 2 Codex; the model, typed by its name while
+        // `model_typing`, model_picker.ctx; mode 0 none, else MODES' place + 1), whether the brief is being edited and its editor; what that version was (`base_*`, its
         // brief as Edit found it), which the changes are counted against, whatever versions came
         // since; a pick of another role refused while it holds changes.
-        draft_of: RoleKey = RoleKey{ .. }, program: i32 = 0, model: [100]u8 = [0; 100], model_len: usize = 0,
+        draft_of: RoleKey = RoleKey{ .. }, program: i32 = 0, model: [100]u8 = [0; 100], model_len: usize = 0, model_typing: bool = false,
         effort: [100]u8 = [0; 100], effort_len: usize = 0, mode: i32 = 0, editing: bool = false, edit: ui::TextEdit, edit_focus: bool = false,
         base_program: i32 = 0, base_model: [100]u8 = [0; 100], base_model_len: usize = 0, base_effort: [100]u8 = [0; 100], base_effort_len: usize = 0,
         base_mode: i32 = 0, base_brief: list::List(u8, heap::Heap),
@@ -272,6 +272,7 @@ namespace desk {
         let model: []u8 = list::items{ list = v.model }
         d.model_len = @min(model.len, d.model.len)
         slice::copy(u8){ dst = d.model[..d.model_len], src = model[..d.model_len] }
+        d.model_typing = false
         let effort: []u8 = list::items{ list = v.effort }
         d.effort_len = @min(effort.len, d.effort.len)
         slice::copy(u8){ dst = d.effort[..d.effort_len], src = effort[..d.effort_len] }
@@ -728,7 +729,9 @@ namespace desk {
         let d = &app.roles
         let grid = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = ui.theme.gap, .. }, .. } }
         let mut row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
-        let quarter = ui::take{ part = if wide { 0.25 } else { 0.5 } }
+        // In a row, the model's part twice the others'.
+        let quarter = ui::take{ part = if wide { 0.2 } else { 0.5 } }
+        let model_part = ui::take{ part = if wide { 0.4 } else { 0.5 } }
         {
             let field = begin_field{ &ui, label = tr::roles_suggested_agent{ lang }, width = quarter }
             ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "claude", _ } }
@@ -738,14 +741,18 @@ namespace desk {
             let programs: [3][]u8 = [tr::roles_none{ lang }, claude, codex]
             let before = d.program
             _ = ui::add_combo{ &ui, label = "role agent", value = &d.program, items = programs[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
-            // Another program: its own efforts.
-            if d.program != before { d.effort_len = 0 }
+            // Another program: its own model and efforts.
+            if d.program != before {
+                d.model_len = 0
+                d.model_typing = false
+                d.effort_len = 0
+            }
             ui::end{ &ui, scope = field }
         }
         {
-            let field = begin_field{ &ui, label = tr::roles_model{ lang }, width = quarter }
+            let field = begin_field{ &ui, label = tr::roles_model{ lang }, width = model_part }
             let mut model = ui::TextBuf{ bytes = d.model[..], len = d.model_len }
-            _ = ui::add_text_field{ &ui, label = "role model", text = &model, rules = ui::TextRules{ hint = tr::roles_model_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+            _ = add_model_picker{ &ui, app = app, name = "role model", server = p.server, program = get_draft_program{ panel = d.* }, text = &model, typing = &d.model_typing, enabled, tip = "" }
             d.model_len = model.len
             ui::end{ &ui, scope = field }
         }
@@ -989,6 +996,8 @@ namespace desk {
         let moved = is_role_moved{ app }
         let next = @as(i64, r.latest.n + 1)
         let empty = app.roles.editing and trim{ text = ui::get_edit_text{ edit = app.roles.edit } }.len == 0
+        // A model typed by its name (Other…) that the server wouldn't take: said, Save off.
+        let bad_model = not is_setting_text{ text = trim{ text = app.roles.model[..app.roles.model_len] } }
         let mut text: []u8 = ""
         let mut color = t.text_muted
         if app.roles.wait == RoleWait::save {
@@ -1016,6 +1025,9 @@ namespace desk {
             text = tr::roles_deleted_bar{ lang }
         } else if empty {
             text = tr::roles_brief_empty{ lang }
+            color = t.danger
+        } else if bad_model {
+            text = tr::model_bad{ lang }
             color = t.danger
         } else if not has_link{ app, server = p.server } {
             ui::write_fmt{ &ui, text = tr::add_project_no_link{ lang, server = get_server_name{ app, server = p.server, lang }, _ } }
@@ -1059,7 +1071,7 @@ namespace desk {
         // The brief saved is the one edited, else the version the draft began from's (the latest
         // the panel has, while the draft hasn't moved).
         let has_brief = app.roles.editing or has_latest_brief{ app, r }
-        let can = free and changes > 0 and not empty and has_link{ app, server = p.server } and has_brief
+        let can = free and changes > 0 and not empty and not bad_model and has_link{ app, server = p.server } and has_brief
         let label = if app.roles.wait == RoleWait::save { save_labels[1] } else if moved { save_labels[2] } else { save_labels[0] }
         if ui::add_primary_button{ &ui, label, opts = ui::Opts{ id = "save role", enabled = can, box = ui::Box{ width = ui::fix{ size = measure_form_button{ &ui, labels = save_labels[..] } }, .. }, .. } } {
             save_role_draft{ &app, &mailbox, &mem, r, over = moved }

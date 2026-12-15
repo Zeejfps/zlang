@@ -429,8 +429,8 @@ fn push_urls(E: error) { put: std::fmt::Put(E), ips: []net::Ip, port: u16 } -> E
     for ip at i in ips { try @fmt(put, "{}{}://{}/", if i > 0 { ", " } else { "" }, if net::is_loopback{ ip } { "ws" } else { "wss" }, net::push_address{ address = net::Address{ ip, port }, _ }) }
 }
 
-// Runs the agents, the pools' keeping task (pool.ctx) and the connections on `listeners`, which
-// it closes, until the program is asked to stop, by the system or a client (stop_server); then
+// Runs the agents, the pools' keeping task (pool.ctx), the ask for Codex's models
+// (codex_models.ctx) and the connections on `listeners`, which it closes, until the program is asked to stop, by the system or a client (stop_server); then
 // stops as the header says: the agents' time starts first, then the connections end and the
 // listeners close (no connection waits on them), the pools' task ends, and the agents are waited
 // for.
@@ -441,6 +441,9 @@ fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem
     try task::start_concurrent{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs, _ } }
     let mut keeping: task::Task(!)
     try task::start_concurrent{ &threads, task = &keeping, run = pool::keep_ready{ &threads, &proc, &fs, &mem, &hub, data = server.data, _ } }
+    // Codex's models, asked for in the background (codex_models.ctx).
+    let mut fetching: task::Task(!)
+    try task::start_concurrent{ &threads, task = &fetching, run = codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs, wait_ns = codex::MODELS_WAIT_NS, _ } }
     // A task taking each listener's connections.
     let mut serving = task::Group{ .. }
     for listener in listeners {
@@ -456,6 +459,7 @@ fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem
     close_listeners{ &net, listeners }
     listening = false
     _ = task::cancel{ &threads, task = &keeping }
+    _ = task::cancel{ &threads, task = &fetching }
     return try agent::finish_stopping{ &threads, &fs, &mem, &clock, &hub, task = &agents, end_at }
 }
 

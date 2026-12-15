@@ -1,0 +1,185 @@
+// The model picker (DESIGN.md §6.1, §6.3): one list of a program's models wherever a model is
+// chosen, the agent's fields of New thread and Add agent (add_agent.ctx), the Roles panel's
+// suggestions (roles.ctx) and the composer's model menu (composer.ctx).
+//
+// Its items, in order: Default, which runs the program's own model, with what that is where the
+// server knows it ("Default · gpt-6.2-sol"); the program's models as the server lists them (a
+// model by its name, its id after it where the two differ); a model set that isn't listed (a
+// role's, an agent's), as itself; then Other…. The model chosen is checked. A saved role's model
+// is filled in and shows chosen; Default is asked for as "" (add_agent.ctx), never left for the
+// server to fill from the role. A listed id longer than a model may be is left out.
+//
+// In a form it is a combo; Other… turns it, in place and at its size, into a text field for a
+// model by its name, with a button back to the list beside it (the list then shows what was
+// typed as a model set that isn't listed). The list open while what it shows changes closes. In
+// the composer it is a menu, and Other… is its dialog
+// (composer.ctx): a menu can't hold a text field, and the settings menu's Model is a submenu.
+
+use std::{heap, list, slice}
+
+namespace desk {
+    // The items the picker offers before Other… (list_model_items), as many as the server lists:
+    // each its id (what is asked for; "" for Default, the program's own) and its words, copied
+    // here (`text`; item i's id ends at `ends[2i]`, its words at `ends[2i + 1]`), so none points
+    // into the client or the frame.
+    struct ModelItems { text: list::List(u8, heap::Heap), ends: list::List(usize, heap::Heap) }
+
+    fn make_model_items { heap: *mut heap::Heap } -> ModelItems {
+        return ModelItems{ text = list::new(u8){ realloc = heap::alloc, heap }, ends = list::new(usize){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_model_items { mut items: ModelItems } {
+        list::free{ list = &items.text }
+        list::free{ list = &items.ends }
+    }
+
+    fn push_model_item { mut items: ModelItems, id: []u8, label: []u8 } -> ! {
+        try list::reserve{ list = &items.text, extra = id.len + label.len }
+        for c in id { try list::push{ list = &items.text, item = c } }
+        try list::push{ list = &items.ends, item = items.text.len }
+        for c in label { try list::push{ list = &items.text, item = c } }
+        try list::push{ list = &items.ends, item = items.text.len }
+    }
+
+    fn count_model_items { items: ModelItems } -> usize { return items.ends.len / 2 }
+
+    // Piece `k` of the items' text (item k / 2's id, then its words).
+    fn get_model_piece { items: ModelItems, k: usize } -> []u8 from items {
+        let ends = list::items{ list = items.ends }
+        let from = if k == 0 { 0 } else { ends[k - 1] }
+        return list::items{ list = items.text }[from..ends[k]]
+    }
+
+    fn get_model_id { items: ModelItems, i: usize } -> []u8 from items { return get_model_piece{ items, k = 2 * i } }
+    fn get_model_label { items: ModelItems, i: usize } -> []u8 from items { return get_model_piece{ items, k = 2 * i + 1 } }
+
+    // The picker's items for `program` (null: none, Default alone) of `server`'s, `model` the one
+    // set (""; Default), before Other…: Default, the program's models, `model` where it isn't
+    // listed. A listed model whose id is longer than a model may be (SETTING_MOST, the server's)
+    // is left out: no request could name it.
+    fn list_model_items { mut ui: ui::Ui, app: App, server: u32, program: ?proto::Agent, model: []u8, mut into: ModelItems } -> ! {
+        let lang = ui.lang
+        let default: []u8 = if let p = program { client::get_default_model{ client = get_client{ app, server }, agent = p } } else { "" }
+        if default.len > 0 {
+            ui::write_fmt{ &ui, text = tr::model_default_is{ lang, model = default, _ } }
+            try push_model_item{ items = &into, id = "", label = ui::take_text{ &ui } }
+        } else {
+            try push_model_item{ items = &into, id = "", label = tr::model_default{ lang } }
+        }
+        let mut listed = model.len == 0
+        if let p = program {
+            for m in list::items{ list = get_client{ app, server }.models } {
+                if m.agent != p { continue }
+                let id: []u8 = list::items{ list = m.id }
+                if id.len == 0 or id.len > SETTING_MOST { continue }
+                if id == model { listed = true }
+                try push_model_item{ items = &into, id, label = write_model_label{ &ui, id, name = list::items{ list = m.name } } }
+            }
+        }
+        if not listed { try push_model_item{ items = &into, id = model, label = model } }
+    }
+
+    // A hash of the items' ids in order, and Other… after them: what the open list shows, so a
+    // change of it while open is seen.
+    fn hash_model_items { items: ModelItems } -> i64 {
+        let mut h: u64 = 14695981039346656037
+        let count = count_model_items{ items }
+        for i in 0..count {
+            for c in get_model_id{ items, i } { h = (h ^ @as(u64, c)) *% 1099511628211 }
+            h = (h ^ 0x1F) *% 1099511628211
+        }
+        h = (h ^ @as(u64, count)) *% 1099511628211
+        return @trunc(i64, h | 1)
+    }
+
+    // A listed model's words: its name, and its id after it where the two differ (not only in
+    // their letters' case).
+    fn write_model_label { mut ui: ui::Ui, id: []u8, name: []u8 } -> []u8 {
+        if name.len == 0 or is_same_letters{ a = name, b = id } { return if name.len > 0 { name } else { id } }
+        ui::write_fmt{ &ui, text = tr::model_named{ lang = ui.lang, name, id, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // Whether `a` and `b` are the same but for the case of their ASCII letters.
+    fn is_same_letters { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        for c at i in a {
+            let x = if c >= 'A' and c <= 'Z' { c + 32 } else { c }
+            let d = b[i]
+            let y = if d >= 'A' and d <= 'Z' { d + 32 } else { d }
+            if x != y { return false }
+        }
+        return true
+    }
+
+    // The place of the item `model` is in `items` (list_model_items': there is always one).
+    fn find_model_item { items: ModelItems, model: []u8 } -> i32 {
+        for i in 0..count_model_items{ items } { if get_model_id{ items, i } == model { return @as(i32, i) } }
+        return 0
+    }
+
+    // A form's model picker, named `name` (its combo; its text field `NAME name`, the button back
+    // `NAME list`), as wide as its column: the model in `text`, of `program` of `server`'s; typed
+    // by its name while `typing` (Other…). True on the frame Enter is pressed in its text field.
+    fn add_model_picker { mut ui: ui::Ui, app: App, name: []u8, server: u32, program: ?proto::Agent, mut text: ui::TextBuf, mut typing: bool, enabled: bool, tip: []u8 } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = @fmt("{} name", name) }
+        let field_name = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = @fmt("{} list", name) }
+        let back_name = ui::take_text{ &ui }
+        if typing {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, align_y = ui::Align::center, .. }, .. } }
+            let entered = ui::add_text_field{ &ui, label = field_name, text = &text, rules = ui::TextRules{ hint = tr::model_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, tip, .. } }
+            let back = ui::add_button{ &ui, label = "", opts = ui::Opts{ id = back_name, icon = ui::lucide::list, tip = tr::model_back{ lang }, enabled, box = ui::Box{ width = ui::fix{ size = t.control_height }, padding = ui::inset{ by = 0.0 }, .. }, .. } }
+            ui::end{ &ui, scope = row }
+            if back {
+                typing = false
+                ui::set_focus{ &ui, id = ui::make_id{ ui, name } }
+            }
+            return entered
+        }
+        let model = trim{ text = text.bytes[..text.len] }
+        let mut items = make_model_items{ heap = app.heap }
+        defer free_model_items{ &items }
+        list_model_items{ &ui, app, server, program, model, into = &items } iferr {}
+        let count = count_model_items{ items }
+        let mut labels = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &labels }
+        for i in 0..count { list::push{ list = &labels, item = get_model_label{ items, i } } iferr {} }
+        list::push{ list = &labels, item = tr::model_other{ lang } } iferr {}
+        let other = @as(i32, count)
+        // The list open while what it shows changed (a list that came, another order): it closes,
+        // so the row lit by the keys is never another item than the one lit.
+        let combo_id = ui::make_id{ ui, name }
+        ui::write_fmt{ &ui, text = @fmt("{} items", name) }
+        let seen_id = ui::make_id{ ui, name = ui::take_text{ &ui } }
+        let mut seen = ui::load_state{ &ui, id = seen_id }
+        let hash = hash_model_items{ items }
+        if seen.i[1] != hash {
+            let mut pb: [40]u8
+            if seen.i[1] != 0 and ui::is_popup_open{ ui, id = ui::write_popup_name{ kind = "combo:", id = combo_id, into = pb[..] } } { ui::close_popups{ &ui } }
+            seen.i[1] = hash
+            ui::store_state{ &ui, id = seen_id, values = seen }
+        }
+        let mut value = find_model_item{ items, model }
+        let before = value
+        _ = ui::add_combo{ &ui, label = name, value = &value, items = list::items{ list = labels }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, tip, .. } }
+        if value == before { return false }
+        if value >= other {
+            // Other…: the model by its name, from what was set.
+            typing = true
+            ui::set_focus{ &ui, id = ui::make_id{ ui, name = field_name } }
+            return false
+        }
+        // Listed ids fit (list_model_items leaves longer ones out); a longer one would never be
+        // cut into another model's name.
+        let id = get_model_id{ items, i = @as(usize, value) }
+        if id.len > text.bytes.len { return false }
+        let mut buf: [SETTING_MOST]u8
+        slice::copy(u8){ dst = buf[..id.len], src = id }
+        slice::copy(u8){ dst = text.bytes[..id.len], src = buf[..id.len] }
+        text.len = id.len
+        return false
+    }
+}

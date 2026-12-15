@@ -6,8 +6,9 @@
 // a plain agent), then a box of one height that changes with it: the project's roles not deleted
 // as a list (each its name, version and what it suggests), the sentence's editor, or what a plain
 // agent starts with. Then (Add agent's) its name, and its program, model, effort and mode in a row,
-// which a saved role's suggestions fill in as it is picked. A saved role is the first pick while
-// the project has one, else a plain agent.
+// which a saved role's suggestions fill in as it is picked; the model is the model picker
+// (model_picker.ctx), and another program puts the model and effort back to Default. A saved
+// role is the first pick while the project has one, else a plain agent.
 //
 // The dialog: the fields, the status line (form.ctx) with a hint for what is picked, what is
 // missing or wrong, Adding the agent…, or why the server refused; Cancel and Add (Add and research
@@ -16,7 +17,7 @@
 // agent, the dialog closes and the composer's picker picks it. Its request lives on with the
 // thread's fields when the dialog is closed and opened again, so it is never asked twice.
 
-use std::{Mem, heap, list, sync}
+use std::{Mem, heap, list, slice, sync}
 
 namespace desk {
     // What the agent is: a saved role's, a new role's, or plain (the segments' order).
@@ -31,13 +32,15 @@ namespace desk {
 
     // An agent's fields: what it is (`kind`), the role picked (its place among the project's roles
     // not deleted) and the role the fields were last filled from (`filled`, its id); the sentence;
-    // the program (0 Claude, 1 Codex); the model; the effort (0: the program's own, else its place
-    // in the program's efforts after it); the mode (0: the role's or the project's, then Ask,
-    // Auto-edit, Full, Plan); the name.
+    // the program (0 Claude, 1 Codex); the model (empty: Default), and whether it is typed by its
+    // name (`typing`: the picker's Other…, model_picker.ctx); the effort by its name (empty:
+    // Default, the program's own; one the model doesn't take goes back to Default); the mode (0:
+    // the role's or the project's,
+    // then Ask, Auto-edit, Full, Plan); the name.
     struct AgentFields {
         kind: i32 = ROLE_PLAIN, role: i32 = 0, filled: u64 = 0,
         sentence: ui::TextEdit,
-        program: i32 = 0, model: [100]u8 = [0; 100], model_len: usize = 0, effort: i32 = 0, mode: i32 = 0,
+        program: i32 = 0, model: [100]u8 = [0; 100], model_len: usize = 0, typing: bool = false, effort: [100]u8 = [0; 100], effort_len: usize = 0, mode: i32 = 0,
         name: [200]u8 = [0; 200], name_len: usize = 0,
     }
 
@@ -52,7 +55,8 @@ namespace desk {
         f.filled = 0
         f.program = program
         f.model_len = 0
-        f.effort = 0
+        f.typing = false
+        f.effort_len = 0
         f.mode = 0
         f.name_len = 0
         ui::set_edit_text{ edit = &f.sentence, text = "" } iferr {}
@@ -112,14 +116,11 @@ namespace desk {
         let n = @min(model.len, f.model.len)
         for c at i in model[..n] { f.model[i] = c }
         f.model_len = n
-        f.effort = 0
+        f.typing = false
         let effort: []u8 = list::items{ list = v.effort }
-        if effort.len > 0 {
-            let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
-            defer list::free{ list = &efforts }
-            list_efforts{ app, server, program = get_program{ f }, model = model, into = &efforts } iferr {}
-            for e at i in list::items{ list = efforts } { if e == effort { f.effort = @as(i32, i) + 1 } }
-        }
+        let k = @min(effort.len, f.effort.len)
+        for c at i in effort[..k] { f.effort[i] = c }
+        f.effort_len = k
         f.mode = if let m = v.mode { get_mode_place{ mode = m } } else { 0 }
     }
 
@@ -175,7 +176,8 @@ namespace desk {
             f.filled = 0
             f.program = 0
             f.model_len = 0
-            f.effort = 0
+            f.typing = false
+            f.effort_len = 0
             f.mode = 0
         }
         // A new role picked by the pointer: its sentence takes the keys (the arrows keep them on
@@ -231,7 +233,9 @@ namespace desk {
             ui::end{ &ui, scope = field }
         }
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, .. }, .. } }
-        let quarter = ui::take{ part = 0.25 }
+        // The model's part the widest, so Default says what the program's own model is.
+        let quarter = ui::take{ part = 0.2 }
+        let model_part = ui::take{ part = 0.4 }
         {
             let field = begin_field{ &ui, label = tr::add_agent_program{ lang }, width = quarter }
             ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "claude", _ } }
@@ -241,13 +245,18 @@ namespace desk {
             let programs: [2][]u8 = [claude, codex]
             let before = f.program
             _ = ui::add_combo{ &ui, label = "program", value = &f.program, items = programs[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, .. } }
-            if f.program != before { f.effort = 0 }
+            // Another program: its own model and effort.
+            if f.program != before {
+                f.model_len = 0
+                f.typing = false
+                f.effort_len = 0
+            }
             ui::end{ &ui, scope = field }
         }
         {
-            let field = begin_field{ &ui, label = tr::add_agent_model{ lang }, width = quarter }
+            let field = begin_field{ &ui, label = tr::add_agent_model{ lang }, width = model_part }
             let mut model = ui::TextBuf{ bytes = f.model[..], len = f.model_len }
-            if ui::add_text_field{ &ui, label = "agent model", text = &model, rules = ui::TextRules{ hint = tr::add_agent_default{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, tip = tr::add_agent_model_tip{ lang }, .. } } { keys.go = true }
+            if add_model_picker{ &ui, app, name = "agent model", server = look.server, program = get_program{ f }, text = &model, typing = &f.typing, enabled = look.enabled, tip = tr::add_agent_model_tip{ lang } } { keys.go = true }
             f.model_len = model.len
             ui::end{ &ui, scope = field }
         }
@@ -257,8 +266,19 @@ namespace desk {
             defer list::free{ list = &efforts }
             list::push{ list = &efforts, item = tr::add_agent_default{ lang } } iferr {}
             list_efforts{ app, server = look.server, program = get_program{ f }, model = trim{ text = f.model[..f.model_len] }, into = &efforts } iferr {}
-            if f.effort >= @as(i32, efforts.len) { f.effort = 0 }
-            _ = ui::add_combo{ &ui, label = "agent effort", value = &f.effort, items = list::items{ list = efforts }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, .. } }
+            // The effort by its name in the model's list now: one it doesn't take is Default.
+            let mut value = find_effort_place{ efforts = list::items{ list = efforts }, effort = f.effort[..f.effort_len] }
+            if value == 0 { f.effort_len = 0 }
+            let before = value
+            _ = ui::add_combo{ &ui, label = "agent effort", value = &value, items = list::items{ list = efforts }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = look.enabled, .. } }
+            if value != before {
+                let picked: []u8 = if value <= 0 { "" } else { list::items{ list = efforts }[@as(usize, value)] }
+                let mut buf: [100]u8
+                let k = @min(picked.len, buf.len)
+                slice::copy(u8){ dst = buf[..k], src = picked[..k] }
+                slice::copy(u8){ dst = f.effort[..k], src = buf[..k] }
+                f.effort_len = k
+            }
             ui::end{ &ui, scope = field }
         }
         {
@@ -305,13 +325,24 @@ namespace desk {
         return ui::take_text{ &ui }
     }
 
-    // The effort picked, as the program names it: null for its own.
-    fn find_effort { app: App, server: u32, f: AgentFields } -> ?[]u8 {
+    // The place of `effort` in the effort combo's `efforts` (Default first): 0 for Default, for
+    // none, and for one the list hasn't.
+    fn find_effort_place { efforts: [][]u8, effort: []u8 } -> i32 {
+        if effort.len == 0 { return 0 }
+        for e at i in efforts { if i > 0 and e == effort { return @as(i32, i) } }
+        return 0
+    }
+
+    // Whether the effort picked is one its model takes now: else "" is asked for (Default: the
+    // program's own, never a role's suggestion the form doesn't show).
+    fn is_effort_taken { app: App, server: u32, f: AgentFields } -> bool {
+        let effort: []u8 = f.effort[..f.effort_len]
+        if effort.len == 0 { return false }
         let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
         defer list::free{ list = &efforts }
         list_efforts{ app, server, program = get_program{ f }, model = trim{ text = f.model[..f.model_len] }, into = &efforts } iferr {}
-        if f.effort > 0 and @as(usize, f.effort) <= efforts.len { return list::items{ list = efforts }[@as(usize, f.effort - 1)] }
-        return null
+        for e in list::items{ list = efforts } { if e == effort { return true } }
+        return false
     }
 
     // The mode picked: null for the role's or the project's.
@@ -347,7 +378,7 @@ namespace desk {
                 app.adding_agent.request = 0
             }
         }
-        let d = ui::begin_dialog{ &ui, title = tr::add_agent_title{ lang }, open = &app.adding_agent.open, opts = ui::Opts{ box = get_dialog_box{ width = 560.0 }, .. } }
+        let d = ui::begin_dialog{ &ui, title = tr::add_agent_title{ lang }, open = &app.adding_agent.open, opts = ui::Opts{ box = get_dialog_box{ width = 640.0 }, .. } }
         if d.open {
             let a = &app.adding_agent
             let f = &a.fields
@@ -400,13 +431,15 @@ namespace desk {
         let a = &app.adding_agent
         let f = a.fields
         let server = a.thread.server
+        // The model and effort always said, "" for Default: left out, the server would fill them
+        // from a saved role, which the form no longer shows.
         let model = trim{ text = f.model[..f.model_len] }
         let name = trim{ text = f.name[..f.name_len] }
-        let effort = find_effort{ app = app, server, f }
+        let effort: []u8 = if is_effort_taken{ app = app, server, f } { f.effort[..f.effort_len] } else { "" }
         let role: ?u64 = if f.kind == ROLE_SAVED and live.len > 0 { live[@as(usize, f.role)].id } else { null }
         let sentence = trim{ text = ui::get_edit_text{ edit = f.sentence } }
         let new_role: ?[]u8 = if f.kind == ROLE_NEW { sentence } else { null }
-        client::ask_add_agent{ client = find_client{ &app, server }, &mailbox, &mem, thread = a.thread.id, agent = get_program{ f }, mode = get_picked_mode{ f }, model = if model.len > 0 { model } else { null }, effort, name = if name.len > 0 { name } else { null }, role, new_role } iferr { return }
+        client::ask_add_agent{ client = find_client{ &app, server }, &mailbox, &mem, thread = a.thread.id, agent = get_program{ f }, mode = get_picked_mode{ f }, model, effort, name = if name.len > 0 { name } else { null }, role, new_role } iferr { return }
         a.request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_agent }.request
         a.refused = 0
     }

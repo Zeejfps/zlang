@@ -30,6 +30,34 @@ use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, clock, fs, heap, lis
 namespace e2e_tests {
     const SECOND: u64 = 1000000000
     const DEADLINE_NS: u64 = 30 * SECOND
+    // The server's Codex where a test gives it no other: a program that isn't there, so the
+    // server's start asks no real Codex for its models (codex_models.ctx).
+    const NO_CODEX: []u8 = "zultree-test-no-codex"
+    // The most arguments a test's server command has (write_serve_argv).
+    const SERVE_ARGS_MOST: usize = 24
+
+    // The command every test runs the server with (all but `start`'s, detached_test.ctx): the
+    // program `server` on the data folder `data`, a port the system picks, --codex NO_CODEX, then
+    // `more` (a --codex there is the one the server takes: its last). Into `into`: how many.
+    fn write_serve_argv { server: []u8 into into, data: []u8 into into, more: [][]u8 into into, mut into: [SERVE_ARGS_MOST][]u8 } -> usize {
+        let head: [7][]u8 = [server, "--data", data, "--port", "0", "--codex", NO_CODEX]
+        for a at i in head { into[i] = a }
+        let n = @min(more.len, SERVE_ARGS_MOST - head.len)
+        for a at i in more[..n] { into[head.len + i] = a }
+        return head.len + n
+    }
+
+    // Every test's server is given a Codex that isn't there (so its start runs no real Codex),
+    // and a --codex the test gives comes after it, the one the server takes.
+    #test
+    fn a_tests_server_never_runs_the_real_codex { mut t: Test } -> ! {
+        let mut into: [SERVE_ARGS_MOST][]u8
+        let plain = write_serve_argv{ server = "zs", data = "d", more = [], into = &into }
+        @expect(&t, plain == 7 and into[5] == "--codex" and into[6] == NO_CODEX)
+        let fake: [4][]u8 = ["--codex", "fake", "--codex-arg", "r.jsonl"]
+        let given = write_serve_argv{ server = "zs", data = "d", more = fake[..], into = &into }
+        @expect(&t, given == 11 and into[6] == NO_CODEX and into[7] == "--codex" and into[8] == "fake")
+    }
 
     fn path_in { mut t: Test, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
         try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
@@ -249,7 +277,8 @@ namespace e2e_tests {
 
         // The server, on a port the system picks, with fakeagent as the agent.
         let codex = agent == proto::Agent::codex
-        let argv: [9][]u8 = [server, "--data", data, "--port", "0", if codex { "--codex" } else { "--claude" }, fake, if codex { "--codex-arg" } else { "--claude-arg" }, fixture]
+        let mut argv_buf: [SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..write_serve_argv{ server, data, more = [if codex { "--codex" } else { "--claude" }, fake, if codex { "--codex-arg" } else { "--claude-arg" }, fixture, if codex { "--claude" } else { "--codex" }, if codex { fake } else { NO_CODEX }], into = &argv_buf }]
         let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
         defer {
             _ = proc::kill{ &proc, child } iferr {}
@@ -369,8 +398,11 @@ namespace e2e_tests {
         let ended = es[7].ended ifnull client::TurnEnded{ turn = 0, end = proto::TurnEnd::unknown, input_tokens = 0, output_tokens = 0, cost_usd = null }
         @expect(&t, ended.turn == 1 and ended.end == proto::TurnEnd::done)
         @expect(&t, ended.input_tokens == 61460 and ended.output_tokens == 151 and ended.cost_usd == null)
-        @require(&t, c.models.len > 0)
-        @expect(&t, list::items{ list = c.models }[0].agent == proto::Agent::codex)
+        // Codex's models came (Claude's come on connecting), its default the one Codex marks.
+        let mut codex_models: usize = 0
+        for m in list::items{ list = c.models } { if m.agent == proto::Agent::codex { codex_models = codex_models + 1 } }
+        @expect(&t, codex_models > 0)
+        @expect(&t, client::get_default_model{ client = c, agent = proto::Agent::codex } == "gpt-6.2-sol")
     }
 
     // Checkpoints, diffs and revert (M4 step 3) through the client: fakeagent replaying
@@ -513,7 +545,8 @@ namespace e2e_tests {
     // Starts the server on `data` with fakeagent replaying `recording` as Claude, not in a group
     // of its own: killing it kills it alone, as a crash would. Its address.
     fn start_server { mut proc: Proc, server: []u8, fake: []u8, data: []u8, recording: []u8, mut child: proc::Child } -> !net::Address {
-        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", recording]
+        let mut argv_buf: [SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..write_serve_argv{ server, data, more = ["--claude", fake, "--claude-arg", recording], into = &argv_buf }]
         child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, die_with_parent = true, .. } }
         let out = child.stdout ifnull { return no_ready_line }
         let mut line: [4096]u8
@@ -712,7 +745,8 @@ namespace e2e_tests {
         try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
         try git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
 
-        let argv: [13][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", claude, "--codex", fake, "--codex-arg", codex]
+        let mut argv_buf: [SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..write_serve_argv{ server, data, more = ["--claude", fake, "--claude-arg", claude, "--codex", fake, "--codex-arg", codex], into = &argv_buf }]
         let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
         defer {
             _ = proc::kill{ &proc, child } iferr {}
@@ -864,7 +898,8 @@ namespace e2e_tests {
         try git{ &t, &proc, repo, args = ["add", "notes.md"] }
         try git{ &t, &proc, repo, args = ["commit", "-q", "-m", "first"] }
 
-        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", claude]
+        let mut argv_buf: [SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..write_serve_argv{ server, data, more = ["--claude", fake, "--claude-arg", claude], into = &argv_buf }]
         let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
         defer {
             _ = proc::kill{ &proc, child } iferr {}
@@ -986,7 +1021,8 @@ namespace e2e_tests {
         try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
         try git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
 
-        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", args[0], "--codex", args[1]]
+        let mut argv_buf: [SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..write_serve_argv{ server, data, more = ["--claude", args[0], "--codex", args[1]], into = &argv_buf }]
         let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
         defer {
             _ = proc::kill{ &proc, child } iferr {}
@@ -1110,7 +1146,8 @@ namespace e2e_tests {
         try fs::make_dir{ &fs, path = repo }
         try git{ &t, &proc, repo, args = ["init", "-q", "-b", "main"] }
 
-        let argv: [5][]u8 = [server, "--data", data, "--port", "0"]
+        let mut argv_buf: [SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..write_serve_argv{ server, data, more = [], into = &argv_buf }]
         let mut version: u64 = 0
         let mut items = utf8::builder{ realloc = heap::alloc, heap = &h }
         {
@@ -1288,7 +1325,8 @@ namespace e2e_tests {
             try git{ &t, &proc, repo = r, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
         }
 
-        let argv: [5][]u8 = [server, "--data", data, "--port", "0"]
+        let mut argv_buf: [SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..write_serve_argv{ server, data, more = [], into = &argv_buf }]
         let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
         defer {
             _ = proc::kill{ &proc, child } iferr {}
@@ -1420,7 +1458,8 @@ namespace e2e_tests {
         try git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
         try git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
 
-        let argv: [7][]u8 = [server, "--data", data, "--port", "0", "--claude", args[0]]
+        let mut argv_buf: [SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..write_serve_argv{ server, data, more = ["--claude", args[0]], into = &argv_buf }]
         let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
         defer {
             _ = proc::kill{ &proc, child } iferr {}

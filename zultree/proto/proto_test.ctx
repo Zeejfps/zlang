@@ -125,7 +125,8 @@ namespace proto_tests {
             "{\"type\":\"progress\",\"request\":14,\"step\":2,\"steps\":3,\"doing\":\"saving\"}",
             "{\"type\":\"settings\",\"request\":9,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":1,\"most\":4,\"setup\":\"\",\"teardown\":\"\",\"handout\":\"\",\"env\":[],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"auto_edit\",\"catch_up\":16000}}",
             "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/work/proj\",\"slots\":[{\"n\":1,\"path\":\"/work/proj-pool/1\",\"state\":\"busy\",\"thread\":4,\"why\":\"\"},{\"n\":2,\"path\":\"/work/proj-pool/2\",\"state\":\"broken\",\"thread\":0,\"why\":\"setup failed\"}]}]}",
-            "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true}]}",
+            "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true}],\"default\":\"gpt-6.2-sol\"}",
+            "{\"type\":\"models\",\"agent\":\"claude\",\"models\":[{\"id\":\"opus\",\"name\":\"opus\",\"efforts\":[\"low\",\"max\"],\"effort\":\"\",\"default\":false}],\"default\":\"\"}",
             "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":1764590400000,\"archived\":true,\"approvals\":1,\"process\":true,\"agents\":[{\"number\":1,\"agent\":\"codex\",\"model\":\"\",\"effort\":\"\",\"mode\":\"ask\",\"name\":\"\",\"role\":\"\",\"role_id\":0,\"role_version\":0,\"new_role\":\"\",\"status\":\"running\",\"approvals\":1,\"process\":true,\"removed\":false},{\"number\":2,\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"high\",\"mode\":\"plan\",\"name\":\"reviewer\",\"role\":\"Reviewer\",\"role_id\":3,\"role_version\":2,\"new_role\":\"\",\"status\":\"idle\",\"approvals\":0,\"process\":false,\"removed\":true}],\"parent\":2,\"host\":2,\"asked\":7}]}",
             "{\"type\":\"events\",\"thread\":7,\"records\":[{\"n\":1,\"time\":1764590400000,\"agent\":1,\"event\":{\"type\":\"user_text\",\"text\":\"hi \\\"you\\\"\\n\"}},{\"n\":2,\"time\":1764590400001,\"agent\":1,\"event\":{\"type\":\"turn_started\",\"turn\":1}},{\"n\":3,\"time\":1764590400002,\"agent\":1,\"event\":{\"type\":\"text_delta\",\"item\":1,\"text\":\"Hel\"}},{\"n\":4,\"time\":1764590400003,\"agent\":1,\"event\":{\"type\":\"text\",\"item\":1,\"text\":\"Hello\"}},{\"n\":5,\"time\":1764590400004,\"agent\":1,\"event\":{\"type\":\"other\",\"raw\":{\"type\":\"rate_limit_event\",\"used\":[1,2.5,null]}}},{\"n\":6,\"time\":1764590400005,\"agent\":1,\"event\":{\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cost_usd\":0.25}}},{\"n\":7,\"time\":1764590400006,\"event\":{\"type\":\"turn_ended\",\"turn\":2,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}]}",
         ]
@@ -249,17 +250,19 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":21,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":22,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":21,\"proof\":\"p\",\"nonce\":\"n\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":22,\"proof\":\"p\",\"nonce\":\"n\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        // A protocol 20 device's pair, which has no nonce: another version.
+        // A protocol 20 device's pair, which has no nonce, and a protocol 21 hello: another version.
+        let older_hello = proto::check_first{ text = "{\"type\":\"hello\",\"version\":21,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        @expect(&t, older_hello == proto::Refusal::wrong_version)
         let older_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":20,\"proof\":\"p\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, older_pair == proto::Refusal::wrong_version)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":22}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":23}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":22,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":23,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

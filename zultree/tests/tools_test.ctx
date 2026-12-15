@@ -169,7 +169,8 @@ namespace tools_e2e_tests {
         try e2e_tests::git{ &t, &proc, repo, args = ["config", "user.name", "test"] }
         try e2e_tests::git{ &t, &proc, repo, args = ["commit", "-q", "--allow-empty", "-m", "first"] }
 
-        let argv: [9][]u8 = [server, "--data", data, "--port", "0", "--claude", fake, "--claude-arg", fixture]
+        let mut argv_buf: [e2e_tests::SERVE_ARGS_MOST][]u8
+        let argv = argv_buf[..e2e_tests::write_serve_argv{ server, data, more = ["--claude", fake, "--claude-arg", fixture], into = &argv_buf }]
         let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
         defer {
             _ = proc::kill{ &proc, child } iferr {}

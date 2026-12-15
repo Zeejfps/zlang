@@ -693,7 +693,7 @@ namespace client {
         let host = job.host[..job.host_len]
         match job.kind {
             remote => { return try run_link{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address = job.address, host, token = job.token[..job.token_len], pin = job.pin[..job.pin_len], encrypt_loopback = job.encrypt_loopback, config_fails = job.config_fails }, wake } }
-            local => { return try run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link, address = job.address, host, data, start = launch_server{ &proc, &fs, exe, data, address = job.address, _ }, wake } }
+            local => { return try run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link, address = job.address, host, data, start = launch_server{ &proc, &fs, exe, data, address = job.address, more = [], _ }, wake } }
             pair => { return try run_pair{ &net, &threads, &random, &mem, &mailbox, link, job, wake } }
             none => {}
         }

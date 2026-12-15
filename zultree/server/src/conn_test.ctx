@@ -241,6 +241,46 @@ namespace conn_tests {
         _ = task::cancel{ &threads, task = &serving }
     }
 
+    // Claude's models on connecting, with the default the server knows (`want`; "": none).
+    fn claude_models_session { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, want: []u8, mut socket: websocket::Socket } -> ! {
+        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = TOKEN } }
+        @expect(&t, try next_of{ &net, &threads, &socket, &heap, into, kind = "welcome" } is welcome)
+        // Codex's first, empty where none came yet (a reconnecting client drops what it had).
+        let models{ agent = first, models = codex_listed, default = codex_default } = try next_of{ &net, &threads, &socket, &heap, into, kind = "models" } else { return proto_closed }
+        @expect(&t, first == proto::Agent::codex and codex_listed.len == 0 and codex_default.len == 0)
+        let models{ agent, models = listed, default } = try next_of{ &net, &threads, &socket, &heap, into, kind = "models" } else { return proto_closed }
+        @expect(&t, agent == proto::Agent::claude and default == want)
+        @expect(&t, listed.len == 4 and listed[0].id == "opus" and listed[3].id == "haiku" and listed[0].efforts.len == 5)
+        try websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } }
+    }
+
+    // Codex's models come on connecting, an empty list before any came, and Claude's, its default
+    // not known until a session names it; then with it.
+    #test
+    fn claude_models_and_their_default_are_sent { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "conn_models_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try fs::make_dir{ &fs, path = data }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = TOKEN, .. }, _ } }
+        let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages[..4 << 20] }
+        let into = pages[4 << 20..]
+        try connect_and{ &net, &threads, &random, at, run = claude_models_session{ &t, &net, &threads, &mem, heap = &scratch, into, want = "", _ } }
+        try sync::with{ guarded = &hub, run = hub::set_claude_default{ model = "claude-opus-9-1", _ } }
+        try connect_and{ &net, &threads, &random, at, run = claude_models_session{ &t, &net, &threads, &mem, heap = &scratch, into, want = "claude-opus-9-1", _ } }
+        _ = task::cancel{ &threads, task = &serving }
+    }
+
     // ---- pairing
 
     // With the local token: a code to pair with, as the server shows it, into `code`.

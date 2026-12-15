@@ -1,0 +1,132 @@
+// Codex's models before any Codex thread (DESIGN.md §4.1): as the server starts, it starts
+// `codex app-server` for its model list alone, writes initialize, initialized and model/list, and
+// ends the process once model/list is answered, or after a wait. The list goes to clients, only
+// where it came within the wait, as a Codex process's would, unless a Codex process listed its models first; each Codex process
+// that starts later lists them again (agent.ctx). Nothing comes of a program that can't start,
+// that ends or answers with an error, or that doesn't answer in time: the list stays as it was.
+
+use std::{Fs, Mem, Proc, Threads, alloc, arena, heap, json, list, mem, proc, sync, task}
+
+namespace codex {
+    // How long the server waits for model/list's answer as it starts.
+    const MODELS_WAIT_NS: u64 = 30000000000
+
+    // Asks the server's Codex (`programs.codex`) for its models, waiting at most `wait_ns` for
+    // them (the header).
+    fn fetch_models { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), programs: agent::Programs, wait_ns: u64 } -> ! {
+        if programs.codex.len == 0 { return }
+        let mut h = heap::new{ &mem }
+        let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &argv }
+        for a in programs.codex { try list::push{ list = &argv, item = a } }
+        try list::push{ list = &argv, item = "app-server" }
+        let options = proc::Options{ stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr = proc::Stdio::ignore, group = true, die_with_parent = true, .. }
+        // Its group is recorded as an agent's is (groups.ctx), or it doesn't start.
+        try slot::check_groups{ &fs, data = programs.data, name = "codex-models" }
+        let mut child = proc::spawn{ &proc, argv = list::items{ list = argv }, options } iferr { return }
+        let mut gb: [groups::PATH_MOST]u8
+        let recorded = groups::record{ &proc, &fs, data = programs.data, child, into = gb[..] } iferr err{ error } {
+            _ = slot::end_child{ &proc, &child }
+            return error
+        }
+        let mut reaped = false
+        defer if reaped { groups::forget{ &fs, path = recorded } }
+        let mut input = child.stdin
+        let mut output = child.stdout
+        child.stdin = null
+        child.stdout = null
+        defer proc::close{ &proc, pipe = &input }
+        defer proc::close{ &proc, pipe = &output }
+        let stdin = input ifnull { @panic("codex::fetch_models: no pipe to Codex's input") }
+        let stdout = output ifnull { @panic("codex::fetch_models: no pipe from Codex's output") }
+        // The `models` message the reader made of the answer: published only where the reader
+        // ended within the wait, never one that came after it.
+        let mut found = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &found }
+        let mut in_time = false
+        let mut reader: task::Task(!)
+        // A reader that can't start: the process ends all the same (the defer).
+        let mut ended = false
+        defer if not ended { reaped = slot::end_child{ &proc, &child } }
+        try task::start_concurrent{ &threads, task = &reader, run = read_models_answer{ &proc, &mem, stdout, &found, _ } }
+        {
+            let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+            defer json::free{ &writer }
+            let wrote = write_models_opening{ &writer }
+            if not (wrote is err) and not (proc::write{ &proc, pipe = stdin, bytes = json::view{ writer } } is err) {
+                in_time = task::wait_for{ &threads, task = &reader, nanoseconds = wait_ns }
+            }
+        }
+        // Answered or not, the process ends, and its output with it.
+        reaped = slot::end_child{ &proc, &child }
+        ended = true
+        let read = not (task::cancel{ &threads, task = &reader } is err)
+        if in_time and read and found.len > 0 { try sync::with{ guarded = &hub, run = put_first_models{ bytes = list::items{ list = found }, _ } } }
+    }
+
+    // What the server writes to a Codex started for its models: initialize, initialized and
+    // model/list.
+    fn write_models_opening { mut writer: json::Writer(heap::Heap) } -> ! {
+        try begin_message{ &writer, id = "initialize", method = "initialize" }
+        try write_initialize_params{ &writer, value = InitializeParams{ clientInfo = ClientInfo{ name = "zultree", version = "0.1.0" } } }
+        try end_message{ &writer }
+        try write_bare{ &writer, id = null, method = "initialized" }
+        try write_bare{ &writer, id = "model/list", method = "model/list" }
+    }
+
+    // Reads Codex's output a line at a time until model/list is answered, or the output ends: its
+    // list, the `models` message clients are sent, into `found` (empty: none).
+    fn read_models_answer { mut proc: Proc, mut mem: Mem, stdout: proc::Pipe, mut found: list::List(u8, heap::Heap) } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut pending = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &pending }
+        let mut chunk: [4096]u8
+        while true {
+            let got = try proc::read{ &proc, pipe = stdout, into = chunk[..] }
+            if got == 0 { return }
+            let mut from: usize = 0
+            for c at i in chunk[..got] {
+                if c != '\n' { continue }
+                for b in chunk[from..i] { try list::push{ list = &pending, item = b } }
+                if try take_models_line{ &mem, line = list::items{ list = pending }, &found } { return }
+                list::clear{ list = &pending }
+                from = i + 1
+            }
+            for b in chunk[from..got] { try list::push{ list = &pending, item = b } }
+            // A line past the longest an answer is taken to be: not one worth reading.
+            if pending.len > MODELS_LINE_MOST { return }
+        }
+    }
+
+    // The longest line read for the models.
+    const MODELS_LINE_MOST: usize = 16777216
+
+    // One line of Codex's output: true once it is model/list's answer (its models, where it has
+    // them, into `found`).
+    fn take_models_line { mut mem: Mem, line: []u8, mut found: list::List(u8, heap::Heap) } -> !bool {
+        let pages = mem::reserve{ &mem, size = 2 * line.len + 65536 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut reader = json::Reader{ input = line, .. }
+        let read = read_message{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return false }
+        if read.method != null { return false }
+        let id = read.id ifnull { return false }
+        if id_key{ id } != "model/list" { return false }
+        let result = read.result ifnull { return true }
+        let r = read_params{ params = result, &scratch, read = read_result } iferr { return true }
+        let data = r.data ifnull { return true }
+        let models = try make_models{ data, &scratch }
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try write_models{ &writer, models }
+        for c in json::view{ writer } { try list::push{ list = &found, item = c } }
+        return true
+    }
+
+    // Codex's models, unless a Codex process listed them first.
+    fn put_first_models { mut value: hub::Hub, bytes: []u8 } -> ! {
+        if value.models_version > 0 { return }
+        try hub::set_codex_models{ &value, bytes }
+    }
+}

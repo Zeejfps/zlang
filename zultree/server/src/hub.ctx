@@ -14,8 +14,9 @@
 // by its number. A thread from before several agents has agent 1 only, the one its meta.json
 // names, and its log's records say agent 1.
 //
-// What clients are sent comes from here too (conn.ctx): `projects_version`, `threads_version`
-// and `models_version` count the changes to the project and thread lists and to Codex's models,
+// What clients are sent comes from here too (conn.ctx): `projects_version`, `threads_version`,
+// `models_version` and `claude_version` count the changes to the project and thread lists, to
+// Codex's models and to Claude's default model,
 // and each connection says which version of each it was sent, which threads it follows, and how
 // far it was sent each.
 
@@ -227,10 +228,11 @@ namespace hub {
     struct TodoSub { project: u32, sent: u64, whole: bool }
 
     // A client's connection: the versions of the lists, of the models and of the roles it was
-    // sent, the threads it follows, the projects whose todo lists it follows, the paired device it
+    // sent (`sent_codex`: Codex's models were, an empty list where none came yet, so a client
+    // that connects again never keeps another server's), the threads it follows, the projects whose todo lists it follows, the paired device it
     // is (0: the local token's, this machine's), and whether that device was revoked since (its
     // sending task then says so and closes it).
-    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, subs: list::List(Sub, heap::Heap), todo_subs: list::List(TodoSub, heap::Heap), device: u32 = 0, revoked: bool = false, seen_roles: u64 = 0, seen_devices: u64 = 0 }
+    struct Conn { id: u64, seen_projects: u64, seen_threads: u64, seen_models: u64, sent_codex: bool = false, seen_claude: u64 = 0, subs: list::List(Sub, heap::Heap), todo_subs: list::List(TodoSub, heap::Heap), device: u32 = 0, revoked: bool = false, seen_roles: u64 = 0, seen_devices: u64 = 0 }
 
     // A paired device (pair.ctx): its name, its token, when it paired and when it last said hello
     // (milliseconds since 1970; 0: never since it paired).
@@ -259,6 +261,8 @@ namespace hub {
         codes: list::List(PairCode, heap::Heap),
         models: list::List(u8, heap::Heap),     // the `models` message of Codex's models, as clients are sent it; empty before one
         models_version: u64,                    // counts its changes
+        claude_default: list::List(u8, heap::Heap),     // the model Claude runs unless told, as a session started without one named it; empty before one
+        claude_version: u64,                    // counts its changes, from 1: Claude's models are sent on connecting
         windows: bool,                          // the server runs on Windows: approval.ctx reads its paths so
         ending: bool,                           // the server stops: no agent's process starts (agent::stop_all)
         end_at: u64,                            // when what still runs as the server stops is killed (the monotonic clock's nanoseconds; 0: not stopping)
@@ -360,6 +364,22 @@ namespace hub {
         return true
     }
 
+    // Codex's `models` message (`bytes`, as clients are sent it), in place of the one before.
+    fn set_codex_models { mut value: Hub, bytes: []u8 } -> ! {
+        list::clear{ list = &value.models }
+        for c in bytes { try list::push{ list = &value.models, item = c } }
+        value.models_version = value.models_version + 1
+    }
+
+    // The model Claude runs unless told, as a session named it: clients are sent it where it
+    // changed.
+    fn set_claude_default { mut value: Hub, model: []u8 } -> ! {
+        if list::items{ list = value.claude_default } == model { return }
+        list::clear{ list = &value.claude_default }
+        for c in model { try list::push{ list = &value.claude_default, item = c } }
+        value.claude_version = value.claude_version + 1
+    }
+
     // The longest message to an agent: what a client may send in one message (conn.ctx).
     const TEXT_MOST: usize = 4194304
 
@@ -379,6 +399,8 @@ namespace hub {
             codes = list::new(PairCode){ realloc = heap::alloc, heap },
             models = list::new(u8){ realloc = heap::alloc, heap },
             models_version = 0,
+            claude_default = list::new(u8){ realloc = heap::alloc, heap },
+            claude_version = 1,
             windows = false,
             ending = false,
             end_at = 0,

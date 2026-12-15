@@ -222,4 +222,34 @@ namespace claude_tests {
         let got = try summary_tests::summarize_lines{ &mem, &heap, lines = lines[..], convert = convert_claude{ &state, &told, _ } }
         codex_tests::expect_summary{ &t, &io, got, want = "told lost s-1 session gone" }
     }
+
+    // A process started without a model: the model its system/init names is Claude's own, told
+    // at each turn's start. One started with a model tells nothing of it.
+    #test
+    fn the_model_of_a_process_without_one_is_claudes_own { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let lines: [_]summary_tests::Line = [
+            summary_tests::Line{ input = false, text = "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\",\"model\":\"claude-opus-9-1\"}" },
+        ]
+        let mut h = heap::new{ &mem }
+        let mut heap = try summary_tests::new_arena{ &mem }
+        defer std::mem::release{ &mem, pages = heap.buf }
+        {
+            let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
+            defer claude::free_state{ &state }
+            state.own_model = true
+            let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &told }
+            let got = try summary_tests::summarize_lines{ &mem, &heap, lines = lines[..], convert = convert_claude{ &state, &told, _ } }
+            @expect(&t, agent_tests::contains{ text = got, part = "told default_model claude-opus-9-1" })
+        }
+        {
+            let mut state = claude::new_state{ heap = &h, item = 0, turn = 0 }
+            defer claude::free_state{ &state }
+            let mut told = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &told }
+            let got = try summary_tests::summarize_lines{ &mem, &heap, lines = lines[..], convert = convert_claude{ &state, &told, _ } }
+            @expect(&t, not agent_tests::contains{ text = got, part = "default_model" })
+            @expect(&t, agent_tests::contains{ text = got, part = "turn_started 1" })
+        }
+    }
 }

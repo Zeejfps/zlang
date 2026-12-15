@@ -309,7 +309,8 @@ namespace links_tls_tests {
         _ = client::give_job{ &mailbox, link = 4, job }
         try wait_state{ &threads, &mailbox, link = 4, state = client::State::down }
         @expect(&t, has_why{ &mailbox, link = 4, why = "can't set up the encrypted connection: std::tls::other{ code = 0 }" })
-        @expect(&t, sync::with{ guarded = &mailbox, run = get_tries{ link = 4, _ } } >= 1)
+        // The try is counted as the link goes down, not necessarily before "down" is seen: waited for.
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_tries{ &threads, &mailbox, link = 4, n = 1, _ } }
         client::ask_retry{ &mailbox, link = 4 }
         try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_tries{ &threads, &mailbox, link = 4, n = 2, _ } }
         client::ask_retry{ &mailbox, link = 4 }

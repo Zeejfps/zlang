@@ -105,7 +105,7 @@ namespace desk {
         let lang = ui.lang
         follow_new_thread{ &ui, &app, &mailbox, &mem }
         let was_open = app.new_thread.open
-        let d = ui::begin_dialog{ &ui, title = tr::new_thread_title{ lang }, open = &app.new_thread.open, opts = ui::Opts{ id = "new thread dialog", box = get_dialog_box{ width = 600.0 }, .. } }
+        let d = ui::begin_dialog{ &ui, title = tr::new_thread_title{ lang }, open = &app.new_thread.open, opts = ui::Opts{ id = "new thread dialog", box = get_dialog_box{ width = 680.0 }, .. } }
         let server = app.new_thread.project.server
         let q = client::find_question{ client = get_client{ app, server }, request = app.new_thread.request }
         let asking = is_new_thread_question{ app, server, q }
@@ -256,14 +256,15 @@ namespace desk {
         let n = &app.new_thread
         let f = n.fields
         let server = n.project.server
+        // The model and effort always said, "" for Default (send_add_agent).
         let model = trim{ text = f.model[..f.model_len] }
         let branch = trim{ text = n.branch[..n.branch_len] }
-        let effort = find_effort{ app = app, server, f }
+        let effort: []u8 = if is_effort_taken{ app = app, server, f } { f.effort[..f.effort_len] } else { "" }
         let role: ?u64 = if f.kind == ROLE_SAVED and live.len > 0 { live[@as(usize, f.role)].id } else { null }
         let sentence = trim{ text = ui::get_edit_text{ edit = f.sentence } }
         let new_role: ?[]u8 = if f.kind == ROLE_NEW { sentence } else { null }
         client::ask_new_thread_with{ client = find_client{ &app, server }, &mailbox, &mem, project = n.project.id, agent = get_program{ f }, base = if branch.len > 0 { branch } else { null }, role, new_role, tag = n.tag,
-            mode = get_picked_mode{ f }, model = if model.len > 0 { model } else { null }, effort, name = null } iferr { return }
+            mode = get_picked_mode{ f }, model, effort, name = null } iferr { return }
         n.request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::new_thread }.request
         n.refused = 0
     }

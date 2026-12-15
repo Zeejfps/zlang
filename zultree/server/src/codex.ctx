@@ -607,6 +607,13 @@ namespace codex {
         if r.rateLimits != null { try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } } }
     }
 
+    // The `models` message clients are sent of Codex's `models`, its default the one Codex marks.
+    fn write_models { mut writer: json::Writer(heap::Heap), models: []proto::Model } -> ! {
+        let mut default: []u8 = ""
+        for m in models { if m.default and default.len == 0 { default = m.id } }
+        try proto::write_to_client{ &writer, value = proto::ToClient::models{ agent = proto::Agent::codex, models, default } }
+    }
+
     // The models Codex lists that it doesn't hide, as clients are sent them.
     fn make_models { data: []ModelInfo, mut scratch: arena::Arena } -> ![]proto::Model from data and scratch {
         let mut out = list::new(proto::Model){ realloc = arena::alloc, heap = &scratch }

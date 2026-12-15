@@ -135,6 +135,7 @@ namespace desk {
         try add_demo_archived{ &app }
         try add_demo_running{ &app }
         try add_demo_composer{ &app }
+        try add_demo_models{ c }
         try add_demo_todos{ &app }
         try add_demo_layouts{ &app }
         c.listings = 1
@@ -183,6 +184,25 @@ namespace desk {
         let vc = find_client{ &app, server = vm }
         vc.refusal = proto::Refusal::wrong_version
         vc.server_version = 15
+    }
+
+    // The models the demo's server offers (model_picker.ctx): Claude's aliases, its default known;
+    // Codex's list, gpt-6.2-sol its default, one whose name isn't its id.
+    fn add_demo_models { mut c: client::Client } -> ! {
+        let efforts: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
+        let claude: [4]proto::Model = [
+            proto::Model{ id = "opus", name = "opus", efforts = efforts[..], effort = "", default = false },
+            proto::Model{ id = "fable", name = "fable", efforts = efforts[..], effort = "", default = false },
+            proto::Model{ id = "sonnet", name = "sonnet", efforts = efforts[..], effort = "", default = false },
+            proto::Model{ id = "haiku", name = "haiku", efforts = efforts[..], effort = "", default = false },
+        ]
+        try client::apply{ client = &c, message = proto::ToClient::models{ agent = proto::Agent::claude, models = claude[..], default = "claude-opus-5-5" } }
+        let codex: [3]proto::Model = [
+            proto::Model{ id = "gpt-6.2-sol", name = "GPT-6.2-Sol", efforts = efforts[..], effort = "medium", default = true },
+            proto::Model{ id = "gpt-6.2-astra", name = "GPT-6.2-Astra", efforts = efforts[..], effort = "high", default = false },
+            proto::Model{ id = "gpt-6.2-sol-mini", name = "GPT-6.2-Sol Mini", efforts = efforts[..3], effort = "low", default = false },
+        ]
+        try client::apply{ client = &c, message = proto::ToClient::models{ agent = proto::Agent::codex, models = codex[..], default = "gpt-6.2-sol" } }
     }
 
     // A pairing the demo answers itself (add_server.ctx's dialog, its pictures): a code

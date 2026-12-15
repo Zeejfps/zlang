@@ -41,8 +41,9 @@ namespace proto {
     // request 0), each list numbered by its `version`. 20: a pair carries the device's proof of
     // the code, not the code, and paired the server's proof (proof.ctx, DESIGN.md §5.4); a code's
     // answer carries the server's certificate's fingerprint (pair_code's `pin`). 21: a pair carries
-    // the device's nonce, which both proofs cover (proof.ctx).
-    const VERSION: u32 = 21
+    // the device's nonce, which both proofs cover (proof.ctx). 22: Claude's models come from the
+    // server too, and an agent's models name the model it runs unless told (models' `default`).
+    const VERSION: u32 = 22
 
     // A message's pictures (DESIGN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -263,9 +264,12 @@ namespace proto {
         projects{ projects: []Project },
         // Every thread, on connecting and when one is added or changes.
         threads{ threads: []Thread },
-        // The models an agent offers, on connecting and when they change. Codex's come when its
-        // first process starts.
-        models{ agent: Agent, models: []Model },
+        // The models an agent offers, on connecting and when they change, and the model it runs
+        // unless told (`default`, its id; "": not known). Claude's are its aliases, its default
+        // the model a session started without one said it runs. Codex's are its own list, which
+        // the server asks for as it starts and has again from each Codex process, its default the
+        // listed one Codex marks.
+        models{ agent: Agent, models: []Model, default: []u8 },
         // The answer to `changes`: what the thread changed between the states `from` and `to`
         // (commit or tree ids, for file_diff), the files from the `first` on (at most FILES_MOST),
         // and how many in all; for all of them (turn 0), the branch the thread's branch was made

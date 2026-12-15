@@ -9,7 +9,9 @@
 //
 // What becomes what:
 // - system/init, at the start of every turn: `session` if the session is new or changed, then
-//   `turn_started`. system/status and system/thinking_tokens: nothing.
+//   `turn_started`. In a process started without a model, the model it names is Claude's own,
+//   told (agent::Said's `default_model`), which clients are sent (write_models). system/status
+//   and system/thinking_tokens: nothing.
 // - stream_event content_block_start: a new item. content_block_delta: `text_delta` or
 //   `reasoning_delta` for that item (empty pieces skipped). Other stream events: nothing.
 // - assistant, a whole block: `text`, `reasoning` (when not empty) or `tool_started`, for the
@@ -40,11 +42,30 @@
 use std::{alloc, arena, base64, heap, json, list, slice, utf8}
 
 namespace claude {
+    // Claude's models as clients are offered them: its aliases (DESIGN.md §10), each with these
+    // efforts. What it runs unless told is learned from a session (State's `own_model`).
+    const MODELS: [4][]u8 = ["opus", "fable", "sonnet", "haiku"]
+    const EFFORTS: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
+
+    // Whether Claude's command line `args` names a model (`--model NAME` or `--model=NAME`),
+    // the server's own arguments for it among them.
+    fn names_model { args: [][]u8 } -> bool {
+        for a in args { if a == "--model" or (a.len >= 8 and a[..8] == "--model=") { return true } }
+        return false
+    }
+
+    // The `models` message of Claude's, `default` the model it runs unless told ("": not known).
+    fn write_models { mut writer: json::Writer(heap::Heap), default: []u8 } -> ! {
+        let mut models: [4]proto::Model
+        for m at i in MODELS { models[i] = proto::Model{ id = m, name = m, efforts = EFFORTS[..], effort = "", default = false } }
+        try proto::write_to_client{ &writer, value = proto::ToClient::models{ agent = proto::Agent::claude, models = models[..], default } }
+    }
+
     // ---- Claude's messages: the fields the conversion reads. json_gen skips the rest.
 
     #json_gen::codec
     union Line {
-        system{ subtype: []u8, session_id: ?[]u8 },
+        system{ subtype: []u8, session_id: ?[]u8, model: ?[]u8 },
         stream_event{ event: StreamEvent },
         assistant{ message: Message },
         user{ message: UserMessage },
@@ -309,13 +330,15 @@ namespace claude {
     // What the conversion remembers between lines. `item` and `turn` are the thread's last item
     // and turn numbers, which a new thread starts at 0 and a loaded one takes from its log.
     // `resumed`: the process was started with --resume of the session (set_session), which no
-    // turn has shown yet that it has (`began`: a system/init came).
+    // turn has shown yet that it has (`began`: a system/init came). `own_model`: the process was
+    // started without a model, so the one it names is Claude's own.
     struct State {
         item: u32,
         turn: u32,
         in_turn: bool,
         resumed: bool,
         began: bool,
+        own_model: bool = false,
         open: ?Open,
         tools: list::List(Tool, heap::Heap),
         session: list::List(u8, heap::Heap),
@@ -324,7 +347,7 @@ namespace claude {
 
     fn new_state { heap: *mut heap::Heap, item: u32, turn: u32 } -> State {
         return State{
-            item, turn, in_turn = false, resumed = false, began = false, open = null,
+            item, turn, in_turn = false, resumed = false, began = false, own_model = false, open = null,
             tools = list::new(Tool){ realloc = heap::alloc, heap },
             session = list::new(u8){ realloc = heap::alloc, heap },
             text = list::new(u8){ realloc = heap::alloc, heap },
@@ -362,13 +385,15 @@ namespace claude {
             return emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }
         }
         match read {
-            system{ subtype, session_id } => {
+            system{ subtype, session_id, model } => {
                 if subtype == "init" {
                     let id = session_id ifnull ""
                     if id.len > 0 and not slice::eq_bytes{ a = id, b = get_session{ state } } {
                         try set_session{ &state, id }
                         try emit{ event = proto::Event::session{ id } }
                     }
+                    let named = model ifnull ""
+                    if state.own_model and named.len > 0 { try tell{ said = agent::Said::default_model{ model = named } } }
                     try start_turn{ &state, emit }
                 } else if subtype != "status" and subtype != "thinking_tokens" {
                     try emit{ event = proto::Event::other{ raw = json::Raw{ text = line } } }

@@ -95,7 +95,7 @@ fn starts_a_thread_and_sends_its_first_message { mut t: Test, mut mem: Mem, mut 
     press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
     // Enter: asked with its agent's settings
-    @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":1,\"project\":1,\"agent\":\"codex\",\"more\":false,\"mode\":\"plan\"}")
+    @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":1,\"project\":1,\"agent\":\"codex\",\"more\":false,\"mode\":\"plan\",\"model\":\"\",\"effort\":\"\"}")
     // the dialog stays, its fields held, Start saying it starts
     @expect(&t, app.new_thread.open and has_node_flag{ ui = r.ui, path = "start thread", flag = ui::NODE_DISABLED })
     @expect(&t, count_text_with{ ui = r.ui, part = "Starting the thread in zlang" } == 1)
@@ -137,7 +137,7 @@ fn asks_about_a_full_pool_in_its_status_line { mut t: Test, mut mem: Mem, mut th
     press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
     let again: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
     // yes: asked again, past the most, with the same mode
-    @expect(&t, again == "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"claude\",\"more\":true,\"mode\":\"ask\"}")
+    @expect(&t, again == "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"claude\",\"more\":true,\"mode\":\"ask\",\"model\":\"\",\"effort\":\"\"}")
     @expect(&t, app.new_thread.request == 2)
     try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":2,\"error\":\"fatal: a branch named 'agent/15' already exists\"}" }
     step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
@@ -664,7 +664,7 @@ fn sends_the_role_the_keys_moved_to_with_its_own_settings { mut t: Test, mut mem
     step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
     // Doc writer's: Claude and sonnet, its id
-    @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"claude\",\"model\":\"sonnet\",\"role\":2}")
+    @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"claude\",\"model\":\"sonnet\",\"effort\":\"\",\"role\":2}")
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
 

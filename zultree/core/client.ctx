@@ -249,8 +249,10 @@ namespace client {
     struct Pending {
         request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0, tag: u64 = 0,
         // A new thread's agent's mode, model, effort and name (null and empty: the request leaves
-        // them out), kept through a question as the rest is.
-        mode: ?proto::Mode = null, model: [100]u8 = [0; 100], model_len: usize = 0, effort: [100]u8 = [0; 100], effort_len: usize = 0, name: [200]u8 = [0; 200], name_len: usize = 0,
+        // them out), kept through a question as the rest is. A model or an effort asked for as
+        // empty (`has_model`, `has_effort`: the program's own) is said so, never left out, which
+        // would let the server fill it from a saved role.
+        mode: ?proto::Mode = null, model: [100]u8 = [0; 100], model_len: usize = 0, has_model: bool = false, effort: [100]u8 = [0; 100], effort_len: usize = 0, has_effort: bool = false, name: [200]u8 = [0; 200], name_len: usize = 0,
     }
 
     // How a request of a kind a view follows by its own number came out (take_result): a stop
@@ -368,6 +370,8 @@ namespace client {
         threads: list::List(Thread, heap::Heap),
         agents: list::List(Agent, heap::Heap),  // the listed threads' agents, by thread, each thread's in order
         models: list::List(Model, heap::Heap),  // every agent's models, as the server last listed each agent's
+        claude_default: list::List(u8, heap::Heap),     // the model Claude runs unless told, by its id, as the server last said it (empty: not known)
+        codex_default: list::List(u8, heap::Heap),      // Codex's
         transcripts: list::List(Transcript, heap::Heap),
         pending: list::List(Pending, heap::Heap),
         next_request: u32,
@@ -414,6 +418,8 @@ namespace client {
             threads = list::new(Thread){ realloc = heap::alloc, heap },
             agents = list::new(Agent){ realloc = heap::alloc, heap },
             models = list::new(Model){ realloc = heap::alloc, heap },
+            claude_default = list::new(u8){ realloc = heap::alloc, heap },
+            codex_default = list::new(u8){ realloc = heap::alloc, heap },
             transcripts = list::new(Transcript){ realloc = heap::alloc, heap },
             pending = list::new(Pending){ realloc = heap::alloc, heap },
             next_request = 1,
@@ -828,7 +834,7 @@ namespace client {
                     }
                 }
             }
-            models{ agent, models } => { try set_models{ &client, agent, models } }
+            models{ agent, models, default } => { try set_models{ &client, agent, models, default } }
             events{ thread, records } => {
                 let tr = find_transcript{ client, thread } ifnull { return }
                 for r in records {
@@ -1251,8 +1257,14 @@ namespace client {
         d.version = d.version +% 1
     }
 
-    // The models of `agent`, in place of those the client had.
-    fn set_models { mut client: Client, agent: proto::Agent, models: []proto::Model } -> ! {
+    // The models of `agent`, and the one it runs unless told (`default`), in place of those the
+    // client had.
+    fn set_models { mut client: Client, agent: proto::Agent, models: []proto::Model, default: []u8 } -> ! {
+        if agent == proto::Agent::claude or agent == proto::Agent::codex {
+            let text = if agent == proto::Agent::claude { &client.claude_default } else { &client.codex_default }
+            list::clear{ list = text }
+            try add_text{ text, bytes = default }
+        }
         let items = list::items{ list = client.models }
         let mut kept: usize = 0
         for &m in items {
@@ -1275,6 +1287,14 @@ namespace client {
             try add_text{ text = &model.effort, bytes = m.effort }
             try list::push{ list = &client.models, item = model }
         }
+    }
+
+    // The model `agent` runs unless told, by its id, as the server last said it: empty where it
+    // isn't known.
+    fn get_default_model { client: Client, agent: proto::Agent } -> []u8 from client {
+        if agent == proto::Agent::claude { return list::items{ list = client.claude_default } }
+        if agent == proto::Agent::codex { return list::items{ list = client.codex_default } }
+        return ""
     }
 
     fn free_model { mut model: Model } {
@@ -2473,19 +2493,22 @@ namespace client {
     // as the server's most).
     error too_long_setting
 
-    // ask_new_thread, with its agent's mode, model, effort and name (each null or empty: left out,
-    // so the role's suggestion, the project's mode or the program's own goes).
+    // ask_new_thread, with its agent's mode, model, effort and name (each null: left out, so the
+    // role's suggestion, the project's mode or the program's own goes; a model or an effort ""
+    // is said, the program's own whatever the role suggests; an empty name is left out).
     fn ask_new_thread_with { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, project: u32, agent: ?proto::Agent, base: ?[]u8, role: ?u64, new_role: ?[]u8, tag: u64, mode: ?proto::Mode, model: ?[]u8, effort: ?[]u8, name: ?[]u8 } -> ! {
         let mut pending = Pending{ request = 0, asked = Asked::new_thread, project, agent, role = role ifnull 0, tag, mode, .. }
         if let m = model {
             if m.len > pending.model.len { return too_long_setting }
             for c at i in m { pending.model[i] = c }
             pending.model_len = m.len
+            pending.has_model = true
         }
         if let e = effort {
             if e.len > pending.effort.len { return too_long_setting }
             for c at i in e { pending.effort[i] = c }
             pending.effort_len = e.len
+            pending.has_effort = true
         }
         if let n = name {
             if n.len > pending.name.len { return too_long_setting }
@@ -2563,7 +2586,7 @@ namespace client {
         let base: ?[]u8 = if pending.has_base { pending.base[..pending.base_len] } else { null }
         let message = match pending.asked {
             new_thread => proto::ToServer::new_thread{ request, project = pending.project, agent = pending.agent, base, more = yes, mode = pending.mode,
-                model = if pending.model_len > 0 { pending.model[..pending.model_len] } else { null }, effort = if pending.effort_len > 0 { pending.effort[..pending.effort_len] } else { null },
+                model = if pending.has_model { pending.model[..pending.model_len] } else { null }, effort = if pending.has_effort { pending.effort[..pending.effort_len] } else { null },
                 name = if pending.name_len > 0 { pending.name[..pending.name_len] } else { null }, role = if pending.role != 0 { pending.role } else { null }, new_role = if pending.new_role_len > 0 { pending.new_role[..pending.new_role_len] } else { null } },
             archive => proto::ToServer::archive{ request, thread = pending.thread },
             unarchive => proto::ToServer::unarchive{ request, thread = pending.thread, more = yes },

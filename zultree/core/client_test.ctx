@@ -240,6 +240,25 @@ namespace client_tests {
         @expect(&t, refused and after.len == 0)
     }
 
+    // A model and an effort asked for as empty (Default: the program's own) are said, with a
+    // saved role and through a question's yes: left out, the server would fill them from the
+    // role (Codex given a Claude role's opus). Null ones are still left out.
+    #test
+    fn an_empty_model_and_effort_are_said_through_a_question { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut c = client::new_client{ heap = &h }
+        try client::ask_new_thread_with{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = null, role = 3, new_role = null, tag = 0, mode = null, model = "", effort = "", name = null }
+        try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"all 2 of the project's slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":2,\"most\":2}}" }
+        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"new_thread\",\"request\":1,\"project\":1,\"agent\":\"codex\",\"more\":false,\"model\":\"\",\"effort\":\"\",\"role\":3}\n{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"agent\":\"codex\",\"more\":true,\"model\":\"\",\"effort\":\"\",\"role\":3}\n")
+        try client::ask_new_thread_with{ client = &c, &mailbox, &mem, project = 1, agent = proto::Agent::codex, base = null, role = 3, new_role = null, tag = 0, mode = null, model = null, effort = null, name = null }
+        let left: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        @expect(&t, left == "{\"type\":\"new_thread\",\"request\":3,\"project\":1,\"agent\":\"codex\",\"more\":false,\"role\":3}\n")
+    }
+
     // Questions wait in the order they came, and each is found and answered by its request,
     // wherever it waits: a yes sends that request again, the others wait on; a no sends nothing.
     #test
@@ -548,16 +567,16 @@ namespace client_tests {
         @expect(&t, c.reverting.done and list_text{ l = c.reverting.error } == "the thread's agent is working")
     }
 
-    // An agent's models come in place of those it had; another agent's stay. A thread says its
-    // agent.
+    // An agent's models and its default come in place of those it had; another agent's stay. A
+    // thread says its agent.
     #test
     fn models_and_agents_are_kept { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut c = client::new_client{ heap = &h }
-        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"a\",\"name\":\"A\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true},{\"id\":\"b\",\"name\":\"B\",\"efforts\":[],\"effort\":\"\",\"default\":false}]}" }
-        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"claude\",\"models\":[{\"id\":\"opus\",\"name\":\"Opus\",\"efforts\":[],\"effort\":\"\",\"default\":true}]}" }
-        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"c\",\"name\":\"C\",\"efforts\":[\"medium\"],\"effort\":\"medium\",\"default\":true}]}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"a\",\"name\":\"A\",\"efforts\":[\"low\",\"high\"],\"effort\":\"low\",\"default\":true},{\"id\":\"b\",\"name\":\"B\",\"efforts\":[],\"effort\":\"\",\"default\":false}],\"default\":\"a\"}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"claude\",\"models\":[{\"id\":\"opus\",\"name\":\"Opus\",\"efforts\":[],\"effort\":\"\",\"default\":false}],\"default\":\"claude-opus-9\"}" }
+        try post{ &mailbox, &mem, text = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"c\",\"name\":\"C\",\"efforts\":[\"medium\"],\"effort\":\"medium\",\"default\":true}],\"default\":\"c\"}" }
         try post{ &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":0,\"last_time\":0,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\",\"removed\":true},{\"number\":2,\"agent\":\"codex\",\"model\":\"c\",\"mode\":\"plan\",\"name\":\"rev\",\"status\":\"running\",\"approvals\":1,\"process\":true}]}]}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let models = list::items{ list = c.models }
@@ -570,6 +589,9 @@ namespace client_tests {
         @expect(&t, efforts == "medium")
         @expect(&t, models[1].ends.len == 1)
         @expect(&t, models[1].default)
+        // Each agent's default as the server last said it: Codex's the later list's.
+        @expect(&t, client::get_default_model{ client = c, agent = proto::Agent::codex } == "c")
+        @expect(&t, client::get_default_model{ client = c, agent = proto::Agent::claude } == "claude-opus-9")
         // The thread's first agent not taken out is the one its messages go to, for now.
         @require(&t, c.threads.len == 1)
         let th = list::items{ list = c.threads }[0]

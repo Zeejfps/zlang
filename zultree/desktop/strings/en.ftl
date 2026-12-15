@@ -191,7 +191,6 @@ composer-effort-menu = Effort: { $effort }
 composer-mode-menu = Mode: { $mode }
 composer-model-own = Default model
 composer-effort-own = Default effort
-composer-model-other = Other model…
 # The composer's top row: before the agent picked, + Agent, the turn the agent runs, Stop.
 composer-to = To:
 composer-add-agent-short = Agent
@@ -246,6 +245,18 @@ sent-picture-info = { $kind }, { $kilobytes } KB
 sent-picture-loading = Fetching the picture…
 sent-picture-failed = The server has no such picture.
 
+## The model picker (model_picker.ctx): its first item, Default, with what the program's own
+## model is where the server knows it; a listed model by its name and id where they differ;
+## Other…, a model by its name; the button from the name back to the list.
+model-default = Default
+# @arg model: []u8
+model-default-is = Default · { $model }
+# @arg name: []u8
+# @arg id: []u8
+model-named = { $name } ({ $id })
+model-other = Other…
+model-back = Back to the list of models
+
 ## The Other model dialog: a model by its name.
 model-title = Model
 model-text = The model's name as its program takes it: letters, digits and . _ : / [ ] -, at most 100 of them. Empty is the program's own.
@@ -279,7 +290,7 @@ add-agent-effort = Effort
 add-agent-mode = Mode
 # A model, an effort or a mode left to the role's suggestion, the project or the program.
 add-agent-default = Default
-add-agent-model-tip = The model by its name, as its program takes it. Empty: the role's suggestion, else the program's own.
+add-agent-model-tip = A saved role's suggestion is filled in. Default: the program's own model. Other…: any model by its name, as its program takes it.
 add-agent-mode-tip = Default: the role's suggestion, else the mode the project's settings give new agents.
 add-agent-name = Name in this thread
 add-agent-name-hint = None: shown by its program and number
@@ -1570,7 +1581,6 @@ roles-model = Model
 roles-effort = Effort
 roles-mode = Mode
 roles-none = None
-roles-model-hint = The program's own
 roles-brief = Brief
 roles-edit = Edit
 roles-editing = Editing: Save keeps it as a new version

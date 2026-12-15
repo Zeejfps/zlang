@@ -176,6 +176,60 @@ namespace agent_tests {
         @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
     }
 
+    fn read_claude_default { mut value: hub::Hub, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let text = list::items{ list = value.claude_default }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    // One turn of fixtures/claude_resume.jsonl through the server, its agent given no model, the
+    // server's Claude `command` (fakeagent and the recording, then `more`): what the hub learned
+    // Claude's own model is.
+    fn learn_claude_default { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, more: [][]u8, name: []u8 } -> ![]u8 {
+        let program = test::program{ &t, name = "fakeagent" } ifnull { return "skip" }
+        let mut h = heap::new{ &mem }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let recording = try fixture{ &t, b = &rb, name = "claude_resume.jsonl" }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        let dir = utf8::view{ b }.bytes
+        remove_thread{ &fs, &mem, dir }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
+        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind = proto::Agent::claude, mode = proto::Mode::full, dir, cwd = dir, _ } }
+        defer remove_thread{ &fs, &mem, dir }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let mut command: [4][]u8 = [program, recording, "", ""]
+        for a at i in more { command[2 + i] = a }
+        let mut agents: task::Task(!)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..2 + more.len], codex = command[..2 + more.len], .. }, _ } }
+        try send{ &hub, &fs, &mem, thread = id, text = "What is the name of the file you created?" }
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns{ &threads, &hub, thread = id, n = 1, _ } }
+        _ = task::cancel{ &threads, task = &agents }
+        let learned: []u8 = try sync::with{ guarded = &hub, run = read_claude_default{ &mem, _ } }
+        let mut out = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &out, text = @fmt("{}", learned) }
+        return utf8::view{ b = out }.bytes
+    }
+
+    // A Claude process started without a model: the model its system/init names is Claude's own,
+    // in the hub for clients. One whose command line names a model (the server's --claude-arg
+    // --model) teaches nothing.
+    #test
+    fn claudes_own_model_is_learned_only_without_one { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        if test::program{ &t, name = "fakeagent" } == null {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let plain = try learn_claude_default{ &t, &threads, &proc, &fs, &mem, &clock, more = [], name = "own_model_thread" }
+        @expect(&t, plain == "claude-haiku-5-5")
+        let given: [2][]u8 = ["--model", "haiku"]
+        let named = try learn_claude_default{ &t, &threads, &proc, &fs, &mem, &clock, more = given[..], name = "named_model_thread" }
+        @expect(&t, named.len == 0)
+    }
+
     // The thread's folder and the files the server and Claude's process wrote there.
     fn remove_thread { mut fs: Fs, mut mem: Mem, dir: []u8 } {
         let mut h = heap::new{ &mem }
@@ -267,6 +321,7 @@ namespace agent_tests {
         // Codex's models, for clients.
         let models: []u8 = try sync::with{ guarded = &hub, run = read_models{ &mem, _ } }
         @expect(&t, contains{ text = models, part = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\"" })
+        @expect(&t, contains{ text = models, part = "],\"default\":\"gpt-6.2-sol\"}" })
     }
 
     // A Codex thread's first turn (fixtures/codex_main.jsonl), then the server restarts: the

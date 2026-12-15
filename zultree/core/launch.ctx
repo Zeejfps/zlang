@@ -193,15 +193,16 @@ namespace client {
 
     // Starts a server on its own, as the desktop app's "Start server" does (run_local's `start`,
     // bound): `zultree-server start` of the program `exe`, or `service install` where `service`,
-    // on the data folder `data` and `address`'s port, run as a child this program waits for.
+    // on the data folder `data` and `address`'s port, then `more` (the server's own options: the
+    // app gives none), run as a child this program waits for.
     // stopped_at_start where it fails, `why` the last line it wrote.
-    fn launch_server { mut proc: Proc, mut fs: Fs, exe: []u8, data: []u8, address: net::Address, service: bool, mut why: Why } -> ! {
+    fn launch_server { mut proc: Proc, mut fs: Fs, exe: []u8, data: []u8, address: net::Address, more: [][]u8, service: bool, mut why: Why } -> ! {
         why.len = 0
         let mut digits: [8]u8
         let port = utf8::fmt_u64{ n = @as(u64, address.port), into = digits[..] }.bytes
         let mut argv: [START_ARGS_MOST][]u8
         let verb: [][]u8 = if service { ["service", "install"] } else { ["start"] }
-        let n = try write_start_argv{ exe, verb, data, port, more = [], into = &argv }
+        let n = try write_start_argv{ exe, verb, data, port, more, into = &argv }
         let mut child = try proc::spawn{ &proc, argv = argv[..n], options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::pipe, .. } }
         // What it says, its errors after its output; read before it is waited for.
         let mut said: [4096]u8

@@ -162,7 +162,8 @@ namespace agent {
         close,                                  // the agent can't go on: its process is ended (Codex couldn't open its thread)
         turn{ id: []u8, number: u32 },          // the agent's own id of the thread's turn `number` (Codex's, which its stop names)
         answered{ id: []u8 },                   // a request of the server's was answered (codex::id_key)
-        models{ models: []proto::Model },       // the models the agent offers, for clients
+        models{ models: []proto::Model },       // the models the agent offers, for clients (Codex)
+        default_model{ model: []u8 },           // the model Claude runs unless told, as a session started without one named it, for clients
         approval{ ask: approval::Ask },         // the agent asks for an approval (approval.ctx)
         control{ id: []u8, error: ?[]u8 },      // Claude answered a request of the server's (a stop, a mode): `error` where it refused
         withdrawn{ request: []u8 },             // the agent took back its request for approval `request`
@@ -678,7 +679,10 @@ namespace agent {
 
         let mut reader: task::Task(!)
         let mut writer: task::Task(!)
-        let started = task::start_concurrent{ &threads, task = &reader, run = read_output{ &proc, &fs, &mem, &clock, &hub, thread, agent, stdout, raw, start, _ } }
+        // Claude's model is its own only where nothing on its command line names one (the
+        // server's --claude-arg's among them).
+        let own_model = not claude::names_model{ args = list::items{ list = argv } }
+        let started = task::start_concurrent{ &threads, task = &reader, run = read_output{ &proc, &fs, &mem, &clock, &hub, thread, agent, stdout, raw, start, own_model, _ } }
         let fed = task::start_concurrent{ &threads, task = &writer, run = feed{ &threads, &proc, &fs, &mem, &clock, &hub, thread, agent, start, stdin, _ } }
         let mut watch = Watch{ .. }
         if started is err or fed is err {
@@ -1120,8 +1124,8 @@ namespace agent {
     // ---- reading
 
     // Reads the agent's output until it ends, a line at a time, then tells the other tasks.
-    fn read_output { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, agent: u32, stdout: proc::Pipe, raw: fs::File, start: Start } -> ! {
-        let r = read_all{ &proc, &fs, &mem, &clock, &hub, thread, agent, stdout, raw, start }
+    fn read_output { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, agent: u32, stdout: proc::Pipe, raw: fs::File, start: Start, own_model: bool } -> ! {
+        let r = read_all{ &proc, &fs, &mem, &clock, &hub, thread, agent, stdout, raw, start, own_model }
         try sync::with{ guarded = &hub, run = mark_exited{ thread, agent, _ } }
         return r
     }
@@ -1138,10 +1142,12 @@ namespace agent {
     }
 
     // Reads the agent's output a line at a time until it ends, then ends what is still open.
-    // Both conversions' states are made; the one of the agent's program is used.
-    fn read_all { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, agent: u32, stdout: proc::Pipe, raw: fs::File, start: Start } -> ! {
+    // Both conversions' states are made; the one of the agent's program is used. `own_model`:
+    // Claude's command line names no model.
+    fn read_all { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), thread: u64, agent: u32, stdout: proc::Pipe, raw: fs::File, start: Start, own_model: bool } -> ! {
         let mut h = heap::new{ &mem }
         let mut claude = claude::new_state{ heap = &h, item = start.item, turn = start.turn }
+        claude.own_model = own_model
         defer claude::free_state{ state = &claude }
         try claude::set_session{ state = &claude, id = start.session }
         let mut codex = try codex::new_state{ heap = &h, start }
@@ -1280,9 +1286,9 @@ namespace agent {
 
     // What a line's conversion told, kept until it is put in the hub (apply_told): each Said's
     // kind, its bytes in `text` from `from` to `to` (a line, an id, the `models` message clients
-    // are sent, or an approval as approval::Ask's JSON), a request's id from `key_from` to
+    // are sent, Claude's default model, or an approval as approval::Ask's JSON), a request's id from `key_from` to
     // `key_to`, and a turn's number.
-    enum Saying: u8 { write, open, close, turn, answered, models, approval, control, withdrawn, lost }
+    enum Saying: u8 { write, open, close, turn, answered, models, default_model, approval, control, withdrawn, lost }
     struct Told { saying: Saying, from: usize, to: usize, key_from: usize = 0, key_to: usize = 0, number: u32 = 0 }
     struct Telling { heap: *mut heap::Heap, told: list::List(Told, heap::Heap), text: list::List(u8, heap::Heap) }
 
@@ -1327,9 +1333,13 @@ namespace agent {
             models{ models } => {
                 let mut writer = json::new_writer{ realloc = heap::alloc, heap = telling.heap }
                 defer json::free{ &writer }
-                try proto::write_to_client{ &writer, value = proto::ToClient::models{ agent = proto::Agent::codex, models } }
+                try codex::write_models{ &writer, models }
                 try add_bytes{ &telling, bytes = json::view{ writer } }
                 told = Told{ saying = Saying::models, from, to = telling.text.len, .. }
+            }
+            default_model{ model } => {
+                try add_bytes{ &telling, bytes = model }
+                told = Told{ saying = Saying::default_model, from, to = telling.text.len, .. }
             }
             approval{ ask } => {
                 let mut writer = json::new_writer{ realloc = heap::alloc, heap = telling.heap }
@@ -1394,11 +1404,8 @@ namespace agent {
         for told in list::items{ list = telling.told } {
             let bytes = text[told.from..told.to]
             match told.saying {
-                models => {
-                    list::clear{ list = &value.models }
-                    for c in bytes { try list::push{ list = &value.models, item = c } }
-                    value.models_version = value.models_version + 1
-                }
+                models => { try hub::set_codex_models{ &value, bytes } }
+                default_model => { try hub::set_claude_default{ &value, model = bytes } }
                 write => {
                     let line = try hub::copy{ value, bytes }
                     let a = hub::find_agent{ value, thread, agent } ifnull { return }

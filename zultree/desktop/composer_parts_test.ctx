@@ -76,6 +76,7 @@ fn make_two { mut app: desk::App, running: bool, events: []proto::Event, agents:
     try add_listed_agent{ &app, thread = 9, number = 1, kind = proto::Agent::claude, running = false }
     try add_listed_agent{ &app, thread = 9, number = 2, kind = proto::Agent::codex, running }
     try add_listed_agent{ &app, thread = 10, number = 1, kind = proto::Agent::claude, running = false }
+    try desk::add_demo_models{ c = desk::find_client{ app = &app, server = 0 } }
     let mut entries = list::new(client::Entry){ realloc = heap::alloc, heap = app.heap }
     for e at i in events { try client::apply_event{ time = 0, client = desk::get_client{ app = app, server = 0 }, &entries, n = @as(u64, i) + 1, agent = agents[i], event = e } }
     try list::push{ list = &desk::find_client{ app = &app, server = 0 }.transcripts, item = client::Transcript{ thread = 9, received = @as(u64, events.len), entries, .. } }
@@ -271,8 +272,9 @@ fn completes_a_path_after_an_at { mut t: Test, mut mem: Mem, mut threads: Thread
     @expect(&t, is_clean{ r })
 }
 
-// The agent's model, from its program's (Claude's aliases), and its effort, each asked for as a
-// change of the agent; any other model by its name, refused unless the server would take it.
+// The agent's model, from the model picker's items (Default with Claude's own model, Claude's
+// aliases), and its effort, each asked for as a change of the agent; any other model by its name
+// (Other…), refused unless the server would take it.
 #test
 fn changes_the_agents_model_and_effort { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
@@ -283,8 +285,9 @@ fn changes_the_agents_model_and_effort { mut t: Test, mut mem: Mem, mut threads:
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-    @expect(&t, ui::find_node{ ui = r.ui, path = "#4/haiku" } != null)
-    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "#1/opus" })
+    @expect(&t, ui::find_node{ ui = r.ui, path = "#3/haiku" } != null)
+    @expect(&t, count_text_with{ ui = r.ui, part = "Default · claude-opus-5-5" } == 1)
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "#0/opus" })
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "effort" })
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "#2/high" })
@@ -293,7 +296,7 @@ fn changes_the_agents_model_and_effort { mut t: Test, mut mem: Mem, mut threads:
     // Other model…: a name the server wouldn't take can't be set.
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Other model…" })
+    @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "other model" })
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
     @require(&t, app.naming_model.open)
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model name" })
@@ -587,7 +590,7 @@ fn keeps_an_agent_asked_for_through_a_reopen { mut t: Test, mut mem: Mem, mut th
     let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
     @expect(&t, draft.agent == 3 and not app.adding_agent.open)
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
-    @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"claude\"}\n")
+    @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"claude\",\"model\":\"\",\"effort\":\"\"}\n")
     @expect(&t, is_clean{ r })
 }
 
@@ -633,7 +636,7 @@ fn adds_an_agent_of_a_saved_role { mut t: Test, mut mem: Mem, mut threads: Threa
     @expect(&t, not has_node_flag{ ui = r.ui, path = "add agent go", flag = ui::NODE_DISABLED })
     @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "add agent go" })
     let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
-    @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"codex\",\"mode\":\"plan\",\"model\":\"gpt-6.2-sol\",\"role\":3}\n")
+    @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"codex\",\"mode\":\"plan\",\"model\":\"gpt-6.2-sol\",\"effort\":\"\",\"role\":3}\n")
     try deliver{ &mailbox, &mem, bytes = "{\"type\":\"reply\",\"request\":1,\"thread\":9,\"agent\":3}" }
     _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
     step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }

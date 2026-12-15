@@ -148,6 +148,7 @@ namespace codex_tests {
                 let first = if models.len > 0 { models[0].id } else { "" }
                 try utf8::push_fmt{ b = &told, text = @fmt("told models {} {}\n", models.len, first) }
             }
+            default_model{ model } => { try utf8::push_fmt{ b = &told, text = @fmt("told default_model {}\n", model) } }
             approval{ ask } => {
                 try utf8::push_fmt{ b = &told, text = @fmt("told approval {:?} {} {} {:?} {}", ask.kind, ask.tool, ask.request, ask.reply, summary_tests::first_line{ text = ask.summary }) }
                 for p in ask.paths { try utf8::push_fmt{ b = &told, text = @fmt(" path={}", p) } }

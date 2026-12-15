@@ -145,6 +145,21 @@ Everything is built on `main`. Nothing is committed until the owner says so.
   `config.toml`. zultree only sets the folder, model, effort, permission mode, resume id, role
   brief, and its own tools.
 - Each project can add environment variables and point to a different `claude` or `codex`.
+- **The models each agent offers**, for the model picker (§6.3), and the model it runs unless
+  told:
+  - Claude's: its aliases `opus`, `fable`, `sonnet` and `haiku`, each with the efforts `low` to
+    `max`. What it runs unless told is the model a process started without `--model` names in its
+    `system/init`, kept in memory: not known until such a process has run since the server
+    started.
+  - Codex's: its `model/list`, which every Codex process asks for, the models it doesn't hide,
+    each with its efforts. What it runs unless told is the one it marks `isDefault`. As the server
+    starts it asks too, in the background: it starts `codex app-server`, sends `initialize`,
+    `initialized` and `model/list`, and ends it once that is answered, or after 30 seconds. A
+    `codex` that isn't there, fails or doesn't answer gives nothing, and the list stays empty until
+    a Codex process lists it. A list that comes after the 30 seconds is dropped, and a list a
+    Codex process gave first stays.
+  - What a Claude process runs unless told is learned only from one whose command line names no
+    model (`--model`, the server's `--claude-arg`s among it).
 - One process per agent in a thread. It starts when the agent gets a message and stays while
   there is work. After 10 minutes with nothing to do it is closed; the next message starts it again
   and resumes the session.
@@ -322,7 +337,8 @@ M5 step 4 built this (`server/src/role.ctx`, `core/client.ctx`).
 - **Adding an agent** (`new_thread`, `add_agent`, the tools' `start_thread`):
   - **With a saved role:** the agent gets the role's latest version, and records the role and the
     version. What the request leaves out, the role's suggestions fill in: program, model, effort,
-    mode. A request that names no program needs a role that suggests one. A deleted role is
+    mode. A model or an effort given empty is the program's own, never the role's (the app says
+    them always, "" for Default). A request that names no program needs a role that suggests one. A deleted role is
     refused.
   - **With a new role,** a sentence of at most 1,000 bytes: the agent's first message starts with
     a note that tells it to research the job (a good approach, the tools there are, what the repo
@@ -964,8 +980,10 @@ Every agent has a mode, and the mode can change between turns:
   finished items only (no streamed pieces).
 - On connect, the client gets the thread list with title, status, agents, last activity, any
   waiting approval, the thread that started it and the thread whose slot it works in (§4.5,
-  protocol 10), and the models each agent offers (Codex's come once a Codex process has
-  started). It follows each project's todo list (`subscribe_todos`, §4.4), and is sent each
+  protocol 10), and the models each agent offers with the model it runs unless told, where the
+  server knows it (`models`, §4.1, protocol 22): Claude's at once, Codex's once the server's own
+  ask or a Codex process has listed them (an empty list before then, so a client that connects
+  again keeps nothing of another server's), and each again when it changes. It follows each project's todo list (`subscribe_todos`, §4.4), and is sent each
   project's roles (§4.3, protocol 11).
 - Messages that change things (new thread, add, change or take out an agent, send message, answer
   approval, stop, archive, revert, change mode, change a todo list, change a role) get a reply saying whether they
@@ -1353,8 +1371,9 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
     list beside the details (660 units) has a combo of the roles over them instead. The role
     picked: its name, its version now and who saved it when ("v3, saved by Codex 2, in “std: json
     reader” · 12:41"), Rename…, Copy to project… and Delete… as icons with their names in
-    tooltips; its suggestions as fields (agent, model, effort, mode; two rows of two where
-    narrow); its brief as markdown, Edit making it the multi-line editor; its versions as a table,
+    tooltips; its suggestions as fields (agent, model, effort, mode, the model the model picker
+    (§6.3) and twice as wide as the others in a row; two rows of two where narrow; another agent
+    puts the model and effort back to none); its brief as markdown, Edit making it the multi-line editor; its versions as a table,
     newest first: the number, who saved it and what it did ("You, restoring v1", "Codex 2, in
     “std: json reader”", "You, copying kotor's v2"), when, and Compare and Restore as icons (the
     current one says so). Compare reads the old version (read_role with its number) and shows its
@@ -1851,7 +1870,8 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
   come before them. The row never cuts anything off (M8 step 1, `composer.ctx`'s fit_top_row,
   from the words each part shows): where it is too short for the three pickers they go in one
   settings menu (a sliders icon; Model: opus ▸, Effort: high ▸, Mode: Auto-edit ▸, each its
-  picker's items; a failed turn's Pick a model opens it); shorter still, + Agent is its icon alone
+  picker's items, for the agent picked when it opened: another picked closes it; a failed turn's
+  Pick a model opens it); shorter still, + Agent is its icon alone
   and the agent's name is cut with dots; the running turn's words take what is left. Stop and the
   agent picker always show.
 - **The text.** A multi-line editor of the thread's own draft, four lines high, scrolled past them:
@@ -1872,7 +1892,7 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
     by its agent's dot and name and its first line (its first 200 bytes), an item taking it out
     before the agent has it (`remove_message`); the menu closes when what waits changes while it is
     open. The transcript says the same under each message.
-  - "applies next turn" after a model, effort or mode was changed (by its menu or Other model…)
+  - "applies next turn" after a model, effort or mode was changed (by its menu or Other…)
     while the agent's turn ran, until that turn is no longer the one running; each thread its
     own; its tooltip says whose.
   - "Enter queues for the next turn" while the picked agent works and nothing else shows.
@@ -1886,8 +1906,10 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
   a list (each its name, its version and what it suggests: "Codex · gpt-5.1-codex · high · Plan"),
   the job's sentence (at most 1,000 bytes; it takes the keys when picked by the pointer), or what a
   plain agent starts with. Then its name in this thread, and its program, model, effort and mode
-  in one row of equal parts. Picking a saved role fills in its suggested program, model, effort
-  and mode, which can be changed; picking another kind puts them back to the defaults. The status
+  in one row, the model (the model picker, below) twice as wide as the others. Picking a saved
+  role fills in its suggested program, model, effort and mode, which can be changed; picking
+  another kind puts them back to the defaults, and another program its model and effort. The
+  model and effort are always asked for, "" for Default. The status
   line says what the pick means, what is missing (a sentence, a role where there is none) or wrong
   (a model the server won't take, a name with control characters, a sentence too long, in red),
   that the agent is being added, or why the server refused; Cancel and Add (Add and research for a
@@ -1895,13 +1917,28 @@ server's `picture.ctx`; `ui/PLAN.md` §12.18); M7 step 7 its look.
   off while the app has no connection to the thread's server. The dialog keeps its size and its
   buttons stay put. Once the server has added the agent the dialog closes and the picker picks it;
   closed and opened again for the same thread meanwhile, it still waits for that answer.
+- **The model picker** (`desktop/model_picker.ctx`), wherever a model is chosen: the agent's
+  fields of New thread and Add agent, the Roles panel's suggestions and the composer's model menu.
+  Its items: Default, the program's own model, with what that is where the server knows it
+  ("Default · gpt-6.2-sol", §4.1); the program's models as the server lists them, each by its
+  name, its id after it where the two differ ("GPT-6.2-Sol Mini (gpt-6.2-sol-mini)"); a model set
+  that isn't listed (a role's, an agent's), as itself; then Other…. The model chosen is checked.
+  Every listed model is offered, but one whose id is longer than a model may be (100 bytes),
+  which no request could name. In a dialog or the Roles panel it is a combo, and Other… turns it,
+  in place and at its size, into a field for a model by its name, with a button back to the list
+  beside it (the model typed then shows in the list as itself). The list open while what it shows
+  changes (a list that came) closes, so the keys never pick another item than the one lit. In the
+  composer it is a menu, and Other… is a dialog with that field. A model by its name is one the
+  server takes: at most 100 letters, digits and `. _ : / [ ] -`; one that isn't is said in red
+  (in the Roles panel's bar), and the main action (Start, Add, Save) is off.
+- **Default is the program's own.** A saved role's suggested model and effort are filled in, and
+  show chosen (a model the list hasn't as itself); Default, picked or put back by another
+  program, is asked for as "", never left out for the server to fill from the role. The effort
+  is kept by its name: one the model doesn't take goes back to Default.
 - **The agent's model, effort and mode.** Their menus are for the picked agent: its model (the
-  program's own, then Claude's `default`, `opus`, `fable`, `sonnet` and `haiku`, or Codex's models
-  as the server lists them, and Other model…, a dialog for any name the server takes: at most 100
-  letters, digits and `. _ : / [ ] -`, a fixed line saying when it isn't one); its effort (the
-  program's own, then Claude's `low` to `max`, or the efforts Codex's model takes, else `low` to
-  `max`); its mode (§4.9). A change applies from the agent's next turn. A failed turn's Pick a
-  model opens the model menu of that turn's agent.
+  model picker); its effort (the program's own, then the efforts its model takes, the program's
+  own model's for Default, else `low` to `max`); its mode (§4.9). A change applies from the
+  agent's next turn. A failed turn's Pick a model opens the model menu of that turn's agent.
 - **Pictures.** Ctrl+V pastes the clipboard's picture before its text (Ctrl+Shift+V the text), and
   files dropped anywhere on the thread's tab are read; each shows as a chip in the status row. A
   picture is kept in the form it is sent in: a PNG, JPEG, GIF

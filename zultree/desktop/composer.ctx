@@ -4,8 +4,9 @@
 //
 //  - The top row: the agent the message goes to ("To: ● Builder ▾", its dot and name as the
 //    transcript shows them; a menu of the thread's agents not taken out, and Add agent…), + Agent
-//    (add_agent.ctx), and on the right the picked agent's model, effort and mode (each a menu; a
-//    model may be one of the program's, DESIGN.md §10, or any other the server takes: Other model…).
+//    (add_agent.ctx), and on the right the picked agent's model, effort and mode (each a menu; the
+//    model's is the model picker's list, model_picker.ctx, its Other… a dialog for any model the
+//    server takes).
 //    While the picked agent's turn runs, "● running turn 10" and Stop before them. A change of
 //    model, effort or mode applies from the agent's next turn.
 //  - The middle: a multi-line editor of the thread's own draft (ui/PLAN.md §12.13), four lines,
@@ -32,12 +33,10 @@
 use std::{Mem, heap, list, sync}
 
 namespace desk {
-    // The models and efforts the pickers offer Claude (DESIGN.md §10: its `initialize` lists these
-    // aliases, each with these efforts); Codex's are its own list (client.models), which the
-    // server sends once a Codex process has started, and CODEX_EFFORTS before it.
-    const CLAUDE_MODELS: [5][]u8 = ["default", "opus", "fable", "sonnet", "haiku"]
-    const CLAUDE_EFFORTS: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
-    const CODEX_EFFORTS: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
+    // The efforts the pickers offer a model the server lists none for (a model not listed, or the
+    // program's own where its default isn't listed): each program's models and their efforts are
+    // the server's (client.models).
+    const EFFORTS: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
     // The most paths the `@` list offers, and the most bytes of a model's name (the server's).
     const OFFERED_MOST: usize = 50
     const SETTING_MOST: usize = 100
@@ -305,7 +304,9 @@ namespace desk {
             app.model_menu = ThreadRef{ .. }
             open = true
         }
-        ui::write_fmt{ &ui, text = @fmt("settings {} {}", thread.server, thread.id) }
+        // Named by the picked agent too: another picked closes it, so its Model, Effort and Mode
+        // never change an agent other than the one they were opened for.
+        ui::write_fmt{ &ui, text = @fmt("settings {} {} {}", thread.server, thread.id, number) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_button_menu{ &ui, id = popup, anchor = id, open, opts = ui::Opts{ .. } }
         if menu.open {
@@ -690,30 +691,20 @@ namespace desk {
         return null
     }
 
-    // The models a program's picker offers: Claude's aliases, Codex's list.
-    fn list_models { app: App, server: u32, program: proto::Agent, mut into: list::List([]u8, heap::Heap) } -> ! {
-        if program == proto::Agent::claude {
-            for m in CLAUDE_MODELS { try list::push{ list = &into, item = m } }
-            return
-        }
-        for m in list::items{ list = get_client{ app, server }.models } { if m.agent == program { try list::push{ list = &into, item = list::items{ list = m.id } } } }
-    }
-
-    // The efforts a program's picker offers for `model` (empty: the program's own): Claude's;
-    // Codex's model's own, else its default model's, else CODEX_EFFORTS.
+    // The efforts a program's picker offers for `model` (empty: the program's own): the listed
+    // model's, the program's own its default's (the one the server names, else the one marked),
+    // else EFFORTS.
     fn list_efforts { app: App, server: u32, program: proto::Agent, model: []u8, mut into: list::List([]u8, heap::Heap) } -> ! {
-        if program == proto::Agent::claude {
-            for e in CLAUDE_EFFORTS { try list::push{ list = &into, item = e } }
-            return
-        }
+        let c = get_client{ app, server }
+        let wanted = if model.len > 0 { model } else { client::get_default_model{ client = c, agent = program } }
         let mut found: ?client::Model = null
-        for m in list::items{ list = get_client{ app, server }.models } {
+        for m in list::items{ list = c.models } {
             if m.agent != program { continue }
             let id: []u8 = list::items{ list = m.id }
-            if (model.len > 0 and id == model) or (model.len == 0 and m.default and found == null) { found = m }
+            if (wanted.len > 0 and id == wanted) or (model.len == 0 and m.default and found == null) { found = m }
         }
         let m = found ifnull {
-            for e in CODEX_EFFORTS { try list::push{ list = &into, item = e } }
+            for e in EFFORTS { try list::push{ list = &into, item = e } }
             return
         }
         let all: []u8 = list::items{ list = m.efforts }
@@ -724,8 +715,8 @@ namespace desk {
         }
     }
 
-    // The picked agent's model: a menu of its program's (the one it has checked), the program's
-    // own, and Other model…; opened by a failed turn's Pick a model too (`app.model_menu`). A
+    // The picked agent's model: a menu of the model picker's items (the one it has checked) and
+    // Other…; opened by a failed turn's Pick a model too (`app.model_menu`). A
     // change applies from its next turn.
     fn show_model_picker { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
         let lang = ui.lang
@@ -743,23 +734,31 @@ namespace desk {
         ui::end{ &ui, scope = menu }
     }
 
-    // The model menu's items (its picker's, and the settings menu's Model submenu): the program's
-    // own, its models (the one it has checked), Other model…. A change applies from its next turn.
+    // The model menu's items (its picker's, and the settings menu's Model submenu): the model
+    // picker's (model_picker.ctx: Default, the program's models, the agent's model where it isn't
+    // listed), the one it has checked, and Other…, the Other model dialog. A change applies from
+    // its next turn.
     fn add_model_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, a: client::Agent } {
         let lang = ui.lang
         let model: []u8 = list::items{ list = a.model }
-        let mut models = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
-        defer list::free{ list = &models }
-        list_models{ app, server = thread.server, program = a.agent, into = &models } iferr {}
+        let mut items = make_model_items{ heap = app.heap }
+        defer free_model_items{ &items }
+        list_model_items{ &ui, app, server = thread.server, program = a.agent, model, into = &items } iferr {}
         let mut chosen: ?[]u8 = null
-        if ui::add_menu_item{ &ui, label = tr::composer_model_own{ lang }, opts = ui::Opts{ id = "own model", icon = if model.len == 0 { ui::lucide::check } else { null }, .. } } { chosen = "" }
-        for m at i in list::items{ list = models } {
-            let scope = ui::push_key{ &ui, key = @as(u64, i) }
-            if ui::add_menu_item{ &ui, label = m, opts = ui::Opts{ icon = if m == model { ui::lucide::check } else { null }, .. } } { chosen = m }
+        for i in 0..count_model_items{ items } {
+            let m = get_model_id{ items, i }
+            let check: ?ui::Icon = if m == model { ui::lucide::check } else { null }
+            let label = get_model_label{ items, i }
+            if i == 0 {
+                if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "own model", icon = check, .. } } { chosen = m }
+                continue
+            }
+            let scope = ui::push_key{ &ui, key = @as(u64, i - 1) }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = m, icon = check, .. } } { chosen = m }
             ui::end{ &ui, scope }
         }
         ui::add_menu_separator{ &ui }
-        if ui::add_menu_item{ &ui, label = tr::composer_model_other{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, .. } } { open_model_dialog{ &app, thread, agent = a.number, model } }
+        if ui::add_menu_item{ &ui, label = tr::model_other{ lang }, opts = ui::Opts{ id = "other model", icon = ui::lucide::pencil, .. } } { open_model_dialog{ &app, thread, agent = a.number, model } }
         if let m = chosen {
             if m != model {
                 client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = m, effort = null, name = null } iferr {}

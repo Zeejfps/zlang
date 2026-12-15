@@ -40,11 +40,18 @@ click "new role"
 frames 3
 shot ui/out/zultree-dialogs-new-new-role.png
 
-# A plain agent, and a model typed wrong: the line says so in red, and Start is off.
+# The model picker open: Default with Codex's or Claude's own model, the program's models, Other….
 click "plain"
 frames 2
 click "agent model"
-frames 1
+frames 3
+shot ui/out/zultree-dialogs-new-models.png
+
+# Other… (the list's last): the picker is a field for a model by its name, at its size. A model
+# typed wrong: the line says so in red, and Start is off.
+key end
+key enter
+frames 2
 type "gpt 6!"
 frames 2
 shot ui/out/zultree-dialogs-new-bad-model.png
