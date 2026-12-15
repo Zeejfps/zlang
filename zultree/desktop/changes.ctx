@@ -52,6 +52,7 @@ namespace desk {
     // The diff's rows: its head, and its text.
     const DIFF_HEAD: u64 = 1
     const DIFF_TEXT: u64 = 2
+    const NOTE_TEXT: u64 = 1    // a failure note's one text (add_changes_error)
 
     // The panel's own state, kept while the app runs: the changes request its docs are of, the
     // files' diffs read (DiffDoc), the file shown (its place among the changes' files), the file
@@ -65,6 +66,7 @@ namespace desk {
         files: ui::RowCache, keys: list::List(u64, heap::Heap),
         focus_file: bool = false, reveal_file: bool = false, focus_diff: bool = false, jump: i32 = 0,
         asked_for: ThreadRef = ThreadRef{ .. }, server: u32 = 0,
+        note_select: ui::TextSelection = ui::TextSelection{ .. },   // the selection in a failure's note (add_changes_error)
         sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = FILES_WIDTH }, ui::SplitSize::share{ fraction = 1.0 }],
         stacked: [2]ui::SplitSize = [ui::SplitSize::keep{ size = FILES_HEIGHT }, ui::SplitSize::share{ fraction = 1.0 }],
     }
@@ -108,7 +110,11 @@ namespace desk {
             add_changes_note{ &ui, text = if is_cut_off{ app, server = followed.server } { tr::changes_offline{ lang } } else { tr::changes_loading{ lang } }, danger = false }
         } else if not c.have {
             let failed = answer.done and answer.error.len > 0 and answer.request == c.request
-            add_changes_note{ &ui, text = if failed { list::items{ list = answer.error } } else if is_cut_off{ app, server = followed.server } { tr::changes_offline{ lang } } else { tr::changes_loading{ lang } }, danger = failed }
+            if failed {
+                add_changes_error{ &ui, &app, text = list::items{ list = answer.error } }
+            } else {
+                add_changes_note{ &ui, text = if is_cut_off{ app, server = followed.server } { tr::changes_offline{ lang } } else { tr::changes_loading{ lang } }, danger = false }
+            }
         } else if c.count == 0 {
             add_changes_note{ &ui, text = tr::changes_none{ lang }, danger = false }
         } else {
@@ -147,6 +153,25 @@ namespace desk {
         let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
         ui::add_text{ &ui, text, style = ui::TextStyle{ color = if danger { t.danger } else { t.text_muted }, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::end{ &ui, scope = body }
+    }
+
+    // Why the changes couldn't be had, in the danger colour as add_changes_note's, selectable and
+    // copyable (a drag, Ctrl+C, the right button's menu), so it can be pasted elsewhere.
+    fn add_changes_error { mut ui: ui::Ui, mut app: App, text: []u8 } {
+        let t = ui.theme
+        let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
+        let selecting = ui::begin_selection{ &ui, id = "changes note selection", select = &app.changes.note_select, rows = null, opts = ui::SelectOpts{ .. } }
+        ui::add_selectable_text{ &ui, key = NOTE_TEXT, part = 0, text, style = ui::TextStyle{ color = t.danger, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let asked = ui::end_selection{ &ui, select = &app.changes.note_select }
+        ui::end{ &ui, scope = body }
+        let menu = ui::add_selection_menu{ &ui, select = &app.changes.note_select, rows = null, selecting, target = selecting.focus }
+        if asked or menu { ui::copy_selection{ &ui, select = &app.changes.note_select, rows = null, text_of = get_note_text{ text, _ } } }
+    }
+
+    // A failure note's text, for a copy: its one text.
+    fn get_note_text { text: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+        if key == NOTE_TEXT and part == 0 { return text }
+        return null
     }
 
     // The docs and the pick follow the changes: another request's (or other changes) drop the
@@ -584,11 +609,15 @@ namespace desk {
         ui::end{ &ui, scope = rows.scope }
         if app.changes.jump != 0 { ui::set_animating{ &ui } }
         let menu = ui::add_selection_menu{ &ui, select = &doc.select, rows = keys[..count], selecting, target = rows.id }
-        if asked or menu { ui::copy_selection{ &ui, select = &doc.select, rows = keys[..count], text_of = get_diff_text{ path = list::items{ list = f.path }, code = list::items{ list = doc.code }, _ } } }
+        if asked or menu {
+            let failed: []u8 = if let fd = d { if fd.failed { write_diff_failed{ &ui, diff = fd } } else { "" } } else { "" }
+            ui::copy_selection{ &ui, select = &doc.select, rows = keys[..count], text_of = get_diff_text{ path = list::items{ list = f.path }, code = list::items{ list = doc.code }, failed, _ } }
+        }
     }
 
     // The diff's texts by row and part, for a copy: the head's path, the text row's code.
-    fn get_diff_text { path: []u8, code: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+    fn get_diff_text { path: []u8, code: []u8, failed: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+        if key == DIFF_HEAD and part == 1 and failed.len > 0 { return failed }
         if part > 0 { return null }
         if key == DIFF_HEAD { return path }
         if key == DIFF_TEXT { return code }
@@ -653,11 +682,18 @@ namespace desk {
             add_head_note{ &ui, text = tr::changes_no_lines{ lang }, style = muted }
         }
         if diff.failed {
-            ui::write_fmt{ &ui, text = tr::changes_diff_failed{ lang, why = list::items{ list = diff.why }, _ } }
-            let text = ui::take_text{ &ui }
-            add_head_note{ &ui, text, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.85, wrap = true, .. } }
+            // Selectable with the head's path (part 1 of the head's row), so it can be copied.
+            let text = write_diff_failed{ &ui, diff }
+            ui::add_selectable_text{ &ui, key = DIFF_HEAD, part = 1, text, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         }
         ui::end{ &ui, scope = col }
+    }
+
+    // "The diff couldn't be read: why", in the frame's text.
+    fn write_diff_failed { mut ui: ui::Ui, diff: *mut client::Diff } -> []u8 {
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = tr::changes_diff_failed{ lang, why = list::items{ list = diff.why }, _ } }
+        return ui::take_text{ &ui }
     }
 
     fn add_head_note { mut ui: ui::Ui, text: []u8, style: ui::TextStyle } {

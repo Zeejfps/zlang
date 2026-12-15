@@ -1189,7 +1189,7 @@ namespace desk {
         let asked = ui::end_selection{ &ui, select = &doc.select }
         ui::end{ &ui, scope = rows.scope }
         let menu = ui::add_selection_menu{ &ui, select = &doc.select, rows = keys[..], selecting, target = rows.id }
-        if asked or menu { ui::copy_selection{ &ui, select = &doc.select, rows = keys[..], text_of = get_diff_text{ path = "brief.md", code = list::items{ list = doc.code }, _ } } }
+        if asked or menu { ui::copy_selection{ &ui, select = &doc.select, rows = keys[..], text_of = get_diff_text{ path = "brief.md", code = list::items{ list = doc.code }, failed = "", _ } } }
     }
 
     // The diff of the compared brief (`old`) against the current one (`brief`), made again: a line

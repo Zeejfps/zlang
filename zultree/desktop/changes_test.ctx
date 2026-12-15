@@ -684,3 +684,33 @@ fn get_code_offset { ui: ui::Ui } -> ?i32 {
     }
     return null
 }
+
+// The changes couldn't be had: the server's words in the danger colour, selectable: dragged across
+// and Ctrl+C copies them whole.
+#test
+fn a_failure_can_be_selected_and_copied { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_scene{ heap = &h, width = 1200, height = 600 }
+    s.app.demo = false
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 3 }
+    let request = desk::get_client{ app = s.app, server = 0 }.changes.request
+    @require(&t, request != 0)
+    let why: []u8 = "can't diff the turn: fatal: bad object 3f2a1c0"
+    try client::apply{ client = desk::find_client{ app = &s.app, server = 0 }, message = proto::ToClient::reply{ request, error = why, project = null, thread = null, question = null, agent = null, made = null } }
+    step_changes{ &s, &mailbox, &mem, frames = 3 }
+    let at_found = find_drawn{ ui = s.ui, text = why }
+    @require(&t, at_found != null)
+    let at = at_found
+    _ = ui_test::move_pointer{ ui = &s.ui, x = at.x + 1, y = at.y + 4 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    _ = ui_test::push_button{ ui = &s.ui, button = 0, down = true, clicks = 1 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    _ = ui_test::move_pointer{ ui = &s.ui, x = at.x + 900, y = at.y + 4 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    _ = ui_test::push_button{ ui = &s.ui, button = 0, down = false, clicks = 1 }
+    step_changes{ &s, &mailbox, &mem, frames = 1 }
+    press_key{ &s, &mailbox, &mem, key = ui::Key::c, mods = ui::MOD_CTRL }
+    @expect(&t, ui_test::get_clipboard{ d = s.d } == why)
+    @expect(&t, s.d.unclean == 0)
+}
