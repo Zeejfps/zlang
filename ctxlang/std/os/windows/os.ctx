@@ -540,6 +540,81 @@ namespace std {
             return kind_of_attributes{ attributes = info.attributes, tag = info.tag }
         }
 
+        // Whether only its owner may open the file at `path` (fs::is_private): its owner and DACL,
+        // read as SDDL (GetNamedSecurityInfoW, then
+        // ConvertSecurityDescriptorToStringSecurityDescriptorW), as is_private_sddl judges them.
+        fn file_is_private { mut fs: Fs, path: []u8 } -> fs::Error!bool {
+            let mut small: [SMALL_PATH]u16
+            let p = try wide_path{ &fs, path, small = small[..] }
+            defer free_wide{ &fs, wide = p }
+            let mut descriptor: u64 = 0
+            let e = GetNamedSecurityInfoW{ &fs, name = p.ptr, kind = SE_FILE_OBJECT, info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, owner = null, group = null, dacl = null, sacl = null, descriptor = &descriptor }
+            if e != 0 { return failed{ code = e } }
+            defer _ = free_descriptor{ &fs, p = descriptor }
+            let mut text: ?*mut u16 = null
+            let mut size: u32 = 0
+            if ConvertSecurityDescriptorToStringSecurityDescriptorW{ &fs, descriptor, revision = 1, info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, text = &text, size = &size } == 0 {
+                return failed{ code = GetLastError{ &fs } }
+            }
+            let t = text ifnull { return false }
+            defer _ = free_descriptor{ &fs, p = @as(u64, @addr(t)) }
+            let wide = @slice(t, @as(usize, size))
+            // SDDL is ASCII; a longer one than this, of many entries, is no private file's.
+            let mut ascii: [4096]u8
+            let mut n: usize = 0
+            for c in wide {
+                if c == 0 { break }
+                if n == ascii.len { return false }
+                ascii[n] = if c < 128 { @trunc(u8, c) } else { '?' }
+                n = n + 1
+            }
+            return is_private_sddl{ sddl = ascii[..n] }
+        }
+
+        // Whether a file's owner and DACL, as SDDL ("O:owner D:flags(ace)(ace)..."), let only its
+        // owner open it: every entry but a denial ("D", "OD", "XD") names Owner Rights ("OW") or
+        // the owner itself, and the DACL isn't null ("NO_ACCESS_CONTROL").
+        fn is_private_sddl { sddl: []u8 } -> bool {
+            if sddl.len < 2 or sddl[0] != 'O' or sddl[1] != ':' { return false }
+            // The owner runs to the next tag, the letter before the next colon.
+            let mut k: usize = 2
+            while k < sddl.len and sddl[k] != ':' { k = k + 1 }
+            if k == sddl.len or k < 3 { return false }
+            let owner = sddl[2..k - 1]
+            if sddl[k - 1] != 'D' { return false }
+            let dacl = sddl[k + 1..]
+            let mut i: usize = 0
+            while i < dacl.len and dacl[i] != '(' {
+                if dacl[i] == 'N' { return false }       // NO_ACCESS_CONTROL: a null DACL
+                i = i + 1
+            }
+            while i < dacl.len {
+                if dacl[i] != '(' { return false }
+                let mut end = i + 1
+                while end < dacl.len and dacl[end] != ')' { end = end + 1 }
+                if end == dacl.len { return false }
+                let ace = dacl[i + 1..end]
+                // type;flags;rights;object;inherited object;trustee
+                let mut first = 0
+                while first < ace.len and ace[first] != ';' { first = first + 1 }
+                let kind = ace[..first]
+                let mut last = ace.len
+                while last > 0 and ace[last - 1] != ';' { last = last - 1 }
+                let trustee = ace[last..]
+                let denial = kind == "D" or kind == "OD" or kind == "XD"
+                if not denial and trustee != "OW" and trustee != owner { return false }
+                i = end + 1
+            }
+            return true
+        }
+
+        const SE_FILE_OBJECT: i32 = 1
+        const OWNER_SECURITY_INFORMATION: u32 = 1
+        const DACL_SECURITY_INFORMATION: u32 = 4
+        // advapi32's.
+        extern fn GetNamedSecurityInfoW { mut fs: Fs, name: *u16, kind: i32, info: u32, owner: ?*mut u64, group: ?*mut u64, dacl: ?*mut u64, sacl: ?*mut u64, mut descriptor: u64 } -> u32
+        extern fn ConvertSecurityDescriptorToStringSecurityDescriptorW { mut fs: Fs, descriptor: u64, revision: u32, info: u32, mut text: ?*mut u16, size: ?*mut u32 } -> i32
+
         // FILE_ATTRIBUTE_TAG_INFO, GetFileInformationByHandleEx's class for it, and what the
         // handle file_kind and resolve open needs.
         struct AttributeTag { attributes: u32, tag: u32 }

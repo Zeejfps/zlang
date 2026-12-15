@@ -51,7 +51,7 @@ namespace proto_tests {
             "{\"type\":\"change_agent\",\"request\":24,\"thread\":4,\"agent\":2,\"kind\":\"claude\"}",
             "{\"type\":\"change_agent\",\"request\":24,\"thread\":4,\"agent\":1,\"model\":\"opus\",\"effort\":\"high\",\"name\":\"\"}",
             "{\"type\":\"subscribe\",\"thread\":4,\"after\":0}",
-            "{\"type\":\"pair\",\"version\":3,\"code\":\"ABCDE-FGHJK\",\"name\":\"phone\"}",
+            "{\"type\":\"pair\",\"version\":3,\"proof\":\"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG\",\"name\":\"phone\"}",
             "{\"type\":\"new_pair_code\",\"request\":5}",
             "{\"type\":\"changes\",\"request\":12,\"thread\":4,\"turn\":0,\"first\":1000}",
             "{\"type\":\"file_diff\",\"request\":13,\"thread\":4,\"from\":\"a1\",\"to\":\"b2\",\"path\":\"src/new.ctx\",\"old\":\"src/old.ctx\"}",
@@ -94,11 +94,11 @@ namespace proto_tests {
         }
         let to_client: [_][]u8 = [
             "{\"type\":\"welcome\",\"version\":3,\"device\":0}",
-            "{\"type\":\"welcome\",\"version\":19,\"device\":2,\"machine\":\"build box\"}",
-            "{\"type\":\"paired\",\"version\":19,\"device\":2,\"token\":\"0f\",\"machine\":\"zbox\"}",
-            "{\"type\":\"pair_code\",\"request\":5,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000,\"reach\":\"loopback\"}",
-            "{\"type\":\"pair_code\",\"request\":7,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000,\"reach\":\"every\"}",
-            "{\"type\":\"pair_code\",\"request\":6,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000,\"host\":\"100.64.0.7\",\"reach\":\"host\"}",
+            "{\"type\":\"welcome\",\"version\":20,\"device\":2,\"machine\":\"build box\"}",
+            "{\"type\":\"paired\",\"version\":20,\"device\":2,\"token\":\"0f\",\"machine\":\"zbox\",\"proof\":\"0123456789abcdefghijklmnopqrstuvwxyzABCDEFG\"}",
+            "{\"type\":\"pair_code\",\"request\":5,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000,\"reach\":\"loopback\",\"pin\":\"bm90IGEgcmVhbCBmaW5nZXJwcmludCwgYSB0ZXN0J3M\"}",
+            "{\"type\":\"pair_code\",\"request\":7,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000,\"reach\":\"every\",\"pin\":\"bm90IGEgcmVhbCBmaW5nZXJwcmludCwgYSB0ZXN0J3M\"}",
+            "{\"type\":\"pair_code\",\"request\":6,\"code\":\"ABCDE-FGHJK\",\"expires\":1764591000000,\"host\":\"100.64.0.7\",\"reach\":\"host\",\"pin\":\"bm90IGEgcmVhbCBmaW5nZXJwcmludCwgYSB0ZXN0J3M\"}",
             "{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":3}",
             "{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":3}",
             "{\"type\":\"refused\",\"reason\":\"revoked\",\"version\":7}",
@@ -249,14 +249,14 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":19,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":20,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":19,\"code\":\"c\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":20,\"proof\":\"p\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":20}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":21}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":20,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":21,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)
@@ -328,5 +328,28 @@ namespace proto_tests {
         @expect(&t, proto::find_request{ text = "{\"type\":\"subscribe\",\"thread\":9}" } == null)
         @expect(&t, proto::find_request{ text = "{\"request\":99999999999}" } == null)
         @expect(&t, proto::find_request{ text = "" } == null)
+    }
+
+    // Pairing's proofs (proof.ctx) against Python's hashlib and hmac: a code as typed, its key
+    // (PBKDF2-HMAC-SHA256, "zultree pair", 200,000 rounds), a fingerprint's text, and each side's
+    // proof over a certificate's fingerprint and over none (a plain connection).
+    #test
+    fn proofs_are_hmacs_of_the_codes_key { mut t: Test } {
+        let mut buf: [10]u8
+        @expect(&t, proto::read_pair_code{ text = "abcde-fgh23", into = &buf } == "ABCDEFGH23")
+        @expect(&t, proto::read_pair_code{ text = "ABCDE FGH2", into = &buf } == null)
+        @expect(&t, proto::read_pair_code{ text = "ABCDEFGH234", into = &buf } == null)
+        let key = proto::derive_pair_key{ code = "ABCDEFGH23" }
+        @expect(&t, proto::write_fingerprint{ fingerprint = key } == "uRAR7QOhLd20ng0ISwRVtC-Goy8Gh81Eu1_dN9DbFqM")
+        let fingerprint = proto::write_fingerprint{ fingerprint = std::sha256::hash{ bytes = "certificate" } }
+        @expect(&t, fingerprint == "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI")
+        let device = proto::make_device_proof{ key, fingerprint = fingerprint[..] }
+        @expect(&t, device == "KSjQOSG00QUw3U1MU0zckgHKwlxUkRW2KGyunQdOmLI")
+        @expect(&t, proto::make_server_proof{ key, fingerprint = fingerprint[..] } == "RGs8jxsw5oMKgnsXtO5Ma9DfZzML0JkvdWXFXTFdQFQ")
+        @expect(&t, proto::make_device_proof{ key, fingerprint = "" } == "q5gBksaSI2z8aVOU1MDTyr5EQ3PUrAwI3ggoqPWFEDE")
+        @expect(&t, proto::make_server_proof{ key, fingerprint = "" } == "jT8gRxEhw76EP1vDTg3uEqPdSoXIl2w6Ze1V_nNpT-4")
+        @expect(&t, proto::is_proof{ proof = "KSjQOSG00QUw3U1MU0zckgHKwlxUkRW2KGyunQdOmLI", made = device })
+        @expect(&t, not proto::is_proof{ proof = "KSjQOSG00QUw3U1MU0zckgHKwlxUkRW2KGyunQdOmLJ", made = device })
+        @expect(&t, not proto::is_proof{ proof = "KSjQOSG00QUw3U1MU0zckgHKwlxUkRW2KGyunQdOmL", made = device })
     }
 }

@@ -24,9 +24,9 @@ namespace client {
     const POLL_NS: u64 = 100000000
     // The most arguments a start's command has: the program, --data DIR, --port N, and the most
     // of the server's own options `zultree-server start` gives (its SERVER_ARGS_MOST: --claude
-    // and --codex, each with its program and 16 arguments, --idle, 8 --bind's and
-    // --insecure-bind, 2 × (2 + 2 × 16) + 2 + 2 × 8 + 1 = 87), which its tests hold to this.
-    const START_ARGS_MOST: usize = 92
+    // and --codex, each with its program and 16 arguments, --idle and 8 --bind's,
+    // 2 × (2 + 2 × 16) + 2 + 2 × 8 = 86), which its tests hold to this.
+    const START_ARGS_MOST: usize = 91
 
     // Why a start failed, in words: the end of the server's output, or what went wrong.
     struct Why { text: [240]u8, len: usize }

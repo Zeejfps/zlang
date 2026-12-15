@@ -1,0 +1,143 @@
+// The server's certificate (PLAN.md §5.4): a P-256 key and a certificate signed by it, valid
+// for DAYS days, named NAME (it names no host: a device takes it by its fingerprint), in the data
+// folder's DIR as CERTIFICATE and KEY, PEM. The server makes them the first time it starts
+// without them (load_or_make), and serves the certificate on every connection that is
+// encrypted (conn.ctx). One of them there that can't be read or used, or a key others than its
+// owner may open (fs::is_private), stops the server: it makes no new one over it. `zultree-server new-certificate` makes a new pair (make_new).
+//
+// The key is written owner-only (fs::write_private), each file to a new name first (NEW_SUFFIX)
+// and then renamed over the old one, the key first: a stale new file is removed before.
+// Its fingerprint is shown as 43 characters of URL-safe base64 (proto::write_fingerprint).
+
+use std::{Fs, Io, Net, arena, fs, io, tls}
+
+namespace cert {
+    const DIR: []u8 = "tls"
+    const CERTIFICATE: []u8 = "certificate.pem"
+    const KEY: []u8 = "key.pem"
+    const NEW_SUFFIX: []u8 = ".new"
+    const NAME: []u8 = "zultree"
+    // 100 years.
+    const DAYS: u32 = 36525
+    // The most bytes either file is read at.
+    const FILE_MOST: usize = 16384
+
+    // The identity loaded (the caller frees it), its certificate's fingerprint as text, and
+    // whether it was made now.
+    struct Loaded { identity: tls::Identity, fingerprint: [43]u8, made: bool }
+
+    // Only one of the two files is there: `missing` names the other.
+    error half{ missing: []u8 }
+    // The key is there, but others than its owner may open it (fs::is_private).
+    error exposed
+
+    // The data folder's certificate and key, loaded; made first where neither is there.
+    fn load_or_make { mut net: Net, mut fs: Fs, data: []u8 } -> !Loaded {
+        let mut pb: [4096]u8
+        let mut kb: [4096]u8
+        let cert_path = try join_file{ into = pb[..], data, name = CERTIFICATE }
+        let key_path = try join_file{ into = kb[..], data, name = KEY }
+        let mut cert_space: [FILE_MOST]u8
+        let mut cert_heap = arena::new{ buf = cert_space[..] }
+        let mut key_space: [FILE_MOST]u8
+        let mut key_heap = arena::new{ buf = key_space[..] }
+        let cert_read = read_file{ &fs, heap = &cert_heap, path = cert_path }
+        let key_read = read_file{ &fs, heap = &key_heap, path = key_path }
+        let cert_missing = cert_read is err{ error } and is_missing{ error }
+        let key_missing = key_read is err{ error } and is_missing{ error }
+        if cert_missing and key_missing {
+            _ = try make_new{ &net, &fs, data }
+            let loaded = try load{ &net, &fs, data }
+            return Loaded{ identity = loaded.identity, fingerprint = loaded.fingerprint, made = true }
+        }
+        if cert_missing { return half{ missing = CERTIFICATE } }
+        if key_missing { return half{ missing = KEY } }
+        // A key others may open is one others may have: whoever read it can be this server.
+        if not try fs::is_private{ &fs, path = key_path } { return exposed }
+        let chain_pem = try cert_read
+        let key_pem = try key_read
+        return identify{ &net, chain_pem, key_pem, made = false }
+    }
+
+    // The data folder's certificate and key, loaded, both there.
+    fn load { mut net: Net, mut fs: Fs, data: []u8 } -> !Loaded {
+        let mut pb: [4096]u8
+        let mut kb: [4096]u8
+        let mut cert_space: [FILE_MOST]u8
+        let mut cert_heap = arena::new{ buf = cert_space[..] }
+        let mut key_space: [FILE_MOST]u8
+        let mut key_heap = arena::new{ buf = key_space[..] }
+        let chain_pem = try read_file{ &fs, heap = &cert_heap, path = try join_file{ into = pb[..], data, name = CERTIFICATE } }
+        let key_pem = try read_file{ &fs, heap = &key_heap, path = try join_file{ into = kb[..], data, name = KEY } }
+        return identify{ &net, chain_pem, key_pem, made = false }
+    }
+
+    fn identify { mut net: Net, chain_pem: []u8, key_pem: []u8, made: bool } -> !Loaded {
+        let identity = try tls::load_identity{ &net, chain_pem, key_pem }
+        let fingerprint = tls::compute_identity_fingerprint{ &net, identity } iferr err{ error } {
+            tls::free_identity{ &net, identity }
+            return error
+        }
+        return Loaded{ identity, fingerprint = proto::write_fingerprint{ fingerprint }, made }
+    }
+
+    // A new certificate and key in the data folder, over any there (the server of the folder
+    // isn't running: the caller holds its lock): the new certificate's fingerprint.
+    fn make_new { mut net: Net, mut fs: Fs, data: []u8 } -> ![43]u8 {
+        let mut db: [4096]u8
+        try client::make_dirs{ &fs, dir = try data::join{ into = db[..], dir = data, name = DIR } }
+        let mut certificate: [tls::MADE_CERTIFICATE]u8
+        let mut key: [tls::MADE_KEY]u8
+        let made = try tls::make_certificate{ &net, name = NAME, days = DAYS, certificate = certificate[..], key = key[..] }
+        let chain_pem = certificate[..made.certificate]
+        let key_pem = key[..made.key]
+        // Checked as the server will load it, before anything is written.
+        let loaded = try identify{ &net, chain_pem, key_pem, made = true }
+        tls::free_identity{ &net, identity = loaded.identity }
+        try replace{ &fs, data, name = KEY, bytes = key_pem, private = true }
+        try replace{ &fs, data, name = CERTIFICATE, bytes = chain_pem, private = false }
+        return loaded.fingerprint
+    }
+
+    // `bytes` written to the file `name` in the data folder's DIR: to a new name, owner-only
+    // where `private`, then renamed over it.
+    fn replace { mut fs: Fs, data: []u8, name: []u8, bytes: []u8, private: bool } -> ! {
+        let mut pb: [4096]u8
+        let mut nb: [4096]u8
+        let path = try join_file{ into = pb[..], data, name }
+        if path.len + NEW_SUFFIX.len > nb.len { return data::too_long }
+        for c at i in path { nb[i] = c }
+        for c at i in NEW_SUFFIX { nb[path.len + i] = c }
+        let fresh = nb[..path.len + NEW_SUFFIX.len]
+        fs::remove{ &fs, path = fresh } iferr err{ error } { if not (error is fs::not_found) { return error } }
+        if private { _ = try fs::write_private{ &fs, path = fresh, bytes } } else { _ = try fs::write_all{ &fs, path = fresh, bytes } }
+        try fs::rename{ &fs, from = fresh, to = path }
+    }
+
+    // DATA/DIR/name, into `into`.
+    fn join_file { into: []mut u8, data: []u8, name: []u8 } -> ![]u8 from into {
+        let mut db: [4096]u8
+        let dir = try data::join{ into = db[..], dir = data, name = DIR }
+        return data::join{ into, dir, name }
+    }
+
+    // The file at `path`, whole, in `heap` (FILE_MOST bytes: a longer one fails).
+    fn read_file { mut fs: Fs, mut heap: arena::Arena, path: []u8 } -> ![]u8 from heap {
+        return fs::read_all{ &fs, &heap, realloc = arena::alloc, path }
+    }
+
+    fn is_missing { error: error } -> bool { return error is fs::not_found }
+
+    // Why the certificate stopped the server, said.
+    fn say_failure { mut io: Io, data: []u8, error: error } {
+        if error is exposed {
+            io::eprint_fmt{ &io, text = @fmt("zultree-server: the server's key, {}/{}/{}, can be opened by others than you, who may have it and be this server: make a new pair with `zultree-server new-certificate`, which writes the key so only you can open it; every paired device then pairs again\n", data, DIR, KEY) }
+            return
+        }
+        if error is half{ missing } {
+            io::eprint_fmt{ &io, text = @fmt("zultree-server: the server's certificate in {}/{} has no {}: it makes no new one over what is there; `zultree-server new-certificate` makes a new pair, and every paired device then pairs again\n", data, DIR, missing) }
+            return
+        }
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't use the server's certificate in {}/{}: {}: it makes no new one over it; `zultree-server new-certificate` makes a new pair, and every paired device then pairs again\n", data, DIR, error) }
+    }
+}

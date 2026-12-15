@@ -9,15 +9,18 @@
 //   zultree-server devices [--data DIR] [--port N] [--bind ADDR]...
 //   zultree-server revoke DEVICE [--data DIR] [--port N] [--bind ADDR]...
 //   zultree-server service install|uninstall|status [--data DIR] [--port N] [--bind ADDR]...
-//                  [--insecure-bind] [--dry-run]
+//                  [--dry-run]
+//   zultree-server new-certificate [--data DIR]
 //
 // DIR is the data folder (§4.7): %LOCALAPPDATA%\zultree on Windows, ~/.local/share/zultree
 // elsewhere, unless it is given. Only one server uses a data folder at a time: one started on a
 // folder another uses ends at once, with exit code 3 (service::LOCKED_EXIT). The server listens
 // on each ADDR given, an IP address without a port (an IPv6 one in brackets), on port N (7421
-// unless it is given): on 127.0.0.1 where none is. It listens on loopback and Tailscale's
-// addresses as they are given, and on any other only with --insecure-bind, warning of each
-// (bind.ctx). It takes WebSocket connections (conn.ctx), and the zultree tools' MCP requests at
+// unless it is given): on 127.0.0.1 where none is, and on 127.0.0.1 too where none given is
+// loopback or every address of a family (bind.ctx). A connection to an address that isn't
+// loopback is encrypted, TLS with the server's certificate, which it makes in DIR/tls the first
+// time (cert.ctx, PLAN.md §5.4). --insecure-bind is taken and does nothing (it says so). It
+// takes WebSocket connections (conn.ctx), and the zultree tools' MCP requests at
 // /mcp (mcp.ctx), which each agent is given with a token of its own, at the address a program on
 // this machine reaches it through (bind::find_local). A client on this machine connects with the
 // token in DIR/token, which the server makes the first time; another device pairs first
@@ -44,22 +47,24 @@
 //
 // `pair` asks the server running on DIR and port N for a code another device pairs with, and
 // shows it, with a link and the link's QR code. HOST is where the device reaches the server,
-// for the link: unless it is given, the first ADDR that is neither a loopback address nor every
-// address (a Tailscale one), else the address the commands reach the server through (through a
-// tunnel, give the tunnel's end). A link on an address that is neither loopback nor Tailscale's
-// is warned of. These commands send the local token only to this machine's addresses
+// for the link: unless it is given, where the server says a device reaches it (pair.ctx). The
+// link carries the server's certificate's fingerprint. These commands send the local token only
+// to this machine's addresses
 // (client::is_own_address). `devices`
 // lists the paired devices, and `revoke` removes one, DEVICE its number or its name: through
 // the server running on DIR and port N, which closes its connections at once, or in DIR itself
 // where no server runs.
 //
 // `service` installs, uninstalls or describes the service that starts the server, on DIR, port N
-// and the ADDRs given (and with --insecure-bind where it is given), at each login (service.ctx);
-// --dry-run says what install or uninstall would do, and does nothing.
+// and the ADDRs given, at each login (service.ctx); --dry-run says what install or uninstall
+// would do, and does nothing.
+//
+// `new-certificate` makes the server a new certificate and key in DIR/tls, while no server uses
+// DIR (cert.ctx): every paired device must then pair again.
 
-use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, arena, fixed, fs, heap, io, mem, net, proc, random, slice, stop, sync, task, thread, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Stop, Threads, arena, fixed, fs, heap, io, mem, net, proc, random, slice, stop, sync, task, thread, tls, utf8}
 
-const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--bind ADDR]... [--insecure-bind] [--claude PROGRAM] [--claude-arg ARG]... [--codex PROGRAM] [--codex-arg ARG]... [--idle SECONDS]\n       zultree-server start [the same options]\n       zultree-server stop [--data DIR] [--port N] [--bind ADDR]...\n       zultree-server pair [--data DIR] [--port N] [--bind ADDR]... [--host HOST]\n       zultree-server devices [--data DIR] [--port N] [--bind ADDR]...\n       zultree-server revoke DEVICE [--data DIR] [--port N] [--bind ADDR]...\n       zultree-server service install|uninstall|status [--data DIR] [--port N] [--bind ADDR]... [--insecure-bind] [--dry-run]\n"
+const USAGE: []u8 = "usage: zultree-server [--data DIR] [--port N] [--bind ADDR]... [--insecure-bind] [--claude PROGRAM] [--claude-arg ARG]... [--codex PROGRAM] [--codex-arg ARG]... [--idle SECONDS]\n       zultree-server start [the same options]\n       zultree-server stop [--data DIR] [--port N] [--bind ADDR]...\n       zultree-server pair [--data DIR] [--port N] [--bind ADDR]... [--host HOST]\n       zultree-server devices [--data DIR] [--port N] [--bind ADDR]...\n       zultree-server revoke DEVICE [--data DIR] [--port N] [--bind ADDR]...\n       zultree-server service install|uninstall|status [--data DIR] [--port N] [--bind ADDR]... [--dry-run]\n       zultree-server new-certificate [--data DIR]\n"
 const PORT: u16 = 7421
 // How long running turns get to stop when the system asks the server to stop: Windows ends a
 // program 5 seconds after it asks.
@@ -70,45 +75,44 @@ const STOP_WAIT_NS: u64 = 15000000000
 const ARGS_MOST: usize = 16
 // The most of the server's own options `start` gives the server it starts (write_server_args):
 // --claude and --codex, each with its program and ARGS_MOST --claude-arg or --codex-arg; --idle;
-// each --bind; --insecure-bind. And that server's whole command: its program, --data DIR and
-// --port N before them, which client::START_ARGS_MOST holds (bind_test.ctx checks it does).
-const SERVER_ARGS_MOST: usize = 2 * (2 + 2 * ARGS_MOST) + 2 + 2 * bind::MOST + 1
+// each --bind. And that server's whole command: its program, --data DIR and --port N before
+// them, which client::START_ARGS_MOST holds (bind_test.ctx checks it does).
+const SERVER_ARGS_MOST: usize = 2 * (2 + 2 * ARGS_MOST) + 2 + 2 * bind::MOST
 const START_COMMAND_MOST: usize = 5 + SERVER_ARGS_MOST
 
 // An agent's command: its program, then the arguments given for it.
 struct Command { argv: [17][]u8, len: usize }
 
 // What the command line asks for.
-enum Action: u8 { serve, start, stop, pair, devices, revoke, service }
+enum Action: u8 { serve, start, stop, pair, devices, revoke, service, new_certificate }
 
 // The options. `binds` are the addresses the server listens on (127.0.0.1 where no --bind is
-// given), and `bind_args` the --bind's as given. For `start`, which gives the server it starts
+// given, and added where none given is loopback or every address: bind::needs_loopback), and
+// `bind_args` the --bind's as given. `insecure`: --insecure-bind was given, which does nothing. For `start`, which gives the server it starts
 // the server's own options (write_server_args): whether --claude and --codex were given, and
 // --idle's value as given.
 struct Options {
     action: Action, service: service::Action, device: []u8, dry_run: bool,
     data: ?[]u8, port: u16, claude: Command, codex: Command, host: ?[]u8, idle_ns: u64,
-    binds: [8]net::Ip, binds_len: usize, bind_args: [8][]u8, bind_args_len: usize, insecure: bool,
+    binds: [9]net::Ip, binds_len: usize, bind_args: [8][]u8, bind_args_len: usize, insecure: bool,
     claude_given: bool, codex_given: bool, idle_arg: ?[]u8,
 }
 
 error bad_usage{ why: []u8 }
-// An address to listen on that needs --insecure-bind, without it.
-error needs_insecure{ ip: net::Ip }
 
 fn parse_options { args: Args } -> !Options {
     let mut o = Options{
         action = Action::serve, service = service::Action::status, device = "", dry_run = false,
         data = null, port = PORT, claude = Command{ argv = [""; 17], len = 1 }, codex = Command{ argv = [""; 17], len = 1 }, host = null, idle_ns = agent::IDLE_NS,
-        binds = [net::LOOPBACK_V4; 8], binds_len = 0, bind_args = [""; 8], bind_args_len = 0, insecure = false,
+        binds = [net::LOOPBACK_V4; 9], binds_len = 0, bind_args = [""; 8], bind_args_len = 0, insecure = false,
         claude_given = false, codex_given = false, idle_arg = null,
     }
     o.claude.argv[0] = "claude"
     o.codex.argv[0] = "codex"
     let mut i: usize = 0
     if args.len > 0 {
-        let verbs: [6][]u8 = ["start", "stop", "pair", "devices", "revoke", "service"]
-        let actions: [6]Action = [Action::start, Action::stop, Action::pair, Action::devices, Action::revoke, Action::service]
+        let verbs: [7][]u8 = ["start", "stop", "pair", "devices", "revoke", "service", "new-certificate"]
+        let actions: [7]Action = [Action::start, Action::stop, Action::pair, Action::devices, Action::revoke, Action::service, Action::new_certificate]
         for v at k in verbs {
             if slice::eq_bytes{ a = args[0], b = v } {
                 o.action = actions[k]
@@ -146,6 +150,8 @@ fn parse_options { args: Args } -> !Options {
         let has_value = i + 1 < args.len
         if not has_value { return bad_usage{ why = "unknown option, or one without its value" } }
         let v = args[i + 1]
+        // new-certificate takes the data folder alone.
+        if o.action == Action::new_certificate and not slice::eq_bytes{ a, b = "--data" } { return bad_usage{ why = "new-certificate takes --data alone" } }
         if slice::eq_bytes{ a, b = "--data" } {
             o.data = v
         } else if slice::eq_bytes{ a, b = "--port" } {
@@ -178,16 +184,10 @@ fn parse_options { args: Args } -> !Options {
     }
     if o.port == 0 and o.action != Action::serve { return bad_usage{ why = "--port 0 is for running a server only" } }
     o.bind_args_len = o.binds_len
-    if o.binds_len == 0 {
-        o.binds[0] = net::LOOPBACK_V4
-        o.binds_len = 1
-    }
-    // Where it listens, or the service has it listen: loopback and Tailscale's addresses, any
-    // other only with --insecure-bind.
-    if serving or o.action == Action::service {
-        for ip in o.binds[..o.binds_len] {
-            if not o.insecure and not bind::is_allowed{ ip } { return needs_insecure{ ip } }
-        }
+    // 127.0.0.1 where none given is loopback or every address, for this machine's programs.
+    if bind::needs_loopback{ ips = o.binds[..o.binds_len] } {
+        o.binds[o.binds_len] = net::LOOPBACK_V4
+        o.binds_len = o.binds_len + 1
     }
     return o
 }
@@ -208,17 +208,9 @@ fn find_local_address { options: Options } -> net::Address {
     return net::Address{ ip = bind::find_local{ ips = options.binds[..options.binds_len] }, port = options.port }
 }
 
-// A warning on standard error for each address the server listens on that only --insecure-bind
-// lets it, and for one in 100.64.0.0/10, which is taken as Tailscale's by its range alone.
+// A note on standard error where --insecure-bind was given: it does nothing now.
 fn warn_binds { mut io: Io, options: Options } {
-    for ip in options.binds[..options.binds_len] {
-        match bind::find_risk{ ip } {
-            none => {}
-            shared_range => { io::eprint_fmt{ &io, text = @fmt("zultree-server: warning: {} is taken as a Tailscale address by its range, 100.64.0.0/10, which carrier-grade NAT uses too: where this machine has it from its ISP or another network rather than Tailscale, others on that network may connect, unencrypted, kept out by the tokens alone\n", bind::push_bind{ ip, _ }) } }
-            every => { io::eprint_fmt{ &io, text = @fmt("zultree-server: warning: --insecure-bind: listening on {}, every address of this machine: whatever reaches it may connect, unencrypted, kept out by the tokens alone\n", bind::push_bind{ ip, _ }) } }
-            other => { io::eprint_fmt{ &io, text = @fmt("zultree-server: warning: --insecure-bind: listening on {}, an address that is neither this machine's own (loopback) nor a Tailscale one: whatever reaches it may connect, unencrypted, kept out by the tokens alone\n", bind::push_bind{ ip, _ }) } }
-        }
-    }
+    if options.insecure { io::eprint_fmt{ &io, text = @fmt("zultree-server: note: --insecure-bind does nothing: a connection to an address that isn't loopback is encrypted (TLS) whatever is given\n") } }
 }
 
 fn add_arg { mut command: Command, arg: []u8, why: []u8 } -> ! {
@@ -229,8 +221,7 @@ fn add_arg { mut command: Command, arg: []u8, why: []u8 } -> ! {
 
 // The server's own options of `options`, which `start` gives the server it starts, into `into`
 // (SERVER_ARGS_MOST of them at most): how many. Each once, as the server took them: --claude and
-// --codex where they were given, with their arguments in order, --idle, the --bind's in order,
-// --insecure-bind.
+// --codex where they were given, with their arguments in order, --idle, the --bind's in order.
 fn write_server_args { options: Options, into: []mut []u8 } -> usize {
     let mut n: usize = 0
     let commands: [2]Command = [options.claude, options.codex]
@@ -259,17 +250,12 @@ fn write_server_args { options: Options, into: []mut []u8 } -> usize {
         into[n + 1] = text
         n = n + 2
     }
-    if options.insecure {
-        into[n] = "--insecure-bind"
-        n = n + 1
-    }
     return n
 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut clock: Clock, mut random: Random, mut stop: Stop, args: Args } -> i32 {
     let options = parse_options{ args } iferr err{ error } {
         if error is bad_usage{ why } { io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", why) } }
-        if error is needs_insecure{ ip } { io::eprint_fmt{ &io, text = @fmt("zultree-server: --bind {} is neither this machine's own address (loopback) nor a Tailscale one: listening there needs --insecure-bind\n", bind::push_bind{ ip, _ }) } }
         io::eprint_fmt{ &io, text = @fmt("{}", USAGE) }
         return 2
     }
@@ -297,6 +283,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mu
         devices => devices_command{ &io, &fs, &mem, &net, &threads, &random, dir, options },
         revoke => revoke_command{ &io, &fs, &mem, &net, &threads, &random, dir, options },
         service => service_command{ &io, &fs, &mem, &proc, &net, &threads, &random, dir, options },
+        new_certificate => new_certificate_command{ &io, &fs, &net, dir },
     }
 }
 
@@ -323,6 +310,20 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read or make the token in {}: {}\n", dir, error) }
         return 1
     }
+    // The certificate a connection to an address that isn't loopback is encrypted with (cert.ctx):
+    // made the first time; one there that can't be used stops the server.
+    let loaded = cert::load_or_make{ &net, &fs, data = dir } iferr err{ error } {
+        cert::say_failure{ &io, data = dir, error }
+        return 1
+    }
+    let config = tls::make_server_config{ &net, options = tls::ServerOptions{ identity = loaded.identity, .. } } iferr err{ error } {
+        tls::free_identity{ &net, identity = loaded.identity }
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't use the certificate in {}/{}: {}\n", dir, cert::DIR, error) }
+        return 1
+    }
+    tls::free_identity{ &net, identity = loaded.identity }
+    defer tls::free_server_config{ &net, config }
+    let fingerprint = loaded.fingerprint
     let mut h = heap::new{ &mem }
     // Where agents' tokens for the zultree tools, and their sessions' ids, come from (mcp.ctx).
     let mut value = hub::new{ heap = &h }
@@ -339,7 +340,7 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
     if migrated > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the todo lists of {} project{} were made one list each: each old file is kept as todos.json.v1\n", migrated, if migrated == 1 { "" } else { "s" }) } }
     let lost = sync::with{ guarded = &hub, run = role::count_damaged{ _ } }
     if lost > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the roles of {} project{} couldn't all be read: each file is kept as roles.json.bad\n", lost, if lost == 1 { "" } else { "s" }) } }
-    let mut listeners: [8]net::Listener
+    let mut listeners: [9]net::Listener
     let listen = options.binds[..options.binds_len]
     let n = listen.len
     let mut failed = net::Address{ ip = listen[0], port = options.port }
@@ -348,6 +349,9 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
         return 1
     }
     io::println_fmt{ &io, text = @fmt("zultree-server: data folder {}, listening on {}", dir, push_urls{ ips = listen, port, _ }) }
+    // The fingerprint on the second line, right after where it listens; then that it was made.
+    io::println_fmt{ &io, text = @fmt("zultree-server: its certificate's fingerprint, which pairing links carry: {}", fingerprint[..]) }
+    if loaded.made { io::println_fmt{ &io, text = @fmt("zultree-server: made the server's certificate, {}/{}/{}", dir, cert::DIR, cert::CERTIFICATE) } }
     io::flush{ &io }      // for whoever reads the line from a pipe, as the end-to-end test does
 
     let claude = options.claude
@@ -367,7 +371,7 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
     // The machine's name, which a welcome tells clients (a client names a server by it).
     let mut machine_buf: [128]u8
     let machine = client::read_machine_name{ &proc, &fs, into = machine_buf[..] }
-    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listeners = listeners[..n], server = conn::Server{ data = dir, token = token[..], machine, listen, .. }, programs }
+    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listeners = listeners[..n], server = conn::Server{ data = dir, token = token[..], machine, listen, tls = config, fingerprint = fingerprint[..], .. }, programs }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
         return 1
@@ -378,7 +382,7 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
 // A listener on each of `ips` into `listeners`, all on `port`, or where it is 0 on the port the
 // system picks for the first: that port. Where one fails, or the system won't say the port it
 // picked, it fails, with the address in `failed`, and those made are closed.
-fn listen_all { mut net: Net, ips: []net::Ip, port: u16, mut listeners: [8]net::Listener, mut failed: net::Address } -> !u16 {
+fn listen_all { mut net: Net, ips: []net::Ip, port: u16, mut listeners: [9]net::Listener, mut failed: net::Address } -> !u16 {
     let mut p = port
     for ip at i in ips {
         let address = net::Address{ ip, port = p }
@@ -403,7 +407,7 @@ fn listen_all { mut net: Net, ips: []net::Ip, port: u16, mut listeners: [8]net::
 
 // Why a listen on `address` failed, said.
 fn say_listen_failure { mut io: Io, address: net::Address, error: error } {
-    let tailnet = bind::is_allowed{ ip = address.ip } and not net::is_loopback{ ip = address.ip }
+    let tailnet = bind::is_tailscale{ ip = address.ip }
     let why: []u8 = if error is net::address_unavailable and tailnet {
         ": no network interface of this machine has that address: is Tailscale up?"
     } else if error is net::address_unavailable {
@@ -420,9 +424,10 @@ fn close_listeners { mut net: Net, listeners: []net::Listener } {
     for listener in listeners { net::close_listener{ &net, listener } }
 }
 
-// `ws://ADDRESS/` for each of `ips` on `port`, joined with `, `.
+// `ws://ADDRESS/` for each of `ips` on `port` that is loopback, `wss://ADDRESS/` for the others
+// (encrypted, conn::is_encrypted), joined with `, `.
 fn push_urls(E: error) { put: std::fmt::Put(E), ips: []net::Ip, port: u16 } -> E! {
-    for ip at i in ips { try @fmt(put, "{}ws://{}/", if i > 0 { ", " } else { "" }, net::push_address{ address = net::Address{ ip, port }, _ }) }
+    for ip at i in ips { try @fmt(put, "{}{}://{}/", if i > 0 { ", " } else { "" }, if net::is_loopback{ ip } { "ws" } else { "wss" }, net::push_address{ address = net::Address{ ip, port }, _ }) }
 }
 
 // Runs the agents, the pools' keeping task (pool.ctx) and the connections on `listeners`, which
@@ -471,7 +476,9 @@ fn take_stop_reason { mut value: hub::Hub } -> !stop::Reason { return value.stop
 
 // `zultree-server start`: a server with the same options, on its own (client::start_server).
 // A server of the data folder already running counts as started only where it answers on each
-// address asked for; one that answers on some of them only listens elsewhere, and is refused.
+// address asked for; one that answers on some of them only listens elsewhere, and is refused. It
+// is asked through the loopback addresses (find_answering, with the local token); at an address
+// that isn't loopback, which is encrypted, a connection taken counts as its answer.
 fn start_command { mut io: Io, mut fs: Fs, mut proc: Proc, mut net: Net, mut threads: Threads, mut random: Random, dir: []u8, options: Options } -> i32 {
     let address = find_local_address{ options }
     let ips = options.binds[..options.binds_len]
@@ -479,7 +486,8 @@ fn start_command { mut io: Io, mut fs: Fs, mut proc: Proc, mut net: Net, mut thr
     let mut missing: ?net::Ip = null
     for ip in ips {
         let at = net::Address{ ip = bind::find_reachable{ ip }, port = options.port }
-        if client::find_answering{ &net, &threads, &random, &fs, data = dir, address = at } is ours { running = running + 1 } else if missing == null { missing = ip }
+        let answers = if net::is_loopback{ ip = at.ip } { client::find_answering{ &net, &threads, &random, &fs, data = dir, address = at } is ours } else { client::answers{ &net, address = at } }
+        if answers { running = running + 1 } else if missing == null { missing = ip }
     }
     if running == ips.len {
         io::println_fmt{ &io, text = @fmt("zultree-server: the server of {} runs already, on {}", dir, push_urls{ ips, port = options.port, _ }) }
@@ -696,6 +704,25 @@ fn revoke_listed { mut io: Io, mut fs: Fs, mut mem: Mem, mut net: Net, mut threa
     return true
 }
 
+// `zultree-server new-certificate`: a new certificate and key for the server of `dir`, made only
+// while no server uses the folder (its lock, data::open), which stays held while they are made.
+fn new_certificate_command { mut io: Io, mut fs: Fs, mut net: Net, dir: []u8 } -> i32 {
+    let lock = data::open{ &fs, dir } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't use the data folder {}: {}\n", dir, error) }
+        return 1
+    } ifnull {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: the server of {} is running: stop it first (`zultree-server stop`)\n", dir) }
+        return 1
+    }
+    defer _ = fs::close{ &fs, file = lock } iferr {}
+    let fingerprint = cert::make_new{ &net, &fs, data = dir } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: can't make a new certificate in {}/{}: {}\n", dir, cert::DIR, error) }
+        return 1
+    }
+    io::println_fmt{ &io, text = @fmt("zultree-server: made a new certificate in {}/{}, its fingerprint {}\nEvery paired device must pair again: its server's certificate has changed.", dir, cert::DIR, fingerprint[..]) }
+    return 0
+}
+
 // `zultree-server service install | uninstall | status` (service.ctx).
 fn service_command { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, mut threads: Threads, mut random: Random, dir: []u8, options: Options } -> i32 {
     let os = proc::os{ &proc }
@@ -709,7 +736,6 @@ fn service_command { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut n
     let mut h = heap::new{ &mem }
     let mut at = find_where{ &io, &proc, heap = &h, os, exe, data = dir, port } ifnull { return 1 }
     at.binds = options.bind_args[..options.bind_args_len]
-    at.insecure = options.insecure
     let run_it: service::Run = service::run_command{ &proc, &fs, _ }
     match options.service {
         status => {
@@ -738,7 +764,7 @@ fn service_command { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut n
                 return 1
             }
             let address = find_local_address{ options }
-            let mut probes: [16]net::Address
+            let mut probes: [PROBES_MOST]net::Address
             let k = list_install_probes{ found = installed, address, ips = options.binds[..options.binds_len], port = options.port, into = probes[..] }
             let answering = find_install_answering{ &net, &threads, &random, &fs, data = dir, probes = probes[..k] }
             let plan = service::plan_install{ os, at, heap = &h } iferr err{ error } {
@@ -812,25 +838,41 @@ fn service_command { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut n
     }
 }
 
-// Where install looks for the data folder's server, into `into` (16 at most): how many. First
-// `address`, where the new service's server is reached; then each of `ips` on `port`, where it
-// will listen; then each address the installed service (`found`) has its server listen on, on
-// its port (127.0.0.1 where it gives none). Every address of a family is looked for at its
-// loopback address; none twice.
+// The most addresses install looks at: each of the new service's and the installed one's, the
+// 127.0.0.1 a server without loopback adds among them (bind::needs_loopback).
+const PROBES_MOST: usize = 2 * (bind::MOST + 1)
+
+// Where install looks for the data folder's server, into `into` (PROBES_MOST at most): how many.
+// Only loopback addresses, which take the local token plain; an address that isn't loopback is
+// encrypted, and a server there is reached at the loopback address it listens on too. First
+// `address`, where the new service's server is reached; then each of `ips` on `port` that is
+// loopback or every address, where it will listen; then the same of the addresses the installed
+// service (`found`) has its server listen on, on its port, with the 127.0.0.1 such a server adds
+// where none is loopback (127.0.0.1 alone where it gives none). Every address of a family is
+// looked for at its loopback address; none twice.
 fn list_install_probes { found: service::Found, address: net::Address, ips: []net::Ip, port: u16, into: []mut net::Address } -> usize {
     let mut n: usize = 0
     n = add_probe{ into, n, address }
-    for ip in ips { n = add_probe{ into, n, address = net::Address{ ip = bind::find_reachable{ ip }, port } } }
+    n = add_loopback_probes{ into, n, ips, port }
     if not found.installed { return n }
-    let mut given: [8]net::Ip
-    let mut g = service::find_binds{ args = found.args, into = given[..] }
-    if g == 0 {
-        given[0] = net::LOOPBACK_V4
-        g = 1
+    let mut given: [9]net::Ip
+    let mut g = service::find_binds{ args = found.args, into = given[..bind::MOST] }
+    if bind::needs_loopback{ ips = given[..g] } {
+        given[g] = net::LOOPBACK_V4
+        g = g + 1
     }
     let at_port = service::find_port{ args = found.args, fallback = port }
-    for ip in given[..g] { n = add_probe{ into, n, address = net::Address{ ip = bind::find_reachable{ ip }, port = at_port } } }
-    return n
+    return add_loopback_probes{ into, n, ips = given[..g], port = at_port }
+}
+
+// Each of `ips` that is loopback or every address, at its loopback address on `port`.
+fn add_loopback_probes { into: []mut net::Address, n: usize, ips: []net::Ip, port: u16 } -> usize {
+    let mut k = n
+    for ip in ips {
+        let at = bind::find_reachable{ ip }
+        if net::is_loopback{ ip = at } { k = add_probe{ into, n = k, address = net::Address{ ip = at, port } } }
+    }
+    return k
 }
 
 fn add_probe { into: []mut net::Address, n: usize, address: net::Address } -> usize {

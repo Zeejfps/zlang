@@ -27,12 +27,12 @@ namespace devices_tests {
         let mut value = hub::new{ heap = &h }
         let phone = try pair::add_device{ &value, name = "phone", token = PHONE, added = 1 }
         // The hello's connection is in the hub when welcome_token returns: no window for a revoke.
-        let joined = try conn::welcome_token{ &threads, &value, &fs, &mem, data, token = PHONE[..], local = LOCAL, now = 2 } ifnull {
+        let joined = try conn::welcome_token{ &threads, &value, &fs, &mem, data, token = PHONE[..], local = LOCAL, local_ok = true, now = 2 } ifnull {
             @expect(&t, false)
             return
         }
         @expect(&t, joined.device == phone and conn::has_conn{ value, conn = joined.conn })
-        let local = try conn::welcome_token{ &threads, &value, &fs, &mem, data, token = LOCAL, local = LOCAL, now = 2 } ifnull {
+        let local = try conn::welcome_token{ &threads, &value, &fs, &mem, data, token = LOCAL, local = LOCAL, local_ok = true, now = 2 } ifnull {
             @expect(&t, false)
             return
         }

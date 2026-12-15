@@ -2,7 +2,8 @@
 // link's waits between tries, doubling from 1 s up to 30 s, cut short when asked; a pairing link
 // or code read; and a link's task (run_slot) on its jobs, with a fake server: a pairing that gets
 // this device's token and the server's machine, then the link connecting with that token; a code
-// turned down; a server that doesn't answer in time; the protocol's other version.
+// turned down; a server that doesn't answer in time; the protocol's other version; a server
+// whose `paired` doesn't prove it knows the code, whose token isn't kept.
 
 use std::{Fs, Mem, Net, Proc, Test, Threads, alloc, heap, http, net, slice, sync, task, utf8, websocket}
 
@@ -97,6 +98,9 @@ namespace links_tests {
         @expect(&t, c.address == "" and c.code == "abcde-fghjk")
         let d = client::read_pair_link{ text = "zultree://10.0.0.5:7421/devices" }
         @expect(&t, d.address == "10.0.0.5:7421" and d.code == "")
+        // The code ends where the pin begins.
+        let e = client::read_pair_link{ text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" }
+        @expect(&t, e.address == "100.64.0.7:7421" and e.code == "ABCDE-FGHJK")
     }
 
     // ---- a link's task on its jobs, with a fake server
@@ -104,11 +108,16 @@ namespace links_tests {
     const CODE: []u8 = "ABCDE-FGHJK"
     const GIVEN: []u8 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
-    // A server that pairs CODE, giving GIVEN, and welcomes a hello with GIVEN, naming its machine
-    // "fakebox"; a wrong code it refuses after a second, as the server does. `version`: the
-    // protocol it says it speaks (another: every first message refused so); `mute`: it takes
-    // connections and never answers.
-    fn serve_pairing { mut net: Net, mut threads: Threads, listener: net::Listener, version: u32, mute: bool } -> ! {
+    // A server that pairs a device's proof of CODE (over no fingerprint: plain), giving GIVEN with
+    // its own proof, and welcomes a hello with GIVEN, naming its machine "fakebox"; a wrong proof
+    // it refuses after a second, as the server does. `version`: the protocol it says it speaks
+    // (another: every first message refused so); `mute`: it takes connections and never answers;
+    // `liar`: its `paired` carries a proof made with another key.
+    fn serve_pairing { mut net: Net, mut threads: Threads, listener: net::Listener, version: u32, mute: bool, liar: bool } -> ! {
+        let mut cb: [10]u8
+        let key = proto::derive_pair_key{ code = proto::read_pair_code{ text = CODE, into = &cb } ifnull [0; 10] }
+        let device = proto::make_device_proof{ key, fingerprint = "" }
+        let server = proto::make_server_proof{ key = if liar { [9; 32] } else { key }, fingerprint = "" }
         while true {
             let socket = try net::accept{ &net, listener }
             defer net::close{ &net, socket }
@@ -120,11 +129,11 @@ namespace links_tests {
             let mut fields: [100]http::Header
             let mut headers = fields[..]
             let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
-            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_pairing{ &threads, version, _ } } iferr {}
+            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_pairing{ &threads, version, device = device[..], server = server[..], _ } } iferr {}
         }
     }
 
-    fn answer_pairing { mut threads: Threads, version: u32, mut net: Net, exchange: http::Exchange } -> ! {
+    fn answer_pairing { mut threads: Threads, version: u32, device: []u8, server: []u8, mut net: Net, exchange: http::Exchange } -> ! {
         let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
         let mut into: [4096]u8
         let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
@@ -136,8 +145,9 @@ namespace links_tests {
         if version != proto::VERSION {
             try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"wrong_version\",\"version\":{}}}", version) }
         } else if has_part{ text = said, part = "\"type\":\"pair\"" } {
-            if has_part{ text = said, part = CODE } and has_part{ text = said, part = "\"name\":\"my laptop\"" } {
-                try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"paired\",\"version\":{},\"device\":4,\"token\":\"{}\",\"machine\":\"fakebox\"}}", version, GIVEN) }
+            // The code itself never comes: its proof does.
+            if has_part{ text = said, part = device } and not has_part{ text = said, part = CODE } and has_part{ text = said, part = "\"name\":\"my laptop\"" } {
+                try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"paired\",\"version\":{},\"device\":4,\"token\":\"{}\",\"machine\":\"fakebox\",\"proof\":\"{}\"}}", version, GIVEN, server) }
             } else {
                 std::thread::sleep{ &threads, nanoseconds = 1000000000 }
                 try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"wrong_code\",\"version\":{}}}", version) }
@@ -197,7 +207,7 @@ namespace links_tests {
         defer net::close_listener{ &net, listener }
         let address = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = serve_pairing{ &net, &threads, listener, version = proto::VERSION, mute = false, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = serve_pairing{ &net, &threads, listener, version = proto::VERSION, mute = false, liar = false, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut slot: task::Task(!)
@@ -242,7 +252,7 @@ namespace links_tests {
         defer net::close_listener{ &net, listener = mute }
         let quiet = try net::listener_address{ &net, listener = mute }
         let mut silent: task::Task(!)
-        try task::start_concurrent{ &threads, task = &silent, run = serve_pairing{ &net, &threads, listener = mute, version = proto::VERSION, mute = true, _ } }
+        try task::start_concurrent{ &threads, task = &silent, run = serve_pairing{ &net, &threads, listener = mute, version = proto::VERSION, mute = true, liar = false, _ } }
         defer _ = task::cancel{ &threads, task = &silent }
         _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = quiet, code = CODE, within_ns = 500000000 } }
         let p = try wait_pairing{ &threads, &mailbox, link = 0 }
@@ -258,11 +268,23 @@ namespace links_tests {
         defer net::close_listener{ &net, listener = old }
         let at = try net::listener_address{ &net, listener = old }
         let mut aged: task::Task(!)
-        try task::start_concurrent{ &threads, task = &aged, run = serve_pairing{ &net, &threads, listener = old, version = proto::VERSION - 1, mute = false, _ } }
+        try task::start_concurrent{ &threads, task = &aged, run = serve_pairing{ &net, &threads, listener = old, version = proto::VERSION - 1, mute = false, liar = false, _ } }
         defer _ = task::cancel{ &threads, task = &aged }
         _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = at, code = CODE, within_ns = 5000000000 } }
         let r = try wait_pairing{ &threads, &mailbox, link = 0 }
         @expect(&t, r.failure == client::PairFailure::version and r.version == proto::VERSION - 1)
+
+        // A server that doesn't prove it knows the code: its token isn't kept.
+        let lying = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener = lying }
+        let liar_at = try net::listener_address{ &net, listener = lying }
+        let mut liar: task::Task(!)
+        try task::start_concurrent{ &threads, task = &liar, run = serve_pairing{ &net, &threads, listener = lying, version = proto::VERSION, mute = false, liar = true, _ } }
+        defer _ = task::cancel{ &threads, task = &liar }
+        _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = liar_at, code = CODE, within_ns = 10000000000 } }
+        let u = try wait_pairing{ &threads, &mailbox, link = 0 }
+        @expect(&t, u.failure == client::PairFailure::unproven and u.token_len == 0 and u.device == 0)
+        @expect(&t, u.why[..u.why_len] == "the server didn't prove it knows the code: nothing was kept")
     }
 }
 

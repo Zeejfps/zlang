@@ -221,24 +221,32 @@ namespace websocket_tests {
     // receiver and sharing its sender, while a task of its own pushes events, sharing the sender.
     fn serve_socket { mut threads: Threads, mut mem: Mem, mode: Mode, events: u32, limit: usize, mut report: Report, mut net: Net, exchange: http::Exchange, protocol: []u8 } -> ! {
         let mut socket = try websocket::accept{ &net, &threads, exchange, protocol }
+        return echo_and_push{ &threads, &mem, mode, events, limit, &report, &net, receiver = &socket.receiver, sender = &socket.sender }
+    }
+
+    // serve_socket's receiving and pushing, the socket's receiver and sender as places of their
+    // own: a task sharing a sender while its owner receives on the same socket local is refused
+    // by the task check, which takes a sender's place, kept in itself by every send (`&into
+    // sender`), as a read of the whole local once a Sender can hold a pointer (a TLS stream's).
+    fn echo_and_push { mut threads: Threads, mut mem: Mem, mode: Mode, events: u32, limit: usize, mut report: Report, mut net: Net, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
         let into = mem::pages{ &mem, size = @max(limit, 1) } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
         let mut pusher: task::Task(!)
-        try task::start_concurrent{ &threads, task = &pusher, run = push_events{ &net, &threads, sender = &socket.sender, count = events, _ } }
+        try task::start_concurrent{ &threads, task = &pusher, run = push_events{ &net, &threads, &sender, count = events, _ } }
         while true {
-            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..limit] }
+            let message = try websocket::receive{ &net, &threads, &receiver, &sender, into = into[..limit] }
             match message {
                 text{ text } => {
                     report.messages = report.messages + 1
                     if mode == Mode::close_first and text.bytes == "close please" {
-                        try websocket::close{ &net, &threads, sender = &socket.sender, code = 4000, reason = utf8::from_literal{ "server bye" } }
+                        try websocket::close{ &net, &threads, &sender, code = 4000, reason = utf8::from_literal{ "server bye" } }
                     } else {
-                        try websocket::send_text{ &net, &threads, sender = &socket.sender, text }
+                        try websocket::send_text{ &net, &threads, &sender, text }
                     }
                 }
                 binary{ bytes } => {
                     report.messages = report.messages + 1
-                    try websocket::send_binary{ &net, &threads, sender = &socket.sender, bytes }
+                    try websocket::send_binary{ &net, &threads, &sender, bytes }
                 }
                 close{ code, reason } => {
                     report.close = code

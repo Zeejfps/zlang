@@ -355,14 +355,16 @@ namespace launch_tests {
         // Asked again before it came: the first's answer is no longer the code's.
         let second = try client::ask_pair_code{ client = &c, &mailbox, &mem }
         _ = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"pair_code\",\"request\":1,\"code\":\"AAAAA-AAAAA\",\"expires\":5,\"reach\":\"loopback\"}" }
+        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"pair_code\",\"request\":1,\"code\":\"AAAAA-AAAAA\",\"expires\":5,\"reach\":\"loopback\",\"pin\":\"p\"}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         @expect(&t, not c.pair_code.done and c.pair_code.request == second)
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"pair_code\",\"request\":2,\"code\":\"ABCDE-FGHJK\",\"expires\":600000,\"host\":\"100.64.0.7\",\"reach\":\"host\"}" }
+        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"pair_code\",\"request\":2,\"code\":\"ABCDE-FGHJK\",\"expires\":600000,\"host\":\"100.64.0.7\",\"reach\":\"host\",\"pin\":\"A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI\"}" }
         _ = try client::take_inbox{ client = &c, &mem, &mailbox }
         let code: []u8 = list::items{ list = c.pair_code.code }
         let host: []u8 = list::items{ list = c.pair_code.host }
+        let pin: []u8 = list::items{ list = c.pair_code.pin }
         @expect(&t, c.pair_code.done and code == "ABCDE-FGHJK" and host == "100.64.0.7" and c.pair_code.expires == 600000 and c.pair_code.reach == proto::PairReach::host)
+        @expect(&t, pin == "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI")
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::pair_code }.done)
         // A paired device's ask is refused: the answer says why.
         _ = try client::ask_pair_code{ client = &c, &mailbox, &mem }

@@ -1,13 +1,18 @@
 // Pairing a second device for real (PLAN.md §5.2, M7 step 6): the real zultree-server, as a
 // process, on a data folder of the test's own; `zultree-server pair` asked for a code, its link
-// read as the Add a server dialog reads it (client::read_pair_link); a link's task (run_slot)
-// given the pairing, as the dialog gives it, turned down with a wrong code, then given this
-// device's token, its device's number and the server's machine's name; the link then connecting
-// with that token, welcomed as that device, which the server lists by the name it paired with.
+// read as the Add a server dialog reads it (client::read_pair_link), its pin the fingerprint of
+// the certificate the server made in the data folder, which it says as it starts; a link's task
+// (run_slot) given the pairing, as the dialog gives it, turned down with a wrong code, then
+// given this device's token, its device's number and the server's machine's name, the proofs
+// made over no fingerprint (a plain connection, on loopback); the link then connecting with
+// that token, welcomed as that device, which the server lists by the name it paired with. And
+// the server's certificate (PLAN.md §5.4): one that can't be used stops the server, which says
+// why and makes none over it; `new-certificate` refuses while the server runs, then makes a new
+// one and says every paired device must pair again.
 //
 // zultree/server/build.ctx describes this program (e2e); it needs no git.
 
-use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, heap, list, net, proc, sync, task, test, utf8}
+use std::{Clock, Fs, Mem, Net, Proc, Random, Test, Threads, arena, fs, heap, list, net, proc, sync, task, test, tls, utf8}
 
 namespace pairing_e2e_tests {
     error no_link
@@ -94,6 +99,17 @@ namespace pairing_e2e_tests {
         @require(&t, link.address.len > 0 and link.code.len == 11)
         let at = try net::parse_address{ text = link.address }
         @expect(&t, at.port == address.port)
+        // Its pin: the fingerprint of the certificate in the data folder, as text.
+        let mut pb: [4096]u8
+        let mut pf = std::fixed::new{ buf = pb[..] }
+        let mut path = utf8::builder{ realloc = std::fixed::alloc, heap = &pf }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/tls/certificate.pem", data) }
+        let mut space: [16384]u8
+        let mut ph = arena::new{ buf = space[..] }
+        let pem = try fs::read_all{ &fs, heap = &ph, realloc = arena::alloc, path = utf8::view{ b = path }.bytes }
+        let pin = proto::write_fingerprint{ fingerprint = try tls::compute_fingerprint_pem{ pem } }
+        let mark: []u8 = "&pin="
+        @expect(&t, text.len > mark.len + pin.len and text[text.len - pin.len - mark.len..text.len - pin.len] == mark and text[text.len - pin.len..] == pin[..])
 
         let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
         let mut slot: task::Task(!)
@@ -130,4 +146,142 @@ namespace pairing_e2e_tests {
     }
 
     fn is_connected { c: client::Client } -> bool { return c.state == client::State::connected }
+
+    // ---- the server's certificate
+
+    // `zultree-server ARGS...`: its exit code, and what it wrote to standard output and error,
+    // into `out` and `err`, each a 16 KiB buffer: how many bytes of each.
+    struct Ran { code: i32, out: usize, err: usize }
+
+    fn run_server { mut proc: Proc, argv: [][]u8, out: []mut u8, err: []mut u8 } -> !Ran {
+        let mut child = try proc::spawn{ &proc, argv, options = proc::Options{ stdout = proc::Stdio::pipe, stderr = proc::Stdio::pipe, .. } }
+        let o = child.stdout ifnull { return no_link }
+        let e = child.stderr ifnull { return no_link }
+        let n = client::read_pipe{ &proc, pipe = o, into = out, at = 0 }
+        let m = client::read_pipe{ &proc, pipe = e, into = err, at = 0 }
+        return Ran{ code = try proc::wait{ &proc, &child }, out = n, err = m }
+    }
+
+    fn has_part { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    #test
+    fn an_unusable_certificate_stops_the_server { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try e2e_tests::path_in{ &t, b = &db, name = "e2e_bad_certificate_data" }
+        e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &tb, text = @fmt("{}/tls", data) }
+        try client::make_dirs{ &fs, dir = utf8::view{ b = tb }.bytes }
+        let mut cb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &cb, text = @fmt("{}/tls/certificate.pem", data) }
+        let cert_path = utf8::view{ b = cb }.bytes
+        _ = try fs::write_all{ &fs, path = cert_path, bytes = "not a certificate" }
+        let mut out: [16384]u8
+        let mut err: [16384]u8
+        let argv: [5][]u8 = [server, "--data", data, "--port", "0"]
+        let r = try run_server{ &proc, argv = argv[..], out = out[..], err = err[..] }
+        @expect(&t, r.code == 1)
+        @expect(&t, has_part{ text = err[..r.err], part = "certificate" } and has_part{ text = err[..r.err], part = "new-certificate" })
+        @expect(&t, try fs::size{ &fs, path = cert_path } == 17)
+    }
+
+    #test
+    fn new_certificate_refuses_while_the_server_runs { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try e2e_tests::path_in{ &t, b = &db, name = "e2e_new_certificate_data" }
+        e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        let argv: [5][]u8 = [server, "--data", data, "--port", "0"]
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+        let out = child.stdout ifnull {
+            _ = proc::kill{ &proc, child } iferr {}
+            return no_link
+        }
+        let mut line: [4096]u8
+        _ = e2e_tests::read_address{ &proc, out, into = line[..] } iferr err{ error } {
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+            return error
+        }
+        let mut said: [16384]u8
+        let mut err: [16384]u8
+        let renew: [4][]u8 = [server, "new-certificate", "--data", data]
+        let running = run_server{ &proc, argv = renew[..], out = said[..], err = err[..] }
+        _ = proc::kill{ &proc, child } iferr {}
+        _ = proc::wait{ &proc, &child } iferr {}
+        let refused = try running
+        @expect(&t, refused.code == 1 and has_part{ text = err[..refused.err], part = "is running" })
+        let made = try run_server{ &proc, argv = renew[..], out = said[..], err = err[..] }
+        @expect(&t, made.code == 0 and has_part{ text = said[..made.out], part = "Every paired device must pair again" })
+    }
+
+    // The first `lines` lines the program writes on `out`, into `into`: how many bytes.
+    fn read_lines { mut proc: Proc, out: proc::Pipe, lines: usize, into: []mut u8 } -> !usize {
+        let mut n: usize = 0
+        let mut seen: usize = 0
+        while seen < lines and n < into.len {
+            let got = try proc::read{ &proc, pipe = out, into = into[n..] }
+            if got == 0 { break }
+            for c in into[n..n + got] { if c == '\n' { seen = seen + 1 } }
+            n = n + got
+        }
+        return n
+    }
+
+    // The line numbered `k` (from 0) of `text`.
+    fn find_line { text: []u8, k: usize } -> []u8 from text {
+        let mut start: usize = 0
+        let mut at: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            if at == k { return text[start..i] }
+            at = at + 1
+            start = i + 1
+        }
+        return text[start..]
+    }
+
+    // Started on a folder of its own (where it makes the certificate) and again: its first line
+    // says where it listens, its second the fingerprint; that it made the certificate comes after
+    // (before, it took the second line on a fresh folder).
+    #test
+    fn the_fingerprint_follows_the_addresses { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let server = test::program{ &t, name = "zultree-server" } ifnull {
+            test::skip{ &t, why = "run through ctxc test zultree/server, which builds the server" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try e2e_tests::path_in{ &t, b = &db, name = "e2e_fingerprint_line_data" }
+        e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        defer e2e_tests::remove_tree{ &fs, &mem, dir = data }
+        let argv: [5][]u8 = [server, "--data", data, "--port", "0"]
+        for fresh in [true, false] {
+            let mut child = try proc::spawn{ &proc, argv = argv[..], options = proc::Options{ stdout = proc::Stdio::pipe, group = true, die_with_parent = true, .. } }
+            let mut said: [8192]u8
+            let mut n: usize = 0
+            if let out = child.stdout { n = read_lines{ &proc, out, lines = if fresh { 3 } else { 2 }, into = said[..] } iferr { 0 } }
+            _ = proc::kill{ &proc, child } iferr {}
+            _ = proc::wait{ &proc, &child } iferr {}
+            let text: []u8 = said[..n]
+            @expect(&t, has_part{ text = find_line{ text, k = 0 }, part = "listening on ws://127.0.0.1:" })
+            @expect(&t, has_part{ text = find_line{ text, k = 1 }, part = "fingerprint" })
+            @expect(&t, has_part{ text = find_line{ text, k = 2 }, part = "made the server's certificate" } == fresh)
+        }
+    }
 }

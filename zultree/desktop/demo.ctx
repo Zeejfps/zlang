@@ -1029,7 +1029,7 @@ namespace desk {
         match p.asked {
             devices => { try send_demo_devices{ &app, request = p.request } }
             pair_code => {
-                try client::apply{ client = c, message = proto::ToClient::pair_code{ request = p.request, code = "K7Q2M-ZP4XR", expires = app.now + 581000, host = "100.64.0.7", reach = proto::PairReach::host } }
+                try client::apply{ client = c, message = proto::ToClient::pair_code{ request = p.request, code = "K7Q2M-ZP4XR", expires = app.now + 581000, host = "100.64.0.7", reach = proto::PairReach::host, pin = "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" } }
                 app.demo_code_frames = 1
             }
             else => {

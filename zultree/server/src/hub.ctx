@@ -236,8 +236,9 @@ namespace hub {
     // (milliseconds since 1970; 0: never since it paired).
     struct Device { id: u32, name: []mut u8, token: [64]u8, added: u64, seen: u64 = 0 }
 
-    // A code a device may pair with, until `expires` (milliseconds since 1970).
-    struct PairCode { code: [10]u8, expires: u64 }
+    // A code a device may pair with, until `expires` (milliseconds since 1970), by its key
+    // (proto::derive_pair_key): the proofs are made with it, and the code itself isn't kept.
+    struct PairCode { key: [32]u8, expires: u64 }
 
     // The projects, the threads, the paired devices and the codes to pair with, from a heap that
     // lives as long as the hub, and the next project's, thread's and device's ids. The zultree

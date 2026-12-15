@@ -121,6 +121,7 @@ namespace std {
         }
         fn dir_close { mut fs: Fs, mut dir: Dir } { _ = unsupported{ what = "files" } }
         fn file_kind { mut fs: Fs, path: []u8 } -> fs::Error!fs::Kind { return try no_files(fs::Kind){} }
+        fn file_is_private { mut fs: Fs, path: []u8 } -> fs::Error!bool { return try no_files(bool){} }
         fn resolve { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!usize { return try no_files(usize){} }
 
         fn is_absolute { path: []u8 } -> bool {

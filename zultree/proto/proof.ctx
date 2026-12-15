@@ -1,0 +1,76 @@
+// Pairing's proofs (PLAN.md §5.4, protocol 20): a device and the server each show that they know
+// the pairing code without sending it. The code is made into a key (derive_pair_key); the device's
+// `pair` carries its proof, and the server's `paired` its own, each an HMAC of that key over the
+// side's word and the fingerprint of the certificate the device sees (empty over a plain
+// connection). A fingerprint, and a proof, are written as 43 characters of URL-safe base64 without
+// padding, and the HMAC is made over the fingerprint's text: `device ` or `server `, then those
+// 43 characters, or nothing more.
+
+use std::{base64, sha256}
+
+namespace proto {
+    // A code's key: PBKDF2-HMAC-SHA256 of the code with this salt and this many rounds.
+    const PAIR_SALT: []u8 = "zultree pair"
+    const PAIR_ROUNDS: u32 = 200000
+    // A code's letters and digits, without its dash.
+    const PAIR_CODE_LEN: usize = 10
+    // A fingerprint's text, and a proof's.
+    const FINGERPRINT_LEN: usize = 43
+    const PROOF_LEN: usize = 43
+
+    // A code as typed, without its dashes and spaces and in capitals, into `into`: null where
+    // that isn't PAIR_CODE_LEN characters.
+    fn read_pair_code { text: []u8, mut into: [10]u8 } -> ?[10]u8 {
+        let mut n: usize = 0
+        for c in text {
+            if c == '-' or c == ' ' { continue }
+            if n == PAIR_CODE_LEN { return null }
+            into[n] = if c is 'a'..='z' { c - 'a' + 'A' } else { c }
+            n = n + 1
+        }
+        if n != PAIR_CODE_LEN { return null }
+        return into
+    }
+
+    // The key of `code`, its ten letters and digits in capitals (read_pair_code's): about 230 ms
+    // of work, so never under a lock others wait on.
+    fn derive_pair_key { code: [10]u8 } -> [32]u8 {
+        let mut key: [32]u8
+        sha256::derive_pbkdf2{ password = code[..], salt = PAIR_SALT, rounds = PAIR_ROUNDS, into = key[..] }
+        return key
+    }
+
+    // A certificate's SHA-256 as its text.
+    fn write_fingerprint { fingerprint: [32]u8 } -> [43]u8 {
+        return write_digest{ digest = fingerprint }
+    }
+
+    // The device's proof of the code whose key is `key`, seeing the certificate whose fingerprint's
+    // text is `fingerprint` (empty over a plain connection).
+    fn make_device_proof { key: [32]u8, fingerprint: []u8 } -> [43]u8 {
+        return make_proof{ key, side = "device ", fingerprint }
+    }
+
+    // The server's proof, as the device's is made.
+    fn make_server_proof { key: [32]u8, fingerprint: []u8 } -> [43]u8 {
+        return make_proof{ key, side = "server ", fingerprint }
+    }
+
+    // Whether `proof`, as sent, is `made`, compared in a time that depends on their lengths alone.
+    fn is_proof { proof: []u8, made: [43]u8 } -> bool {
+        return sha256::equal_secret{ a = proof, b = made[..] }
+    }
+
+    fn make_proof { key: [32]u8, side: []u8, fingerprint: []u8 } -> [43]u8 {
+        let mut hmac = sha256::new_hmac{ key = key[..] }
+        sha256::update_hmac{ &hmac, bytes = side }
+        sha256::update_hmac{ &hmac, bytes = fingerprint }
+        return write_digest{ digest = sha256::finish_hmac{ hmac } }
+    }
+
+    fn write_digest { digest: [32]u8 } -> [43]u8 {
+        let mut text: [43]u8
+        _ = base64::encode{ bytes = digest[..], into = text[..], alphabet = base64::Alphabet::url, pad = false }
+        return text
+    }
+}

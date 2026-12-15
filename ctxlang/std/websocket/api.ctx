@@ -116,13 +116,13 @@ namespace std {
         const CLOSE_WAIT_NS: u64 = 2000000000
 
         fn is_handshake { request: http::Incoming } -> bool
-        fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> error(net::Error, http::malformed, http::head_too_large, handshake_refused)!Socket from exchange
-        fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> error(net::Error, http::malformed, http::head_too_large, http::too_many_headers, http::unsupported_version, http::unsupported_coding, http::ended_early, handshake_refused, bad_handshake)!Socket from buffer
-        fn receive { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender &into sender, into: []mut u8 } -> error(net::Error, http::ended_early, protocol, invalid_text, message_too_large, closed)!Message from into
-        fn send_text { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, text: utf8::String } -> error(net::Error, closed)!
-        fn send_binary { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(net::Error, closed)!
-        fn send_fragment { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, kind: Kind, bytes: []u8, last: bool } -> error(net::Error, closed)!
-        fn send_ping { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(net::Error, closed)!
-        fn close { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, code: u16, reason: utf8::String } -> error(net::Error, closed)!
+        fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> error(tls::Error, http::malformed, http::head_too_large, handshake_refused)!Socket from exchange
+        fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> error(tls::Error, http::malformed, http::head_too_large, http::too_many_headers, http::unsupported_version, http::unsupported_coding, http::ended_early, handshake_refused, bad_handshake)!Socket from buffer and stream
+        fn receive { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender &into sender, into: []mut u8 } -> error(tls::Error, http::ended_early, protocol, invalid_text, message_too_large, closed)!Message from into
+        fn send_text { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, text: utf8::String } -> error(tls::Error, closed)!
+        fn send_binary { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(tls::Error, closed)!
+        fn send_fragment { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, kind: Kind, bytes: []u8, last: bool } -> error(tls::Error, closed)!
+        fn send_ping { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(tls::Error, closed)!
+        fn close { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, code: u16, reason: utf8::String } -> error(tls::Error, closed)!
     }
 }

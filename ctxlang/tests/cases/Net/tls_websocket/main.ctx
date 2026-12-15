@@ -1,0 +1,162 @@
+use std::{Io, Net, Random, Threads, http, io, net, slice, task, tls, utf8, websocket}
+
+// A connection of the server's: TLS first, then HTTP over it (http::Stream::secure): a WebSocket
+// that echoes what it is sent until the client's Close, or "hello over TLS" for any other request,
+// with Connection: close, which ends the connection after a linger (close_notify, then the
+// client's). What the handshake or the connection failed with is returned.
+fn serve_one { mut net: Net, mut threads: Threads, listener: net::Listener, config: tls::ServerConfig } -> ! {
+    let socket = try net::accept{ &net, listener }
+    defer net::close{ &net, socket }
+    let mut tb: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_server{ &net, &stream, socket, config, buffer = tb[..] }
+    let shared: *mut tls::Stream = &stream
+    let mut buffer: [16384]u8
+    let mut fields: [100]http::Header
+    let mut headers = fields[..]
+    let mut conn = http::open{ stream = http::Stream::secure{ tls = shared }, buffer = buffer[..] }
+    _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, _ } } iferr err{ error } {
+        tls::free{ &net, stream = shared }
+        return error
+    }
+    tls::close{ &net, stream = shared } iferr {}
+}
+
+fn answer { mut threads: Threads, mut net: Net, exchange: http::Exchange } -> ! {
+    if not websocket::is_handshake{ request = exchange.request } {
+        // /kept keeps the connection for another request.
+        let kept = exchange.request.target == "/kept"
+        return http::send_response{ &net, conn = exchange.conn, status = 200, headers = [], body = http::Body::bytes{ bytes = "hello over TLS\n" }, close = not kept }
+    }
+    let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+    let mut into: [262144]u8
+    while true {
+        match try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] } {
+            text{ text } => { try websocket::send_text{ &net, &threads, sender = &socket.sender, text } }
+            binary{ bytes } => { try websocket::send_binary{ &net, &threads, sender = &socket.sender, bytes } }
+            close => { return }
+        }
+    }
+}
+
+// A WebSocket client over TLS, pinning the server's certificate: a text message and 200 KiB of
+// binary (many records) echoed, then the closing handshake.
+fn talk { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, at: net::Address, config: tls::ClientConfig } -> ! {
+    let socket = try net::connect{ &net, address = at }
+    defer net::close{ &net, socket }
+    let mut tb: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_client{ &net, &stream, socket, config, host = "127.0.0.1", buffer = tb[..] }
+    let shared: *mut tls::Stream = &stream
+    defer tls::free{ &net, stream = shared }
+    let mut buffer: [16384]u8
+    let mut ws = try websocket::connect{ &net, &threads, &random, stream = http::Stream::secure{ tls = shared }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+    try websocket::send_text{ &net, &threads, sender = &ws.sender, text = utf8::from_literal{ "ping" } }
+    let mut into: [262144]u8
+    let first = try websocket::receive{ &net, &threads, receiver = &ws.receiver, sender = &ws.sender, into = into[..] }
+    if first is text{ text } { io::print_fmt{ &io, text = @fmt("wss: echoed {}\n", text.bytes) } }
+    let mut big: [204800]u8
+    for &b at i in big { b = @trunc(u8, i * 7) }
+    try websocket::send_binary{ &net, &threads, sender = &ws.sender, bytes = big[..] }
+    let second = try websocket::receive{ &net, &threads, receiver = &ws.receiver, sender = &ws.sender, into = into[..] }
+    if second is binary{ bytes } { io::print_fmt{ &io, text = @fmt("wss: {} bytes echoed whole: {}\n", bytes.len, slice::eq_bytes{ a = bytes, b = big[..] }) } }
+    try websocket::close{ &net, &threads, sender = &ws.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } }
+    let last = try websocket::receive{ &net, &threads, receiver = &ws.receiver, sender = &ws.sender, into = into[..] }
+    if last is close{ code } { io::print_fmt{ &io, text = @fmt("wss: closed, {}\n", code) } }
+}
+
+// A request that isn't a WebSocket's: the response, read until the server's close_notify.
+fn fetch { mut io: Io, mut net: Net, at: net::Address, config: tls::ClientConfig } -> ! {
+    let socket = try net::connect{ &net, address = at }
+    defer net::close{ &net, socket }
+    let mut tb: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_client{ &net, &stream, socket, config, host = "127.0.0.1", buffer = tb[..] }
+    _ = tls::write{ &net, &stream, bytes = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" } iferr err{ error } {
+        tls::free{ &net, &stream }
+        return error
+    }
+    let mut got: [4096]u8
+    let mut n: usize = 0
+    while n < got.len {
+        let k = tls::read{ &net, &stream, into = got[n..] } iferr err{ error } {
+            tls::free{ &net, &stream }
+            return error
+        }
+        if k == 0 { break }
+        n = n + k
+    }
+    tls::close{ &net, &stream } iferr {}
+    let text: []u8 = got[..n]
+    let mut line_end: usize = 0
+    while line_end < text.len and text[line_end] != '\r' { line_end = line_end + 1 }
+    let ends_hello = n >= 15 and text[n - 15..] == "hello over TLS\n"
+    io::print_fmt{ &io, text = @fmt("https: {}, its body: {}, then close_notify\n", text[..line_end], ends_hello) }
+}
+
+// A request on a connection kept alive, then the client leaves without close_notify: the
+// response read, the session freed and the socket closed.
+fn leave { mut io: Io, mut net: Net, at: net::Address, config: tls::ClientConfig } -> ! {
+    let socket = try net::connect{ &net, address = at }
+    defer net::close{ &net, socket }
+    let mut tb: [36864]u8
+    let mut stream: tls::Stream
+    try tls::begin_client{ &net, &stream, socket, config, host = "127.0.0.1", buffer = tb[..] }
+    defer tls::free{ &net, &stream }
+    _ = try tls::write{ &net, &stream, bytes = "GET /kept HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" }
+    let mut got: [4096]u8
+    let mut n: usize = 0
+    while n < got.len {
+        n = n + try tls::read{ &net, &stream, into = got[n..] }
+        let text: []u8 = got[..n]
+        if n >= 15 and text[n - 15..] == "hello over TLS\n" { break }
+    }
+    io::print_fmt{ &io, text = @fmt("kept alive: answered, left without close_notify\n") }
+}
+
+// A WebSocket client without TLS, at the TLS server: its handshake fails, and so does the
+// server's.
+fn plain_client { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, at: net::Address } -> ! {
+    let socket = try net::connect{ &net, address = at }
+    defer net::close{ &net, socket }
+    let mut buffer: [16384]u8
+    let mut ws = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+}
+
+// Runs `client` against one serve_one, and says how each ended.
+fn both { mut io: Io, mut net: Net, mut threads: Threads, what: []u8, listener: net::Listener, server: tls::ServerConfig, run: &fn{} -> ! } -> i32 {
+    let mut serving: task::Task(!)
+    task::start_concurrent{ &threads, task = &serving, run = serve_one{ &net, &threads, listener, config = server, _ } } iferr { return 10 }
+    let r = run{}
+    match r {
+        ok => {}
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}: failed: {}\n", what, error) } }
+    }
+    task::wait{ &threads, task = &serving } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: its server: {}\n", what, error) }
+        return 0
+    }
+    io::print_fmt{ &io, text = @fmt("{}: its server: done\n", what) }
+    return 0
+}
+
+fn main { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random } -> i32 {
+    let mut cb: [1024]u8
+    let mut kb: [512]u8
+    let made = tls::make_certificate{ &net, name = "test", days = 1, certificate = cb[..], key = kb[..] } iferr { return 1 }
+    let identity = tls::load_identity{ &net, chain_pem = cb[..made.certificate], key_pem = kb[..made.key] } iferr { return 2 }
+    let pin = tls::compute_identity_fingerprint{ &net, identity } iferr { return 2 }
+    let server = tls::make_server_config{ &net, options = tls::ServerOptions{ identity, .. } } iferr { return 3 }
+    defer tls::free_server_config{ &net, config = server }
+    tls::free_identity{ &net, identity }
+    let client = tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, .. } } iferr { return 4 }
+    defer tls::free_client_config{ &net, config = client }
+    let listener = net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 } iferr { return 5 }
+    defer net::close_listener{ &net, listener }
+    let at = net::listener_address{ &net, listener } iferr { return 5 }
+    _ = both{ &io, &net, &threads, what = "wss", listener, server, run = talk{ &io, &net, &threads, &random, at, config = client, _ } }
+    _ = both{ &io, &net, &threads, what = "https", listener, server, run = fetch{ &io, &net, at, config = client, _ } }
+    _ = both{ &io, &net, &threads, what = "a client that leaves", listener, server, run = leave{ &io, &net, at, config = client, _ } }
+    _ = both{ &io, &net, &threads, what = "ws at a TLS server", listener, server, run = plain_client{ &io, &net, &threads, &random, at, _ } }
+    return 0
+}

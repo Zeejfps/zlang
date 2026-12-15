@@ -395,6 +395,17 @@ namespace std {
             return kind_of_mode{ mode = @as(u32, mode) }
         }
 
+        // Whether the file at `path` itself is a regular file that only its owner may open
+        // (fs::is_private): its mode's group and other bits are all clear.
+        fn file_is_private { mut fs: Fs, path: []u8 } -> fs::Error!bool {
+            let mut buf: [4096]u8
+            let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
+            let mode = sys::lstat_mode{ &fs, path = p }
+            if mode < 0 { return failed{ code = sys::errno{ &fs }.* } }
+            let m = @as(u32, mode)
+            return (m & 0xF000) == 0x8000 and (m & 63) == 0
+        }
+
         // The kind of S_IFMT's bits of a mode, the same on Linux and macOS.
         fn kind_of_mode { mode: u32 } -> fs::Kind {
             let t = mode & 0xF000

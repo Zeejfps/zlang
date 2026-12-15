@@ -1,0 +1,377 @@
+// The server's encryption (PLAN.md §5.4; cert.ctx, conn.ctx): its certificate made once in the
+// data folder, its key owner-only, and kept; one there that can't be used, or whose key others
+// may open, refused, with nothing made over it; a new one made only while no server holds the folder. A server that encrypts its
+// loopback connections, as a test's must (tests never listen beyond loopback): a client pinning
+// its certificate asks for a code, whose answer carries the pin, pairs with its proof over the
+// certificate's fingerprint, checks the server's, and says hello with its token; a proof made
+// over another fingerprint (a machine in the middle's certificate) or over none is refused; a
+// client pinning another certificate refuses the server's; a plain WebSocket at the encrypted
+// address fails; a handshake that never comes is closed after its time, no longer counted; and
+// the zultree tools answer over TLS.
+
+use std::{Fs, Io, Mem, Net, Proc, Random, Test, Threads, Clock, alloc, arena, fixed, fs, heap, http, mem, net, proc, sync, task, thread, tls, utf8, websocket}
+
+namespace server_tls_tests {
+    const SECOND: u64 = 1000000000
+
+    fn make_data { mut t: Test, mut fs: Fs, mut mem: Mem, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
+        let data = try slot_tests::path_in{ &t, &b, name }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        try client::make_dirs{ &fs, dir = data }
+        return data
+    }
+
+    // DATA/tls/name, into `into`.
+    fn tls_file { into: []mut u8, data: []u8, name: []u8 } -> ![]u8 from into {
+        return cert::join_file{ into, data, name }
+    }
+
+    error tool_failed{ code: i32 }
+
+    // Whether only the file's owner may open it: on Windows its DACL is one entry, full access
+    // for Owner Rights (icacls); elsewhere its permissions are 0600 (stat: GNU's `-c %a` on
+    // Linux, BSD's `-f %Lp` on macOS). A tool that fails is tool_failed.
+    fn is_private { mut proc: Proc, path: []u8 } -> !bool {
+        let os = proc::os{ &proc }
+        let windows = os == std::Os::windows
+        let icacls: [2][]u8 = ["icacls", path]
+        let gnu: [4][]u8 = ["stat", "-c", "%a", path]
+        let bsd: [4][]u8 = ["stat", "-f", "%Lp", path]
+        let argv: [][]u8 = if windows { icacls[..] } else if os == std::Os::macos { bsd[..] } else { gnu[..] }
+        let mut child = try proc::spawn{ &proc, argv, options = proc::Options{ stdout = proc::Stdio::pipe, .. } }
+        let out = child.stdout ifnull { return false }
+        let mut said: [4096]u8
+        let n = client::read_pipe{ &proc, pipe = out, into = said[..], at = 0 }
+        let code = try proc::wait{ &proc, &child }
+        if code != 0 { return tool_failed{ code } }
+        let text: []u8 = said[..n]
+        if not windows { return n >= 3 and text[..3] == "600" }
+        // The first line is the path and the first entry; each other entry is a line of its own
+        // that starts with spaces, then a blank line and a summary.
+        let mut entries: usize = 0
+        let mut owner = false
+        let mut at: usize = 0
+        let mut first = true
+        while at < n {
+            let mut end = at
+            while end < n and text[end] != '\n' { end = end + 1 }
+            let mut line = text[at..end]
+            if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
+            if first {
+                if line.len > path.len { line = line[path.len..] } else { line = "" }
+                first = false
+            } else if line.len == 0 or line[0] != ' ' {
+                at = end + 1
+                continue
+            }
+            let entry = trim{ text = line }
+            if entry.len > 0 {
+                entries = entries + 1
+                if entry == "OWNER RIGHTS:(F)" { owner = true }
+            }
+            at = end + 1
+        }
+        return entries == 1 and owner
+    }
+
+    fn trim { text: []u8 } -> []u8 {
+        let mut a: usize = 0
+        let mut z = text.len
+        while a < z and text[a] == ' ' { a = a + 1 }
+        while z > a and text[z - 1] == ' ' { z = z - 1 }
+        return text[a..z]
+    }
+
+    #test
+    fn the_certificate_is_made_once_and_kept { mut t: Test, mut net: Net, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try make_data{ &t, &fs, &mem, b = &db, name = "tls_cert_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let first = try cert::load_or_make{ &net, &fs, data }
+        tls::free_identity{ &net, identity = first.identity }
+        @expect(&t, first.made)
+        let mut cb: [4096]u8
+        let mut kb: [4096]u8
+        let cert_path = try tls_file{ into = cb[..], data, name = cert::CERTIFICATE }
+        let key_path = try tls_file{ into = kb[..], data, name = cert::KEY }
+        @expect(&t, try is_private{ &proc, path = key_path })
+        // The fingerprint is the PEM's certificate's, as text.
+        let mut space: [16384]u8
+        let mut pem_heap = arena::new{ buf = space[..] }
+        let pem = try fs::read_all{ &fs, heap = &pem_heap, realloc = arena::alloc, path = cert_path }
+        @expect(&t, proto::write_fingerprint{ fingerprint = try tls::compute_fingerprint_pem{ pem } } == first.fingerprint)
+        // Started again: the same one, not made.
+        let again = try cert::load_or_make{ &net, &fs, data }
+        tls::free_identity{ &net, identity = again.identity }
+        @expect(&t, not again.made and again.fingerprint == first.fingerprint)
+        // A new one: another fingerprint, its key owner-only too, and the one the server loads.
+        let made = try cert::make_new{ &net, &fs, data }
+        @expect(&t, made != first.fingerprint)
+        @expect(&t, try is_private{ &proc, path = key_path })
+        let loaded = try cert::load_or_make{ &net, &fs, data }
+        tls::free_identity{ &net, identity = loaded.identity }
+        @expect(&t, not loaded.made and loaded.fingerprint == made)
+    }
+
+    #test
+    fn a_certificate_that_cant_be_used_stops_the_server { mut t: Test, mut net: Net, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try make_data{ &t, &fs, &mem, b = &db, name = "tls_bad_cert_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let first = try cert::load_or_make{ &net, &fs, data }
+        tls::free_identity{ &net, identity = first.identity }
+        let mut cb: [4096]u8
+        let mut kb: [4096]u8
+        let cert_path = try tls_file{ into = cb[..], data, name = cert::CERTIFICATE }
+        let key_path = try tls_file{ into = kb[..], data, name = cert::KEY }
+        // A certificate that isn't PEM: refused, and left as it is.
+        _ = try fs::write_all{ &fs, path = cert_path, bytes = "not a certificate" }
+        let bad = cert::load_or_make{ &net, &fs, data }
+        @expect(&t, bad is tls::bad_pem)
+        @expect(&t, try fs::size{ &fs, path = cert_path } == 17)
+        // The key gone: refused, saying so, and nothing made in its place.
+        try fs::remove{ &fs, path = key_path }
+        let half = cert::load_or_make{ &net, &fs, data }
+        @expect(&t, half is cert::half{ missing == cert::KEY })
+        @expect(&t, fs::size{ &fs, path = key_path } is fs::not_found)
+        @expect(&t, try fs::size{ &fs, path = cert_path } == 17)
+        // new-certificate makes a pair again.
+        _ = try cert::make_new{ &net, &fs, data }
+        // A key others may open, as one written by another program (write_all): refused.
+        let mut space: [4096]u8
+        let mut kh = arena::new{ buf = space[..] }
+        let key = try fs::read_all{ &fs, heap = &kh, realloc = arena::alloc, path = key_path }
+        try fs::remove{ &fs, path = key_path }
+        _ = try fs::write_all{ &fs, path = key_path, bytes = key }
+        @expect(&t, cert::load_or_make{ &net, &fs, data } is cert::exposed)
+        _ = try cert::make_new{ &net, &fs, data }
+        let fresh = try cert::load_or_make{ &net, &fs, data }
+        tls::free_identity{ &net, identity = fresh.identity }
+        @expect(&t, not fresh.made)
+    }
+
+    // new-certificate refuses while a server holds the data folder (its lock), and makes a new
+    // pair once none does.
+    #test
+    fn new_certificate_refuses_while_the_server_runs { mut t: Test, mut io: Io, mut net: Net, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try make_data{ &t, &fs, &mem, b = &db, name = "tls_new_cert_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let first = try cert::load_or_make{ &net, &fs, data }
+        tls::free_identity{ &net, identity = first.identity }
+        let lock = try data::open{ &fs, dir = data } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, new_certificate_command{ &io, &fs, &net, dir = data } == 1)
+        let kept = try cert::load_or_make{ &net, &fs, data }
+        tls::free_identity{ &net, identity = kept.identity }
+        @expect(&t, kept.fingerprint == first.fingerprint)
+        try fs::close{ &fs, file = lock }
+        @expect(&t, new_certificate_command{ &io, &fs, &net, dir = data } == 0)
+        let changed = try cert::load_or_make{ &net, &fs, data }
+        tls::free_identity{ &net, identity = changed.identity }
+        @expect(&t, changed.fingerprint != first.fingerprint)
+        // Taken on the command line alone with --data.
+        @expect(&t, (try parse_options{ args = ["new-certificate", "--data", data] }).action == Action::new_certificate)
+        @expect(&t, parse_options{ args = ["new-certificate", "--port", "7500"] } is bad_usage)
+    }
+
+    // ---- a server that encrypts
+
+    // A WebSocket client over TLS on `at`, with `config`'s trust: what `run` checks.
+    fn connect_tls_and { mut net: Net, mut threads: Threads, mut random: Random, at: net::Address, config: tls::ClientConfig, run: &fn{ mut socket: websocket::Socket &into socket } -> ! } -> ! {
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut tb: [tls::BUFFER]u8
+        let mut session: tls::Stream
+        try tls::begin_client{ &net, stream = &session, socket = tcp, config, host = "127.0.0.1", buffer = tb[..] }
+        let shared: *mut tls::Stream = &session
+        defer tls::free{ &net, stream = shared }
+        let mut buffer: [16384]u8
+        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::secure{ tls = shared }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        try run{ &socket }
+    }
+
+    // With the local token: a code, as the server shows it, into `code`, and its answer's pin,
+    // which is `pin`.
+    fn ask_code_pinned { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, code: []mut u8, pin: []u8, mut socket: websocket::Socket } -> ! {
+        try conn_tests::say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = conn_tests::TOKEN } }
+        @expect(&t, try conn_tests::next_of{ &net, &threads, &socket, &heap, into, kind = "welcome" } is welcome)
+        try conn_tests::say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_pair_code{ request = 7 } }
+        let pair_code{ code = got, pin = given } = try conn_tests::next_of{ &net, &threads, &socket, &heap, into, kind = "pair_code" } else { return conn_tests::proto_closed }
+        @expect(&t, given == pin)
+        @require(&t, got.len == code.len)
+        for c at i in got { code[i] = c }
+    }
+
+    fn count_unproven { value: hub::Hub } -> u32 { return conn::count_unproven{ value } }
+
+    fn wait_unproven { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), n: u32 } -> ! {
+        while sync::with{ guarded = &hub, run = count_unproven{ _ } } != n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
+    }
+
+    #test
+    fn a_device_pairs_and_connects_over_tls { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try make_data{ &t, &fs, &mem, b = &db, name = "tls_pair_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        // The server's certificate, and another's, as a machine in the middle would have.
+        let loaded = try cert::load_or_make{ &net, &fs, data }
+        let config = tls::make_server_config{ &net, options = tls::ServerOptions{ identity = loaded.identity, .. } } iferr err{ error } {
+            tls::free_identity{ &net, identity = loaded.identity }
+            return error
+        }
+        let pin = try tls::compute_identity_fingerprint{ &net, identity = loaded.identity }
+        tls::free_identity{ &net, identity = loaded.identity }
+        defer tls::free_server_config{ &net, config }
+        let fingerprint = loaded.fingerprint
+        let mut ob: [1024]u8
+        let mut okb: [512]u8
+        let other = try tls::make_certificate{ &net, name = "middle", days = 1, certificate = ob[..], key = okb[..] }
+        let other_pin = try tls::compute_fingerprint_pem{ pem = ob[..other.certificate] }
+        let middle = proto::write_fingerprint{ fingerprint = other_pin }
+        let pinned = try tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, .. } }
+        defer tls::free_client_config{ &net, config = pinned }
+        let wrong = try tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = other_pin }, .. } }
+        defer tls::free_client_config{ &net, config = wrong }
+
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        sync::with{ guarded = &hub, run = mcp_tests::set_keys{ _ } }
+        // As a server on loopback and another address listens: one listener plain, the other
+        // encrypted (as the other address's would be), one hub.
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let at = try net::listener_address{ &net, listener }
+        let server = conn::Server{ data, token = conn_tests::TOKEN, tls = config, fingerprint = fingerprint[..], handshake_ns = SECOND / 2, unproven_ns = 4 * SECOND, encrypt_loopback = true, .. }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server, _ } }
+        defer _ = task::cancel{ &threads, task = &serving }
+        let local_listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener = local_listener }
+        let local_at = try net::listener_address{ &net, listener = local_listener }
+        let mut local_serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &local_serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener = local_listener, server = conn::Server{ data, token = conn_tests::TOKEN, tls = config, fingerprint = fingerprint[..], .. }, _ } }
+        defer _ = task::cancel{ &threads, task = &local_serving }
+
+        let pages = mem::pages{ &mem, size = 8 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages[..4 << 20] }
+        let into = pages[4 << 20..]
+        let mut hb = heap::new{ &mem }
+        let code = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 11 }
+        let device = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = 64 }
+        // The fingerprints' texts, from the heap: a run's error may point at what it is given.
+        let seen = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = proto::FINGERPRINT_LEN }
+        for c at i in fingerprint { seen[i] = c }
+        let middle_seen = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &hb, count = proto::FINGERPRINT_LEN }
+        for c at i in middle { middle_seen[i] = c }
+
+        // A code asked for on loopback, its answer pinning the certificate. Over TLS: the local
+        // token refused (it comes from this machine, on loopback, never encrypted); through a
+        // machine in the middle (a proof over its certificate's fingerprint), or as over a plain
+        // connection (over none), a pairing refused; then the device's own proof over the
+        // server's fingerprint pairs, the server's proof checked, and its token is welcomed.
+        try conn_tests::connect_and{ &net, &threads, &random, at = local_at, run = ask_code_pinned{ &t, &net, &threads, &mem, heap = &scratch, into, code, pin = seen, _ } }
+        try connect_tls_and{ &net, &threads, &random, at, config = pinned, run = local_refused{ &t, &net, &threads, &mem, heap = &scratch, into, _ } }
+        try connect_tls_and{ &net, &threads, &random, at, config = pinned, run = conn_tests::pair_seeing{ &t, &net, &threads, &mem, heap = &scratch, into, code, seen = middle_seen, token = null, _ } }
+        try connect_tls_and{ &net, &threads, &random, at, config = pinned, run = conn_tests::pair_seeing{ &t, &net, &threads, &mem, heap = &scratch, into, code, seen = "", token = null, _ } }
+        try connect_tls_and{ &net, &threads, &random, at, config = pinned, run = conn_tests::pair_seeing{ &t, &net, &threads, &mem, heap = &scratch, into, code, seen, token = device, _ } }
+        try connect_tls_and{ &net, &threads, &random, at, config = pinned, run = conn_tests::hello_with{ &t, &net, &threads, &mem, heap = &scratch, into, token = device, _ } }
+
+        // A client pinning another certificate refuses the server's.
+        let refused = connect_tls_and{ &net, &threads, &random, at, config = wrong, run = conn_tests::hello_with{ &t, &net, &threads, &mem, heap = &scratch, into, token = device, _ } }
+        @expect(&t, refused is tls::untrusted)
+        // A plain WebSocket at the encrypted address: no handshake of its own comes back.
+        let plain = conn_tests::connect_and{ &net, &threads, &random, at, run = conn_tests::hello_with{ &t, &net, &threads, &mem, heap = &scratch, into, token = device, _ } }
+        @expect(&t, plain is err)
+
+        // A connection that never starts its handshake: closed once its time is up, and no
+        // longer counted as one without a token.
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_unproven{ &threads, &hub, n = 0, _ } }
+        let silent = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = silent }
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_unproven{ &threads, &hub, n = 1, _ } }
+        let from = std::clock::read_monotonic{ &clock }
+        let mut b: [16]u8
+        let got = task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = net::receive{ &net, socket = silent, into = b[..], _ } }
+        @expect(&t, got is ok{ value == 0 } or got is net::reset or got is net::aborted)
+        @expect(&t, std::clock::read_monotonic{ &clock } - from < 5 * SECOND)
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_unproven{ &threads, &hub, n = 0, _ } }
+
+        // The zultree tools aren't taken over TLS (agents and commands use loopback), and the
+        // refusal closes the connection.
+        @expect(&t, try ask_tools{ &net, at, config = pinned, into } == 404)
+        // A connection whose handshake ended and that says nothing: shut once its time is up.
+        let quiet = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = quiet }
+        let mut qb: [tls::BUFFER]u8
+        let mut qs: tls::Stream
+        try tls::begin_client{ &net, stream = &qs, socket = quiet, config = pinned, host = "127.0.0.1", buffer = qb[..] }
+        defer tls::free{ &net, stream = &qs }
+        let quiet_from = std::clock::read_monotonic{ &clock }
+        let ended = task::run_within{ cancel = &threads, nanoseconds = 15 * SECOND, run = tls::read{ &net, stream = &qs, into = b[..], _ } }
+        @expect(&t, not (ended is task::deadline_passed) and std::clock::read_monotonic{ &clock } - quiet_from < 10 * SECOND)
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_unproven{ &threads, &hub, n = 0, _ } }
+    }
+
+    // A hello with the local token, refused as wrong.
+    fn local_refused { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, mut socket: websocket::Socket } -> ! {
+        try conn_tests::say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = conn_tests::TOKEN } }
+        let m = try conn_tests::next_of{ &net, &threads, &socket, &heap, into, kind = "" }
+        @expect(&t, m is refused{ reason == proto::Refusal::wrong_token })
+    }
+
+    // A server given a certificate without its fingerprint is refused: its proofs on an
+    // encrypted connection would be made over none.
+    #test
+    fn a_certificate_needs_its_fingerprint { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try make_data{ &t, &fs, &mem, b = &db, name = "tls_no_fingerprint_data" }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let loaded = try cert::load_or_make{ &net, &fs, data }
+        let config = tls::make_server_config{ &net, options = tls::ServerOptions{ identity = loaded.identity, .. } } iferr err{ error } {
+            tls::free_identity{ &net, identity = loaded.identity }
+            return error
+        }
+        tls::free_identity{ &net, identity = loaded.identity }
+        defer tls::free_server_config{ &net, config }
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
+        defer net::close_listener{ &net, listener }
+        let r = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = conn_tests::TOKEN, tls = config, .. } }
+        @expect(&t, r is conn::no_fingerprint)
+    }
+
+    // An initialize to the zultree tools over TLS, with the local token: its status.
+    fn ask_tools { mut net: Net, at: net::Address, config: tls::ClientConfig, into: []mut u8 } -> !u16 {
+        let tcp = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket = tcp }
+        let mut tb: [tls::BUFFER]u8
+        let mut session: tls::Stream
+        try tls::begin_client{ &net, stream = &session, socket = tcp, config, host = "127.0.0.1", buffer = tb[..] }
+        defer tls::free{ &net, stream = &session }
+        let mut hb: [4096]u8
+        let mut f = fixed::new{ buf = hb[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("POST /mcp HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAuthorization: Bearer {}\r\n\r\n{}", net::push_address{ address = at, _ }, mcp_tests::INIT.len, conn_tests::TOKEN, mcp_tests::INIT) }
+        _ = try tls::write{ &net, stream = &session, bytes = utf8::view{ b }.bytes }
+        let mut n: usize = 0
+        while n < into.len {
+            let got = try tls::read{ &net, stream = &session, into = into[n..] }
+            if got == 0 { break }
+            n = n + got
+        }
+        let mut fields: [32]http::Header
+        let mut headers = fields[..]
+        let head = try http::parse_response_head{ buffer = into[..n], &headers } ifnull { return 0 }
+        return head.status
+    }
+}

@@ -2,8 +2,11 @@
 // data folder's `token` file. Another device pairs first: `zultree-server pair` asks the running
 // server for a code (new_pair_code), and shows it, as a link and a QR code. The device's first
 // message is a pair with that code and its name; the server answers with a token of the
-// device's own, which its hellos give from then on. A device is named by what it sent ("device N"
-// where it sent nothing), and its last hello is kept. `zultree-server devices` lists the devices
+// device's own, which its hellos give from then on. The code itself never goes over the
+// connection: the device sends its proof of it, and the server answers with its own (protocol
+// 20, proto/proof.ctx, PLAN.md §5.4), each made over the fingerprint of the server's certificate
+// where the connection is encrypted, and over none where it is plain. A device is named by what
+// it sent ("device N" where it sent nothing), and its last hello is kept. `zultree-server devices` lists the devices
 // and `zultree-server revoke DEVICE` removes one (main.ctx): through the running server, which
 // closes the device's connections at once (conn.ctx), or in the data folder when none runs.
 // Only the local token makes a code (conn.ctx): a paired device can't let another in. A change
@@ -11,7 +14,9 @@
 // every connection is sent the list again (conn.ctx's take_bytes).
 //
 // A code is CODE_LEN letters and digits (50 bits), shown as two groups of five, good for
-// CODE_MS and for one pair. Wrong ones are refused after a delay (conn.ctx). The server keeps
+// CODE_MS and for one pair. The server keeps its key (proto::derive_pair_key), made as the code
+// is, outside the hub's lock. A proof that no live code's key makes is refused after a delay
+// (conn.ctx). The server keeps
 // at most CODES_MOST codes at once, dropping the oldest. The devices are saved in the data
 // folder's devices.json, tokens and all: whoever reads the data folder has the local token
 // anyway.
@@ -58,20 +63,6 @@ namespace pair {
         for c at i in code[5..] { into[6 + i] = c }
     }
 
-    // A code as typed, without its dashes and spaces and in capitals, into `into`: null where
-    // that isn't CODE_LEN characters.
-    fn read_code { text: []u8, mut into: [10]u8 } -> ?[10]u8 {
-        let mut n: usize = 0
-        for c in text {
-            if c == '-' or c == ' ' { continue }
-            if n == CODE_LEN { return null }
-            into[n] = if c is 'a'..='z' { c - 'a' + 'A' } else { c }
-            n = n + 1
-        }
-        if n != CODE_LEN { return null }
-        return into
-    }
-
     // Whether a and b are the same bytes, in a time that depends on their lengths only.
     fn same_secret { a: []u8, b: []u8 } -> bool {
         if a.len != b.len { return false }
@@ -82,15 +73,18 @@ namespace pair {
 
     // ---- in the hub
 
-    // Keeps a code the server gave, good until `expires` (milliseconds since 1970).
-    fn add_code { mut value: hub::Hub, code: [10]u8, expires: u64 } -> ! {
+    // Keeps a code the server gave by its key, good until `expires` (milliseconds since 1970).
+    fn add_code { mut value: hub::Hub, key: [32]u8, expires: u64 } -> ! {
         if value.codes.len == CODES_MOST { remove_code{ &value, at = 0 } }
-        try list::push{ list = &value.codes, item = hub::PairCode{ code, expires } }
+        try list::push{ list = &value.codes, item = hub::PairCode{ key, expires } }
     }
 
-    // Whether `typed` is a code the server gave that still works at `now`; if it is, it works
-    // no more. Codes that have stopped working are dropped.
-    fn take_code { mut value: hub::Hub, typed: []u8, now: u64 } -> bool {
+    // The key of the code the device's `proof` was made with, over `fingerprint` (the server's
+    // certificate's, as text, for an encrypted connection; empty for a plain one), among the
+    // codes that still work at `now`; that code works no more. Null where none's key makes it.
+    // Every code's proof is made and compared (proto::is_proof), whichever matches. Codes that
+    // have stopped working are dropped.
+    fn take_proof { mut value: hub::Hub, proof: []u8, fingerprint: []u8, now: u64 } -> ?[32]u8 {
         let mut i: usize = 0
         while i < value.codes.len {
             if list::items{ list = value.codes }[i].expires <= now {
@@ -99,15 +93,14 @@ namespace pair {
                 i = i + 1
             }
         }
-        let mut buf: [10]u8
-        let code = read_code{ text = typed, into = &buf } ifnull { return false }
         let mut found: ?usize = null
         for c at k in list::items{ list = value.codes } {
-            if same_secret{ a = c.code[..], b = code[..] } { found = k }
+            if proto::is_proof{ proof, made = proto::make_device_proof{ key = c.key, fingerprint } } { found = k }
         }
-        let at = found ifnull { return false }
+        let at = found ifnull { return null }
+        let key = list::items{ list = value.codes }[at].key
         remove_code{ &value, at }
-        return true
+        return key
     }
 
     // Drops the code at `at`, keeping the others in order.
@@ -206,19 +199,17 @@ namespace pair {
             if let why = error { io::eprint_fmt{ &io, text = @fmt("zultree-server: the server can't make a code: {}\n", why) } }
             return closed
         }
-        let pair_code{ code = got, host = answered, reach } = m else { return closed }
+        let pair_code{ code = got, host = answered, reach, pin } = m else { return closed }
         let mut code: [11]u8
         if got.len != code.len { return closed }
         for c at i in got { code[i] = c }
         let mut lb: [1024]u8
-        let url = try pick_link{ into = lb[..], given = host, answered, port, code = code[..] }
+        let url = try pick_link{ into = lb[..], given = host, answered, port, code = code[..], pin }
         if url.len == 0 {
             io::print_fmt{ &io, text = @fmt("Pair a device with this code, once, in the next 10 minutes:\n\n    {}\n\nThere is no link: {}\n", code[..], write_no_link{ reach, _ }) }
             return
         }
-        let named = host ifnull answered ifnull ""
         if host == null and reach == proto::PairReach::loopback { io::eprint_fmt{ &io, text = @fmt("zultree-server: note: {}\n", write_no_link{ reach, _ }) } }
-        if bind::is_exposed_host{ host = named } { io::eprint_fmt{ &io, text = @fmt("zultree-server: warning: the link names {}, which is neither this machine (loopback) nor a Tailscale address: the code, and the token the device gets for it, go there unencrypted\n", named) } }
         let mut qr_code: qr::Code
         try qr::encode{ text = url, options = qr::Options{ .. }, code = &qr_code }
         io::print_fmt{ &io, text = @fmt("Pair a device with this code, once, in the next 10 minutes:\n\n    {}\n\nor with this link, or its QR code:\n\n    {}\n\n{}", code[..], url, qr::write_terminal{ code = qr_code, _ }) }
@@ -226,17 +217,18 @@ namespace pair {
 
     // pair's link, into `into`: to --host (`given`), else to where the server says a device
     // reaches it (`answered`); empty where neither names one.
-    fn pick_link { into: []mut u8, given: ?[]u8, answered: ?[]u8, port: u16, code: []u8 } -> ![]u8 {
+    fn pick_link { into: []mut u8, given: ?[]u8, answered: ?[]u8, port: u16, code: []u8, pin: []u8 } -> ![]u8 {
         let host = given ifnull answered ifnull { return "" }
-        return try write_link{ into, host, port, code }
+        return try write_link{ into, host, port, code, pin }
     }
 
-    // A pairing link, an IPv6 host in brackets, into `into`.
-    fn write_link { into: []mut u8, host: []u8, port: u16, code: []u8 } -> ![]u8 {
+    // A pairing link, an IPv6 host in brackets, with the server's certificate's fingerprint as
+    // its pin, into `into`.
+    fn write_link { into: []mut u8, host: []u8, port: u16, code: []u8, pin: []u8 } -> ![]u8 {
         let mut f = fixed::new{ buf = into }
         let mut link = utf8::builder{ realloc = fixed::alloc, heap = &f }
         let bracket = has_colon{ host }
-        try utf8::push_fmt{ b = &link, text = @fmt("zultree://{}{}{}:{}/pair?code={}", if bracket { "[" } else { "" }, host, if bracket { "]" } else { "" }, port, code) }
+        try utf8::push_fmt{ b = &link, text = @fmt("zultree://{}{}{}:{}/pair?code={}&pin={}", if bracket { "[" } else { "" }, host, if bracket { "]" } else { "" }, port, code, pin) }
         return utf8::view{ b = link }.bytes
     }
 
@@ -244,7 +236,7 @@ namespace pair {
     fn write_no_link(E: error) { put: fmt::Put(E), reach: proto::PairReach } -> E! {
         return match reach {
             every => @fmt(put, "the server listens on every address and can't tell which one another device reaches; give it with --host, or start the server with --bind and that address"),
-            else => @fmt(put, "the server listens on this machine only (loopback): the link works here, or on a device through a tunnel to this port (ssh -L); for another device, start it with --bind and this machine's Tailscale address"),
+            else => @fmt(put, "the server listens on this machine only (loopback): the link works here, or on a device through a tunnel to this port (ssh -L); for another device, start it with --bind and an address of this machine's that the device reaches"),
         }
     }
 

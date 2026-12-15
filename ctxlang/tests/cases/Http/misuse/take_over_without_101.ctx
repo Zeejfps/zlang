@@ -9,7 +9,7 @@ fn main { mut net: Net } {
     _ = http::take_over{ &conn }
 }
 
-//# panic: std/http.ctx:820:36: panic: http::take_over: the request wasn't answered 101 Switching Protocols
+//# panic: std/http.ctx:834:36: panic: http::take_over: the request wasn't answered 101 Switching Protocols
 //# path:
-//|   at std::http::take_over (std/http.ctx:820:36)
+//|   at std::http::take_over (std/http.ctx:834:36)
 //|   at main (take_over_without_101.ctx:9:24)

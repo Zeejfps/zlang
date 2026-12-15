@@ -334,9 +334,10 @@ namespace client {
     // The code to pair a device with the last ask_pair_code asked for (PLAN.md §5.2): its
     // request, whether it came, the code as the server shows it (ABCDE-FGHJK), when it stops
     // working (milliseconds since 1970), and where a device reaches the server (`reach`; `host`,
-    // the IP address it names, empty for loopback alone or every address). A refusal is its
-    // answer's (get_answer, Asked::pair_code).
-    struct PairCode { request: u32 = 0, done: bool = false, code: list::List(u8, heap::Heap), host: list::List(u8, heap::Heap), expires: u64 = 0, reach: proto::PairReach = proto::PairReach::loopback }
+    // the IP address it names, empty for loopback alone or every address), and the server's
+    // certificate's fingerprint as text (`pin`, PLAN.md §5.4). A refusal is its answer's
+    // (get_answer, Asked::pair_code).
+    struct PairCode { request: u32 = 0, done: bool = false, code: list::List(u8, heap::Heap), host: list::List(u8, heap::Heap), expires: u64 = 0, reach: proto::PairReach = proto::PairReach::loopback, pin: list::List(u8, heap::Heap) }
 
     // A project's todo list, as the server last sent it: whether it is whole (`ready`: the last
     // piece of the list whole came, and every change since), and whether it is to be asked for
@@ -439,7 +440,7 @@ namespace client {
             },
             reverting = Reverting{ error = list::new(u8){ realloc = heap::alloc, heap }, .. },
             devices = Devices{ have = false, stale = false, list = list::new(Device){ realloc = heap::alloc, heap }, .. },
-            pair_code = PairCode{ code = list::new(u8){ realloc = heap::alloc, heap }, host = list::new(u8){ realloc = heap::alloc, heap }, .. },
+            pair_code = PairCode{ code = list::new(u8){ realloc = heap::alloc, heap }, host = list::new(u8){ realloc = heap::alloc, heap }, pin = list::new(u8){ realloc = heap::alloc, heap }, .. },
             listings = 0,
             changed = true,
             todos = list::new(ProjectTodos){ realloc = heap::alloc, heap },
@@ -899,7 +900,7 @@ namespace client {
                     c.version = c.version +% 1
                 }
             }
-            pair_code{ request, code, expires, host, reach } => {
+            pair_code{ request, code, expires, host, reach, pin } => {
                 // Only the answer to the last ask_pair_code.
                 _ = take_pending{ &client, request } ifnull { return }
                 let answer = &client.answers[@as(u8, Asked::pair_code)]
@@ -908,6 +909,7 @@ namespace client {
                 if p.request != request { return }
                 try set_text{ text = &p.code, bytes = code }
                 try set_text{ text = &p.host, bytes = host ifnull "" }
+                try set_text{ text = &p.pin, bytes = pin }
                 p.expires = expires
                 p.reach = reach
                 p.done = true
@@ -2624,6 +2626,7 @@ namespace client {
         p.expires = 0
         list::clear{ list = &p.code }
         list::clear{ list = &p.host }
+        list::clear{ list = &p.pin }
         try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::new_pair_code{ request } }
         return request
     }

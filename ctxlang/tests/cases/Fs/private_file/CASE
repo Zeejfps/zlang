@@ -6,6 +6,7 @@
 // lists it, and its owner is this user (a file made as before inherits its folder's entries,
 // other users' among them where the folder has them). Its contents are what was written, and a second
 // write_private, or one over a file another write made, fails with `exists` and changes nothing.
+// fs::is_private says which are private as check.py does, and not_found for a file not there.
 //# needs: python
 //# write check.py:
 //| import os, subprocess, sys
@@ -33,6 +34,10 @@
 //| written: secret.key
 //| again: std::fs::exists
 //| over a file already there: std::fs::exists
+//| is_private secret.key: true
+//| is_private plain.txt: false
+//| is_private taken.key: false
+//| is_private missing.key: std::fs::not_found
 //| secret.key: private True, holds 'a secret'
 //| plain.txt: private False, holds 'not a secret'
 //| taken.key: private False, holds 'made by another'

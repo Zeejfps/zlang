@@ -243,9 +243,21 @@ Built with the server (Order of work, 6): `Stream`, `Connection`, `open`, `read_
 `discard_body`, `write_body` and `finish_body` as declared here and below, with keep-alive and
 pipelining (the next head is read from what the buffer already holds). It differs in these places:
 
-- **`Stream` has only `plain`.** `tls::Stream` doesn't exist until net.md's items 9 to 11; the
-  union and every match over it (std/http.ctx's `receive_from`, `send_to`, `finish_sending`) are
-  where `secure` joins, an arm each, and nothing else changes.
+- **`Stream::secure`** joined once net.md's items 9 to 11 built `tls::Stream` (zultree's M9 step
+  3), an arm in each match over a stream (`receive_from`, `send_to`, `finish_sending`): the
+  program begins TLS on the socket and opens the connection over `secure{ tls = &stream }`, and
+  ends the TLS stream itself. Finishing sending is `tls::finish` (close_notify). A peer that ends
+  without close_notify is `tls::truncated`, an error, which `read_request` alone takes, between
+  requests, for the peer finishing (RFC 9112 §9.8: no message is lost there); a body read until
+  the close fails with it, as below. Tested in tests/cases/Net/tls_websocket. Building it found
+  two things: a stream with a pointer has no `==`, so websocket compares a receiver's stream with
+  its sender's arm by arm (the socket, or the TLS stream's address); and a websocket `Sender`
+  that can hold a pointer makes every send's `&into sender` (from its `sync::Guarded`) a
+  derivation of the whole local the sender is part of, so the task check refuses a task that
+  shares `&socket.sender` while its starter receives on `&socket.receiver` of the same local. A
+  program gives the receiver and the sender to a function of its own as two places instead
+  (std/websocket's header says so); a check that knew a shared place's own address from the rest
+  of its local would take the first shape again.
 - **`Connection` has four more fields**: `kept`, the head being answered (below); `version`, the peer's last message's (a server sends a
   chunked body to an HTTP/1.0 client until the close); `responded`, whether the last request's
   response has begun, which was `Exchange.responded` (Serving, Built); and `continue_due`, a
@@ -1076,7 +1088,8 @@ client. A receiver given with another socket's sender panics, having read nothin
 sender's state and stream unreachable outside the module, and a receiver neither copied nor built
 by hand there. Against websocat when its path is given (`ctxc test ctxlang/std/tests websocat
 -- PATH`): websocat as a client of std's server, and as an echoing server (`mirror:`) for std's
-client. Not tested: TLS (`Stream` has no `secure` yet), and Python
+client. Over TLS (tests/cases/Net/tls_websocket): text and 200 KiB of binary echoed, the closing
+handshake, and a plain client at a TLS server. Not tested: Python
 as a peer (Testing 4 planned one; the peer written in the test speaks the RFC's bytes instead).
 
 Left out, or done leniently, each on purpose:
@@ -1084,8 +1097,6 @@ Left out, or done leniently, each on purpose:
 - **Extensions**, and so permessage-deflate: std has no deflate. No extension is ever offered or
   agreed; a client refuses a 101 that names one, and a server serves a client that offers one
   without it.
-- **TLS (`wss://`)**: `http::Stream` has no `secure` variant yet (net.md, steps 9 to 11; zultree's
-  M8).
 - **Pongs reach no one**: `receive` drops them, so a program can't time a ping or see that a peer
   answered one. A program that needs it watches for any message instead.
 - **Lengths that aren't minimal are read**: RFC 6455 §5.2 says a sender uses the fewest bytes,

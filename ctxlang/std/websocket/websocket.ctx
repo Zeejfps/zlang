@@ -47,6 +47,13 @@
 //   try websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } }
 //   try task::wait{ &threads, task = &reader }                                     // read_all ends at Message::close
 //
+// The other way round, sending tasks started by the task that receives, the receiver and the
+// sender go to a function of their own as two places (`mut receiver: websocket::Receiver, mut
+// sender: websocket::Sender`), which starts the senders and receives. The task check takes a
+// sender's place, which every send keeps in itself (`&into sender`), as a read of the whole local
+// it is part of, since a Sender can hold a pointer (a TLS stream's): it would refuse the
+// receiver's use beside a task that shares the sender of the same local.
+//
 // Each frame is written whole, one at a time. The sender's state is a sync::Guarded: a frame
 // claims the stream in it (sync::when, once no frame is being written), drawing a client's
 // masking key there, is written outside the lock, and gives the stream back (sync::with), which
@@ -83,8 +90,8 @@
 // deadline is the caller's (task::run_within), as is one for a peer that never answers a Close.
 //
 // Out (http.md, WebSocket, Built, which says why): extensions, and so permessage-deflate, since
-// std has no deflate (a client that offers one is served without it); TLS, since http::Stream has
-// none yet; pongs, which receive drops. Read leniently: lengths that aren't the fewest bytes, and
+// std has no deflate (a client that offers one is served without it); pongs, which receive drops.
+// TLS (wss://) is a stream's: a socket over http::Stream::secure reads and writes through it. Read leniently: lengths that aren't the fewest bytes, and
 // a text message's UTF-8, checked once it is whole.
 
 namespace std {
@@ -283,7 +290,7 @@ namespace std {
         // Connection: Upgrade, no version, a key that isn't 16 bytes in base64 or two of them), which
         // closes the connection: handshake_refused{ status } says which. The socket is built in
         // place: `let mut socket = try websocket::accept{ ... }`.
-        fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> error(net::Error, http::malformed, http::head_too_large, handshake_refused)!Socket from exchange {
+        fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> error(tls::Error, http::malformed, http::head_too_large, handshake_refused)!Socket from exchange {
             let status = check_request{ request = exchange.request }
             if status != 0 {
                 let version: [1]http::Header = [http::Header{ name = "Sec-WebSocket-Version", value = VERSION }]
@@ -318,7 +325,7 @@ namespace std {
         // are as parse_response_head's. The masking keys come from a generator the system's random
         // source seeds here (random::seed). The socket is built in place: `let mut socket = try
         // websocket::connect{ ... }`.
-        fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> error(net::Error, http::malformed, http::head_too_large, http::too_many_headers, http::unsupported_version, http::unsupported_coding, http::ended_early, handshake_refused, bad_handshake)!Socket from buffer {
+        fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> error(tls::Error, http::malformed, http::head_too_large, http::too_many_headers, http::unsupported_version, http::unsupported_coding, http::ended_early, handshake_refused, bad_handshake)!Socket from buffer and stream {
             let mut nonce: [16]u8
             random::fill{ &random, into = nonce[..] }
             let mut key: [24]u8
@@ -368,10 +375,10 @@ namespace std {
         // a connection ends: after Message::close, or an error, the connection has ended, and a
         // further receive panics. The task that holds the receiver calls it, with the same
         // socket's sender: another socket's panics, having read nothing.
-        fn receive { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender &into sender, into: []mut u8 } -> error(net::Error, http::ended_early, protocol, invalid_text, message_too_large, closed)!Message from into {
+        fn receive { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender &into sender, into: []mut u8 } -> error(tls::Error, http::ended_early, protocol, invalid_text, message_too_large, closed)!Message from into {
             // Before anything is read: a receiver with another socket's sender would read that
             // socket's stream beside its own receiver.
-            if receiver.mark.stream != sender.stream { @panic("websocket::receive: the receiver and the sender are two sockets': give one socket's receiver and its sender") }
+            if not is_same_stream{ a = receiver.mark.stream, b = sender.stream } { @panic("websocket::receive: the receiver and the sender are two sockets': give one socket's receiver and its sender") }
             if receiver.ended { @panic("websocket::receive: the connection has ended: nothing more arrives") }
             let got = read_message{ &net, &threads, &receiver, &sender, into }
             if got is err{ error } {
@@ -396,12 +403,12 @@ namespace std {
         }
 
         // Sends a text message, in one frame.
-        fn send_text { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, text: utf8::String } -> error(net::Error, closed)! {
+        fn send_text { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, text: utf8::String } -> error(tls::Error, closed)! {
             return send_data{ &net, &threads, &sender, kind = Kind::text, bytes = text.bytes, whole = true, last = true }
         }
 
         // Sends a binary message, in one frame.
-        fn send_binary { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(net::Error, closed)! {
+        fn send_binary { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(tls::Error, closed)! {
             return send_data{ &net, &threads, &sender, kind = Kind::binary, bytes, whole = true, last = true }
         }
 
@@ -411,13 +418,13 @@ namespace std {
         // peer checks. Until the last, no other message can be sent, and send_text or send_binary
         // panics, as a fragment of another kind does; control frames (pings, a Close) may still go
         // between them.
-        fn send_fragment { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, kind: Kind, bytes: []u8, last: bool } -> error(net::Error, closed)! {
+        fn send_fragment { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, kind: Kind, bytes: []u8, last: bool } -> error(tls::Error, closed)! {
             return send_data{ &net, &threads, &sender, kind, bytes, whole = false, last }
         }
 
         // Sends a ping with `bytes`, at most CONTROL_MOST of them, which the peer answers with a
         // pong (dropped by receive). More bytes panic.
-        fn send_ping { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(net::Error, closed)! {
+        fn send_ping { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(tls::Error, closed)! {
             if bytes.len > CONTROL_MOST { @panic("websocket::send_ping: a ping's payload is at most 125 bytes") }
             return send_frame{ &net, &threads, &sender, opcode = Opcode::ping, fin = true, bytes, data = null, whole = false }
         }
@@ -426,11 +433,19 @@ namespace std {
         // more can be sent. receive gives the peer's answering Close as Message::close. A code that
         // can't be sent (is_valid_code), or a reason longer than REASON_MOST bytes, panics. closed if
         // this end has sent its Close already.
-        fn close { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, code: u16, reason: utf8::String } -> error(net::Error, closed)! {
+        fn close { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, code: u16, reason: utf8::String } -> error(tls::Error, closed)! {
             return send_close{ &net, &threads, &sender, code, reason = reason.bytes }
         }
 
         // ---- sockets' parts
+
+        // Whether two streams are one: the same socket, or the same TLS stream, by its address.
+        fn is_same_stream { a: http::Stream, b: http::Stream } -> bool {
+            return match a {
+                plain{ socket } => b is plain{ socket == socket },
+                secure{ tls } => b is secure{ tls == tls },
+            }
+        }
 
         // A socket over `stream`, whose received bytes not yet read are buffer[start..end].
         fn open_socket { mut threads: Threads, stream: http::Stream, client: bool, protocol: ?usize, buffer: []mut u8, start: usize, end: usize, masking: random::Generator } -> Socket {

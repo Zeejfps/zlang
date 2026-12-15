@@ -844,7 +844,8 @@ Every agent has a mode, and the mode can change between turns:
   an IPv6 one in brackets (`--bind 100.64.0.7`, `--bind [fd7a:115c:a1e0::7]`). `--bind` may be
   given up to 8 times, such as loopback for the desktop app and the Tailscale address for
   devices; the server listens on each, on the same port (with `--port 0`, the one the system
-  picks for the first). Its first line names every address it listens on.
+  picks for the first). Its first line names every address it listens on (`ws://` for a
+  loopback one, `wss://` for the others); the next says its certificate's fingerprint (§5.4).
   - Any address may be bound, `0.0.0.0` and `::` among them: a connection that comes to an
     address that isn't loopback is encrypted (§5.4). A server given no loopback address (nor
     `0.0.0.0` or `::`) listens on 127.0.0.1 too, on the same port, for the desktop app on its
@@ -861,18 +862,27 @@ Every agent has a mode, and the mode can change between turns:
     address it listens on. The local token is sent only to this machine: a loopback address, or
     one the connection comes from; to any other, the command refuses before the hello.
   - `start` finds the folder's server running only where it answers on every address asked;
-    where it answers on some only, `start` refuses, and says to stop it first.
+    where it answers on some only, `start` refuses, and says to stop it first. It asks at the
+    loopback addresses; at another, which is encrypted, a connection taken is its answer.
   - `pair`'s link names the first address that isn't loopback (or every address), else the
     address the commands reach the server through, unless `--host` is given. The link carries the
     server's certificate's fingerprint (§5.4).
-  - `service install` gives the service's server the `--bind`s it was given.
+  - `service install` gives the service's server the `--bind`s it was given, and never
+    `--insecure-bind`.
     It looks for the folder's server where the new service will listen and where the installed
     one does, and leaves one it finds running. `service status` and `uninstall` reach the server
     through the `--bind`s its definition gives.
   - A connection that hasn't shown a token yet (a hello taken, or a zultree tools' request with a
-    caller's token) is counted: past 256 in all, or 16 of one peer that isn't loopback, the server
-    closes it at once. Its first message is read into a small buffer, and the buffers for a
+    caller's token) is counted: past 256 of peers that aren't loopback, or 16 of one such peer
+    (an IPv6 peer by its /64), the server closes it at once; loopback peers, this machine's own
+    programs, are counted apart (64), so others can't take their room. It has 20 seconds from
+    its accept to show a token, whatever it is doing (a handshake, a request, a send the peer
+    doesn't read), and is then closed; any answer to it (a 404, the zultree tools' refusals)
+    closes it too. Its first message is read into a small buffer, and the buffers for a
     client's messages are made only once its hello is taken.
+  - The zultree tools and the local token are taken on loopback only: on an encrypted
+    connection, from another machine, a request to the tools is answered 404 and a hello with the
+    local token is refused as a wrong token. Agents and the commands use loopback.
 - Remote access needs no tunnel: a connection to an address that isn't loopback is encrypted
   (§5.4). A tunnel (Tailscale, WireGuard, `ssh -L`) still works.
 
@@ -896,7 +906,8 @@ Every agent has a mode, and the mode can change between turns:
   (one owner, several devices); revoking its own device, the server asks first (a revoke sent
   `sure` is the yes given already: the desktop app asks in its Devices dialog).
 - A code is made only for the local token (`new_pair_code`, protocol 19): a paired device's ask is
-  refused, so no device but the server's own machine lets another in. The answer says where a
+  refused, so no device but the server's own machine lets another in. The answer carries the
+  server's certificate's fingerprint (`pin`, protocol 20), which the link carries. The answer says where a
   device reaches the server (`reach`, `host`): at the first address it listens on that is neither
   loopback nor every address; on loopback alone, at its loopback address (this machine, or a
   device through a tunnel to the port, ssh -L); or, listening on every address, at one it can't
@@ -994,17 +1005,24 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
 - **The server's certificate.** The server makes one the first time it starts without one, in
   the data folder (`tls/certificate.pem`, `tls/key.pem`): a P-256 key of its own and a
   certificate signed by that key, valid for 100 years, naming no host (a device checks the
-  certificate itself, not a name). A certificate or key that is there but can't be read stops the
-  server, which says why and makes no new one over it. Its **fingerprint** is the SHA-256 of the
-  certificate, written as 43 characters of URL-safe base64 without padding.
-- `zultree-server new-certificate` makes a new certificate and key, and refuses while the data
-  folder's server runs. Every paired device must then pair again.
+  certificate itself, not a name; its name is `zultree`). The key is written so only its owner
+  may read it, and each file is written to a new name and then renamed. A certificate or key
+  that is there but can't be read or used, or one without the other, or a key that others than
+  its owner may open (on Windows, a file whose DACL allows anyone but its owner), stops the
+  server, which says why and makes no new one over it. Its **fingerprint** is the SHA-256 of the certificate,
+  written as 43 characters of URL-safe base64 without padding; the server says it as it starts,
+  after the line of its addresses.
+- `zultree-server new-certificate [--data DIR]` makes a new certificate and key, and refuses
+  while the data folder's server runs (another program holds the folder's lock). It says the new
+  fingerprint, and that every paired device must pair again.
 - **Which connections are encrypted.** The server decides by the address a connection came to:
   one that came to a loopback address is plain WebSocket (`ws://`), as before M9; one that came
   to any other address is TLS (`wss://`), TLS 1.2 or 1.3. So a server on `0.0.0.0` is plain on
   127.0.0.1 and encrypted on every other address. The zultree tools follow the same rule; agents
-  are given them at loopback (§5.1). A connection to an encrypted address that doesn't start TLS
-  fails its handshake and is closed, and counts as one that hasn't shown a token (§5.1).
+  are given them at loopback (§5.1). The handshake comes first, within 10 seconds, while the
+  connection counts as one that hasn't shown a token (§5.1); a connection to an encrypted
+  address whose handshake fails or doesn't end in time is closed. HTTP and WebSocket then run
+  over TLS unchanged (std's `http::Stream` has a `secure` kind beside the plain socket).
 - **A client** connects with `ws://` to a loopback address (This machine, and a device through
   `ssh -L`) and with `wss://` to any other. Over `wss://` it takes only the certificate whose
   fingerprint it pinned when it paired: any other fails the connection before anything is sent,
@@ -1017,12 +1035,15 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
 - **The proofs** (protocol 20), for every pairing, link or typed code:
   - The code (its ten letters and digits, without the dash, in capitals) is made into a key
     with PBKDF2-HMAC-SHA256, the salt `zultree pair`, 200,000 rounds: once by the server when it
-    makes the code, once by the device.
-  - The device's proof, sent in `pair` instead of the code, is HMAC-SHA256 of that key over
-    `device ` and the fingerprint of the certificate it sees. The server checks it against each
-    live code's key with its own certificate's fingerprint; the code that matches is used, and
-    none is `wrong_code`, after the fixed delay, as before.
-  - `paired` carries the server's proof: HMAC-SHA256 of the key over `server ` and the
+    makes the code (outside the lock others wait on; it keeps the key, not the code), once by
+    the device (`proto/proof.ctx`).
+  - The device's proof, sent in `pair` (its `proof`) instead of the code, is HMAC-SHA256 of that
+    key over the bytes `device ` followed by the fingerprint's 43 characters of text (only
+    `device ` over a plain connection), written as 43 characters of URL-safe base64 without
+    padding. The server makes each live code's proof with its own certificate's fingerprint on an
+    encrypted connection, and with none on a plain one, and compares each in constant time; the
+    code that matches is used, and none is `wrong_code`, after the fixed delay, as before.
+  - `paired` carries the server's proof (its `proof`): the same, over `server ` and the
     fingerprint. The device checks it before it keeps the token or the pin; a wrong one keeps
     nothing, and the device says that the server didn't prove it knows the code.
   - So a machine in the middle, with a certificate of its own, sees neither the code nor a proof
@@ -2339,7 +2360,7 @@ it looks.
 - [x] 2. std for §5.4: a trust that takes one certificate by its fingerprint, whatever names it
   has; making a P-256 key and a certificate signed by it, as PEM; SHA-256, HMAC-SHA256 and PBKDF2
   (written in ctxlang, as std's SHA-1 is). Designed in net.md first.
-- [ ] 3. The server (§5.4): its certificate and `new-certificate`, encryption by the address a
+- [x] 3. The server (§5.4): its certificate and `new-certificate`, encryption by the address a
   connection came to, 127.0.0.1 always listened on, `--insecure-bind` taken and ignored, the
   proofs, protocol 20.
 - [ ] 4. The clients (§5.4): `core/`'s link over `wss://` with the pin, pairing with the proofs,

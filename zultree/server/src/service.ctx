@@ -18,8 +18,8 @@
 // The service runs the program that installed it, where it is (nothing is copied: build or
 // install a new one in its place and it runs that; move it and install again), with the data
 // folder (made first) and port given (`--data`, `--port`), and where install was given them, the
-// addresses it listens on (`--bind`, each) and `--insecure-bind`. On Linux and macOS it gets the PATH of
-// the shell that installed it, where Claude and Codex are found. Install again to change any of
+// addresses it listens on (`--bind`, each). On Linux and macOS it gets the PATH of the shell
+// that installed it, where Claude and Codex are found. Install again to change any of
 // it: it replaces what was there, each file written whole to a new file, then renamed. While the
 // data folder's server answers on the port, install neither stops nor starts it (on macOS the
 // new definition is loaded at the next login); a step that fails undoes the files written before
@@ -51,9 +51,8 @@ namespace service {
     // folder and port (its digits), the PATH it gets (Linux, macOS), the user whose logon starts
     // it and its task's name (Windows: DOMAIN\USER, find_task_name), the user's home folder
     // (macOS) and configuration folder (Linux: $XDG_CONFIG_HOME, else ~/.config); and the
-    // server's addresses (`--bind`'s, as given; none: 127.0.0.1) and whether it has
-    // --insecure-bind (bind.ctx).
-    struct Where { exe: []u8, server: []u8 = "", data: []u8, port: []u8, path: []u8, user: []u8 = "", task: []u8 = "", home: []u8 = "", config: []u8 = "", binds: [][]u8 = slice::empty([]u8){}, insecure: bool = false }
+    // server's addresses (`--bind`'s, as given; none: 127.0.0.1; bind.ctx).
+    struct Where { exe: []u8, server: []u8 = "", data: []u8, port: []u8, path: []u8, user: []u8 = "", task: []u8 = "", home: []u8 = "", config: []u8 = "", binds: [][]u8 = slice::empty([]u8){} }
 
     // A step of a Plan: a command to run (its arguments; `may_fail`: its failure isn't the plan's,
     // as a stop of what doesn't run; `live`: it starts or stops the server now, and is left out
@@ -192,7 +191,6 @@ namespace service {
         if at.server.len > 0 { try utf8::push_fmt{ b = &args, text = @fmt("--server {} ", push_windows_arg{ arg = at.server, _ }) } }
         try utf8::push_fmt{ b = &args, text = @fmt("--data {} --port {}", push_windows_arg{ arg = at.data, _ }, at.port) }
         for bind in at.binds { try utf8::push_fmt{ b = &args, text = @fmt(" --bind {}", push_windows_arg{ arg = bind, _ }) } }
-        if at.insecure { try utf8::push_fmt{ b = &args, text = @fmt(" --insecure-bind") } }
         try utf8::push_fmt{ &b, text = @fmt(
             "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <RegistrationInfo>\n    <Description>zultree-server: runs Claude Code and Codex for zultree's clients. Made by zultree-server service install.</Description>\n  </RegistrationInfo>\n  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n      <UserId>{}</UserId>\n    </LogonTrigger>\n  </Triggers>\n",
             push_xml{ text = at.user, _ }) }
@@ -214,7 +212,6 @@ namespace service {
             "# Made by zultree-server service install.\n[Unit]\nDescription=zultree-server: runs Claude Code and Codex for zultree's clients\n\n[Service]\nExecStart={} --data {} --port {}",
             push_unit_word{ word = at.exe, prefix = "", dollars = true, _ }, push_unit_word{ word = at.data, prefix = "", dollars = true, _ }, at.port) }
         for bind in at.binds { try utf8::push_fmt{ &b, text = @fmt(" --bind {}", push_unit_word{ word = bind, prefix = "", dollars = true, _ }) } }
-        if at.insecure { try utf8::push_fmt{ &b, text = @fmt(" --insecure-bind") } }
         try utf8::push_fmt{ &b, text = @fmt(
             "\nEnvironment={}\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus={}\n\n[Install]\nWantedBy=default.target\n",
             push_unit_word{ word = at.path, prefix = "PATH=", dollars = false, _ }, LOCKED_EXIT) }
@@ -228,7 +225,6 @@ namespace service {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<!-- Made by zultree-server service install. -->\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>{}</string>\n    <string>--data</string>\n    <string>{}</string>\n    <string>--port</string>\n    <string>{}</string>\n",
             LABEL, push_xml{ text = at.exe, _ }, push_xml{ text = at.data, _ }, at.port) }
         for bind in at.binds { try utf8::push_fmt{ &b, text = @fmt("    <string>--bind</string>\n    <string>{}</string>\n", push_xml{ text = bind, _ }) } }
-        if at.insecure { try utf8::push_fmt{ &b, text = @fmt("    <string>--insecure-bind</string>\n") } }
         try utf8::push_fmt{ &b, text = @fmt(
             "  </array>\n  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>{}</string>\n  </dict>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>ProcessType</key>\n  <string>Background</string>\n  <key>StandardOutPath</key>\n  <string>{}/{}</string>\n  <key>StandardErrorPath</key>\n  <string>{}/{}</string>\n</dict>\n</plist>\n",
             push_xml{ text = at.path, _ }, push_xml{ text = at.data, _ }, client::START_LOG, push_xml{ text = at.data, _ }, client::START_LOG) }

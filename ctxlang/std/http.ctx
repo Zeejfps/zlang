@@ -433,12 +433,18 @@ namespace std {
 
         // ---- connections
 
-        // What a connection reads and writes. The connection owns none of it: the program closes
-        // it. TLS joins as a second variant, `secure{ tls: *mut tls::Stream }`, over std's TLS
-        // (std/tls/), which each match over a Stream then reads and writes in an arm of its own;
-        // until it joins, a connection is over a socket.
+        // What a connection reads and writes: a socket, or a TLS stream over one (std/tls/),
+        // begun by the program (tls::begin_server or begin_client) before the connection opens.
+        // The connection owns neither: the program ends the TLS stream (tls::close, or tls::free
+        // after a failure) and closes the socket. Over TLS, finishing sending sends close_notify
+        // (tls::finish) rather than shutting the socket, and a peer that ends the connection
+        // without close_notify fails a receive with tls::truncated, which a body read until the
+        // close must not take for its end (an attacker could cut it short). read_request takes it
+        // between requests for the peer finishing, as RFC 9112 §9.8 lets a server do: no message
+        // is lost there.
         union Stream {
             plain{ socket: net::Socket },
+            secure{ tls: *mut tls::Stream },
         }
 
         // One HTTP/1.1 connection, a client's or a server's, made by `open`. `buffer` is the
@@ -605,7 +611,8 @@ namespace std {
 
         // Reads a request's head into the connection's buffer and `headers`, receiving until it is
         // whole. Null when the peer finished sending before a new request began, which is how a
-        // kept-alive connection ends; ended_early when it finished inside a head, and
+        // kept-alive connection ends (over TLS also without close_notify, tls::truncated, which
+        // loses no message there); ended_early when it finished inside a head, and
         // head_too_large when the head doesn't fit the buffer. The parser's errors are as
         // parse_request_head's. The last request's body must have been read or discarded: if it
         // wasn't, it panics, since whether to read a body nobody wants is the program's choice.
@@ -618,7 +625,14 @@ namespace std {
                     return try begin_request{ &conn, head }
                 }
                 if conn.end == conn.buffer.len { return head_too_large }
-                if try receive_more{ &net, &conn } == 0 {
+                let got = receive_more{ &net, &conn } iferr err{ error } {
+                    if error is tls::truncated and is_between_requests{ conn } {
+                        conn.keep = false
+                        return null
+                    }
+                    return error
+                }
+                if got == 0 {
                     if not is_between_requests{ conn } { return ended_early }
                     conn.keep = false
                     return null
@@ -836,6 +850,7 @@ namespace std {
         fn receive_from { mut net: Net, stream: Stream, into: []mut u8 } -> !usize {
             match stream {
                 plain{ socket } => { return net::receive{ &net, socket, into } }
+                secure{ tls } => { return tls::read{ &net, stream = tls, into } }
             }
         }
 
@@ -843,13 +858,16 @@ namespace std {
         fn send_to { mut net: Net, stream: Stream, bytes: []u8 } -> ! {
             match stream {
                 plain{ socket } => { _ = try net::send{ &net, socket, bytes } }
+                secure{ tls } => { _ = try tls::write{ &net, stream = tls, bytes } }
             }
         }
 
-        // Tells the peer this end has finished sending: a socket's sending side shut.
+        // Tells the peer this end has finished sending: a socket's sending side shut, or a TLS
+        // stream's close_notify sent.
         fn finish_sending { mut net: Net, stream: Stream } -> ! {
             match stream {
                 plain{ socket } => { try net::shutdown{ &net, socket, how = net::Shutdown::send } }
+                secure{ tls } => { try tls::finish{ &net, stream = tls } }
             }
         }
 

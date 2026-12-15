@@ -3,15 +3,25 @@
 //
 // - A connection that hasn't shown a token yet (a WebSocket hello taken, or a zultree tools'
 //   request with a caller's token) is counted, and closed at once where the server has
-//   Server.unproven_most such connections, or its peer has Server.peer_unproven_most of them (a
-//   peer on a loopback address, this machine's own programs, has no count of its own). Its first
+//   Server.unproven_most such connections of peers that aren't loopback, or its peer (an IPv6
+//   one by its /64) has Server.peer_unproven_most of them; loopback peers, this machine's own
+//   programs, are counted apart (Server.loopback_unproven_most), so others can't take their
+//   room. One that hasn't shown a token Server.unproven_ns after its accept is shut, whatever
+//   it waits for; a response to one (a 404, the zultree tools' refusals) closes it. Its first
 //   message is read into a small buffer: the buffers for a client's messages are made only once
 //   its hello is taken.
+// - A connection that came to an address that isn't loopback is encrypted (is_encrypted, PLAN.md
+//   §5.4): TLS with the server's certificate (Server.tls), its handshake within HANDSHAKE_NS,
+//   while it is counted as one without a token; a handshake that fails or doesn't end in time
+//   closes it. HTTP and WebSocket then go over TLS (http::Stream::secure). One to a loopback
+//   address is plain.
 // - The handshake, then the client's first message within HELLO_NS: a hello of this protocol's
 //   version with the local token or a paired device's, answered `welcome`, or a pair with a
-//   code the server gave (pair.ctx), answered `paired` with the device's new token. Anything
-//   else is answered `refused`, a wrong token or code after WRONG_TOKEN_NS, and the connection
-//   closes. A paired device's hello is its last seen (devices.json).
+//   proof of a code the server gave (pair.ctx), answered `paired` with the device's new token
+//   and the server's own proof. The proofs are made over the server's certificate's fingerprint
+//   on an encrypted connection, and over none on a plain one. Anything else is answered
+//   `refused`, a wrong token or proof after WRONG_TOKEN_NS, and the connection closes. A paired
+//   device's hello is its last seen (devices.json).
 // - Then two tasks (§4.10): this one reads the client's messages and answers each request with
 //   a `reply`; the sending task sends the project and thread lists and Codex's models whenever
 //   they change, every project's roles whenever any changes (role.ctx), the events of the threads
@@ -23,16 +33,19 @@
 //   until a text message comes; a `send` takes those of its request, written to the thread's
 //   folder before its event names them. `picture` answers with a binary message, `list_files`
 //   with the slot's files.
-// - A request to mcp::PATH is the zultree tools' (mcp.ctx), over plain HTTP.
+// - A request to mcp::PATH is the zultree tools' (mcp.ctx), over HTTP, encrypted as any
+//   connection is by its address.
 // - A device revoked (pair::revoke_device) has its connections marked: each one's sending task
 //   sends `refused` with the reason `revoked`, closes it and shuts its socket, which ends the
 //   reading task's wait too; a message read after the mark isn't handled.
 
-use std::{Clock, Fs, Mem, Net, Proc, Random, Threads, alloc, arena, fixed, heap, http, json, list, mem, net, slice, stop, sync, task, thread, utf8, websocket}
+use std::{Clock, Fs, Mem, Net, Proc, Random, Threads, alloc, arena, clock, fixed, heap, http, json, list, mem, net, slice, stop, sync, task, thread, tls, utf8, websocket}
 
 namespace conn {
     const SECOND: u64 = 1000000000
     const HELLO_NS: u64 = 10 * SECOND
+    // How long an encrypted connection's TLS handshake may take.
+    const HANDSHAKE_NS: u64 = 10 * SECOND
     const WRONG_TOKEN_NS: u64 = SECOND
     // How long a client has to take a message the server sends, and a revoke's message and close.
     const SEND_NS: u64 = 60 * SECOND
@@ -49,20 +62,46 @@ namespace conn {
     // memory it is decoded into.
     const FIRST_MOST: usize = 8192
     const FIRST_SCRATCH: usize = 16384
-    // The most connections without a token shown yet: in all, and of one peer.
+    // The most connections without a token shown yet: of peers that aren't loopback, in all and
+    // of one peer (an IPv6 peer by its /64, same_peer); and of loopback peers, this machine's
+    // own programs, apart, so that others can't take their room. And how long such a connection
+    // may last, from its accept until it shows a token, whatever it is doing.
     const UNPROVEN_MOST: u32 = 256
     const PEER_UNPROVEN_MOST: u32 = 16
+    const LOOPBACK_UNPROVEN_MOST: u32 = 64
+    const UNPROVEN_SLOTS: usize = 320
+    const UNPROVEN_NS: u64 = 20 * SECOND
 
-    // The connections that haven't shown a token yet: each one's socket and peer's address.
-    struct Pending { socket: u64, peer: net::Ip, used: bool }
-    struct Unproven { pending: [256]Pending = [Pending{ socket = 0, peer = net::ANY_V4, used = false }; 256], count: u32 = 0 }
+    // The connections that haven't shown a token yet: each one's socket, peer's address, and
+    // when it was accepted (clock::read_monotonic); `shut` once its time was up and its socket
+    // was shut. `count` is those of peers that aren't loopback, `local` those of loopback ones.
+    struct Pending { socket: net::Socket, peer: net::Ip, since: u64, used: bool, shut: bool }
+    struct Unproven {
+        pending: [UNPROVEN_SLOTS]Pending = [Pending{ socket = net::Socket{ id = 0 }, peer = net::ANY_V4, since = 0, used = false, shut = false }; UNPROVEN_SLOTS],
+        count: u32 = 0, local: u32 = 0,
+    }
 
-    // Counts the connection `socket` from `peer` as one without a token shown: whether it may
-    // stay, with fewer than `most` such connections in all and, for a peer that isn't loopback,
-    // fewer than `peer_most` of its own.
-    fn admit_unproven { mut value: hub::Hub, socket: u64, peer: net::Ip, most: u32, peer_most: u32 } -> bool {
+    // Whether two peers count as one: the same IPv4 address, or IPv6 addresses in the same /64,
+    // which one machine is often given whole.
+    fn same_peer { a: net::Ip, b: net::Ip } -> bool {
+        match a {
+            v4 => { return a == b }
+            v6{ octets } => {
+                let v6{ octets = other } = b else { return false }
+                return octets[..8] == other[..8]
+            }
+        }
+    }
+
+    // Counts the connection `socket` from `peer`, accepted at `since`, as one without a token
+    // shown: whether it may stay. A loopback peer's needs fewer than `loopback_most` such of
+    // loopback peers; another's fewer than `most` of peers that aren't loopback, and fewer than
+    // `peer_most` of its own (same_peer).
+    fn admit_unproven { mut value: hub::Hub, socket: net::Socket, peer: net::Ip, since: u64, most: u32, peer_most: u32, loopback_most: u32 } -> bool {
         let u = &value.unproven
-        if u.count >= most or u.count >= @as(u32, u.pending.len) { return false }
+        let local = net::is_loopback{ ip = peer }
+        if local and u.local >= loopback_most { return false }
+        if not local and u.count >= most { return false }
         let mut free: usize = 0
         let mut found = false
         let mut own: u32 = 0
@@ -71,12 +110,12 @@ namespace conn {
                 if not found { free = i; found = true }
                 continue
             }
-            if p.peer == peer { own = own + 1 }
+            if same_peer{ a = p.peer, b = peer } { own = own + 1 }
         }
         if not found { return false }
-        if own >= peer_most and not net::is_loopback{ ip = peer } { return false }
-        u.pending[free] = Pending{ socket, peer, used = true }
-        u.count = u.count + 1
+        if own >= peer_most and not local { return false }
+        u.pending[free] = Pending{ socket, peer, since, used = true, shut = false }
+        if local { u.local = u.local + 1 } else { u.count = u.count + 1 }
         return true
     }
 
@@ -85,20 +124,56 @@ namespace conn {
     fn forget_unproven { mut value: hub::Hub, socket: u64 } {
         let u = &value.unproven
         for &p in u.pending {
-            if p.used and p.socket == socket {
+            if p.used and p.socket.id == socket {
                 p.used = false
-                u.count = u.count - 1
+                if net::is_loopback{ ip = p.peer } { u.local = u.local - 1 } else { u.count = u.count - 1 }
                 return
             }
         }
     }
 
-    fn count_unproven { value: hub::Hub } -> u32 { return value.unproven.count }
+    // Those without a token shown, of either kind.
+    fn count_unproven { value: hub::Hub } -> u32 { return value.unproven.count + value.unproven.local }
+
+    // Shuts the socket of each connection without a token shown that was accepted `within_ns`
+    // or longer before `now`, once: whatever it waits for (a handshake, a head, a send to a peer
+    // that doesn't read) then fails, and it ends. Under the hub's lock, so a socket is shut only
+    // while its connection still holds it open.
+    fn shut_expired { mut net: Net, mut value: hub::Hub, now: u64, within_ns: u64 } {
+        for &p in value.unproven.pending {
+            if not p.used or p.shut or now - p.since < within_ns { continue }
+            p.shut = true
+            net::shutdown{ &net, socket = p.socket, how = net::Shutdown::both } iferr {}
+        }
+    }
+
+    // Shuts the connections that have gone `within_ns` without a token (shut_expired), looking
+    // a few times in that time, until cancelled.
+    fn reap_unproven { mut net: Net, mut threads: Threads, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), within_ns: u64 } -> ! {
+        let step = @max(@min(within_ns / 4, SECOND), SECOND / 50)
+        while true {
+            thread::sleep{ &threads, nanoseconds = step }
+            try task::check{ cancel = &threads }
+            let now = clock::read_monotonic{ &clock }
+            sync::with{ guarded = &hub, run = shut_expired{ &net, now, within_ns, _ } }
+        }
+    }
 
     // What a connection needs to know of the server: its data folder, the local token, and the
     // addresses it listens on (one of which the zultree tools' requests must name: mcp.ctx).
-    // And the most connections that haven't shown a token yet, in all and of a peer.
-    struct Server { data: []u8, token: []u8, machine: []u8 = "", listen: []net::Ip = LOOPBACK_ONLY, unproven_most: u32 = UNPROVEN_MOST, peer_unproven_most: u32 = PEER_UNPROVEN_MOST }
+    // And the most connections that haven't shown a token yet (of other peers in all and of a
+    // peer, and of loopback peers), and how long one may last. `tls`: what
+    // an encrypted connection's handshake is made with (cert.ctx's certificate), and
+    // `fingerprint` its certificate's fingerprint as text; without them, a connection that
+    // should be encrypted is closed. `handshake_ns`: how long its handshake may take.
+    // `encrypt_loopback` encrypts connections to loopback too: for tests, which listen on
+    // loopback alone.
+    struct Server {
+        data: []u8, token: []u8, machine: []u8 = "", listen: []net::Ip = LOOPBACK_ONLY,
+        unproven_most: u32 = UNPROVEN_MOST, peer_unproven_most: u32 = PEER_UNPROVEN_MOST,
+        loopback_unproven_most: u32 = LOOPBACK_UNPROVEN_MOST, unproven_ns: u64 = UNPROVEN_NS,
+        tls: ?tls::ServerConfig = null, fingerprint: []u8 = "", handshake_ns: u64 = HANDSHAKE_NS, encrypt_loopback: bool = false,
+    }
     const LOOPBACK_ONLY: []net::Ip = [net::LOOPBACK_V4]
 
     // The machine's name a welcome says: null where the server doesn't know it.
@@ -106,9 +181,16 @@ namespace conn {
         return if server.machine.len > 0 { server.machine } else { null }
     }
 
-    // Accepts connections until cancelled, which cancels them.
+    // A server with a certificate but no fingerprint, whose pairings' proofs would be made over
+    // none on an encrypted connection, as a plain one's are.
+    error no_fingerprint
+
+    // Accepts connections until cancelled, which cancels them. Connections without a token shown
+    // are shut once their time is up (reap_unproven).
     fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
+        if server.tls != null and server.fingerprint.len != proto::FINGERPRINT_LEN { return no_fingerprint }
         let mut conns = task::Group{ failures = task::Failures::keep, .. }
+        try task::start_concurrent_in{ &threads, group = &conns, run = reap_unproven{ &net, &threads, &clock, &hub, within_ns = server.unproven_ns, _ } }
         while true {
             let socket = net::accept{ &net, listener } iferr err{ error } {
                 if error is net::aborted { continue }
@@ -122,7 +204,8 @@ namespace conn {
                 net::close{ &net, socket }
                 continue
             }
-            if not sync::with{ guarded = &hub, run = admit_unproven{ socket = socket.id, peer = peer.ip, most = server.unproven_most, peer_most = server.peer_unproven_most, _ } } {
+            let since = clock::read_monotonic{ &clock }
+            if not sync::with{ guarded = &hub, run = admit_unproven{ socket, peer = peer.ip, since, most = server.unproven_most, peer_most = server.peer_unproven_most, loopback_most = server.loopback_unproven_most, _ } } {
                 net::close{ &net, socket }
                 continue
             }
@@ -133,26 +216,62 @@ namespace conn {
         }
     }
 
+    // Whether a connection that came to `local` is encrypted: one to an address that isn't
+    // loopback is, and one to loopback only where `encrypt_loopback` (tests) says so.
+    fn is_encrypted { local: net::Ip, encrypt_loopback: bool } -> bool {
+        return encrypt_loopback or not net::is_loopback{ ip = local }
+    }
+
     fn connection { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server } -> ! {
         defer net::close{ &net, socket }
         // Before the socket closes, and its number may be another's.
         defer sync::with{ guarded = &hub, run = forget_unproven{ socket = socket.id, _ } }
+        let local = try net::local_address{ &net, socket }
+        if not is_encrypted{ local = local.ip, encrypt_loopback = server.encrypt_loopback } {
+            return serve_http{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, socket, server, stream = http::Stream::plain{ socket }, encrypted = false }
+        }
+        // Encrypted: TLS's handshake first, within its time; without the server's certificate,
+        // nothing.
+        let config = server.tls ifnull { return }
+        let mut tb: [tls::BUFFER]u8
+        let mut session: tls::Stream
+        task::run_within{ cancel = &net, nanoseconds = server.handshake_ns, run = tls::begin_server{ &net, stream = &session, socket, config, buffer = tb[..], _ } } iferr { return }
+        let shared: *mut tls::Stream = &session
+        let served = serve_http{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, socket, server, stream = http::Stream::secure{ tls = shared }, encrypted = true }
+        // No longer counted before close_notify, which a peer that doesn't read may hold up: it
+        // goes within CLOSE_NS where it can, and the session is freed either way.
+        sync::with{ guarded = &hub, run = forget_unproven{ socket = socket.id, _ } }
+        task::run_within{ cancel = &net, nanoseconds = CLOSE_NS, run = tls::finish{ &net, stream = shared, _ } } iferr {}
+        tls::free{ &net, stream = shared }
+        return served
+    }
+
+    // A connection's HTTP over `stream`, its socket's or its TLS session's (`encrypted`).
+    fn serve_http { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server, stream: http::Stream, encrypted: bool } -> ! {
         let mut buffer: [16384]u8
         let mut fields: [100]http::Header
         let mut headers = fields[..]
-        let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
-        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &random, &hub, server, socket, _ } }
+        let mut conn = http::open{ stream, buffer = buffer[..] }
+        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &random, &hub, server, socket, encrypted, _ } }
     }
 
-    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, socket: net::Socket, mut net: Net, exchange: http::Exchange } -> ! {
-        // The zultree tools, for agents (mcp.ctx).
-        if mcp::is_path{ target = exchange.request.target } { return try mcp::answer{ &threads, &proc, &fs, &mem, &clock, &hub, server, &net, exchange, socket } }
-        if not websocket::is_handshake{ request = exchange.request } {
-            return http::respond{ &net, exchange, status = 404, headers = [], body = "zultree-server: connect with WebSocket\n" }
+    // A request: the zultree tools' (mcp.ctx), on a plain connection only, which agents and
+    // commands use on loopback; else a WebSocket's (talk). Anything else, on a connection that
+    // has shown no token, is answered and the connection closed. On an encrypted connection the
+    // proofs of a pairing are made over the server's certificate's fingerprint, and the local
+    // token isn't taken (welcome_token).
+    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, socket: net::Socket, encrypted: bool, mut net: Net, exchange: http::Exchange } -> ! {
+        if mcp::is_path{ target = exchange.request.target } {
+            if encrypted { return http::send_response{ &net, conn = exchange.conn, status = 404, headers = [], body = http::Body::bytes{ bytes = "zultree-server: the zultree tools are on this machine's loopback address\n" }, close = true } }
+            return try mcp::answer{ &threads, &proc, &fs, &mem, &clock, &hub, server, &net, exchange, socket }
         }
+        if not websocket::is_handshake{ request = exchange.request } {
+            return http::send_response{ &net, conn = exchange.conn, status = 404, headers = [], body = http::Body::bytes{ bytes = "zultree-server: connect with WebSocket\n" }, close = true }
+        }
+        let fingerprint: []u8 = if encrypted { server.fingerprint } else { "" }
         let mut ws = try websocket::accept{ &net, &threads, exchange, protocol = "" }
         // A connection that fails ends; what it failed with is its own.
-        talk{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, tcp = socket, receiver = &ws.receiver, sender = &ws.sender } iferr {}
+        talk{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, tcp = socket, fingerprint, local_ok = not encrypted, receiver = &ws.receiver, sender = &ws.sender } iferr {}
     }
 
     // A message the server sends, written as JSON into memory from std's heap.
@@ -165,8 +284,9 @@ namespace conn {
     }
 
     // A connection, from the client's first message.
-    // `tcp`: its socket, which a revoke shuts.
-    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, tcp: net::Socket, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
+    // `tcp`: its socket, which a revoke shuts. `fingerprint`: what a pair's proofs are made over.
+    // `local_ok`: whether the local token is taken (on a plain connection only).
+    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, tcp: net::Socket, fingerprint: []u8, local_ok: bool, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
         // The first message, in buffers of its own: the large ones are made once it is taken.
         let mut first_buf: [FIRST_MOST]u8
         let mut first_scratch: [FIRST_SCRATCH]u8
@@ -181,23 +301,25 @@ namespace conn {
         // The connection, in the hub from the moment its token or code is taken, under the same
         // lock (a revoke after it finds it), and the device it is: 0 for the local token's.
         let mut joined: Joined
-        // A paired device's new token.
+        // A paired device's new token, and the server's proof of the code it paired with.
         let mut token: [64]u8
+        let mut proven: [43]u8
         match first_message {
             hello{ token } => {
                 let now = agent::read_time{ &clock }
-                let known = try sync::with{ guarded = &hub, run = welcome_token{ &threads, &fs, &mem, data = server.data, token, local = server.token, now, _ } }
+                let known = try sync::with{ guarded = &hub, run = welcome_token{ &threads, &fs, &mem, data = server.data, token, local = server.token, local_ok, now, _ } }
                 joined = known ifnull {
                     thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
                     return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_token }
                 }
             }
-            pair{ code, name } => {
+            pair{ proof, name } => {
                 let now = agent::read_time{ &clock }
-                if not sync::with{ guarded = &hub, run = pair::take_code{ typed = code, now, _ } } {
+                let key = sync::with{ guarded = &hub, run = pair::take_proof{ proof, fingerprint, now, _ } } ifnull {
                     thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
                     return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_code }
                 }
+                proven = proto::make_server_proof{ key, fingerprint }
                 token = pair::make_token{ &random }
                 joined = try sync::with{ guarded = &hub, run = add_device{ &threads, &fs, &mem, data = server.data, name, token, added = now, _ } }
             }
@@ -213,7 +335,7 @@ namespace conn {
         let mut scratch = arena::new{ buf = pages }
         // However this ends, the sending task ends with it: its connection is gone from the hub.
         defer sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
-        let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION, device, machine = get_machine{ server } } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..], machine = get_machine{ server } } }
+        let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION, device, machine = get_machine{ server } } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..], machine = get_machine{ server }, proof = proven[..] } }
         try send{ &net, &threads, &mem, &sender, message = answer }
         let mut sending: task::Task(!)
         try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &hub, &sender, tcp, conn = id, _ } }
@@ -265,9 +387,11 @@ namespace conn {
     struct Joined { conn: u64, device: u32 }
 
     // Who `token` is (pair::find_token), and its connection added to the hub, in one hold of the
-    // lock: a paired device's last hello is then `now` and saved. Null for neither token.
-    fn welcome_token { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, token: []u8, local: []u8, now: u64 } -> !?Joined {
+    // lock: a paired device's last hello is then `now` and saved. Null for neither token, and for
+    // the local one where it isn't `local_ok` (an encrypted connection: from another machine).
+    fn welcome_token { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, token: []u8, local: []u8, local_ok: bool, now: u64 } -> !?Joined {
         let device = pair::find_token{ value, token, local } ifnull { return null }
+        if device == 0 and not local_ok { return null }
         if device > 0 {
             pair::see_device{ &value, id = device, now }
             try store::save_devices{ &threads, &value, &fs, &mem, data }
@@ -493,8 +617,10 @@ namespace conn {
                     return
                 }
                 let code = pair::make_code{ &random }
+                // Its key, made outside the hub's lock (about 230 ms).
+                let key = proto::derive_pair_key{ code }
                 let expires = agent::read_time{ &clock } + pair::CODE_MS
-                try sync::with{ guarded = &hub, run = pair::add_code{ code, expires, _ } }
+                try sync::with{ guarded = &hub, run = pair::add_code{ key, expires, _ } }
                 let mut shown: [11]u8
                 pair::show_code{ code, into = &shown }
                 // Where a device reaches the server, as `zultree-server pair`'s link names it.
@@ -504,7 +630,7 @@ namespace conn {
                 let place = bind::find_pair_place{ ips = server.listen }
                 if let x = place.ip { try utf8::push_fmt{ b = &host, text = @fmt("{}", net::push_ip{ ip = x, _ }) } }
                 let named: ?[]u8 = if place.ip != null { utf8::view{ b = host }.bytes } else { null }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::pair_code{ request, code = shown[..], expires, host = named, reach = place.reach } }
+                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::pair_code{ request, code = shown[..], expires, host = named, reach = place.reach, pin = server.fingerprint } }
             }
             changes{ request, thread, turn, first } => {
                 let mut h = heap::new{ &mem }

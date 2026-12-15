@@ -37,6 +37,14 @@ fn main { mut io: Io, mut fs: Fs, mut proc: Proc } -> i32 {
     _ = fs::write_private{ &fs, path = "taken.key", bytes = "a secret\n" } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("over a file already there: {}\n", error) }
     }
+    // fs::is_private says the same of each, and nothing of a file that isn't there.
+    for path in ["secret.key", "plain.txt", "taken.key", "missing.key"] {
+        let private = fs::is_private{ &fs, path } iferr err{ error } {
+            io::print_fmt{ &io, text = @fmt("is_private {}: {}\n", path, error) }
+            continue
+        }
+        io::print_fmt{ &io, text = @fmt("is_private {}: {}\n", path, private) }
+    }
     check{ &io, &proc } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("check.py: {}\n", error) }
         return 4

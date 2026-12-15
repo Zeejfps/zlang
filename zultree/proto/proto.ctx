@@ -38,8 +38,10 @@ namespace proto {
     // (save_role's `base`). 19: a code to pair with is made for the local token only, and its
     // answer says where a device reaches the server (pair_code's `host` and `reach`); the paired
     // devices are sent unasked once a connection is welcomed and when they change (`devices` of
-    // request 0), each list numbered by its `version`.
-    const VERSION: u32 = 19
+    // request 0), each list numbered by its `version`. 20: a pair carries the device's proof of
+    // the code, not the code, and paired the server's proof (proof.ctx, PLAN.md §5.4); a code's
+    // answer carries the server's certificate's fingerprint (pair_code's `pin`).
+    const VERSION: u32 = 20
 
     // A message's pictures (PLAN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -86,9 +88,10 @@ namespace proto {
     union ToServer {
         // The first message: the protocol version the client speaks and its device's token.
         hello{ version: u32, token: []u8 },
-        // The first message of a device that pairs (PLAN.md §5.2): instead of a token, a code
-        // from `zultree-server pair`, and the device's name. Answered `paired`, with its token.
-        pair{ version: u32, code: []u8, name: []u8 },
+        // The first message of a device that pairs (PLAN.md §5.2): instead of a token, its proof
+        // of a code from `zultree-server pair` (make_device_proof, protocol 20), and the device's
+        // name. Answered `paired`, with its token.
+        pair{ version: u32, proof: []u8, name: []u8 },
         // Asks for a code another device pairs with, valid for 10 minutes and once. Only a client
         // with the local token, the server's own machine, may: a paired device is refused.
         new_pair_code{ request: u32 },
@@ -227,15 +230,18 @@ namespace proto {
         // token's, this machine's), and the name of the server's machine (null: unknown).
         welcome{ version: u32, device: u32, machine: ?[]u8 },
         // The answer to a pair the server accepts: the device's own token, for its hellos from
-        // now on, and the server's machine's name. The connection goes on as after a welcome.
-        paired{ version: u32, device: u32, token: []u8, machine: ?[]u8 },
+        // now on, the server's machine's name, and the server's proof of the code
+        // (make_server_proof, protocol 20), which the device checks before it keeps the token.
+        // The connection goes on as after a welcome.
+        paired{ version: u32, device: u32, token: []u8, machine: ?[]u8, proof: []u8 },
         // The answer to new_pair_code: the code, and when it stops working (milliseconds since
         // 1970-01-01 UTC); where another device reaches the server (`reach`): at `host`, the IP
         // address a link names (the first the server listens on that is neither loopback nor
         // every address); on loopback alone (`host` the loopback address: this machine, or a
         // device through a tunnel to the port); or at an address it can't name, as it listens on
-        // every address, `host` null (protocol 19).
-        pair_code{ request: u32, code: []u8, expires: u64, host: ?[]u8, reach: PairReach },
+        // every address, `host` null (protocol 19). `pin` is the fingerprint's text of the
+        // server's certificate (write_fingerprint), which a link carries (protocol 20).
+        pair_code{ request: u32, code: []u8, expires: u64, host: ?[]u8, reach: PairReach, pin: []u8 },
         // The answer to a first message the server doesn't accept, with the server's version; or,
         // on a connection already welcomed, the reason it ends (`revoked`). The server then
         // closes the connection.

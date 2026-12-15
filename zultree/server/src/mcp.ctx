@@ -1,5 +1,6 @@
 // The zultree tools over MCP (PLAN.md §4.5): the server's MCP server, on the port its WebSocket
-// connections use (conn.ctx), at PATH. It speaks MCP's Streamable HTTP transport: JSON-RPC 2.0,
+// connections use (conn.ctx), at PATH, on its plain connections only: those to a loopback
+// address, which agents and commands use (an encrypted one is refused). It speaks MCP's Streamable HTTP transport: JSON-RPC 2.0,
 // one message a POST, answered with plain JSON (never an event stream, which the transport
 // allows). The tools themselves are tools.ctx's.
 //
@@ -8,7 +9,7 @@
 //   agent is taken out), a paired device's (pair.ctx: revoked, it works no more at once), or the
 //   local token (you). Anything else is answered 401 after conn's fixed delay. A request with an
 //   `Origin` that isn't this machine's is answered 403 (a web page's, which DNS rebinding could
-//   point here).
+//   point here). Each of these refusals closes the connection.
 // - `initialize` makes a session: its id, from the hub's keys, goes back in `Mcp-Session-Id`,
 //   and every later request must carry it, and the same caller's token: a request without one is
 //   answered 400, one with an id the server doesn't have (or another caller's) 404, after which
@@ -216,9 +217,9 @@ namespace mcp {
         let request = exchange.request
         // A Host this server isn't (DNS rebinding's), refused.
         let host = http::find_header{ headers = request.headers, name = "host" } ifnull ""
-        if not is_server_host{ host, at = server.listen } { return respond_error{ &net, exchange, status = 403, id = null, code = INVALID_REQUEST, message = "requests to another host than this machine are refused" } }
+        if not is_server_host{ host, at = server.listen } { return refuse_error{ &net, exchange, status = 403, code = INVALID_REQUEST, message = "requests to another host than this machine are refused" } }
         if let origin = http::find_header{ headers = request.headers, name = "origin" } {
-            if not is_server_origin{ origin, at = server.listen } { return respond_error{ &net, exchange, status = 403, id = null, code = INVALID_REQUEST, message = "requests from another origin than this machine are refused" } }
+            if not is_server_origin{ origin, at = server.listen } { return refuse_error{ &net, exchange, status = 403, code = INVALID_REQUEST, message = "requests from another origin than this machine are refused" } }
         }
         let auth = http::find_header{ headers = request.headers, name = "authorization" } ifnull ""
         let prefix: []u8 = "Bearer "
@@ -226,7 +227,7 @@ namespace mcp {
         let found = sync::with{ guarded = &hub, run = find_caller{ token, local = server.token, _ } }
         let caller = found ifnull {
             thread::sleep{ &threads, nanoseconds = conn::WRONG_TOKEN_NS }
-            return respond_error{ &net, exchange, status = 401, id = null, code = INVALID_REQUEST, message = "a token of zultree's is needed: Authorization: Bearer TOKEN" }
+            return refuse_error{ &net, exchange, status = 401, code = INVALID_REQUEST, message = "a token of zultree's is needed: Authorization: Bearer TOKEN" }
         }
         sync::with{ guarded = &hub, run = conn::forget_unproven{ socket = socket.id, _ } }
         let session = http::find_header{ headers = request.headers, name = "mcp-session-id" }
@@ -511,6 +512,16 @@ namespace mcp {
     // A JSON-RPC error answer, with HTTP's `status`: `id` the request's (null where it has none
     // or couldn't be read).
     fn respond_error { mut net: Net, exchange: http::Exchange, status: u16, id: ?json::Raw, code: i64, message: []u8 } -> ! {
+        return send_error{ &net, exchange, status, id, code, message, close = false }
+    }
+
+    // respond_error, then the connection closes: for a request that showed no token of zultree's,
+    // whose connection is one without a token (conn.ctx), which a refusal doesn't keep open.
+    fn refuse_error { mut net: Net, exchange: http::Exchange, status: u16, code: i64, message: []u8 } -> ! {
+        return send_error{ &net, exchange, status, id = null, code, message, close = true }
+    }
+
+    fn send_error { mut net: Net, exchange: http::Exchange, status: u16, id: ?json::Raw, code: i64, message: []u8, close: bool } -> ! {
         let mut b: [1024]u8
         let mut f = fixed::new{ buf = b[..] }
         let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &f }
@@ -528,6 +539,6 @@ namespace mcp {
         try json::end_object{ &writer }
         try json::end_object{ &writer }
         let json_type: [1]http::Header = [http::Header{ name = "Content-Type", value = "application/json" }]
-        try http::respond{ &net, exchange, status, headers = json_type[..], body = json::view{ writer } }
+        try http::send_response{ &net, conn = exchange.conn, status, headers = json_type[..], body = http::Body::bytes{ bytes = json::view{ writer } }, close }
     }
 }

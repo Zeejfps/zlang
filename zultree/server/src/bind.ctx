@@ -1,13 +1,9 @@
 // Where the server listens (PLAN.md §5.1): `--bind ADDR`, each an IP address without a port, an
 // IPv6 one in brackets. 127.0.0.1 where none is given. The server listens on each address given,
-// on the same port.
-//
-// Loopback (127.0.0.0/8, ::1) and Tailscale's addresses (100.64.0.0/10, fd7a:115c:a1e0::/48)
-// are allowed as they are; any other address, 0.0.0.0 and :: among them, only with
-// --insecure-bind. Tailscale's are told by their range alone: std can't say which interface has
-// an address. 100.64.0.0/10 is carrier-grade NAT's range too, so an address in it is warned of
-// (find_risk). A program on this machine (zultree-server's own commands, the agents' zultree
-// tools) reaches the server through find_local's address.
+// on the same port, and on 127.0.0.1 too where none of them is loopback or every address of a
+// family (add_loopback). Any address may be given: a connection to one that isn't loopback is
+// encrypted (conn.ctx, PLAN.md §5.4). A program on this machine (zultree-server's own commands,
+// the agents' zultree tools) reaches the server through find_local's address, a loopback one.
 
 use std::{fmt, net}
 
@@ -28,11 +24,9 @@ namespace bind {
         return null
     }
 
-    // Whether the server may listen on `ip` without --insecure-bind: a loopback address
-    // (127.0.0.0/8, ::1), or a Tailscale one (100.64.0.0/10, its CGNAT range, or
-    // fd7a:115c:a1e0::/48).
-    fn is_allowed { ip: net::Ip } -> bool {
-        if net::is_loopback{ ip } { return true }
+    // Whether `ip` is in Tailscale's ranges (100.64.0.0/10, its CGNAT range, or
+    // fd7a:115c:a1e0::/48): a listen there that fails asks whether Tailscale is up.
+    fn is_tailscale { ip: net::Ip } -> bool {
         match ip {
             v4{ octets } => { return octets[0] == 100 and (octets[1] & 0xC0) == 64 }
             v6{ octets } => {
@@ -42,19 +36,11 @@ namespace bind {
         }
     }
 
-    // What listening on an address risks, to warn of.
-    enum Risk: u8 {
-        none,           // loopback, or Tailscale's own IPv6 range
-        shared_range,   // 100.64.0.0/10: Tailscale's, and carrier-grade NAT's
-        every,          // every address of a family (--insecure-bind)
-        other,          // any other address (--insecure-bind)
-    }
-
-    fn find_risk { ip: net::Ip } -> Risk {
-        if net::is_loopback{ ip } { return Risk::none }
-        if is_any{ ip } { return Risk::every }
-        if not is_allowed{ ip } { return Risk::other }
-        return if ip is v4 { Risk::shared_range } else { Risk::none }
+    // Whether the server listening on `ips` needs 127.0.0.1 added: none of them is a loopback
+    // address or every address of a family.
+    fn needs_loopback { ips: []net::Ip } -> bool {
+        for ip in ips { if net::is_loopback{ ip } or is_any{ ip } { return false } }
+        return true
     }
 
     // Whether `ip` is every address of its family (0.0.0.0, ::).
@@ -65,18 +51,18 @@ namespace bind {
         }
     }
 
-    // The address a program on this machine reaches the server listening on `ips` (at least one)
-    // through: the first loopback one; else, where it listens on every address of a family, that
-    // family's loopback address; else the first.
+    // The address a program on this machine reaches the server listening on `ips` through: the
+    // first loopback one; else, where it listens on every address of a family, that family's
+    // loopback address; else 127.0.0.1, which such a server listens on too (needs_loopback).
     fn find_local { ips: []net::Ip } -> net::Ip {
         for ip in ips { if net::is_loopback{ ip } { return ip } }
         for ip in ips { if is_any{ ip } { return find_reachable{ ip } } }
-        return ips[0]
+        return net::LOOPBACK_V4
     }
 
     // Where another device reaches the server listening on `ips`, as a pairing's link names it
     // (proto::PairReach): at the first address that is neither a loopback address nor every
-    // address (a Tailscale one, or one --insecure-bind allowed); else, where it listens on every
+    // address; else, where it listens on every
     // address of a family, at an address it can't name (no call of std's lists the machine's
     // addresses: `--host` names one); else on loopback alone, at the loopback address it listens
     // on: from this machine, or a device through a tunnel to this port (ssh -L).
@@ -86,14 +72,6 @@ namespace bind {
         for ip in ips { if not net::is_loopback{ ip } and not is_any{ ip } { return PairPlace{ reach = proto::PairReach::host, ip } } }
         for ip in ips { if is_any{ ip } { return PairPlace{ reach = proto::PairReach::every, .. } } }
         return PairPlace{ reach = proto::PairReach::loopback, ip = find_local{ ips } }
-    }
-
-    // Whether a pairing link's `host` names an address a device's code and token would go to
-    // unencrypted past this machine and Tailscale: an IP address that is_allowed doesn't take. A
-    // name, as a tunnel's end, isn't judged.
-    fn is_exposed_host { host: []u8 } -> bool {
-        let ip = net::parse_ip{ text = host } iferr { return false }
-        return not is_allowed{ ip }
     }
 
     // Where a program on this machine reaches a server listening on `ip`: `ip`, or for every

@@ -1,0 +1,24 @@
+// HTTP and WebSocket over TLS (http::Stream::secure; docs/todo/http.md, Connections): a server
+// that begins TLS on each connection and serves it with serve_connection, and clients pinning its
+// made certificate. A WebSocket's text message and 200 KiB of binary, many records, echoed, and
+// its closing handshake. A request answered with Connection: close, whose linger sends
+// close_notify (finish_sending over TLS) and reads the client's. A kept-alive client that leaves
+// without close_notify between requests: the server takes that as the peer finishing, not a
+// failure (before, its connection failed with tls::truncated). A plain WebSocket client at the
+// TLS server: its handshake request isn't TLS, so the server's handshake fails, and the client
+// reads the end of the connection.
+//# build program: main.ctx
+//# $ {program}
+//# timeout: 120
+//# exit: 0
+//# stdout:
+//| wss: echoed ping
+//| wss: 204800 bytes echoed whole: true
+//| wss: closed, 1000
+//| wss: its server: done
+//| https: HTTP/1.1 200 OK, its body: true, then close_notify
+//| https: its server: done
+//| kept alive: answered, left without close_notify
+//| a client that leaves: its server: done
+//| ws at a TLS server: failed: std::http::ended_early
+//| ws at a TLS server: its server: std::tls::protocol

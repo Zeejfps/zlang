@@ -282,14 +282,14 @@ namespace devices_tests {
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
     }
 
-    // `{"type":"pair_code",...}` of code ABCDE-FGHJK, with `host` where it isn't empty, and
-    // `reach`.
+    // `{"type":"pair_code",...}` of code ABCDE-FGHJK, with `host` where it isn't empty, `reach`,
+    // and a pin.
     fn write_code_answer { into: []mut u8, request: u32, expires: u64, host: []u8, reach: []u8 } -> ![]u8 {
         let mut f = std::fixed::new{ buf = into }
         let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &f }
         try std::utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"pair_code\",\"request\":{},\"code\":\"ABCDE-FGHJK\",\"expires\":{}", request, expires) }
         if host.len > 0 { try std::utf8::push_fmt{ &b, text = @fmt(",\"host\":\"{}\"", host) } }
-        try std::utf8::push_fmt{ &b, text = @fmt(",\"reach\":\"{}\"}}", reach) }
+        try std::utf8::push_fmt{ &b, text = @fmt(",\"reach\":\"{}\",\"pin\":\"A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI\"}}", reach) }
         return std::utf8::view{ b }.bytes
     }
 

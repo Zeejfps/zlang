@@ -518,6 +518,18 @@ namespace std {
             return write{ &fs, file, bytes }
         }
 
+        // Whether only its owner may open the file at `path`, as a private file (write_private)
+        // is: on POSIX, a regular file (a link isn't followed, and isn't one) whose permissions
+        // give its group and others nothing; on Windows, one whose DACL allows nothing to anyone
+        // but its owner (Owner Rights, or the owner's own SID), denials aside, and isn't a null
+        // DACL, which allows everyone. Something must be there. For a secret a program keeps in
+        // a file another program could have written, as a key it loads.
+        fn is_private { mut fs: Fs, path: []u8 } -> !bool {
+            try task::check{ cancel = &fs }
+            if path.len == 0 { return not_found }
+            return try os::file_is_private{ &fs, path }
+        }
+
         // Sorts names by their bytes, as unsigned numbers: insertion sort, since a directory's
         // entries are few.
         fn sort { names: []mut []u8 } {

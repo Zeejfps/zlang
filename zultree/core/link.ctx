@@ -79,8 +79,10 @@ namespace client {
 
     // How a pairing failed: not at all; the server turned the code down (used, old or wrong;
     // it waits a fixed time before it says so); no answer within PAIR_NS (or nothing to connect
-    // to); the server speaks another version of the protocol (`version`, its); anything else (`why`).
-    enum PairFailure: u8 { none, turned_down, no_answer, version, other }
+    // to); the server speaks another version of the protocol (`version`, its); the server's
+    // `paired` didn't carry its proof of the code (`unproven`: nothing is kept, `why` says so);
+    // anything else (`why`).
+    enum PairFailure: u8 { none, turned_down, no_answer, version, unproven, other }
 
     // A pairing as it goes (run_pair), for the job `job`: its step (1 connecting, 2 sending the
     // code, 3 getting this device's token; 0 not begun), whether it ended, and how: the token
@@ -154,6 +156,8 @@ namespace client {
 
     error refused{ reason: proto::Refusal, version: u32 }
     error not_welcomed
+    // A pairing's `paired` whose proof isn't the server's proof of the code (PLAN.md §5.4).
+    error unproven
 
     // Runs link `link` until the task is cancelled, waking the window with `wake` when the
     // mailbox has something for it.
@@ -401,11 +405,19 @@ namespace client {
         if answer is refused{ reason, version } { return refused{ reason, version } }
         let welcome{ device, machine } = answer else { return not_welcomed }
         if try sync::with{ guarded = &mailbox, run = welcome{ link, device, machine = machine ifnull "", _ } } { wake{} }
+        return run_welcomed{ &net, &threads, &mem, &mailbox, link, receiver = &socket.receiver, sender = &socket.sender, into, wake }
+    }
 
+    // A welcomed connection: a task sends the outbox while this one receives. The receiver and
+    // the sender come as places of their own: a task sharing a socket's sender while its owner
+    // receives on the same socket local is refused by the task check, which takes the sender's
+    // place, kept in itself by every send (`&into sender`), as a read of the whole local once a
+    // Sender can hold a pointer (a TLS stream's).
+    fn run_welcomed { mut net: Net, mut threads: Threads, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8, wake: &fn{} } -> ! {
         let mut sending: task::Task(!)
-        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &mailbox, link, sender = &socket.sender, _ } }
+        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &mailbox, link, &sender, _ } }
         let mut h = heap::new{ &mem }
-        let received = receive_all{ &net, &threads, &mailbox, &h, link, receiver = &socket.receiver, sender = &socket.sender, into, wake }
+        let received = receive_all{ &net, &threads, &mailbox, &h, link, &receiver, &sender, into, wake }
         _ = task::cancel{ &threads, task = &sending }
         return received
     }
@@ -573,9 +585,12 @@ namespace client {
     // ---- pairing
 
     // A pairing (PLAN.md §5.2), as the Add a server dialog asks for it: connect to the job's
-    // address, send its code and this device's name, and take this device's token, each step told
-    // to the window (Pairing), within the job's time (PAIR_NS unless it says). The connection is closed once the token came; the
-    // link's next job uses it.
+    // address, send its proof of the code (PLAN.md §5.4, proto/proof.ctx) and this device's name,
+    // and take this device's token once the server's proof of the code is checked, each step told
+    // to the window (Pairing), within the job's time (PAIR_NS unless it says). The connection is
+    // plain, so the proofs are made over no fingerprint. The connection is closed once the token
+    // came; the link's next job uses it. A code that isn't ten letters and digits is turned down
+    // here, without connecting.
     fn run_pair { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &thread fn{} } -> ! {
         tell_pairing{ &mailbox, link, job = job.version, step = 1, wake }
         let r = task::run_within{ cancel = &threads, nanoseconds = job.within_ns, run = pair_once{ &net, &threads, &random, &mem, &mailbox, link, job, wake, _ } }
@@ -587,10 +602,16 @@ namespace client {
         let mut buf: [240]u8
         let mut f = fixed::new{ buf = buf[..] }
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
-        utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
+        if error is unproven {
+            utf8::push_fmt{ &b, text = @fmt("the server didn't prove it knows the code: nothing was kept") } iferr {}
+        } else {
+            utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
+        }
         let why = utf8::view{ b }.bytes
         let failure = if error is refused{ reason } {
             match reason { wrong_code => PairFailure::turned_down, wrong_version => PairFailure::version, else => PairFailure::other }
+        } else if error is unproven {
+            PairFailure::unproven
         } else if error is task::deadline_passed or error is net::refused or error is net::unreachable or error is net::timed_out {
             PairFailure::no_answer
         } else { PairFailure::other }
@@ -599,12 +620,19 @@ namespace client {
     }
 
     fn pair_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &fn{} } -> ! {
+        let mut cb: [10]u8
+        let code = proto::read_pair_code{ text = job.code[..job.code_len], into = &cb } ifnull { return refused{ reason = proto::Refusal::wrong_code, version = proto::VERSION } }
+        // The code's key (about 230 ms), and the proofs over the fingerprint the device sees:
+        // none, over a plain connection.
+        let key = proto::derive_pair_key{ code }
+        let fingerprint: []u8 = ""
+        let proof = proto::make_device_proof{ key, fingerprint }
         let tcp = try net::connect{ &net, address = job.address }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [16384]u8
         let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = job.host[..job.host_len], target = "/", protocols = [], headers = [] }
         tell_pairing{ &mailbox, link, job = job.version, step = 2, wake }
-        try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::pair{ version = proto::VERSION, code = job.code[..job.code_len], name = job.name[..job.name_len] } }
+        try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], name = job.name[..job.name_len] } }
         let mut into: [16384]u8
         let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
         tell_pairing{ &mailbox, link, job = job.version, step = 3, wake }
@@ -614,7 +642,9 @@ namespace client {
         let mut reader = json::Reader{ input = text.bytes, .. }
         let answer = proto::read_to_client{ &reader, heap = &rf, realloc = fixed::alloc } iferr { return not_welcomed }
         if answer is refused{ reason, version } { return refused{ reason, version } }
-        let paired{ device, token, machine } = answer else { return not_welcomed }
+        let paired{ device, token, machine, proof = proven } = answer else { return not_welcomed }
+        // The server knows the code too: else nothing is kept.
+        if not proto::is_proof{ proof = proven, made = proto::make_server_proof{ key, fingerprint } } { return unproven }
         _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "paired" } } iferr {}
         if sync::with{ guarded = &mailbox, run = end_pairing{ link, job = job.version, device, token, machine = machine ifnull "", _ } } { wake{} }
     }
@@ -682,8 +712,9 @@ namespace client {
     }
 
     // What a pairing link or code says (PLAN.md §5.2): `zultree://HOST:PORT/pair?code=CODE` (or
-    // `/pair/CODE`), as `zultree-server pair` shows it, gives the address and the code; anything
-    // else is a code alone, without spaces at its ends.
+    // `/pair/CODE`), as `zultree-server pair` shows it, gives the address and the code, which ends
+    // at a `&` (the pin after it, `&pin=PIN`, a client takes in M9's step 4); anything else is a
+    // code alone, without spaces at its ends.
     struct PairLink { address: []u8 = "", code: []u8 = "" }
 
     fn read_pair_link { text: []u8 } -> PairLink from text {
@@ -711,6 +742,12 @@ namespace client {
             code = path[query.len..]
         } else if path.len >= tail.len and path[..tail.len] == tail {
             code = path[tail.len..]
+        }
+        for c at i in code {
+            if c == '&' {
+                code = code[..i]
+                break
+            }
         }
         return PairLink{ address, code }
     }
