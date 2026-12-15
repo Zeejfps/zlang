@@ -730,6 +730,47 @@ namespace slot_tests {
         @expect(&t, is_there{ &fs, path = target })
     }
 
+    // On Windows, 300 junctions, as pnpm's node_modules has: git is asked of all at once. All
+    // ignored passes; one that isn't, among them, is named; unlink_links removes them all.
+    #test
+    fn many_links_are_asked_of_at_once { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "the walk for links is Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let root = try join{ heap = &h, a = temp, b = "zultree_many_links" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir = root, args = ["init", "-q"], &said }
+        @require(&t, said.code == 0)
+        try fs::make_dir{ &fs, path = try join{ heap = &h, a = root, b = "target" } }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = root, b = "links.cmd" }, bytes = "@cd /d %~dp0\r\n@for /L %%i in (1,1,300) do @mklink /J l%%i target >nul\r\n" }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", try approval_tests::backslashed{ heap = &h, path = try join{ heap = &h, a = root, b = "links.cmd" } }], env = [] } == 0)
+        let ignore = try join{ heap = &h, a = root, b = ".gitignore" }
+        _ = try fs::write_all{ &fs, path = ignore, bytes = "l*\n" }
+        try slot::check_links_ignored{ &proc, &fs, &mem, slot = root, &said }
+        _ = try fs::write_all{ &fs, path = ignore, bytes = "l*\n!l150\n" }
+        @expect(&t, slot::check_links_ignored{ &proc, &fs, &mem, slot = root, &said } is slot::link_not_ignored)
+        let named: []u8 = said.out[..said.len]
+        @expect(&t, named == "l150")
+        try slot::unlink_links{ &proc, &fs, &mem, slot = root, &said }
+        @expect(&t, not is_there{ &fs, path = try join{ heap = &h, a = root, b = "l1" } } and not is_there{ &fs, path = try join{ heap = &h, a = root, b = "l300" } })
+        @expect(&t, is_there{ &fs, path = try join{ heap = &h, a = root, b = "target" } })
+    }
+
+    // A path git tracks, or with tracked files under it, among its sorted list: `a-b` and `a.c`
+    // sort between `a` and `a/`, and a name that only begins alike isn't it.
+    #test
+    fn finds_what_git_tracks { mut t: Test } {
+        let paths: [5][]u8 = ["a-b", "a.c", "a/x", "link", "z/y/w"]
+        @expect(&t, slot::is_tracked{ paths = paths[..], rel = "a" } and slot::is_tracked{ paths = paths[..], rel = "link" } and slot::is_tracked{ paths = paths[..], rel = "z/y" })
+        @expect(&t, not slot::is_tracked{ paths = paths[..], rel = "lin" } and not slot::is_tracked{ paths = paths[..], rel = "link2" } and not slot::is_tracked{ paths = paths[..], rel = "zz" } and not slot::is_tracked{ paths = [], rel = "a" })
+    }
+
     // On Windows, a folder or a link in the slot whose name ends in a space or a dot (made by a
     // verbatim path; Windows reads `x.` as `x`) stops the walk for links, named, rather than
     // walked or removed by the name Windows would read: a folder `odd `, and a junction `x.`.

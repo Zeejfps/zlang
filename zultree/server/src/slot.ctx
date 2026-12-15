@@ -84,6 +84,9 @@ namespace slot {
     // Who made a hidden ref's commit.
     const IDENTITY: [4][]u8 = ["GIT_AUTHOR_NAME=zultree", "GIT_AUTHOR_EMAIL=zultree@localhost", "GIT_COMMITTER_NAME=zultree", "GIT_COMMITTER_EMAIL=zultree@localhost"]
 
+    // The most bytes of tracked paths read (unlink_links).
+    const TRACKED_MOST: usize = 268435456
+
     // Settings every git command runs with, over the user's: paths as they are, every untracked
     // file listed (not a folder for them), no colour, no line-ending warnings.
     const GIT_CONFIG: [10][]u8 = ["-c", "core.quotePath=false", "-c", "status.showUntrackedFiles=all", "-c", "color.ui=false", "-c", "core.safecrlf=false", "-c", "advice.detachedHead=false"]
@@ -1028,35 +1031,75 @@ namespace slot {
     }
 
     // Each link in the slot must be ignored by git: link_not_ignored otherwise, `said` naming it.
+    // git is asked of all of them at once (check-ignore --stdin), as pnpm's node_modules has
+    // thousands: it gives back the ignored ones, in the order it was given them.
     fn check_links_ignored { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> ! {
         let mut h = heap::new{ &mem }
+        let mut rels = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &rels }
         let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &text }
         let mut links = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &links }
         try find_links{ &proc, &fs, &mem, dir = slot, &text, into = &links, &said }
-        for link in list::items{ list = links } {
-            let rb = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = link.len }
-            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = rb, count = 0 }
-            let rel = write_relative{ slot, link, into = rb } ifnull {
-                note_unplaced{ link, &said }
-                return link_unplaced
+        if links.len == 0 { return }
+        for link in list::items{ list = links } { try add_relative{ &h, slot, link, into = &rels, &said } }
+        let asked: []u8 = list::items{ list = rels }
+        let mut ignored = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &ignored }
+        let mut pb: [4200]u8
+        let mut input: fs::File
+        let path = try open_temp{ &proc, &fs, into = pb[..], file = &input }
+        defer _ = fs::remove{ &fs, path } iferr {}
+        defer _ = fs::close{ &fs, file = input } iferr {}
+        _ = try fs::write{ &fs, file = input, bytes = asked }
+        try fs::seek{ &fs, file = input, offset = 0 }
+        try spawn_git{ &proc, &fs, dir = slot, args = ["check-ignore", "-z", "--stdin"], env = [], input, whole = &ignored, most = asked.len, &said }
+        // 0: some are ignored; 1: none is; else it failed.
+        if said.code != 0 and said.code != 1 { return git_failed{ step = "ask which links are ignored" } }
+        let given: []u8 = list::items{ list = ignored }
+        let mut at: usize = 0
+        let mut from: usize = 0
+        while from < asked.len {
+            let rel = next_path{ paths = asked, from }
+            if at < given.len and slice::eq_bytes{ a = next_path{ paths = given, from = at }, b = rel } {
+                at = at + rel.len + 1
+                from = from + rel.len + 1
+                continue
             }
-            try git{ &proc, &fs, dir = slot, args = ["check-ignore", "-q", "--", rel], &said }
-            if said.code != 0 {
-                let n = @min(rel.len, said.out.len)
-                slice::copy(u8){ dst = said.out[..n], src = rel[..n] }
-                said.len = n
-                said.stdout_len = n
-                return link_not_ignored
-            }
+            let n = @min(rel.len, said.out.len)
+            slice::copy(u8){ dst = said.out[..n], src = rel[..n] }
+            said.code = 1
+            said.len = n
+            said.stdout_len = n
+            return link_not_ignored
         }
+    }
+
+    // `link`'s path in the slot (write_relative), NUL-ended, added to `into`; link_unplaced, `said`
+    // naming it, where it isn't in the slot.
+    fn add_relative { mut h: heap::Heap, slot: []u8, link: []u8, mut into: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        let rb = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = link.len }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = rb, count = 0 }
+        let rel = write_relative{ slot, link, into = rb } ifnull {
+            note_unplaced{ link, &said }
+            return link_unplaced
+        }
+        for c in rel { try list::push{ list = &into, item = c } }
+        try list::push{ list = &into, item = 0 }
+    }
+
+    // The NUL-ended path of `paths` that starts at `from`.
+    fn next_path { paths: []u8, from: usize } -> []u8 from paths {
+        let mut to = from
+        while to < paths.len and paths[to] != 0 { to = to + 1 }
+        return paths[from..to]
     }
 
     // Removes every link in the slot git doesn't track, each as a link (fs::remove_dir removes a
     // junction, not what it points to; fs::remove a file's link), so a delete of the folder after
     // it can't reach what they point to. A tracked link is git's own, which its delete removes as
-    // a link. One gone meanwhile is passed over.
+    // a link. One gone meanwhile is passed over. git lists what it tracks once, for all of them.
     fn unlink_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> ! {
         let mut h = heap::new{ &mem }
         let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
@@ -1064,17 +1107,57 @@ namespace slot {
         let mut links = list::new([]u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &links }
         try find_links{ &proc, &fs, &mem, dir = slot, &text, into = &links, &said }
+        if links.len == 0 { return }
+        let mut tracked = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &tracked }
+        try read_step{ &proc, &fs, dir = slot, args = ["ls-files", "-z"], whole = &tracked, most = TRACKED_MOST, name = "list the tracked files", &said }
+        // Cut short, a tracked link could look untracked: none is removed then.
+        if said.size > @as(u64, tracked.len) { return git_failed{ step = "list the tracked files: too many" } }
+        let mut paths = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &paths }
+        let all: []u8 = list::items{ list = tracked }
+        let mut from: usize = 0
+        while from < all.len {
+            let path = next_path{ paths = all, from }
+            try list::push{ list = &paths, item = path }
+            from = from + path.len + 1
+        }
         for link in list::items{ list = links } {
-            let rb = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = link.len }
-            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = rb, count = 0 }
-            let rel = write_relative{ slot, link, into = rb } ifnull {
-                note_unplaced{ link, &said }
-                return link_unplaced
-            }
-            try step{ &proc, &fs, dir = slot, args = ["ls-files", "--", rel], name = "ask whether a link is tracked", &said }
-            if said.stdout_len > 0 { continue }
+            let mut rel = list::new(u8){ realloc = heap::alloc, heap = &h }
+            defer list::free{ list = &rel }
+            try add_relative{ &h, slot, link, into = &rel, &said }
+            if is_tracked{ paths = list::items{ list = paths }, rel = list::items{ list = rel }[..rel.len - 1] } { continue }
             try remove_link{ &fs, path = link, &said }
         }
+    }
+
+    // Whether git tracks `rel` or a file under it, `paths` being what it tracks, sorted by bytes
+    // as git lists them.
+    fn is_tracked { paths: [][]u8, rel: []u8 } -> bool {
+        // The first path not before `rel`, then the first not before `rel/` (`rel-x` sorts between).
+        for end in [false, true] {
+            let mut lo: usize = 0
+            let mut hi = paths.len
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                if is_before{ path = paths[mid], rel, end } { lo = mid + 1 } else { hi = mid }
+            }
+            if lo == paths.len { continue }
+            let p = paths[lo]
+            if not end and slice::eq_bytes{ a = p, b = rel } { return true }
+            if end and p.len > rel.len and slice::eq_bytes{ a = p[..rel.len], b = rel } and p[rel.len] == '/' { return true }
+        }
+        return false
+    }
+
+    // Whether `path` sorts before `rel`, or before `rel` and a `/` (`end`), by bytes.
+    fn is_before { path: []u8, rel: []u8, end: bool } -> bool {
+        let n = rel.len + (if end { 1 } else { 0 })
+        for i in 0..@min(path.len, n) {
+            let c = if i < rel.len { rel[i] } else { '/' }
+            if path[i] != c { return path[i] < c }
+        }
+        return path.len < n
     }
 
     // `said` naming `link`, for link_unplaced.
