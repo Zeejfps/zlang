@@ -5,7 +5,7 @@
 // focused, Tab in order, Enter the main action, Escape Cancel); every dialog inside the least
 // window the app allows.
 
-use std::{Mem, Test, Threads, alloc, heap, list, slice, sync}
+use std::{Fs, Mem, Test, Threads, alloc, heap, list, slice, sync, test}
 
 struct DialogRig { ui: ui::Ui, d: ui_test::Driver }
 
@@ -310,6 +310,168 @@ fn adds_a_project_in_one_size { mut t: Test, mut mem: Mem, mut threads: Threads 
     step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
     @expect(&t, not app.adding and app.path_len == 0)
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
+}
+
+// Add project's Browse…: Tab's next stop after the path; on This machine it asks the host for the
+// folder picker, whose answer (as a script gives it) fills the path, which its checks then follow;
+// Cancel leaves the path as it was; while the picker is out Browse… is off. On another server it
+// is off, its tooltip saying the folder is on that machine. One size throughout.
+#test
+fn browses_for_the_path_on_this_machine_only { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try servers_tests::make_two{ heap = &h }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
+    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    let size = find_rect{ ui = r.ui, path = "Add a project" }
+    @expect(&t, is_node_focused{ ui = r.ui, path = "project path" } and ui::find_node{ ui = r.ui, path = "project browse" } != null and not has_node_flag{ ui = r.ui, path = "project browse", flag = ui::NODE_DISABLED })
+    // Tab: from the path to Browse…
+    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
+    @expect(&t, is_node_focused{ ui = r.ui, path = "project browse" })
+    // Browse…: the picker asked of the host, Browse… off while it is out
+    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, app.browse_wanted and app.browsing and has_node_flag{ ui = r.ui, path = "project browse", flag = ui::NODE_DISABLED })
+    // the host asked (main.ctx), and the answer came: the path filled, its line, the keys on it
+    app.browse_wanted = false
+    desk::note_browse_asked{ app = &app, ticket = 7 }
+    // another ask's answer (an older ticket) is not Browse…'s
+    @expect(&t, not desk::take_browse_answer{ app = &app, ticket = 6, path = "C:/other" } and app.browsing)
+    @expect(&t, desk::take_browse_answer{ app = &app, ticket = 7, path = "C:\\dev\\notes" })
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    let picked: []u8 = app.path[..app.path_len]
+    @expect(&t, picked == "C:\\dev\\notes" and not app.browsing and count_text_with{ ui = r.ui, part = "slots beside" } == 1)
+    @expect(&t, is_node_focused{ ui = r.ui, path = "project path" } and not has_node_flag{ ui = r.ui, path = "project browse", flag = ui::NODE_DISABLED })
+    @expect(&t, find_rect{ ui = r.ui, path = "Add a project" } == size)
+    // Browse… again, cancelled: the path as it was; an answer awaited by none changes nothing
+    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    app.browse_wanted = false
+    desk::note_browse_asked{ app = &app, ticket = 8 }
+    @expect(&t, desk::take_browse_answer{ app = &app, ticket = 8, path = null })
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    let kept: []u8 = app.path[..app.path_len]
+    @expect(&t, kept == "C:\\dev\\notes")
+    @expect(&t, not desk::take_browse_answer{ app = &app, ticket = 8, path = "C:/elsewhere" })
+    // where the picker starts: the folder typed when it is one here, else the home folder
+    let typed: []u8 = "C:/dev/notes"
+    @expect(&t, desk::pick_browse_start{ typed, is_folder = true, home = "C:/Users/me" } == typed)
+    @expect(&t, desk::pick_browse_start{ typed, is_folder = false, home = "C:/Users/me" } == "C:/Users/me")
+    @expect(&t, desk::pick_browse_start{ typed = "", is_folder = false, home = "C:/Users/me" } == "C:/Users/me")
+    // the build box, a paired server: Browse… off, its tooltip saying why
+    app.add_server = 1
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, has_node_flag{ ui = r.ui, path = "project browse", flag = ui::NODE_DISABLED })
+    let at = ui_test::find_center{ ui = r.ui, path = "project browse" } ifnull ui::Point{ x = 0, y = 0 }
+    _ = ui_test::move_pointer{ ui = &r.ui, x = at.x, y = at.y }
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 8 }
+    @expect(&t, count_text_with{ ui = r.ui, part = "other machine" } == 1)
+    @require(&t, not click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" } or not app.browse_wanted)
+    @expect(&t, not app.browse_wanted)
+    @expect(&t, find_rect{ ui = r.ui, path = "Add a project" } == size)
+    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
+}
+
+// Review finding 1: an answer fills the path only in the dialog and for the server Browse… was
+// pressed in: the server changed while the picker was out, or the dialog closed and opened again,
+// and the answer changes nothing (the path stays as it was), though it ends the wait.
+#test
+fn keeps_an_answer_to_the_dialog_and_server_that_asked { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try servers_tests::make_two{ heap = &h }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
+    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    type_dialog{ &r, &app, &mailbox, &mem, text = "/srv/typed" }
+    // Browse… on This machine, then the build box picked while the picker is out
+    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    desk::note_browse_asked{ app = &app, ticket = 3 }
+    app.add_server = 1
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, desk::take_browse_answer{ app = &app, ticket = 3, path = "C:/local/folder" })
+    let after_switch: []u8 = app.path[..app.path_len]
+    @expect(&t, after_switch == "/srv/typed" and not app.browsing)
+    // back on This machine: Browse…, then the dialog closed and opened again before the answer
+    app.add_server = 0
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    desk::note_browse_asked{ app = &app, ticket = 4 }
+    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
+    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    @expect(&t, desk::take_browse_answer{ app = &app, ticket = 4, path = "C:/local/folder" })
+    let after_reopen: []u8 = app.path[..app.path_len]
+    @expect(&t, after_reopen == "/srv/typed")
+    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
+}
+
+// Review findings 10 and 11: a folder picked fills the path whatever its length up to the host's
+// most (FOLDER_PATH_MOST), and is sent exactly as picked (a name that ends in a space keeps it);
+// an edit makes it a typed path again, whose spaces around it are trimmed.
+#test
+fn sends_a_picked_folder_exactly_whatever_its_length { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
+    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    // 1100 bytes
+    let mut long: [1100]u8 = ['a'; 1100]
+    long[0] = '/'
+    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    desk::note_browse_asked{ app = &app, ticket = 1 }
+    @expect(&t, desk::take_browse_answer{ app = &app, ticket = 1, path = long[..] })
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, app.path_len == 1100 and app.path_picked)
+    // a name ending in a space, sent as it is
+    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    desk::note_browse_asked{ app = &app, ticket = 2 }
+    @expect(&t, desk::take_browse_answer{ app = &app, ticket = 2, path = "/tmp/repo " })
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/tmp/repo \"}")
+    @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
+}
+
+// Review finding 11, typed: an edit of a picked folder makes the path a typed one again.
+#test
+fn takes_an_edited_folder_as_typed { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut app = try make_demo_app{ heap = &h, servers = 1 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
+    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    desk::note_browse_asked{ app = &app, ticket = 1 }
+    @expect(&t, desk::take_browse_answer{ app = &app, ticket = 1, path = "/tmp/repo" })
+    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @expect(&t, app.path_picked)
+    _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::end, mods = 0 }
+    type_dialog{ &r, &app, &mailbox, &mem, text = " " }
+    @expect(&t, not app.path_picked)
+    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/tmp/repo\"}")
+}
+
+// Review finding 12: the start folder's links are followed: a file is no folder to start in; a
+// folder is; a path to nothing is none.
+#test
+fn starts_only_in_a_folder_its_links_followed { mut t: Test, mut fs: Fs, mut mem: Mem } {
+    let here = test::dir{ &t }
+    @expect(&t, desk::is_folder_here{ &fs, &mem, path = here })
+    let mut buf: [4096]u8
+    let file = desk::join_path{ into = buf[..], dir = here, name = "dialogs_test.ctx" } iferr ""
+    @expect(&t, file.len > 0 and not desk::is_folder_here{ &fs, &mem, path = file })
+    let gone = desk::join_path{ into = buf[..], dir = here, name = "no-such-folder" } iferr ""
+    @expect(&t, not desk::is_folder_here{ &fs, &mem, path = gone })
+    @expect(&t, not desk::is_folder_here{ &fs, &mem, path = "relative/path" })
 }
 
 // The keys: New thread's message first, Shift+Tab back to the branch and the project, Tab on to

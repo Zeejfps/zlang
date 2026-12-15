@@ -293,6 +293,7 @@ namespace ui_sdl {
     extern fn SDL_WaitEventTimeout { mut sdl: Sdl, mut event: RawEvent, timeout: i32 } -> i32
     extern fn SDL_PushEvent { mut waking: Waking, mut event: RawEvent } -> i32     // safe from any thread
     extern fn SDL_HasEvent { mut waking: Waking, kind: u32 } -> i32               // safe from any thread; SDL_bool
+    extern fn SDL_FlushEvent { mut sdl: Sdl, kind: u32 }                 // drops the queued events of a type
     extern fn SDL_RegisterEvents { mut sdl: Sdl, count: i32 } -> u32      // the first of `count` new event types; 0xFFFFFFFF: none left
     extern fn SDL_EventState { mut sdl: Sdl, kind: u32, state: i32 } -> u8
     // A filter sees each event as it is queued, on the thread that queues it, and keeps it (1) or

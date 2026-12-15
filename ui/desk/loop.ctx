@@ -15,7 +15,8 @@
 //                     with no window, and the program's reply quits), a change of the monitors, a notification clicked (`notice_clicked`,
 //                     no window's: the main window is brought forward first, notify.ctx), a wake
 //                     (`woken`, no window's: another task called ui_sdl::wake; at most one a turn,
-//                     and it owes no frame).
+//                     and it owes no frame), a folder picker's answer (`folder_answered`, to the
+//                     window that asked: ui_sdl::ask_folder; a script's `folder` line gives it).
 //   tick              a turn of the loop before it draws what is due: take what came from
 //                     elsewhere (a connection's mailbox, which a wake says is there).
 //
@@ -291,7 +292,17 @@ namespace ui_desk {
                 io::print_fmt{ &io, text = @fmt("{}: idle for {} s: {} frames drawn (the line wants {} to {})\n", desk.program, seconds, drawn, least, most) }
                 return drawn >= least and drawn <= most
             }
+            answer_folder{ path } => { return answer_kept_folder{ &desk, path } }
         }
+    }
+
+    // A script's answer to the folder picker (ui_sdl::answer_folder): the kept ask of the first
+    // window that has one, the main window first. False when none has.
+    fn answer_kept_folder { mut desk: Desk, path: ?[]u8 } -> bool {
+        for w in desk.windows {
+            if w.open and ui_sdl::answer_folder{ host = &desk.host, window = w.window, path } { return true }
+        }
+        return false
     }
 
     // The main window's surface to `width` by `height` device pixels: the offscreen target

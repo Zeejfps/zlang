@@ -1,0 +1,367 @@
+// ui_sdl: the OS's own folder picker (plan section 12.20). A program asks for a folder for one of
+// its windows (`ask_folder`: a title, and the folder to start in), its frames go on, and the answer
+// comes later as `Event::folder_answered{ ticket, path }` to that window: the folder picked, or
+// null when the user cancelled (or the OS's picker could not open after it was asked for). The
+// ticket is the ask's (`get_folder_ticket` says it once asked), so a program tells its asks apart.
+// One picker at a time a window: a second ask while one is out is `busy`.
+//
+// This file is the part every platform shares: the host's pickers (`Folders`, on the host's heap),
+// one record a picker that holds everything the picker owns (Windows' and macOS's box, Linux's
+// portal request and zenity's process and pipe) and outlives its window's slot. A record is ended
+// when its window is removed (`end_folder_asks`, which remove_window calls), when its answer is
+// handed over, and when the host closes (`stop_folder_asks`); a new window in a closed window's
+// slot asks with a record of its own. Windows' picker thread and macOS's completion block write
+// the answer into their box and mark it done; the SDL event they push carries nothing (a lost one
+// costs nothing: the host looks at its boxes each time it polls), so an event still queued when SDL
+// quits owns no memory. Each platform's way is its own file: folder_windows.ctx (IFileOpenDialog on
+// a thread of its own), folder_macos.ctx (NSOpenPanel as a sheet), folder_linux.ctx (the desktop
+// portal's FileChooser over theme_linux.ctx's bus, zenity without one). Their libraries are opened
+// by SDL_LoadObject, so a program links nothing new.
+//
+// An offscreen host (a headless run, a test), and a host told to keep its asks (`keep_folder_asks`:
+// ui/desk does for a script in a window), shows no picker: it keeps the ask (`kept`), and a script
+// or a test gives the answer (`answer_folder`), which comes as a real one does. So a scripted run
+// never puts a dialog on the user's screen.
+use std::{Os, target}
+
+namespace ui_sdl {
+    const FOLDER_PATH_MOST: usize = 4096           // a folder's path in UTF-8 bytes (Linux's PATH_MAX); a longer one picked is no answer
+    const FOLDER_TITLE_MOST: usize = 256           // the picker's title in bytes; a longer one is cut at a character
+    const MAX_PICKERS: usize = 16                  // pickers out at once, a window's each, and those ending
+
+    // What `ask_folder` did: the OS's picker is open (its answer comes as an event); the ask is
+    // kept without a picker (an offscreen host, or `keep_folder_asks`: `answer_folder` answers it);
+    // the window has a picker out already; or none could be opened (no such window, the OS's
+    // library missing, no thread, every record in use).
+    enum FolderAsk: u8 { asked, kept, busy, refused }
+
+    // A record: free; a picker out (on the OS's screen, or kept); answered, to be handed over; or
+    // ended with a process still to reap (Linux's zenity, after its window was removed).
+    enum FolderState: u8 { free, asking, answered, ending }
+
+    // How a Linux ask is out: the portal's FileChooser, or zenity (no portal).
+    enum LinuxPicker: u8 { none, portal, zenity }
+
+    // A picker: its window, its ticket, its state, whether it is kept, what it asked (kept so a test
+    // can read them), the answer (picked or not, and the path), and what it owns: Windows' and
+    // macOS's box (a reference held), Linux's portal request or zenity.
+    struct Picker {
+        window: Window = Window{ .. }, ticket: u32 = 0, state: FolderState = FolderState::free, kept: bool = false,
+        title: [FOLDER_TITLE_MOST]u8 = [0; FOLDER_TITLE_MOST], title_len: usize = 0,
+        start: [FOLDER_PATH_MOST]u8 = [0; FOLDER_PATH_MOST], start_len: usize = 0,
+        picked: bool = false, path: [FOLDER_PATH_MOST]u8 = [0; FOLDER_PATH_MOST], path_len: usize = 0,
+        box: ?*mut u8 = null,                      // Windows: a FolderBox; macOS: a MacFolderBox
+        // Linux: how it is out; the portal's call's serial (0: answered) and its request's object
+        // path, and the portal's unique name that answered it (empty: not yet); zenity's process,
+        // the read end of its output's pipe, and whether it wrote past the path's room.
+        way: LinuxPicker = LinuxPicker::none, serial: u32 = 0,
+        handle: [FOLDER_HANDLE_MOST]u8 = [0; FOLDER_HANDLE_MOST], handle_len: usize = 0,
+        owner: [FOLDER_HANDLE_MOST]u8 = [0; FOLDER_HANDLE_MOST], owner_len: usize = 0,
+        child: i32 = 0, pipe: i32 = -1, cut: bool = false,
+    }
+
+    // The host's pickers, the answer's event type, the tickets given, whether every ask is kept,
+    // the counts (wrapping), and each platform's calls. On the host's heap.
+    struct Folders {
+        kind: u32 = 0, tickets: u32 = 0, keep: bool = false,
+        pickers: [MAX_PICKERS]Picker = [Picker{ .. }; MAX_PICKERS],
+        asked: u32 = 0, kept: u32 = 0, busy: u32 = 0, refused: u32 = 0, answered: u32 = 0,
+        windows: WindowsFolders = WindowsFolders{ .. },
+        macos: MacosFolders = MacosFolders{ .. },
+        linux: LinuxFolders = LinuxFolders{ .. },
+    }
+
+    // What a kept ask asked: its title and the folder it starts in (empty: the OS's choice).
+    struct FolderAsked { title: []u8, start: []u8 }
+
+    // ---- the program's calls
+
+    // Asks the OS's folder picker for a folder for `window`, titled `title`, starting in `start`
+    // (an absolute path to a folder that exists; empty for the OS's own choice); what it did. Never
+    // blocks the window's thread: the picker runs on a thread of its own (Windows), as a sheet the
+    // run loop drives (macOS), or in another process (Linux), and `folder_answered` comes to the
+    // window when the user is done. Only a folder of this machine can be picked.
+    fn ask_folder { mut sdl: Sdl, mut host: Host, window: Window, title: []u8, start: []u8 } -> FolderAsk {
+        let f = host.folders
+        if find_slot{ host, window } == null {
+            f.refused = f.refused +% 1
+            return FolderAsk::refused
+        }
+        if find_picker{ folders = f.*, window } != null {
+            f.busy = f.busy +% 1
+            return FolderAsk::busy
+        }
+        let at = find_free_picker{ folders = f.* } ifnull {
+            f.refused = f.refused +% 1
+            return FolderAsk::refused
+        }
+        if f.kind == 0 {
+            let kind = SDL_RegisterEvents{ &sdl, count = 1 }
+            if kind == 0xFFFFFFFF {
+                f.refused = f.refused +% 1
+                return FolderAsk::refused
+            }
+            f.kind = kind
+        }
+        let ticket = take_folder_ticket{ folders = f }
+        let p = &f.pickers[at]
+        begin_folder_ask{ picker = p, window, ticket, title, start }
+        if host.offscreen or f.keep {
+            p.kept = true
+            f.kept = f.kept +% 1
+            return FolderAsk::kept
+        }
+        let mut cut_title: [FOLDER_TITLE_MOST]u8
+        let title_len = copy_cut{ into = cut_title[..], text = title }
+        let opened = match target::OS {
+            windows => ask_windows_folder{ &sdl, host, folders = f, at, title = cut_title[..title_len], start = p.start[..p.start_len] },
+            macos => ask_macos_folder{ &sdl, host, folders = f, at, title = cut_title[..title_len], start = p.start[..p.start_len] },
+            linux => ask_linux_folder{ &sdl, host, folders = f, at, title = cut_title[..title_len], start = p.start[..p.start_len] },
+        }
+        if not opened {
+            p.* = Picker{ .. }
+            f.refused = f.refused +% 1
+            return FolderAsk::refused
+        }
+        f.asked = f.asked +% 1
+        return FolderAsk::asked
+    }
+
+    // The ticket of `window`'s ask out now (what its `folder_answered` will carry); 0 with none.
+    fn get_folder_ticket { host: Host, window: Window } -> u32 {
+        let at = find_picker{ folders = host.folders.*, window } ifnull { return 0 }
+        return host.folders.pickers[at].ticket
+    }
+
+    // Gives `window`'s kept ask its answer, as the user would: `path` the folder picked, null for
+    // Cancel. What a script (`folder PATH`, `folder cancel`) and a test do. It comes to the window
+    // as a real answer does, with the host's next events. False when the window has no kept ask
+    // out, or the path is longer than FOLDER_PATH_MOST.
+    fn answer_folder { mut host: Host, window: Window, path: ?[]u8 } -> bool {
+        let f = host.folders
+        if find_slot{ host, window } == null { return false }
+        let at = find_picker{ folders = f.*, window } ifnull { return false }
+        let p = &f.pickers[at]
+        if p.state != FolderState::asking or not p.kept { return false }
+        if let given = path {
+            if given.len > FOLDER_PATH_MOST { return false }
+        }
+        note_folder_answer{ picker = p, path }
+        return true
+    }
+
+    // From now on every ask of the host is kept, as an offscreen host's are: a program driven by a
+    // script in a window (ui/desk's `--script`), whose script gives the answers.
+    fn keep_folder_asks { mut host: Host } {
+        host.folders.keep = true
+    }
+
+    // What `window`'s kept ask asked, while it is out; null when it has none.
+    fn find_folder_ask { host: Host, window: Window } -> ?FolderAsked from host {
+        let at = find_picker{ folders = host.folders.*, window } ifnull { return null }
+        let p = &host.folders.pickers[at]
+        if p.state != FolderState::asking or not p.kept { return null }
+        return FolderAsked{ title = p.title[..p.title_len], start = p.start[..p.start_len] }
+    }
+
+    // What the host counted: pickers opened, asks kept, asks refused as busy, asks refused, and
+    // answers handed over (each wrapping).
+    struct FolderCounts { asked: u32, kept: u32, busy: u32, refused: u32, answered: u32 }
+
+    fn count_folder_asks { host: Host } -> FolderCounts {
+        let f = host.folders
+        return FolderCounts{ asked = f.asked, kept = f.kept, busy = f.busy, refused = f.refused, answered = f.answered }
+    }
+
+    // Ends `window`'s pickers (remove_window does, before the window goes): what each owns is let
+    // go, and its answer, should one come, names nothing. Windows: the box's owner is marked gone
+    // (the thread shows the dialog owned by nothing if it has not yet) and the host's reference
+    // given back; macOS: the host's reference given back (the sheet ends with its window); Linux:
+    // the portal's request closed, zenity ended (and reaped as the host polls).
+    fn end_folder_asks { mut sdl: Sdl, mut host: Host, window: Window } {
+        let f = host.folders
+        for at in 0..MAX_PICKERS {
+            let p = &f.pickers[at]
+            if p.state == FolderState::free or p.state == FolderState::ending or p.window != window { continue }
+            end_picker{ &sdl, watch = host.watch.linux, folders = f, at, quitting = false }
+        }
+    }
+
+    // Ends the host's pickers (`close_window` does): each as `end_folder_asks` ends it, zenity
+    // killed and waited for; the platform's libraries closed where nothing still calls them; and
+    // the answers' events still in SDL's queue dropped (they carry nothing).
+    fn stop_folder_asks { mut sdl: Sdl, mut host: Host } {
+        let f = host.folders
+        for at in 0..MAX_PICKERS {
+            if f.pickers[at].state == FolderState::free { continue }
+            end_picker{ &sdl, watch = host.watch.linux, folders = f, at, quitting = true }
+        }
+        match target::OS {
+            windows => { stop_windows_folders{ &sdl, folders = f } }
+            macos => { stop_macos_folders{ &sdl, folders = f } }
+            linux => { stop_linux_folders{ &sdl, watch = host.watch.linux, folders = f } }
+        }
+        if f.kind != 0 { SDL_FlushEvent{ &sdl, kind = f.kind } }
+    }
+
+    // Picker `at` ended: what it owns let go by its platform, the record free (or `ending` while
+    // zenity is still to reap).
+    fn end_picker { mut sdl: Sdl, watch: LinuxWatch, mut folders: Folders, at: usize, quitting: bool } {
+        let p = &folders.pickers[at]
+        if let box = p.box {
+            match target::OS {
+                windows => { abandon_windows_box{ box } }
+                macos => { release_mac_folder_box{ box = @cast(*mut MacFolderBox, box) } }
+                linux => {}
+            }
+            p.box = null
+        }
+        if target::OS == Os::linux {
+            end_linux_picker{ &sdl, watch, &folders, at, quitting }
+            if p.state == FolderState::ending { return }
+        }
+        p.* = Picker{ .. }
+    }
+
+    // ---- the records
+
+    fn take_folder_ticket { mut folders: Folders } -> u32 {
+        folders.tickets = folders.tickets +% 1
+        if folders.tickets == 0 { folders.tickets = 1 }
+        return folders.tickets
+    }
+
+    // `window`'s picker out or answered, or null. An ending record is no window's any more.
+    fn find_picker { folders: Folders, window: Window } -> ?usize {
+        for p at i in folders.pickers {
+            if (p.state == FolderState::asking or p.state == FolderState::answered) and p.window == window { return i }
+        }
+        return null
+    }
+
+    fn find_free_picker { folders: Folders } -> ?usize {
+        for p at i in folders.pickers { if p.state == FolderState::free { return i } }
+        return null
+    }
+
+    // A record given an ask of `window`: what it asks (the title cut at a character; a start that
+    // does not fit whole is none, since a cut path names another folder), out, no answer yet.
+    fn begin_folder_ask { mut picker: Picker, window: Window, ticket: u32, title: []u8, start: []u8 } {
+        picker = Picker{ window, ticket, state = FolderState::asking, .. }
+        picker.title_len = copy_cut{ into = picker.title[..], text = title }
+        picker.start_len = copy_whole{ into = picker.start[..], text = start }
+    }
+
+    // An answer written into an asking record: the path picked (null: none, or one too long), to
+    // be handed over at the host's next poll.
+    fn note_folder_answer { mut picker: Picker, path: ?[]u8 } {
+        picker.state = FolderState::answered
+        picker.picked = false
+        picker.path_len = 0
+        let p = path ifnull { return }
+        if p.len > FOLDER_PATH_MOST { return }
+        picker.path_len = copy_whole{ into = picker.path[..], text = p }
+        picker.picked = true
+    }
+
+    // The next answered record, handed over as `folder_answered` to its window (the record is free
+    // again; the path is the host's, valid until the next ask); a record whose window was closed
+    // since is let go. The boxes the pickers' threads and blocks answered into are read first.
+    // Null with none. What `poll` and `wait_event` look at first.
+    fn take_folder_answer { mut host: Host } -> ?Routed {
+        let f = host.folders
+        read_folder_boxes{ folders = f }
+        for i in 0..MAX_PICKERS {
+            let p = &f.pickers[i]
+            if p.state != FolderState::answered { continue }
+            let window = p.window
+            let ticket = p.ticket
+            let picked = p.picked
+            p.state = FolderState::free
+            if find_slot{ host, window } == null { continue }
+            f.answered = f.answered +% 1
+            let path: ?[]u8 = if picked { p.path[..p.path_len] } else { null }
+            return Routed{ window, event = Event::folder_answered{ ticket, path } }
+        }
+        return null
+    }
+
+    // Each picker whose box is done (its thread or block wrote the answer): the answer read into
+    // the record, the host's reference to the box given back.
+    fn read_folder_boxes { mut folders: Folders } {
+        for i in 0..MAX_PICKERS {
+            let p = &folders.pickers[i]
+            if p.state != FolderState::asking { continue }
+            let box = p.box ifnull { continue }
+            let done = match target::OS {
+                windows => take_windows_box{ box, picker = p },
+                macos => take_mac_folder_box{ box = @cast(*mut MacFolderBox, box), picker = p },
+                linux => false,
+            }
+            if done { p.box = null }
+        }
+    }
+
+    // ---- the answer's SDL event
+
+    // The answer's event, from any thread: the host's type, and nothing in it (it wakes the loop;
+    // the answer is in the box).
+    fn make_folder_event { kind: u32 } -> RawEvent {
+        return make_click_event{ kind, code = FOLDER_EVENT_CODE, data = null }
+    }
+
+    const FOLDER_EVENT_CODE: i32 = -3
+
+    // An answer's event: the answers handed over as `folder_answered` to the window that asked, the
+    // first of them now (the next at the next poll); `other` when none is ready. Null for any other
+    // raw event.
+    fn take_folder_event { mut sdl: Sdl, mut host: Host, raw: RawEvent } -> ?Routed {
+        let f = host.folders
+        if f.kind == 0 or raw.kind != f.kind { return null }
+        return take_folder_answer{ &host } ifnull Routed{ window = null, event = Event::other{ kind = raw.kind } }
+    }
+
+    // Pushes the answer's event from any thread that takes no capability (a picker's thread, a
+    // block): `Waking`, which has no fields and whose two calls SDL lets any thread make, is made
+    // from a local's address, as notify_windows.ctx's handlers make theirs. One that SDL does not
+    // take (its queue full, or the host quit) is lost and costs nothing: the host reads the box
+    // as it polls.
+    fn send_folder_wake { kind: u32 } {
+        let none: u8 = 0
+        let mut waking = @cast(*Waking, &none).*
+        _ = push_event{ &waking, raw = make_folder_event{ kind }, coalesce = true }
+    }
+
+    // Whether any picker's box is still held by a thread or a block (the libraries it calls stay).
+    fn has_folder_out { folders: Folders } -> bool {
+        for p in folders.pickers { if p.box != null { return true } }
+        return false
+    }
+
+    // ---- UTF-16 the pickers answer in
+
+    // How many UTF-8 bytes NUL-terminated UTF-16 `text` makes (an unpaired surrogate as U+FFFD's
+    // three), or null when it is longer than `most`: a path that would not fit whole.
+    fn measure_utf16_as_utf8 { text: *u16, most: usize } -> ?usize {
+        let mut n: usize = 0
+        let mut i: usize = 0
+        while true {
+            let u = @as(u32, (text + i).*)
+            if u == 0 { break }
+            i = i + 1
+            if u >= 0xD800 and u < 0xDC00 {
+                let next = @as(u32, (text + i).*)
+                if next >= 0xDC00 and next < 0xE000 {
+                    i = i + 1
+                    n = n + 4
+                } else {
+                    n = n + 3
+                }
+            } else {
+                n = n + (if u < 0x80 { 1 } else if u < 0x800 { 2 } else { 3 })
+            }
+            if n > most { return null }
+        }
+        return n
+    }
+}

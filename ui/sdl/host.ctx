@@ -113,6 +113,7 @@ namespace ui_sdl {
         image_dib: bool, has_image: bool,
         dropped: ?*mut u8,                         // the path of the last DROPFILE handed over, SDL's, freed at the next event
         notices: *mut Notices,                     // desktop notifications (notify.ctx), on the heap
+        folders: *mut Folders,                     // the folder picker's asks, a window each (folder.ctx), on the heap
     }
 
     // The platforms' ways to the clipboard's pictures (macOS's is the theme's runtime, MacosWatch).
@@ -146,6 +147,9 @@ namespace ui_sdl {
         // The notifications' table (notify.ctx): its handlers are handed to the OS, so it stays put.
         let notices_cell = try alloc::make(Notices, S){ realloc, &heap, count = 1 }
         notices_cell[0] = Notices{ .. }
+        // The folder picker's asks (folder.ctx): Linux's bus hands them the portal's answers.
+        let folders_cell = try alloc::make(Folders, S){ realloc, &heap, count = 1 }
+        folders_cell[0] = Folders{ .. }
         SDL_GL_ResetAttributes{ &sdl }
         try set_gl{ &sdl, attr = GlAttr::context_major_version, value = 4 }
         try set_gl{ &sdl, attr = GlAttr::context_minor_version, value = 1 }
@@ -175,6 +179,7 @@ namespace ui_sdl {
             return failed{ call = "SDL_GL_MakeCurrent" }
         }
         let mut watch = start_watch{ &sdl, cell = &cell[0] }
+        watch.linux.folders = &folders_cell[0]
         watch.dark = read_system_dark{ &sdl, watch }
         let mut host = Host{
             context, windows = [WindowSlot{ .. }; 16], current = 0, raises = 1, offscreen = hidden, held = 0,
@@ -184,7 +189,7 @@ namespace ui_sdl {
             copy, paste, paste_len = 0, has_paste = false, long_paste = null, text_windows = 0, image_windows = 0, cut = 0, watch,
             title = &title_cell[0], follow = TitleFollow{ .. },
             clip = ClipboardCalls{ .. }, image = null, image_len = 0, image_dib = false, has_image = false, dropped = null,
-            notices = &notices_cell[0],
+            notices = &notices_cell[0], folders = &folders_cell[0],
         }
         host.windows[0] = WindowSlot{
             sdl = window, id = SDL_GetWindowID{ &sdl, window }, generation = 0, kind = WindowKind::normal,
@@ -295,6 +300,7 @@ namespace ui_sdl {
         drop_image{ &sdl, &host }
         drop_dropped{ &sdl, &host }
         stop_notifications{ &sdl, &host }
+        stop_folder_asks{ &sdl, &host }
         close_clipboard{ &sdl, clip = &host.clip }
         if host.text_input { SDL_StopTextInput{ &sdl } }
         if host.held != 0 { _ = SDL_CaptureMouse{ &sdl, enabled = 0 } }
@@ -473,7 +479,7 @@ namespace ui_sdl {
 
     // An event as the host sees it: what the core takes (to_event), and what the program handles
     // itself (quit, close, resized, moved, exposed, display_changed, monitors_changed,
-    // theme_changed, notice_clicked, woken).
+    // theme_changed, notice_clicked, folder_answered, woken).
     union Event {
         quit,                                      // the last window closed, or the OS asked
         close,                                     // the window's close button
@@ -499,6 +505,7 @@ namespace ui_sdl {
         drop_end{ x: i32, y: i32 },
         theme_changed{ theme: SystemTheme },       // the system's dark or light choice changed (get_system_theme)
         notice_clicked{ tag: []u8 },               // a notification of the program's was clicked (notify.ctx): its tag, the host's until the next is shown
+        folder_answered{ ticket: u32, path: ?[]u8 },   // the window's folder picker closed (folder.ctx): its ask's ticket, the folder picked (null: none); the host's until the next ask
         woken,                                     // another thread woke the host (wake.ctx): no window's
         other{ kind: u32 },                        // anything else, by SDL's event type
     }
@@ -509,10 +516,12 @@ namespace ui_sdl {
     struct Routed { window: ?Window, event: Event }
 
     // The next event, or null when none is pending. A paste the core asked for comes first, then
-    // a change of the system's theme.
+    // a folder picker's answer, then a change of the system's theme.
     fn poll { mut sdl: Sdl, mut host: Host } -> ?Routed {
         reap_notice_children{ &sdl, &host }
+        follow_zenity{ &sdl, folders = host.folders }
         if let p = take_paste{ &host } { return p }
+        if let a = take_folder_answer{ &host } { return a }
         if let c = take_bus_change{ &sdl, &host } { return Routed{ window = null, event = c } }
         let mut raw: RawEvent
         if SDL_PollEvent{ &sdl, event = &raw } == 0 { return null }
@@ -522,14 +531,17 @@ namespace ui_sdl {
     // The next event, waiting up to `timeout` milliseconds for one (FOREVER: until one comes): for
     // a program that draws only when something happened (or the core asked to animate). Null when
     // none came. A `wake` from another thread is an event (`woken`). On Linux the wait is cut into
-    // LINUX_WATCH_MS pieces, between which the portal's signal is looked for.
+    // LINUX_WATCH_MS pieces, between which the portal's signal (and its answer to a folder
+    // picker) is looked for, and zenity's output while one runs.
     fn wait_event { mut sdl: Sdl, mut host: Host, timeout: i32 } -> ?Routed {
         reap_notice_children{ &sdl, &host }
         if let p = take_paste{ &host } { return p }
         let mut left = timeout
         while true {
+            follow_zenity{ &sdl, folders = host.folders }
             if let c = take_bus_change{ &sdl, &host } { return Routed{ window = null, event = c } }
-            let watching = target::OS == Os::linux and host.watch.linux.connection != null
+            if let a = take_folder_answer{ &host } { return a }
+            let watching = target::OS == Os::linux and (host.watch.linux.connection != null or has_zenity_out{ folders = host.folders.* })
             let piece = if watching and (left < 0 or left > LINUX_WATCH_MS) { LINUX_WATCH_MS } else { left }
             let mut raw: RawEvent
             if SDL_WaitEventTimeout{ &sdl, event = &raw, timeout = piece } != 0 { return route{ &sdl, &host, raw } }
@@ -540,7 +552,7 @@ namespace ui_sdl {
             if left <= 0 { break }
         }
         if let c = take_bus_change{ &sdl, &host } { return Routed{ window = null, event = c } }
-        return null
+        return take_folder_answer{ &host }
     }
 
     // The next answer to a paste a window asked for, to that window: each window that asked gets
@@ -589,6 +601,7 @@ namespace ui_sdl {
         drop_dropped{ &sdl, &host }
         if let c = take_theme_event{ &sdl, &host, raw } { return Routed{ window = null, event = c } }
         if let c = take_notice_event{ &sdl, &host, raw } { return Routed{ window = null, event = c } }
+        if let a = take_folder_event{ &sdl, &host, raw } { return a }
         let mut event = decode{ &sdl, raw }
         let id = get_event_window_id{ raw }
         let mut window = find_window{ host, id }

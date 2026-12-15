@@ -140,6 +140,9 @@ namespace ui_sdl {
             if not host.offscreen { _ = SDL_GL_SetSwapInterval{ &sdl, interval = 1 } }
         }
         unwatch_title_bar{ &sdl, &host, window }
+        // Its folder pickers end with it (folder.ctx): what they own is let go now, not when the
+        // slot is given to another window.
+        end_folder_asks{ &sdl, &host, window }
         // The window that had the focus is gone: none of the program's has it until the OS says
         // another gained it (its focus event names a window that is there).
         if host.focused == window { host.focused = null }

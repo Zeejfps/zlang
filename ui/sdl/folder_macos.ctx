@@ -1,0 +1,231 @@
+// ui_sdl: the folder picker on macOS (plan section 12.20): NSOpenPanel, folders only
+// (`canChooseDirectories` on, `canChooseFiles` off, one at a time, new folders allowed), shown as a
+// sheet on the window that asked (`beginSheetModalForWindow:completionHandler:`; without that
+// window, `beginWithCompletionHandler:`). A sheet does not hold the program's loop: AppKit runs it
+// from the run loop SDL drives as it pumps events, and calls the completion block there when the
+// user is done. The block's function reads the panel's URL as a path (NSModalResponseOK; anything
+// else is no folder) into the ask's box, releases the panel, marks the box done and pushes the
+// host's event to wake the loop; the host reads the box as it polls.
+//
+// The block is made as the compiler makes one that captures a pointer with a copy and a dispose
+// helper: a stack block (`_NSConcreteStackBlock`, BLOCK_HAS_COPY_DISPOSE) whose one capture is the
+// box, handed to AppKit, which copies it to the heap (`_Block_copy`) and owns that copy; the copy
+// helper adds a reference to the box for it, and the dispose helper, which the Blocks runtime calls
+// as it frees the copy after AppKit's last release, gives it back. The box (one allocation of the
+// C library's) counts its references atomically: the host's picker record holds one, each copy of
+// the block one, and the last to let go frees it. So no storage the runtime may still read is ever
+// freed under it, and a host that ends the picker (its window removed, the host closed) only gives
+// its own reference back. The box holds copies of what the block's function calls (objc_msgSend
+// and the selectors), so it points into nothing of the host's. The Objective-C runtime is
+// theme_macos.ctx's (MacosWatch); libSystem is opened by SDL_LoadObject. It has not run on a Mac:
+// it was checked by ctxc's front end and C emission only.
+namespace ui_sdl {
+    const NS_MODAL_RESPONSE_OK: i64 = 1
+    const BLOCK_HAS_COPY_DISPOSE: i32 = 33554432   // 1 << 25
+
+    // A block descriptor with the copy and dispose helpers, and the block as the runtime lays it
+    // out, its one capture the box.
+    struct FolderBlockDescriptor { reserved: u64 = 0, size: u64 = 0, copy: ?*mut u8 = null, dispose: ?*mut u8 = null }
+    struct FolderBlock { isa: ?*mut u8 = null, flags: i32 = 0, reserved: i32 = 0, invoke: ?*mut u8 = null, descriptor: ?*FolderBlockDescriptor = null, box: ?*mut MacFolderBox = null }
+
+    // One ask: its references and whether the answer is written (atomic), the blocks' descriptor,
+    // the answer's event type, the panel (retained until the block's function releases it), what
+    // the function calls, how the box frees itself, and the answer.
+    struct MacFolderBox {
+        refs: u32 = 0, done: u32 = 0,
+        descriptor: FolderBlockDescriptor = FolderBlockDescriptor{ .. },
+        kind: u32 = 0,
+        panel: ?*mut u8 = null,
+        send: ?*mut u8 = null, url_sel: ?*mut u8 = null, path_sel: ?*mut u8 = null, utf8_sel: ?*mut u8 = null, release_sel: ?*mut u8 = null,
+        free: ?CFree = null,
+        picked: bool = false, path: [FOLDER_PATH_MOST]u8 = [0; FOLDER_PATH_MOST], path_len: usize = 0,
+    }
+
+    type CFree = extern fn{ memory: *mut u8 }
+    type SendFlag = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, flag: i8 }
+    type SendTextFlag = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, arg: ?*mut u8, flag: i8 } -> ?*mut u8
+    type SendSheet = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, window: *mut u8, block: *mut FolderBlock }
+    type SendBlock = extern fn{ mut sdl: Sdl, receiver: *mut u8, selector: *mut u8, block: *mut FolderBlock }
+    type PanelAnswer = extern fn{ block: *mut FolderBlock, result: i64 }
+    type BlockCopyHelper = extern fn{ to: *mut FolderBlock, from: *mut FolderBlock }
+    type BlockDisposeHelper = extern fn{ block: *mut FolderBlock }
+    type AnySendText = extern fn{ receiver: *mut u8, selector: *mut u8 } -> ?*u8
+
+    // What the host keeps on macOS: libSystem's malloc and free, opened at the first ask.
+    struct MacosFolders { tried: bool = false, system: ?*mut u8 = null, malloc: ?CMalloc = null, free: ?CFree = null }
+
+    // A panel for record `at`'s ask, as a sheet on its window; the record holds a reference to its
+    // box. False when it could not open.
+    fn ask_macos_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool {
+        let m = &folders.macos
+        if not m.tried {
+            m.tried = true
+            if let system = SDL_LoadObject{ &sdl, file = "/usr/lib/libSystem.B.dylib" } {
+                m.system = system
+                if let f = SDL_LoadFunction{ &sdl, handle = system, name = "malloc" } { m.malloc = @cast(CMalloc, f) }
+                if let f = SDL_LoadFunction{ &sdl, handle = system, name = "free" } { m.free = @cast(CFree, f) }
+            }
+        }
+        let malloc = m.malloc ifnull { return false }
+        if m.free == null { return false }
+        let watch = host.watch.macos
+        let objc = watch.objc ifnull { return false }
+        let get_class = watch.get_class ifnull { return false }
+        let send = watch.send ifnull { return false }
+        let send_object = @cast(SendObject, send)
+        let send_arg = @cast(SendObjectArg, send)
+        let send_flag = @cast(SendFlag, send)
+        let push_pool = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_autoreleasePoolPush" } ifnull { return false }
+        let pop_pool = SDL_LoadFunction{ &sdl, handle = objc, name = "objc_autoreleasePoolPop" } ifnull { return false }
+        let stack_isa = SDL_LoadFunction{ &sdl, handle = objc, name = "_NSConcreteStackBlock" } ifnull { return false }
+        let panel_class = get_class{ &sdl, name = "NSOpenPanel" } ifnull { return false }
+        let open_panel = get_macos_selector{ &sdl, watch, name = "openPanel" } ifnull { return false }
+        let retain = get_macos_selector{ &sdl, watch, name = "retain" } ifnull { return false }
+        let files = get_macos_selector{ &sdl, watch, name = "setCanChooseFiles:" } ifnull { return false }
+        let folders_sel = get_macos_selector{ &sdl, watch, name = "setCanChooseDirectories:" } ifnull { return false }
+        let many = get_macos_selector{ &sdl, watch, name = "setAllowsMultipleSelection:" } ifnull { return false }
+        let create = get_macos_selector{ &sdl, watch, name = "setCanCreateDirectories:" } ifnull { return false }
+        let message = get_macos_selector{ &sdl, watch, name = "setMessage:" } ifnull { return false }
+        let set_title = get_macos_selector{ &sdl, watch, name = "setTitle:" } ifnull { return false }
+        let directory = get_macos_selector{ &sdl, watch, name = "setDirectoryURL:" } ifnull { return false }
+        let sheet = get_macos_selector{ &sdl, watch, name = "beginSheetModalForWindow:completionHandler:" } ifnull { return false }
+        let alone = get_macos_selector{ &sdl, watch, name = "beginWithCompletionHandler:" } ifnull { return false }
+        let p = malloc{ &sdl, size = @size_of(MacFolderBox) } ifnull { return false }
+        let box = @cast(*mut MacFolderBox, p)
+        let picker = &folders.pickers[at]
+        let copy_f: BlockCopyHelper = copy_folder_block
+        let dispose_f: BlockDisposeHelper = dispose_folder_block
+        // One reference: the record's. Each copy of the block adds its own.
+        box.* = MacFolderBox{
+            refs = 1, kind = folders.kind, send, free = m.free,
+            descriptor = FolderBlockDescriptor{ reserved = 0, size = @size_of(FolderBlock), copy = @cast(*mut u8, copy_f), dispose = @cast(*mut u8, dispose_f) },
+            url_sel = get_macos_selector{ &sdl, watch, name = "URL" }, path_sel = get_macos_selector{ &sdl, watch, name = "path" },
+            utf8_sel = get_macos_selector{ &sdl, watch, name = "UTF8String" }, release_sel = get_macos_selector{ &sdl, watch, name = "release" }, ..
+        }
+        let pool = @cast(PoolPush, push_pool){ &sdl } ifnull {
+            release_mac_folder_box{ box }
+            return false
+        }
+        defer @cast(PoolPop, pop_pool){ &sdl, pool }
+        let made = send_object{ &sdl, receiver = panel_class, selector = open_panel } ifnull {
+            release_mac_folder_box{ box }
+            return false
+        }
+        let panel = send_object{ &sdl, receiver = made, selector = retain } ifnull {
+            release_mac_folder_box{ box }
+            return false
+        }
+        box.panel = panel
+        send_flag{ &sdl, receiver = panel, selector = files, flag = 0 }
+        send_flag{ &sdl, receiver = panel, selector = folders_sel, flag = 1 }
+        send_flag{ &sdl, receiver = panel, selector = many, flag = 0 }
+        send_flag{ &sdl, receiver = panel, selector = create, flag = 1 }
+        let mut buf: [FOLDER_PATH_MOST + 1]u8
+        // A sheet shows no title: the message says it.
+        let said = make_ns_text{ &sdl, watch, text = title, buf = buf[..] }
+        _ = send_arg{ &sdl, receiver = panel, selector = message, arg = said }
+        _ = send_arg{ &sdl, receiver = panel, selector = set_title, arg = said }
+        if start.len > 0 {
+            if let url = make_folder_url{ &sdl, watch, path = start, buf = buf[..] } { _ = send_arg{ &sdl, receiver = panel, selector = directory, arg = url } }
+        }
+        let mut window: ?*mut u8 = null
+        if let info = get_native_window{ &sdl, host, window = picker.window } {
+            if info.subsystem == SYSWM_COCOA { window = info.window }
+        }
+        // The block on the stack, as the compiler makes one: AppKit copies what it keeps.
+        let answer: PanelAnswer = answer_macos_panel
+        let mut block = FolderBlock{ isa = stack_isa, flags = BLOCK_HAS_COPY_DISPOSE, reserved = 0, invoke = @cast(*mut u8, answer), descriptor = &box.descriptor, box }
+        if let w = window {
+            @cast(SendSheet, send){ &sdl, receiver = panel, selector = sheet, window = w, block = &block }
+        } else {
+            @cast(SendBlock, send){ &sdl, receiver = panel, selector = alone, block = &block }
+        }
+        picker.box = @cast(*mut u8, box)
+        return true
+    }
+
+    // `[NSURL fileURLWithPath:path isDirectory:YES]`, autoreleased.
+    fn make_folder_url { mut sdl: Sdl, watch: MacosWatch, path: []u8, buf: []mut u8 } -> ?*mut u8 {
+        let get_class = watch.get_class ifnull { return null }
+        let send = watch.send ifnull { return null }
+        let class = get_class{ &sdl, name = "NSURL" } ifnull { return null }
+        let with_path = get_macos_selector{ &sdl, watch, name = "fileURLWithPath:isDirectory:" } ifnull { return null }
+        let text = make_ns_text{ &sdl, watch, text = path, buf } ifnull { return null }
+        return @cast(SendTextFlag, send){ &sdl, receiver = class, selector = with_path, arg = text, flag = 1 }
+    }
+
+    // libSystem stays open: a block's dispose helper frees its box through it whenever AppKit lets
+    // the block go.
+    fn stop_macos_folders { mut sdl: Sdl, mut folders: Folders } {}
+
+    // The record's box, when the block's function ran: the answer read into the record, the
+    // record's reference given back. False while the sheet is up.
+    fn take_mac_folder_box { box: *mut MacFolderBox, mut picker: Picker } -> bool {
+        if @atomic_load(&box.done) == 0 { return false }
+        let path: ?[]u8 = if box.picked { box.path[..box.path_len] } else { null }
+        note_folder_answer{ &picker, path }
+        release_mac_folder_box{ box }
+        return true
+    }
+
+    // A reference given back, from any thread; at none the box frees itself.
+    #c_callback{ any_thread = true }
+    fn release_mac_folder_box { box: *mut MacFolderBox } {
+        if @atomic_subtract(&box.refs, 1) - 1 != 0 { return }
+        let free = box.free ifnull { return }
+        free{ memory = @cast(*mut u8, box) }
+    }
+
+    // The Blocks runtime copied the block to the heap: the copy holds a reference to the box.
+    #c_callback{ any_thread = true }
+    fn copy_folder_block { to: *mut FolderBlock } {
+        if let box = to.box { _ = @atomic_add(&box.refs, 1) }
+    }
+
+    // The runtime frees a copy of the block: its reference given back.
+    #c_callback{ any_thread = true }
+    fn dispose_folder_block { block: *mut FolderBlock } {
+        if let box = block.box { release_mac_folder_box{ box } }
+    }
+
+    // The panel ended: OK's URL read as a path (one past FOLDER_PATH_MOST is none), the panel
+    // released, the box marked done and the loop woken. The runtime calls it from the run loop; it
+    // takes no capability all the same, and reaches nothing of the host's.
+    #c_callback{ any_thread = true }
+    fn answer_macos_panel { block: *mut FolderBlock, result: i64 } {
+        let box = block.box ifnull { return }
+        if @atomic_load(&box.done) != 0 { return }
+        box.picked = false
+        box.path_len = 0
+        if let send_f = box.send {
+            let send = @cast(AnySend, send_f)
+            if let panel = box.panel {
+                if result == NS_MODAL_RESPONSE_OK {
+                    let url = if let s = box.url_sel { send{ receiver = panel, selector = s } } else { null }
+                    let path = if let u = url { if let s = box.path_sel { send{ receiver = u, selector = s } } else { null } } else { null }
+                    if let p = path {
+                        if let s = box.utf8_sel {
+                            if let text = @cast(AnySendText, send_f){ receiver = p, selector = s } { read_mac_folder_path{ box, text } }
+                        }
+                    }
+                }
+                if let s = box.release_sel { _ = send{ receiver = panel, selector = s } }
+                box.panel = null
+            }
+        }
+        @atomic_store(&box.done, 1)
+        send_folder_wake{ kind = box.kind }
+    }
+
+    // A C string's bytes as the box's answer, picked when they fit whole.
+    fn read_mac_folder_path { box: *mut MacFolderBox, text: *u8 } {
+        let mut n: usize = 0
+        while (text + n).* != 0 {
+            if n >= FOLDER_PATH_MOST { return }
+            box.path[n] = (text + n).*
+            n = n + 1
+        }
+        box.path_len = n
+        box.picked = n > 0
+    }
+}

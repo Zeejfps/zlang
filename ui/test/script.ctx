@@ -24,6 +24,10 @@
 //                            12.16): the paths as written (the program reads them from its own
 //                            working directory)
 //   shot PATH                the host writes the frame drawn last as a PNG at PATH
+//   folder PATH              the folder picker a window asked for (plan section 12.20) is answered
+//                            with PATH, as if the user picked that folder: a scripted host keeps
+//                            the ask and shows no picker; the line fails when no ask is out
+//   folder cancel            the same, answered as the user's Cancel
 //   expect PATH [FLAG ...]   the node at PATH is there, with each FLAG: checked, unchecked,
 //                            focused, disabled, enabled, selected, open, pressed
 //   value PATH NUMBER        the node's value is NUMBER, to a thousandth
@@ -47,11 +51,12 @@ use std::{Io, slice, io}
 
 namespace ui_test {
     // What the reader asks of its host: run one frame (`step`), write the frame drawn last to `path`
-    // (`shoot`), make its surface `width` by `height` device pixels (`resize`), or run its own loop
-    // for `seconds` and answer whether it drew from `least` to `most` frames (`idle`). The hook
+    // (`shoot`), make its surface `width` by `height` device pixels (`resize`), run its own loop
+    // for `seconds` and answer whether it drew from `least` to `most` frames (`idle`), or answer
+    // the folder picker a window asked for with `path`, null for Cancel (`answer_folder`). The hook
     // answers false when it could not: the window closed, the backend failed, the file could not be
-    // written, the host has no such loop. A failed step stops the script.
-    union ScriptAction { step, shoot{ path: []u8 }, resize{ width: i32, height: i32 }, idle{ seconds: f32, least: i32, most: i32 } }
+    // written, the host has no such loop, no folder was asked for. A failed step stops the script.
+    union ScriptAction { step, shoot{ path: []u8 }, resize{ width: i32, height: i32 }, idle{ seconds: f32, least: i32, most: i32 }, answer_folder{ path: ?[]u8 } }
 
     // What a script came to: lines read, lines that failed, frames run, and whether the host stopped
     // it before its end.
@@ -146,6 +151,10 @@ namespace ui_test {
         }
         if is_word{ a = verb, b = "shot" } and words.len == 2 {
             return host{ &ui, action = ScriptAction::shoot{ path = words[1] } }
+        }
+        if is_word{ a = verb, b = "folder" } and words.len == 2 {
+            let path: ?[]u8 = if is_word{ a = words[1], b = "cancel" } { null } else { words[1] }
+            return host{ &ui, action = ScriptAction::answer_folder{ path } }
         }
         if is_word{ a = verb, b = "expect" } and words.len >= 2 {
             let node = ui::find_node{ ui, path = words[1] } ifnull {

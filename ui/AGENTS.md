@@ -153,6 +153,19 @@ What follows from it, and what a reviewer checks:
   puts a notification on the user's screen. A program's own times run on the loop's ticks
   (`ui_desk::ask_tick`, `ui_desk::get_time`), never on a window's frames: a minimised window
   draws none.
+- The folder picker (PLAN.md section 12.20): `ui_sdl::ask_folder` never blocks the frame loop, and
+  its answer is an event to the window that asked (`Event::folder_answered{ ticket, path }`, null for
+  Cancel), one ask a window. Never show a modal OS dialog on the window's thread: Windows' picker
+  runs on a thread of its own, owned by the window (checked right before Show), and writes its
+  answer into a box it shares with the host's record, counted atomically; macOS's is a sheet whose
+  block the runtime copies (copy and dispose helpers hold the box); Linux's another process (the
+  portal, never waited on: match rules sent with no error; zenity). Everything a picker owns is its
+  record's, which outlives the window's slot and is ended with the window (`end_folder_asks`) and
+  the host. The wake event carries nothing: a lost one loses no answer. What runs on a thread the
+  host did not make takes no capability: it calls through pointers the window's thread loaded and
+  points into nothing of the host's. An offscreen host, and a scripted
+  run (`keep_folder_asks`), keeps the ask and shows nothing; a script answers it (`folder PATH`,
+  `folder cancel`), a test with `answer_folder`.
 - A Ui's per-frame buffers stay small and fixed; what may be large (a copy, a paste) starts at its
   `Capacity` and grows on the heap the program gives (`ui::give_heap`), never as a default the size
   of the largest use: a program makes ten Uis for its floating windows. Input is applied in the
@@ -229,8 +242,8 @@ kotor/tools/ctxc test ui/tests/markdown                # 12.14: markdown shown (
 kotor/tools/ctxc test syntax/tests                     # 12.15: syntax (outside ui/): each language's golden token dump, random edits and growth read as whole, states over lines, names, a megabyte of each
 kotor/tools/ctxc test image/tests                      # 12.16: image (outside ui/): each format's samples (samples/, made for this repository) against reference PNGs and golden checksums, malformed and cut files, the limits, the writers, the scaler
 kotor/tools/ctxc test ui/tests/picture                 # 12.16: pasted pictures (the editor, Ctrl+Shift+V), dropped files' targets, textures by ticket and their lifetime, thumbnails and the view at scales 1 and 1.5
-kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); 12.17: notifications by the focus rule, a click to the program; needs an OpenGL window, else skipped
-kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, the pointer's look (12.9: the drawn hands from Lucide through FreeType), and notifications' bytes (12.17: a toast's XML, D-Bus messages against jeepney's, the tags, a click's event) (no window)
+kotor/tools/ctxc test ui/tests/desk                    # 12.10: ui/desk's loop on a headless desk, woken from another task (a wait with no end ended, many wakes one turn, ask_tick); 12.17: notifications by the focus rule, a click to the program; 12.20: the folder picker's asks kept and answered to their window, a picker's event, a script's folder lines; needs an OpenGL window, else skipped
+kotor/tools/ctxc test ui/tests/sdl                     # the SDL host's conversions, from raw SDL_Event bytes to a Ui, the placement rule (12.5) with monitors as rectangles, the pointer's look (12.9: the drawn hands from Lucide through FreeType), notifications' bytes (12.17: a toast's XML, D-Bus messages against jeepney's, the tags, a click's event), and the folder picker's (12.20: IFileOpenDialog driven through its table against objects of the test's own, the portal's OpenFile and Response against jeepney's, zenity's words) (no window)
 kotor/tools/ctxc test ui/tests/shots                   # stages 3 and 4: pictures from the OpenGL backend in ui/out (UI_SHOTS_DIR); look at them
 kotor/tools/ctxc test ui/tests/widgets slider          # only the tests whose names contain `slider` (any number of filters)
 kotor/tools/ctxc test ui/tests/widgets --list          # the tests, FILE:LINE: NAME, without running them (also -v, --jobs N, --timeout S)
@@ -284,7 +297,7 @@ script, then stop), `--frames N` (headless without a script: 2), `--headless` (a
 of a hidden window), `--shot PATH` (the last frame as a PNG when it stops). It exits 1 when a
 frame was not well formed, GL reported an error, the font library refused something or a script
 line failed. A script (`ui/test/script.ctx` has the commands: frames, wait, move, down, up, click,
-drag, key, type, wheel, drop, shot, expect, value, text, wake, resize, idle) is how a screenshot shows a menu
+drag, key, type, wheel, drop, shot, folder, expect, value, text, wake, resize, idle) is how a screenshot shows a menu
 open, a combo open, a tooltip or a drag in progress. `resize` and `idle` are asked of the host, and
 every program on ui/desk has both (`idle 2 0 0`: two seconds of its event loop draw no frame).
 
@@ -696,7 +709,8 @@ ui/
                                    Reply: the event-driven loop over a Ui a window, a wake a turn's event; Desk.ask_quit: the main
                                    window's close and the system's quit the program's to answer,
                                    ask_tick, get_time (the desk's time: SDL's clock, headless its steps'),
-                                   scripts, idle), notify.ctx (12.17: notify, Notified,
+                                   scripts, idle; a script's folder lines answer the folder picker,
+                                   answer_kept_folder, and a scripted desk keeps its asks), notify.ctx (12.17: notify, Notified,
                                    decide_notice, is_app_focused, take_back_notice, a click's main window brought forward;
                                    Options.notices names the program), dock.ctx
                                    (12.6: Docks, open_docks, follow_docks, take_docks_event, find_window_root,
@@ -756,7 +770,16 @@ ui/
                                    its HKCU key with the activator's CLSID; ComBox, our COM objects), notify_macos.ctx (UNUserNotificationCenter in a bundle,
                                    osascript without), notify_linux.ctx (org.freedesktop.Notifications over
                                    theme_linux.ctx's bus, its messages as bytes: write_notify_call,
-                                   read_bus_message); only Windows' has run; clock.ctx (12.19:
+                                   read_bus_message, write_bus_method); only Windows' has run; folder.ctx (12.20:
+                                   FolderAsk, ask_folder, answer_folder, keep_folder_asks, find_folder_ask,
+                                   count_folder_asks, stop_folder_asks, Event::folder_answered, get_folder_ticket, end_folder_asks; Picker, a record a
+                                   picker that outlives its window's slot; the boxes read as the host polls, the
+                                   wake event carrying nothing),
+                                   folder_windows.ctx (IFileOpenDialog on a thread of its own, CreateThread; FolderBox,
+                                   drive_folder_dialog), folder_macos.ctx (NSOpenPanel as a sheet, a stack block the runtime copies),
+                                   folder_linux.ctx (the portal's FileChooser over theme_linux.ctx's bus, as bytes:
+                                   write_open_file_call, read_portal_response; zenity without a portal); only Windows'
+                                   has run; clock.ctx (12.19:
                                    read_utc_offset, the local time's offset from UTC, by the OS's calls
                                    opened by SDL_LoadObject; only Windows' has run)
   record/     namespace ui_rec     the recorder: Sink with its sink fn write_fmt, write_list, write_quoted
@@ -796,7 +819,10 @@ ui/
                                    the vendored Lucide font at scales 1, 1.5 and 2; the package adds ui/fonts);
                                    main.ctx has the drop events from raw bytes and the pasted picture too (12.16);
                                    notify.ctx (12.17: the toast's XML, UTF-16, the D-Bus messages byte for byte
-                                   against jeepney's, the server's signals read, the table, a click's event)
+                                   against jeepney's, the server's signals read, the table, a click's event);
+                                   folder.ctx (12.20: the Windows dialog driven through its table against objects
+                                   of the test's own, the portal's messages against jeepney's, file URIs, zenity's
+                                   words, the tickets)
   tests/rows/                      the row list and the long text (12.11): main.ctx (the scene: a list of boxes of known
                                    heights; rows recorded, the cache, the anchor, the pin, keys, near_top, sync, the bar,
                                    extremes), long.ctx (a megabyte in a row and in a plain region, breaks made again only
@@ -840,7 +866,9 @@ ui/
   tests/desk/                      ui/desk's loop on a headless desk (12.10): main.ctx (a task's wake ends a wait with
                                    no end; many wakes, two windows, one turn; ask_tick), pictures.ctx (12.16: a texture
                                    freed after the frame that last draws it, each window's paste to it), notify.ctx
-                                   (12.17: the focus rule, kept and refused, a click through the loop); skipped
+                                   (12.17: the focus rule, kept and refused, a click through the loop), folder.ctx
+                                   (12.20: asks kept, busy, answered to their window; a picker's event; a script's
+                                   folder lines); skipped
                                    without an OpenGL window
   tests/scene/                     the scripted widget tests' harness (no build.ctx: tests/widgets and tests/dock add
                                    it): make_ui, make_ui_with (room by a Capacity), make_driver, make_dump, write_frame, write_nodes, count_text,

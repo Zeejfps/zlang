@@ -60,9 +60,11 @@ namespace ui_sdl {
         call: ?DbusCallBlocking = null, iter_init: ?DbusIterInit = null, iter_kind: ?DbusIterKind = null, recurse: ?DbusIterRecurse = null,
         next: ?DbusIterNext = null, get_u32: ?DbusIterGetU32 = null, get_text: ?DbusIterGetText = null,
         read_write: ?DbusReadWrite = null, pop: ?DbusPop = null, is_signal: ?DbusIsSignal = null,
-        // The notifications' (notify_linux.ctx), opened when they start.
+        // What the notifications (notify_linux.ctx) and the folder picker (folder_linux.ctx) send
+        // and read as bytes.
         demarshal: ?DbusDemarshal = null, marshal: ?DbusMarshal = null, send: ?DbusSend = null, flush: ?DbusFlush = null, free: ?DbusFree = null,
         changed: bool = false,                     // a SettingChanged a read for the notifications took, not reported yet
+        folders: ?*mut Folders = null,             // the host's folder asks, which the portal's answers go to (the host's heap)
     }
 
     // Opens libdbus and a private connection to the session bus that hears the portal's
@@ -91,6 +93,11 @@ namespace ui_sdl {
         if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_read_write" } { w.read_write = @cast(DbusReadWrite, f) }
         if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_pop_message" } { w.pop = @cast(DbusPop, f) }
         if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_is_signal" } { w.is_signal = @cast(DbusIsSignal, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_demarshal" } { w.demarshal = @cast(DbusDemarshal, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_marshal" } { w.marshal = @cast(DbusMarshal, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_send" } { w.send = @cast(DbusSend, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_flush" } { w.flush = @cast(DbusFlush, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_free" } { w.free = @cast(DbusFree, f) }
         let error_init = w.error_init ifnull { return w }
         let error_free = w.error_free ifnull { return w }
         let get_f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_bus_get_private" } ifnull { return w }
@@ -183,8 +190,9 @@ namespace ui_sdl {
     }
 
     // Reads the connection, waiting up to `timeout` milliseconds for something to come, and takes
-    // every message: a SettingChanged for the colour scheme is noted (`changed`), the
-    // notifications' messages go to them (notify_linux.ctx), and the rest is dropped.
+    // every message: a SettingChanged for the colour scheme is noted (`changed`), the others go to
+    // the notifications and the folder picker's asks (notify_linux.ctx's take_linux_notice), and
+    // what neither takes is dropped.
     fn take_linux_messages { mut sdl: Sdl, mut watch: LinuxWatch, notices: *mut Notices, timeout: i32 } {
         let c = watch.connection ifnull { return }
         let read_write = watch.read_write ifnull { return }

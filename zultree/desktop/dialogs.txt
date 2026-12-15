@@ -4,7 +4,8 @@
 # (760 by 480), where every dialog still fits. The demo answers the dialogs' requests itself after
 # a few frames (demo.ctx's answer_demo_dialogs): a new thread asks whether to make a slot past the
 # pool's most, then is refused by git; a project is refused as no git repo; a Codex agent is
-# refused. It names no node by its words, so it runs in every language and palette; run it once
+# refused. Add project's Browse… is answered by the script's `folder` lines: a scripted run keeps
+# the folder picker's ask and shows no picker (ui/PLAN.md §12.20). It names no node by its words, so it runs in every language and palette; run it once
 # each, renaming the pictures after each run (-light, -en-XA):
 #
 #   kotor/tools/ctxc run zultree/desktop -- --demo 3 --headless --thread 9 --app-data DIR --script zultree/desktop/dialogs.txt
@@ -84,6 +85,28 @@ type "C:/dev/notes"
 frames 2
 shot ui/out/zultree-dialogs-project-typed.png
 
+# Browse…, Tab's next stop: this machine's folder picker (the script's run keeps its ask and shows
+# no picker; the `folder` lines answer it), Browse… off while it is out. Cancelled: the path as
+# it was.
+key tab
+frames 2
+expect "project browse" focused
+click "project browse"
+frames 2
+expect "project browse" disabled
+folder cancel
+frames 3
+text "project path" "C:/dev/notes"
+# A folder picked: it fills the path, which has the keys again, and the line follows it.
+click "project browse"
+frames 2
+folder "C:/dev/zultree-notes"
+frames 3
+text "project path" "C:/dev/zultree-notes"
+expect "project path" focused
+expect "project browse" enabled
+shot ui/out/zultree-dialogs-project-picked.png
+
 # Add (Enter): asking git there, then refused.
 key enter
 frames 3
@@ -96,6 +119,16 @@ key a ctrl
 type "C:/dev/zlang/"
 frames 2
 shot ui/out/zultree-dialogs-project-there.png
+
+# Another server (the laptop, the next in the list): its folders are on that machine, so Browse… is
+# off, its tooltip saying to type the path.
+click "project server"
+frames 2
+key down
+key enter
+frames 3
+expect "project browse" disabled
+shot ui/out/zultree-dialogs-project-remote.png
 key escape
 frames 2
 
@@ -142,5 +175,13 @@ frames 2
 click "add agent"
 frames 4
 shot ui/out/zultree-dialogs-narrow-agent.png
+key escape
+frames 2
+click "add project"
+frames 4
+key a ctrl
+type "C:/dev/notes"
+frames 2
+shot ui/out/zultree-dialogs-narrow-project.png
 key escape
 frames 2

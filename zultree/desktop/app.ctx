@@ -128,11 +128,18 @@ namespace desk {
         want: u64,                          // a tab to focus in its window's next frame (0: none)
         raise: ?u8,                         // the root whose window the host brings forward with the keyboard
         filter: [256]u8, filter_len: usize, // Threads' filter
-        path: [1024]u8, path_len: usize,    // Add project's field
+        path: [ui_sdl::FOLDER_PATH_MOST]u8, path_len: usize,    // Add project's field: a folder picked of any length the host gives
+        path_picked: bool = false,          // the field holds a folder Browse… picked, unchanged since: sent as it is, never trimmed
         add_server: i32,                    // Add project's server, among the servers not removed
         // Add project's request (add_project.ctx): its server, the request sent (0: none waits)
         // and the last one refused, whose why the dialog says.
         add_to: u32 = 0, add_request: u32 = 0, add_refused: u32 = 0, add_focus: bool = false,
+        // Add project's Browse… (add_project.ctx): the OS's folder picker asked for, which the host
+        // asks at the frame (main.ctx) and clears; its answer awaited (take_browse_answer), which
+        // must be for the ask's ticket, in the dialog and for the server Browse… was pressed in.
+        // `add_opened` counts the dialog's openings: each is a dialog of its own.
+        browse_wanted: bool = false, browsing: bool = false, browse_ticket: u32 = 0, browse_server: u32 = 0, browse_dialog: u32 = 0,
+        add_opened: u32 = 0,
         new_thread: NewThread,              // the New thread dialog (new_thread.ctx)
         name: [64]u8, name_len: usize,      // Save layout as's field
         drafts: list::List(Draft, heap::Heap),
@@ -236,7 +243,7 @@ namespace desk {
             servers = list::new(Server){ realloc = heap::alloc, heap }, none = client::new_client{ heap },
             token_changes = list::new(TokenChange){ realloc = heap::alloc, heap },
             heap, layouts, tabs = make_thread_tabs{ heap }, focus = Focus{ .. }, want = 0, raise = null,
-            filter = [0; 256], filter_len = 0, path = [0; 1024], path_len = 0, add_server = 0, name = [0; 64], name_len = 0,
+            filter = [0; 256], filter_len = 0, path = [0; ui_sdl::FOLDER_PATH_MOST], path_len = 0, add_server = 0, name = [0; 64], name_len = 0,
             drafts = list::new(Draft){ realloc = heap::alloc, heap }, views = list::new(TranscriptView){ realloc = heap::alloc, heap },
             opened = list::new(u8){ realloc = heap::alloc, heap },
             dropped = list::new(u8){ realloc = heap::alloc, heap }, dropped_thread = ThreadRef{ .. },

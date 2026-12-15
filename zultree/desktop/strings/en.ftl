@@ -1029,6 +1029,12 @@ add-project-slots = Its threads will work in slots beside it: { $pool }-pool/1, 
 # The server picked is one this app has no connection to, so the project can't be added there.
 add-project-no-link = This app has no connection to { $server }.
 add-project-no-server = This app has no server yet: add one first.
+# Beside the path: opens this machine's own folder picker, which fills the path in.
+add-project-browse = Browse…
+# Browse…'s tooltip when the server picked is another machine: the picker shows this machine's folders.
+add-project-browse-remote = The folder is on the other machine: type its path.
+# The title of the system's folder picker that Browse… opens.
+add-project-browse-title = Choose the project's folder
 
 ## A server's dialogs: Add a server (pairing), Pair again, Rename, Remove.
 add-server-title = Add a server

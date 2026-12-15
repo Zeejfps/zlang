@@ -84,6 +84,9 @@ namespace ui_desk {
         }
         if not opts.headless { ui_sdl::set_swap_interval{ &sdl, interval = 1 } iferr {} }
         if let app = opts.notices { _ = ui_sdl::start_notifications{ &sdl, &host, app } }
+        // A script answers the folder picker itself (its `folder` lines): no picker is shown, in a
+        // window too.
+        if opts.script != null { ui_sdl::keep_folder_asks{ &host } }
         let mut dev = ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc, &heap, options = ui_gl::Options{ .. }, log } iferr err{ error } {
             ui_sdl::close_window{ &sdl, &host }
             ui_sdl::quit{ &sdl }

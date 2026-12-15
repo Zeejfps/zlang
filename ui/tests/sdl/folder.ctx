@@ -1,0 +1,584 @@
+// The folder picker (ui/PLAN.md section 12.20), what the host builds and reads without the OS:
+//
+//  - Windows: the dialog driven through its function table (IFileOpenDialog's places, the options,
+//    the title as UTF-16, the folder it starts in, the owner, the item picked read as a path, Cancel
+//    no folder), against objects of the test's own made of a table of callbacks; the CLSID and the
+//    IIDs as the SDK's headers write them; UTF-16 measured as UTF-8.
+//  - Linux: the portal's OpenFile and Request.Close byte for byte against an independent D-Bus
+//    implementation (jeepney 0.9: the calls below are what it writes for the same arguments), its
+//    Response read from jeepney's bytes (a folder picked past results of other types it skips, a
+//    Cancel in big-endian order) and its answer to OpenFile; the request's path and match rule;
+//    file:// URIs; X11's parent window; zenity's arguments.
+//  - The table: an answer for a ticket let go since names no slot; a cut start is none.
+
+use std::{Test}
+
+// Whether two byte strings are the same.
+fn is_text { a: []u8, b: []u8 } -> bool { return a == b }
+
+// ---- objects of the test's own, standing for IFileOpenDialog and IShellItem
+
+// A COM object: its table (`table` points at `methods`), what it gives, and what it was called with,
+// in order.
+struct FakeCom {
+    table: ?*?*mut u8 = null,
+    methods: [ui_sdl::DIALOG_METHODS]?*mut u8 = [null; ui_sdl::DIALOG_METHODS],
+    show_answer: i32 = 0,                          // what Show answers
+    result: ?*mut FakeCom = null,                  // the item GetResult gives
+    name: ?*u16 = null,                            // the path GetDisplayName gives
+    options: u32 = 0, title: [64]u16 = [0; 64], folder: ?*mut u8 = null, owner: ?*mut u8 = null, name_kind: u32 = 0,
+    calls: [16]u8 = [0; 16], count: usize = 0, released: u32 = 0,
+}
+
+type FakeRelease = extern fn{ this: *mut FakeCom } -> u32
+type FakeShow = extern fn{ this: *mut FakeCom, owner: ?*mut u8 } -> i32
+type FakeSetNumber = extern fn{ this: *mut FakeCom, value: u32 } -> i32
+type FakeGetNumber = extern fn{ this: *mut FakeCom, out: *mut u32 } -> i32
+type FakeSetObject = extern fn{ this: *mut FakeCom, object: *mut u8 } -> i32
+type FakeSetText = extern fn{ this: *mut FakeCom, text: *u16 } -> i32
+type FakeGetObject = extern fn{ this: *mut FakeCom, out: *mut ?*mut FakeCom } -> i32
+type FakeGetName = extern fn{ this: *mut FakeCom, kind: u32, out: *mut ?*u16 } -> i32
+
+fn note_call { this: *mut FakeCom, index: u8 } {
+    if this.count < this.calls.len {
+        this.calls[this.count] = index
+        this.count = this.count + 1
+    }
+}
+
+#c_callback{ any_thread = true }
+fn release_fake { this: *mut FakeCom } -> u32 {
+    note_call{ this, index = 2 }
+    this.released = this.released + 1
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn show_fake { this: *mut FakeCom, owner: ?*mut u8 } -> i32 {
+    note_call{ this, index = 3 }
+    this.owner = owner
+    return this.show_answer
+}
+
+#c_callback{ any_thread = true }
+fn set_fake_options { this: *mut FakeCom, value: u32 } -> i32 {
+    note_call{ this, index = 9 }
+    this.options = value
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn get_fake_options { this: *mut FakeCom, out: *mut u32 } -> i32 {
+    note_call{ this, index = 10 }
+    out.* = 0x1000                                 // FOS_HIDEMRUPLACES, the dialog's own: kept
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn set_fake_folder { this: *mut FakeCom, object: *mut u8 } -> i32 {
+    note_call{ this, index = 12 }
+    this.folder = object
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn set_fake_title { this: *mut FakeCom, text: *u16 } -> i32 {
+    note_call{ this, index = 17 }
+    let mut i: usize = 0
+    while i + 1 < this.title.len and (text + i).* != 0 {
+        this.title[i] = (text + i).*
+        i = i + 1
+    }
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn get_fake_result { this: *mut FakeCom, out: *mut ?*mut FakeCom } -> i32 {
+    note_call{ this, index = 20 }
+    out.* = this.result
+    return if this.result == null { -2147467259 } else { 0 }       // E_FAIL with none
+}
+
+#c_callback{ any_thread = true }
+fn get_fake_name { this: *mut FakeCom, kind: u32, out: *mut ?*u16 } -> i32 {
+    note_call{ this, index = 5 }
+    this.name_kind = kind
+    out.* = this.name
+    return 0
+}
+
+#c_callback{ any_thread = true }
+fn free_fake_text { memory: ?*mut u8 } {}
+
+// The dialog: IUnknown's Release, IModalWindow's Show and IFileDialog's methods at their places.
+fn make_fake_dialog {} -> FakeCom {
+    let mut d = FakeCom{ .. }
+    let release: FakeRelease = release_fake
+    let show: FakeShow = show_fake
+    let set_options: FakeSetNumber = set_fake_options
+    let get_options: FakeGetNumber = get_fake_options
+    let set_folder: FakeSetObject = set_fake_folder
+    let set_title: FakeSetText = set_fake_title
+    let get_result: FakeGetObject = get_fake_result
+    d.methods[2] = @cast(*mut u8, release)
+    d.methods[3] = @cast(*mut u8, show)
+    d.methods[9] = @cast(*mut u8, set_options)
+    d.methods[10] = @cast(*mut u8, get_options)
+    d.methods[12] = @cast(*mut u8, set_folder)
+    d.methods[17] = @cast(*mut u8, set_title)
+    d.methods[20] = @cast(*mut u8, get_result)
+    return d
+}
+
+// The item: Release, and GetDisplayName at its place.
+fn make_fake_item { name: *u16 } -> FakeCom {
+    let mut d = FakeCom{ name, .. }
+    let release: FakeRelease = release_fake
+    let get_name: FakeGetName = get_fake_name
+    d.methods[2] = @cast(*mut u8, release)
+    d.methods[5] = @cast(*mut u8, get_name)
+    return d
+}
+
+// IsWindow and GetWindowThreadProcessId as the test has them: every handle a window of process 7.
+#c_callback{ any_thread = true }
+fn is_fake_window { window: ?*mut u8 } -> i32 { return 1 }
+
+#c_callback{ any_thread = true }
+fn is_no_window { window: ?*mut u8 } -> i32 { return 0 }
+
+#c_callback{ any_thread = true }
+fn get_fake_window_process { window: ?*mut u8, process: *mut u32 } -> u32 {
+    process.* = 7
+    return 1
+}
+
+// A box as the window's thread fills it: the title as UTF-16, an owner of process 7.
+fn make_test_box { title: []u8, owner: *mut u8 } -> ui_sdl::FolderBox {
+    let free: ui_sdl::PickerFreeText = free_fake_text
+    let is_window: ui_sdl::PickerIsWindow = is_fake_window
+    let window_process: ui_sdl::PickerWindowProcess = get_fake_window_process
+    let mut box = ui_sdl::FolderBox{ owner, process = 7, .. }
+    box.calls.free_text = free
+    box.calls.is_window = is_window
+    box.calls.window_process = window_process
+    _ = ui_sdl::widen_utf8{ text = title, into = box.title[..] }
+    return box
+}
+
+// Review finding 6: the owner is looked at right before Show: a window the host removed, a handle
+// that names no window, or a window of another process (a handle given to another) is no owner,
+// and the dialog is shown owned by nothing.
+#test
+fn shows_the_dialog_owned_only_by_a_window_still_there { mut t: Test } {
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.show_answer = ui_sdl::ERROR_CANCELLED_RESULT
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "T", owner = &owner }
+    @expect(&t, ui_sdl::find_picker_owner{ box = &box } == @cast(*mut u8, &owner))
+    // removed by the host since
+    box.owner_gone = 1
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, dialog.owner == null and ui_sdl::find_picker_owner{ box = &box } == null)
+    // no window any more
+    box.owner_gone = 0
+    let gone: ui_sdl::PickerIsWindow = is_no_window
+    box.calls.is_window = gone
+    @expect(&t, ui_sdl::find_picker_owner{ box = &box } == null)
+    // a window, of another process
+    let there: ui_sdl::PickerIsWindow = is_fake_window
+    box.calls.is_window = there
+    box.process = 8
+    @expect(&t, ui_sdl::find_picker_owner{ box = &box } == null)
+}
+
+// Review finding 3: macOS's block is a stack block the runtime copies: each copy holds a reference
+// to the box (the copy helper adds it, the dispose helper gives it back), so the box outlives
+// every copy AppKit may still release, whoever lets go first.
+#test
+fn keeps_the_mac_box_while_a_copy_of_its_block_lives { mut t: Test } {
+    let mut box = ui_sdl::MacFolderBox{ refs = 1, .. }
+    let mut copy = ui_sdl::FolderBlock{ box = &box, .. }
+    ui_sdl::copy_folder_block{ to = &copy }
+    @expect(&t, box.refs == 2)
+    // the host takes the answer first and gives its reference back: the copy's still holds
+    box.done = 1
+    box.picked = true
+    box.path_len = 2
+    box.path[0] = '/'
+    box.path[1] = 'x'
+    let mut picker = ui_sdl::Picker{ state = ui_sdl::FolderState::asking, .. }
+    @expect(&t, ui_sdl::take_mac_folder_box{ box = &box, picker = &picker })
+    @expect(&t, box.refs == 1 and picker.state == ui_sdl::FolderState::answered and is_text{ a = picker.path[..picker.path_len], b = "/x" })
+    // the runtime frees its copy: the last reference (the box has no free here, so nothing is freed)
+    ui_sdl::dispose_folder_block{ block = &copy }
+    @expect(&t, box.refs == 0)
+}
+
+// Review finding 5: the Windows thread's answer is in its box, marked done; the event that wakes
+// the loop carries nothing, so one SDL did not take loses no answer: the host reads the box.
+#test
+fn reads_a_windows_answer_from_its_box_without_its_event { mut t: Test } {
+    let mut box = ui_sdl::FolderBox{ refs = 2, .. }
+    let mut picker = ui_sdl::Picker{ state = ui_sdl::FolderState::asking, .. }
+    @expect(&t, not ui_sdl::take_windows_box{ box = @cast(*mut u8, &box), picker = &picker })
+    box.picked = true
+    box.path_len = 3
+    box.path[0] = 'C'
+    box.path[1] = ':'
+    box.path[2] = '\\'
+    ui_sdl::finish_folder_box{ box = &box }
+    @expect(&t, box.refs == 1 and box.done == 1)
+    @expect(&t, ui_sdl::take_windows_box{ box = @cast(*mut u8, &box), picker = &picker })
+    @expect(&t, box.refs == 0 and picker.picked and is_text{ a = picker.path[..picker.path_len], b = "C:\\" })
+    // a picker ended while its thread works: the owner marked gone, the record's reference given back
+    let mut out = ui_sdl::FolderBox{ refs = 2, .. }
+    ui_sdl::abandon_windows_box{ box = @cast(*mut u8, &out) }
+    @expect(&t, out.refs == 1 and out.owner_gone == 1)
+}
+
+// The dialog driven: the options its own and ours, the title, the folder it starts in, shown owned
+// by the window, the item picked read through GetDisplayName(SIGDN_FILESYSPATH) as UTF-8, each at
+// its place in the table, in that order; the item released.
+#test
+fn drives_the_folder_dialog_through_its_table { mut t: Test } {
+    let mut path: [32]u16
+    _ = ui_sdl::widen_utf8{ text = "C:\\Users\\me\\caf\xC3\xA9 src", into = path[..] }
+    let mut item = make_fake_item{ name = &path[0] }
+    item.table = &item.methods[0]
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.result = &item
+    let mut start = FakeCom{ .. }
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "Choose a folder", owner = &owner }
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = @cast(*mut u8, &start) }
+    // GetOptions, SetOptions, SetTitle, SetFolder, Show, GetResult
+    @expect(&t, dialog.count == 6 and is_text{ a = dialog.calls[..6], b = "\x0a\x09\x11\x0c\x03\x14" })
+    @expect(&t, dialog.options == 0x1000 | 0x20 | 0x40 | 0x800 | 0x8)
+    let mut title: [32]u8
+    let n = ui_sdl::narrow_utf16{ text = &dialog.title[0], into = title[..] }
+    @expect(&t, is_text{ a = title[..n], b = "Choose a folder" })
+    @expect(&t, dialog.folder == @cast(*mut u8, &start) and dialog.owner == @cast(*mut u8, &owner))
+    // the item's path as a file system path, made UTF-8, and the item released
+    @expect(&t, item.name_kind == 0x80058000 and is_text{ a = item.calls[..2], b = "\x05\x02" } and item.released == 1)
+    @expect(&t, box.picked and is_text{ a = box.path[..box.path_len], b = "C:\\Users\\me\\caf\xC3\xA9 src" })
+    // the dialog itself is the caller's to release
+    @expect(&t, dialog.released == 0)
+}
+
+// Cancel (Show's HRESULT_FROM_WIN32(ERROR_CANCELLED)): no folder, GetResult never asked; no title
+// and no start: neither set.
+#test
+fn takes_cancel_as_no_folder { mut t: Test } {
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.show_answer = ui_sdl::ERROR_CANCELLED_RESULT
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "", owner = &owner }
+    box.picked = true
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, dialog.count == 3 and is_text{ a = dialog.calls[..3], b = "\x0a\x09\x03" })
+    @expect(&t, not box.picked and box.path_len == 0)
+}
+
+// A path longer than FOLDER_PATH_MOST is no folder: a cut one would name another.
+#test
+fn takes_a_path_past_its_room_as_no_folder { mut t: Test } {
+    let mut long: [ui_sdl::FOLDER_PATH_MOST + 2]u16 = [0x61; ui_sdl::FOLDER_PATH_MOST + 2]
+    long[ui_sdl::FOLDER_PATH_MOST + 1] = 0
+    let mut item = make_fake_item{ name = &long[0] }
+    item.table = &item.methods[0]
+    let mut dialog = make_fake_dialog{}
+    dialog.table = &dialog.methods[0]
+    dialog.result = &item
+    let mut owner: u8 = 0
+    let mut box = make_test_box{ title = "T", owner = &owner }
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, not box.picked and item.released == 1)
+    // one fewer fits whole
+    long[ui_sdl::FOLDER_PATH_MOST] = 0
+    ui_sdl::drive_folder_dialog{ box = &box, dialog = @cast(*mut u8, &dialog), folder = null }
+    @expect(&t, box.picked and box.path_len == ui_sdl::FOLDER_PATH_MOST)
+}
+
+#test
+fn names_the_dialog_as_the_sdk_does { mut t: Test } {
+    // {DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}, {D57C7288-D4AD-4768-BE02-9D969532D960},
+    // {43826D1E-E718-42EE-BC55-A1E261C37BFE}, as the registry writes them
+    let mut text: [38]u8
+    ui_sdl::write_guid_text{ guid = ui_sdl::CLSID_FILE_OPEN_DIALOG, into = &text }
+    @expect(&t, is_text{ a = text[..], b = "{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}" })
+    ui_sdl::write_guid_text{ guid = ui_sdl::IID_FILE_OPEN_DIALOG, into = &text }
+    @expect(&t, is_text{ a = text[..], b = "{D57C7288-D4AD-4768-BE02-9D969532D960}" })
+    ui_sdl::write_guid_text{ guid = ui_sdl::IID_SHELL_ITEM, into = &text }
+    @expect(&t, is_text{ a = text[..], b = "{43826D1E-E718-42EE-BC55-A1E261C37BFE}" })
+    // HRESULT_FROM_WIN32(ERROR_CANCELLED) and SIGDN_FILESYSPATH
+    @expect(&t, @as(i64, ui_sdl::ERROR_CANCELLED_RESULT) + 0x100000000 == 0x800704C7 and ui_sdl::SIGDN_FILESYSPATH == 0x80058000)
+}
+
+#test
+fn measures_utf16_as_utf8 { mut t: Test } {
+    let mut w: [16]u16
+    _ = ui_sdl::widen_utf8{ text = "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80", into = w[..] }
+    // 1 + 2 + 3 + 4 bytes; a room one short is none
+    @expect(&t, ui_sdl::measure_utf16_as_utf8{ text = &w[0], most = 10 } == 10)
+    @expect(&t, ui_sdl::measure_utf16_as_utf8{ text = &w[0], most = 9 } == null)
+    // an unpaired surrogate is U+FFFD's three bytes
+    let lone: [3]u16 = [0xD800, 0x41, 0]
+    @expect(&t, ui_sdl::measure_utf16_as_utf8{ text = &lone[0], most = 64 } == 4)
+}
+
+// ---- the portal
+
+// jeepney's: OpenFile("x11:4a00007", "Choose a folder", {handle_token: "uisdl_folder_1", modal:
+// true, directory: true, current_folder: b"/home/me/src\0"}), serial 0x40000001; the same with no
+// start, "" and "T", token uisdl_folder_2, serial 0x40000002; Close() on the request
+// /org/freedesktop/portal/desktop/request/1_42/uisdl_folder_1, serial 0x40000003.
+const OPEN_HEX: []u8 = "6c010001a900000001000040a500000001016f001f0000002f6f72672f667265656465736b746f702f706f7274616c2f6465736b746f700002017300220000006f72672e667265656465736b746f702e706f7274616c2e46696c6543686f6f73657200000000000003017300080000004f70656e46696c650000000000000000060173001e0000006f72672e667265656465736b746f702e706f7274616c2e4465736b746f70000008016700077373617b73767d000000000b0000007831313a34613030303037000f00000043686f6f7365206120666f6c64657200810000000c00000068616e646c655f746f6b656e000173000e000000756973646c5f666f6c6465725f310000050000006d6f64616c000162000000000100000000000000090000006469726563746f727900016200000000010000000e00000063757272656e745f666f6c6465720002617900000d0000002f686f6d652f6d652f73726300"
+const OPEN_BARE_HEX: []u8 = "6c0100017000000002000040a500000001016f001f0000002f6f72672f667265656465736b746f702f706f7274616c2f6465736b746f700002017300220000006f72672e667265656465736b746f702e706f7274616c2e46696c6543686f6f73657200000000000003017300080000004f70656e46696c650000000000000000060173001e0000006f72672e667265656465736b746f702e706f7274616c2e4465736b746f70000008016700077373617b73767d000000000000000000000000010000005400000058000000000000000c00000068616e646c655f746f6b656e000173000e000000756973646c5f666f6c6465725f320000050000006d6f64616c000162000000000100000000000000090000006469726563746f72790001620000000001000000"
+const CLOSE_REQUEST_HEX: []u8 = "6c0100010000000003000040a700000001016f003b0000002f6f72672f667265656465736b746f702f706f7274616c2f6465736b746f702f726571756573742f315f34322f756973646c5f666f6c6465725f310000000000020173001e0000006f72672e667265656465736b746f702e706f7274616c2e5265717565737400000301730005000000436c6f7365000000060173001e0000006f72672e667265656465736b746f702e706f7274616c2e4465736b746f700000"
+// jeepney's: the signal Response(0, {choices: <a(ss) [("a", "b")]>, current_filter: <(sa(us))
+// ("All", [(0, "*")])>, uris: <as ["file:///home/me/my%20repo%C3%A9"]>}) from ":1.7" on that
+// request, serial 12, little-endian; Response(1, {}), serial 13, big-endian; and the answer to
+// OpenFile's serial 0x40000001, the object path .../request/1_42/old, serial 5.
+const RESPONSE_HEX: []u8 = "6c040001a80000000c000000a400000001016f003b0000002f6f72672f667265656465736b746f702f706f7274616c2f6465736b746f702f726571756573742f315f34322f756973646c5f666f6c6465725f310000000000020173001e0000006f72672e667265656465736b746f702e706f7274616c2e5265717565737400000301730008000000526573706f6e7365000000000000000007017300040000003a312e3700000000080167000675617b73767d000000000000000000a00000000700000063686f696365730005612873732900000e000000010000006100000001000000620000000e00000063757272656e745f66696c746572000828736128757329290000000003000000416c6c000a0000000000000000000000010000002a0000000000000004000000757269730002617300000000240000001f00000066696c653a2f2f2f686f6d652f6d652f6d792532307265706f25433325413900"
+const CANCELLED_HEX: []u8 = "42040001000000080000000d000000a401016f000000003b2f6f72672f667265656465736b746f702f706f7274616c2f6465736b746f702f726571756573742f315f34322f756973646c5f666f6c6465725f310000000000020173000000001e6f72672e667265656465736b746f702e706f7274616c2e5265717565737400000301730000000008526573706f6e7365000000000000000007017300000000043a312e3700000000080167000675617b73767d00000000000000000100000000"
+const HANDLE_HEX: []u8 = "6c02000135000000050000001f000000050175000100004007017300040000003a312e370000000008016700016f0000300000002f6f72672f667265656465736b746f702f706f7274616c2f6465736b746f702f726571756573742f315f34322f6f6c6400"
+
+#test
+fn writes_open_file_as_an_independent_implementation_does { mut t: Test } {
+    let mut b: [2048]u8
+    let mut want: [2048]u8
+    let n = ui_sdl::write_open_file_call{ serial = 0x40000001, parent = "x11:4a00007", title = "Choose a folder", start = "/home/me/src", token = "uisdl_folder_1", into = b[..] } ifnull 0
+    @expect(&t, is_text{ a = b[..n], b = read_hex{ hex = OPEN_HEX, into = want[..] } })
+    // no start: no current_folder
+    let bare = ui_sdl::write_open_file_call{ serial = 0x40000002, parent = "", title = "T", start = "", token = "uisdl_folder_2", into = b[..] } ifnull 0
+    @expect(&t, is_text{ a = b[..bare], b = read_hex{ hex = OPEN_BARE_HEX, into = want[..] } })
+    // a call with no body has no signature field
+    let close = ui_sdl::write_request_close{ serial = 0x40000003, handle = "/org/freedesktop/portal/desktop/request/1_42/uisdl_folder_1", into = b[..] } ifnull 0
+    @expect(&t, is_text{ a = b[..close], b = read_hex{ hex = CLOSE_REQUEST_HEX, into = want[..] } })
+    // one byte short of room: none
+    @expect(&t, ui_sdl::write_open_file_call{ serial = 1, parent = "", title = "T", start = "", token = "uisdl_folder_2", into = b[..bare - 1] } == null)
+}
+
+#test
+fn reads_the_portals_response { mut t: Test } {
+    let mut bytes: [1024]u8
+    let mut path: [64]u8
+    let picked = ui_sdl::read_bus_message{ bytes = read_hex{ hex = RESPONSE_HEX, into = bytes[..] } } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @expect(&t, picked.kind == ui_sdl::BUS_SIGNAL and picked.interface == "org.freedesktop.portal.Request" and picked.member == "Response")
+    @expect(&t, picked.path == "/org/freedesktop/portal/desktop/request/1_42/uisdl_folder_1")
+    // past choices and current_filter, the URI's path, its %XX bytes decoded
+    let answer = ui_sdl::read_portal_response{ m = picked, into = path[..] } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let n = answer.path_len ifnull 0
+    @expect(&t, answer.code == 0 and is_text{ a = path[..n], b = "/home/me/my repo\xC3\xA9" })
+    // Cancel, in big-endian order: no path
+    let cancelled = ui_sdl::read_bus_message{ bytes = read_hex{ hex = CANCELLED_HEX, into = bytes[..] } } ifnull {
+        @expect(&t, false)
+        return
+    }
+    let none = ui_sdl::read_portal_response{ m = cancelled, into = path[..] } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @expect(&t, none.code == 1 and none.path_len == null)
+    // OpenFile's answer: the request's object path
+    let handle = ui_sdl::read_bus_message{ bytes = read_hex{ hex = HANDLE_HEX, into = bytes[..] } } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @expect(&t, handle.kind == ui_sdl::BUS_METHOD_RETURN and handle.reply_serial == 0x40000001 and handle.text == "/org/freedesktop/portal/desktop/request/1_42/old")
+}
+
+// Every cut of a Response reads as none or as a Response, never past its bytes.
+#test
+fn reads_a_cut_response_without_a_panic { mut t: Test } {
+    let mut bytes: [1024]u8
+    let mut path: [64]u8
+    let whole = read_hex{ hex = RESPONSE_HEX, into = bytes[..] }
+    for n in 0..whole.len {
+        if let m = ui_sdl::read_bus_message{ bytes = whole[..n] } { _ = ui_sdl::read_portal_response{ m, into = path[..] } }
+    }
+    // a body whose values are not what their signatures say
+    let m = ui_sdl::BusMessage{ signature = "ua{sv}", body = "\x00\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00x\x00\x01z\x00", .. }
+    @expect(&t, ui_sdl::read_portal_response{ m, into = path[..] } == null)
+    // a path past its room
+    @expect(&t, ui_sdl::read_file_uri{ uri = "file:///abc", into = path[..3] } == null and ui_sdl::read_file_uri{ uri = "file:///abc", into = path[..4] } == 4)
+}
+
+#test
+fn reads_file_uris { mut t: Test } {
+    let mut p: [64]u8
+    let a = ui_sdl::read_file_uri{ uri = "file:///home/me/a%20b", into = p[..] } ifnull 0
+    @expect(&t, is_text{ a = p[..a], b = "/home/me/a b" })
+    let b = ui_sdl::read_file_uri{ uri = "file://localhost/srv/x%2fy", into = p[..] } ifnull 0
+    @expect(&t, is_text{ a = p[..b], b = "/srv/x/y" })
+    // another host, another scheme, a bad escape, one cut short: none
+    @expect(&t, ui_sdl::read_file_uri{ uri = "file://box/srv", into = p[..] } == null)
+    @expect(&t, ui_sdl::read_file_uri{ uri = "https://x/y", into = p[..] } == null)
+    @expect(&t, ui_sdl::read_file_uri{ uri = "file:///a%zz", into = p[..] } == null)
+    @expect(&t, ui_sdl::read_file_uri{ uri = "file:///a%2", into = p[..] } == null)
+}
+
+#test
+fn names_the_request_and_its_rule { mut t: Test } {
+    let mut token: [32]u8
+    let n = ui_sdl::write_folder_token{ ticket = 42, into = &token }
+    @expect(&t, is_text{ a = token[..n], b = "uisdl_folder_42" })
+    let mut path: [256]u8
+    let len = ui_sdl::write_request_path{ sender = ":1.42", token = token[..n], into = path[..] }
+    @expect(&t, is_text{ a = path[..len], b = "/org/freedesktop/portal/desktop/request/1_42/uisdl_folder_42" })
+    @expect(&t, ui_sdl::write_request_path{ sender = ":1.42", token = token[..n], into = path[..len - 1] } == 0)
+    // every Response of the caller's requests, whatever their handles
+    let mut rule: [512]u8
+    let r = ui_sdl::write_requests_rule{ sender = ":1.42", into = rule[..] } ifnull 0
+    @expect(&t, is_text{ a = rule[..r], b = "type='signal',interface='org.freedesktop.portal.Request',member='Response',path_namespace='/org/freedesktop/portal/desktop/request/1_42'" })
+    let mut parent: [32]u8
+    let p = ui_sdl::write_x11_parent{ xid = 0x4A00007, into = &parent }
+    @expect(&t, is_text{ a = parent[..p], b = "x11:4a00007" })
+    let zero = ui_sdl::write_x11_parent{ xid = 0, into = &parent }
+    @expect(&t, is_text{ a = parent[..zero], b = "x11:0" })
+}
+
+// zenity: folders only, the title and the start each one word after its option's `=` (a title
+// that looks like an option is the title), the start with a `/` so zenity opens inside it.
+#test
+fn passes_zenity_its_text_in_its_own_words { mut t: Test } {
+    let mut text: [256]u8
+    let args = ui_sdl::list_zenity_args{ title = "--help me", start = "/home/me/src", text = text[..] } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @expect(&t, args.count == 5)
+    @expect(&t, is_text{ a = args.words[0], b = "zenity" } and is_text{ a = args.words[1], b = "--file-selection" } and is_text{ a = args.words[2], b = "--directory" })
+    @expect(&t, is_text{ a = args.words[3], b = "--title=--help me" } and is_text{ a = args.words[4], b = "--filename=/home/me/src/" })
+    let none = ui_sdl::list_zenity_args{ title = "T", start = "", text = text[..] } ifnull {
+        @expect(&t, false)
+        return
+    }
+    @expect(&t, none.count == 4)
+    @expect(&t, ui_sdl::list_zenity_args{ title = "T", start = "/x", text = text[..20] } == null)
+}
+
+// ---- the records and the portal's messages
+
+// Review finding 11: only the line feed zenity ends its line with comes off: a folder's own name
+// may end in a space or a carriage return.
+#test
+fn takes_off_only_zenitys_line_feed { mut t: Test } {
+    @expect(&t, is_text{ a = ui_sdl::take_zenity_line{ output = "/tmp/repo \n" }, b = "/tmp/repo " })
+    @expect(&t, is_text{ a = ui_sdl::take_zenity_line{ output = "/tmp/a\r\n" }, b = "/tmp/a\r" })
+    @expect(&t, is_text{ a = ui_sdl::take_zenity_line{ output = "/tmp/b\n\n" }, b = "/tmp/b\n" })
+    @expect(&t, is_text{ a = ui_sdl::take_zenity_line{ output = "/tmp/c" }, b = "/tmp/c" })
+}
+
+// A portal picker of `folders` at record `at`, its OpenFile sent with `serial`, expecting its
+// Response at the token's path.
+fn ask_test_portal { mut folders: ui_sdl::Folders, at: usize, serial: u32 } {
+    let p = &folders.pickers[at]
+    ui_sdl::begin_folder_ask{ picker = p, window = ui_sdl::Window{ slot = @trunc(u8, at), generation = 1 }, ticket = @as(u32, at) + 1, title = "T", start = "" }
+    p.way = ui_sdl::LinuxPicker::portal
+    p.serial = serial
+    p.handle_len = ui_sdl::copy_whole{ into = p.handle[..], text = "/org/freedesktop/portal/desktop/request/1_42/uisdl_folder_1" }
+}
+
+fn read_test_message { hex: []u8, into: []mut u8 } -> ui_sdl::BusMessage from into {
+    return ui_sdl::read_bus_message{ bytes = read_hex{ hex, into } } ifnull ui_sdl::BusMessage{ .. }
+}
+
+// The portal's answers from jeepney's bytes: a Response at the token's path answers its record;
+// one from another sender than the portal that answered OpenFile is no answer; an error answer to
+// OpenFile gives the record to zenity.
+#test
+fn answers_a_portal_picker_by_its_response { mut t: Test } {
+    let mut f = ui_sdl::Folders{ .. }
+    let mut fallback: [ui_sdl::MAX_PICKERS]bool = [false; ui_sdl::MAX_PICKERS]
+    let mut a: [1024]u8
+    let mut b: [1024]u8
+    ask_test_portal{ folders = &f, at = 0, serial = 0x40000001 }
+    // OpenFile's answer names the token's path itself (a current portal) from ":1.7"
+    let mut handle = read_test_message{ hex = HANDLE_HEX, into = a[..] }
+    handle.text = "/org/freedesktop/portal/desktop/request/1_42/uisdl_folder_1"
+    ui_sdl::take_bus_folder_message{ folders = &f, m = handle, fallback = &fallback }
+    @expect(&t, f.pickers[0].serial == 0 and is_text{ a = f.pickers[0].owner[..f.pickers[0].owner_len], b = ":1.7" })
+    // a Response from another sender: not the portal's
+    let mut forged = read_test_message{ hex = RESPONSE_HEX, into = b[..] }
+    forged.sender = ":1.99"
+    ui_sdl::take_bus_folder_message{ folders = &f, m = forged, fallback = &fallback }
+    @expect(&t, f.pickers[0].state == ui_sdl::FolderState::asking)
+    let response = read_test_message{ hex = RESPONSE_HEX, into = b[..] }
+    ui_sdl::take_bus_folder_message{ folders = &f, m = response, fallback = &fallback }
+    @expect(&t, f.pickers[0].state == ui_sdl::FolderState::answered and f.pickers[0].picked and is_text{ a = f.pickers[0].path[..f.pickers[0].path_len], b = "/home/me/my repo\xC3\xA9" })
+    // an error answer to OpenFile: zenity's
+    ask_test_portal{ folders = &f, at = 1, serial = 0x40000009 }
+    let error = ui_sdl::BusMessage{ kind = ui_sdl::BUS_ERROR, reply_serial = 0x40000009, .. }
+    ui_sdl::take_bus_folder_message{ folders = &f, m = error, fallback = &fallback }
+    @expect(&t, fallback[1] and f.pickers[1].serial == 0 and f.pickers[1].state == ui_sdl::FolderState::asking)
+}
+
+// Review finding 9: an older portal gives the request a path of its own and may send its Response
+// before OpenFile's answer says which: the Response, heard by the rule over all the caller's
+// requests, is kept, and answers the record when that answer comes.
+#test
+fn takes_a_response_that_came_before_its_handle { mut t: Test } {
+    let mut f = ui_sdl::Folders{ .. }
+    let mut fallback: [ui_sdl::MAX_PICKERS]bool = [false; ui_sdl::MAX_PICKERS]
+    let mut a: [1024]u8
+    let mut b: [1024]u8
+    ask_test_portal{ folders = &f, at = 0, serial = 0x40000001 }
+    let mut early = read_test_message{ hex = RESPONSE_HEX, into = b[..] }
+    early.path = "/org/freedesktop/portal/desktop/request/1_42/old"
+    ui_sdl::take_bus_folder_message{ folders = &f, m = early, fallback = &fallback }
+    @expect(&t, f.pickers[0].state == ui_sdl::FolderState::asking and f.linux.early[0].used)
+    // OpenFile's answer: that path, from the same sender
+    let handle = read_test_message{ hex = HANDLE_HEX, into = a[..] }
+    ui_sdl::take_bus_folder_message{ folders = &f, m = handle, fallback = &fallback }
+    @expect(&t, f.pickers[0].state == ui_sdl::FolderState::answered and is_text{ a = f.pickers[0].path[..f.pickers[0].path_len], b = "/home/me/my repo\xC3\xA9" })
+    @expect(&t, not f.linux.early[0].used)
+}
+
+// Review finding 8: the portal ending (its name changing owner) or the bus going ends every
+// portal ask with no folder, so Browse… is never held by a Response that cannot come.
+#test
+fn ends_portal_asks_when_the_portal_goes { mut t: Test } {
+    let mut f = ui_sdl::Folders{ .. }
+    let mut fallback: [ui_sdl::MAX_PICKERS]bool = [false; ui_sdl::MAX_PICKERS]
+    ask_test_portal{ folders = &f, at = 0, serial = 0 }
+    ask_test_portal{ folders = &f, at = 1, serial = 0 }
+    // another name's change: nothing
+    let other = ui_sdl::BusMessage{ kind = ui_sdl::BUS_SIGNAL, interface = "org.freedesktop.DBus", member = "NameOwnerChanged", text = "org.freedesktop.Notifications", .. }
+    ui_sdl::take_bus_folder_message{ folders = &f, m = other, fallback = &fallback }
+    @expect(&t, f.pickers[0].state == ui_sdl::FolderState::asking)
+    let gone = ui_sdl::BusMessage{ kind = ui_sdl::BUS_SIGNAL, interface = "org.freedesktop.DBus", member = "NameOwnerChanged", text = "org.freedesktop.portal.Desktop", .. }
+    ui_sdl::take_bus_folder_message{ folders = &f, m = gone, fallback = &fallback }
+    @expect(&t, f.pickers[0].state == ui_sdl::FolderState::answered and not f.pickers[0].picked)
+    ask_test_portal{ folders = &f, at = 2, serial = 0 }
+    let lost = ui_sdl::BusMessage{ kind = ui_sdl::BUS_SIGNAL, interface = "org.freedesktop.DBus.Local", member = "Disconnected", .. }
+    ui_sdl::take_bus_folder_message{ folders = &f, m = lost, fallback = &fallback }
+    @expect(&t, f.pickers[2].state == ui_sdl::FolderState::answered and not f.pickers[2].picked)
+}
+
+// A record's ask: what it asks (a start past its room none, a title cut at a character), and a
+// Cancel answered with nothing picked.
+#test
+fn begins_an_ask_with_what_fits_whole { mut t: Test } {
+    let mut f = ui_sdl::Folders{ .. }
+    let window = ui_sdl::Window{ slot = 1, generation = 3 }
+    let mut long: [ui_sdl::FOLDER_PATH_MOST + 1]u8 = ['a'; ui_sdl::FOLDER_PATH_MOST + 1]
+    let mut title: [ui_sdl::FOLDER_TITLE_MOST + 1]u8 = ['b'; ui_sdl::FOLDER_TITLE_MOST + 1]
+    title[ui_sdl::FOLDER_TITLE_MOST - 1] = 0xC3
+    title[ui_sdl::FOLDER_TITLE_MOST] = 0xA9
+    ui_sdl::begin_folder_ask{ picker = &f.pickers[3], window, ticket = 9, title = title[..], start = long[..] }
+    @expect(&t, f.pickers[3].start_len == 0 and f.pickers[3].title_len == ui_sdl::FOLDER_TITLE_MOST - 1)
+    @expect(&t, ui_sdl::find_picker{ folders = f, window } == 3)
+    ui_sdl::note_folder_answer{ picker = &f.pickers[3], path = null }
+    @expect(&t, f.pickers[3].state == ui_sdl::FolderState::answered and not f.pickers[3].picked)
+}

@@ -1,0 +1,344 @@
+// ui_sdl: the folder picker on Windows (plan section 12.20): the shell's IFileOpenDialog with
+// FOS_PICKFOLDERS, over COM, on a thread of its own.
+//
+// Why a thread: IModalWindow::Show runs a message loop of its own until the user is done, so on the
+// window's thread it would hold the program's loop the whole time, and the program would draw
+// nothing (its windows' messages are dispatched inside Show, but none of its frames run). On a
+// thread of its own (as Chromium runs its file dialogs) the window's thread goes on drawing. The
+// thread enters a single-threaded apartment of its own (CoInitializeEx), makes the dialog
+// (CoCreateInstance of CLSID_FileOpenDialog), asks for folders of the file system that exist
+// (SetOptions: FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_NOCHANGEDIR, over the
+// dialog's own), sets the title and the folder it starts in (SHCreateItemFromParsingName, then
+// SetFolder: that folder whatever the user picked last), and shows it owned by the window that
+// asked: Windows disables that window while the dialog is up (the dialog is modal to it, across
+// threads), so the window takes no input then, and is still drawn. Right before Show the owner is
+// checked: a window the host removed since (the box says so) or a handle that names no window of
+// this process any more (IsWindow, then the window's process: a handle may be given to another
+// window once its own is destroyed) is no owner, and the dialog is shown owned by nothing. The
+// picked folder is read as a file system path (GetResult, then IShellItem::GetDisplayName with
+// SIGDN_FILESYSPATH), made UTF-8, written into the box and marked done, and the host's event
+// pushed to wake the loop. Cancel (Show's HRESULT_FROM_WIN32(ERROR_CANCELLED)), and any call that
+// failed, is no folder.
+//
+// The box (`FolderBox`, on the process's heap) is shared: the host's picker record holds one
+// reference and the thread the other, counted atomically, and the last to let go frees it (HeapFree
+// of the process's heap, from any thread). It holds the calls, loaded by the window's thread (a
+// thread the host did not make takes no capability, so it calls through pointers it was handed),
+// the title and the start as UTF-16, the owner, and the answer. The event carries nothing: a push
+// SDL does not take (its queue full) leaves the answer in the box, which the host reads as it
+// polls; a host that ended the picker (its window removed, or the host closed) gives its reference
+// back and the thread frees the box when it is done. The libraries the thread calls stay loaded
+// once a picker has run.
+//
+// kernel32 (CreateThread, the process's heap), user32 (IsWindow), combase (COM) and shell32 are
+// opened by SDL_LoadObject, so a program links none of them, and this file's calls compile on
+// every platform (folder.ctx calls them on Windows only).
+namespace ui_sdl {
+    const CLSID_FILE_OPEN_DIALOG: Guid = Guid{ a = 0xDC1C5A9C, b = 0xE88A, c = 0x4DDE, d = [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7] }
+    const IID_FILE_OPEN_DIALOG: Guid = Guid{ a = 0xD57C7288, b = 0xD4AD, c = 0x4768, d = [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60] }
+    const IID_SHELL_ITEM: Guid = Guid{ a = 0x43826D1E, b = 0xE718, c = 0x42EE, d = [0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE] }
+
+    // The methods' places in their tables (shobjidl_core.h): IUnknown's three, then IModalWindow's
+    // Show, then IFileDialog's own; IShellItem's after IUnknown's.
+    const DIALOG_SHOW: usize = 3                   // IModalWindow::Show
+    const DIALOG_SET_OPTIONS: usize = 9            // IFileDialog::SetOptions
+    const DIALOG_GET_OPTIONS: usize = 10           // IFileDialog::GetOptions
+    const DIALOG_SET_FOLDER: usize = 12            // IFileDialog::SetFolder
+    const DIALOG_SET_TITLE: usize = 17             // IFileDialog::SetTitle
+    const DIALOG_GET_RESULT: usize = 20            // IFileDialog::GetResult
+    const DIALOG_METHODS: usize = 29               // IFileOpenDialog's table, GetResults and GetSelectedItems last
+    const ITEM_GET_DISPLAY_NAME: usize = 5         // IShellItem::GetDisplayName
+
+    const FOS_NOCHANGEDIR: u32 = 0x8
+    const FOS_PICKFOLDERS: u32 = 0x20
+    const FOS_FORCEFILESYSTEM: u32 = 0x40
+    const FOS_PATHMUSTEXIST: u32 = 0x800
+    const SIGDN_FILESYSPATH: u32 = 0x80058000
+    const COINIT_APARTMENTTHREADED: u32 = 0x2
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4
+    const CLSCTX_INPROC_SERVER: u32 = 1
+    const ERROR_CANCELLED_RESULT: i32 = -2147023673    // HRESULT_FROM_WIN32(ERROR_CANCELLED), 0x800704C7
+
+    // What the picker's thread calls, through pointers (it takes no capability).
+    type PickerInit = extern fn{ reserved: ?*u8, flags: u32 } -> i32              // CoInitializeEx
+    type PickerUninit = extern fn{}                                               // CoUninitialize
+    type PickerCreate = extern fn{ clsid: *Guid, outer: ?*u8, context: u32, iid: *Guid, out: *mut ?*mut u8 } -> i32   // CoCreateInstance
+    type PickerMakeItem = extern fn{ path: *u16, context: ?*u8, iid: *Guid, out: *mut ?*mut u8 } -> i32   // SHCreateItemFromParsingName
+    type PickerFreeText = extern fn{ memory: ?*mut u8 }                           // CoTaskMemFree
+    type PickerIsWindow = extern fn{ window: ?*mut u8 } -> i32                    // IsWindow
+    type PickerWindowProcess = extern fn{ window: ?*mut u8, process: *mut u32 } -> u32   // GetWindowThreadProcessId
+    // The dialog's and the item's methods by their shapes.
+    type PickerRelease = extern fn{ this: *mut u8 } -> u32
+    type PickerShow = extern fn{ this: *mut u8, owner: ?*mut u8 } -> i32
+    type PickerSetNumber = extern fn{ this: *mut u8, value: u32 } -> i32
+    type PickerGetNumber = extern fn{ this: *mut u8, out: *mut u32 } -> i32
+    type PickerSetObject = extern fn{ this: *mut u8, object: *mut u8 } -> i32
+    type PickerSetText = extern fn{ this: *mut u8, text: *u16 } -> i32
+    type PickerGetObject = extern fn{ this: *mut u8, out: *mut ?*mut u8 } -> i32
+    type PickerGetName = extern fn{ this: *mut u8, kind: u32, out: *mut ?*mut u16 } -> i32
+    // The thread's start, and kernel32's calls the window's thread makes.
+    type PickerStart = extern fn{ box: *mut FolderBox } -> u32
+    type CreateThreadCall = extern fn{ mut sdl: Sdl, security: ?*u8, stack: usize, start: PickerStart, param: *mut FolderBox, flags: u32, id: ?*mut u32 } -> ?*mut u8
+    type CloseHandleCall = extern fn{ mut sdl: Sdl, handle: *mut u8 } -> i32
+
+    // The calls a picker's thread makes.
+    struct PickerCalls {
+        init: ?PickerInit = null, uninit: ?PickerUninit = null, create: ?PickerCreate = null,
+        make_item: ?PickerMakeItem = null, free_text: ?PickerFreeText = null,
+        is_window: ?PickerIsWindow = null, window_process: ?PickerWindowProcess = null,
+    }
+
+    // One ask, on the process's heap: its references (the host's and the thread's), whether the
+    // answer is written (`done`) and whether the host removed the owner (`owner_gone`), each atomic;
+    // the answer's event type, the owner (the window's HWND) and this process's id, the calls, how
+    // it frees itself, the title and the start as NUL-terminated UTF-16 (no start: the dialog's own
+    // choice), and the answer.
+    struct FolderBox {
+        refs: u32 = 0, done: u32 = 0, owner_gone: u32 = 0,
+        kind: u32 = 0, owner: ?*mut u8 = null, process: u32 = 0,
+        calls: PickerCalls = PickerCalls{ .. },
+        heap: ?*mut u8 = null, free: ?HeapFreeAny = null,
+        title: [FOLDER_TITLE_MOST + 1]u16 = [0; FOLDER_TITLE_MOST + 1],
+        start: [FOLDER_PATH_MOST + 1]u16 = [0; FOLDER_PATH_MOST + 1], has_start: bool = false,
+        picked: bool = false, path: [FOLDER_PATH_MOST]u8 = [0; FOLDER_PATH_MOST], path_len: usize = 0,
+    }
+
+    // What the host keeps on Windows: the libraries and the calls, opened at the first ask.
+    struct WindowsFolders {
+        tried: bool = false, ready: bool = false, ran: bool = false,
+        kernel: ?*mut u8 = null, user: ?*mut u8 = null, combase: ?*mut u8 = null, shell: ?*mut u8 = null,
+        create_thread: ?CreateThreadCall = null, close_handle: ?CloseHandleCall = null,
+        heap: ?*mut u8 = null, alloc: ?HeapAllocAny = null, free: ?HeapFreeAny = null, process: u32 = 0,
+        calls: PickerCalls = PickerCalls{ .. },
+    }
+
+    // Opens the libraries and the calls, once.
+    fn open_windows_folders { mut sdl: Sdl, mut folders: Folders } -> bool {
+        let w = &folders.windows
+        if w.tried { return w.ready }
+        w.tried = true
+        let kernel = SDL_LoadObject{ &sdl, file = "kernel32.dll" } ifnull { return false }
+        w.kernel = kernel
+        let user = SDL_LoadObject{ &sdl, file = "user32.dll" } ifnull { return false }
+        w.user = user
+        let combase = SDL_LoadObject{ &sdl, file = "combase.dll" } ifnull { return false }
+        w.combase = combase
+        let shell = SDL_LoadObject{ &sdl, file = "shell32.dll" } ifnull { return false }
+        w.shell = shell
+        let thread_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "CreateThread" } ifnull { return false }
+        let close_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "CloseHandle" } ifnull { return false }
+        let heap_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "GetProcessHeap" } ifnull { return false }
+        let alloc_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "HeapAlloc" } ifnull { return false }
+        let free_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "HeapFree" } ifnull { return false }
+        let pid_f = SDL_LoadFunction{ &sdl, handle = kernel, name = "GetCurrentProcessId" } ifnull { return false }
+        let is_window_f = SDL_LoadFunction{ &sdl, handle = user, name = "IsWindow" } ifnull { return false }
+        let window_process_f = SDL_LoadFunction{ &sdl, handle = user, name = "GetWindowThreadProcessId" } ifnull { return false }
+        let init_f = SDL_LoadFunction{ &sdl, handle = combase, name = "CoInitializeEx" } ifnull { return false }
+        let uninit_f = SDL_LoadFunction{ &sdl, handle = combase, name = "CoUninitialize" } ifnull { return false }
+        let create_f = SDL_LoadFunction{ &sdl, handle = combase, name = "CoCreateInstance" } ifnull { return false }
+        let task_free_f = SDL_LoadFunction{ &sdl, handle = combase, name = "CoTaskMemFree" } ifnull { return false }
+        let item_f = SDL_LoadFunction{ &sdl, handle = shell, name = "SHCreateItemFromParsingName" } ifnull { return false }
+        w.create_thread = @cast(CreateThreadCall, thread_f)
+        w.close_handle = @cast(CloseHandleCall, close_f)
+        w.heap = @cast(GetProcessHeap, heap_f){ &sdl }
+        w.alloc = @cast(HeapAllocAny, alloc_f)
+        w.free = @cast(HeapFreeAny, free_f)
+        w.process = @cast(GetCurrentProcessId, pid_f){ &sdl }
+        w.calls = PickerCalls{
+            init = @cast(PickerInit, init_f), uninit = @cast(PickerUninit, uninit_f), create = @cast(PickerCreate, create_f),
+            make_item = @cast(PickerMakeItem, item_f), free_text = @cast(PickerFreeText, task_free_f),
+            is_window = @cast(PickerIsWindow, is_window_f), window_process = @cast(PickerWindowProcess, window_process_f),
+        }
+        w.ready = w.heap != null
+        return w.ready
+    }
+
+    // A picker for record `at`'s ask, on a thread of its own, owned by the window; the record holds
+    // a reference to its box. False when it could not start (no library, no memory, no thread):
+    // nothing is out then.
+    fn ask_windows_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool {
+        if not open_windows_folders{ &sdl, &folders } { return false }
+        let w = folders.windows
+        let heap = w.heap ifnull { return false }
+        let alloc = w.alloc ifnull { return false }
+        let create_thread = w.create_thread ifnull { return false }
+        let close_handle = w.close_handle ifnull { return false }
+        let p = alloc{ heap, flags = HEAP_ZERO_MEMORY, size = @size_of(FolderBox) } ifnull { return false }
+        let box = @cast(*mut FolderBox, p)
+        let picker = &folders.pickers[at]
+        // Two references: the record's and the thread's.
+        box.* = FolderBox{ refs = 2, kind = folders.kind, process = w.process, calls = w.calls, heap, free = w.free, .. }
+        if let info = get_native_window{ &sdl, host, window = picker.window } {
+            if info.subsystem == SYSWM_WINDOWS { box.owner = info.window }
+        }
+        if widen_utf8{ text = title, into = box.title[..] } == null { box.title[0] = 0 }
+        box.has_start = start.len > 0 and widen_utf8{ text = start, into = box.start[..] } != null
+        // The shell parses a path of `\`s: a `/` (as a program may write one) becomes one.
+        for i in 0..box.start.len {
+            if box.start[i] == 0 { break }
+            if box.start[i] == '/' { box.start[i] = '\\' }
+        }
+        let start_f: PickerStart = run_windows_picker
+        let thread = create_thread{ &sdl, security = null, stack = 0, start = start_f, param = box, flags = 0, id = null } ifnull {
+            free_folder_box{ box }
+            return false
+        }
+        // The thread runs on by itself: its handle is not kept.
+        _ = close_handle{ &sdl, handle = thread }
+        folders.windows.ran = true
+        picker.box = @cast(*mut u8, box)
+        return true
+    }
+
+    // The libraries closed, unless a picker has run (its thread may still be in them, after its
+    // record was ended); kernel32 stays, which a box frees itself through.
+    fn stop_windows_folders { mut sdl: Sdl, mut folders: Folders } {
+        let w = &folders.windows
+        if w.ran { return }
+        if let lib = w.user { SDL_UnloadObject{ &sdl, handle = lib } }
+        if let lib = w.combase { SDL_UnloadObject{ &sdl, handle = lib } }
+        if let lib = w.shell { SDL_UnloadObject{ &sdl, handle = lib } }
+        w.* = WindowsFolders{ .. }
+    }
+
+    // The record's box, when its thread is done: the answer read into the record, the record's
+    // reference given back. False while the thread works.
+    fn take_windows_box { box: *mut u8, mut picker: Picker } -> bool {
+        let b = @cast(*mut FolderBox, box)
+        if @atomic_load(&b.done) == 0 { return false }
+        let path: ?[]u8 = if b.picked { b.path[..b.path_len] } else { null }
+        note_folder_answer{ &picker, path }
+        release_folder_box{ box = b }
+        return true
+    }
+
+    // A record ended while its thread may still work: the owner marked gone (the thread shows the
+    // dialog owned by nothing if it has not yet), the record's reference given back.
+    fn abandon_windows_box { box: *mut u8 } {
+        let b = @cast(*mut FolderBox, box)
+        @atomic_store(&b.owner_gone, 1)
+        release_folder_box{ box = b }
+    }
+
+    // ---- the picker's thread, which takes no capability
+
+    // The thread: COM entered, the dialog asked, COM left, the answer marked done and the loop
+    // woken, the thread's reference given back.
+    #c_callback{ any_thread = true }
+    fn run_windows_picker { box: *mut FolderBox } -> u32 {
+        if let init = box.calls.init {
+            let entered = init{ reserved = null, flags = COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE }
+            if entered >= 0 {
+                pick_windows_folder{ box }
+                if let uninit = box.calls.uninit { uninit{} }
+            }
+        }
+        finish_folder_box{ box }
+        return 0
+    }
+
+    // The answer written: done, the loop woken, the thread's reference given back.
+    fn finish_folder_box { box: *mut FolderBox } {
+        let kind = box.kind
+        @atomic_store(&box.done, 1)
+        release_folder_box{ box }
+        send_folder_wake{ kind }
+    }
+
+    // The dialog made (CoCreateInstance), the folder it starts in made a shell item
+    // (SHCreateItemFromParsingName; one that names no folder is none), then the dialog driven
+    // (`drive_folder_dialog`): the box's answer is the folder picked, or none (Cancel, or a call
+    // that failed).
+    fn pick_windows_folder { box: *mut FolderBox } {
+        box.picked = false
+        box.path_len = 0
+        let create = box.calls.create ifnull { return }
+        let clsid = CLSID_FILE_OPEN_DIALOG
+        let iid = IID_FILE_OPEN_DIALOG
+        let mut made: ?*mut u8 = null
+        if create{ clsid = &clsid, outer = null, context = CLSCTX_INPROC_SERVER, iid = &iid, out = &made } < 0 { return }
+        let dialog = made ifnull { return }
+        let mut folder: ?*mut u8 = null
+        if box.has_start {
+            if let make_item = box.calls.make_item {
+                let item_iid = IID_SHELL_ITEM
+                if make_item{ path = &box.start[0], context = null, iid = &item_iid, out = &folder } < 0 { folder = null }
+            }
+        }
+        drive_folder_dialog{ box, dialog, folder }
+        if let f = folder { release_picker_object{ object = f } }
+        release_picker_object{ object = dialog }
+    }
+
+    // The dialog set up, shown and read, through its table alone (so a test drives it with an
+    // object of its own): folders of the file system that exist, over its own options; the box's
+    // title; `folder` (a shell item, or none) as the folder it starts in; shown owned by the box's
+    // owner while it is still a window of this process (`find_picker_owner`); the item picked read
+    // as a path into the box's answer.
+    fn drive_folder_dialog { box: *mut FolderBox, dialog: *mut u8, folder: ?*mut u8 } {
+        box.picked = false
+        box.path_len = 0
+        let mut options: u32 = 0
+        if let get = get_com_method{ object = dialog, index = DIALOG_GET_OPTIONS } { _ = @cast(PickerGetNumber, get){ this = dialog, out = &options } }
+        let set_options = get_com_method{ object = dialog, index = DIALOG_SET_OPTIONS } ifnull { return }
+        if @cast(PickerSetNumber, set_options){ this = dialog, value = options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR } < 0 { return }
+        if box.title[0] != 0 {
+            if let set_title = get_com_method{ object = dialog, index = DIALOG_SET_TITLE } { _ = @cast(PickerSetText, set_title){ this = dialog, text = &box.title[0] } }
+        }
+        if let f = folder {
+            if let set = get_com_method{ object = dialog, index = DIALOG_SET_FOLDER } { _ = @cast(PickerSetObject, set){ this = dialog, object = f } }
+        }
+        let show = get_com_method{ object = dialog, index = DIALOG_SHOW } ifnull { return }
+        if @cast(PickerShow, show){ this = dialog, owner = find_picker_owner{ box } } < 0 { return }
+        let get_result = get_com_method{ object = dialog, index = DIALOG_GET_RESULT } ifnull { return }
+        let mut result: ?*mut u8 = null
+        if @cast(PickerGetObject, get_result){ this = dialog, out = &result } < 0 { return }
+        let item = result ifnull { return }
+        read_picker_path{ box, item }
+        release_picker_object{ object = item }
+    }
+
+    // The owner the dialog is shown with, looked at right before Show: none once the host removed
+    // the window (`owner_gone`), or when the handle names no window (IsWindow) or a window of
+    // another process (its handle given to another once its own was destroyed).
+    fn find_picker_owner { box: *mut FolderBox } -> ?*mut u8 {
+        let owner = box.owner ifnull { return null }
+        if @atomic_load(&box.owner_gone) != 0 { return null }
+        let is_window = box.calls.is_window ifnull { return null }
+        if is_window{ window = owner } == 0 { return null }
+        let window_process = box.calls.window_process ifnull { return null }
+        let mut process: u32 = 0
+        _ = window_process{ window = owner, process = &process }
+        if process != box.process { return null }
+        return owner
+    }
+
+    // The item's file system path, as UTF-8, into the box's answer: picked when it fits whole.
+    fn read_picker_path { box: *mut FolderBox, item: *mut u8 } {
+        let get_name = get_com_method{ object = item, index = ITEM_GET_DISPLAY_NAME } ifnull { return }
+        let mut name: ?*mut u16 = null
+        if @cast(PickerGetName, get_name){ this = item, kind = SIGDN_FILESYSPATH, out = &name } < 0 { return }
+        let text = name ifnull { return }
+        if let size = measure_utf16_as_utf8{ text, most = FOLDER_PATH_MOST } {
+            box.path_len = narrow_utf16{ text, into = box.path[..size] }
+            box.picked = box.path_len == size and size > 0
+        }
+        if let free = box.calls.free_text { free{ memory = @cast(*mut u8, text) } }
+    }
+
+    fn release_picker_object { object: *mut u8 } {
+        let f = get_com_method{ object, index = COM_RELEASE } ifnull { return }
+        _ = @cast(PickerRelease, f){ this = object }
+    }
+
+    // A reference given back, from any thread; at none the box frees itself.
+    fn release_folder_box { box: *mut FolderBox } {
+        if @atomic_subtract(&box.refs, 1) - 1 == 0 { free_folder_box{ box } }
+    }
+
+    fn free_folder_box { box: *mut FolderBox } {
+        let free = box.free ifnull { return }
+        let heap = box.heap ifnull { return }
+        _ = free{ heap, flags = 0, memory = @cast(*mut u8, box) }
+    }
+}

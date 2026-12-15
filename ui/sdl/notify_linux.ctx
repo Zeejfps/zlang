@@ -107,6 +107,13 @@ namespace ui_sdl {
     // and the body's signature) and `body`, which was written from an offset that is a multiple of
     // 8 (so its alignment holds here). How many bytes, or null when it does not fit.
     fn write_bus_call { serial: u32, member: []u8, signature: []u8, body: []u8, into: []mut u8 } -> ?usize {
+        return write_bus_method{ serial, destination = NOTIFY_NAME, path = NOTIFY_PATH, interface = NOTIFY_NAME, member, signature, body, into }
+    }
+
+    // A method call to `destination`'s object at `path`: the header, in the order D-Bus
+    // implementations write it (path, interface, member, destination, and the body's signature,
+    // which a call with no body has none of), then `body`, as write_bus_call says.
+    fn write_bus_method { serial: u32, destination: []u8, path: []u8, interface: []u8, member: []u8, signature: []u8, body: []u8, into: []mut u8 } -> ?usize {
         let mut w = BusOut{ into, at = 0, full = false }
         put_bus_byte{ &w, b = 'l' }
         put_bus_byte{ &w, b = BUS_METHOD_CALL }
@@ -118,11 +125,11 @@ namespace ui_sdl {
         put_bus_u32{ &w, v = 0 }
         pad_bus{ &w, to = 8 }
         let first = w.at
-        put_bus_field{ &w, code = 1, kind = 'o', text = NOTIFY_PATH }
-        put_bus_field{ &w, code = 2, kind = 's', text = NOTIFY_NAME }
+        put_bus_field{ &w, code = 1, kind = 'o', text = path }
+        put_bus_field{ &w, code = 2, kind = 's', text = interface }
         put_bus_field{ &w, code = 3, kind = 's', text = member }
-        put_bus_field{ &w, code = 6, kind = 's', text = NOTIFY_NAME }
-        put_bus_field{ &w, code = 8, kind = 'g', text = signature }
+        put_bus_field{ &w, code = 6, kind = 's', text = destination }
+        if signature.len > 0 { put_bus_field{ &w, code = 8, kind = 'g', text = signature } }
         set_bus_u32{ &w, at = fields_at, v = @as(u32, w.at - first) }
         pad_bus{ &w, to = 8 }
         for c in body { put_bus_byte{ &w, b = c } }
@@ -171,9 +178,14 @@ namespace ui_sdl {
     }
 
     // What the host reads of a message: its kind, serial and the serial it answers, its path,
-    // interface, member and sender, and its body's first UINT32 and first STRING (ActionInvoked's id and action,
-    // NotificationClosed's id, Notify's answer). The slices are `bytes`'.
-    struct BusMessage { kind: u8 = 0, serial: u32 = 0, reply_serial: u32 = 0, path: []u8 = "", interface: []u8 = "", member: []u8 = "", sender: []u8 = "", number: u32 = 0, text: []u8 = "" }
+    // interface, member and sender, and its body's first UINT32 and first STRING or OBJECT_PATH
+    // (ActionInvoked's id and action, NotificationClosed's id, Notify's answer, OpenFile's
+    // request); and its body whole, with its signature and byte order, for what reads more of it
+    // (the portal's Response, folder_linux.ctx). The slices are `bytes`'.
+    struct BusMessage {
+        kind: u8 = 0, serial: u32 = 0, reply_serial: u32 = 0, path: []u8 = "", interface: []u8 = "", member: []u8 = "", sender: []u8 = "", number: u32 = 0, text: []u8 = "",
+        signature: []u8 = "", body: []u8 = "", big: bool = false,
+    }
 
     struct BusIn { bytes: []u8, at: usize, big: bool }
 
@@ -245,7 +257,10 @@ namespace ui_sdl {
         r.at = end
         if not skip_bus_pad{ &r, to = 8 } and body_len > 0 { return null }
         if r.at + @as(usize, body_len) > bytes.len { return null }
-        let mut body = BusIn{ bytes = bytes[r.at..r.at + @as(usize, body_len)], at = 0, big = r.big }
+        m.signature = signature
+        m.body = bytes[r.at..r.at + @as(usize, body_len)]
+        m.big = r.big
+        let mut body = BusIn{ bytes = m.body, at = 0, big = r.big }
         let mut got_number = false
         let mut got_text = false
         for c in signature {
@@ -253,8 +268,8 @@ namespace ui_sdl {
                 let v = take_bus_u32{ r = &body } ifnull { return m }
                 if not got_number { m.number = v }
                 got_number = true
-            } else if c == 's' {
-                let text = take_bus_text{ r = &body, kind = 's' } ifnull { return m }
+            } else if c == 's' or c == 'o' {
+                let text = take_bus_text{ r = &body, kind = c } ifnull { return m }
                 if not got_text { m.text = text }
                 got_text = true
             } else {
@@ -330,16 +345,10 @@ namespace ui_sdl {
 
     // ---- the server
 
-    // The calls the notifications add to the theme's libdbus, and the server's signals heard (and
-    // its name's owner's changes).
+    // The server's signals heard (and its name's owner's changes), over the theme's connection.
     fn start_linux_notices { mut sdl: Sdl, mut watch: LinuxWatch } {
         let lib = watch.lib ifnull { return }
         let c = watch.connection ifnull { return }
-        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_demarshal" } { watch.demarshal = @cast(DbusDemarshal, f) }
-        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_message_marshal" } { watch.marshal = @cast(DbusMarshal, f) }
-        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_send" } { watch.send = @cast(DbusSend, f) }
-        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_connection_flush" } { watch.flush = @cast(DbusFlush, f) }
-        if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_free" } { watch.free = @cast(DbusFree, f) }
         let match_f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_bus_add_match" } ifnull { return }
         let error_init = watch.error_init ifnull { return }
         let error_free = watch.error_free ifnull { return }
@@ -374,9 +383,9 @@ namespace ui_sdl {
     }
 
     // A libdbus message the connection took, through its bytes, given to the notifications
-    // (`take_bus_notice`); a click is pushed as the click event.
+    // (`take_bus_notice`; a click is pushed as the click event) and to the folder picker's asks
+    // (folder_linux.ctx's `take_bus_folder`).
     fn take_linux_notice { mut sdl: Sdl, watch: LinuxWatch, mut notices: Notices, message: *mut u8 } {
-        if not notices.started { return }
         let marshal = watch.marshal ifnull { return }
         let free = watch.free ifnull { return }
         let mut p: ?*mut u8 = null
@@ -385,9 +394,13 @@ namespace ui_sdl {
         let data = p ifnull { return }
         let mut clicked: ?usize = null
         if n > 0 {
-            if let m = read_bus_message{ bytes = @slice(data, @as(usize, n)) } { clicked = take_bus_notice{ &notices, m } }
+            if let m = read_bus_message{ bytes = @slice(data, @as(usize, n)) } {
+                if notices.started { clicked = take_bus_notice{ &notices, m } }
+                if let f = watch.folders { take_bus_folder{ &sdl, watch, folders = f, m } }
+            }
         }
         free{ &sdl, memory = data }
+        if not notices.started { return }
         if let slot = clicked { _ = push_notice_click{ waking = &sdl, raw = make_notice_click{ notices, slot } } }
         for i in 0..LINUX_ORPHANS {
             let id = notices.linux.closing[i]

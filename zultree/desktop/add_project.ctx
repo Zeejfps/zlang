@@ -1,21 +1,32 @@
 // The Add project dialog (PLAN.md §6.1, M8 step 6): File's Add project…, Threads' foot, a server's
 // menu, and a new thread with no project to go to.
 //
-// A project is a git repo on a server's machine, added by its path there (typed or pasted: the app
-// has no file browser for another machine). With several servers, which server comes first (the
-// one it was opened on picked). Then the path, which takes the keys as the dialog opens; the status
-// line (form.ctx) says what a project is, then, as a path is typed, where its threads' slots go;
-// what is wrong (no server, no connection to the one picked, a project there already at that
-// path); Adding… while the server asks git; or why the server refused (not a git repo, no such
-// folder). Cancel and Add (Enter). The dialog stays while the server works and closes once the
-// project is added. One size in every state.
+// A project is a git repo on a server's machine, added by its path there. With several servers,
+// which server comes first (the one it was opened on picked). Then the path, which takes the keys
+// as the dialog opens, typed or pasted, or picked with Browse… beside it (the next stop of Tab):
+// this machine's own folder picker (ui/PLAN.md §12.20), starting in the folder typed when it is one
+// here, else in the home folder; the folder picked fills the path, and Cancel leaves it as it was.
+// A folder picked is the path as the picker gave it, sent as it is (never trimmed: a folder's name
+// may end in a space), until the path is edited. Its answer fills the path only in the dialog it
+// was asked from (an opening of its own), for the server it was asked for, and for its own ask's
+// ticket; one that comes after the dialog closed, or the server changed, changes nothing.
+// The picker shows this machine's folders, so Browse… is on only for This machine (the server
+// `local` is: the one reached with the local token, on this machine's loopback address). A paired
+// server is another machine even at a loopback address (a tunnel's), so there Browse… is off, and
+// its tooltip says the folder is on the other machine and to type its path. The status line
+// (form.ctx) says what a project is, then, as a path is typed, where its threads' slots go; what
+// is wrong (no server, no connection to the one picked, a project there already at that path);
+// Adding… while the server asks git; or why the server refused (not a git repo, no such folder).
+// Cancel and Add (Enter). The dialog stays while the server works and closes once the project is
+// added. One size in every state.
 
-use std::{Mem, list, sync}
+use std::{Fs, Mem, fs, heap, list, slice, sync}
 
 namespace desk {
     // Add project's dialog, opened on `server` (when the app has it; else the first). A request
     // still waiting stays the dialog's.
     fn open_add_project { mut app: App, server: u32 } {
+        if not app.adding { app.add_opened = app.add_opened +% 1 }
         app.adding = true
         app.add_focus = true
         if app.add_request != 0 { return }
@@ -106,6 +117,69 @@ namespace desk {
         return null
     }
 
+    // Whether Browse… can pick `server`'s folders: it is This machine (above).
+    fn can_browse_on { app: App, server: u32 } -> bool {
+        let items = list::items{ list = app.servers }
+        return @as(usize, server) < items.len and items[server].local and not items[server].gone
+    }
+
+    // Where Browse…'s picker starts: `typed` (trimmed) when it is a folder here (`is_folder`), else
+    // `home` (the user's home folder; empty: the picker's own choice).
+    fn pick_browse_start { typed: []u8, is_folder: bool, home: []u8 } -> []u8 from typed and home {
+        if typed.len > 0 and is_folder { return typed }
+        return home
+    }
+
+    fn is_same_text { a: []u8, b: []u8 } -> bool { return a == b }
+
+    // Whether `path` is an absolute path to a folder on this machine, its links followed (a link to
+    // a file, or to nothing, is none).
+    fn is_folder_here { mut fs: Fs, mut mem: Mem, path: []u8 } -> bool {
+        if path.len == 0 or not fs::is_absolute{ path } { return false }
+        let mut h = heap::new{ &mem }
+        let real = fs::resolve(heap::Heap){ &fs, heap = &h, realloc = heap::alloc, path } iferr { return false }
+        defer _ = heap::alloc{ heap = &h, mem = real, new = 0, align = 1 }
+        let kind = fs::get_kind{ &fs, path = real } iferr { return false }
+        return kind == fs::Kind::directory
+    }
+
+    // The server Add project's dialog has picked now (with none, 0).
+    fn get_add_server { app: App } -> u32 {
+        if app.add_request != 0 { return app.add_to }
+        let mut places: [SERVERS_MOST]u32
+        let servers = list_servers{ app, into = &places }
+        if servers == 0 { return 0 }
+        let k = if app.add_server < 0 or app.add_server >= @as(i32, servers) { 0 } else { @as(usize, app.add_server) }
+        return places[k]
+    }
+
+    // The host asked the picker Browse… wanted: its ask's ticket, which the answer must carry.
+    fn note_browse_asked { mut app: App, ticket: u32 } {
+        app.browse_ticket = ticket
+    }
+
+    // The folder picker's answer (ui_sdl::Event::folder_answered), while Browse… awaits one: for
+    // its ask's ticket, in the dialog and for the server Browse… was pressed in, a folder fills the
+    // path as it was given (its checks follow, as for one typed) and the path takes the keys again;
+    // Cancel (null) leaves the path as it was. An answer that comes once the dialog closed (or was
+    // opened again), for another server than the one picked now, while the server works on the
+    // path, or past the field's room, changes nothing. Whether it was Browse…'s answer.
+    fn take_browse_answer { mut app: App, ticket: u32, path: ?[]u8 } -> bool {
+        if not app.browsing or ticket == 0 or ticket != app.browse_ticket { return false }
+        app.browsing = false
+        app.browse_ticket = 0
+        if not app.adding or app.add_opened != app.browse_dialog or app.add_request != 0 { return true }
+        if get_add_server{ app } != app.browse_server { return true }
+        app.add_focus = true
+        let p = path ifnull { return true }
+        if p.len > app.path.len { return true }
+        slice::copy(u8){ dst = app.path[..p.len], src = p }
+        app.path_len = p.len
+        app.path_picked = true
+        app.add_refused = 0
+        return true
+    }
+
     fn show_add_project { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let lang = ui.lang
         // Its request answered: added, the dialog closes; refused, the line says why.
@@ -149,13 +223,34 @@ namespace desk {
                 ui::set_focus{ &ui, id = path_id }
                 app.add_focus = false
             }
+            // The path and Browse… beside it, the next stop of Tab.
+            let path_row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = ui.theme.gap, align_y = ui::Align::center, .. }, .. } }
             let mut path = ui::TextBuf{ bytes = app.path[..], len = app.path_len }
             let before = app.path_len
+            // What the field held, so an edit that keeps its length (a character typed over one) is
+            // seen too: a folder picked is sent as it is only while it is unchanged.
+            let mut before_text: [ui_sdl::FOLDER_PATH_MOST]u8
+            let before_len = app.path_len
+            slice::copy(u8){ dst = before_text[..before_len], src = app.path[..before_len] }
             let entered = ui::add_text_field{ &ui, label = "project path", text = &path, rules = ui::TextRules{ hint = tr::add_project_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled = not waiting, .. } }
             app.path_len = path.len
-            if app.path_len != before { app.add_refused = 0 }
+            if app.path_len != before or not is_same_text{ a = app.path[..app.path_len], b = before_text[..before_len] } {
+                app.add_refused = 0
+                app.path_picked = false
+            }
+            let local = servers > 0 and can_browse_on{ app, server }
+            let browse_opts = ui::Opts{ id = "project browse", icon = ui::lucide::folder_open, enabled = local and not waiting and not app.browsing, tip = if local { "" } else { tr::add_project_browse_remote{ lang } }, .. }
+            if ui::add_button{ &ui, label = tr::add_project_browse{ lang }, opts = browse_opts } {
+                app.browse_wanted = true
+                app.browsing = true
+                app.browse_ticket = 0
+                app.browse_server = server
+                app.browse_dialog = app.add_opened
+            }
+            ui::end{ &ui, scope = path_row }
             ui::end{ &ui, scope = field }
-            let typed = trim{ text = app.path[..app.path_len] }
+            // A folder picked is the path exactly; one typed loses the spaces around it.
+            let typed = if app.path_picked { app.path[..app.path_len] } else { trim{ text = app.path[..app.path_len] } }
             let linked = servers > 0 and has_link{ app, server }
             let there = if typed.len > 0 and linked { find_project_at{ app, server, path = typed } } else { null }
             let answer = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_project }

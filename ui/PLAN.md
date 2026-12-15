@@ -5311,6 +5311,191 @@ step 7). std's clock is UTC only.
   for the same moment, and at most an hour apart; the largest u64 answers 0. On Windows in US Central time the transcript's
   times were the clock's (`ui/out/zultree-uipass-*.png`). Not run here: macOS and Linux.
 
+### 12.20 The folder picker
+
+zultree's Add project dialog takes a folder's path (`zultree/PLAN.md` §6.1, M8 step 6); typing or
+pasting it was the only way. Now the host opens the OS's own folder picker for a window, and the
+program gets the folder picked. What ui gains is neutral: a host call and its answer; when to offer
+it, where it starts and what the folder is for are the program's.
+
+- **The calls.** `ui_sdl::ask_folder{ &sdl, host, window, title, start }` asks for a folder for
+  `window`, titled `title` (cut at a character past `FOLDER_TITLE_MOST`, 256 bytes), starting in
+  `start` (an absolute path to a folder that exists; empty for the OS's own choice; one past
+  `FOLDER_PATH_MOST`, 4096 bytes, is none, since a cut path names another folder). It answers
+  `ui_sdl::FolderAsk`: `asked` (the OS's picker is open), `kept` (no picker: below), `busy` (the
+  window has one out already: one at a time a window) or `refused` (no such window, no event type
+  left, the OS's library missing, no thread, every record in use). It never blocks the frame loop.
+  `get_folder_ticket{ host, window }` is the ask's ticket. The answer comes later as
+  `Event::folder_answered{ ticket, path }` to the window that asked (`Routed.window`): the ask's
+  ticket, and the folder picked as UTF-8, or null for Cancel (and for a picker that failed after it
+  opened, or a folder whose path is longer than FOLDER_PATH_MOST); the path is the host's until the
+  next ask. A window
+  may ask again once its answer came. ui/desk hands it to the program as `Turn::event{ window,
+  event }` and owes the window its frames, as for any event of a window.
+- **The records.** The host keeps one record a picker (`ui_sdl::Picker`, MAX_PICKERS 16, in
+  `ui_sdl::Folders` on its heap): the window, the ticket, what it asked, the answer, and everything
+  the picker owns (Windows' and macOS's box, Linux's portal request, zenity's process and pipe).
+  A record is not a window's slot: it outlives it. It is ended when its window is removed
+  (`end_folder_asks`, which `remove_window` calls before the window goes), when its answer is
+  handed over, and when the host closes (`stop_folder_asks`); a new window given a closed one's
+  slot asks with a record of its own. An answer is handed over at the host's next `poll` or
+  `wait_event` (`take_folder_answer`, after a paste), which first reads the boxes the pickers'
+  threads and blocks marked done. Those wake the loop with an SDL user event of a type the host
+  registers at the first ask, pushed through push_event's guard (12.10) and read by `route`
+  (`take_folder_event`) before anything decodes it as a wake; the event carries nothing, so one SDL
+  does not take (its queue full) loses no answer, and one still queued as SDL quits owns no memory
+  (`stop_folder_asks` drops them, `SDL_FlushEvent`). `count_folder_asks` counts asked, kept, busy,
+  refused and answered, each wrapping.
+- **Never on a scripted screen.** An offscreen host (headless runs, tests), and a host told
+  `keep_folder_asks` (ui/desk tells it when it runs a `--script`, in a window too), shows no picker:
+  it keeps the ask (`kept`), `find_folder_ask` says what it asked, and `answer_folder{ host,
+  window, path }` (a path, or null for Cancel) gives the answer, which comes as a real one does.
+  A script answers with `folder PATH` or `folder cancel` (`ui/test/script.ctx`, a new
+  `ScriptAction::answer_folder`; ui/desk answers the first window, the main one first, that has a
+  kept ask, and the line fails when none has).
+- **Windows: IFileOpenDialog on a thread of its own** (`ui/sdl/folder_windows.ctx`). Show runs a
+  modal message loop until the user is done; on the window's thread that loop would hold the
+  program's, whose frames would stop (Windows would still dispatch its windows' messages inside
+  Show, but no frame of the program's would run). So the picker runs on a thread the host starts
+  (`CreateThread`, its handle closed at once), as Chromium runs its file dialogs: the thread enters
+  a single-threaded apartment of its own (`CoInitializeEx`, `COINIT_APARTMENTTHREADED`), makes the
+  dialog (`CoCreateInstance(CLSID_FileOpenDialog)`), asks for folders of the file system that exist
+  (`SetOptions` over its own options: `FOS_PICKFOLDERS`, `FOS_FORCEFILESYSTEM`,
+  `FOS_PATHMUSTEXIST`, `FOS_NOCHANGEDIR`), sets the title and the folder it starts in
+  (`SHCreateItemFromParsingName` of the start, its `/`s made `\`s, then `SetFolder`, which wins
+  over the folder the user picked last), and shows it owned by the window that asked (its HWND,
+  `SDL_GetWindowWMInfo`). Windows makes the dialog modal to its owner across threads: the window is
+  disabled while the dialog is up, so it takes no input then, and the window's thread goes on
+  drawing it. Right before Show the owner is checked: a window the host removed since (the box's
+  `owner_gone`), a handle that names no window (`IsWindow`) or a window of another process (a
+  handle given to another once its own was destroyed: `GetWindowThreadProcessId`) is no owner, and
+  the dialog is shown owned by nothing. The item picked is read as a file system path (`GetResult`,
+  `IShellItem::GetDisplayName(SIGDN_FILESYSPATH)`, freed with `CoTaskMemFree`) and made UTF-8.
+  Cancel is Show's `HRESULT_FROM_WIN32(ERROR_CANCELLED)`. Everything the thread touches is one box
+  on the process's heap (`FolderBox`: the calls, loaded by the window's thread, since a thread the
+  host did not make takes no capability and calls through pointers it was handed; the title and the
+  start as UTF-16; the owner; the answer), shared: the record holds a reference and the thread one,
+  counted atomically, and the last to let go frees it. The thread writes the answer, marks it done
+  and wakes the loop; the host reads it as it polls. A record ended (its window removed, the host
+  closed) gives its reference back and marks the owner gone, and the thread frees the box when it
+  is done. Nothing of the host's is pointed to, so a picker still open as the host closes ends on
+  its own or with the process; the libraries it calls stay loaded once a picker has run.
+  Considered and refused: the dialog modal on the window's thread, which is what Windows' samples
+  do, and stops the program's frames for as long as it is up.
+- **macOS: NSOpenPanel as a sheet** (`ui/sdl/folder_macos.ctx`): folders only
+  (`canChooseDirectories` on, `canChooseFiles` off, one at a time, new folders allowed), the title
+  as its message (a sheet shows no title), the start as `directoryURL`, shown with
+  `beginSheetModalForWindow:completionHandler:` on the window that asked (`beginWithCompletionHandler:`
+  without one). AppKit runs a sheet from the run loop SDL drives as it pumps, so nothing
+  blocks; the completion block reads `[[panel URL] path]` on NSModalResponseOK into the ask's box,
+  releases the panel, marks the box done and wakes the loop. The block is made as the compiler makes
+  one that captures a pointer: a stack block (`_NSConcreteStackBlock`, `BLOCK_HAS_COPY_DISPOSE`)
+  whose capture is the box, which AppKit copies to the heap and owns; the copy helper adds a
+  reference to the box, and the dispose helper, which the Blocks runtime calls as it frees the
+  copy, gives it back. The box (the C library's) counts its references atomically (the record's and
+  each copy's), and the last to let go frees it, so no storage the runtime may still read is freed
+  under it. The box holds copies of what the function calls, so it points into nothing of the
+  host's. (A global block inside the box, the first way, was refused: the runtime reads a global
+  block's flags as it releases it, after the box could have been freed.)
+- **Linux: the desktop portal, zenity without one** (`ui/sdl/folder_linux.ctx`).
+  `org.freedesktop.portal.FileChooser.OpenFile(parent_window, title, options)` over the host's
+  session bus connection (theme_linux.ctx's, which the notifications share): the parent `x11:XID`
+  on X11 and empty elsewhere (Wayland names a window to another process only through xdg-foreign,
+  which SDL2 does not give), and the options `handle_token` (the ask's own), `modal` and
+  `directory` true, and `current_folder` (the start's bytes, NUL-terminated). Nothing waits on the bus: the call is
+  sent without waiting, and two match rules are added once, at the first portal ask, with
+  `dbus_bus_add_match` given no error, which sends the request and does not wait for its answer
+  (removed the same way as the host closes): every `Response` under the caller's part of the
+  portal's request paths (`path_namespace`), so a request is heard whatever handle the portal gives
+  it, and `NameOwnerChanged` of the portal's name. OpenFile's answer gives the request's path (the
+  token's, expected from the start, or an older portal's own) and the portal's unique name, which a
+  Response must come from; a Response that comes before that answer, for a path no record knows yet,
+  is kept (`EARLY_MOST`, 4) and answers its record when the answer names its path. The portal
+  changing owner (it ended or restarted) or the connection's `Disconnected` ends every portal ask
+  with no folder, so Browse… is never held by a Response that cannot come. `Response(0, results)`
+  is a folder, the first of `results["uris"]` read as a `file://` URI with its `%XX` bytes decoded;
+  1 and 2 are none; results of other types are skipped by their signatures. An error answer (no
+  portal, no FileChooser) runs zenity instead (`zenity --file-selection --directory --title=T
+  --filename=START/`, posix_spawnp, its output a pipe of the host's read as it polls after `poll()`
+  says a read will not wait, reaped with WNOHANG: exit 0 and a line is the folder, only the line
+  feed zenity ends it with taken off); with no session bus at all zenity runs from the start. While
+  zenity runs, a waiting host looks every `LINUX_WATCH_MS`, as it looks at the bus. A picker ended
+  closes its portal request (`org.freedesktop.portal.Request.Close`) and sends zenity SIGTERM, its
+  record kept `ending` until zenity is reaped as the host polls; the host closing kills zenity
+  (SIGKILL) and waits for it. The messages are
+  built and read as bytes (`write_open_file_call`, `write_request_close`, `read_portal_response`,
+  over notify_linux.ctx's writer, now `write_bus_method` for any destination, and
+  `read_bus_message`, which keeps a message's body, signature and byte order and reads an object
+  path as its text).
+- **Libraries** are opened by `SDL_LoadObject` (kernel32, combase and shell32; libSystem; libc,
+  and libdbus's `dbus_bus_get_unique_name` and `dbus_bus_add_match`/`remove_match`), so a program
+  links nothing new, and each platform's file compiles on every platform.
+- **What std lacked.** No COM helpers (GUIDs, a method by its place in the table, `CoTaskMemFree`):
+  notify_windows.ctx's are used (`Guid`, `get_com_method`, `narrow_utf16`, `widen_utf8`). No
+  thread a program starts and lets run on by itself (std's tasks are waited for by the one that
+  starts them, and a detached thread is not in std): the picker's thread is kernel32's
+  `CreateThread`, through a pointer, its start a `#c_callback{ any_thread = true }`.
+- **zultree** (`zultree/desktop/add_project.ctx`, `main.ctx`). Add project's path has Browse…
+  beside it (Lucide's `folder-open`), Tab's next stop. Only This machine's folders can be picked:
+  the picker shows this machine's, so Browse… is on only for the server that is This machine (the
+  one reached with the local token on this machine's loopback address, `Server.local`); a paired
+  server is another machine even at a loopback address (a tunnel's), so for it Browse… is off and
+  its tooltip says the folder is on the other machine and to type its path. Browse… asks the host at
+  its frame (`App.browse_wanted`), starting in the folder typed when it is an absolute path to a
+  folder here, its links followed (`fs::resolve`, then `fs::get_kind`: a link to a file or to
+  nothing is none), else in the home folder (`USERPROFILE`, `HOME`); it is off while the picker is
+  out. The answer counts only for the ask's ticket, in the dialog it was asked from (each opening of
+  the dialog is its own, `App.add_opened`) and for the server Browse… was pressed for: one that
+  comes after the dialog closed or the server changed ends the wait and changes nothing. A folder
+  picked fills the path (the field holds FOLDER_PATH_MOST, 4096 bytes, the host's most), and the
+  checks that follow a typed one follow it (where the slots go, a project there already); it is
+  sent exactly as picked, never trimmed (a folder's name may end in a space), until the path is
+  edited, which makes it a typed path again. Cancel leaves the path as it was. The dialog keeps
+  its size; Browse… fits in en-XA and at 760 by 480.
+- **Files.** `ui/sdl/{folder.ctx, folder_windows.ctx, folder_macos.ctx, folder_linux.ctx}` (new),
+  `ui/sdl/{host.ctx, notify_linux.ctx, theme_linux.ctx}`, `ui/test/script.ctx`,
+  `ui/desk/{desk.ctx, loop.ctx}`; tests `ui/tests/sdl/folder.ctx`, `ui/tests/desk/folder.ctx` (new);
+  zultree's `desktop/{add_project.ctx, app.ctx, main.ctx, strings/en.ftl, dialogs.txt,
+  dialogs_test.ctx}`.
+- **The review** (Codex, 2026-12-14): twelve findings, each fixed, each with a test where one
+  reaches it: an answer of another dialog or server (1, `dialogs_test.ctx`); a closed window's
+  picker lost to its slot's next window (2, `ui/tests/desk`); macOS's block freed under AppKit (3,
+  the stack block's copy and dispose, `ui/tests/sdl`); a queued answer's box leaked at shutdown (4:
+  the event carries nothing now, and the queue's are dropped); a lost push wedging the window (5,
+  `ui/tests/sdl` and `ui/tests/desk`); a destroyed or recycled owner (6, `ui/tests/sdl`); match
+  rules that blocked on the bus (7: sent without waiting; no test reaches libdbus here); a portal
+  that ended (8) and an older portal's early Response (9, `ui/tests/sdl` from jeepney's bytes); a
+  field shorter than the host's paths (10) and picked paths trimmed (11, `dialogs_test.ctx`, and
+  zenity's line in `ui/tests/sdl`); links not followed (12, `dialogs_test.ctx`: a file and a missing
+  path are no folder; this machine makes no link without the privilege, so a link itself is not
+  tested).
+- **Acceptance, as run.** `ui/tests/sdl` (`folder.ctx`): the dialog driven through its table against
+  objects of the test's own (GetOptions, SetOptions with the four flags over the dialog's own,
+  SetTitle as UTF-16, SetFolder, Show with the owner, GetResult, GetDisplayName with
+  SIGDN_FILESYSPATH, the item released; Cancel: no folder and no GetResult; a path one past
+  FOLDER_PATH_MOST none, one at it whole); the CLSID and IIDs as the SDK writes them; OpenFile with
+  and without a start and Request.Close byte for byte against jeepney 0.9's; jeepney's Response
+  read past `a(ss)` and `(sa(us))` results to its URI, a Cancel in big-endian order, OpenFile's
+  answer; every cut of a Response read without a panic; file URIs; the request's path, rule and
+  token; X11's parent; zenity's words; the tickets. `ui/tests/desk` (`folder.ctx`, headless): kept
+  with what it asked, `busy`, answered to its window once, Cancel, two windows, a closed window
+  refused; Windows' event with its box through SDL's queue to the program, an older ticket's to
+  nothing; a script's `folder` lines. zultree (`dialogs_test.ctx`): Browse… Tab's next stop, the
+  ask, its answer filling the path and its line, Cancel leaving it, off for a paired server with its
+  tooltip, one size; `dialogs.txt` photographs it (`ui/out/zultree-dialogs-project-picked*.png`,
+  `-remote*`, `-narrow-project*`, in dark, light and en-XA). By hand on Windows 11, in a window of
+  `--demo 3` (driven through user32, the windows listed by EnumWindows): Browse… opened the shell's
+  folder picker titled as asked, owned by the app's window, which was disabled while it was up, in
+  the folder typed (`G:\Dev\zlang\ui`); the app's window, resized while the picker was up, drew
+  at its new size (the loop ran on); a folder picked (`desk`) filled the path as
+  `G:\Dev\zlang\ui\desk`, the window enabled again, the path focused and its line following it;
+  Browse… again started in that folder, and Cancel left the path as it was; a path that is no
+  folder here started the picker in the home folder; the app closed cleanly after. That was the first
+  version, before the review's fixes; the reworked picker (the shared box, the owner check) has run
+  only through the tests and the scripted runs here.
+  Not run here: macOS and Linux (checked by ctxc's front end and C emission, and Linux's messages
+  against jeepney's).
+
 ---
 
 ## Appendix: the probes

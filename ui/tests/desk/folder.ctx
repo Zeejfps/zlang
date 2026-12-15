@@ -1,0 +1,178 @@
+// The folder picker on the desk (plan section 12.20), on a headless desk, whose host keeps each
+// ask and shows no picker (`kept`):
+//
+//  - an ask kept with what it asked; a second ask of the window while one is out is `busy`; an ask
+//    of a window that is not open is refused;
+//  - its answer (a folder, or Cancel) given as a script gives it reaches the program as
+//    `folder_answered` to the window that asked, once, and the window may ask again;
+//  - an answer as a picker's thread gives it (Windows': its box marked done, the loop woken by an
+//    event that carries nothing) reaches the program the same way, and one whose event SDL never
+//    took is still read from its box; a picker whose window is removed is ended (its box's
+//    reference given back, its owner marked gone), and a new window in that slot asks anew;
+//  - a script's `folder` lines answer it, and fail when no ask is out.
+//
+// Skipped, with the reason, where SDL opens no OpenGL window.
+
+use std::{Fs, Io, Mem, Test, alloc, arena, slice}
+
+// What the program saw of the answers.
+struct Answers { count: u32, picked: bool, path: [64]u8, len: usize, window: ?ui_sdl::Window, ticket: u32 }
+
+fn take_answer_turn {
+    mut answers: Answers,
+    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
+} -> ui_desk::Reply {
+    if turn is event{ window, event } {
+        if event is folder_answered{ ticket, path } {
+            answers.count = answers.count + 1
+            answers.ticket = ticket
+            answers.window = window
+            answers.picked = path != null
+            answers.len = 0
+            if let p = path {
+                answers.len = @min(p.len, answers.path.len)
+                slice::copy(u8){ dst = answers.path[..answers.len], src = p[..answers.len] }
+            }
+        }
+    }
+    return ui_desk::Reply{ .. }
+}
+
+fn make_answers {} -> Answers { return Answers{ count = 0, picked = false, path = [0; 64], len = 0, window = null, ticket = 0 } }
+
+#test
+fn a_kept_ask_is_answered_to_its_window { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [2]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }, try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut answers = make_answers{}
+    for _ in 0..4 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_answer_turn{ &answers, _ } } }
+    let main = ui_sdl::MAIN_WINDOW
+    // kept, with what it asked; no answer to give yet for a window that asked none
+    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "Choose a folder", start = "C:/dev" } == ui_sdl::FolderAsk::kept)
+    let ticket = ui_sdl::get_folder_ticket{ host = desk.host, window = main }
+    @expect(&t, ticket != 0)
+    let asked = ui_sdl::find_folder_ask{ host = desk.host, window = main } ifnull ui_sdl::FolderAsked{ title = "", start = "" }
+    @expect(&t, asked.title == "Choose a folder" and asked.start == "C:/dev")
+    // one at a time
+    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "again", start = "" } == ui_sdl::FolderAsk::busy)
+    // the answer, to the window that asked, once
+    @expect(&t, ui_sdl::answer_folder{ host = &desk.host, window = main, path = "C:/dev/notes" })
+    @expect(&t, not ui_sdl::answer_folder{ host = &desk.host, window = main, path = "C:/x" })
+    for _ in 0..3 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_answer_turn{ &answers, _ } } }
+    let got: []u8 = answers.path[..answers.len]
+    @expect(&t, answers.count == 1 and answers.picked and got == "C:/dev/notes" and answers.window == main and answers.ticket == ticket)
+    @expect(&t, ui_sdl::get_folder_ticket{ host = desk.host, window = main } == 0)
+    // asked again and cancelled: an answer with no folder
+    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "Choose a folder", start = "" } == ui_sdl::FolderAsk::kept)
+    @expect(&t, ui_sdl::answer_folder{ host = &desk.host, window = main, path = null })
+    for _ in 0..3 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_answer_turn{ &answers, _ } } }
+    @expect(&t, answers.count == 2 and not answers.picked)
+    // another window asks alongside; a window closed since is refused
+    let second = try ui_desk::add_window{ &desk, &sdl, title = "second", width = 100.0, height = 80.0, zoom = 1.0, least_width = 0.0, least_height = 0.0, owner = null, place = null }
+    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "a", start = "" } == ui_sdl::FolderAsk::kept)
+    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = second, title = "b", start = "" } == ui_sdl::FolderAsk::kept)
+    ui_desk::remove_window{ &desk, &sdl, window = second }
+    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = second, title = "c", start = "" } == ui_sdl::FolderAsk::refused)
+    let counts = ui_sdl::count_folder_asks{ host = desk.host }
+    @expect(&t, counts.kept == 4 and counts.busy == 1 and counts.refused == 1 and counts.asked == 0 and counts.answered == 2)
+}
+
+// The answer as Windows' picker thread gives it: its box marked done and the loop woken by an
+// event that carries nothing; read into the record that holds the box and handed to the program.
+// Review finding 5: an answer whose event SDL never took (its queue full) is read from its box as
+// the host polls all the same, and the window may ask again.
+#test
+fn a_pickers_answer_reaches_the_window_that_asked { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut answers = make_answers{}
+    for _ in 0..4 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_answer_turn{ &answers, _ } } }
+    let main = ui_sdl::MAIN_WINDOW
+    @require(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "T", start = "" } == ui_sdl::FolderAsk::kept)
+    // as a picker out on the OS's screen, its box the record's and the thread's (no heap: freeing
+    // it is nothing)
+    let f = desk.host.folders
+    let at = ui_sdl::find_picker{ folders = f.*, window = main } ifnull 0
+    let box_cell = try alloc::make(ui_sdl::FolderBox, arena::Arena){ realloc = arena::alloc, &heap, count = 1 }
+    box_cell[0] = ui_sdl::FolderBox{ refs = 2, kind = f.kind, picked = true, .. }
+    let box = &box_cell[0]
+    let p: []u8 = "D:\\work\\caf\xC3\xA9"
+    slice::copy(u8){ dst = box.path[..p.len], src = p }
+    box.path_len = p.len
+    f.pickers[at].kept = false
+    f.pickers[at].box = @cast(*mut u8, box)
+    // still working: nothing
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_answer_turn{ &answers, _ } })
+    @expect(&t, answers.count == 0)
+    // done, and the loop woken by the thread's event
+    ui_sdl::finish_folder_box{ box }
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 1000, program = take_answer_turn{ &answers, _ } })
+    let got: []u8 = answers.path[..answers.len]
+    @expect(&t, answers.count == 1 and answers.picked and got == p and answers.window == main and box.refs == 0)
+    // again, done with no event (SDL took none): read as the host polls
+    @require(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "T", start = "" } == ui_sdl::FolderAsk::kept)
+    let again = ui_sdl::find_picker{ folders = f.*, window = main } ifnull 0
+    let quiet_cell = try alloc::make(ui_sdl::FolderBox, arena::Arena){ realloc = arena::alloc, &heap, count = 1 }
+    quiet_cell[0] = ui_sdl::FolderBox{ refs = 1, kind = f.kind, done = 1, .. }
+    let quiet = &quiet_cell[0]
+    f.pickers[again].kept = false
+    f.pickers[again].box = @cast(*mut u8, quiet)
+    @require(&t, ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_answer_turn{ &answers, _ } })
+    @expect(&t, answers.count == 2 and not answers.picked and quiet.refs == 0)
+    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = main, title = "T", start = "" } == ui_sdl::FolderAsk::kept)
+}
+
+// Review finding 2: a window removed ends its pickers: the box's reference given back and its
+// owner marked gone (the thread shows the dialog owned by nothing), the record free; a new window
+// given the closed one's slot asks with a record of its own, and an answer of the old picker
+// reaches nothing.
+#test
+fn a_removed_window_ends_its_pickers { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [2]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }, try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut answers = make_answers{}
+    let second = try ui_desk::add_window{ &desk, &sdl, title = "second", width = 100.0, height = 80.0, zoom = 1.0, least_width = 0.0, least_height = 0.0, owner = null, place = null }
+    @require(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = second, title = "T", start = "" } == ui_sdl::FolderAsk::kept)
+    let f = desk.host.folders
+    let at = ui_sdl::find_picker{ folders = f.*, window = second } ifnull 0
+    let box_cell = try alloc::make(ui_sdl::FolderBox, arena::Arena){ realloc = arena::alloc, &heap, count = 1 }
+    box_cell[0] = ui_sdl::FolderBox{ refs = 2, kind = f.kind, .. }
+    let box = &box_cell[0]
+    f.pickers[at].kept = false
+    f.pickers[at].box = @cast(*mut u8, box)
+    ui_desk::remove_window{ &desk, &sdl, window = second }
+    @expect(&t, box.refs == 1 and box.owner_gone == 1 and f.pickers[at].state == ui_sdl::FolderState::free)
+    // a new window in that slot asks anew, not busy
+    let third = try ui_desk::add_window{ &desk, &sdl, title = "third", width = 100.0, height = 80.0, zoom = 1.0, least_width = 0.0, least_height = 0.0, owner = null, place = null }
+    @expect(&t, third.slot == second.slot and third != second)
+    @expect(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = third, title = "T", start = "" } == ui_sdl::FolderAsk::kept)
+    // the old thread finishes: its box freed by it alone, no answer to anyone
+    box.picked = true
+    ui_sdl::finish_folder_box{ box }
+    for _ in 0..3 { _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = take_answer_turn{ &answers, _ } } }
+    @expect(&t, box.refs == 0 and answers.count == 0)
+}
+
+// A script's `folder` lines: an answer and a Cancel to the asks the program made, and a line with
+// no ask out fails.
+#test
+fn a_scripts_folder_lines_answer_the_asks { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut answers = make_answers{}
+    @require(&t, ui_sdl::ask_folder{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW, title = "T", start = "" } == ui_sdl::FolderAsk::kept)
+    let script: []u8 = "frames 1\nfolder \"C:/dev/my notes\"\nframes 2\nfolder cancel\n"
+    let run = ui_test::run_script{ &io, ui = &uis[0], text = script, dt = ui_desk::STEP_DT, host = ui_desk::take_action{ &desk, &sdl, &io, &fs, &heap, uis = uis[..], program = take_answer_turn{ &answers, _ }, _ } }
+    // the first answered the ask; the second found none out
+    @expect(&t, run.lines == 4 and run.failed == 1)
+    let got: []u8 = answers.path[..answers.len]
+    @expect(&t, answers.count == 1 and answers.picked and got == "C:/dev/my notes")
+}

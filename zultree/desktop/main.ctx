@@ -77,7 +77,7 @@
 // It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
 // otherwise, saying why.
 
-use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, clock, heap, io, json, list, mem, net, random, slice, sync, task, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, clock, heap, io, json, list, mem, net, proc, random, slice, sync, task, utf8}
 
 const PROGRAM: []u8 = "zultree"
 const WIDTH_LEAST: f32 = 760.0
@@ -277,8 +277,13 @@ fn main {
     if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = desk::ThreadRef{ server = 0, id = opts.thread } } }
     // What waits before the first turn is no news (notices.ctx).
     desk::start_notices{ &app } iferr {}
+    // The home folder, where Add project's Browse… starts with no folder typed.
+    let mut home_buf: [4096]u8
+    let home_text = proc::env{ &proc, name = if proc::os{ &proc } == std::Os::windows { "USERPROFILE" } else { "HOME" } } ifnull ""
+    let home_len = if home_text.len <= home_buf.len { home_text.len } else { 0 }
+    slice::copy(u8){ dst = home_buf[..home_len], src = home_text[..home_len] }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, home = home_buf[..home_len], log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         task::cancel_all{ &threads, group = &links }
         return 1
@@ -392,6 +397,7 @@ struct Shell {
     notice_in: f32,                                 // --demo-notice: seconds from the first tick to the demo's turn's end (0: none, or done)
     notice_at: f64,                                 // and when that is, in the desk's time (ui_desk::get_time; 0: not set yet), so a headless script's frames and idle pass it
     folder: []u8, fresh: []u8,                      // the app's folder, for settings.json, and this run's file in writing
+    home: []u8,                                     // the user's home folder, where Browse… starts with no folder typed (empty: the picker's choice)
     frozen: bool,                                   // the settings are a later version's: none are written
     saved: u64,                                     // the hash of what settings.json holds (as this run wrote or read it)
     retry_at: u64,                                  // after a write failed: when to try again (wall clock, ms)
@@ -405,7 +411,7 @@ struct Shell {
 fn run {
     mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut mem: Mem, mut clock: Clock, mut mailbox: sync::Guarded(client::Mailbox),
     face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
-    folder: []u8, fresh: []u8, frozen: bool, log: []mut u8,
+    folder: []u8, fresh: []u8, frozen: bool, home: []u8, log: []mut u8,
 } -> !i32 {
     let lang = pick_lang{ forced, settings = app.settings, system_lang }
     // The app as its desktop notifications name it.
@@ -433,7 +439,7 @@ fn run {
     let mut shell = Shell{
         app, docks, forced, system_lang, theme = if opts.theme_given { opts.host.theme } else { null }, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
         given = [null; 10], titles = [0; 8], titled = [null; 8],
-        notice_in = opts.demo_notice, notice_at = 0.0, folder, fresh, frozen, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
+        notice_in = opts.demo_notice, notice_at = 0.0, folder, fresh, frozen, home, saved = 0, retry_at = 0, writes = 0, unwritten = false, age_at = 0,
         drafts_at = 0, drafts_failed = false, tokens_failed = false, tokens_retry_at = 0,
     }
     shell.saved = hash_settings{ app = shell.app, &mem }
@@ -523,6 +529,11 @@ fn take_turn {
                 if let w = shell.docks.roots[@as(usize, r) % ui::DOCK_ROOTS] { ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = w } }
                 shell.app.raise = null
             }
+            // Add project's Browse…: this machine's folder picker, its answer an event to this window.
+            if shell.app.browse_wanted {
+                shell.app.browse_wanted = false
+                ask_browse_folder{ &shell, &desk, &sdl, &fs, &mem, window, lang }
+            }
             // A link clicked in a transcript: the OS opens it (the browser for a web address).
             if shell.app.opened.len > 0 {
                 _ = ui_sdl::open_url{ &sdl, url = list::items{ list = shell.app.opened } }
@@ -545,6 +556,10 @@ fn take_turn {
                 desk::ask_quit{ app = &shell.app }
                 return ui_desk::Reply{ changed = true, quit = shell.app.quit }
             }
+            // The folder picker Browse… opened, answered (a folder, or none).
+            if event is folder_answered{ ticket, path } {
+                if desk::take_browse_answer{ app = &shell.app, ticket, path } { return ui_desk::Reply{ changed = true, .. } }
+            }
             // A notification clicked: its thread's tab (the desk brought the main window forward).
             if event is notice_clicked{ tag } {
                 if desk::take_notice_click{ app = &shell.app, &mailbox, &mem, tag } { return ui_desk::Reply{ changed = true, .. } }
@@ -558,6 +573,21 @@ fn take_turn {
         else => {}
     }
     return ui_desk::Reply{ .. }
+}
+
+// Add project's Browse… (add_project.ctx): the OS's folder picker for `window`, starting in the
+// folder typed when it is one here, else in the home folder. A picker that cannot open leaves
+// Browse… awaiting nothing.
+fn ask_browse_folder { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut fs: Fs, mut mem: Mem, window: ui_sdl::Window, lang: l10n::Lang } {
+    let text = shell.app.path[..shell.app.path_len]
+    let typed = if shell.app.path_picked { text } else { desk::trim{ text } }
+    let start = desk::pick_browse_start{ typed, is_folder = desk::is_folder_here{ &fs, &mem, path = typed }, home = shell.home }
+    let asked = ui_sdl::ask_folder{ &sdl, host = &desk.host, window, title = tr::add_project_browse_title{ lang }, start }
+    if asked != ui_sdl::FolderAsk::asked and asked != ui_sdl::FolderAsk::kept {
+        shell.app.browsing = false
+        return
+    }
+    desk::note_browse_asked{ app = &shell.app, ticket = ui_sdl::get_folder_ticket{ host = desk.host, window } }
 }
 
 // The local time's offsets at the quarter hours a frame wanted (panels.ctx's want_zone), each

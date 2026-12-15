@@ -1,0 +1,727 @@
+// ui_sdl: the folder picker on Linux (plan section 12.20): the XDG desktop portal's FileChooser
+// (org.freedesktop.portal.FileChooser.OpenFile with `directory` true), over the connection
+// theme_linux.ctx opened (LinuxWatch), and zenity (`zenity --file-selection --directory`) where
+// there is no portal. Nothing here waits on the bus: the frame's thread never blocks.
+//
+//   - Two match rules, added once, at the first portal ask, without waiting for the bus's answer
+//     (dbus_bus_add_match with no error), and removed the same way as the host closes: every
+//     Response of the caller's requests (`path_namespace` the caller's own part of the portal's
+//     request paths, so a request is heard whatever handle the portal gives it: the token's, or an
+//     older portal's own, even when its Response comes before OpenFile's answer says which), and
+//     NameOwnerChanged of the portal's name (the portal ended or restarted: no Response will come).
+//   - OpenFile(parent_window, title, options): the window that asked as `x11:XID` on X11 (empty on
+//     Wayland, which names a window to another process only through xdg-foreign, which SDL2 does
+//     not give), the title, and the options `handle_token` (the ask's own token), `modal` and
+//     `directory` true, and `current_folder` (the start's bytes, NUL-terminated) when there is
+//     one. It is sent without waiting. Its answer is the request's object path (the token's, which
+//     the record expects from the start, or an older portal's own, which takes its place) and the
+//     portal's unique name, which a Response must come from. An error answer (no portal, or no
+//     FileChooser in it) starts zenity instead.
+//   - Response(response, results): 0 is a folder picked, whose `uris` (an array of strings) has
+//     one file:// URI, read as a path (its %XX bytes decoded); 1 (cancelled) and 2 (ended
+//     otherwise) are none. Any other result is skipped by its signature. A Response for a request
+//     no record knows yet (an older portal's, before its OpenFile's answer) is kept a while
+//     (`EARLY_MOST`), and taken when that answer names its path.
+//   - The portal's name changing owner, or the bus going (the connection's Disconnected), ends
+//     every portal ask with no folder.
+//   - zenity, run with posix_spawnp, its output a pipe the host reads as it polls (poll() first,
+//     so a read never waits), reaped with WNOHANG: exit status 0 and a line is the folder (only the
+//     line feed zenity ends its line with is taken off: a folder's own name may end in any
+//     character); any other end is none. While it runs, a waiting host looks every
+//     LINUX_WATCH_MS (host.ctx, wait_event), as it looks at the bus.
+//   - A picker ended (its window removed): its portal request closed
+//     (org.freedesktop.portal.Request.Close); zenity sent SIGTERM and reaped as the host polls,
+//     its record kept until then. The host closing: the same, zenity killed (SIGKILL) and waited
+//     for.
+//
+// The messages are built from bytes, as the notifications' are (notify_linux.ctx), and what comes
+// in is read from bytes; a test checks both against an independent D-Bus implementation's. libc
+// and libdbus are opened by SDL_LoadObject, so a program links none of them, and this file's calls
+// compile on every platform (folder.ctx calls them on Linux only). It has not run on Linux: it was
+// checked by ctxc's front end and C emission only.
+use std::{Os, target}
+
+namespace ui_sdl {
+    const FOLDER_HANDLE_MOST: usize = 256          // a portal request's object path, and a bus name
+    const PORTAL_DESKTOP: []u8 = "org.freedesktop.portal.Desktop"
+    const PORTAL_DESKTOP_PATH: []u8 = "/org/freedesktop/portal/desktop"
+    const PORTAL_FILE_CHOOSER: []u8 = "org.freedesktop.portal.FileChooser"
+    const PORTAL_REQUEST: []u8 = "org.freedesktop.portal.Request"
+    const PORTAL_REQUEST_PREFIX: []u8 = "/org/freedesktop/portal/desktop/request/"
+    const PORTAL_TOKEN_PREFIX: []u8 = "uisdl_folder_"
+    const RESPONSE_RULE_PREFIX: []u8 = "type='signal',interface='org.freedesktop.portal.Request',member='Response',path_namespace='"
+    const PORTAL_OWNER_RULE: cstr = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'"
+    const EARLY_MOST: usize = 4                    // Responses kept before their request's handle is known
+    const ZENITY_ARGS_MOST: usize = 6
+    const POLLIN: i16 = 1
+    const SIGTERM: i32 = 15
+    const SIGKILL: i32 = 9
+    const O_CLOEXEC: i32 = 0x80000
+
+    type Pipe2 = extern fn{ mut sdl: Sdl, fds: *mut i32, flags: i32 } -> i32
+    type SpawnActionsInit = extern fn{ mut sdl: Sdl, actions: *mut u8 } -> i32
+    type SpawnActionsDup = extern fn{ mut sdl: Sdl, actions: *mut u8, fd: i32, to: i32 } -> i32
+    type CloseFd = extern fn{ mut sdl: Sdl, fd: i32 } -> i32
+    type ReadFd = extern fn{ mut sdl: Sdl, fd: i32, into: *mut u8, count: usize } -> i64
+    type PollFds = extern fn{ mut sdl: Sdl, fds: *mut PollFd, count: u64, timeout: i32 } -> i32
+    type KillPid = extern fn{ mut sdl: Sdl, pid: i32, signal: i32 } -> i32
+    type DbusUniqueName = extern fn{ mut sdl: Sdl, connection: *mut u8 } -> ?*u8
+    // dbus_bus_add_match and dbus_bus_remove_match given no error: sent, not waited for.
+    type DbusChangeMatch = extern fn{ mut sdl: Sdl, connection: *mut u8, rule: cstr, error: ?*mut DbusError }
+
+    struct PollFd { fd: i32, events: i16, revents: i16 }
+
+    // A Response no record knew when it came: its request's path, its sender, and what it said.
+    struct EarlyResponse {
+        used: bool = false,
+        handle: [FOLDER_HANDLE_MOST]u8 = [0; FOLDER_HANDLE_MOST], handle_len: usize = 0,
+        sender: [FOLDER_HANDLE_MOST]u8 = [0; FOLDER_HANDLE_MOST], sender_len: usize = 0,
+        picked: bool = false, path: [FOLDER_PATH_MOST]u8 = [0; FOLDER_PATH_MOST], path_len: usize = 0,
+    }
+
+    // What the host keeps on Linux: libc's calls for zenity and libdbus's the portal needs beyond
+    // the notifications', opened at the first ask; the caller's unique name and the Responses' rule
+    // (added once, `watching`); the Responses that came early.
+    struct LinuxFolders {
+        tried: bool = false, libc: ?*mut u8 = null,
+        pipe2: ?Pipe2 = null, spawn: ?PosixSpawn = null, actions_init: ?SpawnActionsInit = null, actions_dup: ?SpawnActionsDup = null,
+        actions_free: ?SpawnActionsInit = null, close: ?CloseFd = null, read: ?ReadFd = null, poll: ?PollFds = null,
+        wait: ?WaitPid = null, kill: ?KillPid = null, environ: ?*mut u8 = null,
+        unique_name: ?DbusUniqueName = null, add_match: ?DbusChangeMatch = null, remove_match: ?DbusChangeMatch = null,
+        watching: bool = false,
+        sender: [FOLDER_HANDLE_MOST]u8 = [0; FOLDER_HANDLE_MOST], sender_len: usize = 0,
+        rule: [FOLDER_HANDLE_MOST + 128]u8 = [0; FOLDER_HANDLE_MOST + 128], rule_len: usize = 0,
+        early: [EARLY_MOST]EarlyResponse = [EarlyResponse{ .. }; EARLY_MOST], early_next: usize = 0,
+    }
+
+    fn open_linux_folders { mut sdl: Sdl, watch: LinuxWatch, mut folders: Folders } {
+        let l = &folders.linux
+        if l.tried { return }
+        l.tried = true
+        if let lib = watch.lib {
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_bus_get_unique_name" } { l.unique_name = @cast(DbusUniqueName, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_bus_add_match" } { l.add_match = @cast(DbusChangeMatch, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "dbus_bus_remove_match" } { l.remove_match = @cast(DbusChangeMatch, f) }
+        }
+        let libc = SDL_LoadObject{ &sdl, file = "libc.so.6" } ifnull { return }
+        l.libc = libc
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "pipe2" } { l.pipe2 = @cast(Pipe2, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "posix_spawnp" } { l.spawn = @cast(PosixSpawn, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "posix_spawn_file_actions_init" } { l.actions_init = @cast(SpawnActionsInit, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "posix_spawn_file_actions_adddup2" } { l.actions_dup = @cast(SpawnActionsDup, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "posix_spawn_file_actions_destroy" } { l.actions_free = @cast(SpawnActionsInit, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "close" } { l.close = @cast(CloseFd, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "read" } { l.read = @cast(ReadFd, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "poll" } { l.poll = @cast(PollFds, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "waitpid" } { l.wait = @cast(WaitPid, f) }
+        if let f = SDL_LoadFunction{ &sdl, handle = libc, name = "kill" } { l.kill = @cast(KillPid, f) }
+        l.environ = SDL_LoadFunction{ &sdl, handle = libc, name = "environ" }
+    }
+
+    // Record `at`'s ask: through the portal when the host has a bus, else (or when the call cannot
+    // be sent) zenity. False when neither could start.
+    fn ask_linux_folder { mut sdl: Sdl, host: Host, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool {
+        let watch = host.watch.linux
+        open_linux_folders{ &sdl, watch, &folders }
+        let mut parent: [32]u8
+        let mut parent_len: usize = 0
+        if let info = get_native_window{ &sdl, host, window = folders.pickers[at].window } {
+            if info.subsystem == SYSWM_X11 { parent_len = write_x11_parent{ xid = info.rest[0], into = &parent } }
+        }
+        if ask_portal_folder{ &sdl, watch, &folders, at, parent = parent[..parent_len], title, start } { return true }
+        return start_zenity{ &sdl, &folders, at, title, start }
+    }
+
+    // `x11:` and the window's XID in hex, the portal's name of an X11 window; how many bytes.
+    fn write_x11_parent { xid: u64, mut into: [32]u8 } -> usize {
+        let prefix: []u8 = "x11:"
+        for k in 0..prefix.len { into[k] = prefix[k] }
+        let digits: []u8 = "0123456789abcdef"
+        let mut n = prefix.len
+        let mut started = false
+        for i in 0..16 {
+            let d = (xid >> @as(u64, (15 - i) * 4)) & 15
+            if d == 0 and not started and i < 15 { continue }
+            started = true
+            into[n] = digits[@as(usize, d)]
+            n = n + 1
+        }
+        return n
+    }
+
+    // The two rules (above), added once without waiting, and the caller's unique name kept. False
+    // when the host has no bus or libdbus lacks the calls.
+    fn watch_portal { mut sdl: Sdl, watch: LinuxWatch, mut folders: Folders } -> bool {
+        let l = &folders.linux
+        if l.watching { return true }
+        let c = watch.connection ifnull { return false }
+        let unique = l.unique_name ifnull { return false }
+        let add = l.add_match ifnull { return false }
+        let sender = unique{ &sdl, connection = c } ifnull { return false }
+        l.sender_len = copy_c_text{ from = sender, into = l.sender[..] }
+        let n = write_requests_rule{ sender = l.sender[..l.sender_len], into = l.rule[..] } ifnull { return false }
+        l.rule[n] = 0
+        l.rule_len = n
+        add{ &sdl, connection = c, rule = @cast(cstr, &l.rule[0]), error = null }
+        add{ &sdl, connection = c, rule = PORTAL_OWNER_RULE, error = null }
+        if let flush = watch.flush { flush{ &sdl, connection = c } }
+        l.watching = true
+        return true
+    }
+
+    // OpenFile sent for record `at`, which expects its Response at the token's path. False when
+    // the host has no bus, or it could not be sent.
+    fn ask_portal_folder { mut sdl: Sdl, watch: LinuxWatch, mut folders: Folders, at: usize, parent: []u8, title: []u8, start: []u8 } -> bool {
+        if watch.demarshal == null or watch.send == null { return false }
+        if not watch_portal{ &sdl, watch, &folders } { return false }
+        let p = &folders.pickers[at]
+        let mut token: [32]u8
+        let token_len = write_folder_token{ ticket = p.ticket, into = &token }
+        p.handle_len = write_request_path{ sender = folders.linux.sender[..folders.linux.sender_len], token = token[..token_len], into = p.handle[..] }
+        if p.handle_len == 0 { return false }
+        let mut bytes: [BUS_MESSAGE_MOST]u8
+        let serial = take_folder_serial{ &folders }
+        let n = write_open_file_call{ serial, parent, title, start, token = token[..token_len], into = bytes[..] } ifnull { return false }
+        if not send_bus_bytes{ &sdl, watch, bytes = bytes[..n] } { return false }
+        p.way = LinuxPicker::portal
+        p.serial = serial
+        return true
+    }
+
+    // The serials of the folders' calls: past the notifications' own (notify_linux.ctx), so none
+    // is another's.
+    fn take_folder_serial { mut folders: Folders } -> u32 {
+        return BUS_SERIAL_FIRST + 0x20000000 + (take_folder_ticket{ &folders } & 0x0FFFFFFF)
+    }
+
+    // ---- the messages, as bytes
+
+    // The ask's token: PORTAL_TOKEN_PREFIX and its ticket; how many bytes.
+    fn write_folder_token { ticket: u32, mut into: [32]u8 } -> usize {
+        for k in 0..PORTAL_TOKEN_PREFIX.len { into[k] = PORTAL_TOKEN_PREFIX[k] }
+        return PORTAL_TOKEN_PREFIX.len + std::utf8::fmt_u64{ n = @as(u64, ticket), into = into[PORTAL_TOKEN_PREFIX.len..] }.bytes.len
+    }
+
+    // The request's object path the portal makes: PORTAL_REQUEST_PREFIX, the caller's unique name
+    // without its `:` and with each `.` a `_`, a `/`, the token. 0 when it does not fit.
+    fn write_request_path { sender: []u8, token: []u8, into: []mut u8 } -> usize {
+        let name = if sender.len > 0 and sender[0] == ':' { sender[1..] } else { sender }
+        let n = PORTAL_REQUEST_PREFIX.len + name.len + 1 + token.len
+        if n > into.len { return 0 }
+        let mut at: usize = 0
+        for c in PORTAL_REQUEST_PREFIX {
+            into[at] = c
+            at = at + 1
+        }
+        for c in name {
+            into[at] = if c == '.' { '_' } else { c }
+            at = at + 1
+        }
+        into[at] = '/'
+        at = at + 1
+        for c in token {
+            into[at] = c
+            at = at + 1
+        }
+        return at
+    }
+
+    // The match rule for every Response of the caller's requests: their objects are under
+    // PORTAL_REQUEST_PREFIX and the caller's name made a path (`write_request_path`'s), so one rule
+    // hears the request whatever its handle (an older portal's own as well as the token's). How
+    // many bytes (one more is left for a NUL), or null.
+    fn write_requests_rule { sender: []u8, into: []mut u8 } -> ?usize {
+        let mut name: [FOLDER_HANDLE_MOST]u8
+        let n = write_request_path{ sender, token = "", into = name[..] }
+        if n < 2 { return null }
+        // The prefix and the name, without the `/` a token would follow.
+        let space = name[..n - 1]
+        let total = RESPONSE_RULE_PREFIX.len + space.len + 1
+        if total + 1 > into.len { return null }
+        for k in 0..RESPONSE_RULE_PREFIX.len { into[k] = RESPONSE_RULE_PREFIX[k] }
+        for k in 0..space.len { into[RESPONSE_RULE_PREFIX.len + k] = space[k] }
+        into[total - 1] = '\''
+        return total
+    }
+
+    // OpenFile, whole: the call to the portal with its body (signature "ssa{sv}", above).
+    fn write_open_file_call { serial: u32, parent: []u8, title: []u8, start: []u8, token: []u8, into: []mut u8 } -> ?usize {
+        let mut b: [BUS_MESSAGE_MOST]u8
+        let mut w = BusOut{ into = b[..], at = 0, full = false }
+        put_bus_text{ &w, text = parent }
+        put_bus_text{ &w, text = title }
+        // options: an ARRAY of DICT_ENTRY, its length after the length's own padding, its first
+        // entry at 8
+        pad_bus{ &w, to = 4 }
+        let length_at = w.at
+        put_bus_u32{ &w, v = 0 }
+        pad_bus{ &w, to = 8 }
+        let first = w.at
+        put_option_head{ &w, key = "handle_token", signature = "s" }
+        put_bus_text{ &w, text = token }
+        put_option_head{ &w, key = "modal", signature = "b" }
+        put_bus_u32{ &w, v = 1 }
+        put_option_head{ &w, key = "directory", signature = "b" }
+        put_bus_u32{ &w, v = 1 }
+        if start.len > 0 {
+            put_option_head{ &w, key = "current_folder", signature = "ay" }
+            put_bus_u32{ &w, v = @as(u32, start.len + 1) }
+            for c in start { put_bus_byte{ &w, b = c } }
+            put_bus_byte{ &w, b = 0 }
+        }
+        set_bus_u32{ &w, at = length_at, v = @as(u32, w.at - first) }
+        if w.full { return null }
+        return write_bus_method{ serial, destination = PORTAL_DESKTOP, path = PORTAL_DESKTOP_PATH, interface = PORTAL_FILE_CHOOSER, member = "OpenFile", signature = "ssa{sv}", body = b[..w.at], into }
+    }
+
+    // A DICT_ENTRY's start in an a{sv}: its key and its value's signature (the value follows).
+    fn put_option_head { mut w: BusOut, key: []u8, signature: []u8 } {
+        pad_bus{ &w, to = 8 }
+        put_bus_text{ &w, text = key }
+        put_bus_signature{ &w, text = signature }
+    }
+
+    // org.freedesktop.portal.Request.Close on the request at `handle`, whole.
+    fn write_request_close { serial: u32, handle: []u8, into: []mut u8 } -> ?usize {
+        return write_bus_method{ serial, destination = PORTAL_DESKTOP, path = handle, interface = PORTAL_REQUEST, member = "Close", signature = "", body = "", into }
+    }
+
+    // What a Response says: its code (0 picked, 1 cancelled, 2 ended otherwise), and the folder's
+    // path's length in the caller's buffer, null when none came or it was no file:// URI that fits.
+    struct PortalAnswer { code: u32, path_len: ?usize }
+
+    // A Response's body (signature "ua{sv}"), read; the first URI of `uris` decoded into `into`.
+    // Null when it is not one.
+    fn read_portal_response { m: BusMessage, into: []mut u8 } -> ?PortalAnswer {
+        if m.signature != "ua{sv}" { return null }
+        let mut r = BusIn{ bytes = m.body, at = 0, big = m.big }
+        let code = take_bus_u32{ &r } ifnull { return null }
+        let len = @as(usize, take_bus_u32{ &r } ifnull { return null })
+        if not skip_bus_pad{ &r, to = 8 } and len > 0 { return null }
+        let end = r.at + len
+        if end > r.bytes.len { return null }
+        let mut answer = PortalAnswer{ code, path_len = null }
+        while r.at < end {
+            if not skip_bus_pad{ &r, to = 8 } { return null }
+            let key = take_bus_text{ &r, kind = 's' } ifnull { return null }
+            let signature = take_bus_text{ &r, kind = 'g' } ifnull { return null }
+            if key == "uris" and signature == "as" {
+                let size = @as(usize, take_bus_u32{ &r } ifnull { return null })
+                let stop = r.at + size
+                if stop > end { return null }
+                if size > 0 {
+                    let uri = take_bus_text{ &r, kind = 's' } ifnull { return null }
+                    answer.path_len = read_file_uri{ uri, into }
+                }
+                r.at = stop
+            } else {
+                if skip_bus_value{ &r, signature, at = 0, depth = 0 } != signature.len { return null }
+            }
+        }
+        return answer
+    }
+
+    // A file:// URI's path (`file:///p` or `file://localhost/p`), its %XX bytes decoded, into
+    // `into`; how many bytes, or null when it is no such URI or does not fit.
+    fn read_file_uri { uri: []u8, into: []mut u8 } -> ?usize {
+        let scheme: []u8 = "file://"
+        if uri.len < scheme.len or uri[..scheme.len] != scheme { return null }
+        let mut rest = uri[scheme.len..]
+        let local: []u8 = "localhost"
+        if rest.len >= local.len and rest[..local.len] == local { rest = rest[local.len..] }
+        if rest.len == 0 or rest[0] != '/' { return null }
+        let mut n: usize = 0
+        let mut i: usize = 0
+        while i < rest.len {
+            let mut c = rest[i]
+            if c == '%' {
+                if i + 2 >= rest.len { return null }
+                let hi = read_hex_value{ c = rest[i + 1] } ifnull { return null }
+                let lo = read_hex_value{ c = rest[i + 2] } ifnull { return null }
+                c = hi * 16 + lo
+                i = i + 3
+            } else {
+                i = i + 1
+            }
+            if n >= into.len { return null }
+            into[n] = c
+            n = n + 1
+        }
+        return n
+    }
+
+    fn read_hex_value { c: u8 } -> ?u8 {
+        if c >= '0' and c <= '9' { return c - '0' }
+        if c >= 'a' and c <= 'f' { return c - 'a' + 10 }
+        if c >= 'A' and c <= 'F' { return c - 'A' + 10 }
+        return null
+    }
+
+    // The end of the one complete type that starts at `at` in `signature`, or null.
+    fn find_type_end { signature: []u8, at: usize } -> ?usize {
+        if at >= signature.len { return null }
+        let c = signature[at]
+        if c == 'a' { return find_type_end{ signature, at = at + 1 } }
+        if c != '(' and c != '{' { return at + 1 }
+        let close: u8 = if c == '(' { ')' } else { '}' }
+        let mut k = at + 1
+        while k < signature.len and signature[k] != close {
+            k = find_type_end{ signature, at = k } ifnull { return null }
+        }
+        if k >= signature.len { return null }
+        return k + 1
+    }
+
+    // The alignment of a value of the type that starts with `c`.
+    fn get_bus_alignment { c: u8 } -> usize {
+        if c == 'y' or c == 'g' or c == 'v' { return 1 }
+        if c == 'n' or c == 'q' { return 2 }
+        if c == 'x' or c == 't' or c == 'd' or c == '(' or c == '{' { return 8 }
+        return 4
+    }
+
+    // The value of the one complete type at `at` in `signature`, skipped; the end of that type in
+    // `signature`, or null when the bytes are not one.
+    fn skip_bus_value { mut r: BusIn, signature: []u8, at: usize, depth: u32 } -> ?usize {
+        if at >= signature.len or depth > 32 { return null }
+        let c = signature[at]
+        if c == 's' or c == 'o' or c == 'g' {
+            _ = take_bus_text{ &r, kind = c } ifnull { return null }
+            return at + 1
+        }
+        if c == 'v' {
+            let inner = take_bus_text{ &r, kind = 'g' } ifnull { return null }
+            if skip_bus_value{ &r, signature = inner, at = 0, depth = depth + 1 } != inner.len { return null }
+            return at + 1
+        }
+        if c == 'a' {
+            let size = @as(usize, take_bus_u32{ &r } ifnull { return null })
+            let end = find_type_end{ signature, at = at + 1 } ifnull { return null }
+            if not skip_bus_pad{ &r, to = get_bus_alignment{ c = signature[at + 1] } } and size > 0 { return null }
+            if size > r.bytes.len - @min(r.at, r.bytes.len) { return null }
+            r.at = r.at + size
+            return end
+        }
+        if c == '(' or c == '{' {
+            if not skip_bus_pad{ &r, to = 8 } { return null }
+            let close: u8 = if c == '(' { ')' } else { '}' }
+            let mut k = at + 1
+            while k < signature.len and signature[k] != close {
+                k = skip_bus_value{ &r, signature, at = k, depth = depth + 1 } ifnull { return null }
+            }
+            if k >= signature.len { return null }
+            return k + 1
+        }
+        let size = get_bus_alignment{ c }
+        if c != 'y' and c != 'b' and c != 'n' and c != 'q' and c != 'i' and c != 'u' and c != 'h' and c != 'x' and c != 't' and c != 'd' { return null }
+        if not skip_bus_pad{ &r, to = size } or r.at + size > r.bytes.len { return null }
+        r.at = r.at + size
+        return at + 1
+    }
+
+    // ---- what comes in
+
+    // A message the bus brought, as the folders take it (`take_bus_folder_message` decides; the
+    // records it names are answered, closed or given to zenity here).
+    fn take_bus_folder { mut sdl: Sdl, watch: LinuxWatch, mut folders: Folders, m: BusMessage } {
+        let mut fallback: [MAX_PICKERS]bool = [false; MAX_PICKERS]
+        take_bus_folder_message{ &folders, m, fallback = &fallback }
+        for at in 0..MAX_PICKERS {
+            if not fallback[at] { continue }
+            let p = &folders.pickers[at]
+            let mut title: [FOLDER_TITLE_MOST]u8
+            let title_len = copy_cut{ into = title[..], text = p.title[..p.title_len] }
+            let mut start: [FOLDER_PATH_MOST]u8
+            let start_len = copy_whole{ into = start[..], text = p.start[..p.start_len] }
+            if not start_zenity{ &sdl, &folders, at, title = title[..title_len], start = start[..start_len] } { note_folder_answer{ picker = p, path = null } }
+        }
+    }
+
+    // A message, as the folders take it, from bytes alone (a test runs it):
+    //   - OpenFile's answer to a record's serial: an error marks the record for zenity
+    //     (`fallback`); a return keeps the portal's unique name (a Response must come from it) and,
+    //     when it names another path than the token's (an older portal), that path, and a Response
+    //     kept early for it answers the record now.
+    //   - A Response of a record's request, from the portal that answered it (or from any sender
+    //     before the answer came): the record answered. One no record knows, under the caller's
+    //     requests, is kept early (the oldest kept goes when there is no room).
+    //   - NameOwnerChanged of the portal's name, or the connection's Disconnected: every portal ask
+    //     answered with no folder.
+    fn take_bus_folder_message { mut folders: Folders, m: BusMessage, mut fallback: [MAX_PICKERS]bool } {
+        if m.kind == BUS_SIGNAL and ((m.interface == "org.freedesktop.DBus" and m.member == "NameOwnerChanged" and m.text == PORTAL_DESKTOP) or (m.interface == "org.freedesktop.DBus.Local" and m.member == "Disconnected")) {
+            for at in 0..MAX_PICKERS {
+                let p = &folders.pickers[at]
+                if p.state != FolderState::asking or p.way != LinuxPicker::portal { continue }
+                p.handle_len = 0
+                p.serial = 0
+                note_folder_answer{ picker = p, path = null }
+            }
+            return
+        }
+        if (m.kind == BUS_METHOD_RETURN or m.kind == BUS_ERROR) and m.reply_serial != 0 {
+            for at in 0..MAX_PICKERS {
+                let p = &folders.pickers[at]
+                if p.state != FolderState::asking or p.way != LinuxPicker::portal or p.serial != m.reply_serial { continue }
+                p.serial = 0
+                if m.kind == BUS_ERROR {
+                    p.handle_len = 0
+                    fallback[at] = true
+                    continue
+                }
+                p.owner_len = copy_whole{ into = p.owner[..], text = m.sender }
+                if m.text.len > 0 and m.text.len <= FOLDER_HANDLE_MOST { p.handle_len = copy_whole{ into = p.handle[..], text = m.text } }
+                take_early_response{ &folders, at }
+            }
+            return
+        }
+        if m.kind != BUS_SIGNAL or m.interface != PORTAL_REQUEST or m.member != "Response" { return }
+        let mut path: [FOLDER_PATH_MOST]u8
+        let answer = read_portal_response{ m, into = path[..] }
+        let picked: ?[]u8 = if let a = answer { if a.code == 0 { if let n = a.path_len { path[..n] } else { null } } else { null } } else { null }
+        for at in 0..MAX_PICKERS {
+            let p = &folders.pickers[at]
+            if p.state != FolderState::asking or p.way != LinuxPicker::portal or p.handle_len == 0 { continue }
+            if m.path != p.handle[..p.handle_len] { continue }
+            if p.owner_len > 0 and m.sender != p.owner[..p.owner_len] { return }
+            p.handle_len = 0
+            note_folder_answer{ picker = p, path = picked }
+            return
+        }
+        // A Response no record knows: kept, while an OpenFile's answer is still to come.
+        let mut waiting = false
+        for p in folders.pickers { if p.state == FolderState::asking and p.way == LinuxPicker::portal and p.serial != 0 { waiting = true } }
+        if not waiting or m.path.len > FOLDER_HANDLE_MOST or m.sender.len > FOLDER_HANDLE_MOST { return }
+        let l = &folders.linux
+        let e = &l.early[l.early_next % EARLY_MOST]
+        l.early_next = (l.early_next + 1) % EARLY_MOST
+        e.used = true
+        e.handle_len = copy_whole{ into = e.handle[..], text = m.path }
+        e.sender_len = copy_whole{ into = e.sender[..], text = m.sender }
+        e.picked = picked != null
+        e.path_len = if let given = picked { copy_whole{ into = e.path[..], text = given } } else { 0 }
+    }
+
+    // A Response kept early for record `at`'s request path (from the portal that answered it):
+    // the record answered with it.
+    fn take_early_response { mut folders: Folders, at: usize } {
+        let p = &folders.pickers[at]
+        for k in 0..EARLY_MOST {
+            let e = &folders.linux.early[k]
+            if not e.used or e.handle[..e.handle_len] != p.handle[..p.handle_len] { continue }
+            e.used = false
+            if p.owner_len > 0 and e.sender[..e.sender_len] != p.owner[..p.owner_len] { continue }
+            p.handle_len = 0
+            note_folder_answer{ picker = p, path = if e.picked { e.path[..e.path_len] } else { null } }
+            return
+        }
+    }
+
+    // ---- zenity
+
+    // zenity's arguments: the file chooser, folders only, the title and the start (a folder's path
+    // and a `/`, so it opens inside it) as `--title=` and `--filename=` (each its own word, never
+    // read as another option), into `text`; the words' slices. Null when they do not fit.
+    struct ZenityArgs { words: [ZENITY_ARGS_MOST][]u8, count: usize }
+
+    fn list_zenity_args { title: []u8, start: []u8, text: []mut u8 } -> ?ZenityArgs from text {
+        let mut used: usize = 0
+        let mut args = ZenityArgs{ words = [""; ZENITY_ARGS_MOST], count = 0 }
+        let parts: [4][]u8 = ["zenity", "--file-selection", "--directory", "--title="]
+        for p at k in parts {
+            let more: []u8 = if k == 3 { title } else { "" }
+            if used + p.len + more.len > text.len { return null }
+            let from = used
+            for c in p {
+                text[used] = c
+                used = used + 1
+            }
+            for c in more {
+                text[used] = c
+                used = used + 1
+            }
+            args.words[args.count] = text[from..used]
+            args.count = args.count + 1
+        }
+        if start.len > 0 {
+            let p: []u8 = "--filename="
+            if used + p.len + start.len + 1 > text.len { return null }
+            let from = used
+            for c in p {
+                text[used] = c
+                used = used + 1
+            }
+            for c in start {
+                text[used] = c
+                used = used + 1
+            }
+            if start[start.len - 1] != '/' {
+                text[used] = '/'
+                used = used + 1
+            }
+            args.words[args.count] = text[from..used]
+            args.count = args.count + 1
+        }
+        return args
+    }
+
+    // zenity started for record `at`, its output a pipe of the host's. False when it could not be.
+    fn start_zenity { mut sdl: Sdl, mut folders: Folders, at: usize, title: []u8, start: []u8 } -> bool {
+        let l = folders.linux
+        let pipe2 = l.pipe2 ifnull { return false }
+        let spawn = l.spawn ifnull { return false }
+        let actions_init = l.actions_init ifnull { return false }
+        let actions_dup = l.actions_dup ifnull { return false }
+        let actions_free = l.actions_free ifnull { return false }
+        let close = l.close ifnull { return false }
+        if l.read == null or l.poll == null or l.wait == null { return false }
+        let mut text: [FOLDER_PATH_MOST + FOLDER_TITLE_MOST + 128]u8
+        let args = list_zenity_args{ title, start, text = text[..] } ifnull { return false }
+        // Each word NUL-terminated in a buffer of its own.
+        let mut words: [FOLDER_PATH_MOST + FOLDER_TITLE_MOST + 160]u8
+        let mut argv: [ZENITY_ARGS_MOST + 1]?*u8 = [null; ZENITY_ARGS_MOST + 1]
+        let mut used: usize = 0
+        for k in 0..args.count {
+            let w = args.words[k]
+            for c in w {
+                words[used] = c
+                used = used + 1
+            }
+            words[used] = 0
+            argv[k] = &words[used - w.len]
+            used = used + 1
+        }
+        let mut fds: [2]i32 = [-1, -1]
+        if pipe2{ &sdl, fds = &fds[0], flags = O_CLOEXEC } != 0 { return false }
+        // posix_spawn_file_actions_t: 80 bytes in glibc, room for more.
+        let mut actions: [16]u64 = [0; 16]
+        let a = @cast(*mut u8, &actions[0])
+        _ = actions_init{ &sdl, actions = a }
+        _ = actions_dup{ &sdl, actions = a, fd = fds[1], to = 1 }
+        let env: ?*?*u8 = if let e = l.environ { @cast(*?*?*u8, e).* } else { null }
+        let mut pid: i32 = 0
+        let spawned = spawn{ &sdl, pid = &pid, file = "zenity", actions = @cast(*u8, a), attrs = null, argv = &argv[0], env } == 0
+        _ = actions_free{ &sdl, actions = a }
+        _ = close{ &sdl, fd = fds[1] }
+        if not spawned {
+            _ = close{ &sdl, fd = fds[0] }
+            return false
+        }
+        let p = &folders.pickers[at]
+        p.way = LinuxPicker::zenity
+        p.child = pid
+        p.pipe = fds[0]
+        p.path_len = 0
+        p.cut = false
+        return true
+    }
+
+    // Whether a zenity of the host's runs or is still to reap (a waiting host looks at it every
+    // LINUX_WATCH_MS).
+    fn has_zenity_out { folders: Folders } -> bool {
+        for p in folders.pickers { if p.way == LinuxPicker::zenity and p.child != 0 { return true } }
+        return false
+    }
+
+    // As the host polls: each zenity's output read (never waiting); one that ended reaped, and its
+    // record answered, or freed when its picker was ended before.
+    fn follow_zenity { mut sdl: Sdl, mut folders: Folders } {
+        if target::OS != Os::linux { return }
+        let wait = folders.linux.wait ifnull { return }
+        for at in 0..MAX_PICKERS {
+            let p = &folders.pickers[at]
+            if p.way != LinuxPicker::zenity or p.child == 0 { continue }
+            if p.state != FolderState::asking and p.state != FolderState::ending { continue }
+            read_zenity{ &sdl, l = folders.linux, picker = p }
+            let mut status: i32 = 0
+            if wait{ &sdl, pid = p.child, status = &status, options = WNOHANG } != p.child { continue }
+            p.child = 0
+            read_zenity{ &sdl, l = folders.linux, picker = p }
+            if let close = folders.linux.close { _ = close{ &sdl, fd = p.pipe } }
+            p.pipe = -1
+            if p.state == FolderState::ending {
+                p.* = Picker{ .. }
+                continue
+            }
+            let clean = (status & 0x7F) == 0 and ((status >> 8) & 0xFF) == 0
+            let mut line: [FOLDER_PATH_MOST]u8
+            let len = copy_whole{ into = line[..], text = take_zenity_line{ output = p.path[..p.path_len] } }
+            note_folder_answer{ picker = p, path = if clean and not p.cut and len > 0 { line[..len] } else { null } }
+        }
+    }
+
+    // zenity's answer from its output: the line without the one line feed zenity ends it with;
+    // every other byte is the folder's name's own.
+    fn take_zenity_line { output: []u8 } -> []u8 from output {
+        if output.len > 0 and output[output.len - 1] == '\n' { return output[..output.len - 1] }
+        return output
+    }
+
+    // What zenity wrote since the last look, into the record's path (`cut` marks output past its
+    // room, which is no answer), read only while poll() says a read will not wait.
+    fn read_zenity { mut sdl: Sdl, l: LinuxFolders, mut picker: Picker } {
+        let poll = l.poll ifnull { return }
+        let read = l.read ifnull { return }
+        if picker.pipe < 0 { return }
+        while true {
+            let mut p = PollFd{ fd = picker.pipe, events = POLLIN, revents = 0 }
+            if poll{ &sdl, fds = &p, count = 1, timeout = 0 } <= 0 or (p.revents & POLLIN) == 0 { return }
+            let mut chunk: [512]u8
+            let got = read{ &sdl, fd = picker.pipe, into = &chunk[0], count = chunk.len }
+            if got <= 0 { return }
+            for c in chunk[..@as(usize, got)] {
+                // Room for the line feed after a path of FOLDER_PATH_MOST.
+                if picker.path_len >= FOLDER_PATH_MOST {
+                    if c != '\n' { picker.cut = true }
+                    continue
+                }
+                picker.path[picker.path_len] = c
+                picker.path_len = picker.path_len + 1
+            }
+        }
+    }
+
+    // ---- ending
+
+    // Record `at`'s picker ended: its portal request closed (Request.Close, not waited for);
+    // zenity sent SIGTERM and the record left `ending` for follow_zenity to reap, or, as the host
+    // closes (`quitting`), killed and waited for (SIGKILL ends it whatever it does) and its pipe
+    // closed.
+    fn end_linux_picker { mut sdl: Sdl, watch: LinuxWatch, mut folders: Folders, at: usize, quitting: bool } {
+        let p = &folders.pickers[at]
+        if p.way == LinuxPicker::portal and p.state == FolderState::asking and p.handle_len > 0 {
+            let mut bytes: [BUS_CLOSE_MOST * 2]u8
+            if let n = write_request_close{ serial = take_folder_serial{ &folders }, handle = p.handle[..p.handle_len], into = bytes[..] } { _ = send_bus_bytes{ &sdl, watch, bytes = bytes[..n] } }
+        }
+        if p.way != LinuxPicker::zenity or p.child == 0 { return }
+        let kill = folders.linux.kill ifnull { return }
+        if not quitting {
+            _ = kill{ &sdl, pid = p.child, signal = SIGTERM }
+            p.state = FolderState::ending
+            return
+        }
+        _ = kill{ &sdl, pid = p.child, signal = SIGKILL }
+        if let wait = folders.linux.wait {
+            let mut status: i32 = 0
+            _ = wait{ &sdl, pid = p.child, status = &status, options = 0 }
+        }
+        if let close = folders.linux.close { _ = close{ &sdl, fd = p.pipe } }
+        p.child = 0
+        p.pipe = -1
+    }
+
+    // The rules removed (not waited for), libc closed.
+    fn stop_linux_folders { mut sdl: Sdl, watch: LinuxWatch, mut folders: Folders } {
+        let l = &folders.linux
+        if l.watching {
+            if let c = watch.connection {
+                if let remove = l.remove_match {
+                    remove{ &sdl, connection = c, rule = @cast(cstr, &l.rule[0]), error = null }
+                    remove{ &sdl, connection = c, rule = PORTAL_OWNER_RULE, error = null }
+                    if let flush = watch.flush { flush{ &sdl, connection = c } }
+                }
+            }
+        }
+        if let lib = l.libc { SDL_UnloadObject{ &sdl, handle = lib } }
+        folders.linux = LinuxFolders{ .. }
+    }
+}
