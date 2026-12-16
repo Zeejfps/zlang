@@ -385,7 +385,7 @@ namespace zultree2 {
                 // its task closed, the get goes on once it has ended (finish_after).
                 if not guard_get_park{ &app, unit = u.id, other, launch = app.work.launch } {
                     app.work.op = Op::none
-                    if app.agents.after.then != AgentThen::get_park { fail_work{ &app, text = @fmt("{}", tr::get_other_busy{ lang }) } }
+                    if not has_after{ app, then = AgentThen::get_park, unit = u.id } { fail_work{ &app, text = @fmt("{}", tr::get_other_busy{ lang }) } }
                     app.changes = app.changes + 1
                     return
                 }

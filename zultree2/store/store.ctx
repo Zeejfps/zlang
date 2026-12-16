@@ -15,7 +15,9 @@
 // repo's pool it holds (0: none), whether its changes not committed are saved at its hidden ref
 // (`stash`, the app's refs/unit-stash/<name>), when it last took a slot or opened its folder
 // (`used`), its legacy worktree's folder (a worktree step 2.2 made, `<repo>.units/<name>`, until
-// it is removed: empty for none), whether it is done, and when it was made. A slot held by a unit
+// it is removed: empty for none), whether it is done, whether it is only a source (its branch was
+// split into children's branches, PLAN.md milestone 5: it is never merged itself; written only
+// when true), and when it was made. A slot held by a unit
 // names the unit, and the unit names the slot: both are changed at once (take_slot, free_slot).
 // Each repo and unit has an id, one past the last of its kind, never used again.
 //
@@ -62,7 +64,7 @@ namespace store {
     struct SavedSlot { n: u32, path: []u8, unit: u64 = 0, why: []u8 = "", parking: bool = false }
 
     #json_gen::codec
-    struct SavedUnit { id: u64, repo: u64, parent: ?u64, title: []u8, description: []u8 = "", base_branch: []u8, branch: []u8 = "", slot: u32 = 0, stash: bool = false, used: u64 = 0, worktree: []u8 = "", done: bool = false, created: u64 = 0 }
+    struct SavedUnit { id: u64, repo: u64, parent: ?u64, title: []u8, description: []u8 = "", base_branch: []u8, branch: []u8 = "", slot: u32 = 0, stash: bool = false, used: u64 = 0, worktree: []u8 = "", done: bool = false, source_only: ?bool = null, created: u64 = 0 }
 
     // A repo, as callers see it. Its texts are the store's: they last until the next change.
     struct Repo { id: u64, name: []u8, path: []u8, done_rule: []u8, active: u64, ready: u32, most: u32 }
@@ -79,7 +81,7 @@ namespace store {
         id: u64, repo: u64, parent: ?u64,
         title: []u8, description: []u8, base_branch: []u8, branch: []u8,
         slot: u32, stash: bool, used: u64, worktree: []u8,
-        done: bool, created: u64,
+        done: bool, source_only: bool, created: u64,
     }
 
     // A repo, a slot and a unit as the store holds them: their texts in the store's heap, and
@@ -92,7 +94,7 @@ namespace store {
         id: u64, repo: u64, parent: ?u64,
         title: []mut u8, description: []mut u8, base_branch: []mut u8, branch: []mut u8,
         slot: u32 = 0, stash: bool = false, used: u64 = 0, worktree: []mut u8,
-        done: bool, created: u64, gone: bool = false,
+        done: bool, source_only: bool = false, created: u64, gone: bool = false,
     }
 
     // A row of a repo's tree: a unit and how deep it is (0: a unit at the top).
@@ -231,7 +233,7 @@ namespace store {
             }
         }
         for u in saved.units {
-            let unit = UnitRecord{ id = u.id, repo = u.repo, parent = u.parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, branch = no_text{}, slot = u.slot, stash = u.stash, used = u.used, worktree = no_text{}, done = u.done, created = u.created, .. }
+            let unit = UnitRecord{ id = u.id, repo = u.repo, parent = u.parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, branch = no_text{}, slot = u.slot, stash = u.stash, used = u.used, worktree = no_text{}, done = u.done, source_only = u.source_only ifnull false, created = u.created, .. }
             try list::push{ list = &store.units, item = unit }
             let at = list::at{ list = store.units, i = store.units.len - 1 }
             at.title = try copy_text{ heap = store.heap, text = u.title }
@@ -274,7 +276,7 @@ namespace store {
     fn find_unit { store: Store, unit: u64 } -> ?Unit from store {
         let i = find_unit_at{ store, unit } ifnull { return null }
         let u = list::items{ list = store.units }[i]
-        return Unit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, slot = u.slot, stash = u.stash, used = u.used, worktree = u.worktree, done = u.done, created = u.created }
+        return Unit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, slot = u.slot, stash = u.stash, used = u.used, worktree = u.worktree, done = u.done, source_only = u.source_only, created = u.created }
     }
 
     fn see_repo { r: RepoRecord } -> Repo from r {
@@ -710,6 +712,19 @@ namespace store {
         }
     }
 
+    // The unit marked a source only (its branch split into its children's) or not.
+    fn set_source_only { mut fs: Fs, mut store: Store, unit: u64, on: bool } -> ! {
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let items = list::items{ list = store.units }
+        let old = items[i].source_only
+        if old == on { return }
+        items[i].source_only = on
+        save{ &fs, store } iferr err{ error } {
+            items[i].source_only = old
+            return error
+        }
+    }
+
     // The unit gone from the store, and its children, and theirs: callers ask the user first, and
     // give their slots back first (one that holds a slot is holds_slot, and nothing goes).
     fn delete_unit { mut fs: Fs, mut store: Store, unit: u64 } -> ! {
@@ -854,7 +869,7 @@ namespace store {
         let mut nu: usize = 0
         for u in units {
             if u.gone { continue }
-            saved_units[nu] = SavedUnit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, slot = u.slot, stash = u.stash, used = u.used, worktree = u.worktree, done = u.done, created = u.created }
+            saved_units[nu] = SavedUnit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, slot = u.slot, stash = u.stash, used = u.used, worktree = u.worktree, done = u.done, source_only = if u.source_only { true } else { null }, created = u.created }
             nu = nu + 1
         }
         let value = SavedStore{ version = STORE_VERSION, next_repo = store.next_repo, next_unit = store.next_unit, repos = saved_repos[..nr], units = saved_units[..nu] }

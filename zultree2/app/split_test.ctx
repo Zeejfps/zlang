@@ -1,0 +1,132 @@
+// Splitting (tools.ctx's unit_split_first and unit_split_branch, unit_agents.ctx's Split… and a
+// child's Start agent), without a window, on a throwaway git repo beside this file: children made
+// under the caller's unit only, their branches named past the repo's and the units' (a stray
+// branch of git's too), a branch split off that must be there and no unit's, the source-only
+// mark, the refusals; Split…'s message to the unit's agent (started where it has none); Start
+// agent of a child.
+
+use std::{Fs, Mem, Proc, Test, fs, heap, list, test, utf8}
+
+namespace split_tests {
+    error no_such
+
+    fn get_lang {} -> l10n::Lang { return l10n::pick_tag{ tag = "en" } }
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    fn run { mut t: Test, mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8 } -> ! {
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir, args, &said }
+        @require(&t, said.code == 0)
+    }
+
+    // A repo on `main` beside this file (`name`), its branches `unit/tests` (no unit's) and
+    // `carve/one`; the store in it: the repo "shop" and its unit 1 "Checkout" (branch
+    // `unit/checkout`), 2 "Tests" under it (`unit/tests-2`). Null, the test skipped, without git.
+    fn make_scene { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, name: []u8 } -> !?zultree2::App {
+        let mut said: slot::Said
+        slot::git{ &proc, &fs, dir = ".", args = ["--version"], &said } iferr {
+            test::skip{ &t, why = "needs git on PATH" }
+            return null
+        }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        let dir = utf8::view{ b }.bytes
+        slot_core_tests::remove_tree{ &fs, &mem, dir }
+        try fs::make_dir{ &fs, path = dir }
+        try run{ &t, &proc, &fs, dir, args = ["init", "-q", "-b", "main"] }
+        try run{ &t, &proc, &fs, dir, args = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"] }
+        try run{ &t, &proc, &fs, dir, args = ["branch", "unit/tests"] }
+        try run{ &t, &proc, &fs, dir, args = ["branch", "carve/one"] }
+        let mut s = try store::load{ &fs, &mem, heap, dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = dir, now = 1 }
+        let a = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Checkout", base_branch = "main", branch = "unit/checkout", worktree = "", now = 1 }
+        _ = try store::add_unit{ &fs, store = &s, repo = r, parent = a, title = "Tests", base_branch = "main", branch = "unit/tests-2", worktree = "", now = 1 }
+        let mut app = zultree2::make_app{ heap, store = s }
+        app.now = 1765900000
+        return app
+    }
+
+    struct Answered { failed: bool, text: []u8 }
+
+    fn call { mut fs: Fs, mut proc: Proc, mut app: zultree2::App, mut b: utf8::Builder(heap::Heap), caller: u64, tool: []u8, arguments: []u8 } -> !Answered from b {
+        utf8::clear{ &b }
+        let failed = try zultree2::handle_tool{ &fs, &proc, &app, caller, tool, arguments, text = &b }
+        return Answered{ failed, text = utf8::view{ b }.bytes }
+    }
+
+    // unit_split_first: children under the caller's unit, each with a branch no branch of the
+    // repo's nor any unit's has, from the caller's base or the one given; no slot; refusals.
+    #test
+    fn splits_first { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_scene{ &t, &proc, &fs, &mem, heap = &h, name = "split_first" } ifnull { return }
+        defer slot_core_tests::remove_tree{ &fs, &mem, dir = app.store.dir }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        let got = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"children\":[{\"title\":\"Tests\",\"description\":\"Cover the retry.\"},{\"title\":\"Docs\",\"base\":\"unit/checkout\"}]}" }
+        @expect(&t, not got.failed)
+        @expect(&t, contains{ text = got.text, part = "{\"id\":3,\"title\":\"Tests\",\"branch\":\"unit/tests-3\",\"base\":\"main\"}" })
+        @expect(&t, contains{ text = got.text, part = "{\"id\":4,\"title\":\"Docs\",\"branch\":\"unit/docs\",\"base\":\"unit/checkout\"}" })
+        let three = store::find_unit{ store = app.store, unit = 3 } ifnull { return no_such }
+        @expect(&t, three.parent == 1 and three.slot == 0 and three.worktree.len == 0 and three.description == "Cover the retry.")
+        // Refused: no children, a child with no title, arguments of another shape.
+        @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"children\":[]}" }).failed)
+        @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"children\":[{\"title\":\"  \"}]}" }).failed)
+        @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"kids\":1}" }).failed)
+        @expect(&t, store::find_unit{ store = app.store, unit = 5 } == null)
+    }
+
+    // unit_split_branch: a child of a branch the repo has and no unit has; the caller's unit a
+    // source only from then on; a branch that isn't there, or a unit's, refused.
+    #test
+    fn splits_a_branch { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_scene{ &t, &proc, &fs, &mem, heap = &h, name = "split_branch" } ifnull { return }
+        defer slot_core_tests::remove_tree{ &fs, &mem, dir = app.store.dir }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        let missing = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_branch", arguments = "{\"title\":\"One\",\"branch\":\"carve/two\",\"base\":\"main\"}" }
+        @expect(&t, missing.failed and contains{ text = missing.text, part = "has no branch carve/two" })
+        let claimed = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_branch", arguments = "{\"title\":\"One\",\"branch\":\"unit/tests-2\",\"base\":\"main\"}" }
+        @expect(&t, claimed.failed and contains{ text = claimed.text, part = "is unit 2's" })
+        @expect(&t, not (store::find_unit{ store = app.store, unit = 1 } ifnull { return no_such }).source_only)
+        let got = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_branch", arguments = "{\"title\":\"One\",\"description\":\"The first part.\",\"branch\":\"carve/one\",\"base\":\"main\"}" }
+        @expect(&t, not got.failed and contains{ text = got.text, part = "{\"id\":3,\"title\":\"One\",\"branch\":\"carve/one\",\"base\":\"main\",\"source_only\":1}" })
+        let child = store::find_unit{ store = app.store, unit = 3 } ifnull { return no_such }
+        @expect(&t, child.parent == 1 and child.branch == "carve/one" and child.base_branch == "main" and child.slot == 0)
+        @expect(&t, (store::find_unit{ store = app.store, unit = 1 } ifnull { return no_such }).source_only)
+        // The mark is kept: read back.
+        let again = try store::load{ &fs, &mem, heap = &h, dir = app.store.dir }
+        @expect(&t, (store::find_unit{ store = again, unit = 1 } ifnull { return no_such }).source_only)
+        // Now carve/one is unit 3's.
+        @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_branch", arguments = "{\"title\":\"Again\",\"branch\":\"carve/one\",\"base\":\"main\"}" }).failed)
+    }
+
+    // Split…: the unit's agent started with Start agent's defaults where it has none, the split
+    // message sent; Start agent of a child.
+    #test
+    fn asks_to_split_and_starts_a_child { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_scene{ &t, &proc, &fs, &mem, heap = &h, name = "split_ask" } ifnull { return }
+        let dir = app.store.dir
+        defer slot_core_tests::remove_tree{ &fs, &mem, dir }
+        // A unit with a worktree (its own: the repo's folder stands in).
+        try store::set_worktree{ &fs, store = &app.store, unit = 1, branch = "unit/checkout", worktree = dir }
+        let lang = get_lang{}
+        zultree2::ask_split{ &fs, &app, lang, unit = 1 }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        @expect(&t, a.kind == agents::Kind::claude and a.mode == agents::Mode::auto_edit and a.model.len == 0)
+        @require(&t, app.agents.asks.len == 1)
+        let text: []u8 = list::items{ list = app.agents.asks }[0].order.text
+        @expect(&t, contains{ text, part = "split it into child units" } and contains{ text, part = "unit_split_first" } and contains{ text, part = "unit_split_branch" })
+        // A child with no worktree: Start agent makes its agent and asks for its worktree.
+        zultree2::start_default_agent{ &fs, &app, lang, unit = 2 }
+        @expect(&t, zultree2::has_agent{ app, unit = 2 })
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::get_worktree and app.dialog.unit == 2)
+    }
+}

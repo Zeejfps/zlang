@@ -72,19 +72,23 @@ namespace zultree2 {
     // An order of the window's for `unit`'s agent, its text the app's until it is handed over.
     struct AgentAsk { unit: u64, order: Order }
 
-    // What waits for agents to close before it goes on (guard_agents): the unit, and what.
     // What waits for agents to close before it goes on (guard_agents): Mark done, Park or Delete
-    // of `unit`, Remove repo of `repo`, or a Get worktree of `unit` that parks another unit for its
-    // slot (`get_park`, its `launch` after). The agents it waits on are AgentsState's `after_units`.
-    enum AgentThen: u8 { none, done, park, delete, remove_repo, get_park }
-    struct AfterClose { unit: u64 = 0, repo: u64 = 0, then: AgentThen = AgentThen::none, launch: LaunchKind = LaunchKind::none }
+    // of `unit`, Remove repo of `repo`, a Get worktree of `unit` that parks another unit for its
+    // slot (`get_park`, its `launch` after), or an agent's unit_done of a unit under its own
+    // (`tool_done`: no dialog, tools.ctx). Each is an entry of AgentsState's `afters`, by its id;
+    // the agents it waits on are `after_units`' of its id. Entries are kept side by side, never
+    // one in another's place.
+    enum AgentThen: u8 { none, done, park, delete, remove_repo, get_park, tool_done, tool_park }
+    struct AfterClose { id: u32 = 0, unit: u64 = 0, repo: u64 = 0, then: AgentThen = AgentThen::none, launch: LaunchKind = LaunchKind::none }
+    struct AfterUnit { id: u32, unit: u64 }
 
     struct AgentsState {
         all: list::List(UnitAgent, heap::Heap),
         asks: list::List(AgentAsk, heap::Heap),
         starts: list::List(u64, heap::Heap),
-        after: AfterClose = AfterClose{ .. },
-        after_units: list::List(u64, heap::Heap),
+        afters: list::List(AfterClose, heap::Heap),
+        after_units: list::List(AfterUnit, heap::Heap),
+        next_after: u32 = 1,
         // Units their own agents marked done (unit_done), parked once their turns end (tools.ctx).
         park_after: list::List(u64, heap::Heap),
         programs: Programs = Programs{ .. },
@@ -105,7 +109,7 @@ namespace zultree2 {
             all = list::new(UnitAgent){ realloc = heap::alloc, heap }, asks = list::new(AgentAsk){ realloc = heap::alloc, heap },
             starts = list::new(u64){ realloc = heap::alloc, heap }, taken = list::new(u8){ realloc = heap::alloc, heap },
             failure = list::new(u8){ realloc = heap::alloc, heap }, bounced = list::new([]mut u8){ realloc = heap::alloc, heap },
-            after_units = list::new(u64){ realloc = heap::alloc, heap }, park_after = list::new(u64){ realloc = heap::alloc, heap }, ..
+            afters = list::new(AfterClose){ realloc = heap::alloc, heap }, after_units = list::new(AfterUnit){ realloc = heap::alloc, heap }, park_after = list::new(u64){ realloc = heap::alloc, heap }, ..
         }
     }
 
@@ -620,15 +624,26 @@ namespace zultree2 {
                 return false
             }
         }
-        list::clear{ list = &app.agents.after_units }
+        let id = app.agents.next_after
+        let mut closing = false
         for u in units {
             let a = find_unit_agent{ app = &app, unit = u } ifnull { continue }
             if not a.live { continue }
             close_agent{ &app, unit = u }
-            _ = list::push{ list = &app.agents.after_units, item = u } iferr {}
+            _ = list::push{ list = &app.agents.after_units, item = AfterUnit{ id, unit = u } } iferr {}
+            closing = true
         }
-        if app.agents.after_units.len == 0 { return true }
-        app.agents.after = after
+        if not closing { return true }
+        app.agents.next_after = id +% 1
+        let mut entry = after
+        entry.id = id
+        list::push{ list = &app.agents.afters, item = entry } iferr {}
+        return false
+    }
+
+    // Whether an action of `then` waits for agents to close (for `unit`, where it isn't 0).
+    fn has_after { app: App, then: AgentThen, unit: u64 } -> bool {
+        for a in list::items{ list = app.agents.afters } { if a.then == then and (unit == 0 or a.unit == unit) { return true } }
         return false
     }
 
@@ -668,8 +683,9 @@ namespace zultree2 {
     // its agents being closed for it, its confirmation up, or its worktrees being given back. Its
     // agent takes no message then (send_to_agent).
     fn is_release_pending { app: App, unit: u64 } -> bool {
-        if app.agents.after.then != AgentThen::none and app.agents.after.then != AgentThen::get_park {
-            for u in list::items{ list = app.agents.after_units } { if u == unit { return true } }
+        for w in list::items{ list = app.agents.after_units } {
+            if w.unit != unit { continue }
+            for a in list::items{ list = app.agents.afters } { if a.id == w.id and a.then != AgentThen::get_park { return true } }
         }
         let u = store::find_unit{ store = app.store, unit } ifnull { return false }
         if app.dialog.open {
@@ -683,21 +699,50 @@ namespace zultree2 {
         return false
     }
 
-    // An action waiting for agents to close: once none of them has a task, it goes on.
+    // The actions waiting for agents to close: each whose agents have no task any more goes on,
+    // in the order they were asked.
     fn finish_after { mut fs: Fs, mut app: App, lang: l10n::Lang } {
-        let after = app.agents.after
-        if after.then == AgentThen::none { return }
-        for u in list::items{ list = app.agents.after_units } {
-            if let a = find_unit_agent{ app = &app, unit = u } { if a.live { return } }
+        let mut i: usize = 0
+        while i < app.agents.afters.len {
+            let after = list::items{ list = app.agents.afters }[i]
+            let mut waits = false
+            for w in list::items{ list = app.agents.after_units } {
+                if w.id != after.id { continue }
+                if let a = find_unit_agent{ app = &app, unit = w.unit } { if a.live { waits = true } }
+            }
+            if waits {
+                i = i + 1
+                continue
+            }
+            let items = list::items{ list = app.agents.afters }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &app.agents.afters }
+            let mut k: usize = 0
+            while k < app.agents.after_units.len {
+                let us = list::items{ list = app.agents.after_units }
+                if us[k].id != after.id {
+                    k = k + 1
+                    continue
+                }
+                for j in k + 1..us.len { us[j - 1] = us[j] }
+                _ = list::pop{ list = &app.agents.after_units }
+            }
+            go_on_after{ &fs, &app, lang, after }
         }
-        app.agents.after = AfterClose{ .. }
-        list::clear{ list = &app.agents.after_units }
+    }
+
+    fn go_on_after { mut fs: Fs, mut app: App, lang: l10n::Lang, after: AfterClose } {
         match after.then {
             done => { ask_set_done{ &fs, &app, lang, unit = after.unit, done = true } }
             park => { ask_park{ &fs, &app, lang, unit = after.unit } }
             delete => { open_delete_unit{ &app, unit = after.unit } }
             remove_repo => { open_remove_repo{ &app, repo = after.repo } }
             get_park => { start_get{ &fs, &app, lang, unit = after.unit, launch = after.launch, choice = GetChoice::park } }
+            tool_done => { _ = release_quietly{ &fs, &app, lang, unit = after.unit, then = Then::done } }
+            tool_park => {
+                // Parked once git is free (settle_park_after), where it is busy now.
+                if release_quietly{ &fs, &app, lang, unit = after.unit, then = Then::park } == Quiet::busy { _ = list::push{ list = &app.agents.park_after, item = after.unit } iferr {} }
+            }
             none => {}
         }
         app.changes = app.changes + 1
@@ -763,5 +808,29 @@ namespace zultree2 {
     fn has_live_agent { app: App } -> bool {
         for a in list::items{ list = app.agents.all } { if a.live { return true } }
         return false
+    }
+
+    // ---- starting an agent on a child, Split… (PLAN.md milestone 5)
+
+    // `unit`'s agent started as Start agent's defaults have it (Claude, its own model and effort,
+    // Auto-edit), its tab brought forward: a child's Start agent in its parent's tab and the tree.
+    fn start_default_agent { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64 } {
+        if not has_agent{ app, unit } { start_unit_agent{ &fs, &app, lang, unit, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit } }
+        show_unit{ &app, unit }
+        app.composer_focus = unit
+    }
+
+    // Split…: `unit`'s agent (started as start_default_agent's, where it has none) asked to split
+    // the unit into child units. Where the message can't go now (no worktree yet: its dialog is
+    // up), it waits in the composer for Send.
+    fn ask_split { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64 } {
+        if store::find_unit{ store = app.store, unit } == null { return }
+        start_default_agent{ &fs, &app, lang, unit }
+        let text = tr::split_message{ lang }
+        if send_to_agent{ &fs, &app, lang, unit, text } { return }
+        let draft = find_draft{ &fs, &app, unit } ifnull { return }
+        ui::set_edit_text{ edit = &draft.edit, text } iferr { return }
+        draft.dirty = true
+        draft.changed = app.now
     }
 }

@@ -201,6 +201,9 @@ namespace zultree2 {
         let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
         ui::add_text{ &ui, text = get_unit_title{ u, lang }, style = ui::TextStyle{ font = bold, size = t.font_size + 2.0, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         add_state_chip{ &ui, done = u.done }
+        if u.source_only { add_source_chip{ &ui } }
+        // Split…: the agent asked to split the unit (ask_split), an icon whose tooltip says so.
+        if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "split", icon = ui::lucide::git_fork, tip = tr::unit_split_tip{ lang }, enabled = not u.done, .. } } { ask_split{ &fs, &app, lang, unit = u.id } }
         let mark_label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
         if ui::add_button{ &ui, label = mark_label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
             ask_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
@@ -220,6 +223,9 @@ namespace zultree2 {
         let lang = ui.lang
         if ui::add_menu_item{ &ui, label = tr::unit_menu_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = u.id } }
         if ui::add_menu_item{ &ui, label = tr::unit_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_unit{ &app, unit = u.id } }
+        if not has_agent{ app, unit = u.id } and not u.done {
+            if ui::add_menu_item{ &ui, label = tr::unit_menu_start_agent{ lang }, opts = ui::Opts{ id = "start agent", icon = ui::lucide::bot, .. } } { start_default_agent{ &fs, &app, lang, unit = u.id } }
+        }
         if marks {
             let label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
             if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
@@ -420,7 +426,7 @@ namespace zultree2 {
                 left_out = left_out + 1
                 continue
             }
-            show_child_row{ &ui, &app, unit = k }
+            show_child_row{ &ui, &fs, &app, unit = k }
         }
         if left_out > 0 { show_children_hidden{ &ui, &app, unit, count = left_out } }
         ui::end{ &ui, scope = rows }
@@ -459,7 +465,7 @@ namespace zultree2 {
     }
 
     // A child's row: its mark, its title, and for a parent its children done; a click opens it.
-    fn show_child_row { mut ui: ui::Ui, mut app: App, unit: u64 } {
+    fn show_child_row { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
         let t = ui.theme
         let lang = ui.lang
         let c = store::find_unit{ store = app.store, unit } ifnull { return }
@@ -484,10 +490,43 @@ namespace zultree2 {
             let said = ui::take_text{ &ui }
             ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = if counts.done == counts.children { t.success } else { t.text_muted }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
         }
+        // A child with no agent: Start agent, an icon (its defaults, start_default_agent); with
+        // one, the dot of its state.
+        let mut started = false
+        if has_agent{ app, unit } {
+            if let dot = get_state_color{ theme = t, state = get_agent_state{ app, unit } } { add_dot{ &ui, color = dot } }
+        } else if not c.done {
+            let scope = ui::push_key{ &ui, key = unit }
+            started = add_small_icon_button{ &ui, name = "start child agent", icon = ui::lucide::bot, tip = tr::unit_start_agent_tip{ lang } }
+            ui::end{ &ui, scope }
+        }
         ui::add_icon{ &ui, icon = ui::lucide::chevron_right, size = 12.0, color = t.text_disabled }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = row }
         ui::describe{ &ui, id, role = ui::Role::button, label = title, value = 0.0, flags = 0 }
-        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { show_unit{ &app, unit } }
+        if started {
+            start_default_agent{ &fs, &app, lang, unit }
+        } else if it.clicked or (it.focused and ui::take_activation{ &ui, it }) {
+            show_unit{ &app, unit }
+        }
+    }
+
+    // A unit that is a source only (its branch split into its children's, unit_split_branch): a
+    // chip of the info colour, which says so in its tooltip.
+    fn add_source_chip { mut ui: ui::Ui } {
+        let t = ui.theme
+        let lang = ui.lang
+        let high = t.control_height - 6.0
+        let id = ui::make_id{ ui, name = "source only" }
+        let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = high }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 4.0, align_y = ui::Align::center,
+            border = ui::color_sides{ color = ui::mix_color{ a = t.info, b = t.background, amount = 0.5 } }, border_width = ui::inset{ by = t.border_width },
+            radius = ui::round{ radius = high * 0.5 }, ..
+        } }
+        ui::add_icon{ &ui, icon = ui::lucide::git_fork, size = t.font_size * 0.8, color = t.info }
+        ui::add_text{ &ui, text = tr::unit_source_only{ lang }, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = chip }
+        _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::unit_source_only_tip{ lang } }
     }
 }

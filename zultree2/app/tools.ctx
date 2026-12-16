@@ -10,34 +10,67 @@
 //    title (null at the top); its children (id, title, done); and its repo's done rule.
 //  - unit_list: the caller's repo's units as a tree, parents before children: id, title, parent
 //    (null at the top), depth, done, branch.
+//  - unit_split_first: child units under the caller's, each titled, described and from a base
+//    (the caller's unit's base where none is given), each with a branch named as New unit names
+//    one; no worktree (a new unit takes no slot, Decision 9). Their ids and branches.
+//  - unit_split_branch: a child unit of a branch the agent made (one of the repo's, which git is
+//    asked for, and no unit's), against a base it names; the caller's unit is a source only from
+//    then on (store's source_only: shown on its tab and its row; never merged itself).
 //  - unit_done: marks done the caller's own unit (`unit` left out, or its id) or one under it, by
 //    the path Mark done takes in the window: the unit's worktree given back (parked), its agent
 //    closed first. Another unit is refused, and so is one whose agent's turn runs. The caller's
 //    own unit is marked done in the store at once, and its park waits for the caller's turn to
 //    end (`park_after`, settled at each frame): the agent is told to stop working in it.
 //
+// unit_split_first and unit_split_branch ask git (the repo's unit branches; whether a branch is
+// there) on the window's thread: one short query a call, as rare as an agent's split.
+//
 // Every agent is told of them in its brief (write_brief): that it works in zultree on its unit,
 // which, what done means in its repo (the repo's done rule), and when to use each tool.
 
-use std::{Fs, Mem, heap, json, list, sync, utf8}
+use std::{Fs, Mem, Proc, heap, json, list, map, sync, utf8}
 
 namespace zultree2 {
-    const TOOLS: [3]mcp::Tool = [
+    const TOOLS: [5]mcp::Tool = [
         mcp::Tool{ name = "unit_get", description = "Gives your unit of work: its title, description, repo, branches and folder, whether it is done, its parent and its children, and what done means in its repo (the done rule). Use it when you start, and whenever you need to know what the unit is for or what is left.", schema = "{\"type\":\"object\",\"properties\":{}}" },
         mcp::Tool{ name = "unit_list", description = "Lists every unit of your repo as a tree (parents before children), each with its id, title, parent, branch and whether it is done. Use it to see the work around yours, or to find a unit's id.", schema = "{\"type\":\"object\",\"properties\":{}}" },
+        mcp::Tool{ name = "unit_split_first", description = "Splits your unit before any work: makes child units under it, one for each part (one PR each), each with a branch of its own named for its title, from your unit's base branch unless you give another. No worktree is made: a child gets one when work starts in it. Use it when the user asks you to split the unit and the parts aren't done yet. Gives back each child's id and branch.", schema = "{\"type\":\"object\",\"properties\":{\"children\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"base\":{\"type\":\"string\",\"description\":\"The branch it starts from; your unit's base branch when left out.\"}},\"required\":[\"title\"]}}},\"required\":[\"children\"]}" },
+        mcp::Tool{ name = "unit_split_branch", description = "Makes a child unit under yours from a branch you have already made (normally carved out of your own work), with the base branch its changes are against. The branch must exist in the repo and be no unit's yet; no branch is made. Your unit is then a source only: it is never merged itself. Use it when the user asks you to split work you have done into smaller branches, once per branch. Gives back the child's id.", schema = "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"base\":{\"type\":\"string\"}},\"required\":[\"title\",\"branch\",\"base\"]}" },
         mcp::Tool{ name = "unit_done", description = "Marks a unit done: your own unit (leave `unit` out), or one under it by its id. Use it only when the repo's done rule holds for that unit, or when the user tells you to. Its worktree is given back: marking your own unit done ends your work in it, so stop working in its folder after.", schema = "{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"integer\",\"description\":\"The unit's id; leave it out for your own unit.\"}}}" },
     ]
 
     error no_such_unit
 
-    // Answers every call waiting in `tools` (the MCP server's hub), on the window's thread.
-    fn answer_tool_calls { mut fs: Fs, mut app: App, mut tools: sync::Guarded(mcp::Hub), mut mem: Mem } -> usize {
-        return mcp::answer_calls{ hub = &tools, &mem, handle = handle_tool{ &fs, &app, _ } }
+    // The most calls a frame or a tick answers; the rest wait for the next (one comes at once:
+    // the server's wake).
+    const TOOL_CALLS_MOST: usize = 4
+
+    // Answers the calls waiting in `tools` (the MCP server's hub), on the window's thread, at most
+    // TOOL_CALLS_MOST. How many.
+    fn answer_tool_calls { mut fs: Fs, mut proc: Proc, mut app: App, mut tools: sync::Guarded(mcp::Hub), mut mem: Mem } -> usize {
+        let mut h = heap::new{ &mem }
+        let mut n: usize = 0
+        while n < TOOL_CALLS_MOST {
+            let took = sync::with{ guarded = &tools, run = mcp::take_call{ heap = &h, _ } } iferr { break }
+            let call = took ifnull { break }
+            let mut text = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let failed = handle_tool{ &fs, &proc, &app, caller = call.caller, tool = call.tool, arguments = call.arguments, &text } iferr err{ error } {
+                utf8::clear{ b = &text }
+                utf8::push_fmt{ b = &text, text = @fmt("the tool couldn't run: {}", error) } iferr {}
+                true
+            }
+            _ = sync::with{ guarded = &tools, run = mcp::answer{ id = call.id, text = utf8::view{ b = text }.bytes, failed, _ } }
+            utf8::free{ b = &text }
+            mcp::free_call{ &mem, call }
+            n = n + 1
+        }
+        if n == TOOL_CALLS_MOST and sync::with{ guarded = &tools, run = mcp::has_call{ _ } } { app.changes = app.changes + 1 }
+        return n
     }
 
     // One call: `caller` (a unit) called `tool` with `arguments` (JSON); its answer's text into
     // `text`. Whether it failed.
-    fn handle_tool { mut fs: Fs, mut app: App, caller: u64, tool: []u8, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool {
+    fn handle_tool { mut fs: Fs, mut proc: Proc, mut app: App, caller: u64, tool: []u8, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool {
         let lang = l10n::pick_tag{ tag = "en" }
         if store::find_unit{ store = app.store, unit = caller } == null {
             try utf8::push_fmt{ b = &text, text = @fmt("your unit ({}) is no longer in zultree", caller) }
@@ -52,6 +85,8 @@ namespace zultree2 {
             return false
         }
         if tool == "unit_done" { return try do_unit_done{ &fs, &app, lang, caller, arguments, &text } }
+        if tool == "unit_split_first" { return try do_split_first{ &fs, &proc, &app, lang, caller, arguments, &text } }
+        if tool == "unit_split_branch" { return try do_split_branch{ &fs, &proc, &app, lang, caller, arguments, &text } }
         try utf8::push_fmt{ b = &text, text = @fmt("no tool {}", tool) }
         return true
     }
@@ -107,34 +142,105 @@ namespace zultree2 {
         try write_json_text{ &text, writer }
     }
 
+    // No place (write_unit_list).
+    const NONE: usize = 18446744073709551615
+
+    // unit_list's answer: the repo's tree built in one pass over the store's units (each unit's
+    // children found by an index made once), parents before children, in the order they were made.
     fn write_unit_list { app: App, unit: u64, mut text: utf8::Builder(heap::Heap) } -> ! {
         let u = store::find_unit{ store = app.store, unit } ifnull { return no_such_unit }
         let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return no_such_unit }
-        let mut rows = list::new(store::Row){ realloc = heap::alloc, heap = app.heap }
-        defer list::free{ list = &rows }
-        try store::list_tree{ store = app.store, repo = u.repo, &rows }
+        let units = list::items{ list = app.store.units }
+        // Each unit of the repo by its place in `units`; its first child and next sibling.
+        let mut at = map::make(u64, usize){ realloc = heap::alloc, heap = app.heap }
+        defer map::free{ m = &at }
+        let mut first = list::new(usize){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &first }
+        let mut next = list::new(usize){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &next }
+        let mut last = list::new(usize){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &last }
+        let mut tops = list::new(usize){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &tops }
+        for x at i in units {
+            try list::push{ list = &first, item = NONE }
+            try list::push{ list = &next, item = NONE }
+            try list::push{ list = &last, item = NONE }
+            if x.gone or x.repo != u.repo { continue }
+            try map::put{ m = &at, key = x.id, value = i }
+            let p = if let pid = x.parent { map::get{ m = at, key = pid } } else { null }
+            if let pi = p {
+                let l = list::items{ list = last }[pi]
+                if l == NONE { list::items{ list = first }[pi] = i } else { list::items{ list = next }[l] = i }
+                list::items{ list = last }[pi] = i
+            } else {
+                try list::push{ list = &tops, item = i }
+            }
+        }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = app.heap }
         defer json::free{ &writer }
         try json::begin_object{ &writer }
         try write_field_text{ &writer, key = "repo", s = r.name }
         try json::write_key{ &writer, key = "units" }
         try json::begin_array{ &writer }
-        for row in list::items{ list = rows } {
-            let c = store::find_unit{ store = app.store, unit = row.unit } ifnull { continue }
+        // Depth first: a stack of (place, depth), each top in its order.
+        let mut stack = list::new(usize){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &stack }
+        let tl = list::items{ list = tops }
+        let mut k = tl.len
+        while k > 0 {
+            k = k - 1
+            try list::push{ list = &stack, item = tl[k] }
+            try list::push{ list = &stack, item = 0 }
+        }
+        while stack.len > 0 {
+            let depth = list::pop{ list = &stack } ifnull 0
+            let i = list::pop{ list = &stack } ifnull 0
+            let c = units[i]
             try json::begin_object{ &writer }
             try write_field_u64{ &writer, key = "id", n = c.id }
             try write_field_text{ &writer, key = "title", s = c.title }
             try json::write_key{ &writer, key = "parent" }
             if let p = c.parent { try json::write_u64{ &writer, n = p } } else { try json::write_null{ &writer } }
-            try write_field_u64{ &writer, key = "depth", n = @as(u64, row.depth) }
+            try write_field_u64{ &writer, key = "depth", n = @as(u64, depth) }
             try json::write_key{ &writer, key = "done" }
             try json::write_bool{ &writer, value = c.done }
             try write_field_text{ &writer, key = "branch", s = c.branch }
             try json::end_object{ &writer }
+            // Its children, the first on top.
+            let mut kids = list::new(usize){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &kids }
+            let mut ch = list::items{ list = first }[i]
+            while ch != NONE {
+                try list::push{ list = &kids, item = ch }
+                ch = list::items{ list = next }[ch]
+            }
+            let ks = list::items{ list = kids }
+            let mut j = ks.len
+            while j > 0 {
+                j = j - 1
+                try list::push{ list = &stack, item = ks[j] }
+                try list::push{ list = &stack, item = depth + 1 }
+            }
         }
         try json::end_array{ &writer }
         try json::end_object{ &writer }
         try write_json_text{ &text, writer }
+    }
+
+    // A park `unit`'s own agent's unit_done left for the end of its turn, dropped (the unit was
+    // marked open again).
+    fn drop_park_after { mut app: App, unit: u64 } {
+        let mut i: usize = 0
+        while i < app.agents.park_after.len {
+            let items = list::items{ list = app.agents.park_after }
+            if items[i] != unit {
+                i = i + 1
+                continue
+            }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &app.agents.park_after }
+        }
     }
 
     fn write_field_text { mut writer: json::Writer(heap::Heap), key: []u8, s: []u8 } -> ! {
@@ -196,7 +302,10 @@ namespace zultree2 {
                 try utf8::push_fmt{ b = &text, text = @fmt("unit {} couldn't be marked done: the store couldn't be written", unit) }
                 return true
             }
-            if find_target{ u } != null {
+            let legacy = u.slot == 0 and u.worktree.len > 0
+            if legacy {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {} is marked done. Its worktree is one of its own (made before pools), which the user gives back in zultree: stop working in it.", unit) }
+            } else if find_target{ u } != null {
                 _ = list::push{ list = &app.agents.park_after, item = unit } iferr {}
                 try utf8::push_fmt{ b = &text, text = @fmt("unit {} is marked done. Its worktree is given back when this turn ends: stop working in it, and end your turn.", unit) }
             } else {
@@ -204,43 +313,82 @@ namespace zultree2 {
             }
             return false
         }
-        // A unit under the caller's: as Mark done in the window, but never with a dialog of its
-        // agent's turn.
+        // A unit under the caller's: as Mark done in the window, but with no dialog (the agent's
+        // request; a slot's changes are kept at its hidden ref, so nothing is asked).
         if is_agent_working{ app, unit } {
             try utf8::push_fmt{ b = &text, text = @fmt("unit {}'s own agent is in the middle of a turn: it can't be marked done now", unit) }
             return true
         }
-        ask_set_done{ &fs, &app, lang, unit, done = true }
-        let now = store::find_unit{ store = app.store, unit } ifnull { return no_such_unit }
-        if now.done {
-            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is marked done.", unit) }
+        let one: [1]u64 = [unit]
+        if not guard_units{ &app, units = one[..], after = AfterClose{ unit, then = AgentThen::tool_done, .. }, dialog = false } {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is being marked done: its own agent is closed first, then its worktree given back.", unit) }
             return false
         }
-        let releasing = app.work.op == Op::release and app.work.unit == unit
-        let closing = app.agents.after.then == AgentThen::done and app.agents.after.unit == unit
-        if releasing or closing {
-            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is being marked done: its worktree is given back first.", unit) }
-            return false
+        match release_quietly{ &fs, &app, lang, unit, then = Then::done } {
+            done => { try utf8::push_fmt{ b = &text, text = @fmt("unit {} is marked done.", unit) } }
+            releasing => { try utf8::push_fmt{ b = &text, text = @fmt("unit {} is being marked done: its worktree is given back first.", unit) } }
+            busy => {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {} couldn't be marked done now: git is busy with another unit. Try again in a moment.", unit) }
+                return true
+            }
+            legacy => {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {} has a worktree of its own (made before pools), which may hold changes: the user must mark it done in zultree.", unit) }
+                return true
+            }
+            failed => {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {} couldn't be marked done: the store couldn't be written", unit) }
+                return true
+            }
         }
-        try utf8::push_fmt{ b = &text, text = @fmt("unit {} couldn't be marked done now (git is busy with another unit): try again in a moment", unit) }
-        return true
+        return false
+    }
+
+    // How a release with no dialog came out (release_quietly): the unit marked done (or parked)
+    // at once, its worktree being given back, refused while git works for another unit, refused
+    // for a legacy worktree (its changes need the user's word), or the store couldn't be written.
+    enum Quiet: u8 { done, releasing, busy, legacy, failed }
+
+    // `unit` marked done or parked (`then`) as the window's dialogs do it, but with none: a dialog
+    // the user has up is never touched (its operation's `opened` is no dialog's).
+    fn release_quietly { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, then: Then } -> Quiet {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return Quiet::failed }
+        let mut targets = list::new(Target){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &targets }
+        list_targets{ app, unit, then, into = &targets }
+        if targets.len == 0 {
+            if then == Then::park { return Quiet::done }
+            if u.done { return Quiet::done }
+            return if do_set_done{ &fs, &app, lang, unit, done = true } { Quiet::done } else { Quiet::failed }
+        }
+        for t in list::items{ list = targets } { if not t.pool { return Quiet::legacy } }
+        if is_git_busy{ app } { return Quiet::busy }
+        _ = start_release{ &fs, &app, lang, unit, then }
+        if app.work.op != Op::release or app.work.unit != unit or app.work.then != then { return Quiet::busy }
+        app.work.opened = app.dialog.opened +% 2147483648
+        return Quiet::releasing
     }
 
     // At the main window's frame: each unit an agent marked done itself whose worktree waits to be
-    // given back, parked once its agent's turn has ended (ask_park: the agent closed first).
+    // given back, parked with no dialog once its agent's turn has ended (its agent closed first);
+    // while git works for another unit, at a later frame. One marked open again since is dropped
+    // (do_set_done).
     fn settle_park_after { mut fs: Fs, mut app: App, lang: l10n::Lang } {
         let mut i: usize = 0
         while i < app.agents.park_after.len {
             let unit = list::items{ list = app.agents.park_after }[i]
-            let gone = if let x = store::find_unit{ store = app.store, unit } { find_target{ u = x } == null } else { true }
-            if not gone and (is_agent_working{ app, unit } or is_git_busy{ app } or app.dialog.open or app.agents.after.then != AgentThen::none) {
+            let gone = if let x = store::find_unit{ store = app.store, unit } { find_target{ u = x } == null or not x.done } else { true }
+            if not gone and (is_agent_working{ app, unit } or is_git_busy{ app } or has_after{ app, then = AgentThen::tool_park, unit }) {
                 i = i + 1
                 continue
             }
             let items = list::items{ list = app.agents.park_after }
             for k in i + 1..items.len { items[k - 1] = items[k] }
             _ = list::pop{ list = &app.agents.park_after }
-            if not gone { ask_park{ &fs, &app, lang, unit } }
+            if gone { continue }
+            let one: [1]u64 = [unit]
+            if guard_units{ &app, units = one[..], after = AfterClose{ unit, then = AgentThen::tool_park, .. }, dialog = false } {
+                _ = release_quietly{ &fs, &app, lang, unit, then = Then::park }
+            }
         }
     }
 
@@ -258,6 +406,136 @@ namespace zultree2 {
         } else {
             try utf8::push_fmt{ b = &text, text = @fmt("{} has no done rule: a unit is done when the user says so.\n\n", r.name) }
         }
-        try utf8::push_fmt{ b = &text, text = @fmt("zultree's tools: unit_get (your unit, its parent and children, and the done rule), unit_list (your repo's units), unit_done (marks your unit, or one under it, done: only when the done rule holds or the user tells you to; marking your own unit done ends your work in its folder).\n") }
+        try utf8::push_fmt{ b = &text, text = @fmt("zultree's tools: unit_get (your unit, its parent and children, and the done rule), unit_list (your repo's units), unit_done (marks your unit, or one under it, done: only when the done rule holds or the user tells you to; marking your own unit done ends your work in its folder), unit_split_first (splits your unit into child units before the work, one PR each) and unit_split_branch (makes a child unit of a branch you carved out of your work). Split only when the user asks you to.\n") }
+    }
+
+    // ---- splitting (PLAN.md milestone 5)
+
+    // unit_split_first's and unit_split_branch's arguments.
+    #json_gen::codec
+    struct SplitFirst { children: []SplitChild }
+    #json_gen::codec
+    struct SplitChild { title: []u8, description: []u8 = "", base: ?[]u8 }
+    #json_gen::codec
+    struct SplitBranch { title: []u8, description: []u8 = "", branch: []u8, base: []u8 }
+
+    // The most children one unit_split_first makes.
+    const SPLIT_MOST: usize = 50
+
+    // unit_split_first (the header): each child a unit under the caller's, its branch
+    // `unit/<name>` picked as New unit picks it (not a branch of the repo's, nor a unit's, nor a
+    // folder there: the repo's unit branches listed by git once), made by none until it takes a
+    // slot. Whether it failed.
+    fn do_split_first { mut fs: Fs, mut proc: Proc, mut app: App, lang: l10n::Lang, caller: u64, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool {
+        let u = store::find_unit{ store = app.store, unit = caller } ifnull { return no_such_unit }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return no_such_unit }
+        let mut scratch = std::arena::new{ buf = get_line_scratch{ &app } ifnull { return std::alloc::out_of_memory } }
+        let mut reader = json::Reader{ input = arguments, .. }
+        let asked = read_split_first{ &reader, heap = &scratch, realloc = std::arena::alloc } iferr {
+            try utf8::push_fmt{ b = &text, text = @fmt("give `children`: a list of objects, each with a `title`, and a `description` and a `base` branch if you like") }
+            return true
+        }
+        if asked.children.len == 0 or asked.children.len > SPLIT_MOST {
+            try utf8::push_fmt{ b = &text, text = @fmt("give from 1 to {} children", SPLIT_MOST) }
+            return true
+        }
+        for c in asked.children {
+            if trim{ text = c.title }.len == 0 {
+                try utf8::push_fmt{ b = &text, text = @fmt("every child needs a title") }
+                return true
+            }
+        }
+        // The repo's unit branches, as git has them now.
+        let mut taken = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &taken }
+        let mut said = zgit::Said{ .. }
+        zgit::list_branches{ &proc, &fs, repo = r.path, prefix = UNIT_PREFIX, into = &taken, &said } iferr err{ error } {
+            try utf8::push_fmt{ b = &text, text = @fmt("git couldn't list the repo's branches: {}", error) }
+            return true
+        }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = app.heap }
+        defer json::free{ &writer }
+        try json::begin_array{ &writer }
+        for c in asked.children {
+            let base = if let b = c.base { trim{ text = b } } else { u.base_branch }
+            let base_used = if base.len > 0 { base } else { u.base_branch }
+            let mut bb: [TITLE_MOST]u8
+            let title = trim{ text = c.title }
+            let branch = pick_unit_branch{ &fs, store = app.store, repo = r.id, repo_path = r.path, title, taken = list::items{ list = taken }, into = bb[..] }
+            let id = store::add_unit{ &fs, store = &app.store, repo = r.id, parent = caller, title, base_branch = base_used, branch, worktree = "", now = app.now } iferr err{ error } {
+                try utf8::push_fmt{ b = &text, text = @fmt("the unit {} couldn't be made: {}", title, error) }
+                return true
+            }
+            if c.description.len > 0 { store::set_description{ &fs, store = &app.store, unit = id, description = c.description } iferr {} }
+            try json::begin_object{ &writer }
+            try write_field_u64{ &writer, key = "id", n = id }
+            try write_field_text{ &writer, key = "title", s = title }
+            try write_field_text{ &writer, key = "branch", s = branch }
+            try write_field_text{ &writer, key = "base", s = base_used }
+            try json::end_object{ &writer }
+        }
+        try json::end_array{ &writer }
+        touch_unit_repo{ &fs, &app, lang, repo = r.id }
+        reveal_new_unit{ &app, repo = r.id, parent = caller }
+        app.changes = app.changes + 1
+        try write_json_text{ &text, writer }
+        return false
+    }
+
+    // unit_split_branch (the header): the child takes `branch`, which must be a branch of the repo
+    // (git asked) and no unit's; the caller's unit is a source only from then on. Whether it
+    // failed.
+    fn do_split_branch { mut fs: Fs, mut proc: Proc, mut app: App, lang: l10n::Lang, caller: u64, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool {
+        let u = store::find_unit{ store = app.store, unit = caller } ifnull { return no_such_unit }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return no_such_unit }
+        let mut scratch = std::arena::new{ buf = get_line_scratch{ &app } ifnull { return std::alloc::out_of_memory } }
+        let mut reader = json::Reader{ input = arguments, .. }
+        let asked = read_split_branch{ &reader, heap = &scratch, realloc = std::arena::alloc } iferr {
+            try utf8::push_fmt{ b = &text, text = @fmt("give a `title`, the `branch` you made and the `base` branch it is against (and a `description` if you like)") }
+            return true
+        }
+        let title = trim{ text = asked.title }
+        let branch = trim{ text = asked.branch }
+        let base = trim{ text = asked.base }
+        if title.len == 0 or branch.len == 0 or base.len == 0 {
+            try utf8::push_fmt{ b = &text, text = @fmt("`title`, `branch` and `base` may not be empty") }
+            return true
+        }
+        for x in list::items{ list = app.store.units } {
+            if x.gone or x.repo != u.repo or x.branch.len == 0 { continue }
+            if do_branches_collide{ a = x.branch, b = branch } {
+                try utf8::push_fmt{ b = &text, text = @fmt("the branch {} is unit {}'s ({}): give a branch no unit has", branch, x.id, x.title) }
+                return true
+            }
+        }
+        let mut said = zgit::Said{ .. }
+        let there = zgit::has_branch{ &proc, &fs, repo = r.path, branch, &said } iferr err{ error } {
+            try utf8::push_fmt{ b = &text, text = @fmt("git couldn't look for the branch {}: {}", branch, error) }
+            return true
+        }
+        if not there {
+            try utf8::push_fmt{ b = &text, text = @fmt("the repo has no branch {}: make it first (git branch), then call this again", branch) }
+            return true
+        }
+        let id = store::add_unit{ &fs, store = &app.store, repo = r.id, parent = caller, title, base_branch = base, branch, worktree = "", now = app.now } iferr err{ error } {
+            try utf8::push_fmt{ b = &text, text = @fmt("the unit couldn't be made: {}", error) }
+            return true
+        }
+        if asked.description.len > 0 { store::set_description{ &fs, store = &app.store, unit = id, description = asked.description } iferr {} }
+        store::set_source_only{ &fs, store = &app.store, unit = caller, on = true } iferr {}
+        touch_unit_repo{ &fs, &app, lang, repo = r.id }
+        reveal_new_unit{ &app, repo = r.id, parent = caller }
+        app.changes = app.changes + 1
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = app.heap }
+        defer json::free{ &writer }
+        try json::begin_object{ &writer }
+        try write_field_u64{ &writer, key = "id", n = id }
+        try write_field_text{ &writer, key = "title", s = title }
+        try write_field_text{ &writer, key = "branch", s = branch }
+        try write_field_text{ &writer, key = "base", s = base }
+        try write_field_u64{ &writer, key = "source_only", n = caller }
+        try json::end_object{ &writer }
+        try write_json_text{ &text, writer }
+        return false
     }
 }

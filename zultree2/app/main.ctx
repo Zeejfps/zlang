@@ -347,7 +347,7 @@ fn take_turn {
             give_git_job{ &shell, &mailbox, &fs }
             if take_agent_results{ &shell, &hub, &tools } { changed = true }
             // The zultree tools' calls answered (tools.ctx).
-            if zultree2::answer_tool_calls{ &fs, app = &shell.app, &tools, &mem } > 0 { changed = true }
+            if zultree2::answer_tool_calls{ &fs, &proc, app = &shell.app, &tools, &mem } > 0 { changed = true }
             give_agent_work{ &shell, &hub, &tools }
             if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layout, main = ui } {
                 zultree2::settle_unit_groups{ layout = &shell.app.layout }
@@ -378,7 +378,7 @@ fn take_turn {
                 ask_browse_folder{ &shell, &desk, &sdl, &fs, window, lang = shell.lang }
             }
             give_git_job{ &shell, &mailbox, &fs }
-            _ = zultree2::answer_tool_calls{ &fs, app = &shell.app, &tools, &mem }
+            _ = zultree2::answer_tool_calls{ &fs, &proc, app = &shell.app, &tools, &mem }
             give_agent_work{ &shell, &hub, &tools }
             take_launch{ &shell, &sdl, &proc }
             // A link an agent wrote, clicked (transcript.ctx: web and mail addresses only).

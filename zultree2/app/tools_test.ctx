@@ -5,7 +5,7 @@
 // 127.0.0.1, a client's tools/call answered by the app's own path (answer_tool_calls). Each test's
 // store is a folder beside this file, made and removed by it.
 
-use std::{Fs, Mem, Net, Test, Threads, fixed, fs, heap, http, net, random, slice, sync, task, test, utf8}
+use std::{Fs, Mem, Net, Proc, Test, Threads, fixed, fs, heap, http, net, random, slice, sync, task, test, utf8}
 
 namespace tools_tests {
     const SECOND: u64 = 1000000000
@@ -30,14 +30,17 @@ namespace tools_tests {
     }
 
     // A store in `dir`: the repo "shop" (its done rule "the PR is merged"), and its units: 1
-    // "Checkout" at the top, 2 "Retry" under it (its own worktree `dir`), 3 "Tests" under 2,
+    // "Checkout" at the top, 2 "Retry" under it (in slot 1 of the pool), 3 "Tests" under 2,
     // 4 "Search" at the top.
     fn make_scene { mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, dir: []u8 } -> !zultree2::App {
         let mut s = try store::load{ &fs, &mem, heap, dir }
         let r = try store::add_repo{ &fs, store = &s, name = "shop", path = dir, now = 1 }
         try store::set_done_rule{ &fs, store = &s, repo = r, rule = "the PR is merged" }
         let a = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Checkout", base_branch = "main", branch = "unit/checkout", worktree = "", now = 1 }
-        let b = try store::add_unit{ &fs, store = &s, repo = r, parent = a, title = "Retry", base_branch = "main", branch = "unit/retry", worktree = dir, now = 1 }
+        let b = try store::add_unit{ &fs, store = &s, repo = r, parent = a, title = "Retry", base_branch = "main", branch = "unit/retry", worktree = "", now = 1 }
+        let mut sb: [4096]u8
+        try store::add_slot{ &fs, store = &s, repo = r, n = 1, path = try store::join_path{ into = sb[..], dir, name = "slot1" }, why = "" }
+        try store::take_slot{ &fs, store = &s, unit = b, n = 1, stash = false, now = 1 }
         _ = try store::add_unit{ &fs, store = &s, repo = r, parent = b, title = "Tests", base_branch = "main", branch = "", worktree = "", now = 1 }
         _ = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Search", base_branch = "main", branch = "", worktree = "", now = 1 }
         let mut app = zultree2::make_app{ heap, store = s }
@@ -48,29 +51,29 @@ namespace tools_tests {
     // A call of `tool` by `caller` with `arguments`: its answer, and whether it failed.
     struct Answered { failed: bool, text: []u8 }
 
-    fn call { mut fs: Fs, mut app: zultree2::App, mut b: utf8::Builder(heap::Heap), caller: u64, tool: []u8, arguments: []u8 } -> !Answered from b {
+    fn call { mut fs: Fs, mut proc: Proc, mut app: zultree2::App, mut b: utf8::Builder(heap::Heap), caller: u64, tool: []u8, arguments: []u8 } -> !Answered from b {
         utf8::clear{ &b }
-        let failed = try zultree2::handle_tool{ &fs, &app, caller, tool, arguments, text = &b }
+        let failed = try zultree2::handle_tool{ &fs, &proc, &app, caller, tool, arguments, text = &b }
         return Answered{ failed, text = utf8::view{ b }.bytes }
     }
 
     // unit_get: the caller's unit, its parent, its children and the done rule; unit_list: the
     // repo's units as a tree.
     #test
-    fn answers_unit_get_and_unit_list { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+    fn answers_unit_get_and_unit_list { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_get" }
         defer zultree2::remove_tree{ &fs, heap = &h, dir }
         let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ &b }
-        let got = try call{ &fs, &app, &b, caller = 2, tool = "unit_get", arguments = "{}" }
+        let got = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_get", arguments = "{}" }
         @expect(&t, not got.failed)
         @expect(&t, contains{ text = got.text, part = "{\"id\":2,\"title\":\"Retry\",\"description\":\"\",\"repo\":\"shop\",\"base_branch\":\"main\",\"branch\":\"unit/retry\",\"folder\":\"" })
         @expect(&t, contains{ text = got.text, part = "\"done\":false,\"parent\":{\"id\":1,\"title\":\"Checkout\"},\"children\":[{\"id\":3,\"title\":\"Tests\",\"done\":false}],\"done_rule\":\"the PR is merged\"}" })
-        let top = try call{ &fs, &app, &b, caller = 4, tool = "unit_get", arguments = "{}" }
+        let top = try call{ &fs, &proc, &app, &b, caller = 4, tool = "unit_get", arguments = "{}" }
         @expect(&t, contains{ text = top.text, part = "\"parent\":null,\"children\":[]" })
-        let all = try call{ &fs, &app, &b, caller = 3, tool = "unit_list", arguments = "{}" }
+        let all = try call{ &fs, &proc, &app, &b, caller = 3, tool = "unit_list", arguments = "{}" }
         @expect(&t, not all.failed)
         @expect(&t, contains{ text = all.text, part = "{\"repo\":\"shop\",\"units\":[{\"id\":1,\"title\":\"Checkout\",\"parent\":null,\"depth\":0,\"done\":false,\"branch\":\"unit/checkout\"},{\"id\":2,\"title\":\"Retry\",\"parent\":1,\"depth\":1," })
         @expect(&t, contains{ text = all.text, part = "{\"id\":3,\"title\":\"Tests\",\"parent\":2,\"depth\":2," })
@@ -80,7 +83,7 @@ namespace tools_tests {
     // unit_done: a unit not under the caller's refused; one under it done; the caller's own
     // done at once, its worktree's park waiting for its turn to end; then parked.
     #test
-    fn marks_units_done { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+    fn marks_units_done { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_done" }
         defer zultree2::remove_tree{ &fs, heap = &h, dir }
@@ -88,12 +91,12 @@ namespace tools_tests {
         let lang = get_lang{}
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ &b }
-        let other = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":1}" }
+        let other = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":1}" }
         @expect(&t, other.failed and contains{ text = other.text, part = "isn't yours" })
         @expect(&t, not (store::find_unit{ store = app.store, unit = 1 } ifnull { return no_such }).done)
-        let bad = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":\"x\"}" }
+        let bad = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":\"x\"}" }
         @expect(&t, bad.failed)
-        let child = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":3}" }
+        let child = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":3}" }
         @expect(&t, not child.failed and contains{ text = child.text, part = "unit 3 is marked done" })
         @expect(&t, (store::find_unit{ store = app.store, unit = 3 } ifnull { return no_such }).done)
         // Its own, while its turn runs: done now, the park after.
@@ -102,21 +105,21 @@ namespace tools_tests {
         a.live = true
         try talk::apply_event{ tr = &a.tr, time = 1, event = agents::Event::user_text{ text = "finish" } }
         try talk::apply_event{ tr = &a.tr, time = 2, event = agents::Event::turn_started{ turn = 1 } }
-        let own = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{}" }
+        let own = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{}" }
         @expect(&t, not own.failed and contains{ text = own.text, part = "given back when this turn ends" })
         @expect(&t, (store::find_unit{ store = app.store, unit = 2 } ifnull { return no_such }).done)
         @expect(&t, app.agents.park_after.len == 1)
         zultree2::settle_park_after{ &fs, &app, lang }
         @expect(&t, app.agents.park_after.len == 1 and not app.dialog.open)
-        // The turn ends: the agent is closed first, then the worktree parked.
+        // The turn ends: the agent is closed first, then the slot parked, with no dialog.
         try talk::apply_event{ tr = &a.tr, time = 3, event = agents::Event::turn_ended{ turn = 1, end = agents::TurnEnd::done, usage = agents::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
         a.status = agents::Status::idle
         zultree2::settle_park_after{ &fs, &app, lang }
-        @expect(&t, app.agents.park_after.len == 0 and app.agents.after.then == zultree2::AgentThen::park)
+        @expect(&t, app.agents.park_after.len == 0 and zultree2::has_after{ app, then = zultree2::AgentThen::tool_park, unit = 2 })
         a.live = false
         zultree2::finish_after{ &fs, &app, lang }
-        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::park)
-        let again = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":2}" }
+        @expect(&t, not app.dialog.open and app.work.op == zultree2::Op::release and app.work.then == zultree2::Then::park and app.work.unit == 2)
+        let again = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":2}" }
         @expect(&t, not again.failed and contains{ text = again.text, part = "done already" })
     }
 
@@ -241,7 +244,7 @@ namespace tools_tests {
     // The server on a free port; a client's unit_get, by unit 2's token, answered by the app's own
     // path on this thread: unit 2's unit, in the tool's result.
     #test
-    fn answers_a_call_over_http { mut t: Test, mut fs: Fs, mut mem: Mem, mut net: Net, mut threads: Threads } -> ! {
+    fn answers_a_call_over_http { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem, mut net: Net, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_http" }
         defer zultree2::remove_tree{ &fs, heap = &h, dir }
@@ -260,7 +263,7 @@ namespace tools_tests {
         let mut rounds: u32 = 0
         let mut answered: usize = 0
         while rounds < 3000 {
-            answered = answered + zultree2::answer_tool_calls{ &fs, &app, &tools, &mem }
+            answered = answered + zultree2::answer_tool_calls{ &fs, &proc, &app, &tools, &mem }
             if task::wait_for{ &threads, task = &client, nanoseconds = SECOND / 100 } { break }
             rounds = rounds + 1
         }
@@ -273,5 +276,82 @@ namespace tools_tests {
         @expect(&t, contains{ text = body, part = "\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"id\\\":2,\\\"title\\\":\\\"Retry\\\"" })
         @expect(&t, contains{ text = body, part = "\\\"done_rule\\\":\\\"the PR is merged\\\"}" })
         @expect(&t, not contains{ text = body, part = "\"isError\":true" })
+    }
+
+    // ---- what Codex's review found
+
+    // Two unit_done calls of units whose agents are closed first: both wait side by side, and
+    // both are marked done once their agents have ended.
+    #test
+    fn keeps_two_pending_unit_dones { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_two" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        let five = try store::add_unit{ &fs, store = &app.store, repo = 1, parent = 2, title = "Docs", base_branch = "main", branch = "", worktree = "", now = 1 }
+        for u in [3, five] {
+            zultree2::start_unit_agent{ &fs, &app, lang, unit = u, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+            if let a = zultree2::find_unit_agent{ app = &app, unit = u } { a.live = true }
+        }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        let one = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":3}" }
+        @expect(&t, not one.failed)
+        let two = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":5}" }
+        @expect(&t, not two.failed)
+        @expect(&t, app.agents.afters.len == 2)
+        for u in [3, five] { if let a = zultree2::find_unit_agent{ app = &app, unit = u } { a.live = false } }
+        zultree2::finish_after{ &fs, &app, lang }
+        @expect(&t, (store::find_unit{ store = app.store, unit = 3 } ifnull { return no_such }).done)
+        @expect(&t, (store::find_unit{ store = app.store, unit = five } ifnull { return no_such }).done)
+        @expect(&t, app.agents.afters.len == 0 and app.agents.after_units.len == 0)
+    }
+
+    // unit_done of a unit with a slot under the caller's leaves the user's dialog as it was, and
+    // reports success only for the release it started; while git works for another, it says so.
+    #test
+    fn never_touches_a_dialog { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_dialog" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let mut sb: [4096]u8
+        try store::add_slot{ &fs, store = &app.store, repo = 1, n = 2, path = try store::join_path{ into = sb[..], dir, name = "slot2" }, why = "" }
+        try store::take_slot{ &fs, store = &app.store, unit = 3, n = 2, stash = false, now = 1 }
+        zultree2::open_rename_unit{ &app, unit = 4 }
+        let opened = app.dialog.opened
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        // Git busy with a park of another unit: refused, nothing marked.
+        app.work.op = zultree2::Op::release
+        app.work.unit = 2
+        app.work.then = zultree2::Then::park
+        app.work.waiting = true
+        let busy = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":3}" }
+        @expect(&t, busy.failed and contains{ text = busy.text, part = "git is busy" })
+        app.work.op = zultree2::Op::none
+        app.work.waiting = false
+        let got = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":3}" }
+        @expect(&t, not got.failed and contains{ text = got.text, part = "being marked done" })
+        @expect(&t, app.work.op == zultree2::Op::release and app.work.unit == 3 and app.work.then == zultree2::Then::done)
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::rename_unit and app.dialog.opened == opened)
+        @expect(&t, app.work.opened != app.dialog.opened)
+    }
+
+    // Marked open again after its agent marked it done: the park waiting for its turn is dropped.
+    #test
+    fn mark_open_drops_the_deferred_park { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_reopen" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        _ = try call{ &fs, &proc, &app, &b, caller = 2, tool = "unit_done", arguments = "{}" }
+        @expect(&t, app.agents.park_after.len == 1)
+        zultree2::ask_set_done{ &fs, &app, lang = get_lang{}, unit = 2, done = false }
+        @expect(&t, app.agents.park_after.len == 0)
+        @expect(&t, not (store::find_unit{ store = app.store, unit = 2 } ifnull { return no_such }).done)
     }
 }

@@ -25,6 +25,8 @@
 #   ui/out/zultree2-m3-steps.png     the same, the second turn's steps opened
 #   ui/out/zultree2-m3-start.png     Gift cards' tab: Start agent
 #   ui/out/zultree2-m4-repo-settings.png   shop's Repo settings: its done rule (milestone 4)
+#   ui/out/zultree2-m5-split.png     "Search: typo tolerance", a source only: its children split off
+#                                    (milestone 5), the Split… button
 
 frames 6
 click "Checkout: retry failed payments"
@@ -64,3 +66,15 @@ frames 6
 move 0 0
 frames 2
 shot ui/out/zultree2-m4-repo-settings.png
+
+# Search's tab, a source only: its two children made by unit_split_branch, its Children
+# unfolded, each child's Start agent (the one done has none).
+key escape
+frames 2
+click "Search: typo tolerance"
+frames 6
+click "Children"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m5-split.png

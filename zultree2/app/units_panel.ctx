@@ -394,6 +394,7 @@ namespace zultree2 {
             } else {
                 ui::write_fmt{ &ui, text = @fmt("· {}", tr::unit_no_worktree{ lang }) }
             }
+            if u.source_only { ui::write_fmt{ &ui, text = @fmt(" · {}", tr::unit_source_only_row{ lang }) } }
             let place = ui::take_text{ &ui }
             ui::add_text{ &ui, text = place, style = ui::TextStyle{ color = if has { t.text_muted } else { t.text_disabled }, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = if files > 0 { ui::FIT } else { ui::GROW }, .. } }
             if files > 0 {

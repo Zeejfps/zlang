@@ -871,3 +871,12 @@ composer-log-failed-tip = The agent's events show here but aren't in its log yet
 repo-settings-rule = Done rule
 repo-settings-rule-hint = What done means for this repo's units, as its agents are told
 repo-settings-rule-tip = Every agent of the repo is told this rule, and marks its unit done when it holds (or when you say so)
+
+## Splitting (milestone 5).
+unit-split-tip = Split…: asks the unit's agent to split it into child units, one PR each (an agent with Start agent's defaults is started where it has none)
+split-message = Look at this unit and split it into child units, one PR each. Use unit_split_first for parts not done yet, or unit_split_branch for branches you carve out of work already done here. Say which you made, and why.
+unit-source-only = Source only
+unit-source-only-tip = Its work was split into its children's branches: it is never merged itself
+unit-source-only-row = source only
+unit-start-agent-tip = Start an agent on this child (Claude, its own model and effort, Auto-edit)
+unit-menu-start-agent = Start agent

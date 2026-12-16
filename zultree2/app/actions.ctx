@@ -101,6 +101,8 @@ namespace zultree2 {
             say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
             return false
         }
+        // Marked open again: a park its agent's unit_done left for the end of its turn is dropped.
+        if not done { drop_park_after{ &app, unit } }
         touch_unit_repo{ &fs, &app, lang, repo }
         return true
     }

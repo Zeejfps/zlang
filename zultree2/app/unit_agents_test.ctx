@@ -326,7 +326,7 @@ namespace unit_agents_tests {
         app.dialog.open = false
         zultree2::open_delete_unit{ &app, unit = 1 }
         @expect(&t, app.agents.asks.len == 70 and app.agents.after_units.len == 70)
-        @expect(&t, app.agents.after.then == zultree2::AgentThen::delete)
+        @expect(&t, zultree2::has_after{ app, then = zultree2::AgentThen::delete, unit = 1 })
     }
 
     // While Delete's confirmation is up, its unit's agent takes no message (nor one under it).
@@ -365,7 +365,7 @@ namespace unit_agents_tests {
         _ = talk::drop_waiting{ tr = &a.tr }
         a.status = agents::Status::idle
         zultree2::open_remove_repo{ &app, repo = 1 }
-        @expect(&t, not app.dialog.open and app.agents.after.then == zultree2::AgentThen::remove_repo)
+        @expect(&t, not app.dialog.open and zultree2::has_after{ app, then = zultree2::AgentThen::remove_repo, unit = 0 })
         a.live = false
         zultree2::finish_after{ &fs, &app, lang }
         @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::remove_repo)
@@ -387,11 +387,11 @@ namespace unit_agents_tests {
         a.live = true
         try talk::apply_event{ tr = &a.tr, time = 1, event = agents::Event::user_text{ text = "go" } }
         @expect(&t, not zultree2::guard_get_park{ &app, unit = 2, other = 1, launch = zultree2::LaunchKind::none })
-        @expect(&t, app.agents.after.then == zultree2::AgentThen::none and app.agents.asks.len == 0)
+        @expect(&t, app.agents.afters.len == 0 and app.agents.asks.len == 0)
         _ = talk::drop_waiting{ tr = &a.tr }
         a.status = agents::Status::idle
         @expect(&t, not zultree2::guard_get_park{ &app, unit = 2, other = 1, launch = zultree2::LaunchKind::none })
-        @expect(&t, app.agents.after.then == zultree2::AgentThen::get_park and app.agents.asks.len == 1)
+        @expect(&t, zultree2::has_after{ app, then = zultree2::AgentThen::get_park, unit = 2 } and app.agents.asks.len == 1)
     }
 
     // A message given after the task's last look at its orders is kept (bounced), not freed.

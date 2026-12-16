@@ -204,7 +204,7 @@ namespace zultree2 {
         let mut deepest: u32 = 0
         let mut open: u32 = 0
         for row in list::items{ list = panel.tree } {
-            let u = store::find_unit{ store, unit = row.unit } ifnull store::Unit{ id = row.unit, repo = repo.id, parent = null, title = "", description = "", base_branch = "", branch = "", slot = 0, stash = false, used = 0, worktree = "", done = true, created = 0 }
+            let u = store::find_unit{ store, unit = row.unit } ifnull store::Unit{ id = row.unit, repo = repo.id, parent = null, title = "", description = "", base_branch = "", branch = "", slot = 0, stash = false, used = 0, worktree = "", done = true, source_only = false, created = 0 }
             try list::push{ list = &panel.units, item = u }
             if not u.done { open = open + 1 }
             if row.depth > deepest { deepest = row.depth }
