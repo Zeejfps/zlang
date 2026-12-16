@@ -2,9 +2,11 @@ use std::{Fs, Mem}
 use build::Build
 
 // zgit's tests: `kotor/tools/ctxc test zultree2/git` from the repository's root. They need git on
-// PATH, and skip without it. A program that uses zgit adds this directory the same.
+// PATH, and skip without it. A program that uses zgit adds this directory, and the slot package's
+// (zultree2/slot), the same.
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zgit", root = "." }
+    build::add_sources{ &b, exe, dir = "../slot" }
     build::deny_unchecked{ &b, exe, except = [] }
     return 0
 }

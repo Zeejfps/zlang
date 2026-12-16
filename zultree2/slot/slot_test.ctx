@@ -1,0 +1,751 @@
+// The slot package (slot.ctx) over git repos made beside this file, or in the system's temporary
+// folder, and removed after: a slot made and checked to be the repo's own, its changes saved at a
+// hidden ref and put back (on the commit they were saved on, on a branch that moved, and in
+// conflict), a slot removed only with the changes the caller saw, git's pipes, and the walk for
+// links (a folder gone meanwhile, past MAX_PATH, a name ending in a dot or a space, hundreds of
+// links at once). Needs git on PATH, and skips without it.
+
+use std::{Fs, Mem, Proc, Test, alloc, fs, heap, list, proc, test, utf8}
+
+namespace slot_core_tests {
+    fn path_in { mut t: Test, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        return utf8::view{ b }.bytes
+    }
+
+    fn run { mut t: Test, mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8 } -> ! {
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir, args, &said }
+        @require(&t, said.code == 0)
+    }
+
+    // What git says to `args` in `dir`, as text, from `heap`.
+    fn ask { mut proc: Proc, mut fs: Fs, mut heap: heap::Heap, dir: []u8, args: [][]u8 } -> ![]u8 {
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir, args, &said }
+        let text = said.out[..slot::output_len{ said }]
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = text.len }
+        std::slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    // `a/b`, from `heap`.
+    fn join { mut heap: heap::Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut sb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &sb, text = @fmt("{}/{}", a, b) }
+        return try list::take{ list = &sb.bytes }
+    }
+
+    // A file's text, from `heap`; empty if it isn't there.
+    fn read { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> []u8 {
+        return fs::read_all{ &fs, &heap, realloc = heap::alloc, path } iferr { std::slice::empty(u8){} }
+    }
+
+    fn starts_with { text: []u8, part: []u8 } -> bool {
+        return text.len >= part.len and text[..part.len] == part
+    }
+
+    fn has { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    fn is_there { mut fs: Fs, path: []u8 } -> bool {
+        return not (fs::size{ &fs, path } is fs::not_found)
+    }
+
+    fn is_windows { mut proc: Proc } -> bool { return proc::os{ &proc } == std::Os::windows }
+
+    // `path` with `\` for each `/`, from `heap`: for cmd's mklink.
+    fn backslashed { mut heap: heap::Heap, path: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = path.len }
+        for c at i in path { out[i] = if c == '/' { '\\' } else { c } }
+        return out
+    }
+
+    // A test's folders beside this file: the repo and its pool; each removed before (what a run
+    // that crashed left) and after.
+    struct Scene { repo: []u8, pool: []u8 }
+
+    // The scene of a test named `name`, with a repo on `main`: `a.txt` ("one"), `b.txt` ("two"),
+    // and a .gitignore of `made*.txt`, `ign/` and `out/`. Null, the test skipped, without git.
+    fn set_scene { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut heap: heap::Heap, name: []u8 } -> !?Scene {
+        let mut said: slot::Said
+        slot::git{ &proc, &fs, dir = ".", args = ["--version"], &said } iferr {
+            test::skip{ &t, why = "needs git on PATH" }
+            return null
+        }
+        let base = test::dir{ &t }
+        let mut rb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &rb, text = @fmt("{}_repo", name) }
+        let repo = try join{ &heap, a = base, b = utf8::view{ b = rb }.bytes }
+        let mut pb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}.pool", repo) }
+        let pool = try list::take{ list = &pb.bytes }
+        let scene = Scene{ repo, pool }
+        clear_scene{ &proc, &fs, &mem, scene }
+        try fs::make_dir{ &fs, path = repo }
+        try run{ &t, &proc, &fs, dir = repo, args = ["init", "-q", "-b", "main"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "user.email", "test@example.com"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "user.name", "test"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "core.autocrlf", "false"] }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = "a.txt" }, bytes = "one\n" }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = "b.txt" }, bytes = "two\n" }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = ".gitignore" }, bytes = "made*.txt\nign/\nout/\n" }
+        try run{ &t, &proc, &fs, dir = repo, args = ["add", "a.txt", "b.txt", ".gitignore"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["commit", "-q", "-m", "first"] }
+        return scene
+    }
+
+    // The scene's folders gone: the links in them first, so nothing they point to goes too.
+    fn clear_scene { mut proc: Proc, mut fs: Fs, mut mem: Mem, scene: Scene } {
+        for dir in [scene.pool, scene.repo] {
+            let mut said: slot::Said
+            _ = slot::unlink_links{ &proc, &fs, &mem, slot = dir, &said } iferr {}
+            remove_tree{ &fs, &mem, dir }
+        }
+    }
+
+    // A folder and everything in it, a link in it removed as a link.
+    fn remove_tree { mut fs: Fs, mut mem: Mem, dir: []u8 } {
+        let mut h = heap::new{ &mem }
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        for e in entries {
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, e.name) } iferr { continue }
+            let path = utf8::view{ b }.bytes
+            match e.kind {
+                directory => { remove_tree{ &fs, &mem, dir = path } }
+                // A link as a link, never what it leads to: a junction is removed as a folder.
+                link => { fs::remove_dir{ &fs, path } iferr { _ = fs::remove{ &fs, path } iferr {} } }
+                else => { _ = fs::remove{ &fs, path } iferr {} }
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    // ---- making a slot, and its changes saved and put back
+
+    // A slot is made detached at the repo's commit, its own worktree; its changed, new, deleted
+    // and staged-only files go to the hidden ref given, the ignored ones left out, the slot's
+    // index and the repo's stash list untouched; reset, they are gone but the ignored file stays;
+    // put back on the same commit, they come back as they were, staged files staged, and the ref
+    // stays until it is dropped. Saved again with the ref there, the old one is kept at REF-1.
+    #test
+    fn saved_changes_come_back_at_the_ref_given { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_save" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        try slot::verify{ &proc, &fs, repo = scene.repo, slot, &said }
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "-q", "HEAD"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["rev-parse", "HEAD"] } == try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "main"] })
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "-c", "unit/cart"] }
+        let a = try join{ heap = &h, a = slot, b = "a.txt" }
+        let b = try join{ heap = &h, a = slot, b = "b.txt" }
+        let fresh = try join{ heap = &h, a = slot, b = "new.txt" }
+        let build = try join{ heap = &h, a = slot, b = "made-build.txt" }
+        _ = try fs::write_all{ &fs, path = a, bytes = "staged\n" }
+        try run{ &t, &proc, &fs, dir = slot, args = ["add", "a.txt"] }
+        _ = try fs::write_all{ &fs, path = a, bytes = "changed\n" }
+        try fs::remove{ &fs, path = b }
+        _ = try fs::write_all{ &fs, path = fresh, bytes = "new\n" }
+        _ = try fs::write_all{ &fs, path = build, bytes = "build\n" }
+        let index_before = try ask{ &proc, &fs, heap = &h, dir = slot, args = ["ls-files", "--stage"] }
+
+        @expect(&t, try slot::save_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/cart", backup = "refs/unit-stash-old/cart/", message = "the cart's changes", &said } == 3)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["ls-files", "--stage"] } == index_before)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["stash", "list"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["ls-tree", "--name-only", "refs/unit-stash/cart"] } == ".gitignore\na.txt\nnew.txt")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["log", "-1", "--format=%s", "refs/unit-stash/cart"] } == "the cart's changes")
+        try slot::reset{ &proc, &fs, &mem, slot, &said }
+        @expect(&t, read{ &fs, heap = &h, path = a } == "one\n" and is_there{ &fs, path = b } and not is_there{ &fs, path = fresh })
+        @expect(&t, read{ &fs, heap = &h, path = build } == "build\n")
+
+        @expect(&t, try slot::restore_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/cart", &said } == slot::Restore::restored)
+        @expect(&t, read{ &fs, heap = &h, path = a } == "changed\n" and not is_there{ &fs, path = b } and read{ &fs, heap = &h, path = fresh } == "new\n")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["show", ":a.txt"] } == "staged")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/unit-stash/"] } == "refs/unit-stash/cart")
+        let first = try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "refs/unit-stash/cart"] }
+        // Saved again with the ref still there: the old one is kept aside.
+        @expect(&t, try slot::save_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/cart", backup = "refs/unit-stash-old/cart/", message = "again", &said } == 3)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "refs/unit-stash-old/cart/1"] } == first)
+        try slot::drop_stash{ &proc, &fs, slot, ref = "refs/unit-stash/cart", &said }
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/unit-stash/"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/unit-stash-old/"] } == "refs/unit-stash-old/cart/1")
+        // Nothing to save makes no ref, and nothing to put back is `none`.
+        try slot::reset{ &proc, &fs, &mem, slot, &said }
+        @expect(&t, try slot::save_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/cart", backup = "refs/unit-stash-old/cart/", message = "none", &said } == 0)
+        @expect(&t, try slot::restore_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/cart", &said } == slot::Restore::none)
+    }
+
+    // Saved changes put back on a branch that moved since go back unstaged; ones that conflict
+    // with it leave the slot reset, name the files, and keep the ref.
+    #test
+    fn changes_on_a_moved_branch_go_back_or_conflict { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_moved" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "-c", "unit/x"] }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = slot, b = "b.txt" }, bytes = "the unit's\n" }
+        @expect(&t, try slot::save_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/x", backup = "refs/unit-stash-old/x/", message = "x", &said } == 1)
+        try slot::reset{ &proc, &fs, &mem, slot, &said }
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "--detach"] }
+        // Someone commits on the unit's branch meanwhile, in another file: the work goes back.
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["switch", "-q", "unit/x"] }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = scene.repo, b = "a.txt" }, bytes = "someone else's\n" }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["commit", "-q", "-am", "theirs"] }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["switch", "-q", "main"] }
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "unit/x"] }
+        @expect(&t, try slot::restore_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/x", &said } == slot::Restore::moved)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["status", "--porcelain"] } == " M b.txt")
+        // The same file changed on the branch: a conflict, the slot reset, the ref kept.
+        try slot::reset{ &proc, &fs, &mem, slot, &said }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["switch", "-q", "--detach", "unit/x"] }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["switch", "-q", "main"] }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = slot, b = "b.txt" }, bytes = "on the branch\n" }
+        try run{ &t, &proc, &fs, dir = slot, args = ["commit", "-q", "-am", "b on the branch"] }
+        @expect(&t, try slot::restore_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/x", &said } == slot::Restore::conflict)
+        @expect(&t, has{ text = said.out[..said.len], part = "b.txt" })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["status", "--porcelain"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/unit-stash/"] } == "refs/unit-stash/x")
+    }
+
+    // A slot of another repo's isn't removed: it is forgotten by the repo asked (pruned), its
+    // folder and files left; its own repo still has it.
+    #test
+    fn another_repos_slot_is_left_alone { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_owner" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut hb = heap::new{ &mem }
+        let other = try set_scene{ &t, &proc, &fs, &mem, heap = &hb, name = "core_owner2" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene = other }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        let stray = try join{ heap = &h, a = slot, b = "stray.txt" }
+        _ = try fs::write_all{ &fs, path = stray, bytes = "mine\n" }
+        @expect(&t, slot::verify{ &proc, &fs, repo = other.repo, slot, &said } is slot::not_this_slot)
+        try slot::remove{ &proc, &fs, &mem, repo = other.repo, slot, discard = 1, &said }
+        @expect(&t, read{ &fs, heap = &h, path = stray } == "mine\n")
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot, &said } is ok)
+        // Its own repo removes it once its changes may go.
+        @expect(&t, slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = 0, &said } is slot::has_changes)
+        try slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = said.hash, &said }
+        @expect(&t, not is_there{ &fs, path = slot })
+        @expect(&t, not has{ text = try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["worktree", "list", "--porcelain"] }, part = ".pool/1" })
+    }
+
+    // ---- what the review of the pool found (each a test that failed before its fix)
+
+    // `link` made a junction to `target` (Windows: cmd's mklink /J).
+    fn make_junction { mut t: Test, mut proc: Proc, mut heap: heap::Heap, link: []u8, target: []u8 } -> ! {
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ &heap, path = link }, try backslashed{ &heap, path = target }], env = [] } == 0)
+    }
+
+    // A folder beside the scene, `<repo>.outside`, with `precious.txt` in it: what a junction in
+    // the slot points to. Removed with the scene's folders by the caller.
+    fn make_outside { mut fs: Fs, mut mem: Mem, mut heap: heap::Heap, scene: Scene } -> ![]u8 {
+        let mut ob = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &ob, text = @fmt("{}.outside", scene.repo) }
+        let outside = try list::take{ list = &ob.bytes }
+        remove_tree{ &fs, &mem, dir = outside }
+        try fs::make_dir{ &fs, path = outside }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = outside, b = "precious.txt" }, bytes = "keep me\n" }
+        return outside
+    }
+
+    // On Windows, a junction in the slot to a folder outside it that git neither tracks nor ignores:
+    // saving the work removes it as a link first, so git's add doesn't go through it (the outside
+    // file isn't saved), and the reset and clean after don't reach the folder: it and its file
+    // stay. A junction git ignores stays in the slot.
+    #test
+    fn a_loose_junction_is_never_gone_through { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "junctions are Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_junction" } ifnull { return }
+        let outside = try make_outside{ &fs, &mem, heap = &h, scene }
+        defer { clear_scene{ &proc, &fs, &mem, scene }; remove_tree{ &fs, &mem, dir = outside } }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "-c", "unit/j"] }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = slot, b = "a.txt" }, bytes = "changed\n" }
+        let loose = try join{ heap = &h, a = slot, b = "deps" }
+        try make_junction{ &t, &proc, heap = &h, link = loose, target = outside }
+        try fs::make_dir{ &fs, path = try join{ heap = &h, a = slot, b = "ign" } }
+        let kept = try join{ heap = &h, a = slot, b = "ign/deps" }
+        try make_junction{ &t, &proc, heap = &h, link = kept, target = outside }
+        @expect(&t, try slot::save_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/j", backup = "refs/unit-stash-old/j/", message = "j", &said } == 1)
+        @expect(&t, not has{ text = try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["ls-tree", "-r", "--name-only", "refs/unit-stash/j"] }, part = "precious" })
+        @expect(&t, not is_there{ &fs, path = loose } and is_there{ &fs, path = kept })
+        // A loose junction made again: the reset removes it as a link before git cleans.
+        try make_junction{ &t, &proc, heap = &h, link = loose, target = outside }
+        try slot::reset{ &proc, &fs, &mem, slot, &said }
+        @expect(&t, not is_there{ &fs, path = loose })
+        @expect(&t, read{ &fs, heap = &h, path = try join{ heap = &h, a = outside, b = "precious.txt" } } == "keep me\n")
+        @expect(&t, read{ &fs, heap = &h, path = try join{ heap = &h, a = kept, b = "precious.txt" } } == "keep me\n")
+    }
+
+    // On Windows, a junction made in the place of a folder git tracks files under is no link of
+    // git's: removing the slot removes it as a link first, so git's remove doesn't go through it
+    // into the folder it points to.
+    #test
+    fn a_junction_over_a_tracked_folder_is_removed_as_a_link { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "junctions are Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_over" } ifnull { return }
+        let outside = try make_outside{ &fs, &mem, heap = &h, scene }
+        defer { clear_scene{ &proc, &fs, &mem, scene }; remove_tree{ &fs, &mem, dir = outside } }
+        try fs::make_dir{ &fs, path = try join{ heap = &h, a = scene.repo, b = "d" } }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = scene.repo, b = "d/f.txt" }, bytes = "f\n" }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["add", "d/f.txt"] }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["commit", "-q", "-m", "d"] }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        let d = try join{ heap = &h, a = slot, b = "d" }
+        try fs::remove{ &fs, path = try join{ heap = &h, a = d, b = "f.txt" } }
+        try fs::remove_dir{ &fs, path = d }
+        try make_junction{ &t, &proc, heap = &h, link = d, target = outside }
+        // Asked, and agreed to: the slot goes, the outside folder stays whole.
+        if slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = 0, &said } is slot::has_changes {
+            _ = slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = said.hash, &said } iferr {}
+        }
+        @expect(&t, read{ &fs, heap = &h, path = try join{ heap = &h, a = outside, b = "precious.txt" } } == "keep me\n")
+    }
+
+    // A file the saved .gitignore ignores and the branch's doesn't: the save doesn't hold it, so
+    // the reset after stops before git's clean would remove it, names it, and puts the saved work
+    // back as it was.
+    #test
+    fn a_reset_never_cleans_what_the_save_left_out { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_ignore" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "-c", "unit/g"] }
+        let ignore = try join{ heap = &h, a = slot, b = ".gitignore" }
+        _ = try fs::write_all{ &fs, path = ignore, bytes = "made*.txt\nign/\nout/\nnotes.txt\n" }
+        let notes = try join{ heap = &h, a = slot, b = "notes.txt" }
+        _ = try fs::write_all{ &fs, path = notes, bytes = "mine\n" }
+        @expect(&t, try slot::save_work{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/g", backup = "refs/unit-stash-old/g/", message = "g", &said } == 1)
+        @expect(&t, slot::reset_saved{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/g", &said } is slot::unsaved_file)
+        let named: []u8 = said.out[..said.len]
+        @expect(&t, named == "notes.txt")
+        @expect(&t, read{ &fs, heap = &h, path = notes } == "mine\n")
+        @expect(&t, has{ text = read{ &fs, heap = &h, path = ignore }, part = "notes.txt" })
+        // Without the file the save left out, the reset goes through.
+        try fs::remove{ &fs, path = notes }
+        try slot::reset_saved{ &proc, &fs, &mem, slot, ref = "refs/unit-stash/g", &said }
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["status", "--porcelain"] } == "")
+    }
+
+    // A yes to throwing changes away is for what they held when asked: a file changed again since
+    // (its status the same) is asked about again.
+    #test
+    fn changes_edited_after_the_question_are_asked_again { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_edited" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        let fresh = try join{ heap = &h, a = slot, b = "new.txt" }
+        let a = try join{ heap = &h, a = slot, b = "a.txt" }
+        _ = try fs::write_all{ &fs, path = fresh, bytes = "1\n" }
+        _ = try fs::write_all{ &fs, path = a, bytes = "first edit\n" }
+        @expect(&t, slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = 0, &said } is slot::has_changes)
+        let seen = said.hash
+        // The untracked file changed: asked again.
+        _ = try fs::write_all{ &fs, path = fresh, bytes = "1 and more\n" }
+        @expect(&t, slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = seen, &said } is slot::has_changes)
+        let second = said.hash
+        @expect(&t, second != seen)
+        // The tracked file changed again: asked again.
+        _ = try fs::write_all{ &fs, path = a, bytes = "second edit\n" }
+        @expect(&t, slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = second, &said } is slot::has_changes)
+        @expect(&t, read{ &fs, heap = &h, path = a } == "second edit\n" and read{ &fs, heap = &h, path = fresh } == "1 and more\n")
+        try slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = said.hash, &said }
+        @expect(&t, not is_there{ &fs, path = slot })
+    }
+
+    // A slot on the branch asked for passes; on another branch, or detached, it is other_branch,
+    // naming the branch there.
+    #test
+    fn a_slot_on_another_branch_is_named { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_branch" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        @expect(&t, slot::check_branch{ &proc, &fs, slot, branch = "unit/a", &said } is slot::other_branch)
+        @expect(&t, said.len == 0)
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "-c", "unit/b"] }
+        @expect(&t, slot::check_branch{ &proc, &fs, slot, branch = "unit/a", &said } is slot::other_branch)
+        let there: []u8 = said.out[..said.len]
+        @expect(&t, there == "unit/b")
+        try slot::check_branch{ &proc, &fs, slot, branch = "unit/b", &said }
+    }
+
+    // A slot's folder not found is gone, and forgotten; a folder git says is no worktree of the
+    // repo is forgotten, its files left. (Any other failure to look is that error, check_removable.)
+    #test
+    fn a_slot_that_isnt_the_repos_is_forgotten_and_left { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_unseen" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let mut said: slot::Said
+        let plain = try join{ heap = &h, a = scene.pool, b = "2" }
+        try fs::make_dir{ &fs, path = scene.pool }
+        try fs::make_dir{ &fs, path = plain }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = plain, b = "mine.txt" }, bytes = "x\n" }
+        try slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot = plain, discard = 0, &said }
+        @expect(&t, read{ &fs, heap = &h, path = try join{ heap = &h, a = plain, b = "mine.txt" } } == "x\n")
+        let gone = try join{ heap = &h, a = scene.pool, b = "3" }
+        try slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot = gone, discard = 0, &said }
+    }
+
+    // ---- taken from zultree's server's tests of the same routines (zultree/server/src/slot_test.ctx)
+
+    // git that writes more to its standard error than a pipe holds doesn't stop.
+    #test
+    fn git_never_waits_on_a_full_pipe { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_pipe" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let long = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 2500 }
+        for &c in long { c = 'x' }
+        let p: []u8 = long
+        let args: [12][]u8 = ["ls-files", "--error-unmatch", "--", p, p, p, p, p, p, p, p, p]
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir = scene.repo, args = args[..], &said }
+        @expect(&t, said.code != 0 and said.len > 0)
+    }
+
+    // A yes to throwing a slot's changes away is for the changes the question named: others
+    // that came since are asked about again.
+    #test
+    fn only_the_changes_seen_are_thrown_away { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_seen" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot, &said }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = slot, b = "seen.txt" }, bytes = "1\n" }
+        @expect(&t, slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = 0, &said } is slot::has_changes)
+        let seen = said.hash
+        let later = try join{ heap = &h, a = slot, b = "later.txt" }
+        _ = try fs::write_all{ &fs, path = later, bytes = "2\n" }
+        @expect(&t, slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = seen, &said } is slot::has_changes)
+        @expect(&t, read{ &fs, heap = &h, path = later } == "2\n")
+        let both = said.hash
+        try slot::remove{ &proc, &fs, &mem, repo = scene.repo, slot, discard = both, &said }
+        @expect(&t, not is_there{ &fs, path = slot })
+    }
+
+    // A slot whose `.git` is aimed at another slot's worktree folder of the same repo isn't the
+    // slot: git would run there on the other's files and branch.
+    #test
+    fn a_slot_aimed_at_another_slots_worktree_is_not_the_slot { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "core_aimed" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let one = try join{ heap = &h, a = scene.pool, b = "1" }
+        let two = try join{ heap = &h, a = scene.pool, b = "2" }
+        let mut said: slot::Said
+        try slot::make{ &proc, &fs, repo = scene.repo, slot = one, &said }
+        try slot::make{ &proc, &fs, repo = scene.repo, slot = two, &said }
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = one, &said } is ok)
+        let dot_one = try join{ heap = &h, a = one, b = ".git" }
+        let dot_two = try join{ heap = &h, a = two, b = ".git" }
+        let kept = read{ &fs, heap = &h, path = dot_one }
+        // Removed first: Windows won't write over a hidden file.
+        try fs::remove{ &fs, path = dot_one }
+        _ = try fs::write_all{ &fs, path = dot_one, bytes = read{ &fs, heap = &h, path = dot_two } }
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = one, &said } is slot::not_this_slot)
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = two, &said } is ok)
+        try fs::remove{ &fs, path = dot_one }
+        _ = try fs::write_all{ &fs, path = dot_one, bytes = kept }
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = one, &said } is ok)
+        // The repo's own folder is no slot.
+        @expect(&t, slot::verify{ &proc, &fs, repo = scene.repo, slot = scene.repo, &said } is slot::not_this_slot)
+    }
+
+    // The walk for links while the agent builds or tests in the slot: a folder found by its
+    // parent's listing and gone before its own (add_links is given it as the walk would be) is
+    // passed over, as is one a file took the place of, and a link gone before it is removed; the
+    // walk of the rest goes on, a link after the folder gone found. A folder that can't be listed
+    // otherwise fails it, named from the slot with why (on Windows, a name with `|`, which no
+    // Windows folder takes), as does the slot's own folder gone, and one whose name ends in `.`
+    // or a space (Windows finds no such folder though it is there), or whose parent still lists
+    // it. What was a link and is a file now isn't removed; a link gone is passed over.
+    #test
+    fn a_folder_gone_mid_walk_is_passed_over_and_one_unlistable_is_named { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let root = try path_in{ &t, b = &rb, name = "core_walk" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        try fs::make_dir{ &fs, path = try join{ heap = &h, a = root, b = "src" } }
+        let file = try join{ heap = &h, a = root, b = "obj" }
+        _ = try fs::write_all{ &fs, path = file, bytes = "x" }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut said: slot::Said
+        let gone = try join{ heap = &h, a = root, b = "bin" }
+        try slot::add_links{ &fs, &mem, root, dir = gone, &text, &said }
+        try slot::add_links{ &fs, &mem, root, dir = file, &text, &said }
+        try slot::add_links{ &fs, &mem, root, dir = root, &text, &said }
+        @expect(&t, text.len == 0)
+        try slot::remove_link{ &fs, path = gone, &said }
+        // What was a link is a file now: it stays.
+        @expect(&t, slot::remove_link{ &fs, path = file, &said } is slot::not_a_link)
+        @expect(&t, is_there{ &fs, path = file })
+        // The root listed with a folder `a` and a link `z` after it; `a` goes before the walk
+        // reaches it: `z` is still found.
+        let a = try join{ heap = &h, a = root, b = "a" }
+        try fs::make_dir{ &fs, path = a }
+        let z = try join{ heap = &h, a = root, b = "z" }
+        let target = try join{ heap = &h, a = root, b = "t" }
+        try fs::make_dir{ &fs, path = target }
+        if is_windows{ &proc } {
+            @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ heap = &h, path = z }, try backslashed{ heap = &h, path = target }], env = [] } == 0)
+        } else {
+            @require(&t, try proc::run{ &proc, argv = ["ln", "-s", target, z], env = [] } == 0)
+        }
+        let entries = try fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = root }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        try fs::remove_dir{ &fs, path = a }
+        list::clear{ list = &text }
+        try slot::add_entries{ &fs, &mem, root, dir = root, entries, &text, &said }
+        @expect(&t, has{ text = list::items{ list = text }, part = "z\n" })
+        // Not found, but its parent lists it (a link whose folder is gone): not taken as gone.
+        try fs::remove_dir{ &fs, path = target }
+        @expect(&t, slot::add_links{ &fs, &mem, root, dir = z, &text, &said } is slot::links_unlisted)
+        try slot::remove_link{ &fs, path = z, &said }
+        @expect(&t, not is_there{ &fs, path = z })
+        try slot::remove_link{ &fs, path = z, &said }
+        // A name ending in `.` or a space: not taken as gone.
+        for odd in ["x.", "x "] {
+            @expect(&t, slot::add_links{ &fs, &mem, root, dir = try join{ heap = &h, a = root, b = odd }, &text, &said } is slot::links_unlisted)
+        }
+        @expect(&t, slot::add_links{ &fs, &mem, root = gone, dir = gone, &text, &said } is slot::links_unlisted)
+        let mut wb: [4096]u8
+        let n = slot::write_why{ error = slot::links_unlisted, said, into = wb[..] }
+        @expect(&t, has{ text = wb[..n], part = "can't list a folder of the slot, to find its links: . (" })
+        if is_windows{ &proc } {
+            let bad = try join{ heap = &h, a = root, b = "out|x" }
+            @expect(&t, slot::add_links{ &fs, &mem, root, dir = bad, &text, &said } is slot::links_unlisted)
+            let m = slot::write_why{ error = slot::links_unlisted, said, into = wb[..] }
+            @expect(&t, has{ text = wb[..m], part = "can't list a folder of the slot, to find its links: out|x (" })
+        }
+    }
+
+    // On Windows, a slot's folders past MAX_PATH, as a pnpm project's node_modules has: the walk
+    // for links lists a folder whose path is past 260 bytes and finds the junction below it, at
+    // its whole path, which remove_link removes; and a folder past 260 bytes gone before the walk
+    // lists it is passed over as a short one is. In the system's temporary folder.
+    #test
+    fn the_walk_for_links_reaches_past_max_path { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "the walk for links is Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let root = try join{ heap = &h, a = temp, b = "zultree_long_links" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        // node_modules/.pnpm/NAME/node_modules/@scope/NAME/dist/rules/NAME, past 260 bytes.
+        let parts: [9][]u8 = ["node_modules", ".pnpm", "@typescript-eslint+eslint-plugin@8.67.0_@typescript-eslint+parser@8.67.0_eslint@9.39.5_jiti@2_5tawe5n4hne54ox3pb2xp6gxme", "node_modules", "@typescript-eslint", "eslint-plugin", "dist", "rules", "naming-convention-utils-and-then-some-more-to-be-sure"]
+        let mut dir = root
+        for part in parts {
+            dir = try join{ heap = &h, a = dir, b = part }
+            try fs::make_dir{ &fs, path = dir }
+        }
+        @require(&t, dir.len > 260)
+        let target = try join{ heap = &h, a = root, b = "target" }
+        try fs::make_dir{ &fs, path = target }
+        // mklink reaches no path past MAX_PATH: the junction is made at the root and moved below.
+        let short = try join{ heap = &h, a = root, b = "j" }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ heap = &h, path = short }, try backslashed{ heap = &h, path = target }], env = [] } == 0)
+        let link = try join{ heap = &h, a = dir, b = "linked" }
+        try fs::rename{ &fs, from = short, to = link }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut into = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &into }
+        let mut said: slot::Said
+        try slot::find_links{ &proc, &fs, &mem, dir = root, &text, &into, &said }
+        let found: [][]u8 = list::items{ list = into }
+        @require(&t, found.len == 1)
+        @expect(&t, found[0].len == link.len and has{ text = found[0], part = "\\naming-convention-utils-and-then-some-more-to-be-sure\\linked" })
+        try slot::remove_link{ &fs, path = found[0], &said }
+        @expect(&t, not is_there{ &fs, path = link })
+        @expect(&t, is_there{ &fs, path = target })
+        // A folder past 260 bytes, found by its parent's listing and gone before its own.
+        let gone = try join{ heap = &h, a = dir, b = "gone" }
+        list::clear{ list = &text }
+        try slot::add_links{ &fs, &mem, root, dir = gone, &text, &said }
+        @expect(&t, text.len == 0)
+    }
+
+    // On Windows, a link deeper in the slot than 4096 bytes, under 22 folders of 200: git is asked
+    // whether it is ignored by its whole path from the slot, and it isn't, so check_links_ignored
+    // fails naming it; once a .gitignore ignores everything it passes, and unlink_links removes the
+    // link, as it isn't tracked. A git repo in the system's temporary folder.
+    #test
+    fn a_link_past_4096_bytes_is_checked_whole { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "the walk for links is Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let root = try join{ heap = &h, a = temp, b = "zultree_deep_links" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir = root, args = ["init", "-q"], &said }
+        @require(&t, said.code == 0)
+        let name = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 200 }
+        for &c in name { c = 'd' }
+        let mut dir = root
+        for i in 0..22 {
+            dir = try join{ heap = &h, a = dir, b = name }
+            try fs::make_dir{ &fs, path = dir }
+        }
+        @require(&t, dir.len - root.len > 4096)
+        let target = try join{ heap = &h, a = root, b = "target" }
+        try fs::make_dir{ &fs, path = target }
+        let short = try join{ heap = &h, a = root, b = "j" }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ heap = &h, path = short }, try backslashed{ heap = &h, path = target }], env = [] } == 0)
+        let link = try join{ heap = &h, a = dir, b = "linked" }
+        try fs::rename{ &fs, from = short, to = link }
+        @expect(&t, slot::check_links_ignored{ &proc, &fs, &mem, slot = root, &said } is slot::link_not_ignored)
+        @expect(&t, said.len > 0 and starts_with{ text = said.out[..said.len], part = "dddd" })
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = root, b = ".gitignore" }, bytes = "*\n" }
+        try slot::check_links_ignored{ &proc, &fs, &mem, slot = root, &said }
+        try slot::unlink_links{ &proc, &fs, &mem, slot = root, &said }
+        @expect(&t, not is_there{ &fs, path = link })
+        @expect(&t, is_there{ &fs, path = target })
+    }
+
+    // On Windows, 300 junctions, as pnpm's node_modules has: git is asked of all at once. All
+    // ignored passes; one that isn't, among them, is named; unlink_links removes them all.
+    #test
+    fn many_links_are_asked_of_at_once { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "the walk for links is Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let root = try join{ heap = &h, a = temp, b = "zultree_many_links" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir = root, args = ["init", "-q"], &said }
+        @require(&t, said.code == 0)
+        try fs::make_dir{ &fs, path = try join{ heap = &h, a = root, b = "target" } }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = root, b = "links.cmd" }, bytes = "@cd /d %~dp0\r\n@for /L %%i in (1,1,300) do @mklink /J l%%i target >nul\r\n" }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", try backslashed{ heap = &h, path = try join{ heap = &h, a = root, b = "links.cmd" } }], env = [] } == 0)
+        let ignore = try join{ heap = &h, a = root, b = ".gitignore" }
+        _ = try fs::write_all{ &fs, path = ignore, bytes = "l*\n" }
+        try slot::check_links_ignored{ &proc, &fs, &mem, slot = root, &said }
+        _ = try fs::write_all{ &fs, path = ignore, bytes = "l*\n!l150\n" }
+        @expect(&t, slot::check_links_ignored{ &proc, &fs, &mem, slot = root, &said } is slot::link_not_ignored)
+        let named: []u8 = said.out[..said.len]
+        @expect(&t, named == "l150")
+        try slot::unlink_links{ &proc, &fs, &mem, slot = root, &said }
+        @expect(&t, not is_there{ &fs, path = try join{ heap = &h, a = root, b = "l1" } } and not is_there{ &fs, path = try join{ heap = &h, a = root, b = "l300" } })
+        @expect(&t, is_there{ &fs, path = try join{ heap = &h, a = root, b = "target" } })
+    }
+
+    // A link git tracks is one whose own path git tracks as a link: a path git only tracks files
+    // under (a folder a junction was made over) is not, nor a name that only begins alike.
+    #test
+    fn finds_what_git_tracks { mut t: Test } {
+        let paths: [4][]u8 = ["a", "a.c", "link", "z/y"]
+        @expect(&t, slot::is_tracked{ paths = paths[..], rel = "a" } and slot::is_tracked{ paths = paths[..], rel = "link" } and slot::is_tracked{ paths = paths[..], rel = "z/y" })
+        @expect(&t, not slot::is_tracked{ paths = paths[..], rel = "z" } and not slot::is_tracked{ paths = paths[..], rel = "lin" } and not slot::is_tracked{ paths = paths[..], rel = "link2" } and not slot::is_tracked{ paths = [], rel = "a" })
+    }
+
+    // On Windows, a folder or a link in the slot whose name ends in a space or a dot (made by a
+    // verbatim path; Windows reads `x.` as `x`) stops the walk for links, named, rather than
+    // walked or removed by the name Windows would read: a folder `odd `, and a junction `x.`.
+    #test
+    fn a_name_ending_in_a_space_or_a_dot_stops_the_walk { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        if not is_windows{ &proc } {
+            test::skip{ &t, why = "the walk for links is Windows'" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let temp = proc::env{ &proc, name = "TEMP" } ifnull { "C:/Windows/Temp" }
+        let root = try join{ heap = &h, a = temp, b = "zultree_odd_links" }
+        remove_tree{ &fs, &mem, dir = root }
+        defer remove_tree{ &fs, &mem, dir = root }
+        try fs::make_dir{ &fs, path = root }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut into = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &into }
+        let mut said: slot::Said
+        let mut wb: [4096]u8
+        // A folder `odd `, empty.
+        let odd = try verbatim{ heap = &h, path = try join{ heap = &h, a = root, b = "odd " } }
+        try fs::make_dir{ &fs, path = odd }
+        @expect(&t, slot::find_links{ &proc, &fs, &mem, dir = root, &text, &into, &said } is slot::links_unlisted)
+        let n = slot::write_why{ error = slot::links_unlisted, said, into = wb[..] }
+        @expect(&t, has{ text = wb[..n], part = "links: odd  (its name ends in a dot or a space" })
+        try fs::remove_dir{ &fs, path = odd }
+        // A junction `x.` beside a folder `x`: made as `j`, renamed.
+        let target = try join{ heap = &h, a = root, b = "x" }
+        try fs::make_dir{ &fs, path = target }
+        let short = try join{ heap = &h, a = root, b = "j" }
+        @require(&t, try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ heap = &h, path = short }, try backslashed{ heap = &h, path = target }], env = [] } == 0)
+        let dotted = try verbatim{ heap = &h, path = try join{ heap = &h, a = root, b = "x." } }
+        try fs::rename{ &fs, from = short, to = dotted }
+        list::clear{ list = &into }
+        @expect(&t, slot::find_links{ &proc, &fs, &mem, dir = root, &text, &into, &said } is slot::links_unlisted)
+        let m = slot::write_why{ error = slot::links_unlisted, said, into = wb[..] }
+        @expect(&t, has{ text = wb[..m], part = "links: x. (its name ends in a dot or a space" })
+        try fs::remove_dir{ &fs, path = dotted }
+        @expect(&t, is_there{ &fs, path = target })
+    }
+
+    // `\\?\` and `path` with `\` for each `/`, from `heap`.
+    fn verbatim { mut heap: heap::Heap, path: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = path.len + 4 }
+        out[0] = '\\'
+        out[1] = '\\'
+        out[2] = '?'
+        out[3] = '\\'
+        for c at i in path { out[4 + i] = if c == '/' { '\\' } else { c } }
+        return out
+    }
+
+}

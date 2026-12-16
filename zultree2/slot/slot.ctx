@@ -1,0 +1,1148 @@
+// A slot: a git worktree of a repo, kept and reused for one piece of work after another
+// (zultree2/PLAN.md, Decision 8, milestone 2 step 5). This package does what is done in one slot's
+// folder, with git run as a process; which slot, and the record of the pool, are the caller's
+// (zultree2/app/pool.ctx). Its routines came from zultree's server (zultree/server/src/slot.ctx),
+// which keeps its own copy.
+//
+//   make           git -C REPO worktree prune, then git -C REPO worktree add --detach SLOT: a new
+//                  slot at the commit the repo's folder has checked out
+//   verify         the folder is a worktree of the repo, at that folder, its own: its git folder is
+//                  one of the repo's worktrees', whose `gitdir` file names the slot's `.git` back
+//   reset          git reset --hard and git clean -fd: ignored files (build output) are kept
+//   reset_saved    reset after save_work: the clean removes nothing the save doesn't hold (a
+//                  file only the saved .gitignore ignored stops it, the slot put back as it was)
+//   save_work      the slot's changes not committed (changed, new, deleted and staged files; not
+//                  ignored ones) saved at a hidden ref, as git's stash makes them but through a
+//                  temporary index, so the slot's own index and the repo's stash list are untouched;
+//                  a ref already there is moved to a backup the caller names (BACKUP-K) first,
+//                  never written over
+//   check_branch   the slot is on the branch asked for, else the one there named
+//   count_hashed   the changes counted, their hash covering what they hold (the diff, the
+//                  untracked files' contents): a "throw them away" agreed to is for those alone
+//   restore_work   the saved changes put back: on the commit they were saved on, as they were,
+//                  staged files staged; on a branch that moved, unstaged (a three-way merge); a
+//                  conflict leaves the slot reset and names the files. The ref is kept
+//   drop_stash     the hidden ref deleted, once its changes are back
+//   remove         the slot taken out of the repo's worktrees (remove = check_removable, then
+//                  take_down): has_changes where it has changes the caller didn't agree to throw
+//                  away (their hash, `discard`); every link in it git doesn't track removed first,
+//                  as a link (Windows: git's delete follows junctions); then git worktree remove,
+//                  never --force. A slot whose folder is gone, or isn't the repo's worktree there,
+//                  is forgotten (git worktree prune), its folder left alone
+//   check_links_ignored   every link in the slot ignored by git
+//
+// Every step that changes a slot first checks that the folder is a worktree of the repo, at that
+// folder (verify). A slot is reset only once its work is saved, or with the user's say-so. A link
+// in the slot (a Windows junction) that git neither tracks as a link nor ignores is removed as a
+// link before git adds, resets or cleans (drop_loose_links), so git never goes through one into
+// what it points to; a link is git's own only where git tracks it as a link (mode 120000), not a
+// folder git tracks files under that a junction was made over.
+//
+// git is run with settings that the user's own config can't change the meaning of (GIT_CONFIG),
+// its standard output read through a pipe and its standard error written to a file in the
+// system's temporary folder, so neither can fill and stop it. What it said is a Said: its exit
+// code and its output, and write_why says a failure in words.
+
+use std::{Fs, Mem, Proc, alloc, fmt, fs, heap, list, proc, slice, utf8}
+
+namespace slot {
+    // What git said (or, for a caller's own program, what it said): its exit code, its output (git's standard output, then its
+    // error) as much of it as fits, how much of that is standard output, how many lines its
+    // standard output had, all of it, a hash of all of it (FNV-1a), and its size. `capped`: its
+    // standard output is read only until `whole` holds `most` bytes, and git is then ended
+    // (read_capped); `cut`: it was (`size` is then what was read).
+    struct Said { code: i32, out: [4096]u8, len: usize, stdout_len: usize = 0, lines: u32 = 0, hash: u64 = 0, size: u64 = 0, capped: bool = false, cut: bool = false }
+
+    // A git command that failed: which step, and `said` holds what git said.
+    error git_failed{ step: []u8 }
+    error too_long
+    // A link in the slot (a Windows junction) that git doesn't ignore: git would save the files
+    // it points to as the slot's. `said` names it.
+    error link_not_ignored
+    // A slot with changes: `said` lists them, as git status does, and `said.hash` is a hash of
+    // them and of what they hold (count_hashed).
+    error has_changes
+    // A slot's reset after its work was saved would remove a file the save didn't hold (one the
+    // saved .gitignore ignored, which the branch's doesn't): `said` names it; the slot is put back
+    // as it was.
+    error unsaved_file
+    // A slot on another branch than the one asked for: `said` names the branch there (empty:
+    // HEAD is detached).
+    error other_branch
+    // The folder isn't a worktree of the repo at that folder.
+    error not_this_slot
+    // A base or a head that isn't a commit, or that git would read as an option.
+    error bad_base
+    // A folder of the slot couldn't be listed, to find its links: `said` names it, from the slot's
+    // folder (with `/`; `.` the slot's own), and why.
+    error links_unlisted
+    // What was a link in the slot is something else now (a file, a folder): it isn't removed.
+    // `said` names it.
+    error not_a_link
+    // A link found that isn't under the slot's folder as written, so git can't be asked of it:
+    // neither checked nor removed. `said` names it.
+    error link_unplaced
+
+    // What putting back a slot's saved work came to: there was none; it went back as it was;
+    // it went back, unstaged, onto a branch that moved (the ref is kept, its staged state with
+    // it); or it conflicts with the branch (`said` lists the files) and the ref is kept.
+    enum Restore: u8 { none, restored, moved, conflict }
+
+    // Who made a hidden ref's commit.
+    const IDENTITY: [4][]u8 = ["GIT_AUTHOR_NAME=zultree", "GIT_AUTHOR_EMAIL=zultree@localhost", "GIT_COMMITTER_NAME=zultree", "GIT_COMMITTER_EMAIL=zultree@localhost"]
+
+    // The most bytes of tracked paths read (unlink_links).
+    const TRACKED_MOST: usize = 268435456
+
+    // Settings every git command runs with, over the user's: paths as they are, every untracked
+    // file listed (not a folder for them), no colour, no line-ending warnings.
+    const GIT_CONFIG: [10][]u8 = ["-c", "core.quotePath=false", "-c", "status.showUntrackedFiles=all", "-c", "color.ui=false", "-c", "core.safecrlf=false", "-c", "advice.detachedHead=false"]
+
+    // How long `path` is without the separators at its end (one is kept for a root, `/`).
+    fn trim_end { path: []u8 } -> usize {
+        let mut end = path.len
+        while end > 1 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
+        return end
+    }
+
+    // ---- git
+
+    // Runs git in `dir` with `args`, at most 12, and gives what it said.
+    fn git { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, mut said: Said } -> ! {
+        try run_git{ &proc, &fs, dir, args, env = [], &said }
+    }
+
+    // git, with the variables `env` (NAME=VALUE) besides this program's, as the header says.
+    fn run_git { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, env: [][]u8, mut said: Said } -> ! {
+        try spawn_git{ &proc, &fs, dir, args, env, input = null, whole = null, most = 0, &said }
+    }
+
+    // git, its standard output also added to `whole`, at most `most` bytes of it (`said.size`
+    // says how much it wrote): for output too long for `said`, as a diff's.
+    fn read_git { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, mut whole: list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
+        try spawn_git{ &proc, &fs, dir, args, env = [], input = null, whole = &whole, most, &said }
+    }
+
+    // The same, failing as `step` does.
+    fn read_step { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, mut whole: list::List(u8, heap::Heap), most: usize, name: []u8, mut said: Said } -> ! {
+        try read_git{ &proc, &fs, dir, args, &whole, most, &said }
+        if said.code != 0 { return git_failed{ step = name } }
+    }
+
+    // read_step, git's output read only until `whole` holds `most` bytes: git is then ended, its
+    // output past them never read (`said.cut`, `said.size` the bytes read).
+    fn read_capped { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, mut whole: list::List(u8, heap::Heap), most: usize, name: []u8, mut said: Said } -> ! {
+        said.capped = true
+        said.cut = false
+        let read = read_git{ &proc, &fs, dir, args, &whole, most, &said }
+        said.capped = false
+        if read is err{ error } { return error }
+        if said.code != 0 and not said.cut { return git_failed{ step = name } }
+    }
+
+    // git as run_git says, its standard input `input` where there is one (else none).
+    fn spawn_git { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, env: [][]u8, input: ?fs::File, whole: ?*mut list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
+        let mut argv: [27][]u8
+        argv[0] = "git"
+        argv[1] = "-C"
+        argv[2] = dir
+        for c at i in GIT_CONFIG { argv[3 + i] = c }
+        let from = 3 + GIT_CONFIG.len
+        if args.len > argv.len - from { @panic("slot::git: at most 12 arguments") }
+        for a at i in args { argv[from + i] = a }
+        try spawn_said{ &proc, &fs, argv = argv[..from + args.len], env, input, whole, most, &said }
+    }
+
+    // Runs program argv[0] with the arguments argv[1..] and waits for it: what it says into
+    // `said`, as git's (its standard output, then its errors).
+    fn run_program { mut proc: Proc, mut fs: Fs, argv: [][]u8, mut said: Said } -> ! {
+        try spawn_said{ &proc, &fs, argv, env = [], input = null, whole = null, most = 0, &said }
+    }
+
+    // spawn_git's run of argv, whichever program it is.
+    fn spawn_said { mut proc: Proc, mut fs: Fs, argv: [][]u8, env: [][]u8, input: ?fs::File, whole: ?*mut list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
+        let mut pb: [4200]u8
+        // Its errors' file, open to read and write (fs::Mode::create): what git writes there is
+        // read back through it, so it is never opened again once written, which a virus scanner
+        // could hold a moment under load.
+        let mut err: fs::File
+        let err_path = try open_temp{ &proc, &fs, into = pb[..], file = &err }
+        defer _ = fs::remove{ &fs, path = err_path } iferr {}
+        defer _ = fs::close{ &fs, file = err } iferr {}
+        let stdin = if let i = input { proc::Stdio::file{ file = i } } else { proc::Stdio::ignore }
+        let options = proc::Options{ env, stdin, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, .. }
+        let mut child = try proc::spawn{ &proc, argv, options }
+        said.len = 0
+        said.lines = 0
+        said.hash = 14695981039346656037
+        said.size = 0
+        if let out = child.stdout { read_stdout{ &proc, pipe = out, whole, most, &said } iferr err{ error } { return kill_child{ &proc, &child, error } } }
+        said.stdout_len = said.len
+        if said.cut {
+            // Read as far as asked: git ended, what it would write past it never read.
+            _ = end_child{ &proc, &child }
+            said.code = 0
+            return
+        }
+        said.code = proc::wait{ &proc, &child } iferr err{ error } { return kill_child{ &proc, &child, error } }
+        // git wrote through a copy of the handle, which shares its position: back to the start.
+        try fs::seek{ &fs, file = err, offset = 0 }
+        while said.len < said.out.len {
+            let n = try fs::read{ &fs, file = err, into = said.out[said.len..] }
+            if n == 0 { break }
+            said.len = said.len + n
+        }
+    }
+
+    // A child whose reading or waiting failed (its task asked to stop: the server stopping) is
+    // ended (end_child), so nothing of it goes on: `error`, to return.
+    fn kill_child { mut proc: Proc, mut child: proc::Child, error: error } -> error {
+        _ = end_child{ &proc, &child }
+        return error
+    }
+
+    // Ends `child` at once, with its group where it has one, and waits for it: whether it was
+    // waited for. One whose kill fails and that hasn't ended, or whose wait fails (its task asked
+    // to stop), is let go of (proc::release, which reaps it once it has ended), never waited
+    // for here: its group's record (groups.ctx) is then to be kept, for the next server to end.
+    fn end_child { mut proc: Proc, mut child: proc::Child } -> bool {
+        if proc::kill{ &proc, child } is err {
+            let ended = proc::wait_for{ &proc, &child, nanoseconds = 0 } iferr null
+            if ended != null { return true }
+            proc::release{ &proc, &child }
+            return false
+        }
+        if proc::wait{ &proc, &child } is err {
+            proc::release{ &proc, &child }
+            return false
+        }
+        return true
+    }
+
+    // A new empty file in the system's temporary folder for git's standard error: its path, in
+    // `into`, and the file open to read and write (`file`), which the caller closes. Named after a
+    // counter, taken where no file has the name.
+    fn open_temp { mut proc: Proc, mut fs: Fs, into: []mut u8, mut file: fs::File } -> ![]u8 {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let dir: []u8 = (if windows { proc::env{ &proc, name = "TEMP" } } else { proc::env{ &proc, name = "TMPDIR" } }) ifnull (if windows { "." } else { "/tmp" })
+        let mut k: u32 = 0
+        while true {
+            let path = try write_fmt{ into, text = @fmt("{}/zultree-git-{}.err", dir[..trim_end{ path = dir }], k) }
+            file = fs::open{ &fs, path, mode = fs::Mode::create } iferr err{ error } {
+                // Taken, or (Windows) still being deleted.
+                if not (error is fs::exists | fs::permission_denied) or k > 100000 { return error }
+                k = k + 1
+                continue
+            }
+            return path
+        }
+        return into[..0]
+    }
+
+    // What git's standard output gives until it ends: as much as fits into `said` (and into
+    // `whole`, up to `most` bytes, if there is one), every line counted and every byte hashed.
+    fn read_stdout { mut proc: Proc, pipe: proc::Pipe, whole: ?*mut list::List(u8, heap::Heap), most: usize, mut said: Said } -> ! {
+        let mut chunk: [4096]u8
+        let mut last: u8 = '\n'
+        while true {
+            let n = try proc::read{ &proc, pipe, into = chunk[..] }
+            if n == 0 { break }
+            said.size = said.size + @as(u64, n)
+            if let w = whole {
+                let room = if w.len < most { most - w.len } else { 0 }
+                let k = @min(n, room)
+                try list::reserve{ list = w, extra = k }
+                for c in chunk[..k] { try list::push{ list = w, item = c } }
+                if said.capped and w.len >= most {
+                    said.cut = true
+                    said.size = @as(u64, w.len)
+                    return
+                }
+            }
+            for c in chunk[..n] {
+                if c == '\n' { add_line{ &said } }
+                said.hash = (said.hash ^ @as(u64, c)) *% 1099511628211
+            }
+            last = chunk[n - 1]
+            let k = @min(n, said.out.len - said.len)
+            slice::copy(u8){ dst = said.out[said.len..said.len + k], src = chunk[..k] }
+            said.len = said.len + k
+        }
+        if last != '\n' { add_line{ &said } }
+    }
+
+    // One more line of output counted, at most as many as a u32 holds (a diff can have more).
+    fn add_line { mut said: Said } {
+        if said.lines < 4294967295 { said.lines = said.lines + 1 }
+    }
+
+    // How much of what git said is text, without the line feeds at its end:
+    // `said.out[..slot::text_len{ said }]`, for words.
+    fn text_len { said: Said } -> usize {
+        let mut n = said.len
+        while n > 0 and (said.out[n - 1] == '\n' or said.out[n - 1] == '\r') { n = n - 1 }
+        return n
+    }
+
+    // How much of what git said is its standard output, without the line feeds at its end:
+    // `said.out[..slot::output_len{ said }]`.
+    fn output_len { said: Said } -> usize {
+        let mut n = said.stdout_len
+        while n > 0 and (said.out[n - 1] == '\n' or said.out[n - 1] == '\r') { n = n - 1 }
+        return n
+    }
+
+    // Runs a step that must succeed: git_failed{ step } otherwise, and `said` says why.
+    fn step { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, name: []u8, mut said: Said } -> ! {
+        try git{ &proc, &fs, dir, args, &said }
+        if said.code != 0 { return git_failed{ step = name } }
+    }
+
+    // The same, with the variables `env`.
+    fn step_with { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, env: [][]u8, name: []u8, mut said: Said } -> ! {
+        try run_git{ &proc, &fs, dir, args, env, &said }
+        if said.code != 0 { return git_failed{ step = name } }
+    }
+
+    // How many changes git sees in the slot (changed, new, deleted, staged files; not ignored
+    // ones): `said` lists them, as `git status --porcelain` does, and hashes them.
+    fn count_changes { mut proc: Proc, mut fs: Fs, slot: []u8, mut said: Said } -> !u32 {
+        try step{ &proc, &fs, dir = slot, args = ["status", "--porcelain=v1", "--untracked-files=all", "--ignored=no", "--ignore-submodules=none"], name = "read the slot's changes", &said }
+        return if said.stdout_len == 0 { 0 } else { said.lines }
+    }
+
+    // count_changes, and `said.hash` a hash of the changes and of what they hold: the status's
+    // lines, the diff of the tracked files against HEAD (staged or not, binary too), and the
+    // contents of the untracked files (their blob ids, git hash-object). So a file changed again
+    // after a question about it has another hash. Only reads: nothing in the slot changes.
+    fn count_hashed { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> !u32 {
+        let n = try count_changes{ &proc, &fs, slot, &said }
+        if n == 0 { return 0 }
+        let status = said
+        let mut scratch: Said
+        try step{ &proc, &fs, dir = slot, args = ["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames"], name = "read the slot's diff", said = &scratch }
+        let diff = scratch.hash
+        let mut h = heap::new{ &mem }
+        let mut others = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &others }
+        try read_step{ &proc, &fs, dir = slot, args = ["ls-files", "--others", "--exclude-standard", "-z"], whole = &others, most = TRACKED_MOST, name = "list the untracked files", said = &scratch }
+        let mut blobs: u64 = 0
+        let listed: []u8 = list::items{ list = others }
+        if listed.len > 0 {
+            // One path a line, as hash-object --stdin-paths reads them.
+            for &c in list::items{ list = others } { if c == 0 { c = '\n' } }
+            let mut pb: [4200]u8
+            let mut input: fs::File
+            let path = try open_temp{ &proc, &fs, into = pb[..], file = &input }
+            defer _ = fs::remove{ &fs, path } iferr {}
+            defer _ = fs::close{ &fs, file = input } iferr {}
+            _ = try fs::write{ &fs, file = input, bytes = list::items{ list = others } }
+            try fs::seek{ &fs, file = input, offset = 0 }
+            try spawn_git{ &proc, &fs, dir = slot, args = ["hash-object", "--stdin-paths"], env = [], input, whole = null, most = 0, said = &scratch }
+            if scratch.code != 0 { return git_failed{ step = "hash the untracked files" } }
+            blobs = scratch.hash
+        }
+        said = status
+        said.hash = (status.hash *% 1099511628211) ^ (diff *% 31) ^ blobs
+        if said.hash == 0 { said.hash = 1 }
+        return n
+    }
+
+    // What git says, its standard output, copied into `into`.
+    fn copy_output { said: Said, into: []mut u8 } -> ![]u8 {
+        let text = said.out[..output_len{ said }]
+        if text.len == 0 or text.len > into.len { return too_long }
+        slice::copy(u8){ dst = into[..text.len], src = text }
+        return into[..text.len]
+    }
+
+    // Checks that `slot` is a worktree of the repo at `repo`, at the folder `slot`, its own:
+    // not_this_slot otherwise. Its git folder is one of the repo's worktrees' (not the repo's
+    // own), whose `gitdir` file names the slot's `.git` back, so a `.git` aimed at another
+    // worktree's folder of the same repo isn't taken.
+    fn verify { mut proc: Proc, mut fs: Fs, repo: []u8, slot: []u8, mut said: Said } -> ! {
+        try git{ &proc, &fs, dir = repo, args = ["rev-parse", "--path-format=absolute", "--git-common-dir"], &said }
+        if said.code != 0 { return not_this_slot }
+        let mut cb: [4096]u8
+        let common = try copy_output{ said, into = cb[..] }
+        try git{ &proc, &fs, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "--absolute-git-dir"], &said }
+        if said.code != 0 { return not_this_slot }
+        let text = said.out[..output_len{ said }]
+        let mut lines: [3][]u8
+        let mut n: usize = 0
+        let mut from: usize = 0
+        for i in 0..text.len + 1 {
+            if i < text.len and text[i] != '\n' { continue }
+            let mut line = text[from..i]
+            if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
+            if n == 3 { return not_this_slot }
+            lines[n] = line
+            n = n + 1
+            from = i + 1
+        }
+        if n != 3 { return not_this_slot }
+        let windows = proc::os{ &proc } == std::Os::windows
+        if not is_same_path{ a = lines[0], b = common, windows } or not is_same_path{ a = lines[1], b = slot, windows } { return not_this_slot }
+        let own = lines[2]
+        if is_same_path{ a = own, b = common, windows } { return not_this_slot }
+        // The worktree's `gitdir` file: the path of the `.git` that leads to it.
+        let mut pb: [4200]u8
+        let back_path = try write_fmt{ into = pb[..], text = @fmt("{}/gitdir", own) }
+        let mut fb: [4200]u8
+        let mut fixed = std::fixed::new{ buf = fb[..] }
+        let back = fs::read_all{ &fs, heap = &fixed, realloc = std::fixed::alloc, path = back_path } iferr { return not_this_slot }
+        let mut end = back.len
+        while end > 0 and (back[end - 1] == '\n' or back[end - 1] == '\r') { end = end - 1 }
+        let mut gb: [4200]u8
+        let dot_git = try write_fmt{ into = gb[..], text = @fmt("{}/.git", slot[..trim_end{ path = slot }]) }
+        if not is_same_path{ a = back[..end], b = dot_git, windows } { return not_this_slot }
+    }
+
+    // Whether two paths name one folder: separators alike, and on Windows letters of either case.
+    fn is_same_path { a: []u8, b: []u8, windows: bool } -> bool {
+        let x = a[..trim_end{ path = a }]
+        let y = b[..trim_end{ path = b }]
+        if x.len != y.len { return false }
+        for c at i in x {
+            let d = y[i]
+            let p = if c == '\\' { '/' } else if windows { std::ascii::to_lower{ c } } else { c }
+            let q = if d == '\\' { '/' } else if windows { std::ascii::to_lower{ c = d } } else { d }
+            if p != q { return false }
+        }
+        return true
+    }
+
+    // `name` resolved to a commit of the repo at `dir`, its id into `into`: bad_base where it
+    // isn't one, or would be read as an option.
+    fn resolve_commit { mut proc: Proc, mut fs: Fs, dir: []u8, name: []u8, into: []mut u8, mut said: Said } -> ![]u8 {
+        if name.len == 0 or name[0] == '-' { return bad_base }
+        let mut sb: [300]u8
+        let spec = try write_fmt{ into = sb[..], text = @fmt("{}^{{commit}}", name) }
+        try git{ &proc, &fs, dir, args = ["rev-parse", "-q", "--verify", "--end-of-options", spec], &said }
+        if said.code != 0 { return bad_base }
+        return try copy_output{ said, into }
+    }
+
+    // `git reset --hard` and `git clean -fd`: ignored files are kept. Only for a slot whose work
+    // is saved, or may go. The links in it that git neither tracks nor ignores are removed first,
+    // as links (drop_loose_links): git's clean would go through one into what it points to.
+    fn reset { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> ! {
+        try drop_loose_links{ &proc, &fs, &mem, slot, &said }
+        try step{ &proc, &fs, dir = slot, args = ["reset", "--hard", "-q"], name = "reset the slot", &said }
+        try step{ &proc, &fs, dir = slot, args = ["clean", "-fdq"], name = "clean the slot", &said }
+    }
+
+    // reset, after save_work saved the slot's work at `ref` (none there: nothing was saved): the
+    // clean removes only files the save holds. After `reset --hard` the untracked files git would
+    // clean are each looked for in the saved tree; one that isn't there (the saved .gitignore
+    // ignored it, the branch's doesn't) stops it: the saved work is put back as it was
+    // (restore_work), nothing is cleaned, and it is unsaved_file, `said` naming the file.
+    fn reset_saved { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, ref: []u8, mut said: Said } -> ! {
+        try drop_loose_links{ &proc, &fs, &mem, slot, &said }
+        try step{ &proc, &fs, dir = slot, args = ["reset", "--hard", "-q"], name = "reset the slot", &said }
+        let mut h = heap::new{ &mem }
+        let mut others = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &others }
+        try read_step{ &proc, &fs, dir = slot, args = ["ls-files", "--others", "--exclude-standard", "-z"], whole = &others, most = TRACKED_MOST, name = "list the untracked files", &said }
+        if said.size > @as(u64, others.len) { return git_failed{ step = "list the untracked files: too many" } }
+        if others.len > 0 {
+            let mut saved = list::new(u8){ realloc = heap::alloc, heap = &h }
+            defer list::free{ list = &saved }
+            try git{ &proc, &fs, dir = slot, args = ["rev-parse", "-q", "--verify", ref], &said }
+            if said.code == 0 {
+                try read_step{ &proc, &fs, dir = slot, args = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", ref], whole = &saved, most = TRACKED_MOST, name = "list the saved files", &said }
+                if said.size > @as(u64, saved.len) { return git_failed{ step = "list the saved files: too many" } }
+            }
+            let mut names = list::new([]u8){ realloc = heap::alloc, heap = &h }
+            defer list::free{ list = &names }
+            try split_paths{ text = list::items{ list = saved }, into = &names }
+            let all: []u8 = list::items{ list = others }
+            let mut from: usize = 0
+            while from < all.len {
+                let path = next_path{ paths = all, from }
+                from = from + path.len + 1
+                if find_path{ paths = list::items{ list = names }, rel = path } { continue }
+                let mut back: Said
+                _ = restore_work{ &proc, &fs, &mem, slot, ref, said = &back } iferr {}
+                note_unplaced{ link = path, &said }
+                return unsaved_file
+            }
+        }
+        try step{ &proc, &fs, dir = slot, args = ["clean", "-fdq"], name = "clean the slot", &said }
+    }
+
+    // Whether the slot is on the branch `branch`: other_branch otherwise, `said` naming the
+    // branch there (empty: detached).
+    fn check_branch { mut proc: Proc, mut fs: Fs, slot: []u8, branch: []u8, mut said: Said } -> ! {
+        try git{ &proc, &fs, dir = slot, args = ["symbolic-ref", "-q", "--short", "HEAD"], &said }
+        let on = said.out[..output_len{ said }]
+        if said.code == 0 and slice::eq_bytes{ a = on, b = branch } { return }
+        said.len = if said.code == 0 { output_len{ said } } else { 0 }
+        said.stdout_len = said.len
+        return other_branch
+    }
+
+    // A slot found clean, verified: has_changes where it isn't (`said` lists them).
+    fn check_clean { mut proc: Proc, mut fs: Fs, repo: []u8, slot: []u8, mut said: Said } -> ! {
+        try verify{ &proc, &fs, repo, slot, &said }
+        if try count_changes{ &proc, &fs, slot, &said } > 0 { return has_changes }
+    }
+
+    // ---- making and removing a slot
+
+    // Makes the slot at `slot`, a worktree of the repo at `repo` detached at the commit the repo's
+    // folder has checked out. A worktree whose folder is gone is forgotten first: git won't add one
+    // where it was.
+    fn make { mut proc: Proc, mut fs: Fs, repo: []u8, slot: []u8, mut said: Said } -> ! {
+        try step{ &proc, &fs, dir = repo, args = ["worktree", "prune"], name = "prune the repo's worktrees", &said }
+        try step{ &proc, &fs, dir = repo, args = ["worktree", "add", "--detach", "--end-of-options", slot], name = "make the slot", &said }
+    }
+
+    // Removes the slot at `slot` from the repo at `repo`'s worktrees, as the header says.
+    fn remove { mut proc: Proc, mut fs: Fs, mut mem: Mem, repo: []u8, slot: []u8, discard: u64, mut said: Said } -> ! {
+        if not try check_removable{ &proc, &fs, &mem, repo, slot, discard, &said } { return }
+        try take_down{ &proc, &fs, &mem, repo, slot, discard, &said }
+    }
+
+    // Whether the slot is there to take down: false where its folder is not found, or git says it
+    // isn't the repo's worktree there (not_this_slot), which is forgotten (git worktree prune),
+    // its folder left alone; any other failure to look (git not run, a folder that can't be read)
+    // is that error, and nothing is forgotten. has_changes where it has changes and their hash
+    // (count_hashed: what they hold too) isn't `discard` (0: none may go).
+    fn check_removable { mut proc: Proc, mut fs: Fs, mut mem: Mem, repo: []u8, slot: []u8, discard: u64, mut said: Said } -> !bool {
+        let kind = fs::get_kind{ &fs, path = slot } iferr err{ error } {
+            if not (error is fs::not_found) { return error }
+            try step{ &proc, &fs, dir = repo, args = ["worktree", "prune"], name = "prune the slot", &said }
+            return false
+        }
+        _ = kind
+        verify{ &proc, &fs, repo, slot, &said } iferr err{ error } {
+            if not (error is not_this_slot) { return error }
+            try step{ &proc, &fs, dir = repo, args = ["worktree", "prune"], name = "prune the slot", &said }
+            return false
+        }
+        if try count_hashed{ &proc, &fs, &mem, slot, &said } > 0 and said.hash != discard { return has_changes }
+        return true
+    }
+
+    // The slot checked (check_removable) taken down: the untracked links in it removed first, so
+    // nothing after can reach what they lead to, the changes thrown away where `discard` isn't 0,
+    // and `git worktree remove` (which refuses where git sees changes: never --force).
+    fn take_down { mut proc: Proc, mut fs: Fs, mut mem: Mem, repo: []u8, slot: []u8, discard: u64, mut said: Said } -> ! {
+        try unlink_links{ &proc, &fs, &mem, slot, &said }
+        if discard != 0 { try reset{ &proc, &fs, &mem, slot, &said } }
+        try step{ &proc, &fs, dir = repo, args = ["worktree", "remove", "--end-of-options", slot], name = "remove the slot", &said }
+    }
+
+    // A temporary index in the slot's git folder, `zultree-index-K` (make_git_temp), a copy of
+    // the slot's own (an empty one where the slot has none): git's plumbing builds trees and
+    // commits in it, so the slot's own index is untouched, and several at once on one slot don't
+    // meet. Its files marked assume-unchanged are unmarked, so their changes are seen. `var` is
+    // its GIT_INDEX_FILE.
+    struct Index { path: [4096]u8, path_len: usize, var: [4200]u8, var_len: usize }
+
+    // A temporary index for `slot`, made; drop_index removes it.
+    fn make_index { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut index: Index, mut said: Said } -> ! {
+        let mut h = heap::new{ &mem }
+        try step{ &proc, &fs, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-path", "index"], name = "find the slot's index", &said }
+        let mut rb: [4096]u8
+        let real = try copy_output{ said, into = rb[..] }
+        let mut file: fs::File
+        let made = try make_git_temp{ &proc, &fs, slot, name = "index", into = index.path[..], &file, &said }
+        index.path_len = made.len
+        let path = index.path[..index.path_len]
+        let var = write_fmt{ into = index.var[..], text = @fmt("GIT_INDEX_FILE={}", path) } iferr err{ error } {
+            _ = fs::close{ &fs, file } iferr {}
+            _ = fs::remove{ &fs, path } iferr {}
+            return error
+        }
+        index.var_len = var.len
+        let filled = fill_index{ &proc, &fs, heap = &h, slot, real, index, file, &said }
+        if filled is err{ error } {
+            drop_index{ &fs, index }
+            return error
+        }
+    }
+
+    // The temporary index: a copy of the slot's, its assume-unchanged marks cleared; or, where the
+    // slot has none, an empty index (an empty file is no index to git).
+    // `file` is the temporary index's, open to write: the copy goes through it, never a file
+    // opened again just after it was made (a virus scanner may hold that a moment, under load).
+    fn fill_index { mut proc: Proc, mut fs: Fs, mut heap: heap::Heap, slot: []u8, real: []u8, index: Index, file: fs::File, mut said: Said } -> ! {
+        let mut closed = false
+        defer if not closed { _ = fs::close{ &fs, file } iferr {} }
+        if fs::size{ &fs, path = real } is fs::not_found {
+            _ = fs::close{ &fs, file } iferr {}
+            closed = true
+            try step_in{ &proc, &fs, dir = slot, args = ["read-tree", "--empty"], index, name = "make an empty index", &said }
+            return
+        }
+        let bytes = try fs::read_all{ &fs, &heap, realloc = heap::alloc, path = real }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, &heap, mem = bytes, count = 0 }
+        _ = try fs::write{ &fs, file, bytes }
+        _ = fs::close{ &fs, file } iferr {}
+        closed = true
+        // `ls-files -v` tags a file marked assume-unchanged with a lower-case letter.
+        let mut listed = list::new(u8){ realloc = heap::alloc, &heap }
+        defer list::free{ list = &listed }
+        try read_step_in{ &proc, &fs, dir = slot, args = ["ls-files", "-v", "-z"], index, whole = &listed, most = 268435456, name = "list the files marked unchanged", &said }
+        let text: []u8 = list::items{ list = listed }
+        let mut batch: [12][]u8
+        batch[0] = "update-index"
+        batch[1] = "--no-assume-unchanged"
+        batch[2] = "--"
+        let mut n: usize = 3
+        let mut from: usize = 0
+        for c at i in text {
+            if c != 0 { continue }
+            let entry = text[from..i]
+            from = i + 1
+            if entry.len < 3 or not (entry[0] is 'a'..='z') { continue }
+            batch[n] = entry[2..]
+            n = n + 1
+            if n == batch.len {
+                try step_in{ &proc, &fs, dir = slot, args = batch[..n], index, name = "unmark the files marked unchanged", &said }
+                n = 3
+            }
+        }
+        if n > 3 { try step_in{ &proc, &fs, dir = slot, args = batch[..n], index, name = "unmark the files marked unchanged", &said } }
+    }
+
+    // A new empty file in the slot's git folder, `zultree-NAME-K` (the first K free): its path,
+    // into `into`, and the file open to write (`file`), which the caller closes.
+    fn make_git_temp { mut proc: Proc, mut fs: Fs, slot: []u8, name: []u8, into: []mut u8, mut file: fs::File, mut said: Said } -> ![]u8 {
+        try step{ &proc, &fs, dir = slot, args = ["rev-parse", "--path-format=absolute", "--git-dir"], name = "find the slot's git folder", &said }
+        let mut gb: [4096]u8
+        let dir = try copy_output{ said, into = gb[..] }
+        let mut k: u32 = 0
+        while true {
+            let path = try write_fmt{ into, text = @fmt("{}/zultree-{}-{}", dir, name, k) }
+            file = fs::open{ &fs, path, mode = fs::Mode::create } iferr err{ error } {
+                // Taken, or (Windows) still being deleted.
+                if not (error is fs::exists | fs::permission_denied) or k > 100000 { return error }
+                k = k + 1
+                continue
+            }
+            return path
+        }
+        return into[..0]
+    }
+
+    fn drop_index { mut fs: Fs, index: Index } {
+        _ = fs::remove{ &fs, path = index.path[..index.path_len] } iferr {}
+    }
+
+    // A step on the temporary index, as zultree (IDENTITY): `input` its standard input, its output
+    // kept in `whole`, as spawn_git; failing as `step` does.
+    fn run_in { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, index: Index, input: ?fs::File, whole: ?*mut list::List(u8, heap::Heap), most: usize, name: []u8, mut said: Said } -> ! {
+        let mut vars: [5][]u8
+        vars[0] = index.var[..index.var_len]
+        for v at i in IDENTITY { vars[1 + i] = v }
+        try spawn_git{ &proc, &fs, dir, args, env = vars[..], input, whole, most, &said }
+        if said.code != 0 { return git_failed{ step = name } }
+    }
+
+    fn step_in { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, index: Index, name: []u8, mut said: Said } -> ! {
+        try run_in{ &proc, &fs, dir, args, index, input = null, whole = null, most = 0, name, &said }
+    }
+
+    fn read_step_in { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, index: Index, mut whole: list::List(u8, heap::Heap), most: usize, name: []u8, mut said: Said } -> ! {
+        try run_in{ &proc, &fs, dir, args, index, input = null, whole = &whole, most, name, &said }
+    }
+
+    // Every file of the slot as it is (changed, new, deleted; the ignored ones left out) added
+    // to the temporary index, and written as a tree: its id, into `into`.
+    fn write_work_tree { mut proc: Proc, mut fs: Fs, slot: []u8, index: Index, into: []mut u8, mut said: Said } -> ![]u8 {
+        try step_in{ &proc, &fs, dir = slot, args = ["add", "-A"], index, name = "save the work: add the files", &said }
+        try step_in{ &proc, &fs, dir = slot, args = ["write-tree"], index, name = "save the work: write its tree", &said }
+        return try copy_output{ said, into }
+    }
+
+    // Saves the slot's work at the hidden ref `ref` (a full ref's name, `refs/...`), its commit's
+    // message `message`, the ignored files left out, as git's own stash does but without its list:
+    // a commit of the staged files on HEAD, then a commit of every file as it is (changed, new,
+    // deleted) whose parents are HEAD and that one. Built in a temporary index, so the slot's own is
+    // untouched. The links git neither tracks nor ignores are removed first (drop_loose_links):
+    // git's add would go through one. A ref already there is moved to BACKUP-K first, the first K
+    // free (keep_old_stash). How many files changed; 0, with no ref made, when none did.
+    fn save_work { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, ref: []u8, backup: []u8, message: []u8, mut said: Said } -> !u32 {
+        try drop_loose_links{ &proc, &fs, &mem, slot, &said }
+        let files = try count_changes{ &proc, &fs, slot, &said }
+        if files == 0 { return 0 }
+        let mut index: Index
+        try make_index{ &proc, &fs, &mem, slot, &index, &said }
+        defer drop_index{ &fs, index }
+        try step_in{ &proc, &fs, dir = slot, args = ["write-tree"], index, name = "save the work: write the staged tree", &said }
+        let mut tb: [128]u8
+        let staged_tree = try copy_output{ said, into = tb[..] }
+        try step_in{ &proc, &fs, dir = slot, args = ["commit-tree", staged_tree, "-p", "HEAD", "-m", "zultree: staged"], index, name = "save the work: write the staged commit", &said }
+        let mut sb: [128]u8
+        let staged = try copy_output{ said, into = sb[..] }
+        let mut wb: [128]u8
+        let tree = try write_work_tree{ &proc, &fs, slot, index, into = wb[..], &said }
+        try step_in{ &proc, &fs, dir = slot, args = ["commit-tree", tree, "-p", "HEAD", "-p", staged, "-m", message], index, name = "save the work: write its commit", &said }
+        let mut cb: [128]u8
+        let commit = try copy_output{ said, into = cb[..] }
+        try keep_old_stash{ &proc, &fs, slot, ref, backup, &said }
+        try step{ &proc, &fs, dir = slot, args = ["update-ref", ref, commit], name = "save the work: write its ref", &said }
+        return files
+    }
+
+    // The hidden ref `ref`, where it is there, moved to BACKUP-K (`backup` and K written after it),
+    // the first K free, so it is never written over. The caller picks a `backup` no other ref of
+    // its kind can be named.
+    fn keep_old_stash { mut proc: Proc, mut fs: Fs, slot: []u8, ref: []u8, backup: []u8, mut said: Said } -> ! {
+        try git{ &proc, &fs, dir = slot, args = ["rev-parse", "-q", "--verify", ref], &said }
+        if said.code != 0 { return }
+        let mut ob: [128]u8
+        let old = try copy_output{ said, into = ob[..] }
+        let mut k: u32 = 1
+        while true {
+            let mut kb: [4200]u8
+            let kept = try write_fmt{ into = kb[..], text = @fmt("{}{}", backup, k) }
+            try git{ &proc, &fs, dir = slot, args = ["rev-parse", "-q", "--verify", kept], &said }
+            if said.code != 0 {
+                // Written only where nothing is: the empty old value.
+                try step{ &proc, &fs, dir = slot, args = ["update-ref", kept, old, ""], name = "keep the older saved work", &said }
+                return
+            }
+            k = k + 1
+        }
+    }
+
+    // Puts back the work saved at the hidden ref `ref` (save_work). On the commit it was saved on, as it
+    // was: every file, and the staged ones staged. On a branch that moved since, a three-way
+    // merge, unstaged (`moved`). A conflict leaves the slot reset, `said` listing the files. The
+    // ref is kept.
+    fn restore_work { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, ref: []u8, mut said: Said } -> !Restore {
+        try git{ &proc, &fs, dir = slot, args = ["rev-parse", "-q", "--verify", ref], &said }
+        if said.code != 0 { return Restore::none }
+        let mut wb: [128]u8
+        let work = try copy_output{ said, into = wb[..] }
+        let mut pb: [140]u8
+        let on = try write_fmt{ into = pb[..], text = @fmt("{}^1", work) }
+        try step{ &proc, &fs, dir = slot, args = ["rev-parse", on], name = "read the saved work's commit", &said }
+        let mut bb: [128]u8
+        let base = try copy_output{ said, into = bb[..] }
+        try step{ &proc, &fs, dir = slot, args = ["rev-parse", "HEAD"], name = "read the slot's commit", &said }
+        let mut hb: [128]u8
+        let head = try copy_output{ said, into = hb[..] }
+        if head == base {
+            try step{ &proc, &fs, dir = slot, args = ["read-tree", "--reset", "-u", work], name = "put back the saved files", &said }
+            let mut sb: [140]u8
+            let staged = try write_fmt{ into = sb[..], text = @fmt("{}^2", work) }
+            try step{ &proc, &fs, dir = slot, args = ["read-tree", staged], name = "put back the staged files", &said }
+            return Restore::restored
+        }
+        let env = IDENTITY[..]
+        try run_git{ &proc, &fs, dir = slot, args = ["cherry-pick", "--no-commit", "-m", "1", work], env, &said }
+        if said.code != 0 {
+            let mut files: Said
+            try git{ &proc, &fs, dir = slot, args = ["diff", "--name-only", "--diff-filter=U"], said = &files }
+            if files.stdout_len == 0 { files = said }
+            try reset{ &proc, &fs, &mem, slot, &said }
+            said = files
+            return Restore::conflict
+        }
+        try step{ &proc, &fs, dir = slot, args = ["reset", "-q"], name = "unstage the saved work", &said }
+        return Restore::moved
+    }
+
+    // Deletes the hidden ref `ref`, once its work is back.
+    fn drop_stash { mut proc: Proc, mut fs: Fs, slot: []u8, ref: []u8, mut said: Said } -> ! {
+        try step{ &proc, &fs, dir = slot, args = ["update-ref", "-d", ref], name = "delete the saved work's ref", &said }
+    }
+
+    // A slot whose work went wrong given back: detached if it is clean (true); left alone if it
+    // has changes (false), which must not be thrown away unasked.
+    fn release { mut proc: Proc, mut fs: Fs, repo: []u8, slot: []u8, mut said: Said } -> bool {
+        check_clean{ &proc, &fs, repo, slot, &said } iferr { return false }
+        _ = step{ &proc, &fs, dir = slot, args = ["switch", "-q", "--detach"], name = "detach the slot", &said } iferr { return false }
+        return true
+    }
+
+    // ---- links
+
+    // The links in `dir` and the folders under it (Windows' junctions and symbolic links; none
+    // elsewhere, where git's delete doesn't follow links), each as a path, into `into` (`text`
+    // holds them): each folder's entries as std lists them (fs::list_entries), a link as a link,
+    // whose folder isn't gone into. A folder under `dir` that is gone by the time it is listed (the
+    // agent may be building or testing in the slot meanwhile) is passed over; links_unlisted where
+    // any other can't be listed, or a folder or a link is named with a trailing `.` or space
+    // (add_entries), `said` naming it and why.
+    fn find_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, dir: []u8, mut text: list::List(u8, heap::Heap), mut into: list::List([]u8, heap::Heap), mut said: Said } -> ! {
+        if proc::os{ &proc } != std::Os::windows { return }
+        list::clear{ list = &text }
+        try add_links{ &fs, &mem, root = dir, dir, &text, &said }
+        let lines: []u8 = list::items{ list = text }
+        let mut from: usize = 0
+        for c at i in lines {
+            if c != '\n' { continue }
+            try list::push{ list = &into, item = lines[from..i] }
+            from = i + 1
+        }
+    }
+
+    // Each link in `dir` and the folders under it, `DIR\NAME` and a line break, added to `text`;
+    // `dir` is `root` or a folder found under it. A folder found that is gone (not found, or no
+    // folder now) adds nothing; one that can't be listed otherwise, or `root`, is links_unlisted,
+    // `said` naming it from `root` and why.
+    fn add_links { mut fs: Fs, mut mem: Mem, root: []u8, dir: []u8, mut text: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        let mut h = heap::new{ &mem }
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr err{ error } {
+            if error is alloc::out_of_memory { return error }
+            // Gone since its parent was listed, or a file now, which has no links under it.
+            if dir.len > root.len and error is fs::not_found and is_gone{ &fs, &mem, dir } { return }
+            if dir.len > root.len and error is fs::not_directory and fs::get_kind{ &fs, path = dir } is ok{ value == fs::Kind::file } { return }
+            let mut rb: [4096]u8
+            // Named from the slot's folder; in full where that is too long for rb.
+            let mut rel: []u8 = if dir.len > root.len { dir } else { "." }
+            if let r = write_relative{ slot = root, link = dir, into = rb[..] } { rel = r }
+            let mut fixed = std::fixed::new{ buf = said.out[..] }
+            let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+            utf8::push_fmt{ &b, text = @fmt("{} ({})", rel, error) } iferr {}
+            said.code = 0
+            said.len = utf8::view{ b }.bytes.len
+            said.stdout_len = said.len
+            return links_unlisted
+        }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        try add_entries{ &fs, &mem, root, dir, entries, &text, &said }
+    }
+
+    // Whether the folder `dir`, whose listing failed as not found, is gone: the folder it is in,
+    // listed, hasn't its name. Not for a path the system may not find though it is there: one
+    // whose name ends in `.` or a space. A long one is found (std hands Windows a path past
+    // MAX_PATH as a verbatim one), so its length doesn't matter.
+    fn is_gone { mut fs: Fs, mut mem: Mem, dir: []u8 } -> bool {
+        let mut name = dir.len
+        while name > 0 and dir[name - 1] != '/' and dir[name - 1] != '\\' { name = name - 1 }
+        if name == 0 or name == dir.len { return false }
+        let last = dir[dir.len - 1]
+        if last == '.' or last == ' ' { return false }
+        let mut h = heap::new{ &mem }
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir[..name - 1] } iferr { return false }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        for e in entries { if is_same_path{ a = e.name, b = dir[name..], windows = true } { return false } }
+        return true
+    }
+
+    // The links in `entries`, `dir`'s listing, and in the folders among them, as add_links adds
+    // them; links_unlisted for a folder or a link whose name ends in `.` or a space, `said` naming
+    // it. Apart from add_links so a test gives it a listing a folder of has gone from since.
+    fn add_entries { mut fs: Fs, mut mem: Mem, root: []u8, dir: []u8, entries: []fs::Entry, mut text: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        let mut h = heap::new{ &mem }
+        for e in entries {
+            if e.kind != fs::Kind::link and e.kind != fs::Kind::directory { continue }
+            // A folder or a link whose name ends in `.` or a space: Windows reads such a path as
+            // another name's (`x.` as `x`), so the walk would list, or remove, what is there by
+            // that other name. Refused, rather than walked by a verbatim path.
+            let last = e.name[e.name.len - 1]
+            if last == '.' or last == ' ' {
+                let mut rb: [4096]u8
+                let mut nb = utf8::builder{ realloc = heap::alloc, heap = &h }
+                defer utf8::free{ b = &nb }
+                try utf8::push_fmt{ b = &nb, text = @fmt("{}\\{}", dir, e.name) }
+                let full = utf8::view{ b = nb }.bytes
+                let mut rel: []u8 = full
+                if let r = write_relative{ slot = root, link = full, into = rb[..] } { rel = r }
+                let mut fixed = std::fixed::new{ buf = said.out[..] }
+                let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+                utf8::push_fmt{ &b, text = @fmt("{} (its name ends in a dot or a space, which Windows reads as another name)", rel) } iferr {}
+                said.code = 0
+                said.len = utf8::view{ b }.bytes.len
+                said.stdout_len = said.len
+                return links_unlisted
+            }
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ &b }
+            try utf8::push_fmt{ &b, text = @fmt("{}\\{}", dir, e.name) }
+            let path = utf8::view{ b }.bytes
+            if e.kind == fs::Kind::directory {
+                try add_links{ &fs, &mem, root, dir = path, &text, &said }
+                continue
+            }
+            for c in path { try list::push{ list = &text, item = c } }
+            try list::push{ list = &text, item = '\n' }
+        }
+    }
+
+    // A link's path in the slot, from the slot's folder (with `/`), into `into`, which has room for
+    // the link's path (any length: the walk finds links past MAX_PATH); null if it isn't in the
+    // slot, or `into` is too small.
+    fn write_relative { slot: []u8, link: []u8, into: []mut u8 } -> ?[]u8 {
+        let s = slot[..trim_end{ path = slot }]
+        if link.len <= s.len + 1 or not is_same_path{ a = link[..s.len], b = s, windows = true } { return null }
+        let rest = link[s.len + 1..]
+        if rest.len > into.len { return null }
+        for c at i in rest { into[i] = if c == '\\' { '/' } else { c } }
+        return into[..rest.len]
+    }
+
+    // Each link in the slot must be ignored by git: link_not_ignored otherwise, `said` naming it.
+    // git is asked of all of them at once (check-ignore --stdin), as pnpm's node_modules has
+    // thousands: it gives back the ignored ones, in the order it was given them.
+    fn check_links_ignored { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut rels = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &rels }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut links = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &links }
+        try find_links{ &proc, &fs, &mem, dir = slot, &text, into = &links, &said }
+        if links.len == 0 { return }
+        for link in list::items{ list = links } { try add_relative{ &h, slot, link, into = &rels, &said } }
+        let asked: []u8 = list::items{ list = rels }
+        let mut ignored = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &ignored }
+        try ask_ignored{ &proc, &fs, slot, asked, into = &ignored, &said }
+        let given: []u8 = list::items{ list = ignored }
+        let mut at: usize = 0
+        let mut from: usize = 0
+        while from < asked.len {
+            let rel = next_path{ paths = asked, from }
+            if at < given.len and slice::eq_bytes{ a = next_path{ paths = given, from = at }, b = rel } {
+                at = at + rel.len + 1
+                from = from + rel.len + 1
+                continue
+            }
+            let n = @min(rel.len, said.out.len)
+            slice::copy(u8){ dst = said.out[..n], src = rel[..n] }
+            said.code = 1
+            said.len = n
+            said.stdout_len = n
+            return link_not_ignored
+        }
+    }
+
+    // `link`'s path in the slot (write_relative), NUL-ended, added to `into`; link_unplaced, `said`
+    // naming it, where it isn't in the slot.
+    fn add_relative { mut h: heap::Heap, slot: []u8, link: []u8, mut into: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        let rb = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = link.len }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = rb, count = 0 }
+        let rel = write_relative{ slot, link, into = rb } ifnull {
+            note_unplaced{ link, &said }
+            return link_unplaced
+        }
+        for c in rel { try list::push{ list = &into, item = c } }
+        try list::push{ list = &into, item = 0 }
+    }
+
+    // The NUL-ended path of `paths` that starts at `from`.
+    fn next_path { paths: []u8, from: usize } -> []u8 from paths {
+        let mut to = from
+        while to < paths.len and paths[to] != 0 { to = to + 1 }
+        return paths[from..to]
+    }
+
+    // The links in the slot that git doesn't track as links, into `into` (paths as find_links
+    // gives them, in `text`). A link is git's own only where git tracks it as a link (a symlink
+    // entry, mode 120000): one in the place of a folder git tracks files under (a junction made
+    // over it) is no link of git's.
+    fn find_loose_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut h: heap::Heap, slot: []u8, mut text: list::List(u8, heap::Heap), mut into: list::List([]u8, heap::Heap), mut said: Said } -> ! {
+        let mut links = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &links }
+        try find_links{ &proc, &fs, &mem, dir = slot, &text, into = &links, &said }
+        if links.len == 0 { return }
+        let mut tracked = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &tracked }
+        try read_step{ &proc, &fs, dir = slot, args = ["ls-files", "-s", "-z"], whole = &tracked, most = TRACKED_MOST, name = "list the tracked files", &said }
+        // Cut short, a tracked link could look untracked: none is taken then.
+        if said.size > @as(u64, tracked.len) { return git_failed{ step = "list the tracked files: too many" } }
+        // `MODE ID STAGE<TAB>PATH`, NUL-ended: the links' paths.
+        let mut paths = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &paths }
+        let all: []u8 = list::items{ list = tracked }
+        let mut from: usize = 0
+        while from < all.len {
+            let entry = next_path{ paths = all, from }
+            from = from + entry.len + 1
+            let mut tab: usize = 0
+            while tab < entry.len and entry[tab] != '\t' { tab = tab + 1 }
+            if tab == entry.len or entry.len < 7 or not slice::eq_bytes{ a = entry[..7], b = "120000 " } { continue }
+            try list::push{ list = &paths, item = entry[tab + 1..] }
+        }
+        for link in list::items{ list = links } {
+            let mut rel = list::new(u8){ realloc = heap::alloc, heap = &h }
+            defer list::free{ list = &rel }
+            try add_relative{ &h, slot, link, into = &rel, &said }
+            if is_tracked{ paths = list::items{ list = paths }, rel = list::items{ list = rel }[..rel.len - 1] } { continue }
+            try list::push{ list = &into, item = link }
+        }
+    }
+
+    // Removes every link in the slot git doesn't track as a link (find_loose_links), each as a
+    // link (fs::remove_dir removes a junction, not what it points to; fs::remove a file's link),
+    // so a delete of the folder after it can't reach what they point to. A tracked link is git's
+    // own, which its delete removes as a link. One gone meanwhile is passed over.
+    fn unlink_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut loose = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &loose }
+        try find_loose_links{ &proc, &fs, &mem, &h, slot, &text, into = &loose, &said }
+        for link in list::items{ list = loose } { try remove_link{ &fs, path = link, &said } }
+    }
+
+    // Removes, as links, the links in the slot git neither tracks as links nor ignores: git's
+    // add, reset and clean would go through such a link into what it points to (an outside
+    // folder's files saved as the slot's, or deleted). Ignored ones stay (setup's junctions): git
+    // leaves an ignored path alone. git is asked which are ignored of all of them at once.
+    fn drop_loose_links { mut proc: Proc, mut fs: Fs, mut mem: Mem, slot: []u8, mut said: Said } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut loose = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &loose }
+        try find_loose_links{ &proc, &fs, &mem, &h, slot, &text, into = &loose, &said }
+        if loose.len == 0 { return }
+        let mut rels = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &rels }
+        for link in list::items{ list = loose } { try add_relative{ &h, slot, link, into = &rels, &said } }
+        let asked: []u8 = list::items{ list = rels }
+        let mut ignored = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &ignored }
+        try ask_ignored{ &proc, &fs, slot, asked, into = &ignored, &said }
+        let given: []u8 = list::items{ list = ignored }
+        let mut at: usize = 0
+        let mut from: usize = 0
+        for link in list::items{ list = loose } {
+            let rel = next_path{ paths = asked, from }
+            from = from + rel.len + 1
+            if at < given.len and slice::eq_bytes{ a = next_path{ paths = given, from = at }, b = rel } {
+                at = at + rel.len + 1
+                continue
+            }
+            try remove_link{ &fs, path = link, &said }
+        }
+    }
+
+    // Which of `asked` (paths from the slot, NUL-ended) git ignores, added to `into` in the order
+    // asked (git check-ignore --stdin -z).
+    fn ask_ignored { mut proc: Proc, mut fs: Fs, slot: []u8, asked: []u8, mut into: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        let mut pb: [4200]u8
+        let mut input: fs::File
+        let path = try open_temp{ &proc, &fs, into = pb[..], file = &input }
+        defer _ = fs::remove{ &fs, path } iferr {}
+        defer _ = fs::close{ &fs, file = input } iferr {}
+        _ = try fs::write{ &fs, file = input, bytes = asked }
+        try fs::seek{ &fs, file = input, offset = 0 }
+        try spawn_git{ &proc, &fs, dir = slot, args = ["check-ignore", "-z", "--stdin"], env = [], input, whole = &into, most = asked.len, &said }
+        // 0: some are ignored; 1: none is; else it failed.
+        if said.code != 0 and said.code != 1 { return git_failed{ step = "ask which links are ignored" } }
+    }
+
+    // `text`'s NUL-ended paths, each added to `into`.
+    fn split_paths { text: []u8, mut into: list::List([]u8, heap::Heap) } -> ! {
+        let mut from: usize = 0
+        while from < text.len {
+            let path = next_path{ paths = text, from }
+            try list::push{ list = &into, item = path }
+            from = from + path.len + 1
+        }
+    }
+
+    // Whether git tracks `rel` itself as a link, `paths` being the paths of its links, sorted by
+    // bytes as git lists them. A path git tracks files under is not one.
+    fn is_tracked { paths: [][]u8, rel: []u8 } -> bool {
+        return find_path{ paths, rel }
+    }
+
+    // Whether `paths`, sorted by bytes, has `rel`.
+    fn find_path { paths: [][]u8, rel: []u8 } -> bool {
+        let mut lo: usize = 0
+        let mut hi = paths.len
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if is_before{ path = paths[mid], rel, end = false } { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < paths.len and slice::eq_bytes{ a = paths[lo], b = rel }
+    }
+
+    // Whether `path` sorts before `rel`, or before `rel` and a `/` (`end`), by bytes.
+    fn is_before { path: []u8, rel: []u8, end: bool } -> bool {
+        let n = rel.len + (if end { 1 } else { 0 })
+        for i in 0..@min(path.len, n) {
+            let c = if i < rel.len { rel[i] } else { '/' }
+            if path[i] != c { return path[i] < c }
+        }
+        return path.len < n
+    }
+
+    // `said` naming `link`, for link_unplaced.
+    fn note_unplaced { link: []u8, mut said: Said } {
+        let n = @min(link.len, said.out.len)
+        slice::copy(u8){ dst = said.out[..n], src = link[..n] }
+        said.code = 0
+        said.len = n
+        said.stdout_len = n
+    }
+
+    // Removes the link at `path` as a link: a junction as a folder, else as a file. One that is
+    // gone already is passed over; one that is no link now (a file or a folder made where it was)
+    // is not_a_link, and stays, `said` naming it.
+    fn remove_link { mut fs: Fs, path: []u8, mut said: Said } -> ! {
+        let kind = fs::get_kind{ &fs, path } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        if kind != fs::Kind::link {
+            let n = @min(path.len, said.out.len)
+            slice::copy(u8){ dst = said.out[..n], src = path[..n] }
+            said.code = 0
+            said.len = n
+            said.stdout_len = n
+            return not_a_link
+        }
+        fs::remove_dir{ &fs, path } iferr {
+            fs::remove{ &fs, path } iferr err{ error } {
+                if error is fs::not_found { return }
+                return error
+            }
+        }
+    }
+
+    // ---- words
+
+    // Why a step failed, in words, with what git said: its length in `into`. Cut to fit, never
+    // failing. An error of no step here is said by its name.
+    fn write_why { error: error, said: Said, into: []mut u8 } -> usize {
+        let mut fixed = std::fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+        let room = if into.len > 400 { into.len - 400 } else { 0 }
+        let text = cut{ text = said.out[..text_len{ said }], most = room }
+        let r = match error {
+            git_failed{ step } => utf8::push_fmt{ &b, text = @fmt("can't {}: {}", step, text) },
+            link_not_ignored => utf8::push_fmt{ &b, text = @fmt("a link in the slot isn't ignored by git, which would save the files it points to as the slot's: {}", text) },
+            has_changes => utf8::push_fmt{ &b, text = @fmt("the slot has changes: {}", text) },
+            unsaved_file => utf8::push_fmt{ &b, text = @fmt("the reset would remove a file the save didn't hold (the saved .gitignore ignored it): {}; the slot is as it was", text) },
+            other_branch => utf8::push_fmt{ &b, text = if text.len > 0 { @fmt("the slot is on another branch, {}", text) } else { @fmt("the slot's HEAD is detached, on no branch") } },
+            not_this_slot => utf8::push_fmt{ &b, text = @fmt("the slot's folder isn't a worktree of the project's repo there") },
+            bad_base => utf8::push_fmt{ &b, text = @fmt("the branch to start from isn't a commit of the repo") },
+            links_unlisted => utf8::push_fmt{ &b, text = @fmt("can't list a folder of the slot, to find its links: {}", text) },
+            not_a_link => utf8::push_fmt{ &b, text = @fmt("what was a link in the slot is no link now, and was left: {}", text) },
+            link_unplaced => utf8::push_fmt{ &b, text = @fmt("a link found isn't under the slot's folder, so git can't be asked of it: {}", text) },
+            else => utf8::push_fmt{ &b, text = @fmt("{}", error) },
+        }
+        _ = r iferr {}
+        return utf8::view{ b }.bytes.len
+    }
+
+    // `text`, at most `most` bytes of it, cut where a character starts.
+    fn cut { text: []u8, most: usize } -> []u8 from text {
+        if text.len <= most { return text }
+        let mut n = most
+        while n > 0 and not utf8::is_boundary{ s = utf8::of{ chars = text }, i = n } { n = n - 1 }
+        return text[..n]
+    }
+
+    // `text` written into `into`.
+    fn write_fmt { into: []mut u8, text: fmt::Writer(alloc::Error) } -> ![]u8 {
+        let mut fixed = std::fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+        utf8::push_fmt{ &b, text } iferr { return too_long }
+        return utf8::view{ b }.bytes
+    }
+}

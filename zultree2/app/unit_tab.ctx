@@ -3,12 +3,15 @@
 //
 //  - Its head: its mark (an open circle, or a tick when it is done), its title, bold a size up, and
 //    its state in a chip ("Open", or "Done" in the success colour); then Mark done (Mark open when
-//    it is done) and a menu behind "…": New child unit…, Rename…, Delete….
+//    it is done) and a menu behind "…": New child unit…, Rename…, Park, Delete….
 //  - A line of its repo and its base branch, muted, with a pencil that changes the base branch
 //    (a dialog, dialogs.ctx).
-//  - Its worktree: its branch and its folder, with Open folder (the OS's file manager) and Open
-//    terminal (launch.ctx). A unit with none says "No worktree": an open one has Make worktree…
-//    (a dialog), a done one says that its branch stays.
+//  - Its worktree: its branch, its slot of the pool ("pool/2") or "own worktree" (a legacy one),
+//    and its folder, with Open folder (the OS's file manager) and Open terminal (launch.ctx), two
+//    icons with their names in their tooltips, and Park (worktrees.ctx). A unit with none says
+//    "Parked" (its changes kept at its hidden ref, named) or "No worktree": an open one has Get
+//    worktree, Open folder and Open terminal (the last two ask to get one first, pool.ctx); a done
+//    one says that its branch stays.
 //  - Its description in the multi-line editor, its text a `ui::TextEdit` on the app's heap (one
 //    for each unit whose tab is open, made from the store's text the first time the tab draws).
 //    The rule for saving: the description is written to the store when its editor loses the
@@ -21,7 +24,7 @@
 //    the switch off.
 //
 // Mark done and Mark open, and every change, set the repo's activity (actions.ctx). Mark done of a
-// unit with a worktree removes the worktree first, in its dialog (worktrees.ctx).
+// unit with a worktree gives the worktree back first, in its dialog (worktrees.ctx).
 
 use std::{Fs, list}
 
@@ -110,7 +113,7 @@ namespace zultree2 {
         if let u = found {
             show_unit_head{ &ui, &fs, &app, u }
             show_unit_facts{ &ui, &app, u }
-            show_unit_worktree{ &ui, &app, u }
+            show_unit_worktree{ &ui, &fs, &app, u }
             add_section_label{ &ui, text = tr::unit_description{ lang } }
             show_description{ &ui, &fs, &app, unit }
             show_unit_children{ &ui, &fs, &app, unit }
@@ -155,7 +158,7 @@ namespace zultree2 {
 
     // A unit's menu (its row's context menu, and its tab's "…"): New child unit…, Rename…, Mark
     // done or Mark open and, after a rule, Hide done children (`marks`: the row's menu; the tab
-    // has its own button and switch for them), Delete….
+    // has its own button and switch for them), Park (while it has a worktree), Delete….
     fn add_unit_menu_items { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, marks: bool } {
         let lang = ui.lang
         if ui::add_menu_item{ &ui, label = tr::unit_menu_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = u.id } }
@@ -173,6 +176,7 @@ namespace zultree2 {
             }
         }
         ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, enabled = find_target{ u } != null, .. } } { ask_park{ &fs, &app, lang, unit = u.id } }
         if ui::add_menu_item{ &ui, label = tr::unit_menu_delete{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash_2, .. } } { open_delete_unit{ &app, unit = u.id } }
     }
 
@@ -218,47 +222,87 @@ namespace zultree2 {
         ui::end{ &ui, scope = facts }
     }
 
-    // The worktree's line (above): its branch, its folder (whole in its tooltip), Open folder and
-    // Open terminal; or "No worktree", and Make worktree… for an open unit.
-    fn show_unit_worktree { mut ui: ui::Ui, mut app: App, u: store::Unit } {
+    // The worktree's line (above): its branch, its slot or "own worktree", its folder (whole in its
+    // tooltip), Open folder, Open terminal and Park; or "Parked" or "No worktree", and for an open
+    // unit Get worktree, Open folder and Open terminal.
+    fn show_unit_worktree { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit } {
         let t = ui.theme
         let lang = ui.lang
         let small = t.font_size - 1.0
         // One height whether its buttons show or not.
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
-        if u.worktree.len > 0 {
+        let folder = get_unit_folder{ app = &app, u }
+        if folder.len > 0 {
             ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.accent }
-            ui::add_text{ &ui, text = u.branch, style = ui::TextStyle{ color = t.text, size = small, .. }, box = ui::Box{ padding = ui::Insets{ right = 8.0, .. }, .. } }
+            ui::add_text{ &ui, text = u.branch, style = ui::TextStyle{ color = t.text, size = small, .. }, box = ui::Box{ padding = ui::Insets{ right = 4.0, .. }, .. } }
+            if u.slot != 0 { ui::write_fmt{ &ui, text = tr::unit_slot{ lang, n = @as(i64, u.slot), _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::unit_legacy_worktree{ lang }) } }
+            let place = ui::take_text{ &ui }
+            add_place_chip{ &ui, text = place }
             ui::add_icon{ &ui, icon = ui::lucide::folder, size = small, color = t.text_disabled }
             let path_id = ui::make_id{ ui, name = "worktree path" }
             let path = ui::begin_element{ &ui, id = path_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
-            ui::add_text{ &ui, text = u.worktree, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
             ui::end{ &ui, scope = path }
-            ui::describe{ &ui, id = path_id, role = ui::Role::label, label = u.worktree, value = 0.0, flags = 0 }
-            ui::add_tooltip{ &ui, anchor = path_id, text = u.worktree }
-            if ui::add_button{ &ui, label = tr::unit_open_folder{ lang }, opts = ui::Opts{ id = "open folder", icon = ui::lucide::folder_open, .. } } {
-                ask_launch{ &app, kind = LaunchKind::folder, path = u.worktree }
-            }
-            if ui::add_button{ &ui, label = tr::unit_open_terminal{ lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, .. } } {
-                ask_launch{ &app, kind = LaunchKind::terminal, path = u.worktree }
+            ui::describe{ &ui, id = path_id, role = ui::Role::label, label = folder, value = 0.0, flags = 0 }
+            ui::add_tooltip{ &ui, anchor = path_id, text = folder }
+            add_open_buttons{ &ui, &fs, &app, u }
+            if ui::add_button{ &ui, label = tr::unit_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, tip = tr::unit_park_tip{ lang }, .. } } {
+                ask_park{ &fs, &app, lang, unit = u.id }
             }
         } else {
-            ui::add_icon{ &ui, icon = ui::lucide::folder_x, size = small, color = t.text_disabled }
-            ui::add_text{ &ui, text = tr::unit_no_worktree{ lang }, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
-            if u.done {
-                if u.branch.len > 0 {
-                    ui::write_fmt{ &ui, text = tr::unit_branch_kept{ lang, branch = u.branch, _ } }
-                    let said = ui::take_text{ &ui }
-                    ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_disabled, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let parked = is_parked{ u }
+            ui::add_icon{ &ui, icon = if parked { ui::lucide::archive } else { ui::lucide::folder_x }, size = small, color = t.text_disabled }
+            ui::add_text{ &ui, text = if parked { tr::unit_parked{ lang } } else { tr::unit_no_worktree{ lang } }, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+            let mut rb: [TITLE_MOST]u8
+            let ref = write_stash_ref{ branch = u.branch, into = rb[..] }
+            if parked {
+                ui::write_fmt{ &ui, text = tr::unit_parked_ref{ lang, ref, _ } }
+            } else if u.done and u.branch.len > 0 {
+                ui::write_fmt{ &ui, text = tr::unit_branch_kept{ lang, branch = u.branch, _ } }
+            }
+            let said = ui::take_text{ &ui }
+            let said_id = ui::make_id{ ui, name = "worktree said" }
+            let words = ui::begin_element{ &ui, id = said_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_disabled, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = words }
+            if parked {
+                ui::write_fmt{ &ui, text = tr::unit_parked_at{ lang, ref, _ } }
+                let tip = ui::take_text{ &ui }
+                _ = ui::press{ &ui, id = said_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+                ui::add_tooltip{ &ui, anchor = said_id, text = tip }
+            }
+            if not u.done {
+                if ui::add_button{ &ui, label = tr::unit_get_worktree{ lang }, opts = ui::Opts{ id = "get worktree", icon = ui::lucide::folder_down, .. } } {
+                    open_get_worktree{ &fs, &app, lang, unit = u.id, launch = LaunchKind::none }
                 }
-            } else {
-                ui::add_spacer{ &ui }
-                if ui::add_button{ &ui, label = tr::unit_make_worktree{ lang }, opts = ui::Opts{ id = "make worktree", icon = ui::lucide::folder_plus, .. } } {
-                    open_make_worktree{ &app, lang, unit = u.id }
-                }
+                add_open_buttons{ &ui, &fs, &app, u }
             }
         }
         ui::end{ &ui, scope = row }
+    }
+
+    // Open folder and Open terminal of `u`, icons with their names in their tooltips (pool.ctx's
+    // ask_open: a unit with no worktree is asked to get one first).
+    fn add_open_buttons { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit } {
+        let lang = ui.lang
+        if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "open folder", icon = ui::lucide::folder_open, tip = tr::unit_open_folder{ lang }, .. } } {
+            ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::folder }
+        }
+        if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, tip = tr::unit_open_terminal{ lang }, .. } } {
+            ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::terminal }
+        }
+    }
+
+    // A small muted pill of `text`: where a unit's work is ("pool/2").
+    fn add_place_chip { mut ui: ui::Ui, text: []u8 } {
+        let t = ui.theme
+        let high = t.control_height - 10.0
+        let chip = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = high }, padding = ui::Insets{ left = 7.0, right = 7.0, .. }, align_y = ui::Align::center,
+            fill = t.field, radius = ui::round{ radius = high * 0.5 }, ..
+        } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = chip }
     }
 
     // The description's editor; written when it loses the focus (above).

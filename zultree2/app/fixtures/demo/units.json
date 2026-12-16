@@ -1,8 +1,8 @@
-{"version":1,"next_repo":4,"next_unit":15,
+{"version":3,"next_repo":4,"next_unit":15,
  "repos":[
-  {"id":1,"name":"zlang","path":"G:/Dev/zlang","done_rule":"the PR is merged","active":1765896400},
-  {"id":2,"name":"kotor","path":"G:/Dev/kotor","done_rule":"","active":1765727200},
-  {"id":3,"name":"gitbench","path":"G:/Dev/gitbench","done_rule":"","active":1764172000}],
+  {"id":1,"name":"zlang","path":"G:/Dev/zlang","done_rule":"the PR is merged","active":1765896400,"ready":0},
+  {"id":2,"name":"kotor","path":"G:/Dev/kotor","done_rule":"","active":1765727200,"ready":0},
+  {"id":3,"name":"gitbench","path":"G:/Dev/gitbench","done_rule":"","active":1764172000,"ready":0}],
  "units":[
   {"id":1,"repo":1,"title":"Threading: general loans","description":"Loans of any place, not just locals, and &thread fn values, so std can offer tasks and a safe thread::spawn.\n\nSplit first: each child is one PR.","base_branch":"main","done":false,"created":1765000000},
   {"id":2,"repo":1,"parent":1,"title":"loan checker","base_branch":"main","done":true,"created":1765000100},

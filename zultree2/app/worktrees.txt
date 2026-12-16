@@ -1,6 +1,6 @@
-# Pictures of units' worktrees (zultree2/PLAN.md, milestone 2, steps 2 and 3), on a throwaway repo
-# under ui/out and the store of fixtures/worktrees (copied first: the app writes to the store it
-# opens), from the repository's root at G:/Dev/zlang, where the fixture's paths are:
+# Pictures of units' worktrees and the pool (zultree2/PLAN.md, milestone 2, steps 2, 3 and 5), on a
+# throwaway repo under ui/out and the store of fixtures/worktrees (copied first: the app writes to
+# the store it opens), from the repository's root at G:/Dev/zlang, where the fixture's paths are:
 #
 #   R=ui/out/zultree2-m2; rm -rf $R; mkdir -p $R/shop $R/data
 #   cp zultree2/app/fixtures/worktrees/units.json $R/data/
@@ -12,37 +12,48 @@
 #   git -C $R/shop worktree add -q --no-track -b unit/search-typo-tolerance $PWD/$R/shop.units/search-typo-tolerance main
 #   echo "typos" > $R/shop.units/search-typo-tolerance/notes.txt
 #   echo "more" >> $R/shop.units/search-typo-tolerance/README.md
+#   git -C $R/shop worktree add -q --detach $PWD/$R/shop.pool/1
+#   git -C $R/shop.pool/1 switch -q -c unit/checkout-retry
+#   echo "retry once" > $R/shop.pool/1/retry.txt
 #   kotor/tools/ctxc run zultree2/app -- --app-data $R/data --now 1765900000 --headless --script zultree2/app/worktrees.txt
 #
-# A scripted run's ticks wait for git's answers (main.ctx). The + of shop's row is clicked by its
-# pixels at scale 1 (Recent and All each have one).
-# The pictures:
+# The fixture's pool keeps 1 slot ready, 3 at most: pool/1 held by "Checkout: retry failed
+# payments" (its change not committed, retry.txt), pool/3 broken (so none is made ahead of need,
+# and shop's row has the danger's mark). "Search: typo tolerance" has a worktree of its own (step
+# 2.2's) with changes; "Old notes" was made before units had branches. A scripted run's ticks wait
+# for git's answers (main.ctx). The + of shop's row is clicked, and the row right-clicked, by their
+# pixels at scale 1 (Recent and All each have one). The pictures:
 #
-#   ui/out/zultree2-m2-new-unit.png     New unit in shop, a title typed: the branch and the folder
-#                                       it will make
-#   ui/out/zultree2-m2-unit-tab.png     the new unit's tab: its branch and its worktree's folder,
-#                                       Open folder and Open terminal
-#   ui/out/zultree2-m2-changes.png      Mark done of "Search: typo tolerance", whose worktree has
-#                                       changes not committed: the question
-#   ui/out/zultree2-m2-git-error.png    New unit from a base branch that isn't there: git's words
-#   ui/out/zultree2-m2-no-worktree.png  "Old notes", made before worktrees: No worktree, and
-#                                       Make worktree…
-#   ui/out/zultree2-m2-make.png         its Make worktree: a new branch from its base
-#   ui/out/zultree2-m2-done.png         "Search: typo tolerance" marked done with Remove anyway: no
-#                                       worktree, its branch kept
-#   ui/out/zultree2-m2-reopen.png       "Cart badge", done, marked open: Make worktree on its branch
-#                                       that is there
-#   ui/out/zultree2-m2-delete.png       Delete of "Cart badge", which has a worktree again
+#   ui/out/zultree2-m2-new-unit.png      New unit in shop, a title typed: the branch it takes, and
+#                                        that its worktree is a slot of shop's pool when work starts
+#   ui/out/zultree2-m2-unit-tab.png      the new unit's tab: No worktree, Get worktree
+#   ui/out/zultree2-m2-get-worktree.png  its Get worktree: a slot made for it (pool/2), its branch
+#                                        made there; its tab and its row say pool/2
+#   ui/out/zultree2-m2-full-pool.png     "Old notes"' Get worktree: named unit/old-notes, and the pool
+#                                        full (3, one broken): Park "Checkout: retry failed
+#                                        payments", which took its slot longest ago, or One more slot
+#   ui/out/zultree2-m2-parked.png        after Park it: "Checkout: retry failed payments" parked, its
+#                                        change kept at refs/unit-stash/checkout-retry; Changes says
+#                                        Parked
+#   ui/out/zultree2-m2-repo-settings.png shop's Repo settings: its slots, pool/3 broken with why
+#   ui/out/zultree2-m2-slot-removed.png  pool/3 removed
+#   ui/out/zultree2-m2-changes.png       Mark done of "Search: typo tolerance", whose own worktree
+#                                        has changes not committed: the question
+#   ui/out/zultree2-m2-done.png          marked done with Remove anyway: its worktree removed the
+#                                        safe way, its branch kept
+#   ui/out/zultree2-m2-open-asks.png     Open folder of the parked unit: Get worktree asks first
+#   ui/out/zultree2-m2-delete.png        Delete of "Gift cards", which holds pool/2
 #
-# Then: Old notes has unit/old-notes and its worktree; Search: typo tolerance is done, its folder
-# gone and its branch kept; Cart badge is deleted, its worktree gone and unit/cart-badge kept.
+# Then: Gift cards is deleted, its slot free, its branch kept; Old notes holds pool/1 on
+# unit/old-notes; Checkout: retry failed payments is parked; Search: typo tolerance is done, its
+# folder gone and its branch kept.
 
 frames 6
 move 316 159
 down
 up
 frames 4
-type "Checkout: retry failed payments"
+type "Gift cards"
 frames 4
 move 0 0
 frames 2
@@ -53,6 +64,45 @@ move 0 0
 frames 2
 shot ui/out/zultree2-m2-unit-tab.png
 
+click "get worktree"
+frames 8
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-get-worktree.png
+
+click "Old notes"
+frames 4
+click "get worktree"
+frames 8
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-full-pool.png
+click "get go"
+frames 8
+
+click "Checkout: retry failed payments"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-parked.png
+
+move 90 159
+down 1
+up 1
+frames 4
+click "repo settings"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-repo-settings.png
+click "remove slot 3"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-slot-removed.png
+click "cancel"
+frames 4
+
 click "Search: typo tolerance"
 frames 4
 click "mark"
@@ -60,60 +110,24 @@ frames 6
 move 0 0
 frames 2
 shot ui/out/zultree2-m2-changes.png
-click "cancel"
-frames 4
-
-move 316 159
-down
-up
-frames 4
-type "Gift cards"
-click "unit base"
-key a ctrl
-type "release/9.9"
-key enter
-frames 6
-move 0 0
-frames 2
-shot ui/out/zultree2-m2-git-error.png
-click "cancel"
-frames 4
-
-click "Old notes"
-frames 4
-move 0 0
-frames 2
-shot ui/out/zultree2-m2-no-worktree.png
-
-click "make worktree"
-frames 4
-move 0 0
-frames 2
-shot ui/out/zultree2-m2-make.png
-key enter
-frames 6
-
-click "Search: typo tolerance"
-frames 4
-click "mark"
-frames 6
 click "remove anyway"
 frames 8
 move 0 0
 frames 2
 shot ui/out/zultree2-m2-done.png
 
-click "Cart badge"
+click "Checkout: retry failed payments"
 frames 4
-click "mark"
+click "open folder"
 frames 4
-click "make worktree"
-frames 6
 move 0 0
 frames 2
-shot ui/out/zultree2-m2-reopen.png
-key enter
-frames 6
+shot ui/out/zultree2-m2-open-asks.png
+click "cancel"
+frames 4
+
+click "Gift cards"
+frames 4
 click "unit more"
 frames 4
 click "delete"

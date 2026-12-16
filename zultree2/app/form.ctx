@@ -99,6 +99,20 @@ namespace zultree2 {
         return ui::add_primary_button{ &ui, label, opts = ui::Opts{ id, enabled, shortcut = ui::Shortcut{ key = ui::Key::enter, mods = 0 }, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
     }
 
+    // The dialog's main action as add_go_button, as wide as the longest of `labels` (every label
+    // it shows in any state) needs, so it keeps its width when its label changes.
+    fn add_go_button_of { mut ui: ui::Ui, label: []u8, labels: [][]u8, id: []u8, enabled: bool } -> bool {
+        let width = measure_form_button{ &ui, labels }
+        return ui::add_primary_button{ &ui, label, opts = ui::Opts{ id, enabled, shortcut = ui::Shortcut{ key = ui::Key::enter, mods = 0 }, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
+    }
+
+    // A dialog's other action, beside its main one: a plain button as wide as its label needs.
+    fn add_form_button { mut ui: ui::Ui, label: []u8, id: []u8, enabled: bool } -> bool {
+        let labels: [1][]u8 = [label]
+        let width = measure_form_button{ &ui, labels = labels[..] }
+        return ui::add_button{ &ui, label, opts = ui::Opts{ id, enabled, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
+    }
+
     // A dialog's button of the danger colour (a deletion), DANGER_BUTTON_WIDTH font sizes wide or
     // as wide as the longest of `labels` (every label it shows in any state) needs, an icon before
     // its label, filled in the theme's danger_fill, its label on_accent (hovered and

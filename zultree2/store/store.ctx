@@ -1,25 +1,39 @@
-// zultree2's store (zultree2/PLAN.md, milestone 1, step 1): the repos and the units of work,
-// kept on disk. No UI.
+// zultree2's store (zultree2/PLAN.md, milestone 1, step 1; the pool, milestone 2, step 5): the
+// repos and the units of work, kept on disk. No UI.
 //
 // A repo is a name, a path (the absolute folder of a git repo), its done rule (a text, maybe
-// empty) and the time of its last activity (unix seconds, which callers set). A unit is a title,
-// a description, its repo, its parent (another unit of the repo, or none), its base branch, its
-// own branch and its worktree's folder (each empty when it has none: a unit made before
-// worktrees, or one whose worktree was removed keeps its branch), whether it is done, and when it
-// was made. Each has an id, one past the last of its kind, never
-// used again.
+// empty), the time of its last activity (unix seconds, which callers set), and its pool: how many
+// free slots to keep ready (default 1), the most slots (default 4), and its slots. A slot is its
+// number, its folder (`<repo>.pool/<N>`, as the app made it), the unit that holds it (none: 0),
+// why it is broken (empty: it isn't), and whether its unit is being parked (`parking`: its changes
+// are saved at its hidden ref, and the slot's reset is under way; settle_parking frees such a
+// slot when the app starts). A slot is free (held by none, not broken), held, or
+// broken; a broken one is held by none.
+//
+// A unit is a title, a description, its repo, its parent (another unit of the repo, or none), its
+// base branch, its own branch (empty: none yet; a unit made before worktrees), the slot of its
+// repo's pool it holds (0: none), whether its changes not committed are saved at its hidden ref
+// (`stash`, the app's refs/unit-stash/<name>), when it last took a slot or opened its folder
+// (`used`), its legacy worktree's folder (a worktree step 2.2 made, `<repo>.units/<name>`, until
+// it is removed: empty for none), whether it is done, and when it was made. A slot held by a unit
+// names the unit, and the unit names the slot: both are changed at once (take_slot, free_slot).
+// Each repo and unit has an id, one past the last of its kind, never used again.
 //
 // Everything is kept in one file, `units.json`, in the folder the caller gives, written whole on
 // every change: to `units.json.new`, then renamed over the old. A change whose file can't be
 // written is undone, and its error returned. A missing file is an empty store; a file that is
 // there but can't be read (an error, JSON this can't take, ids that don't fit together, a later
-// version's) is an error, and nothing is read. A file of version 1, from before units had
-// branches and worktrees, is read as one whose units have none; the next change writes version 2.
+// version's, a slot and a unit that don't name each other) is an error, and nothing is read. A
+// file of version 1, from before units had branches and worktrees, is read as one whose units have
+// none; one of version 2, from before pools, as one whose repos have pools of the defaults and no
+// slots, a unit's `worktree` its legacy worktree. The next change writes version 3.
 //
-//   {"version":2,"next_repo":2,"next_unit":3,
-//    "repos":[{"id":1,"name":"zlang","path":"G:/Dev/zlang","done_rule":"","active":1765900000}],
+//   {"version":3,"next_repo":2,"next_unit":3,
+//    "repos":[{"id":1,"name":"zlang","path":"G:/Dev/zlang","done_rule":"","active":1765900000,
+//              "ready":1,"most":4,"slots":[{"n":1,"path":"G:/Dev/zlang.pool/1","unit":1},
+//                                           {"n":2,"path":"G:/Dev/zlang.pool/2","why":"..."}]}],
 //    "units":[{"id":1,"repo":1,"title":"Threading","description":"","base_branch":"main",
-//              "branch":"unit/threading","worktree":"G:/Dev/zlang.units/threading",
+//              "branch":"unit/threading","slot":1,"stash":false,"used":1765900000,
 //              "done":false,"created":1765900000},
 //             {"id":2,"repo":1,"parent":1,"title":"loan checker",...}]}
 //
@@ -31,34 +45,53 @@ use std::{Fs, Mem, alloc, arena, fs, heap, json, list, map, mem, slice}
 namespace store {
     const STORE_FILE: []u8 = "units.json"
     const STORE_NEW: []u8 = "units.json.new"
-    const STORE_VERSION: u32 = 2
+    const STORE_VERSION: u32 = 3
+    // A pool's defaults: free slots kept ready, and the most slots.
+    const READY_DEFAULT: u32 = 1
+    const MOST_DEFAULT: u32 = 4
+    // The highest number a slot may have, and so the most a pool may have.
+    const SLOT_MOST: u32 = 1000
 
     #json_gen::codec
     struct SavedStore { version: u32, next_repo: u64, next_unit: u64, repos: []SavedRepo, units: []SavedUnit }
 
     #json_gen::codec
-    struct SavedRepo { id: u64, name: []u8, path: []u8, done_rule: []u8 = "", active: u64 = 0 }
+    struct SavedRepo { id: u64, name: []u8, path: []u8, done_rule: []u8 = "", active: u64 = 0, ready: u32 = READY_DEFAULT, most: u32 = MOST_DEFAULT, slots: []SavedSlot = slice::empty(SavedSlot){} }
 
     #json_gen::codec
-    struct SavedUnit { id: u64, repo: u64, parent: ?u64, title: []u8, description: []u8 = "", base_branch: []u8, branch: []u8 = "", worktree: []u8 = "", done: bool = false, created: u64 = 0 }
+    struct SavedSlot { n: u32, path: []u8, unit: u64 = 0, why: []u8 = "", parking: bool = false }
+
+    #json_gen::codec
+    struct SavedUnit { id: u64, repo: u64, parent: ?u64, title: []u8, description: []u8 = "", base_branch: []u8, branch: []u8 = "", slot: u32 = 0, stash: bool = false, used: u64 = 0, worktree: []u8 = "", done: bool = false, created: u64 = 0 }
 
     // A repo, as callers see it. Its texts are the store's: they last until the next change.
-    struct Repo { id: u64, name: []u8, path: []u8, done_rule: []u8, active: u64 }
+    struct Repo { id: u64, name: []u8, path: []u8, done_rule: []u8, active: u64, ready: u32, most: u32 }
 
-    // A unit of work, as callers see it, its texts as a repo's.
+    // A slot of a repo's pool, as callers see it, its texts as a repo's.
+    struct Slot { repo: u64, n: u32, path: []u8, unit: u64, why: []u8, parking: bool }
+
+    // What a slot is: free, held by a unit, or broken.
+    enum SlotState: u8 { free, held, broken }
+
+    // A unit of work, as callers see it, its texts as a repo's. `worktree` is its legacy
+    // worktree's folder.
     struct Unit {
         id: u64, repo: u64, parent: ?u64,
-        title: []u8, description: []u8, base_branch: []u8, branch: []u8, worktree: []u8,
+        title: []u8, description: []u8, base_branch: []u8, branch: []u8,
+        slot: u32, stash: bool, used: u64, worktree: []u8,
         done: bool, created: u64,
     }
 
-    // A repo and a unit as the store holds them: their texts in the store's heap, and whether
-    // they are going (a change being written that takes them out).
-    struct RepoRecord { id: u64, name: []mut u8, path: []mut u8, done_rule: []mut u8, active: u64, gone: bool = false }
+    // A repo, a slot and a unit as the store holds them: their texts in the store's heap, and
+    // whether they are going (a change being written that takes them out).
+    struct RepoRecord { id: u64, name: []mut u8, path: []mut u8, done_rule: []mut u8, active: u64, ready: u32 = READY_DEFAULT, most: u32 = MOST_DEFAULT, gone: bool = false }
+
+    struct SlotRecord { repo: u64, n: u32, path: []mut u8, unit: u64 = 0, why: []mut u8, parking: bool = false, gone: bool = false }
 
     struct UnitRecord {
         id: u64, repo: u64, parent: ?u64,
-        title: []mut u8, description: []mut u8, base_branch: []mut u8, branch: []mut u8, worktree: []mut u8,
+        title: []mut u8, description: []mut u8, base_branch: []mut u8, branch: []mut u8,
+        slot: u32 = 0, stash: bool = false, used: u64 = 0, worktree: []mut u8,
         done: bool, created: u64, gone: bool = false,
     }
 
@@ -69,12 +102,14 @@ namespace store {
     struct Counts { children: usize, done: usize }
 
     // The store: its folder, its repos and units (in the order they were made, gone ones only
-    // while a change is being written), and the next id of each kind. Its memory is `heap`'s.
+    // while a change is being written), the slots of every repo's pool (a repo's by number), and
+    // the next id of each kind. Its memory is `heap`'s.
     struct Store {
         heap: *mut heap::Heap,
         dir: []mut u8,
         repos: list::List(RepoRecord, heap::Heap),
         units: list::List(UnitRecord, heap::Heap),
+        slots: list::List(SlotRecord, heap::Heap),
         next_repo: u64,
         next_unit: u64,
     }
@@ -86,6 +121,13 @@ namespace store {
     error other_repo{ unit: u64, repo: u64 }   // a parent that is a unit of another repo
     error newer_store{ version: u32 }          // a file of a later version
     error bad_store{ why: []u8 }               // a file whose ids don't fit together
+    error no_slot{ repo: u64, n: u32 }
+    error slot_exists{ repo: u64, n: u32 }     // a slot of that number in the repo's pool already
+    error slot_taken{ n: u32 }                 // a slot held, or broken, asked to be taken
+    error slot_held{ n: u32 }                  // a held slot asked to be removed
+    error holds_slot{ unit: u64 }              // a unit that holds a slot asked to be deleted, or to take another
+    error holds_none{ unit: u64 }              // a unit that holds no slot asked to give it back
+    error bad_pool{ why: []u8 }                // a pool's ready and most that don't fit
 
     // ---- loading
 
@@ -96,6 +138,7 @@ namespace store {
             heap, dir = try copy_text{ heap, text = dir },
             repos = list::new(RepoRecord){ realloc = heap::alloc, heap },
             units = list::new(UnitRecord){ realloc = heap::alloc, heap },
+            slots = list::new(SlotRecord){ realloc = heap::alloc, heap },
             next_repo = 1, next_unit = 1,
         }
         read_file{ &fs, &mem, store = &s } iferr err{ error } {
@@ -143,18 +186,52 @@ namespace store {
             }
             try map::put{ m = &units, key = u.id, value = u.repo }
         }
+        // Slots that don't fit: a number twice in a repo, out of range, or held by a unit that
+        // isn't the repo's or doesn't name it back; a unit naming a slot that doesn't name it.
+        let mut held = map::make(u64, u32){ realloc = arena::alloc, heap = &scratch }
+        let mut slot_count: usize = 0
+        for r in saved.repos {
+            let mut numbers = map::make(u32, bool){ realloc = arena::alloc, heap = &scratch }
+            for sl in r.slots {
+                if sl.n == 0 or sl.n > SLOT_MOST { return bad_store{ why = "a slot's number is out of range" } }
+                if map::has{ m = numbers, key = sl.n } { return bad_store{ why = "two slots of one number in a pool" } }
+                try map::put{ m = &numbers, key = sl.n, value = true }
+                if sl.parking and sl.unit == 0 { return bad_store{ why = "a slot being parked held by no unit" } }
+                if sl.unit != 0 {
+                    if sl.why.len > 0 { return bad_store{ why = "a broken slot held by a unit" } }
+                    let unit_repo = map::get{ m = units, key = sl.unit } ifnull { return bad_store{ why = "a slot held by no unit" } }
+                    if unit_repo != r.id { return bad_store{ why = "a slot held by another repo's unit" } }
+                    if map::has{ m = held, key = sl.unit } { return bad_store{ why = "a unit holding two slots" } }
+                    try map::put{ m = &held, key = sl.unit, value = sl.n }
+                }
+                slot_count = slot_count + 1
+            }
+        }
+        for u in saved.units {
+            let n = map::get{ m = held, key = u.id } ifnull 0
+            if n != u.slot { return bad_store{ why = "a unit and a slot that don't name each other" } }
+        }
         try list::reserve{ list = &store.repos, extra = saved.repos.len }
+        try list::reserve{ list = &store.slots, extra = slot_count }
         try list::reserve{ list = &store.units, extra = saved.units.len }
         for r in saved.repos {
-            let repo = RepoRecord{ id = r.id, name = no_text{}, path = no_text{}, done_rule = no_text{}, active = r.active, .. }
+            let repo = RepoRecord{ id = r.id, name = no_text{}, path = no_text{}, done_rule = no_text{}, active = r.active, ready = r.ready, most = r.most, .. }
             try list::push{ list = &store.repos, item = repo }
             let at = list::at{ list = store.repos, i = store.repos.len - 1 }
             at.name = try copy_text{ heap = store.heap, text = r.name }
             at.path = try copy_text{ heap = store.heap, text = r.path }
             at.done_rule = try copy_text{ heap = store.heap, text = r.done_rule }
+            for sl in r.slots {
+                let record = SlotRecord{ repo = r.id, n = sl.n, path = no_text{}, unit = sl.unit, why = no_text{}, parking = sl.parking, .. }
+                try insert_slot{ &store, record }
+                let placed = find_slot_at{ store, repo = r.id, n = sl.n } ifnull { continue }
+                let s = list::at{ list = store.slots, i = placed }
+                s.path = try copy_text{ heap = store.heap, text = sl.path }
+                s.why = try copy_text{ heap = store.heap, text = sl.why }
+            }
         }
         for u in saved.units {
-            let unit = UnitRecord{ id = u.id, repo = u.repo, parent = u.parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, branch = no_text{}, worktree = no_text{}, done = u.done, created = u.created, .. }
+            let unit = UnitRecord{ id = u.id, repo = u.repo, parent = u.parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, branch = no_text{}, slot = u.slot, stash = u.stash, used = u.used, worktree = no_text{}, done = u.done, created = u.created, .. }
             try list::push{ list = &store.units, item = unit }
             let at = list::at{ list = store.units, i = store.units.len - 1 }
             at.title = try copy_text{ heap = store.heap, text = u.title }
@@ -171,8 +248,10 @@ namespace store {
     fn free { mut store: Store } {
         for r in list::items{ list = store.repos } { free_repo{ heap = store.heap, repo = r } }
         for u in list::items{ list = store.units } { free_unit{ heap = store.heap, unit = u } }
+        for sl in list::items{ list = store.slots } { free_slot_record{ heap = store.heap, slot = sl } }
         list::free{ list = &store.repos }
         list::free{ list = &store.units }
+        list::free{ list = &store.slots }
         free_text{ heap = store.heap, text = store.dir }
         store.dir = no_text{}
     }
@@ -195,11 +274,36 @@ namespace store {
     fn find_unit { store: Store, unit: u64 } -> ?Unit from store {
         let i = find_unit_at{ store, unit } ifnull { return null }
         let u = list::items{ list = store.units }[i]
-        return Unit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, worktree = u.worktree, done = u.done, created = u.created }
+        return Unit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, slot = u.slot, stash = u.stash, used = u.used, worktree = u.worktree, done = u.done, created = u.created }
     }
 
     fn see_repo { r: RepoRecord } -> Repo from r {
-        return Repo{ id = r.id, name = r.name, path = r.path, done_rule = r.done_rule, active = r.active }
+        return Repo{ id = r.id, name = r.name, path = r.path, done_rule = r.done_rule, active = r.active, ready = r.ready, most = r.most }
+    }
+
+    fn see_slot { s: SlotRecord } -> Slot from s {
+        return Slot{ repo = s.repo, n = s.n, path = s.path, unit = s.unit, why = s.why, parking = s.parking }
+    }
+
+    // What a slot is: broken when it says why, else held when a unit holds it, else free.
+    fn get_slot_state { slot: Slot } -> SlotState {
+        if slot.why.len > 0 { return SlotState::broken }
+        if slot.unit != 0 { return SlotState::held }
+        return SlotState::free
+    }
+
+    // The slots of `repo`'s pool, by number, into `into`.
+    fn list_slots(S) { store: Store, repo: u64, mut into: list::List(Slot, S) } -> ! {
+        for s in list::items{ list = store.slots } {
+            if s.gone or s.repo != repo { continue }
+            try list::push{ list = &into, item = see_slot{ s } }
+        }
+    }
+
+    // Slot `n` of `repo`'s pool.
+    fn find_slot { store: Store, repo: u64, n: u32 } -> ?Slot from store {
+        let i = find_slot_at{ store, repo, n } ifnull { return null }
+        return see_slot{ s = list::items{ list = store.slots }[i] }
     }
 
     // The children of `parent` in `repo` (null: the units at the top), in the order they were
@@ -304,23 +408,207 @@ namespace store {
         }
     }
 
-    // The repo gone from the store, and its units with it.
+    // The repo gone from the store, and its units and its pool's slots with it (no file is
+    // touched).
     fn remove_repo { mut fs: Fs, mut store: Store, repo: u64 } -> ! {
         let i = find_repo_at{ store, repo } ifnull { return no_repo{ repo } }
         list::items{ list = store.repos }[i].gone = true
         for &u in list::items{ list = store.units } { if u.repo == repo { u.gone = true } }
+        for &sl in list::items{ list = store.slots } { if sl.repo == repo { sl.gone = true } }
         save{ &fs, store } iferr err{ error } {
             list::items{ list = store.repos }[i].gone = false
             for &u in list::items{ list = store.units } { u.gone = false }
+            for &sl in list::items{ list = store.slots } { sl.gone = false }
             return error
         }
         drop_gone{ &store }
     }
 
+    // ---- pools
+
+    // The repo's pool: `ready` free slots kept ready (0: none made ahead of need), at most `most`
+    // (at least 1, at most SLOT_MOST, and no fewer than `ready`).
+    fn set_pool { mut fs: Fs, mut store: Store, repo: u64, ready: u32, most: u32 } -> ! {
+        let i = find_repo_at{ store, repo } ifnull { return no_repo{ repo } }
+        if most < 1 { return bad_pool{ why = "a pool has at least 1 slot" } }
+        if most > SLOT_MOST { return bad_pool{ why = "a pool has at most 1000 slots" } }
+        if ready > most { return bad_pool{ why = "it can't keep more slots ready than its most" } }
+        let items = list::items{ list = store.repos }
+        let old_ready = items[i].ready
+        let old_most = items[i].most
+        items[i].ready = ready
+        items[i].most = most
+        save{ &fs, store } iferr err{ error } {
+            items[i].ready = old_ready
+            items[i].most = old_most
+            return error
+        }
+    }
+
+    // A new slot `n` of `repo`'s pool at `path`: free, or broken for `why` (empty: not broken).
+    fn add_slot { mut fs: Fs, mut store: Store, repo: u64, n: u32, path: []u8, why: []u8 } -> ! {
+        if find_repo_at{ store, repo } == null { return no_repo{ repo } }
+        if n == 0 or n > SLOT_MOST { return bad_pool{ why = "a slot's number is out of range" } }
+        if find_slot_at{ store, repo, n } != null { return slot_exists{ repo, n } }
+        let mut record = SlotRecord{ repo, n, path = no_text{}, why = no_text{}, .. }
+        record.path = try copy_text{ heap = store.heap, text = path }
+        record.why = copy_text{ heap = store.heap, text = why } iferr err{ error } {
+            free_slot_record{ heap = store.heap, slot = record }
+            return error
+        }
+        insert_slot{ &store, record } iferr err{ error } {
+            free_slot_record{ heap = store.heap, slot = record }
+            return error
+        }
+        save{ &fs, store } iferr err{ error } {
+            if let at = find_slot_at{ store, repo, n } { remove_slot_at{ &store, at } }
+            free_slot_record{ heap = store.heap, slot = record }
+            return error
+        }
+    }
+
+    // Slot `n` of `repo`'s pool taken out of the store (a free or broken one; a held one is
+    // slot_held). No file is touched.
+    fn remove_slot { mut fs: Fs, mut store: Store, repo: u64, n: u32 } -> ! {
+        let i = find_slot_at{ store, repo, n } ifnull { return no_slot{ repo, n } }
+        let items = list::items{ list = store.slots }
+        if items[i].unit != 0 { return slot_held{ n } }
+        items[i].gone = true
+        save{ &fs, store } iferr err{ error } {
+            items[i].gone = false
+            return error
+        }
+        drop_gone{ &store }
+    }
+
+    // Slot `n` of `repo`'s pool, held by none, broken for `why`.
+    fn set_slot_broken { mut fs: Fs, mut store: Store, repo: u64, n: u32, why: []u8 } -> ! {
+        let i = find_slot_at{ store, repo, n } ifnull { return no_slot{ repo, n } }
+        let items = list::items{ list = store.slots }
+        if items[i].unit != 0 { return slot_held{ n } }
+        let fresh = try copy_text{ heap = store.heap, text = if why.len > 0 { why } else { "broken" } }
+        let old = items[i].why
+        items[i].why = fresh
+        return keep_text{ &fs, &store, old, fresh, place = &items[i].why }
+    }
+
+    // `unit` takes slot `n` of its repo's pool, a free one, at `now` (its `used`), its saved
+    // changes then at its hidden ref or not (`stash`).
+    fn take_slot { mut fs: Fs, mut store: Store, unit: u64, n: u32, stash: bool, now: u64 } -> ! {
+        let ui = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let units = list::items{ list = store.units }
+        if units[ui].slot != 0 { return holds_slot{ unit } }
+        let si = find_slot_at{ store, repo = units[ui].repo, n } ifnull { return no_slot{ repo = units[ui].repo, n } }
+        let slots = list::items{ list = store.slots }
+        if slots[si].unit != 0 or slots[si].why.len > 0 { return slot_taken{ n } }
+        let old = units[ui]
+        units[ui].slot = n
+        units[ui].stash = stash
+        units[ui].used = now
+        slots[si].unit = unit
+        save{ &fs, store } iferr err{ error } {
+            units[ui].slot = old.slot
+            units[ui].stash = old.stash
+            units[ui].used = old.used
+            slots[si].unit = 0
+            return error
+        }
+    }
+
+    // `unit` gives its slot back: free, or broken for `why` (empty: not broken); its saved changes
+    // then at its hidden ref or not (`stash`).
+    fn free_slot { mut fs: Fs, mut store: Store, unit: u64, stash: bool, why: []u8 } -> ! {
+        let ui = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let units = list::items{ list = store.units }
+        let n = units[ui].slot
+        if n == 0 { return holds_none{ unit } }
+        let si = find_slot_at{ store, repo = units[ui].repo, n } ifnull { return no_slot{ repo = units[ui].repo, n } }
+        let fresh = try copy_text{ heap = store.heap, text = why }
+        let slots = list::items{ list = store.slots }
+        let old_stash = units[ui].stash
+        let old_why = slots[si].why
+        let old_parking = slots[si].parking
+        units[ui].slot = 0
+        units[ui].stash = stash
+        slots[si].unit = 0
+        slots[si].why = fresh
+        slots[si].parking = false
+        save{ &fs, store } iferr err{ error } {
+            units[ui].slot = n
+            units[ui].stash = old_stash
+            slots[si].unit = unit
+            slots[si].why = old_why
+            slots[si].parking = old_parking
+            free_text{ heap = store.heap, text = fresh }
+            return error
+        }
+        free_text{ heap = store.heap, text = old_why }
+    }
+
+    // `unit`'s slot being parked (`on`: its changes saved, `stash` then; the slot's reset under
+    // way), or not again (the reset was given up, the slot as it was).
+    fn set_parking { mut fs: Fs, mut store: Store, unit: u64, on: bool, stash: bool } -> ! {
+        let ui = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let units = list::items{ list = store.units }
+        let n = units[ui].slot
+        if n == 0 { return holds_none{ unit } }
+        let si = find_slot_at{ store, repo = units[ui].repo, n } ifnull { return no_slot{ repo = units[ui].repo, n } }
+        let slots = list::items{ list = store.slots }
+        let old_stash = units[ui].stash
+        let old = slots[si].parking
+        units[ui].stash = stash
+        slots[si].parking = on
+        save{ &fs, store } iferr err{ error } {
+            units[ui].stash = old_stash
+            slots[si].parking = old
+            return error
+        }
+    }
+
+    // Whether `unit`'s changes are saved at its hidden ref.
+    fn set_stash { mut fs: Fs, mut store: Store, unit: u64, stash: bool } -> ! {
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let items = list::items{ list = store.units }
+        let old = items[i].stash
+        if old == stash { return }
+        items[i].stash = stash
+        save{ &fs, store } iferr err{ error } {
+            items[i].stash = old
+            return error
+        }
+    }
+
+    // The parks the app didn't finish (it stopped between a unit's changes saved and its slot
+    // given back) finished in the store: each slot marked parking free, its unit's changes at its
+    // hidden ref. A slot the reset never reached still has the changes: its next take finds them
+    // and leaves it broken, nothing lost. How many there were.
+    fn settle_parking { mut fs: Fs, mut store: Store } -> !u32 {
+        let mut n: u32 = 0
+        for sl in list::items{ list = store.slots } {
+            if sl.gone or not sl.parking or sl.unit == 0 { continue }
+            try free_slot{ &fs, &store, unit = sl.unit, stash = true, why = "" }
+            n = n + 1
+        }
+        return n
+    }
+
+    // When `unit` last took a slot or opened its folder: `now`.
+    fn set_used { mut fs: Fs, mut store: Store, unit: u64, now: u64 } -> ! {
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let items = list::items{ list = store.units }
+        let old = items[i].used
+        items[i].used = now
+        save{ &fs, store } iferr err{ error } {
+            items[i].used = old
+            return error
+        }
+    }
+
     // ---- units
 
     // A new unit of `repo`, under `parent` (null: at the top; else a unit of the same repo), with
-    // no description, its branch and its worktree's folder (empty: none), made `now`: its id.
+    // no description, no slot, its branch and its legacy worktree's folder (empty: none), made
+    // `now`: its id.
     fn add_unit { mut fs: Fs, mut store: Store, repo: u64, parent: ?u64, title: []u8, base_branch: []u8, branch: []u8, worktree: []u8, now: u64 } -> !u64 {
         if title.len == 0 { return empty_text{ what = "title" } }
         if find_repo_at{ store, repo } == null { return no_repo{ repo } }
@@ -384,7 +672,8 @@ namespace store {
         return keep_text{ &fs, &store, old, fresh, place = &items[i].base_branch }
     }
 
-    // The unit's branch and its worktree's folder (either empty: none), both written at once.
+    // The unit's branch and its legacy worktree's folder (either empty: none), both written at
+    // once.
     fn set_worktree { mut fs: Fs, mut store: Store, unit: u64, branch: []u8, worktree: []u8 } -> ! {
         let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
         let fresh_branch = try copy_text{ heap = store.heap, text = branch }
@@ -421,7 +710,8 @@ namespace store {
         }
     }
 
-    // The unit gone from the store, and its children, and theirs: callers ask the user first.
+    // The unit gone from the store, and its children, and theirs: callers ask the user first, and
+    // give their slots back first (one that holds a slot is holds_slot, and nothing goes).
     fn delete_unit { mut fs: Fs, mut store: Store, unit: u64 } -> ! {
         let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
         let items = list::items{ list = store.units }
@@ -434,6 +724,12 @@ namespace store {
                     items[k].gone = items[j].gone
                     break
                 }
+            }
+        }
+        for u in items {
+            if u.gone and u.slot != 0 {
+                for &v in items { v.gone = false }
+                return holds_slot{ unit = u.id }
             }
         }
         save{ &fs, store } iferr err{ error } {
@@ -456,6 +752,31 @@ namespace store {
         return null
     }
 
+    fn find_slot_at { store: Store, repo: u64, n: u32 } -> ?usize {
+        for sl at i in list::items{ list = store.slots } { if sl.repo == repo and sl.n == n and not sl.gone { return i } }
+        return null
+    }
+
+    // `record` put among the slots, after every slot of its repo with a lower number (so a repo's
+    // slots are listed by number).
+    fn insert_slot { mut store: Store, record: SlotRecord } -> ! {
+        try list::push{ list = &store.slots, item = record }
+        let items = list::items{ list = store.slots }
+        let mut at = items.len - 1
+        while at > 0 and items[at - 1].repo == record.repo and items[at - 1].n > record.n {
+            items[at] = items[at - 1]
+            at = at - 1
+        }
+        items[at] = record
+    }
+
+    // The slot at `at` taken out of the list (its texts the caller's).
+    fn remove_slot_at { mut store: Store, at: usize } {
+        let items = list::items{ list = store.slots }
+        for k in at..items.len - 1 { items[k] = items[k + 1] }
+        store.slots.len = store.slots.len - 1
+    }
+
     // A text changed in `place` (from `old` to `fresh`) written: `old` freed, or, where it
     // can't be written, put back and `fresh` freed.
     fn keep_text { mut fs: Fs, mut store: Store, old: []mut u8, fresh: []mut u8, mut place: []mut u8 } -> ! {
@@ -467,7 +788,7 @@ namespace store {
         free_text{ heap = store.heap, text = old }
     }
 
-    // The repos and units marked gone taken out of the lists, and their texts freed.
+    // The repos, units and slots marked gone taken out of the lists, and their texts freed.
     fn drop_gone { mut store: Store } {
         let repos = list::items{ list = store.repos }
         let mut n: usize = 0
@@ -491,6 +812,17 @@ namespace store {
             n = n + 1
         }
         store.units.len = n
+        let slots = list::items{ list = store.slots }
+        n = 0
+        for sl in slots {
+            if sl.gone {
+                free_slot_record{ heap = store.heap, slot = sl }
+                continue
+            }
+            slots[n] = sl
+            n = n + 1
+        }
+        store.slots.len = n
     }
 
     // The store as it is (gone ones left out) written to units.json: whole to units.json.new,
@@ -502,16 +834,27 @@ namespace store {
         defer _ = alloc::resize(SavedRepo, heap::Heap){ realloc = heap::alloc, heap = store.heap, mem = saved_repos, count = 0 } iferr {}
         let saved_units = try alloc::make(SavedUnit, heap::Heap){ realloc = heap::alloc, heap = store.heap, count = units.len }
         defer _ = alloc::resize(SavedUnit, heap::Heap){ realloc = heap::alloc, heap = store.heap, mem = saved_units, count = 0 } iferr {}
+        let slots = list::items{ list = store.slots }
+        let saved_slots = try alloc::make(SavedSlot, heap::Heap){ realloc = heap::alloc, heap = store.heap, count = slots.len }
+        defer _ = alloc::resize(SavedSlot, heap::Heap){ realloc = heap::alloc, heap = store.heap, mem = saved_slots, count = 0 } iferr {}
         let mut nr: usize = 0
+        let mut ns: usize = 0
         for r in repos {
             if r.gone { continue }
-            saved_repos[nr] = SavedRepo{ id = r.id, name = r.name, path = r.path, done_rule = r.done_rule, active = r.active }
+            // The repo's slots, a run of saved_slots.
+            let first = ns
+            for sl in slots {
+                if sl.gone or sl.repo != r.id { continue }
+                saved_slots[ns] = SavedSlot{ n = sl.n, path = sl.path, unit = sl.unit, why = sl.why, parking = sl.parking }
+                ns = ns + 1
+            }
+            saved_repos[nr] = SavedRepo{ id = r.id, name = r.name, path = r.path, done_rule = r.done_rule, active = r.active, ready = r.ready, most = r.most, slots = saved_slots[first..ns] }
             nr = nr + 1
         }
         let mut nu: usize = 0
         for u in units {
             if u.gone { continue }
-            saved_units[nu] = SavedUnit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, worktree = u.worktree, done = u.done, created = u.created }
+            saved_units[nu] = SavedUnit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, slot = u.slot, stash = u.stash, used = u.used, worktree = u.worktree, done = u.done, created = u.created }
             nu = nu + 1
         }
         let value = SavedStore{ version = STORE_VERSION, next_repo = store.next_repo, next_unit = store.next_unit, repos = saved_repos[..nr], units = saved_units[..nu] }
@@ -561,6 +904,11 @@ namespace store {
         free_text{ heap, text = repo.name }
         free_text{ heap, text = repo.path }
         free_text{ heap, text = repo.done_rule }
+    }
+
+    fn free_slot_record { heap: *mut heap::Heap, slot: SlotRecord } {
+        free_text{ heap, text = slot.path }
+        free_text{ heap, text = slot.why }
     }
 
     fn free_unit { heap: *mut heap::Heap, unit: UnitRecord } {

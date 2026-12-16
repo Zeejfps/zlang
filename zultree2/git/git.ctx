@@ -1,22 +1,15 @@
-// zultree2's git (zultree2/PLAN.md, milestone 2, step 1): branches, worktrees and changes, through
-// the git program. No UI. Every call runs git (found on PATH) and waits for it, so a program with a
-// window runs them on a task.
+// zultree2's git (zultree2/PLAN.md, milestone 2, steps 1 and 4): branches, a worktree's branch and
+// its changes, through the git program. No UI. Every call runs git (found on PATH) and waits for
+// it, so a program with a window runs them on a task. What changes a worktree (makes, resets,
+// saves and puts back its changes, removes it) is the slot package's (zultree2/slot), which the
+// app uses for its pool's slots and its legacy worktrees alike; zgit only reads.
 //
 //   find_branch      the branch a repo or worktree is on (null: HEAD is detached)
 //   has_branch       whether a branch is there
 //   list_branches    the branches under a prefix (`unit` for unit/…), one a line
-//   add_worktree     a new branch from a base, and a worktree on it (git worktree add -b)
-//   add_worktree_on  a worktree on a branch that is there
-//   delete_branch    a branch deleted (git branch -d; -D only when asked)
 //   find_worktree    which branch the worktree at a folder is on, as git worktree list says
-//                    (null: no worktree of the repo there)
-//   remove_worktree  a worktree removed (git worktree remove; --force only when asked), only
-//                    when git lists it at that folder on the branch the caller names. One whose
-//                    folder is gone is removed the same way: git drops just its own entry. No
-//                    call here runs git worktree prune, which would drop every worktree whose
-//                    folder can't be seen now (one on a drive not mounted) with it
-//   count_changes    how many files of a worktree have changes not committed, untracked ones too
-//                    (git status --porcelain)
+//                    (null: no worktree of the repo there); folders compared as slot::is_same_path
+//                    compares them
 //   list_changes     the files changed against a base: git diff --raw --numstat (one run) from the
 //                    merge-base of the base and HEAD to the files as they are, each with its
 //                    status, then the untracked files (added), their lines counted here
@@ -25,7 +18,7 @@
 //
 // A call whose git fails returns git_failed{ step }, `step` saying what it was doing, and the
 // caller's Said holds git's exit code and the words it wrote to its standard error (get_message;
-// the last ERR_MOST bytes of a longer one, where git's `fatal:` line is), for the app to show. Nothing here passes --force unless the caller says so.
+// the last ERR_MOST bytes of a longer one, where git's `fatal:` line is), for the app to show.
 //
 // git runs in the folder it is given (`git -C DIR`), with settings the user's config can't change
 // the meaning of (GIT_CONFIG), never asking for a password (GIT_ENV), its standard output read
@@ -54,15 +47,9 @@ namespace zgit {
 
     // A git command that failed: what it was doing; the Said holds what git said.
     error git_failed{ step: []u8 }
-    // A branch or a base that is empty or would read as an option (`-x`), or a worktree's path
-    // that isn't whole.
+    // A branch or a base that is empty or would read as an option (`-x`).
     error bad_name
-    error not_absolute
     error too_long
-    // remove_worktree: no worktree of the repo at the folder (and the folder is there), or one on
-    // another branch (or none).
-    error not_a_worktree
-    error other_branch
 
     // A file's status against the base: there in both (its lines or its mode changed), new, or gone.
     enum Status: u8 { modified, added, deleted }
@@ -100,7 +87,7 @@ namespace zgit {
         return trim_end{ text = said.err[..said.err_len] }
     }
 
-    // ---- branches
+    // ---- branches and worktrees
 
     // The branch the repo or worktree at `dir` is on, into `into`; null when its HEAD is detached.
     fn find_branch { mut proc: Proc, mut fs: Fs, dir: []u8, into: []mut u8, mut said: Said } -> !?[]u8 from into {
@@ -133,39 +120,12 @@ namespace zgit {
         if said.code != 0 { return git_failed{ step = "list the branches" } }
     }
 
-    // ---- worktrees
-
-    // A new branch `branch` from `base` (a branch, or any commit git takes), and a worktree on it
-    // at `path` (absolute; git makes the folders on the way). The branch tracks nothing.
-    fn add_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, branch: []u8, base: []u8, mut said: Said } -> ! {
-        try check_name{ name = branch }
-        try check_name{ name = base }
-        if not fs::is_absolute{ path } { return not_absolute }
-        _ = try run{ &proc, &fs, dir = repo, args = ["worktree", "add", "--no-track", "-b", branch, path, base], keep = slice::empty(u8){}, whole = null, &said }
-        if said.code != 0 { return git_failed{ step = "make the worktree" } }
-    }
-
-    // A worktree at `path` (absolute) on `branch`, which is there.
-    fn add_worktree_on { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, branch: []u8, mut said: Said } -> ! {
-        try check_name{ name = branch }
-        if not fs::is_absolute{ path } { return not_absolute }
-        _ = try run{ &proc, &fs, dir = repo, args = ["worktree", "add", path, branch], keep = slice::empty(u8){}, whole = null, &said }
-        if said.code != 0 { return git_failed{ step = "make the worktree" } }
-    }
-
-    // The branch `branch` deleted: with `force` (-D) whatever it holds, else (-d) only when it is
-    // merged.
-    fn delete_branch { mut proc: Proc, mut fs: Fs, repo: []u8, branch: []u8, force: bool, mut said: Said } -> ! {
-        try check_name{ name = branch }
-        let flag: []u8 = if force { "-D" } else { "-d" }
-        _ = try run{ &proc, &fs, dir = repo, args = ["branch", flag, "--", branch], keep = slice::empty(u8){}, whole = null, &said }
-        if said.code != 0 { return git_failed{ step = "delete the branch" } }
-    }
-
     // The branch of the worktree of the repo at `repo` whose folder is `path` (absolute), into
     // `into`: null when git lists none there, empty when its HEAD is detached. Folders are
-    // compared as paths (`/` and `\` alike; on a drive letter's path, letters of either case).
+    // compared as paths (slot::is_same_path: `/` and `\` alike; on Windows, letters of either
+    // case).
     fn find_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, into: []mut u8, mut said: Said } -> !?[]u8 from into {
+        let windows = proc::os{ &proc } == std::Os::windows
         let mut keep: [65536]u8
         let got = try run{ &proc, &fs, dir = repo, args = ["worktree", "list", "--porcelain", "-z"], keep = keep[..], whole = null, &said }
         if said.code != 0 { return git_failed{ step = "list the worktrees" } }
@@ -183,7 +143,7 @@ namespace zgit {
             let head: []u8 = "branch refs/heads/"
             if field.len >= tree.len and field[..tree.len] == tree {
                 if found { break }
-                mine = is_same_path{ a = field[tree.len..], b = path }
+                mine = slot::is_same_path{ a = field[tree.len..], b = path, windows }
                 found = mine
             } else if mine and field.len > head.len and field[..head.len] == head {
                 let b = field[head.len..]
@@ -196,56 +156,7 @@ namespace zgit {
         return into[..n]
     }
 
-    // The worktree at `path` (absolute) removed, when git lists it there on `branch`:
-    // not_a_worktree when it lists none there and the folder is there, other_branch when it is on
-    // another branch or detached; nothing at all when it lists none and the folder is gone. git
-    // refuses one with changes not committed (untracked files too) unless `force`. Its branch
-    // stays.
-    fn remove_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, branch: []u8, force: bool, mut said: Said } -> ! {
-        if not fs::is_absolute{ path } { return not_absolute }
-        let mut bb: [PATH_MOST]u8
-        let on = try find_worktree{ &proc, &fs, repo, path, into = bb[..], &said }
-        if on == null {
-            if fs::get_kind{ &fs, path } is err { return }
-            return not_a_worktree
-        }
-        if on != branch { return other_branch }
-        if force {
-            _ = try run{ &proc, &fs, dir = repo, args = ["worktree", "remove", "--force", path], keep = slice::empty(u8){}, whole = null, &said }
-        } else {
-            _ = try run{ &proc, &fs, dir = repo, args = ["worktree", "remove", path], keep = slice::empty(u8){}, whole = null, &said }
-        }
-        if said.code != 0 { return git_failed{ step = "remove the worktree" } }
-    }
-
-    // Whether two absolute paths name one folder as far as their words tell: `/` and `\` alike,
-    // separators at the end left out, and, on a drive letter's path, letters of either case.
-    fn is_same_path { a: []u8, b: []u8 } -> bool {
-        let x = trim_separators{ path = a }
-        let y = trim_separators{ path = b }
-        if x.len != y.len { return false }
-        let windows = (x.len >= 2 and x[1] == ':') or (y.len >= 2 and y[1] == ':')
-        for c at i in x {
-            let d = y[i]
-            if (c == '/' or c == '\\') and (d == '/' or d == '\\') { continue }
-            if c == d { continue }
-            if windows and to_lower{ c } == to_lower{ c = d } { continue }
-            return false
-        }
-        return true
-    }
-
-    fn to_lower { c: u8 } -> u8 { return if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
-
     // ---- changes
-
-    // How many files of the worktree at `dir` have changes not committed: changed, staged, new
-    // and untracked ones (not ignored ones), a line each of git status --porcelain.
-    fn count_changes { mut proc: Proc, mut fs: Fs, dir: []u8, mut said: Said } -> !u32 {
-        let got = try run{ &proc, &fs, dir, args = ["status", "--porcelain=v1", "--untracked-files=all", "--ignored=no"], keep = slice::empty(u8){}, whole = null, &said }
-        if said.code != 0 { return git_failed{ step = "read the worktree's changes" } }
-        return got.lines
-    }
 
     // The files of the worktree at `dir` changed against `base`, into `changes` (emptied first):
     // from the merge-base of `base` and HEAD to the files as they are now (commits, staged and

@@ -1,22 +1,30 @@
 // git off the window's thread (zultree2/PLAN.md, milestone 2): the app never runs git in a frame.
-// It asks for one job at a time (GitJob: a page of a repo's unit branches, make a worktree, take
-// back one just made, count a worktree's changes, remove one) and the host (main.ctx) hands it to
-// one task, the git worker, through a mailbox (GitBox, under a lock): the worker runs it with zgit
-// (zultree2/git), leaves its result in the mailbox and wakes the window, whose next tick takes it
-// (take_git_result), and the operation it was for goes on (worktrees.ctx).
+// It asks for one job at a time (GitJob: a page of a repo's unit branches; a legacy worktree's
+// changes counted, or the worktree removed; a pool's slot made, taken by a unit, parked, or
+// removed) and the host (main.ctx) hands it to one task, the git worker, through a mailbox
+// (GitBox, under a lock): the worker runs it with zgit (zultree2/git) and the slot package
+// (zultree2/slot), leaves its result in the mailbox and wakes the window, whose next tick takes it
+// (take_git_result), and the operation it was for goes on (worktrees.ctx, pool.ctx).
 //
 // One git operation at a time, in every window: while a job is wanted, out or awaited
 // (is_git_busy), an action that would start another is refused, and says so in the problem bar.
 // So every result that comes is the running operation's, and it is always taken, whatever dialog
 // is up by then; the host waits for the job out before the app quits, and takes its result.
 //
+// The pool's own work (slots made ahead of need, pool.ctx) is a mutating job too, but no
+// operation's: the host hands one over only while no operation's job is wanted, out or awaited,
+// and none is out (`flying_pool` marks it), and is_git_busy doesn't count it, so it refuses no
+// action; an operation's job wanted while it is out waits for it, as its dialog says ("Working…").
+// Its result is taken as any other, the pool's (take_pool_result), also as the app quits.
+//
 // The app's side is Work: the job it wants handed over (`want`), the one the worker has
 // (`flying`, by the version the mailbox gave it), and whether the operation awaits a result
 // (`waiting`, the dialog's "Working…").
 //
-// Before it counts a worktree's changes or removes it, the worker asks git which worktree is at
-// the unit's folder: one that is no worktree of the repo, or is on another branch, is neither
-// counted nor removed (`mismatch`), and the dialog offers to forget it instead.
+// Before it counts a legacy worktree's changes or removes it, the worker asks git which worktree
+// is at the unit's folder: one that is no worktree of the repo, or is on another branch, is
+// neither counted nor removed (`mismatch`), and the dialog offers to forget it instead. Before it
+// touches a slot, it checks that the folder is the repo's worktree there (slot::verify).
 //
 // Read-only jobs (ReadJob: a worktree's changed files against its base, one file's diff, for the
 // Changes tab, changes.ctx) change nothing, and go by their own rule (and, as check and remove
@@ -47,31 +55,47 @@ namespace zultree2 {
     // The prefix of every unit's branch (Decision 8), and of the branches listed for New unit.
     const UNIT_PREFIX: []u8 = "unit"
 
-    enum JobKind: u8 { none, names, make, unmake, check, remove }
+    // A job's kind: a page of a repo's unit branches (names); a legacy worktree's changes counted
+    // (check) or the worktree removed (remove); a pool's slot made (make_slot), taken by a unit
+    // (take), or removed (drop_slot); a unit's slot given back in two steps, its changes saved
+    // (park) and, once the store says so, the slot reset and detached (park_reset); both at once,
+    // to take back a take the store couldn't record (stow); a unit's hidden ref deleted once the
+    // store holds the take that put its changes back (drop_ref).
+    enum JobKind: u8 { none, names, check, remove, make_slot, take, park, park_reset, stow, drop_ref, drop_slot }
 
     // A job for the git worker: its kind and version (the mailbox's); the repo's folder; the
-    // worktree's folder (make, unmake, check, remove); the branch (the unit's) and the base (make: a
-    // new branch from the base, or with `existing` a worktree on the branch that is there; unmake
-    // deletes the branch too unless it was `existing`); `force` (remove); names' page from `offset`.
+    // worktree's folder (the legacy worktree's, or the slot's); the branch (the unit's) and the base
+    // (take: the branch is made from it where it isn't there); the unit's hidden ref (take, park);
+    // the hash of the changes the user agreed to throw away (remove, drop_slot; 0: none); names'
+    // page from `offset`.
     struct GitJob {
         kind: JobKind = JobKind::none, version: u32 = 0,
         repo: [PATH_MOST]u8 = [0; PATH_MOST], repo_len: usize = 0,
         path: [PATH_MOST]u8 = [0; PATH_MOST], path_len: usize = 0,
         branch: [TITLE_MOST]u8 = [0; TITLE_MOST], branch_len: usize = 0,
         base: [TITLE_MOST]u8 = [0; TITLE_MOST], base_len: usize = 0,
-        existing: bool = false, force: bool = false,
+        ref: [TITLE_MOST]u8 = [0; TITLE_MOST], ref_len: usize = 0,
+        discard: u64 = 0,
         offset: usize = 0,
     }
 
     // What a job came to: its version and kind; whether it failed (`no_git`: git is not on PATH),
-    // then `text` is git's words (or the error's name when git said none); whether the folder is
-    // not the unit's worktree (check, remove: nothing done); the files with changes (check; and a
-    // remove without force that found some, and removed nothing); names' page of branches, one a
-    // line, and where the next starts when there is one (`more`, `next`).
+    // then `text` is git's words (or the error's in words); whether the folder is not the unit's
+    // worktree (check, remove: nothing done); the files with changes, and their hash (check; and a
+    // remove or drop_slot that found ones the user didn't agree to lose, and removed nothing); what
+    // putting a unit's saved changes back came to (take; on a conflict `text` names the files);
+    // whether a take that failed left the slot free (`released`: clean and detached; else it is
+    // broken); how many files a park saved, and whether it saved them (`saved`); whether a
+    // park_reset or a stow that failed left the slot as it was (`kept`: it would have cleaned a
+    // file the save didn't hold; else the slot is broken, the changes at the ref); whether the
+    // slot's folder was gone (nothing to save); names' page of branches, one a line, and where the next starts when there
+    // is one (`more`, `next`).
     struct GitResult {
         version: u32 = 0, kind: JobKind = JobKind::none,
         failed: bool = false, no_git: bool = false, mismatch: bool = false,
-        changes: u32 = 0,
+        changes: u32 = 0, hash: u64 = 0,
+        restore: slot::Restore = slot::Restore::none, released: bool = false,
+        files: u32 = 0, saved: bool = false, kept: bool = false, gone: bool = false,
         text: [RESULT_MOST]u8 = [0; RESULT_MOST], len: usize = 0,
         more: bool = false, next: usize = 0,
     }
@@ -139,7 +163,7 @@ namespace zultree2 {
                 git{ job } => {
                     seen = job.version
                     let mut result = GitResult{ version = job.version, kind = job.kind, .. }
-                    run_git_job{ &proc, &fs, heap = &h, job, &result }
+                    run_git_job{ &proc, &fs, &mem, heap = &h, job, &result }
                     sync::with{ guarded = &mailbox, run = put_result{ result, _ } }
                 }
                 read{ job } => {
@@ -291,13 +315,13 @@ namespace zultree2 {
         return if on == branch { Verdict::ours } else { Verdict::mismatch }
     }
 
-    // One job run with zgit, into `result`.
-    fn run_git_job { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, job: GitJob, mut result: GitResult } {
+    // One job run with zgit and the slot package, into `result`.
+    fn run_git_job { mut proc: Proc, mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, job: GitJob, mut result: GitResult } {
         let mut said = zgit::Said{ .. }
+        let mut ss: slot::Said
         let repo = job.repo[..job.repo_len]
         let path = job.path[..job.path_len]
         let branch = job.branch[..job.branch_len]
-        let base = job.base[..job.base_len]
         match job.kind {
             names => {
                 let mut names = list::new(u8){ realloc = heap::alloc, heap }
@@ -311,22 +335,6 @@ namespace zultree2 {
                 result.next = page.next
                 result.more = page.more
             }
-            make => {
-                if job.existing {
-                    zgit::add_worktree_on{ &proc, &fs, repo, path, branch, &said } iferr err{ error } { fail_job{ &result, &said, error } }
-                } else {
-                    zgit::add_worktree{ &proc, &fs, repo, path, branch, base, &said } iferr err{ error } { fail_job{ &result, &said, error } }
-                }
-            }
-            unmake => {
-                zgit::remove_worktree{ &proc, &fs, repo, path, branch, force = true, &said } iferr err{ error } {
-                    fail_job{ &result, &said, error }
-                    return
-                }
-                if not job.existing {
-                    zgit::delete_branch{ &proc, &fs, repo, branch, force = true, &said } iferr err{ error } { fail_job{ &result, &said, error } }
-                }
-            }
             check => {
                 let verdict = judge_worktree{ &proc, &fs, repo, path, branch, &said } iferr err{ error } {
                     fail_job{ &result, &said, error }
@@ -338,41 +346,141 @@ namespace zultree2 {
                 }
                 // A worktree whose folder is gone has nothing to lose.
                 if fs::get_kind{ &fs, path } is err { return }
-                result.changes = zgit::count_changes{ &proc, &fs, dir = path, &said } iferr err{ error } {
+                result.changes = slot::count_hashed{ &proc, &fs, &mem, slot = path, said = &ss } iferr err{ error } {
+                    fail_slot_job{ &result, said = &ss, error }
+                    return
+                }
+                result.hash = ss.hash
+            }
+            remove => {
+                // Asked again, and the changes counted again (slot::remove): a worktree may have
+                // changed since its check.
+                let verdict = judge_worktree{ &proc, &fs, repo, path, branch, &said } iferr err{ error } {
                     fail_job{ &result, &said, error }
                     return
                 }
-            }
-            remove => {
-                if not job.force {
-                    // Counted again: a worktree may have changed since its check.
-                    let verdict = judge_worktree{ &proc, &fs, repo, path, branch, &said } iferr err{ error } {
-                        fail_job{ &result, &said, error }
-                        return
-                    }
-                    if verdict == Verdict::mismatch {
-                        result.mismatch = true
-                        return
-                    }
-                    if verdict == Verdict::gone { return }
-                    if not (fs::get_kind{ &fs, path } is err) {
-                        result.changes = zgit::count_changes{ &proc, &fs, dir = path, &said } iferr err{ error } {
-                            fail_job{ &result, &said, error }
-                            return
-                        }
-                        if result.changes > 0 { return }
-                    }
+                if verdict == Verdict::mismatch {
+                    result.mismatch = true
+                    return
                 }
-                zgit::remove_worktree{ &proc, &fs, repo, path, branch, force = job.force, &said } iferr err{ error } {
-                    if error is zgit::not_a_worktree or error is zgit::other_branch {
-                        result.mismatch = true
-                        return
-                    }
-                    fail_job{ &result, &said, error }
-                }
+                if verdict == Verdict::gone { return }
+                remove_slot_job{ &proc, &fs, &mem, repo, path, discard = job.discard, &result }
             }
+            make_slot => {
+                slot::make{ &proc, &fs, repo, slot = path, said = &ss } iferr err{ error } { fail_slot_job{ &result, said = &ss, error } }
+            }
+            take => { run_take{ &proc, &fs, &mem, job, &result } }
+            park => { run_park{ &proc, &fs, &mem, job, &result, step = JobKind::park } }
+            park_reset => { run_park{ &proc, &fs, &mem, job, &result, step = JobKind::park_reset } }
+            stow => { run_park{ &proc, &fs, &mem, job, &result, step = JobKind::stow } }
+            drop_ref => {
+                slot::drop_stash{ &proc, &fs, slot = repo, ref = job.ref[..job.ref_len], said = &ss } iferr err{ error } { fail_slot_job{ &result, said = &ss, error } }
+            }
+            drop_slot => { remove_slot_job{ &proc, &fs, &mem, repo, path, discard = job.discard, &result } }
             none => {}
         }
+    }
+
+    // A worktree removed the safe way (slot::remove): the links git doesn't track first, never
+    // --force; one with changes the user didn't agree to lose (their hash isn't `discard`) is
+    // left, its changes counted with their hash.
+    fn remove_slot_job { mut proc: Proc, mut fs: Fs, mut mem: Mem, repo: []u8, path: []u8, discard: u64, mut result: GitResult } {
+        let mut ss: slot::Said
+        slot::remove{ &proc, &fs, &mem, repo, slot = path, discard, said = &ss } iferr err{ error } {
+            if error is slot::has_changes {
+                result.changes = @max(ss.lines, 1)
+                result.hash = ss.hash
+                return
+            }
+            fail_slot_job{ &result, said = &ss, error }
+        }
+    }
+
+    // A unit takes the free slot at the job's folder: the slot verified clean (slot::check_clean);
+    // its branch switched to where it is there, else made from the base; the slot reset; its saved
+    // changes put back from its hidden ref, which stays (a drop_ref deletes it once the store holds
+    // the take). A take that fails gives the slot back (slot::release): free where it is clean
+    // (`released`), else broken, its changes kept.
+    fn run_take { mut proc: Proc, mut fs: Fs, mut mem: Mem, job: GitJob, mut result: GitResult } {
+        let repo = job.repo[..job.repo_len]
+        let path = job.path[..job.path_len]
+        let mut ss: slot::Said
+        take_into{ &proc, &fs, &mem, job, &result, said = &ss } iferr err{ error } {
+            fail_slot_job{ &result, said = &ss, error }
+            let mut undo: slot::Said
+            result.released = slot::release{ &proc, &fs, repo, slot = path, said = &undo }
+            return
+        }
+    }
+
+    fn take_into { mut proc: Proc, mut fs: Fs, mut mem: Mem, job: GitJob, mut result: GitResult, mut said: slot::Said } -> ! {
+        let repo = job.repo[..job.repo_len]
+        let path = job.path[..job.path_len]
+        let branch = job.branch[..job.branch_len]
+        let ref = job.ref[..job.ref_len]
+        try slot::check_clean{ &proc, &fs, repo, slot = path, &said }
+        if branch.len == 0 or branch[0] == '-' or ref.len == 0 { return slot::bad_base }
+        let mut hb: [TITLE_MOST + 16]u8
+        let head = try slot::write_fmt{ into = hb[..], text = @fmt("refs/heads/{}", branch) }
+        try slot::git{ &proc, &fs, dir = path, args = ["rev-parse", "-q", "--verify", head], &said }
+        if said.code == 0 {
+            try slot::step{ &proc, &fs, dir = path, args = ["switch", "-q", branch], name = "switch to the unit's branch", &said }
+        } else {
+            let mut cb: [128]u8
+            let from = try slot::resolve_commit{ &proc, &fs, dir = repo, name = job.base[..job.base_len], into = cb[..], &said }
+            try slot::step{ &proc, &fs, dir = path, args = ["switch", "-q", "-c", branch, from], name = "make the unit's branch", &said }
+        }
+        try slot::reset{ &proc, &fs, &mem, slot = path, &said }
+        result.restore = try slot::restore_work{ &proc, &fs, &mem, slot = path, ref, &said }
+        if result.restore == slot::Restore::conflict { result.len = fill_bytes{ into = result.text[..], text = said.out[..slot::output_len{ said }] } }
+    }
+
+    // A unit gives its slot back, a step at a time (`step`): park, the slot verified and found on
+    // the unit's branch (else other_branch, naming the one there), its changes not committed saved
+    // at the unit's hidden ref (slot::save_work: `files`, `saved`; one there already kept at
+    // refs/unit-stash-old/<name>/K); park_reset, the slot verified, reset (slot::reset_saved:
+    // nothing cleaned the save doesn't hold; else `kept`, the slot as it was) and detached; stow,
+    // both. A slot whose folder is gone saves nothing (`gone`).
+    fn run_park { mut proc: Proc, mut fs: Fs, mut mem: Mem, job: GitJob, mut result: GitResult, step: JobKind } {
+        let path = job.path[..job.path_len]
+        if fs::get_kind{ &fs, path } is fs::not_found {
+            result.gone = true
+            return
+        }
+        let mut ss: slot::Said
+        park_from{ &proc, &fs, &mem, job, &result, step, said = &ss } iferr err{ error } {
+            fail_slot_job{ &result, said = &ss, error }
+            result.kept = error is slot::unsaved_file
+        }
+    }
+
+    fn park_from { mut proc: Proc, mut fs: Fs, mut mem: Mem, job: GitJob, mut result: GitResult, step: JobKind, mut said: slot::Said } -> ! {
+        let repo = job.repo[..job.repo_len]
+        let path = job.path[..job.path_len]
+        let branch = job.branch[..job.branch_len]
+        let ref = job.ref[..job.ref_len]
+        try slot::verify{ &proc, &fs, repo, slot = path, &said }
+        if step != JobKind::park_reset {
+            try slot::check_branch{ &proc, &fs, slot = path, branch, &said }
+            let mut mb: [TITLE_MOST + 64]u8
+            let message = try slot::write_fmt{ into = mb[..], text = @fmt("zultree2: {}'s changes not committed", branch) }
+            let mut bb: [TITLE_MOST + 32]u8
+            let backup = write_stash_backup{ ref, into = bb[..] }
+            result.files = try slot::save_work{ &proc, &fs, &mem, slot = path, ref, backup, message, &said }
+            result.saved = true
+            if step == JobKind::park { return }
+        }
+        try slot::reset_saved{ &proc, &fs, &mem, slot = path, ref, &said }
+        try slot::step{ &proc, &fs, dir = path, args = ["switch", "-q", "--detach"], name = "detach the slot", &said }
+    }
+
+    // Where a unit's hidden ref `ref` (`refs/unit-stash/<name>`) is kept when another is saved over
+    // it: `refs/unit-stash-old/<name>/`, a K after it (slot::keep_old_stash). No unit's own ref
+    // is under it, so a backup never takes the name of another unit's ("<name>-1").
+    fn write_stash_backup { ref: []u8, into: []mut u8 } -> []u8 from into {
+        let prefix: []u8 = "refs/unit-stash/"
+        let name = if ref.len > prefix.len and ref[..prefix.len] == prefix { ref[prefix.len..] } else { ref }
+        return write_text{ into, text = @fmt("refs/unit-stash-old/{}/", name) }
     }
 
     // A failed job's result: git's words, or the error's name where git said none.
@@ -390,46 +498,67 @@ namespace zultree2 {
         result.len = utf8::view{ b }.bytes.len
     }
 
+    // A failed slot job's result: the slot package's words for it (slot::write_why).
+    fn fail_slot_job { mut result: GitResult, said: *slot::Said, error: error } {
+        result.failed = true
+        result.no_git = error is proc::not_found
+        result.len = slot::write_why{ error, said = said.*, into = result.text[..] }
+    }
+
     // ---- the app's side
 
     // The most bytes of what went wrong kept for a dialog: a store's error and git's words.
     const MESSAGE_MOST: usize = RESULT_MOST + PROBLEM_MOST
 
-    // The git work of the app (above): the job wanted and the one out; the operation and its
-    // dialog's opening; what went wrong last (`failed`, `no_git`, `message`).
+    // The git work of the app (above): the job wanted and the one out (`flying_pool`: the pool's
+    // own); the operation and its dialog's opening; what went wrong last (`failed`, `no_git`,
+    // `message`).
     struct Work {
         job: GitJob = GitJob{ .. },
         want: bool = false,
-        flying: bool = false, flying_version: u32 = 0,
+        flying: bool = false, flying_version: u32 = 0, flying_pool: bool = false,
         waiting: bool = false,
         op: Op = Op::none,
         opened: u32 = 0,
         failed: bool = false, no_git: bool = false,
         message: [MESSAGE_MOST]u8 = [0; MESSAGE_MOST], message_len: usize = 0,
-        // make: the unit given a worktree (0: a new unit of `repo`, under `parent` (0: at its
-        // top), titled `title`).
-        unit: u64 = 0, repo: u64 = 0, parent: u64 = 0,
-        title: [TITLE_MOST]u8 = [0; TITLE_MOST], title_len: usize = 0,
-        // remove: what follows, the phase, the target (App.targets) it is at, and whether its
+        // The unit the operation is for, and its repo.
+        unit: u64 = 0, repo: u64 = 0,
+        // release: what follows, the phase, the target (App.targets) it is at, and whether its
         // folder is no worktree of the unit's (the dialog offers to forget it).
         then: Then = Then::done, phase: Phase = Phase::check, at: usize = 0, mismatch: bool = false,
         // names: the repo whose unit branches App.names holds, once they all came (`names_ok`).
         names_repo: u64 = 0, names_ok: bool = false,
+        // get (pool.ctx): its step, the slot it takes, the unit parked for it (0: none), what the
+        // user chose at a full pool, the folder to open after (launch.ctx), and what putting the
+        // unit's saved changes back came to.
+        get: GetStep = GetStep::start, slot: u32 = 0, other: u64 = 0, choice: GetChoice = GetChoice::none,
+        launch: LaunchKind = LaunchKind::none, restore: slot::Restore = slot::Restore::none,
+        // drop_slot (pool.ctx): the slot removed, and the changes it has (their count and hash)
+        // that the dialog asks about (`asking`).
+        drop_n: u32 = 0, drop_changes: u32 = 0, drop_hash: u64 = 0, drop_asking: bool = false,
+        // The pool's own work (pool.ctx): the job, the repo and slot it makes, whether a job that
+        // takes back a slot made whose store failed is due (`pool_undo`) or out (`pool_undoing`),
+        // and whether no more is made ahead of need this run (`pool_halt`: the store failed).
+        pool_job: GitJob = GitJob{ .. }, pool_repo: u64 = 0, pool_n: u32 = 0,
+        pool_undo: bool = false, pool_undoing: bool = false, pool_halt: bool = false,
         // Read-only jobs: the one wanted of each kind (ReadKind's order: a list, a diff), and the
         // one out (`read_flying`, by the version the mailbox gave it).
         reads: [READ_KINDS]ReadJob = [ReadJob{ .. }; READ_KINDS], read_want: [READ_KINDS]bool = [false; READ_KINDS],
         read_flying: bool = false, read_version: u32 = 0,
     }
 
-    // An operation: listing a repo's unit branches (for New unit and Make worktree), making a
-    // worktree, taking back one whose unit could not be saved, removing the worktrees of units
-    // (marked done, or deleted).
-    enum Op: u8 { none, names, make, unmake, remove }
-    enum Then: u8 { done, delete }
+    // An operation: listing a repo's unit branches (New unit), giving back the worktrees of units
+    // (marked done, deleted, or parked: release, worktrees.ctx), getting a unit a slot (get), a
+    // slot removed (drop_slot), and taking back what git did when the store couldn't be written
+    // (undo; pool.ctx).
+    enum Op: u8 { none, names, release, get, drop_slot, undo }
+    enum Then: u8 { done, delete, park }
     enum Phase: u8 { check, ask, remove }
 
-    // Whether git works for the app: a job wanted, out, or awaited. No other operation starts.
-    fn is_git_busy { app: App } -> bool { return app.work.want or app.work.flying or app.work.waiting }
+    // Whether git works for the app: an operation's job wanted, out, or awaited. No other
+    // operation starts. The pool's own job out isn't counted (above).
+    fn is_git_busy { app: App } -> bool { return app.work.want or (app.work.flying and not app.work.flying_pool) or app.work.waiting }
 
     // An action refused while git works: said in the problem bar. Whether it was.
     fn refuse_if_busy { mut app: App, lang: l10n::Lang } -> bool {
@@ -444,6 +573,7 @@ namespace zultree2 {
         app.work.failed = false
         app.work.no_git = false
         app.work.message_len = 0
+        app.work.restore = slot::Restore::none
     }
 
     // `job` wanted, the operation waiting for its result.
@@ -461,41 +591,49 @@ namespace zultree2 {
     fn note_job_given { mut app: App, version: u32 } {
         app.work.want = false
         app.work.flying = true
+        app.work.flying_pool = false
+        app.work.flying_version = version
+    }
+
+    // The host handed the pool's job (Work.pool_job, pool.ctx) over, as version `version`.
+    fn note_pool_given { mut app: App, version: u32 } {
+        app.work.flying = true
+        app.work.flying_pool = true
         app.work.flying_version = version
     }
 
     // Whether the host is to look for a result of version `version`: the job out's.
     fn is_result_due { app: App, version: u32 } -> bool { return app.work.flying and version == app.work.flying_version }
 
-    // A result the host took from the mailbox, of the job out: the operation goes on.
+    // A result the host took from the mailbox, of the job out: the pool's, or the operation goes
+    // on.
     fn take_git_result { mut fs: Fs, mut app: App, lang: l10n::Lang, result: GitResult } {
         if not is_result_due{ app, version = result.version } { return }
         app.work.flying = false
-        app.work.waiting = false
         app.changes = app.changes + 1
-        // A worktree made, taken back or removed (or tried): what Changes knows of its unit is
-        // stale.
-        if result.kind == JobKind::make or result.kind == JobKind::unmake { forget_unit_changes{ &app, unit = app.work.unit } }
-        if result.kind == JobKind::remove {
-            let targets = list::items{ list = app.targets }
-            if app.work.at < targets.len { forget_unit_changes{ &app, unit = targets[app.work.at].unit } }
-        }
-        if result.failed {
-            // An unmake's failure is said after the store's error that asked for it.
-            if app.work.op != Op::unmake { app.work.message_len = 0 }
-            app.work.failed = true
-            app.work.no_git = result.no_git
-            add_work_message{ &app, text = result.text[..result.len] }
-            if app.work.op == Op::names or app.work.op == Op::unmake or app.work.op == Op::make { app.work.op = Op::none }
+        if app.work.flying_pool {
+            app.work.flying_pool = false
+            take_pool_result{ &fs, &app, lang, result }
             return
         }
+        app.work.waiting = false
         match app.work.op {
-            names => { take_names{ &app, result } }
-            make => { finish_make{ &fs, &app, lang } }
-            unmake => { app.work.op = Op::none }
-            remove => { step_remove{ &fs, &app, lang, result } }
+            names => { take_names{ &fs, &app, lang, result } }
+            release => { step_release{ &fs, &app, lang, result } }
+            get => { step_get{ &fs, &app, lang, result } }
+            drop_slot => { step_drop_slot{ &fs, &app, lang, result } }
+            undo => { finish_undo{ &app, result } }
             none => {}
         }
+    }
+
+    // A job's failure kept for the dialog: git's words, after what was said before when `after`
+    // (an undo's, after the store's error that asked for it).
+    fn note_job_failure { mut app: App, result: GitResult, after: bool } {
+        if not after { app.work.message_len = 0 }
+        app.work.failed = true
+        app.work.no_git = result.no_git
+        add_work_message{ &app, text = result.text[..result.len] }
     }
 
     // `text` added to what went wrong, on a line of its own.

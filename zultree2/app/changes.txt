@@ -1,4 +1,4 @@
-# Pictures of the Changes tab (zultree2/PLAN.md, milestone 2, step 4), on a throwaway repo under
+# Pictures of the Changes tab (zultree2/PLAN.md, milestone 2, steps 4 and 5), on a throwaway repo under
 # ui/out and the store of fixtures/changes (copied first: the app writes to the store it opens),
 # from the repository's root at G:/Dev/zlang, where the fixture's paths are:
 #
@@ -10,9 +10,11 @@
 #   printf 'Old checkout notes.\n' > $R/shop/docs/old.md
 #   git -C $R/shop add -A
 #   git -C $R/shop -c user.name=t -c user.email=t@t commit -q -m first
-#   git -C $R/shop worktree add -q --no-track -b unit/checkout-retry $PWD/$R/shop.units/checkout-retry main
+#   git -C $R/shop worktree add -q --detach $PWD/$R/shop.pool/1
+#   git -C $R/shop.pool/1 switch -q -c unit/checkout-retry
 #   git -C $R/shop worktree add -q --no-track -b unit/search-typo $PWD/$R/shop.units/search-typo main
-#   W=$R/shop.units/checkout-retry; mkdir -p $W/src/payments
+#   git -C $R/shop branch unit/gift-cards
+#   W=$R/shop.pool/1; mkdir -p $W/src/payments
 #   printf 'import { retry } from "./payments/retry.js";\n\nexport function total(items) {\n\tlet sum = 0;\n\tfor (const i of items) sum += i.price * i.count;\n\treturn sum;\n}\n\nexport function pay(card, amount) {\n\t// A declined card is tried once more.\n\treturn retry(() => card.charge(amount), 1);\n}\n' > $W/src/cart.js
 #   printf 'export function retry(run, times) {\n\tfor (let k = 0; k < times; k++) {\n\t\tconst r = run();\n\t\tif (r.ok) return r;\n\t}\n\treturn run();\n}\n' > $W/src/payments/retry.js
 #   git -C $W add -A
@@ -21,14 +23,18 @@
 #   printf 'Ask about the card networks.\n' > $W/notes.txt
 #   kotor/tools/ctxc run zultree2/app -- --app-data $R/data --now 1765900000 --headless --script zultree2/app/changes.txt
 #
-# A scripted run's ticks wait for git's answers (main.ctx). The pictures:
+# "Checkout: retry failed payments" works in a slot of shop's pool (pool/1), "Search: typo
+# tolerance" in a worktree of its own (step 2.2's); "Gift cards" is parked. The pool keeps no slot
+# ready, so no other is made. A scripted run's ticks wait for git's answers (main.ctx). The
+# pictures:
 #
-#   ui/out/zultree2-m2-changes-tree.png   "Checkout: retry failed payments" followed: its files as
-#                                         a tree, src/cart.js picked and its diff below
+#   ui/out/zultree2-m2-changes-tree.png   "Checkout: retry failed payments" followed, in its slot:
+#                                         its files as a tree, src/cart.js picked and its diff below
 #   ui/out/zultree2-m2-changes-list.png   the same as a list, each file with its folder
 #   ui/out/zultree2-m2-changes-none.png   "Search: typo tolerance", whose worktree has no change:
 #                                         No changes against main
 #   ui/out/zultree2-m2-changes-bare.png   "Old notes", made before worktrees: No worktree
+#   ui/out/zultree2-m2-changes-parked.png "Gift cards", parked: Parked, get a worktree to see changes
 #
 # changes-light.txt takes the first in the light palette.
 
@@ -60,3 +66,9 @@ frames 6
 move 0 0
 frames 2
 shot ui/out/zultree2-m2-changes-bare.png
+
+click "Gift cards"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-changes-parked.png

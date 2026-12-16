@@ -22,11 +22,11 @@ namespace zultree2 {
     // frame (0: none) and the root whose window the host brings forward (`raise`); the wall clock
     // at the turn (unix seconds); the Units panel; the dialog up and the folder picker Browse…
     // asked for; the open units' description editors (unit_tab.ctx); the git work (work.ctx,
-    // worktrees.ctx), the repo's unit branches it listed for the dialog up (`names`, a line
-    // each) and the units whose worktrees it removes (`targets`); the folder to open or start a
-    // terminal in (launch.ctx); the problem shown (empty: none); the Changes tab (changes.ctx);
-    // `changes`, counted up by every
-    // change a window's frame makes that the other windows draw again for; whether to quit.
+    // worktrees.ctx, pool.ctx), the repo's unit branches it listed for the dialog up (`names`, a
+    // line each) and the units whose worktrees it gives back (`targets`); the folder to open or
+    // start a terminal in (launch.ctx); the problem shown (empty: none); the Changes tab
+    // (changes.ctx); `changes`, counted up by every change a window's frame makes that the other
+    // windows draw again for; whether to quit.
     struct App {
         heap: *mut heap::Heap,
         store: store::Store,

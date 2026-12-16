@@ -1,0 +1,586 @@
+// Each repo's pool (zultree2/PLAN.md, milestone 2, step 5; Decisions 8 to 10): slots, worktrees of
+// the repo in `<repo>.pool/<N>`, kept and reused, so a unit costs no checkout and its build output
+// stays. The store keeps them (each free, held by a unit, or broken with why); git's work on them
+// is the slot package's (zultree2/slot), run on the git worker (work.ctx). No scripts run in slots.
+//
+//  - A new slot takes the lowest number N whose folder `<repo>.pool/<N>` isn't there and that no
+//    slot of the repo has. It is made detached at the commit the repo's folder has checked out.
+//  - Slots are made ahead of need, one at a time, by the pool's own jobs (work.ctx): while a repo
+//    has fewer free slots than it keeps ready and fewer slots than its most, none broken, and its
+//    folder holds a `.git`. A slot that can't be made is broken, with git's words: never handed
+//    out, shown in Repo settings and on the repo's row, and no more are made ahead of need for its
+//    repo until it is removed.
+//  - Get worktree (get): a unit with no slot takes one, its repo's free slot of the lowest number:
+//    the slot verified clean, the unit's branch switched to, or made from its base where it isn't
+//    there, the slot reset, its saved changes put back from refs/unit-stash/<name>. The ref is
+//    deleted only once they went back as they were and the store holds the take (a job of its
+//    own after the store's save); on a branch that moved they go back unstaged, and on a conflict
+//    not at all, and the ref stays, which the dialog says. While the pool is making a slot ahead
+//    of need for the repo, Get waits for it and takes it. With no free slot and fewer than the
+//    most, one is made for it first. At the most, the dialog asks: Park the
+//    unit that took its slot (or opened its folder) longest ago, and take its slot; or make one
+//    more past the most. A unit with no branch yet (made before worktrees) is named first, as a
+//    new unit is (worktrees.ctx). A take that fails leaves the slot free where it is clean, else
+//    broken. Open folder and Open terminal of a unit with no slot ask first, then do it.
+//  - Park (worktrees.ctx's release) gives a slot back in two jobs: the slot found on the unit's
+//    branch and its changes not committed saved at its hidden ref (one there already moved aside
+//    to refs/unit-stash-old/<name>/K), and the store marks the slot parking; then the slot reset
+//    (nothing cleaned the save doesn't hold), detached and free. A reset that would clean such a
+//    file leaves the slot as it was, held. A park that fails otherwise after the changes were
+//    saved leaves the slot broken, the unit without it. A park the app stopped in the middle of is
+//    settled as it starts (store::settle_parking).
+//  - Remove (Repo settings) takes a free or broken slot out of the pool the safe way
+//    (slot::remove: the links git doesn't track first, never --force); one with changes not
+//    committed asks first, and Remove anyway lets those go, and only those.
+//  - When the store can't be written after git did its part, git's part is taken back where it
+//    can be (undo): a slot made is removed, a take is parked again, a park is taken again.
+
+use std::{Fs, fs, list}
+
+namespace zultree2 {
+    // A get's step: started; naming the unit's branch; waiting for the slot the pool is making
+    // ahead of need; making a slot for it; parking another unit for its slot; taking the slot;
+    // deleting the hidden ref of the changes it put back; or asking, at a full pool.
+    enum GetStep: u8 { start, names, wait, make, park_other, take, drop, full }
+
+    // What the user chose at a full pool: nothing yet, one more slot, or parking another unit.
+    enum GetChoice: u8 { none, more, park }
+
+    // ---- slots and folders
+
+    // Slot `n`'s folder in the pool of the repo at `repo_path`, `<repo>.pool/<N>`, into `into`.
+    fn write_slot_path { repo_path: []u8, n: u32, into: []mut u8 } -> []u8 from into {
+        return write_text{ into, text = @fmt("{}.pool/{}", trim_path_end{ path = repo_path }, n) }
+    }
+
+    // The folder `u`'s work is in: its slot's, or its legacy worktree's; empty for none.
+    fn get_unit_folder { app: *App, u: store::Unit } -> []u8 from app and u {
+        if u.slot != 0 {
+            let s = store::find_slot{ store = app.store, repo = u.repo, n = u.slot } ifnull { return "" }
+            return s.path
+        }
+        return u.worktree
+    }
+
+    // Whether `u` is parked: its changes saved at its hidden ref, and no worktree.
+    fn is_parked { u: store::Unit } -> bool { return u.stash and u.slot == 0 and u.worktree.len == 0 }
+
+    // How many slots of each state a repo's pool has.
+    struct PoolCount { free: u32 = 0, held: u32 = 0, broken: u32 = 0, total: u32 = 0 }
+
+    fn count_pool { store: store::Store, repo: u64 } -> PoolCount {
+        let mut c = PoolCount{ .. }
+        for s in list::items{ list = store.slots } {
+            if s.gone or s.repo != repo { continue }
+            c.total = c.total + 1
+            if s.why.len > 0 { c.broken = c.broken + 1 } else if s.unit != 0 { c.held = c.held + 1 } else { c.free = c.free + 1 }
+        }
+        return c
+    }
+
+    // The free slot of `repo` with the lowest number (broken ones are never handed out).
+    fn find_free_slot { store: store::Store, repo: u64 } -> ?u32 {
+        let mut best: ?u32 = null
+        for s in list::items{ list = store.slots } {
+            if s.gone or s.repo != repo or s.unit != 0 or s.why.len > 0 { continue }
+            if let b = best { if s.n < b { best = s.n } } else { best = s.n }
+        }
+        return best
+    }
+
+    // The number of a new slot of `repo` (above): the lowest that no slot of the repo has, nor the
+    // pool's job out makes, and whose folder isn't there; null when none is left.
+    fn pick_slot_number { mut fs: Fs, app: App, repo: store::Repo } -> ?u32 {
+        let mut n: u32 = 1
+        while n <= store::SLOT_MOST {
+            let making = app.work.flying_pool and app.work.pool_repo == repo.id and app.work.pool_n == n
+            if store::find_slot{ store = app.store, repo = repo.id, n } == null and not making {
+                let mut pb: [PATH_MOST]u8
+                if fs::get_kind{ &fs, path = write_slot_path{ repo_path = repo.path, n, into = pb[..] } } is err { return n }
+            }
+            n = n + 1
+        }
+        return null
+    }
+
+    // Whether `repo`'s pool wants a slot made ahead of need (above).
+    fn wants_slot { store: store::Store, repo: store::Repo } -> bool {
+        let c = count_pool{ store, repo = repo.id }
+        return c.broken == 0 and c.free < repo.ready and c.total < repo.most
+    }
+
+    // The unit of `repo` that holds a slot and took it (or opened its folder) longest ago, the
+    // lowest id among equals, but `unit`: the one a full pool offers to park.
+    fn find_park_choice { store: store::Store, repo: u64, unit: u64 } -> ?u64 {
+        let mut best: ?u64 = null
+        let mut best_used: u64 = 0
+        for u in list::items{ list = store.units } {
+            if u.gone or u.repo != repo or u.slot == 0 or u.id == unit { continue }
+            if best == null or u.used < best_used {
+                best = u.id
+                best_used = u.used
+            }
+        }
+        return best
+    }
+
+    // Whether the folder at `path` holds a `.git` (a repo's own, or a worktree's).
+    fn has_git_folder { mut fs: Fs, path: []u8 } -> bool {
+        let mut pb: [PATH_MOST]u8
+        return not (fs::get_kind{ &fs, path = write_text{ into = pb[..], text = @fmt("{}/.git", trim_path_end{ path }) } } is err)
+    }
+
+    // ---- jobs
+
+    // A job on slot `n` of `repo`.
+    fn make_slot_job { kind: JobKind, repo: store::Repo, n: u32 } -> GitJob {
+        let mut job = make_job{ kind, repo = repo.path }
+        let mut pb: [PATH_MOST]u8
+        set_job_path{ &job, path = write_slot_path{ repo_path = repo.path, n, into = pb[..] } }
+        return job
+    }
+
+    // `u`'s branch, base and hidden ref on `job`.
+    fn set_job_unit { mut job: GitJob, u: store::Unit } {
+        set_job_branch{ &job, branch = u.branch }
+        set_job_base{ &job, base = u.base_branch }
+        let mut rb: [TITLE_MOST]u8
+        job.ref_len = fill_bytes{ into = job.ref[..], text = write_stash_ref{ branch = u.branch, into = rb[..] } }
+    }
+
+    // A job on slot `n` of `repo` as the store has it: at the folder it was made in.
+    fn make_held_slot_job { app: *App, kind: JobKind, repo: store::Repo, n: u32 } -> GitJob {
+        let mut job = make_slot_job{ kind, repo, n }
+        if let s = store::find_slot{ store = app.store, repo = repo.id, n } { set_job_path{ &job, path = s.path } }
+        return job
+    }
+
+    // `u` taking slot `n` of `repo`.
+    fn make_take_job { app: *App, repo: store::Repo, u: store::Unit, n: u32 } -> GitJob {
+        let mut job = make_held_slot_job{ app, kind = JobKind::take, repo, n }
+        set_job_unit{ &job, u }
+        return job
+    }
+
+    // `u` giving back slot `n` of `repo` (park).
+    fn make_park_job_at { app: *App, repo: store::Repo, u: store::Unit, n: u32 } -> GitJob {
+        let mut job = make_held_slot_job{ app, kind = JobKind::park, repo, n }
+        set_job_unit{ &job, u }
+        return job
+    }
+
+    // `u` giving back the slot it holds.
+    fn make_park_job { app: *App, repo: store::Repo, u: store::Unit } -> GitJob {
+        return make_park_job_at{ app, repo, u, n = u.slot }
+    }
+
+    // ---- the pool's own work
+
+    // The pool's job wanted now, in Work.pool_job (the host hands it over, note_pool_given): one
+    // that takes back a slot made whose store failed; else a slot made ahead of need for the
+    // first repo that wants one (above). None while any job is out, or an operation's is wanted
+    // or awaited. Whether there is one.
+    fn want_pool_job { mut fs: Fs, mut app: App } -> bool {
+        if app.work.flying or is_git_busy{ app } { return false }
+        if app.work.pool_undo {
+            app.work.pool_undo = false
+            app.work.pool_undoing = true
+            return true
+        }
+        if app.work.pool_halt { return false }
+        for r in list::items{ list = app.store.repos } {
+            if r.gone { continue }
+            let repo = store::see_repo{ r }
+            if not wants_slot{ store = app.store, repo } or not has_git_folder{ &fs, path = repo.path } { continue }
+            let n = pick_slot_number{ &fs, app, repo } ifnull { continue }
+            app.work.pool_job = make_slot_job{ kind = JobKind::make_slot, repo, n }
+            app.work.pool_repo = repo.id
+            app.work.pool_n = n
+            app.work.pool_undoing = false
+            return true
+        }
+        return false
+    }
+
+    // Whether the pool has a job that must go before the app quits: a slot made, taken back.
+    fn has_pool_undo { app: App } -> bool { return app.work.pool_undo }
+
+    // The pool's job's result: the slot made, free, or broken with why; a store that can't be
+    // written is the app's problem, the slot taken back, and no more are made this run.
+    fn take_pool_result { mut fs: Fs, mut app: App, lang: l10n::Lang, result: GitResult } {
+        if app.work.pool_undoing {
+            app.work.pool_undoing = false
+            if result.failed { set_problem{ problem = &app.problem, text = @fmt("{}: {}", tr::problem_store{ lang }, result.text[..result.len]) } }
+            return
+        }
+        let r = store::find_repo{ store = app.store, repo = app.work.pool_repo } ifnull { return }
+        let mut pb: [PATH_MOST]u8
+        let path = write_slot_path{ repo_path = r.path, n = app.work.pool_n, into = pb[..] }
+        let why: []u8 = if result.failed { result.text[..result.len] } else { "" }
+        store::add_slot{ &fs, store = &app.store, repo = r.id, n = app.work.pool_n, path, why } iferr err{ error } {
+            app.work.pool_halt = true
+            set_problem{ problem = &app.problem, text = @fmt("{}: {}. {}", tr::problem_store{ lang }, error, tr::work_taken_back{ lang }) }
+            if not result.failed {
+                app.work.pool_job = make_slot_job{ kind = JobKind::drop_slot, repo = r, n = app.work.pool_n }
+                app.work.pool_undo = true
+            }
+        }
+        // A get that waited for this slot goes on: it takes it, or, the slot broken, decides
+        // again (the most counted with it).
+        if app.work.op == Op::get and app.work.get == GetStep::wait {
+            app.work.waiting = false
+            go_on_getting{ &fs, &app, lang }
+        }
+    }
+
+    // ---- taking back what git did
+
+    // `job` wanted to take back what git did, the store's error said first (fail_work).
+    fn want_undo { mut app: App, job: GitJob } {
+        app.work.op = Op::undo
+        want_job{ &app, job }
+    }
+
+    fn finish_undo { mut app: App, result: GitResult } {
+        app.work.op = Op::none
+        if result.failed { note_job_failure{ &app, result, after = true } }
+    }
+
+    // The store's `error` said, for the dialog, with that git's part is taken back.
+    fn fail_store_undone { mut app: App, lang: l10n::Lang, error: error } {
+        fail_work{ &app, text = @fmt("{}: {}. {}", tr::problem_store{ lang }, error, tr::work_taken_back{ lang }) }
+    }
+
+    // ---- a park's result, in the store
+
+    // What a park's job came to: the park ended (done or failed: said), it goes on with its next
+    // job (wanted), or it is done.
+    enum ParkNext: u8 { ended, wanted, done }
+
+    // A park job's result for `unit` kept (a release's, or a get's for another unit's slot).
+    // park: the changes saved, the store marks the slot parking, and the reset is wanted; a folder
+    // gone, the slot broken, done; a failure said, nothing changed. park_reset: the slot free and
+    // the unit's changes saved or not; a reset that left the slot as it was, the slot held again,
+    // said; another failure, the slot broken, its changes at the ref, said. A store that can't be
+    // written after the reset takes git's part back (the unit takes its slot again).
+    fn take_park { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, result: GitResult } -> ParkNext {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return ParkNext::done }
+        if u.slot == 0 { return ParkNext::done }
+        let n = u.slot
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return ParkNext::done }
+        if result.gone {
+            store::free_slot{ &fs, store = &app.store, unit, stash = u.stash, why = tr::slot_folder_gone{ lang } } iferr err{ error } {
+                fail_work{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+                app.work.op = Op::none
+                return ParkNext::ended
+            }
+            return ParkNext::done
+        }
+        if result.kind == JobKind::park {
+            if result.failed {
+                note_job_failure{ &app, result, after = false }
+                app.work.op = Op::none
+                return ParkNext::ended
+            }
+            store::set_parking{ &fs, store = &app.store, unit, on = true, stash = u.stash or result.files > 0 } iferr err{ error } {
+                fail_work{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+                app.work.op = Op::none
+                return ParkNext::ended
+            }
+            let mut job = make_park_job_at{ app = &app, repo = r, u, n }
+            job.kind = JobKind::park_reset
+            want_job{ &app, job }
+            return ParkNext::wanted
+        }
+        if result.failed {
+            note_job_failure{ &app, result, after = false }
+            app.work.op = Op::none
+            if result.kept {
+                store::set_parking{ &fs, store = &app.store, unit, on = false, stash = u.stash } iferr err{ error } { say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) } }
+            } else {
+                store::free_slot{ &fs, store = &app.store, unit, stash = true, why = result.text[..result.len] } iferr err{ error } { say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) } }
+            }
+            return ParkNext::ended
+        }
+        let back = make_take_job{ app = &app, repo = r, u, n }
+        store::free_slot{ &fs, store = &app.store, unit, stash = u.stash, why = "" } iferr err{ error } {
+            fail_store_undone{ &app, lang, error }
+            want_undo{ &app, job = back }
+            return ParkNext::ended
+        }
+        return ParkNext::done
+    }
+
+    // ---- Get worktree
+
+    // `unit` gets a worktree from its repo's pool (above), then the folder is opened (`launch`;
+    // none: nothing), for the dialog up; `choice` what the user chose at a full pool. Refused while
+    // git works.
+    fn start_get { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, launch: LaunchKind, choice: GetChoice } {
+        if refuse_if_busy{ &app, lang } { return }
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return }
+        clear_failure{ &app }
+        app.work.op = Op::get
+        app.work.unit = unit
+        app.work.repo = u.repo
+        app.work.launch = launch
+        app.work.choice = choice
+        app.work.other = 0
+        app.work.slot = 0
+        app.work.get = GetStep::start
+        app.work.opened = app.dialog.opened
+        if u.slot != 0 or u.worktree.len > 0 {
+            finish_get{ &fs, &app, lang }
+            return
+        }
+        if u.branch.len == 0 {
+            app.work.get = GetStep::names
+            want_names{ &app, repo = r }
+            return
+        }
+        go_on_getting{ &fs, &app, lang }
+    }
+
+    // The get's next job: a free slot taken; else a slot made for it, while the pool has fewer
+    // than its most (or the user chose one more); else another unit parked for its slot (as the
+    // user chose); else the dialog asks.
+    fn go_on_getting { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        let u = store::find_unit{ store = app.store, unit = app.work.unit } ifnull {
+            app.work.op = Op::none
+            return
+        }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull {
+            app.work.op = Op::none
+            return
+        }
+        if let n = find_free_slot{ store = app.store, repo = r.id } {
+            want_take{ &app, repo = r, u, n }
+            return
+        }
+        // The pool is making a slot of this repo ahead of need: the get waits for it (Working…),
+        // and takes it (take_pool_result goes on with the get).
+        if app.work.flying_pool and app.work.pool_repo == r.id and app.work.pool_job.kind == JobKind::make_slot and not app.work.pool_undoing {
+            app.work.get = GetStep::wait
+            app.work.waiting = true
+            app.changes = app.changes + 1
+            return
+        }
+        let c = count_pool{ store = app.store, repo = r.id }
+        if c.total < r.most or app.work.choice == GetChoice::more {
+            let n = pick_slot_number{ &fs, app, repo = r } ifnull {
+                fail_work{ &app, text = @fmt("{}", tr::slot_none_left{ lang }) }
+                app.work.op = Op::none
+                return
+            }
+            app.work.get = GetStep::make
+            app.work.slot = n
+            want_job{ &app, job = make_slot_job{ kind = JobKind::make_slot, repo = r, n } }
+            return
+        }
+        if app.work.choice == GetChoice::park {
+            if let other = find_park_choice{ store = app.store, repo = r.id, unit = u.id } {
+                let o = store::find_unit{ store = app.store, unit = other } ifnull { return }
+                app.work.get = GetStep::park_other
+                app.work.other = other
+                app.work.slot = o.slot
+                want_job{ &app, job = make_park_job{ app = &app, repo = r, u = o } }
+                return
+            }
+        }
+        app.work.get = GetStep::full
+        app.work.choice = GetChoice::none
+        app.changes = app.changes + 1
+    }
+
+    fn want_take { mut app: App, repo: store::Repo, u: store::Unit, n: u32 } {
+        app.work.get = GetStep::take
+        app.work.slot = n
+        want_job{ &app, job = make_take_job{ app = &app, repo, u, n } }
+    }
+
+    // Whether the dialog up asks what to do at a full pool.
+    fn is_pool_full_asking { app: App } -> bool {
+        return app.work.op == Op::get and app.work.get == GetStep::full and app.work.opened == app.dialog.opened and not is_git_busy{ app }
+    }
+
+    // A get's job done: its next step (above).
+    fn step_get { mut fs: Fs, mut app: App, lang: l10n::Lang, result: GitResult } {
+        forget_unit_changes{ &app, unit = app.work.unit }
+        let r = store::find_repo{ store = app.store, repo = app.work.repo } ifnull {
+            app.work.op = Op::none
+            return
+        }
+        match app.work.get {
+            names => {
+                if not add_names_page{ &app, result } { return }
+                let u = store::find_unit{ store = app.store, unit = app.work.unit } ifnull {
+                    app.work.op = Op::none
+                    return
+                }
+                let mut bb: [TITLE_MOST]u8
+                let branch = pick_unit_branch{ &fs, store = app.store, repo = r.id, repo_path = r.path, title = get_unit_title{ u, lang }, taken = get_names{ app = &app }, into = bb[..] }
+                store::set_worktree{ &fs, store = &app.store, unit = u.id, branch, worktree = u.worktree } iferr err{ error } {
+                    fail_work{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+                    app.work.op = Op::none
+                    return
+                }
+                go_on_getting{ &fs, &app, lang }
+            }
+            make => {
+                let mut pb: [PATH_MOST]u8
+                let path = write_slot_path{ repo_path = r.path, n = app.work.slot, into = pb[..] }
+                if result.failed {
+                    note_job_failure{ &app, result, after = false }
+                    app.work.op = Op::none
+                    store::add_slot{ &fs, store = &app.store, repo = r.id, n = app.work.slot, path, why = result.text[..result.len] } iferr err{ error } { say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) } }
+                    return
+                }
+                store::add_slot{ &fs, store = &app.store, repo = r.id, n = app.work.slot, path, why = "" } iferr err{ error } {
+                    fail_store_undone{ &app, lang, error }
+                    want_undo{ &app, job = make_slot_job{ kind = JobKind::drop_slot, repo = r, n = app.work.slot } }
+                    return
+                }
+                let u = store::find_unit{ store = app.store, unit = app.work.unit } ifnull {
+                    app.work.op = Op::none
+                    return
+                }
+                want_take{ &app, repo = r, u, n = app.work.slot }
+            }
+            park_other => {
+                forget_unit_changes{ &app, unit = app.work.other }
+                if take_park{ &fs, &app, lang, unit = app.work.other, result } != ParkNext::done { return }
+                app.work.choice = GetChoice::none
+                go_on_getting{ &fs, &app, lang }
+            }
+            take => {
+                if result.failed {
+                    note_job_failure{ &app, result, after = false }
+                    app.work.op = Op::none
+                    if not result.released {
+                        store::set_slot_broken{ &fs, store = &app.store, repo = r.id, n = app.work.slot, why = result.text[..result.len] } iferr err{ error } { say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) } }
+                    }
+                    return
+                }
+                let u = store::find_unit{ store = app.store, unit = app.work.unit } ifnull {
+                    app.work.op = Op::none
+                    return
+                }
+                // The ref stays until the store holds the take: a copy of what went back.
+                let stash = result.restore != slot::Restore::none
+                store::take_slot{ &fs, store = &app.store, unit = u.id, n = app.work.slot, stash, now = app.now } iferr err{ error } {
+                    fail_store_undone{ &app, lang, error }
+                    let mut back = make_park_job_at{ app = &app, repo = r, u, n = app.work.slot }
+                    back.kind = JobKind::stow
+                    want_undo{ &app, job = back }
+                    return
+                }
+                touch_unit_repo{ &fs, &app, lang, repo = r.id }
+                app.work.restore = result.restore
+                if result.restore == slot::Restore::conflict { app.work.message_len = fill_bytes{ into = app.work.message[..], text = result.text[..result.len] } }
+                if result.restore == slot::Restore::restored {
+                    // Back as they were, and held: the ref is no longer needed.
+                    app.work.get = GetStep::drop
+                    let mut job = make_job{ kind = JobKind::drop_ref, repo = r.path }
+                    set_job_unit{ &job, u }
+                    want_job{ &app, job }
+                    return
+                }
+                finish_get{ &fs, &app, lang }
+            }
+            drop => {
+                // A ref that couldn't be deleted stays, and `stash` with it: the next park keeps
+                // it aside.
+                if not result.failed {
+                    store::set_stash{ &fs, store = &app.store, unit = app.work.unit, stash = false } iferr err{ error } { say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) } }
+                }
+                finish_get{ &fs, &app, lang }
+            }
+            wait => {}
+            start => {}
+            full => {}
+        }
+    }
+
+    // A get done: the folder opened when it was asked for; the dialog closed, unless it says the
+    // saved changes didn't go back as they were.
+    fn finish_get { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        app.work.op = Op::none
+        let u = store::find_unit{ store = app.store, unit = app.work.unit } ifnull { return }
+        if app.work.launch != LaunchKind::none {
+            let folder = get_unit_folder{ app = &app, u }
+            ask_launch{ &app, kind = app.work.launch, path = folder }
+        }
+        let said = app.work.restore == slot::Restore::moved or app.work.restore == slot::Restore::conflict
+        if not said and app.dialog.open and app.dialog.opened == app.work.opened { app.dialog.open = false }
+    }
+
+    // ---- Open folder and Open terminal
+
+    // Open folder or Open terminal of `unit`: its folder when it has a worktree (its `used` now);
+    // else the Get worktree dialog, which asks first.
+    fn ask_open { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, kind: LaunchKind } {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        let folder = get_unit_folder{ app = &app, u }
+        if folder.len == 0 {
+            open_get_worktree{ &fs, &app, lang, unit, launch = kind }
+            return
+        }
+        ask_launch{ &app, kind, path = folder }
+        if u.slot != 0 {
+            store::set_used{ &fs, store = &app.store, unit, now = app.now } iferr err{ error } { say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) } }
+        }
+    }
+
+    // ---- removing a slot (Repo settings)
+
+    // Slot `n` of `repo` removed (above), a free or broken one, the changes whose hash is
+    // `discard` let go; refused while git works.
+    fn start_drop_slot { mut app: App, lang: l10n::Lang, repo: u64, n: u32, discard: u64 } {
+        if refuse_if_busy{ &app, lang } { return }
+        let r = store::find_repo{ store = app.store, repo } ifnull { return }
+        let s = store::find_slot{ store = app.store, repo, n } ifnull { return }
+        if s.unit != 0 { return }
+        clear_failure{ &app }
+        app.work.op = Op::drop_slot
+        app.work.repo = repo
+        app.work.drop_n = n
+        app.work.drop_asking = false
+        app.work.opened = app.dialog.opened
+        let mut job = make_slot_job{ kind = JobKind::drop_slot, repo = r, n }
+        set_job_path{ &job, path = s.path }
+        job.discard = discard
+        want_job{ &app, job }
+    }
+
+    fn step_drop_slot { mut fs: Fs, mut app: App, lang: l10n::Lang, result: GitResult } {
+        if result.failed {
+            note_job_failure{ &app, result, after = false }
+            app.work.op = Op::none
+            return
+        }
+        if result.changes > 0 {
+            app.work.drop_changes = result.changes
+            app.work.drop_hash = result.hash
+            app.work.drop_asking = true
+            return
+        }
+        app.work.op = Op::none
+        store::remove_slot{ &fs, store = &app.store, repo = app.work.repo, n = app.work.drop_n } iferr err{ error } { fail_work{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) } }
+    }
+
+    // Whether the dialog up asks whether to remove a slot with changes.
+    fn is_drop_asking { app: App } -> bool {
+        return app.work.op == Op::drop_slot and app.work.drop_asking and app.work.opened == app.dialog.opened and not is_git_busy{ app }
+    }
+
+    // Remove anyway: the slot asked about removed, the changes it had then let go.
+    fn drop_slot_anyway { mut app: App, lang: l10n::Lang } {
+        if not is_drop_asking{ app } { return }
+        let repo = app.work.repo
+        let n = app.work.drop_n
+        let hash = app.work.drop_hash
+        app.work.op = Op::none
+        start_drop_slot{ &app, lang, repo, n, discard = hash }
+    }
+}

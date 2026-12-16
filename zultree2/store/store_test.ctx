@@ -82,7 +82,7 @@ namespace store_tests {
     }
 
     // A unit's branch and worktree: kept, changed, cleared, and loaded back; a file of version 1,
-    // whose units have none, is read so and written as version 2 at the next change.
+    // whose units have none, is read so and written as version 3 at the next change.
     #test
     fn branches_and_worktrees_are_kept { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -100,7 +100,7 @@ namespace store_tests {
         let mut pb: [4096]u8
         let path = try store::join_path{ into = pb[..], dir, name = store::STORE_FILE }
         let text: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path }
-        @expect(&t, text.len > 12 and text[..12] == "{\"version\":2")
+        @expect(&t, text.len > 12 and text[..12] == "{\"version\":3")
         let mut r = try store::load{ &fs, &mem, heap = &h, dir }
         defer store::free{ store = &r }
         let a = store::find_unit{ store = r, unit = 1 } ifnull { return }
@@ -112,6 +112,132 @@ namespace store_tests {
         let c = store::find_unit{ store = r, unit = fresh } ifnull { return }
         @expect(&t, c.branch == "unit/new" and c.worktree == "")
         @expect(&t, store::set_worktree{ &fs, store = &r, unit = 99, branch = "", worktree = "" } is store::no_unit)
+    }
+
+    // A version 2 file, from before pools: its repos get pools of the defaults and no slots, a
+    // unit's worktree is its legacy worktree. Then a pool: slots added (listed by number), taken
+    // and given back, a unit and its slot naming each other; broken, removed; the pool's bounds;
+    // a unit holding a slot is never deleted; all of it loaded back as written (version 3).
+    #test
+    fn pools_and_their_slots_are_kept { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "pools.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        try write_file{ &fs, dir, text = "{\"version\":2,\"next_repo\":2,\"next_unit\":3,\"repos\":[{\"id\":1,\"name\":\"z\",\"path\":\"/z\",\"active\":1}],\"units\":[{\"id\":1,\"repo\":1,\"title\":\"a\",\"base_branch\":\"main\",\"branch\":\"unit/a\",\"worktree\":\"/z.units/a\"},{\"id\":2,\"repo\":1,\"title\":\"b\",\"base_branch\":\"main\",\"branch\":\"unit/b\"}]}" }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let repo = store::find_repo{ store = s, repo = 1 } ifnull { return }
+        @expect(&t, repo.ready == 1 and repo.most == 4)
+        let a = store::find_unit{ store = s, unit = 1 } ifnull { return }
+        @expect(&t, a.worktree == "/z.units/a" and a.slot == 0 and not a.stash)
+
+        try store::add_slot{ &fs, store = &s, repo = 1, n = 2, path = "/z.pool/2", why = "" }
+        try store::add_slot{ &fs, store = &s, repo = 1, n = 1, path = "/z.pool/1", why = "" }
+        try store::add_slot{ &fs, store = &s, repo = 1, n = 3, path = "/z.pool/3", why = "can't make the slot" }
+        @expect(&t, store::add_slot{ &fs, store = &s, repo = 1, n = 2, path = "/z.pool/2", why = "" } is store::slot_exists)
+        let mut slots = list::new(store::Slot){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &slots }
+        try store::list_slots{ store = s, repo = 1, into = &slots }
+        @require(&t, slots.len == 3)
+        let listed = list::items{ list = slots }
+        @expect(&t, listed[0].n == 1 and listed[1].n == 2 and listed[2].n == 3)
+        @expect(&t, store::get_slot_state{ slot = listed[2] } == store::SlotState::broken)
+        // b takes slot 2, with changes saved; a broken slot or a held one can't be taken.
+        try store::take_slot{ &fs, store = &s, unit = 2, n = 2, stash = true, now = 50 }
+        @expect(&t, store::take_slot{ &fs, store = &s, unit = 1, n = 2, stash = false, now = 50 } is store::slot_taken)
+        @expect(&t, store::take_slot{ &fs, store = &s, unit = 1, n = 3, stash = false, now = 50 } is store::slot_taken)
+        @expect(&t, store::take_slot{ &fs, store = &s, unit = 2, n = 1, stash = false, now = 50 } is store::holds_slot)
+        let b = store::find_unit{ store = s, unit = 2 } ifnull { return }
+        @expect(&t, b.slot == 2 and b.stash and b.used == 50)
+        let two = store::find_slot{ store = s, repo = 1, n = 2 } ifnull { return }
+        @expect(&t, two.unit == 2 and store::get_slot_state{ slot = two } == store::SlotState::held)
+        // A unit holding a slot isn't deleted; nor is a held slot removed.
+        @expect(&t, store::delete_unit{ &fs, store = &s, unit = 2 } is store::holds_slot)
+        @expect(&t, store::find_unit{ store = s, unit = 2 } != null)
+        @expect(&t, store::remove_slot{ &fs, store = &s, repo = 1, n = 2 } is store::slot_held)
+        // The pool's bounds.
+        @expect(&t, store::set_pool{ &fs, store = &s, repo = 1, ready = 3, most = 2 } is store::bad_pool)
+        @expect(&t, store::set_pool{ &fs, store = &s, repo = 1, ready = 0, most = 0 } is store::bad_pool)
+        try store::set_pool{ &fs, store = &s, repo = 1, ready = 0, most = 6 }
+        store::free{ store = &s }
+
+        // Loaded back as written.
+        let mut pb: [4096]u8
+        let path = try store::join_path{ into = pb[..], dir, name = store::STORE_FILE }
+        let text: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path }
+        @expect(&t, text.len > 12 and text[..12] == "{\"version\":3")
+        let mut r = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &r }
+        let again = store::find_repo{ store = r, repo = 1 } ifnull { return }
+        @expect(&t, again.ready == 0 and again.most == 6)
+        let held = store::find_slot{ store = r, repo = 1, n = 2 } ifnull { return }
+        @expect(&t, held.unit == 2 and held.path == "/z.pool/2")
+        let broken = store::find_slot{ store = r, repo = 1, n = 3 } ifnull { return }
+        @expect(&t, broken.why == "can't make the slot")
+        // b gives its slot back, its changes still saved; then slot 1 broken, and removed.
+        try store::free_slot{ &fs, store = &r, unit = 2, stash = true, why = "" }
+        @expect(&t, store::free_slot{ &fs, store = &r, unit = 2, stash = true, why = "" } is store::holds_none)
+        let parked = store::find_unit{ store = r, unit = 2 } ifnull { return }
+        @expect(&t, parked.slot == 0 and parked.stash)
+        let freed = store::find_slot{ store = r, repo = 1, n = 2 } ifnull { return }
+        @expect(&t, store::get_slot_state{ slot = freed } == store::SlotState::free)
+        try store::set_slot_broken{ &fs, store = &r, repo = 1, n = 1, why = "has changes" }
+        try store::remove_slot{ &fs, store = &r, repo = 1, n = 1 }
+        @expect(&t, store::find_slot{ store = r, repo = 1, n = 1 } == null)
+        // A slot given back broken, by a unit that held it.
+        try store::take_slot{ &fs, store = &r, unit = 1, n = 2, stash = false, now = 60 }
+        try store::free_slot{ &fs, store = &r, unit = 1, stash = true, why = "can't reset the slot" }
+        let gone = store::find_slot{ store = r, repo = 1, n = 2 } ifnull { return }
+        @expect(&t, store::get_slot_state{ slot = gone } == store::SlotState::broken and gone.unit == 0)
+        // A park under way, the app stopped: settled as the app starts, the slot free, the
+        // unit's changes at its ref; a park given up keeps the slot held.
+        try store::remove_slot{ &fs, store = &r, repo = 1, n = 2 }
+        try store::add_slot{ &fs, store = &r, repo = 1, n = 5, path = "/z.pool/5", why = "" }
+        try store::take_slot{ &fs, store = &r, unit = 1, n = 5, stash = false, now = 70 }
+        try store::set_parking{ &fs, store = &r, unit = 1, on = true, stash = true }
+        try store::set_parking{ &fs, store = &r, unit = 1, on = false, stash = true }
+        @expect(&t, try store::settle_parking{ &fs, store = &r } == 0)
+        try store::set_parking{ &fs, store = &r, unit = 1, on = true, stash = true }
+        store::free{ store = &r }
+        r = try store::load{ &fs, &mem, heap = &h, dir }
+        @expect(&t, (store::find_slot{ store = r, repo = 1, n = 5 } ifnull { return }).parking)
+        @expect(&t, try store::settle_parking{ &fs, store = &r } == 1)
+        let settled = store::find_unit{ store = r, unit = 1 } ifnull { return }
+        @expect(&t, settled.slot == 0 and settled.stash)
+        let five = store::find_slot{ store = r, repo = 1, n = 5 } ifnull { return }
+        @expect(&t, five.unit == 0 and not five.parking and store::get_slot_state{ slot = five } == store::SlotState::free)
+        try store::set_stash{ &fs, store = &r, unit = 1, stash = false }
+        @expect(&t, not (store::find_unit{ store = r, unit = 1 } ifnull { return }).stash)
+        // The repo removed: its slots go with it.
+        try store::remove_repo{ &fs, store = &r, repo = 1 }
+        @expect(&t, r.slots.len == 0)
+    }
+
+    // A pool that doesn't fit together is no store: a slot held by no unit, a unit naming a slot
+    // that doesn't name it, two slots of one number. A take that can't be written is undone.
+    #test
+    fn a_pool_that_doesnt_fit_is_an_error { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "badpool.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        try write_file{ &fs, dir, text = "{\"version\":3,\"next_repo\":2,\"next_unit\":2,\"repos\":[{\"id\":1,\"name\":\"z\",\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z.pool/1\",\"unit\":5}]}],\"units\":[{\"id\":1,\"repo\":1,\"title\":\"a\",\"base_branch\":\"main\"}]}" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::bad_store)
+        try write_file{ &fs, dir, text = "{\"version\":3,\"next_repo\":2,\"next_unit\":2,\"repos\":[{\"id\":1,\"name\":\"z\",\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z.pool/1\"}]}],\"units\":[{\"id\":1,\"repo\":1,\"title\":\"a\",\"base_branch\":\"main\",\"slot\":1}]}" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::bad_store)
+        try write_file{ &fs, dir, text = "{\"version\":3,\"next_repo\":2,\"next_unit\":1,\"repos\":[{\"id\":1,\"name\":\"z\",\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/a\"},{\"n\":1,\"path\":\"/b\"}]}],\"units\":[]}" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::bad_store)
+        try write_file{ &fs, dir, text = "{\"version\":3,\"next_repo\":2,\"next_unit\":2,\"repos\":[{\"id\":1,\"name\":\"z\",\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z.pool/1\"}]}],\"units\":[{\"id\":1,\"repo\":1,\"title\":\"a\",\"base_branch\":\"main\"}]}" }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &s }
+        let mut pb: [4096]u8
+        let blocker = try store::join_path{ into = pb[..], dir, name = store::STORE_NEW }
+        try fs::make_dir{ &fs, path = blocker }
+        @expect(&t, store::take_slot{ &fs, store = &s, unit = 1, n = 1, stash = false, now = 9 } is err)
+        try fs::remove_dir{ &fs, path = blocker }
+        let u = store::find_unit{ store = s, unit = 1 } ifnull { return }
+        let sl = store::find_slot{ store = s, repo = 1, n = 1 } ifnull { return }
+        @expect(&t, u.slot == 0 and u.used == 0 and sl.unit == 0)
     }
 
     // A large version-1 file of the smallest units, each taking more room once read as version
@@ -170,8 +296,8 @@ namespace store_tests {
         @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is err)
         try write_file{ &fs, dir, text = "{\"version\":1,\"next_repo\":1,\"next_unit\":1,\"repos\":[],\"units\":[]} x" }
         @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is err)
-        try write_file{ &fs, dir, text = "{\"version\":3,\"next_repo\":1,\"next_unit\":1,\"repos\":[],\"units\":[]}" }
-        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::newer_store{ version == 3 })
+        try write_file{ &fs, dir, text = "{\"version\":4,\"next_repo\":1,\"next_unit\":1,\"repos\":[],\"units\":[]}" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::newer_store{ version == 4 })
         // A unit of no repo, a unit under one after it, an id given twice.
         try write_file{ &fs, dir, text = "{\"version\":1,\"next_repo\":2,\"next_unit\":2,\"repos\":[],\"units\":[{\"id\":1,\"repo\":1,\"title\":\"a\",\"base_branch\":\"main\"}]}" }
         @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::bad_store)

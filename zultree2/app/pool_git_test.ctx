@@ -1,0 +1,245 @@
+// The git worker's slot jobs (work.ctx: make_slot, take, park, drop_slot, and a legacy worktree's
+// check and remove) run as the worker runs them, with real git, on a throwaway repo beside this
+// file, made and removed by each test: a slot made detached at the repo's commit; a unit taking it
+// on a new branch from its base; its changes parked at its hidden ref and the slot clean and
+// detached; taken again with them put back and the ref gone; a slot with stray changes not taken
+// (left broken); a slot removed only with the changes seen; a legacy worktree's changes counted
+// and the worktree removed with them. Needs git on PATH, and skips without it.
+
+use std::{Fs, Mem, Proc, Test, alloc, fs, heap, list, test, utf8}
+
+namespace pool_git_tests {
+    struct Scene { repo: []u8, pool: []u8, units: []u8 }
+
+    fn join { mut heap: heap::Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut sb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &sb, text = @fmt("{}/{}", a, b) }
+        return try list::take{ list = &sb.bytes }
+    }
+
+    fn run { mut t: Test, mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8 } -> ! {
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir, args, &said }
+        @require(&t, said.code == 0)
+    }
+
+    // What git says to `args` in `dir`, from `heap`.
+    fn ask { mut proc: Proc, mut fs: Fs, mut heap: heap::Heap, dir: []u8, args: [][]u8 } -> ![]u8 {
+        let mut said: slot::Said
+        try slot::git{ &proc, &fs, dir, args, &said }
+        let text = said.out[..slot::output_len{ said }]
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = text.len }
+        std::slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    fn read { mut fs: Fs, mut heap: heap::Heap, path: []u8 } -> []u8 {
+        return fs::read_all{ &fs, &heap, realloc = heap::alloc, path } iferr { std::slice::empty(u8){} }
+    }
+
+    fn is_there { mut fs: Fs, path: []u8 } -> bool { return not (fs::get_kind{ &fs, path } is err) }
+
+    // A repo on `main` with `a.txt` ("one") and a .gitignore of `out/`, and the folders of its pool
+    // and its legacy worktrees beside it. Null, the test skipped, without git.
+    fn set_scene { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut heap: heap::Heap, name: []u8 } -> !?Scene {
+        let mut said: slot::Said
+        slot::git{ &proc, &fs, dir = ".", args = ["--version"], &said } iferr {
+            test::skip{ &t, why = "needs git on PATH" }
+            return null
+        }
+        let repo = try join{ &heap, a = test::dir{ &t }, b = name }
+        let mut pb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &pb, text = @fmt("{}.pool", repo) }
+        let mut ub = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &ub, text = @fmt("{}.units", repo) }
+        let scene = Scene{ repo, pool = try list::take{ list = &pb.bytes }, units = try list::take{ list = &ub.bytes } }
+        clear_scene{ &proc, &fs, &mem, scene }
+        try fs::make_dir{ &fs, path = repo }
+        try run{ &t, &proc, &fs, dir = repo, args = ["init", "-q", "-b", "main"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "user.email", "test@example.com"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "user.name", "test"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["config", "core.autocrlf", "false"] }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = "a.txt" }, bytes = "one\n" }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = ".gitignore" }, bytes = "out/\n" }
+        try run{ &t, &proc, &fs, dir = repo, args = ["add", "a.txt", ".gitignore"] }
+        try run{ &t, &proc, &fs, dir = repo, args = ["commit", "-q", "-m", "first"] }
+        return scene
+    }
+
+    fn clear_scene { mut proc: Proc, mut fs: Fs, mut mem: Mem, scene: Scene } {
+        for dir in [scene.pool, scene.units, scene.repo] {
+            let mut said: slot::Said
+            _ = slot::unlink_links{ &proc, &fs, &mem, slot = dir, &said } iferr {}
+            slot_core_tests::remove_tree{ &fs, &mem, dir }
+        }
+    }
+
+    // A job of `kind` on the folder `path` of the scene's repo, for the unit on `branch` from
+    // `base` (empty: none), the changes whose hash is `discard` let go.
+    fn make_job { scene: Scene, kind: zultree2::JobKind, path: []u8, branch: []u8, base: []u8, discard: u64 } -> zultree2::GitJob {
+        let mut job = zultree2::make_job{ kind, repo = scene.repo }
+        zultree2::set_job_path{ &job, path }
+        zultree2::set_job_branch{ &job, branch }
+        zultree2::set_job_base{ &job, base }
+        let mut rb: [512]u8
+        if branch.len > 0 { job.ref_len = zultree2::fill_bytes{ into = job.ref[..], text = zultree2::write_stash_ref{ branch, into = rb[..] } } }
+        job.discard = discard
+        return job
+    }
+
+    fn work { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut heap: heap::Heap, job: zultree2::GitJob } -> zultree2::GitResult {
+        let mut result = zultree2::GitResult{ kind = job.kind, .. }
+        zultree2::run_git_job{ &proc, &fs, &mem, heap = &heap, job, &result }
+        return result
+    }
+
+    // A slot made, taken by a unit on a new branch from its base, parked with its changes, taken
+    // again with them put back, then removed: only with the changes seen.
+    #test
+    fn a_slot_is_made_taken_parked_and_taken_again { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "slots_repo" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["branch", "dev"] }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        let made = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::make_slot, path = slot, branch = "", base = "", discard = 0 } }
+        @require(&t, not made.failed)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "-q", "HEAD"] } == "")
+
+        let take = make_job{ scene, kind = zultree2::JobKind::take, path = slot, branch = "unit/cart", base = "dev", discard = 0 }
+        let took = work{ &proc, &fs, &mem, heap = &h, job = take }
+        @require(&t, not took.failed)
+        @expect(&t, took.restore == slot::Restore::none)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "--short", "HEAD"] } == "unit/cart")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["rev-parse", "HEAD"] } == try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["rev-parse", "dev"] })
+
+        // Changes, and build output (ignored), then parked.
+        let a = try join{ heap = &h, a = slot, b = "a.txt" }
+        let fresh = try join{ heap = &h, a = slot, b = "new.txt" }
+        let out = try join{ heap = &h, a = slot, b = "out" }
+        _ = try fs::write_all{ &fs, path = a, bytes = "changed\n" }
+        _ = try fs::write_all{ &fs, path = fresh, bytes = "new\n" }
+        try fs::make_dir{ &fs, path = out }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = out, b = "build.bin" }, bytes = "build\n" }
+        let park = make_job{ scene, kind = zultree2::JobKind::park, path = slot, branch = "unit/cart", base = "dev", discard = 0 }
+        let parked = work{ &proc, &fs, &mem, heap = &h, job = park }
+        @require(&t, not parked.failed)
+        @expect(&t, parked.saved and parked.files == 2)
+        // The park's first job only saves: the slot as it was until its reset.
+        @expect(&t, read{ &fs, heap = &h, path = a } == "changed\n")
+        let finish = make_job{ scene, kind = zultree2::JobKind::park_reset, path = slot, branch = "unit/cart", base = "dev", discard = 0 }
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = finish }.failed)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "-q", "HEAD"] } == "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["status", "--porcelain"] } == "")
+        @expect(&t, read{ &fs, heap = &h, path = a } == "one\n" and not is_there{ &fs, path = fresh })
+        @expect(&t, is_there{ &fs, path = out })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/unit-stash/"] } == "refs/unit-stash/cart")
+
+        // Taken again: on its branch that is there, its changes back, the ref kept until the
+        // store holds the take, then deleted by its own job.
+        let again = work{ &proc, &fs, &mem, heap = &h, job = take }
+        @require(&t, not again.failed)
+        @expect(&t, again.restore == slot::Restore::restored)
+        @expect(&t, read{ &fs, heap = &h, path = a } == "changed\n" and read{ &fs, heap = &h, path = fresh } == "new\n")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/unit-stash/"] } == "refs/unit-stash/cart")
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::drop_ref, path = slot, branch = "unit/cart", base = "", discard = 0 } }.failed)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "refs/unit-stash/"] } == "")
+
+        // Saved twice: the older is kept under refs/unit-stash-old/cart/, never at a name a unit's
+        // ref can have (unit "Cart 1" is refs/unit-stash/cart-1).
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = park }.failed)
+        _ = try fs::write_all{ &fs, path = a, bytes = "changed more\n" }
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = park }.failed)
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/unit-stash/", "refs/unit-stash-old/"] } == "refs/unit-stash-old/cart/1\nrefs/unit-stash/cart")
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = finish }.failed)
+
+        // Parked; a stray change in the free slot: not taken, left broken, its change kept.
+        let stray = try join{ heap = &h, a = slot, b = "stray.txt" }
+        _ = try fs::write_all{ &fs, path = stray, bytes = "mine\n" }
+        let refused = work{ &proc, &fs, &mem, heap = &h, job = take }
+        @expect(&t, refused.failed and not refused.released)
+        @expect(&t, read{ &fs, heap = &h, path = stray } == "mine\n")
+
+        // Removed: asked about the stray change first, then with it let go.
+        let asked = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::drop_slot, path = slot, branch = "", base = "", discard = 0 } }
+        @expect(&t, not asked.failed and asked.changes == 1 and asked.hash != 0)
+        @expect(&t, is_there{ &fs, path = stray })
+        let dropped = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::drop_slot, path = slot, branch = "", base = "", discard = asked.hash } }
+        @expect(&t, not dropped.failed and dropped.changes == 0)
+        @expect(&t, not is_there{ &fs, path = slot })
+        // The branch and the saved changes stay.
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["branch", "--list", "unit/cart"] } != "")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "--format=%(refname)", "refs/unit-stash/"] } == "refs/unit-stash/cart")
+    }
+
+    // A park of a slot on another branch than the unit's is refused, naming it, and nothing is
+    // saved or reset; a park's reset that would clean a file only the saved .gitignore ignored
+    // leaves the slot as it was (`kept`).
+    #test
+    fn a_park_keeps_what_isnt_the_units { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "parkfix_repo" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::make_slot, path = slot, branch = "", base = "", discard = 0 } }.failed)
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::take, path = slot, branch = "unit/p", base = "main", discard = 0 } }.failed)
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "-c", "someone-else"] }
+        let a = try join{ heap = &h, a = slot, b = "a.txt" }
+        _ = try fs::write_all{ &fs, path = a, bytes = "theirs\n" }
+        let refused = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::park, path = slot, branch = "unit/p", base = "main", discard = 0 } }
+        @expect(&t, refused.failed and not refused.saved and refused.text[..refused.len] == "the slot is on another branch, someone-else")
+        @expect(&t, read{ &fs, heap = &h, path = a } == "theirs\n")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "refs/unit-stash/"] } == "")
+        try run{ &t, &proc, &fs, dir = slot, args = ["checkout", "-q", "--", "a.txt"] }
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "unit/p"] }
+        // .gitignore changed to ignore notes.txt, which the branch's doesn't.
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = slot, b = ".gitignore" }, bytes = "out/\nnotes.txt\n" }
+        let notes = try join{ heap = &h, a = slot, b = "notes.txt" }
+        _ = try fs::write_all{ &fs, path = notes, bytes = "mine\n" }
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::park, path = slot, branch = "unit/p", base = "main", discard = 0 } }.failed)
+        let reset = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::park_reset, path = slot, branch = "unit/p", base = "main", discard = 0 } }
+        @expect(&t, reset.failed and reset.kept)
+        @expect(&t, read{ &fs, heap = &h, path = notes } == "mine\n")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "--short", "HEAD"] } == "unit/p")
+    }
+
+    // A take whose base isn't a commit fails, and leaves the slot free (clean and detached); a
+    // park of a slot whose folder is gone saves nothing and says so.
+    #test
+    fn a_take_that_fails_gives_the_slot_back { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "fails_repo" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::make_slot, path = slot, branch = "", base = "", discard = 0 } }.failed)
+        let bad = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::take, path = slot, branch = "unit/x", base = "no-such-base", discard = 0 } }
+        @expect(&t, bad.failed and bad.released)
+        @expect(&t, bad.text[..bad.len] == "the branch to start from isn't a commit of the repo")
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "-q", "HEAD"] } == "")
+        let gone = try join{ heap = &h, a = scene.pool, b = "9" }
+        let parked = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::park, path = gone, branch = "unit/x", base = "main", discard = 0 } }
+        @expect(&t, parked.gone and not parked.failed)
+    }
+
+    // A legacy worktree (step 2.2's): its changes counted with their hash, its removal refused
+    // without them agreed to, then done with them; the branch stays.
+    #test
+    fn a_legacy_worktree_is_removed_the_safe_way { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "legacy_repo" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let wt = try join{ heap = &h, a = scene.units, b = "old" }
+        try run{ &t, &proc, &fs, dir = scene.repo, args = ["worktree", "add", "-q", "--no-track", "-b", "unit/old", wt, "main"] }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "notes.txt" }, bytes = "x\n" }
+        let check = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::check, path = wt, branch = "unit/old", base = "", discard = 0 } }
+        @expect(&t, not check.failed and not check.mismatch and check.changes == 1)
+        let refused = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::remove, path = wt, branch = "unit/old", base = "", discard = 0 } }
+        @expect(&t, refused.changes == 1 and is_there{ &fs, path = wt })
+        // Another branch's name: not this unit's worktree, left alone.
+        let other = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::remove, path = wt, branch = "unit/other", base = "", discard = check.hash } }
+        @expect(&t, other.mismatch and is_there{ &fs, path = wt })
+        let removed = work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::remove, path = wt, branch = "unit/old", base = "", discard = check.hash } }
+        @expect(&t, not removed.failed and removed.changes == 0 and not is_there{ &fs, path = wt })
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["branch", "--list", "unit/old"] } != "")
+    }
+}

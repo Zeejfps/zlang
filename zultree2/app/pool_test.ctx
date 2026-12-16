@@ -1,0 +1,465 @@
+// The pool's bookkeeping (pool.ctx, work.ctx), without a window and without git: each operation
+// driven as the host drives it (the job handed over, its result given back), git's answers made
+// up here. A new slot's number (the lowest no slot has and whose folder isn't there, nor the
+// pool's job out makes); slots made ahead of need up to the ones kept ready and never past the
+// most, none while one is broken; broken slots never handed out; a unit taking a slot and parking
+// it, its saved changes' state kept each way; a full pool offering the unit that used its slot
+// longest ago, or one more; a unit with no branch named first; Open folder asking first; and the
+// store's failures taking git's part back. The store and a stand-in repo folder (with a `.git`
+// folder, no git in it) are beside this file, made and removed by each test.
+
+use std::{Fs, Mem, Test, fs, heap, slice, test}
+
+namespace pool_tests {
+    fn get_lang {} -> l10n::Lang { return l10n::pick_tag{ tag = "en" } }
+
+    // A test's folders beside this file: the store's, and a repo's (`shop`, with a `.git` folder),
+    // whose pool's folder is `shop.pool`.
+    struct Scene { dir: []u8, repo: []u8, pool: []u8 }
+
+    fn join { mut heap: heap::Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let out = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = a.len + 1 + b.len }
+        slice::copy(u8){ dst = out[..a.len], src = a }
+        out[a.len] = '/'
+        slice::copy(u8){ dst = out[a.len + 1..], src = b }
+        return out
+    }
+
+    fn set_scene { mut t: Test, mut fs: Fs, mut heap: heap::Heap, name: []u8 } -> !Scene {
+        let dir = try join{ &heap, a = test::dir{ &t }, b = name }
+        let mut rb: [4096]u8
+        let repo = try join{ &heap, a = dir, b = "shop" }
+        let pool = try join{ &heap, a = dir, b = "shop.pool" }
+        let scene = Scene{ dir, repo, pool }
+        clear_scene{ &fs, scene }
+        try fs::make_dir{ &fs, path = dir }
+        try fs::make_dir{ &fs, path = repo }
+        try fs::make_dir{ &fs, path = try store::join_path{ into = rb[..], dir = repo, name = ".git" } }
+        try fs::make_dir{ &fs, path = pool }
+        return scene
+    }
+
+    fn clear_scene { mut fs: Fs, scene: Scene } {
+        let mut pb: [4096]u8
+        for n in ["1", "2", "3", "4", "5"] {
+            if let p = store::join_path{ into = pb[..], dir = scene.pool, name = n } iferr null { _ = fs::remove_dir{ &fs, path = p } iferr {} }
+        }
+        _ = fs::remove_dir{ &fs, path = scene.pool } iferr {}
+        if let p = store::join_path{ into = pb[..], dir = scene.repo, name = ".git" } iferr null { _ = fs::remove_dir{ &fs, path = p } iferr {} }
+        _ = fs::remove_dir{ &fs, path = scene.repo } iferr {}
+        for name in [store::STORE_FILE, store::STORE_NEW] {
+            if let p = store::join_path{ into = pb[..], dir = scene.dir, name } iferr null {
+                _ = fs::remove{ &fs, path = p } iferr {}
+                _ = fs::remove_dir{ &fs, path = p } iferr {}
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = scene.dir } iferr {}
+    }
+
+    // The store's next write made to fail (a folder where it writes units.json.new), or to work.
+    fn block_store { mut fs: Fs, dir: []u8, on: bool } -> ! {
+        let mut pb: [4096]u8
+        let path = try store::join_path{ into = pb[..], dir, name = store::STORE_NEW }
+        if on { try fs::make_dir{ &fs, path } } else { try fs::remove_dir{ &fs, path } }
+    }
+
+    // The job the app wants, handed over as `version`; the result the test makes of it given back.
+    fn answer { mut fs: Fs, mut app: zultree2::App, version: u32, result: zultree2::GitResult } -> bool {
+        if not zultree2::has_job_to_give{ app } { return false }
+        zultree2::note_job_given{ &app, version }
+        let mut r = result
+        r.version = version
+        zultree2::take_git_result{ &fs, &app, lang = get_lang{}, result = r }
+        return true
+    }
+
+    // The pool's job, when it wants one, handed over as `version` and given `result` back.
+    fn answer_pool { mut fs: Fs, mut app: zultree2::App, version: u32, result: zultree2::GitResult } -> bool {
+        if not zultree2::want_pool_job{ &fs, &app } { return false }
+        zultree2::note_pool_given{ &app, version }
+        let mut r = result
+        r.version = version
+        zultree2::take_git_result{ &fs, &app, lang = get_lang{}, result = r }
+        return true
+    }
+
+    fn make_ok { kind: zultree2::JobKind } -> zultree2::GitResult { return zultree2::GitResult{ kind, .. } }
+
+    // A park answered as the host would see it: its changes saved (`files`), then the slot's
+    // reset, which the app wants once the store marks the slot parking.
+    fn answer_park { mut fs: Fs, mut app: zultree2::App, version: u32, files: u32 } -> bool {
+        if not answer{ &fs, &app, version, result = zultree2::GitResult{ kind = zultree2::JobKind::park, files, saved = true, .. } } { return false }
+        if app.work.job.kind != zultree2::JobKind::park_reset { return false }
+        return answer{ &fs, &app, version = version + 1000, result = zultree2::GitResult{ kind = zultree2::JobKind::park_reset, .. } }
+    }
+
+
+    fn make_failure { kind: zultree2::JobKind, words: []u8 } -> zultree2::GitResult {
+        let mut r = zultree2::GitResult{ kind, failed = true, .. }
+        slice::copy(u8){ dst = r.text[..words.len], src = words }
+        r.len = words.len
+        return r
+    }
+
+    fn get_job_path { app: *zultree2::App } -> []u8 from app { return app.work.job.path[..app.work.job.path_len] }
+    fn get_pool_path { app: *zultree2::App } -> []u8 from app { return app.work.pool_job.path[..app.work.pool_job.path_len] }
+    fn get_job_ref { app: *zultree2::App } -> []u8 from app { return app.work.job.ref[..app.work.job.ref_len] }
+
+    // Whether `path` ends with `end`.
+    fn ends_with { path: []u8, end: []u8 } -> bool { return path.len >= end.len and path[path.len - end.len..] == end }
+
+    // Slots made ahead of need, one at a time: the lowest number, past a folder that is there and
+    // past the one the pool's job out makes; up to the ones kept ready, never past the most; a
+    // failure leaves the slot broken, which stops the making until it is removed; a repo whose
+    // folder has no `.git` gets none.
+    #test
+    fn slots_are_made_ahead_of_need_by_the_lowest_number { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &fs, heap = &h, name = "pool-ready.tmp" }
+        defer clear_scene{ &fs, scene }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = scene.dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = scene.repo, now = 1 }
+        _ = try store::add_repo{ &fs, store = &s, name = "gone", path = "C:/nowhere/gone", now = 1 }
+        try store::set_pool{ &fs, store = &s, repo = r, ready = 2, most = 3 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let repo = store::find_repo{ store = app.store, repo = r } ifnull { return }
+        // pool/2's folder is there already: never taken.
+        let mut pb: [4096]u8
+        try fs::make_dir{ &fs, path = try store::join_path{ into = pb[..], dir = scene.pool, name = "2" } }
+
+        @require(&t, zultree2::want_pool_job{ &fs, &app })
+        @expect(&t, app.work.pool_job.kind == zultree2::JobKind::make_slot and ends_with{ path = get_pool_path{ app = &app }, end = "shop.pool/1" })
+        zultree2::note_pool_given{ &app, version = 1 }
+        // While it is out: not busy, and a number picked now passes over it.
+        @expect(&t, not zultree2::is_git_busy{ app } and not zultree2::want_pool_job{ &fs, &app })
+        @expect(&t, zultree2::pick_slot_number{ &fs, app, repo } == 3)
+        zultree2::take_git_result{ &fs, &app, lang = get_lang{}, result = zultree2::GitResult{ version = 1, kind = zultree2::JobKind::make_slot, .. } }
+        let one = store::find_slot{ store = app.store, repo = r, n = 1 } ifnull { return }
+        @expect(&t, store::get_slot_state{ slot = one } == store::SlotState::free and ends_with{ path = one.path, end = "shop.pool/1" })
+        // The second: past pool/2's folder.
+        @expect(&t, answer_pool{ &fs, &app, version = 2, result = make_ok{ kind = zultree2::JobKind::make_slot } })
+        @expect(&t, store::find_slot{ store = app.store, repo = r, n = 3 } != null)
+        // Two free, as many as kept ready: none more.
+        @expect(&t, not zultree2::want_pool_job{ &fs, &app })
+        // One held: one more made, the third slot, the most.
+        let u = try store::add_unit{ &fs, store = &app.store, repo = r, parent = null, title = "A", base_branch = "main", branch = "unit/a", worktree = "", now = 1 }
+        try store::take_slot{ &fs, store = &app.store, unit = u, n = 1, stash = false, now = 2 }
+        @expect(&t, answer_pool{ &fs, &app, version = 3, result = make_failure{ kind = zultree2::JobKind::make_slot, words = "can't make the slot: fatal: disk full" } })
+        let broken = store::find_slot{ store = app.store, repo = r, n = 4 } ifnull { return }
+        @expect(&t, store::get_slot_state{ slot = broken } == store::SlotState::broken and broken.why == "can't make the slot: fatal: disk full")
+        // A broken slot stops the making; removed, the making goes on, up to the most.
+        @expect(&t, not zultree2::want_pool_job{ &fs, &app })
+        try store::remove_slot{ &fs, store = &app.store, repo = r, n = 4 }
+        try store::set_pool{ &fs, store = &app.store, repo = r, ready = 2, most = 2 }
+        @expect(&t, not zultree2::want_pool_job{ &fs, &app })
+        try store::set_pool{ &fs, store = &app.store, repo = r, ready = 2, most = 3 }
+        @expect(&t, zultree2::want_pool_job{ &fs, &app })
+        // An operation wanted first: the pool waits for it.
+        let v = try store::add_unit{ &fs, store = &app.store, repo = r, parent = null, title = "V", base_branch = "main", branch = "unit/v", worktree = "", now = 1 }
+        zultree2::open_get_worktree{ &fs, &app, lang = get_lang{}, unit = v, launch = zultree2::LaunchKind::none }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::take and zultree2::is_git_busy{ app })
+        @expect(&t, not zultree2::want_pool_job{ &fs, &app })
+    }
+
+    // A unit takes the free slot of the lowest number (a broken one never), its branch, base and
+    // hidden ref on the job; parked, its changes saved: the slot free, the unit's `stash` set;
+    // taken again with them put back as they were: `stash` cleared. A conflict keeps `stash`,
+    // and the dialog says so and stays up; a park that saves nothing keeps it too.
+    #test
+    fn a_unit_takes_a_slot_and_parks_it { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &fs, heap = &h, name = "pool-take.tmp" }
+        defer clear_scene{ &fs, scene }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = scene.dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = scene.repo, now = 1 }
+        try store::add_slot{ &fs, store = &s, repo = r, n = 1, path = "C:/nowhere/shop.pool/1", why = "can't make the slot" }
+        try store::add_slot{ &fs, store = &s, repo = r, n = 3, path = "C:/nowhere/shop.pool/3", why = "" }
+        try store::add_slot{ &fs, store = &s, repo = r, n = 2, path = "C:/nowhere/shop.pool/2", why = "" }
+        let u = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Cart", base_branch = "dev", branch = "unit/cart", worktree = "", now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        app.now = 500
+        let lang = get_lang{}
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = u, launch = zultree2::LaunchKind::none }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::get_worktree and zultree2::is_working{ app })
+        @expect(&t, app.work.job.kind == zultree2::JobKind::take and get_job_path{ app = &app } == "C:/nowhere/shop.pool/2")
+        let job_branch: []u8 = app.work.job.branch[..app.work.job.branch_len]
+        let job_base: []u8 = app.work.job.base[..app.work.job.base_len]
+        @expect(&t, job_branch == "unit/cart" and job_base == "dev")
+        @expect(&t, get_job_ref{ app = &app } == "refs/unit-stash/cart")
+        @expect(&t, answer{ &fs, &app, version = 1, result = zultree2::GitResult{ kind = zultree2::JobKind::take, restore = slot::Restore::none, .. } })
+        let took = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, took.slot == 2 and not took.stash and took.used == 500)
+        @expect(&t, zultree2::get_unit_folder{ app = &app, u = took } == "C:/nowhere/shop.pool/2")
+        @expect(&t, not app.dialog.open)
+
+        // Parked: its changes saved, the slot free.
+        zultree2::ask_park{ &fs, &app, lang, unit = u }
+        @expect(&t, app.dialog.kind == zultree2::DialogKind::park and app.work.job.kind == zultree2::JobKind::park)
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.pool/2" and get_job_ref{ app = &app } == "refs/unit-stash/cart")
+        // Its changes saved first; the slot marked parking; then the reset wanted.
+        @expect(&t, answer{ &fs, &app, version = 2, result = zultree2::GitResult{ kind = zultree2::JobKind::park, files = 3, saved = true, .. } })
+        @expect(&t, app.work.job.kind == zultree2::JobKind::park_reset and get_job_path{ app = &app } == "C:/nowhere/shop.pool/2")
+        let marked = store::find_slot{ store = app.store, repo = r, n = 2 } ifnull { return }
+        @expect(&t, marked.parking and marked.unit == u and (store::find_unit{ store = app.store, unit = u } ifnull { return }).stash)
+        @expect(&t, answer{ &fs, &app, version = 102, result = make_ok{ kind = zultree2::JobKind::park_reset } })
+        let parked = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, parked.slot == 0 and parked.stash and zultree2::is_parked{ u = parked })
+        @expect(&t, not parked.done and not app.dialog.open)
+        let two = store::find_slot{ store = app.store, repo = r, n = 2 } ifnull { return }
+        @expect(&t, two.unit == 0 and two.why == "")
+
+        // Taken again: its changes conflict; the ref stays, said, the dialog up.
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = u, launch = zultree2::LaunchKind::none }
+        let mut conflict = zultree2::GitResult{ kind = zultree2::JobKind::take, restore = slot::Restore::conflict, .. }
+        conflict.len = zultree2::fill_bytes{ into = conflict.text[..], text = "a.txt" }
+        @expect(&t, answer{ &fs, &app, version = 3, result = conflict })
+        let back = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, back.slot == 2 and back.stash)
+        @expect(&t, app.dialog.open and app.work.restore == slot::Restore::conflict and zultree2::get_work_message{ app = &app } == "a.txt")
+        app.dialog.open = false
+        // Parked with nothing new to save: its saved changes are still at the ref.
+        zultree2::ask_park{ &fs, &app, lang, unit = u }
+        @expect(&t, answer_park{ &fs, &app, version = 4, files = 0 })
+        @expect(&t, (store::find_unit{ store = app.store, unit = u } ifnull { return }).stash)
+        // Taken again, put back as they were: `stash` cleared.
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = u, launch = zultree2::LaunchKind::none }
+        @expect(&t, answer{ &fs, &app, version = 5, result = zultree2::GitResult{ kind = zultree2::JobKind::take, restore = slot::Restore::restored, .. } })
+        // The take held in the store first, its ref still there; then the ref deleted.
+        let held = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, held.slot == 2 and held.stash and app.work.job.kind == zultree2::JobKind::drop_ref and get_job_ref{ app = &app } == "refs/unit-stash/cart")
+        @expect(&t, answer{ &fs, &app, version = 105, result = make_ok{ kind = zultree2::JobKind::drop_ref } })
+        let clean = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, clean.slot == 2 and not clean.stash)
+        // Mark done parks it too, with no question, and marks it done.
+        zultree2::ask_set_done{ &fs, &app, lang, unit = u, done = true }
+        @expect(&t, app.dialog.kind == zultree2::DialogKind::mark_done and app.work.job.kind == zultree2::JobKind::park)
+        @expect(&t, answer_park{ &fs, &app, version = 6, files = 1 })
+        let done = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, done.done and done.slot == 0 and done.stash)
+        // A take git can't do: the slot free where it was left clean, broken where not.
+        let v = try store::add_unit{ &fs, store = &app.store, repo = r, parent = null, title = "V", base_branch = "main", branch = "unit/v", worktree = "", now = 1 }
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = v, launch = zultree2::LaunchKind::none }
+        let mut failed = make_failure{ kind = zultree2::JobKind::take, words = "the slot has changes: ?? x" }
+        failed.released = true
+        @expect(&t, answer{ &fs, &app, version = 7, result = failed })
+        @expect(&t, zultree2::has_work_failed{ app } and (store::find_slot{ store = app.store, repo = r, n = 2 } ifnull { return }).why == "")
+        failed.released = false
+        zultree2::drop_work{ &app }
+        zultree2::start_get{ &fs, &app, lang, unit = v, launch = zultree2::LaunchKind::none, choice = zultree2::GetChoice::none }
+        @expect(&t, answer{ &fs, &app, version = 8, result = failed })
+        let broke = store::find_slot{ store = app.store, repo = r, n = 2 } ifnull { return }
+        @expect(&t, broke.why == "the slot has changes: ?? x" and broke.unit == 0)
+        // A park that fails after it saved: the slot broken, the unit without it, its changes kept.
+        zultree2::drop_work{ &app }
+        zultree2::start_get{ &fs, &app, lang, unit = v, launch = zultree2::LaunchKind::none, choice = zultree2::GetChoice::none }
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.pool/3")
+        @expect(&t, answer{ &fs, &app, version = 9, result = make_ok{ kind = zultree2::JobKind::take } })
+        // A reset that would clean a file the save didn't hold: the slot as it was, held again.
+        zultree2::ask_park{ &fs, &app, lang, unit = v }
+        @expect(&t, answer{ &fs, &app, version = 10, result = zultree2::GitResult{ kind = zultree2::JobKind::park, files = 1, saved = true, .. } })
+        let mut kept = make_failure{ kind = zultree2::JobKind::park_reset, words = "the reset would remove a file the save didn't hold" }
+        kept.kept = true
+        @expect(&t, answer{ &fs, &app, version = 110, result = kept })
+        let still = store::find_unit{ store = app.store, unit = v } ifnull { return }
+        let three = store::find_slot{ store = app.store, repo = r, n = 3 } ifnull { return }
+        @expect(&t, still.slot == 3 and not three.parking and three.why == "" and zultree2::has_work_failed{ app })
+        // On another branch: the park refused, nothing changed.
+        app.dialog.open = false
+        zultree2::ask_park{ &fs, &app, lang, unit = v }
+        @expect(&t, answer{ &fs, &app, version = 111, result = make_failure{ kind = zultree2::JobKind::park, words = "the slot is on another branch, main" } })
+        @expect(&t, (store::find_unit{ store = app.store, unit = v } ifnull { return }).slot == 3 and zultree2::has_work_failed{ app })
+        app.dialog.open = false
+        zultree2::ask_park{ &fs, &app, lang, unit = v }
+        @expect(&t, answer{ &fs, &app, version = 112, result = zultree2::GitResult{ kind = zultree2::JobKind::park, files = 1, saved = true, .. } })
+        let half = make_failure{ kind = zultree2::JobKind::park_reset, words = "can't reset the slot: fatal: locked" }
+        @expect(&t, answer{ &fs, &app, version = 113, result = half })
+        let lost = store::find_unit{ store = app.store, unit = v } ifnull { return }
+        @expect(&t, lost.slot == 0 and lost.stash)
+        @expect(&t, (store::find_slot{ store = app.store, repo = r, n = 3 } ifnull { return }).why == "can't reset the slot: fatal: locked")
+    }
+
+    // With no free slot and fewer than the most, a slot is made for the unit, then taken. At the
+    // most, the dialog asks: Park it parks the unit that used its slot longest ago (not the one
+    // asking) and takes its slot; One more makes a slot past the most.
+    #test
+    fn a_full_pool_offers_the_unit_used_longest_ago { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &fs, heap = &h, name = "pool-full.tmp" }
+        defer clear_scene{ &fs, scene }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = scene.dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = scene.repo, now = 1 }
+        try store::set_pool{ &fs, store = &s, repo = r, ready = 0, most = 2 }
+        let a = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "A", base_branch = "main", branch = "unit/a", worktree = "", now = 1 }
+        let b = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "B", base_branch = "main", branch = "unit/b", worktree = "", now = 1 }
+        let c = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "C", base_branch = "main", branch = "unit/c", worktree = "", now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let lang = get_lang{}
+        // A: no slot at all, fewer than the most: one made (pool/1), then taken.
+        app.now = 10
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = a, launch = zultree2::LaunchKind::none }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::make_slot and ends_with{ path = get_job_path{ app = &app }, end = "shop.pool/1" })
+        @expect(&t, answer{ &fs, &app, version = 1, result = make_ok{ kind = zultree2::JobKind::make_slot } })
+        @expect(&t, app.work.job.kind == zultree2::JobKind::take and ends_with{ path = get_job_path{ app = &app }, end = "shop.pool/1" })
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_ok{ kind = zultree2::JobKind::take } })
+        // B, at 20: pool/2.
+        app.now = 20
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = b, launch = zultree2::LaunchKind::none }
+        @expect(&t, answer{ &fs, &app, version = 3, result = make_ok{ kind = zultree2::JobKind::make_slot } })
+        @expect(&t, answer{ &fs, &app, version = 4, result = make_ok{ kind = zultree2::JobKind::take } })
+        @expect(&t, (store::find_unit{ store = app.store, unit = b } ifnull { return }).slot == 2)
+        // A opens its folder at 30: B is now the one used longest ago.
+        app.now = 30
+        zultree2::ask_open{ &fs, &app, lang, unit = a, kind = zultree2::LaunchKind::folder }
+        @expect(&t, zultree2::take_launch{ &app } == zultree2::LaunchKind::folder and ends_with{ path = zultree2::get_launch_path{ app = &app }, end = "shop.pool/1" })
+        @expect(&t, zultree2::find_park_choice{ store = app.store, repo = r, unit = c } == b)
+        @expect(&t, zultree2::find_park_choice{ store = app.store, repo = r, unit = b } == a)
+        // C: the pool is full, and the dialog asks; nothing is wanted of git.
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = c, launch = zultree2::LaunchKind::none }
+        @expect(&t, zultree2::is_pool_full_asking{ app } and not zultree2::has_job_to_give{ app } and not zultree2::is_git_busy{ app })
+        // Park it: B parked, then C takes its slot.
+        zultree2::start_get{ &fs, &app, lang, unit = c, launch = zultree2::LaunchKind::none, choice = zultree2::GetChoice::park }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::park and ends_with{ path = get_job_path{ app = &app }, end = "shop.pool/2" } and get_job_ref{ app = &app } == "refs/unit-stash/b")
+        @expect(&t, answer_park{ &fs, &app, version = 5, files = 1 })
+        let pb = store::find_unit{ store = app.store, unit = b } ifnull { return }
+        @expect(&t, pb.slot == 0 and pb.stash)
+        @expect(&t, app.work.job.kind == zultree2::JobKind::take and ends_with{ path = get_job_path{ app = &app }, end = "shop.pool/2" } and get_job_ref{ app = &app } == "refs/unit-stash/c")
+        @expect(&t, answer{ &fs, &app, version = 6, result = make_ok{ kind = zultree2::JobKind::take } })
+        @expect(&t, (store::find_unit{ store = app.store, unit = c } ifnull { return }).slot == 2)
+        // B again: full, and One more makes a third slot past the most.
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = b, launch = zultree2::LaunchKind::none }
+        @expect(&t, zultree2::is_pool_full_asking{ app })
+        zultree2::start_get{ &fs, &app, lang, unit = b, launch = zultree2::LaunchKind::none, choice = zultree2::GetChoice::more }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::make_slot and ends_with{ path = get_job_path{ app = &app }, end = "shop.pool/3" })
+        @expect(&t, answer{ &fs, &app, version = 7, result = make_ok{ kind = zultree2::JobKind::make_slot } })
+        @expect(&t, answer{ &fs, &app, version = 8, result = zultree2::GitResult{ kind = zultree2::JobKind::take, restore = slot::Restore::restored, .. } })
+        @expect(&t, answer{ &fs, &app, version = 108, result = make_ok{ kind = zultree2::JobKind::drop_ref } })
+        let bb = store::find_unit{ store = app.store, unit = b } ifnull { return }
+        @expect(&t, bb.slot == 3 and not bb.stash)
+        @expect(&t, zultree2::count_pool{ store = app.store, repo = r }.total == 3)
+    }
+
+    // A unit with no branch (made before worktrees) is named first, as a new unit is; Open
+    // terminal of a unit with no worktree asks first, then opens it once it has one.
+    #test
+    fn a_unit_with_no_branch_is_named_and_open_asks_first { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &fs, heap = &h, name = "pool-named.tmp" }
+        defer clear_scene{ &fs, scene }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = scene.dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = scene.repo, now = 1 }
+        try store::add_slot{ &fs, store = &s, repo = r, n = 1, path = "C:/nowhere/shop.pool/1", why = "" }
+        let u = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Old notes", base_branch = "main", branch = "", worktree = "", now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let lang = get_lang{}
+        zultree2::ask_open{ &fs, &app, lang, unit = u, kind = zultree2::LaunchKind::terminal }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::get_worktree)
+        @expect(&t, not zultree2::has_job_to_give{ app } and zultree2::take_launch{ &app } == zultree2::LaunchKind::none)
+        zultree2::start_get{ &fs, &app, lang, unit = u, launch = app.dialog.launch, choice = zultree2::GetChoice::none }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::names)
+        let mut names = zultree2::GitResult{ kind = zultree2::JobKind::names, .. }
+        names.len = zultree2::fill_bytes{ into = names.text[..], text = "unit/old-notes\n" }
+        @expect(&t, answer{ &fs, &app, version = 1, result = names })
+        let named = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, named.branch == "unit/old-notes-2")
+        @expect(&t, app.work.job.kind == zultree2::JobKind::take and get_job_ref{ app = &app } == "refs/unit-stash/old-notes-2")
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_ok{ kind = zultree2::JobKind::take } })
+        @expect(&t, zultree2::take_launch{ &app } == zultree2::LaunchKind::terminal and zultree2::get_launch_path{ app = &app } == "C:/nowhere/shop.pool/1")
+        @expect(&t, not app.dialog.open)
+    }
+
+    // The store can't be written after git did its part: git's part taken back (a take parked
+    // again, a park taken again, a slot made removed), the store's error said; and Remove of a
+    // slot with changes asks first, then lets only those go.
+    #test
+    fn store_failures_take_back_gits_part { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &fs, heap = &h, name = "pool-undo.tmp" }
+        defer clear_scene{ &fs, scene }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = scene.dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = scene.repo, now = 1 }
+        try store::set_pool{ &fs, store = &s, repo = r, ready = 1, most = 4 }
+        try store::add_slot{ &fs, store = &s, repo = r, n = 1, path = "C:/nowhere/shop.pool/1", why = "" }
+        let u = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Cart", base_branch = "main", branch = "unit/cart", worktree = "", now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let lang = get_lang{}
+        // A take: parked again.
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = u, launch = zultree2::LaunchKind::none }
+        try block_store{ &fs, dir = scene.dir, on = true }
+        @expect(&t, answer{ &fs, &app, version = 1, result = make_ok{ kind = zultree2::JobKind::take } })
+        try block_store{ &fs, dir = scene.dir, on = false }
+        @expect(&t, app.work.op == zultree2::Op::undo and app.work.job.kind == zultree2::JobKind::stow and get_job_path{ app = &app } == "C:/nowhere/shop.pool/1")
+        @expect(&t, zultree2::has_work_failed{ app } and zultree2::is_working{ app })
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_ok{ kind = zultree2::JobKind::stow } })
+        @expect(&t, (store::find_unit{ store = app.store, unit = u } ifnull { return }).slot == 0 and app.work.op == zultree2::Op::none)
+        // A park: taken again.
+        app.dialog.open = false
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = u, launch = zultree2::LaunchKind::none }
+        @expect(&t, answer{ &fs, &app, version = 3, result = make_ok{ kind = zultree2::JobKind::take } })
+        zultree2::ask_park{ &fs, &app, lang, unit = u }
+        @expect(&t, answer{ &fs, &app, version = 4, result = zultree2::GitResult{ kind = zultree2::JobKind::park, files = 2, saved = true, .. } })
+        try block_store{ &fs, dir = scene.dir, on = true }
+        @expect(&t, answer{ &fs, &app, version = 104, result = make_ok{ kind = zultree2::JobKind::park_reset } })
+        try block_store{ &fs, dir = scene.dir, on = false }
+        @expect(&t, app.work.op == zultree2::Op::undo and app.work.job.kind == zultree2::JobKind::take and get_job_ref{ app = &app } == "refs/unit-stash/cart")
+        @expect(&t, answer{ &fs, &app, version = 5, result = make_ok{ kind = zultree2::JobKind::take } })
+        @expect(&t, (store::find_unit{ store = app.store, unit = u } ifnull { return }).slot == 1)
+        // The pool's own slot made: removed again, said in the problem bar, and no more made.
+        try block_store{ &fs, dir = scene.dir, on = true }
+        @expect(&t, answer_pool{ &fs, &app, version = 6, result = make_ok{ kind = zultree2::JobKind::make_slot } })
+        try block_store{ &fs, dir = scene.dir, on = false }
+        @expect(&t, app.problem.len > 0 and app.work.pool_halt and zultree2::has_pool_undo{ app })
+        @expect(&t, zultree2::want_pool_job{ &fs, &app } and app.work.pool_job.kind == zultree2::JobKind::drop_slot and ends_with{ path = get_pool_path{ app = &app }, end = "shop.pool/2" })
+        zultree2::note_pool_given{ &app, version = 7 }
+        zultree2::take_git_result{ &fs, &app, lang, result = zultree2::GitResult{ version = 7, kind = zultree2::JobKind::drop_slot, .. } }
+        @expect(&t, not zultree2::want_pool_job{ &fs, &app } and store::find_slot{ store = app.store, repo = r, n = 2 } == null)
+        // Remove of a free slot with changes: asked, then only those let go.
+        try store::add_slot{ &fs, store = &app.store, repo = r, n = 3, path = "C:/nowhere/shop.pool/3", why = "" }
+        zultree2::open_repo_settings{ &app, repo = r }
+        zultree2::start_drop_slot{ &app, lang, repo = r, n = 3, discard = 0 }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::drop_slot and app.work.job.discard == 0)
+        @expect(&t, answer{ &fs, &app, version = 8, result = zultree2::GitResult{ kind = zultree2::JobKind::drop_slot, changes = 2, hash = 44, .. } })
+        @expect(&t, zultree2::is_drop_asking{ app } and store::find_slot{ store = app.store, repo = r, n = 3 } != null)
+        zultree2::drop_slot_anyway{ &app, lang }
+        @expect(&t, app.work.job.discard == 44)
+        @expect(&t, answer{ &fs, &app, version = 9, result = make_ok{ kind = zultree2::JobKind::drop_slot } })
+        @expect(&t, store::find_slot{ store = app.store, repo = r, n = 3 } == null)
+        // A held slot isn't removed.
+        zultree2::start_drop_slot{ &app, lang, repo = r, n = 1, discard = 0 }
+        @expect(&t, not zultree2::has_job_to_give{ app })
+    }
+
+    // With 1 kept ready and 1 at most, a Get while the pool makes its slot ahead of need waits for
+    // it and takes it: never a second slot past the most. A slot made broken meanwhile, the get
+    // decides again: the pool is full, and it asks.
+    #test
+    fn a_get_waits_for_the_slot_being_made { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &fs, heap = &h, name = "pool-wait.tmp" }
+        defer clear_scene{ &fs, scene }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = scene.dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = scene.repo, now = 1 }
+        try store::set_pool{ &fs, store = &s, repo = r, ready = 1, most = 1 }
+        let u = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "A", base_branch = "main", branch = "unit/a", worktree = "", now = 1 }
+        let v = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "B", base_branch = "main", branch = "unit/b", worktree = "", now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let lang = get_lang{}
+        @require(&t, zultree2::want_pool_job{ &fs, &app })
+        zultree2::note_pool_given{ &app, version = 1 }
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = u, launch = zultree2::LaunchKind::none }
+        @expect(&t, app.work.get == zultree2::GetStep::wait and zultree2::is_working{ app } and not zultree2::has_job_to_give{ app })
+        zultree2::take_git_result{ &fs, &app, lang, result = zultree2::GitResult{ version = 1, kind = zultree2::JobKind::make_slot, .. } }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::take and ends_with{ path = get_job_path{ app = &app }, end = "shop.pool/1" })
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_ok{ kind = zultree2::JobKind::take } })
+        @expect(&t, (store::find_unit{ store = app.store, unit = u } ifnull { return }).slot == 1)
+        @expect(&t, zultree2::count_pool{ store = app.store, repo = r }.total == 1)
+        // B, at the most: asked, nothing made.
+        zultree2::open_get_worktree{ &fs, &app, lang, unit = v, launch = zultree2::LaunchKind::none }
+        @expect(&t, zultree2::is_pool_full_asking{ app } and not zultree2::has_job_to_give{ app })
+    }
+}

@@ -1,8 +1,10 @@
 # Pictures of the actions and the unit tab (zultree2/PLAN.md, milestone 1, steps 4 and 5), on the
 # fixture's store (fixtures/demo, copied to a scratch folder first: the app writes to the store it
-# opens), with a git repo made for Add repo to pick:
+# opens), with a git repo made for Add repo to pick (with a commit: its pool makes a slot beside
+# it, ui/out/zultree2-repo.pool/1, once it is added):
 #
-#   git init ui/out/zultree2-repo
+#   rm -rf ui/out/zultree2-repo ui/out/zultree2-repo.pool; git init ui/out/zultree2-repo
+#   git -C ui/out/zultree2-repo -c user.name=t -c user.email=t@t commit -q --allow-empty -m first
 #   kotor/tools/ctxc run zultree2/app -- --app-data DIR --now 1765900000 --headless --script zultree2/app/actions.txt
 #
 # from the repository's root at G:/Dev/zlang, where the fixture's repos are (Browse… is answered
@@ -40,8 +42,7 @@ shot ui/out/zultree2-unit-menu.png
 click "mark"
 frames 4
 
-# Threading's tab, and its New child unit…, cancelled: Create would make a branch and a worktree in
-# the fixture's repo, G:/Dev/zlang itself.
+# Threading's tab, and its New child unit…, cancelled: the picture is of the dialog.
 click "Threading: general loans"
 frames 4
 click "new child"

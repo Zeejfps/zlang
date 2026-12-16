@@ -4,8 +4,9 @@
 // the app's turns of a loop that draws only when an event came or the interface asked for a frame;
 // the settings (settings.ctx), read at the start and written whenever what they hold changes; Add
 // repo's folder picker, asked after the frame that wanted it and answered by an event; the git
-// worker (work.ctx), a task that runs the app's git jobs and its read-only ones (the Changes tab's),
-// handed over after the frame or the tick that wanted them, and wakes the loop when one is done,
+// worker (work.ctx), a task that runs the app's git jobs, the pool's own (slots made ahead of
+// need, pool.ctx) and its read-only ones (the Changes tab's), handed over after the frame or the
+// tick that wanted them, and wakes the loop when one is done,
 // whose tick takes its result (as it quits, the app waits for git's work and takes it, so the
 // store says what git did, taking each mutating result as it comes and dropping reads); a window that gains
 // the focus has Changes list its unit again (changes.ctx); Open folder
@@ -21,7 +22,9 @@
 //                        %LOCALAPPDATA%\zultree2 on Windows, ~/.local/share/zultree2 elsewhere); it
 //                        and the folders on the way to it are made when they are not there.
 //                        zultree2/app/fixtures/demo holds a small store for pictures: copy it first,
-//                        since the app writes to the store it opens
+//                        since the app writes to the store it opens. Its repos are real folders
+//                        of this machine's, so their pools keep no slots ready (pool.ctx): a
+//                        picture of it makes no worktree beside them
 //   --now SECONDS        the time the app takes as now, unix seconds (default: the clock's), so a
 //                        picture of a fixed store shows the same Recent
 //   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
@@ -105,12 +108,13 @@ fn main {
     let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
     let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
 
-    // The store, from std's heap.
+    // The store, from std's heap; parks a stop left in the middle finished in it.
     let mut h = heap::new{ &mem }
-    let store = store::load{ &fs, &mem, heap = &h, dir = folder } iferr err{ error } {
+    let mut store = store::load{ &fs, &mem, heap = &h, dir = folder } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree2: can't read the store in {}: {}\n", folder, error) }
         return 1
     }
+    _ = store::settle_parking{ &fs, &store } iferr err{ error } { io::eprint_fmt{ &io, text = @fmt("zultree2: can't settle the parks a stop left in {}: {}\n", folder, error) } }
     // The language: --lang, else the OS's list; and the faces for what the font lacks.
     let system_lang = ui_sdl::get_preferred_languages{ &sdl }
     let forced: ?l10n::Lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { null }
@@ -275,7 +279,7 @@ fn take_turn {
             if shell.scripted { wait_git_result{ &shell, &threads, &mailbox } }
             let mut changed = take_git_result{ &shell, &mailbox, &fs }
             if take_read_result{ &shell, &mailbox } { changed = true }
-            give_git_job{ &shell, &mailbox }
+            give_git_job{ &shell, &mailbox, &fs }
             if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layout, main = ui } {
                 zultree2::settle_unit_groups{ layout = &shell.app.layout }
                 changed = true
@@ -304,7 +308,7 @@ fn take_turn {
                 shell.app.browse.wanted = false
                 ask_browse_folder{ &shell, &desk, &sdl, &fs, window, lang = shell.lang }
             }
-            give_git_job{ &shell, &mailbox }
+            give_git_job{ &shell, &mailbox, &fs }
             take_launch{ &shell, &sdl, &proc }
             save_settings_if_changed{ &shell, &desk, &sdl, &io, &fs }
             return ui_desk::Reply{ changed = zultree2::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
@@ -332,10 +336,11 @@ fn take_turn {
     return ui_desk::Reply{ .. }
 }
 
-// The git job the app wants handed to the worker, when none is out; then the read-only job it
-// wants, when work.ctx's rule lets one go.
-fn give_git_job { mut shell: Shell, mut mailbox: sync::Guarded(zultree2::GitBox) } {
+// The git job the app wants handed to the worker, when none is out; else the pool's, when it
+// wants one (pool.ctx); then the read-only job it wants, when work.ctx's rule lets one go.
+fn give_git_job { mut shell: Shell, mut mailbox: sync::Guarded(zultree2::GitBox), mut fs: Fs } {
     give_mutating_job{ &shell, &mailbox }
+    give_pool_job{ &shell, &mailbox, &fs }
     let at = zultree2::find_read_to_give{ app = shell.app } ifnull { return }
     let version = sync::with{ guarded = &mailbox, run = zultree2::give_read{ job = shell.app.work.reads[at], _ } }
     zultree2::note_read_given{ app = &shell.app, at, version }
@@ -348,16 +353,26 @@ fn give_mutating_job { mut shell: Shell, mut mailbox: sync::Guarded(zultree2::Gi
     zultree2::note_job_given{ app = &shell.app, version }
 }
 
+// The pool's job (pool.ctx), when it wants one and nothing else is out or wanted.
+fn give_pool_job { mut shell: Shell, mut mailbox: sync::Guarded(zultree2::GitBox), mut fs: Fs } {
+    if not zultree2::want_pool_job{ &fs, app = &shell.app } { return }
+    let version = sync::with{ guarded = &mailbox, run = zultree2::give_job{ job = shell.app.work.pool_job, _ } }
+    zultree2::note_pool_given{ app = &shell.app, version }
+}
+
 // The app quits: the job out waited for and its result taken, and the jobs that follow from it
-// (a worktree taken back, the next of a removal) handed over and waited for the same, until git
+// (what git did taken back, the next of a release) handed over and waited for the same, until git
 // has nothing left to do for the app; each mutating result taken as soon as it comes, never
-// after a read's. No read-only job is handed over, none is waited for, and one out is dropped.
+// after a read's. No read-only job is handed over, none is waited for, and one out is dropped;
+// the pool makes no more slots, but takes back one whose store failed.
 fn finish_git_work { mut shell: Shell, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox), mut fs: Fs } {
     shell.app.work.read_flying = false
     for k in 0..zultree2::READ_KINDS { shell.app.work.read_want[k] = false }
+    shell.app.work.pool_halt = true
     let mut rounds: u32 = 0
-    while (shell.app.work.flying or zultree2::has_job_to_give{ app = shell.app }) and rounds < 1000 {
+    while (shell.app.work.flying or zultree2::has_job_to_give{ app = shell.app } or zultree2::has_pool_undo{ app = shell.app }) and rounds < 1000 {
         give_mutating_job{ &shell, &mailbox }
+        give_pool_job{ &shell, &mailbox, &fs }
         wait_mutating_result{ &shell, &threads, &mailbox }
         _ = take_git_result{ &shell, &mailbox, &fs }
         rounds = rounds + 1

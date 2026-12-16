@@ -1,6 +1,6 @@
 // What the app does to the store (zultree2/store) when the user asks: add a repo, rename or remove
 // one; rename a unit, mark it done or open, change its base branch or its description, delete it
-// (a unit is made, and its worktree removed first, by worktrees.ctx). Each is one call here, which
+// (a unit is made, and its worktree given back first, by worktrees.ctx and dialogs.ctx). Each is one call here, which
 // makes the change and, for a change to a unit, sets its repo's activity to now
 // (store::touch_repo), so Recent follows real use. A change the store could
 // not write (its error) is never dropped: it is the app's problem (`App.problem`), which the main

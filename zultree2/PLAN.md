@@ -87,19 +87,21 @@ zultree2/
   app/        zultree2, the desktop app
   store/      repos, units and their agents' logs, on disk; no UI
   git/        worktrees, branches and diffs, run through the git program
-  agents/     runs Claude and Codex, turns their output into events (moved out of zultree/server)
+  slot/       a pool slot's git work: reset, saved changes, safe removal (copied from zultree/server)
+  agents/     runs Claude and Codex, turns their output into events (copied from zultree/server)
 ```
 
 From zultree, used as they are: `ui/` (docking, theme, splitter, several windows), `l10n/`,
 `json_gen/`, `md/`, `syntax/`, `image/`, `fakeagent/` for tests.
 
-From zultree, moved into packages both zultree and zultree2 build:
+zultree itself is never changed or tested for zultree2. What zultree2 takes from it is copied into
+zultree2/ (zultree/diffview, the diff view and change tree, was moved before this rule and is used
+as it is):
 
 - `agents/`: claude.ctx, codex.ctx, approval.ctx, codex_models.ctx and the event types they make
-  (from proto/). They lose their ties to the server's hub: they take output lines and give events.
-- The desktop's transcript, composer, approval cards, diff view and change tree. They lose their
-  ties to `core::client`: each reads what it shows through a small interface that zultree's client
-  and zultree2's store both fill.
+  (from proto/). Without the server's hub: they take output lines and give events.
+- The desktop's transcript, composer and approval cards, without `core::client`: each reads what
+  it shows from zultree2's store.
 - mcp.ctx's MCP handling, without the server's tools.
 
 ## MVP
@@ -132,7 +134,7 @@ The MVP is milestones 1 to 5. Each step has its own tests and is committed when 
 4. The Changes tab: the change tree and diff view of the focused unit against its base. (Done:
    59de7f5d.)
 5. The pool:
-   - zultree's slot routines move to a package both build: reset a slot to a branch keeping
+   - zultree's slot routines copied into `zultree2/slot/`: reset a slot to a branch keeping
      ignored files (`reset --hard`, `clean -fd`), save a slot's changes to a hidden ref through a
      temporary index and put them back (staged files staged), check that a folder is the repo's
      worktree, remove a slot (links git doesn't track removed first, never `--force` on a slot
@@ -151,9 +153,8 @@ The MVP is milestones 1 to 5. Each step has its own tests and is committed when 
 
 ### 3. One agent in a unit
 
-1. `agents/` moved out of zultree/server, with its tests, and zultree built over it again.
-2. Transcript, composer and approval cards moved out of zultree/desktop, and zultree built over
-   them again.
+1. `agents/` copied from zultree/server, with its tests.
+2. Transcript, composer and approval cards copied from zultree/desktop.
 3. Start an agent on a unit: Claude or Codex, model, effort and mode, run in the unit's worktree.
    Each process has a task that reads its output and wakes the window, as zultree's do.
 4. The agent's events are kept in the unit's log in the store. Closing and opening the app

@@ -1,7 +1,10 @@
-{"version":2,"next_repo":2,"next_unit":4,
+{"version":3,"next_repo":2,"next_unit":5,
  "repos":[
-  {"id":1,"name":"shop","path":"G:/Dev/zlang/ui/out/zultree2-m2/shop","done_rule":"","active":1765896400}],
+  {"id":1,"name":"shop","path":"G:/Dev/zlang/ui/out/zultree2-m2/shop","done_rule":"","active":1765896400,"ready":1,"most":3,
+   "slots":[{"n":1,"path":"G:/Dev/zlang/ui/out/zultree2-m2/shop.pool/1","unit":4},
+            {"n":3,"path":"G:/Dev/zlang/ui/out/zultree2-m2/shop.pool/3","why":"can't make the slot: fatal: could not create directory of '.git/worktrees/3': Permission denied"}]}],
  "units":[
   {"id":1,"repo":1,"title":"Search: typo tolerance","description":"Match product names with one letter wrong.","base_branch":"main","branch":"unit/search-typo-tolerance","worktree":"G:/Dev/zlang/ui/out/zultree2-m2/shop.units/search-typo-tolerance","done":false,"created":1765800000},
   {"id":2,"repo":1,"title":"Old notes","description":"Made before units had worktrees.","base_branch":"main","done":false,"created":1765000000},
-  {"id":3,"repo":1,"title":"Cart badge","base_branch":"main","branch":"unit/cart-badge","done":true,"created":1764000000}]}
+  {"id":3,"repo":1,"title":"Cart badge","base_branch":"main","branch":"unit/cart-badge","done":true,"created":1764000000},
+  {"id":4,"repo":1,"title":"Checkout: retry failed payments","description":"Retry a declined card once before saying it failed.","base_branch":"main","branch":"unit/checkout-retry","slot":1,"used":1765850000,"done":false,"created":1765820000}]}

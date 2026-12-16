@@ -1,5 +1,5 @@
-// The Changes tab (zultree2/PLAN.md, milestone 2, step 4): what the followed unit's worktree
-// changed against its base, as git says it (zgit's list_changes and read_diff, run by the git
+// The Changes tab (zultree2/PLAN.md, milestone 2, step 4): what the followed unit's worktree (its
+// slot of the pool, or its legacy worktree: get_unit_folder, pool.ctx) changed against its base, as git says it (zgit's list_changes and read_diff, run by the git
 // worker as read-only jobs, work.ctx), drawn with zultree/diffview's change tree and diff view.
 //
 //  - It follows the unit whose tab is followed (find_followed_unit). The unit's files are listed
@@ -17,15 +17,16 @@
 //    head of its path and what there is to say of it (a new file, deleted, binary, no lines
 //    changed, being read, or git's words), then its text (diffview's), coloured by the file's
 //    language, unwrapped, selectable and copyable (a drag, Ctrl+C, the right button's menu).
-//  - A unit with no worktree says "No worktree"; a worktree with no change, "No changes against
+//  - A unit with no worktree says "No worktree", or, parked, "Parked: get a worktree to see
+//    changes"; a worktree with no change, "No changes against
 //    BASE"; a list git could not make, git's words. Every read first asks git whether the folder
 //    is a worktree of the unit's repo on the unit's branch: one that is not (another branch's
 //    worktree in a folder reused) says so, and nothing of it is listed or counted.
 //  - A file taken out of git's index but still on disk is two rows of one path: the file gone
 //    (git's side) and the untracked one, marked "untracked"; each row's diff is of its own side,
 //    and the file count counts the path once.
-//  - The list and the count of a unit are dropped, and it is listed again, when the app makes,
-//    takes back, removes or forgets its worktree, and when Changes comes into view again (shown
+//  - The list and the count of a unit are dropped, and it is listed again, when the app gives it
+//    a slot, parks it, removes or forgets its worktree, and when Changes comes into view again (shown
 //    after being hidden, closed or behind another tab). Each diff asked has its own number: only
 //    the last one's answer is shown, read into a doc of its own.
 //
@@ -99,7 +100,7 @@ namespace zultree2 {
     fn follow_changes { mut app: App, followed: ?u64 } {
         let unit = followed ifnull 0
         let found = if unit != 0 { store::find_unit{ store = app.store, unit } } else { null }
-        let place = if let u = found { hash_place{ worktree = u.worktree, base = u.base_branch } } else { 0 }
+        let place = if let u = found { hash_place{ worktree = get_unit_folder{ app = &app, u }, base = u.base_branch } } else { 0 }
         if unit != app.changes_tab.unit {
             drop_change_list{ &app }
             app.changes_tab.unit = unit
@@ -108,7 +109,7 @@ namespace zultree2 {
             app.changes_tab.stale = false
             app.work.read_want[get_read_index{ kind = ReadKind::list }] = false
             if let u = found {
-                if u.worktree.len > 0 { ask_change_list{ &app, u } } else { _ = map::remove{ m = &app.changes_tab.counts, key = unit } }
+                if get_unit_folder{ app = &app, u }.len > 0 { ask_change_list{ &app, u } } else { _ = map::remove{ m = &app.changes_tab.counts, key = unit } }
             }
             return
         }
@@ -116,7 +117,7 @@ namespace zultree2 {
         app.changes_tab.place = place
         app.changes_tab.stale = false
         let u = found ifnull { return }
-        if u.worktree.len > 0 {
+        if get_unit_folder{ app = &app, u }.len > 0 {
             ask_change_list{ &app, u }
         } else {
             _ = map::remove{ m = &app.changes_tab.counts, key = unit }
@@ -199,7 +200,7 @@ namespace zultree2 {
         let mut job = ReadJob{ kind, unit = u.id, epoch = app.changes_tab.epoch, stamp = app.changes_tab.version, .. }
         if let r = store::find_repo{ store = app.store, repo = u.repo } { job.repo_len = fill_bytes{ into = job.repo[..], text = r.path } }
         job.branch_len = fill_bytes{ into = job.branch[..], text = u.branch }
-        job.dir_len = fill_bytes{ into = job.dir[..], text = u.worktree }
+        job.dir_len = fill_bytes{ into = job.dir[..], text = get_unit_folder{ app = &app, u } }
         job.base_len = fill_bytes{ into = job.base[..], text = u.base_branch }
         return job
     }
@@ -351,8 +352,8 @@ namespace zultree2 {
             ui::end{ &ui, scope = col }
             return
         }
-        if u.worktree.len == 0 {
-            add_changes_note{ &ui, text = tr::changes_no_worktree{ lang }, danger = false }
+        if get_unit_folder{ app = &app, u }.len == 0 {
+            add_changes_note{ &ui, text = if is_parked{ u } { tr::changes_parked{ lang } } else { tr::changes_no_worktree{ lang } }, danger = false }
             ui::end{ &ui, scope = col }
             return
         }

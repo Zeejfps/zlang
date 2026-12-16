@@ -5,9 +5,11 @@
 // unit followed on the selection's fill.
 //
 // The actions (zultree2/PLAN.md, milestone 1, step 4): a repo's row has a + at its end (New unit…
-// at its top) and a context menu (New unit…, Rename…, Hide done units, Remove…); a unit's row a
-// context menu (New child unit…, Rename…, Mark done or Mark open, Hide done children, Delete…);
-// the row of the done children a switch left out ("2 done hidden") turns it off by a click.
+// at its top) and a context menu (New unit…, Rename…, Repo settings…, Hide done units, Remove…); a
+// unit's row a context menu (New child unit…, Rename…, Mark done or Mark open, Hide done children,
+// Park, Delete…); the row of the done children a switch left out ("2 done hidden") turns it off by
+// a click. A repo whose pool has a broken slot shows a mark of the danger's colour on its row,
+// which says so in its tooltip (Repo settings has the slot, and why).
 
 use std::{Fs, ascii, list}
 
@@ -207,6 +209,15 @@ namespace zultree2 {
             ui::end{ &ui, scope = c }
         }
         ui::add_spacer{ &ui }
+        // A broken slot in its pool.
+        if count_pool{ store = app.store, repo = repo.id }.broken > 0 {
+            let warn_id = ui::make_id{ ui, name = "broken slot" }
+            let w = ui::begin_element{ &ui, id = warn_id, axis = ui::Axis::row, box = ui::Box{ .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::circle_alert, size = 13.0, color = t.danger }
+            ui::end{ &ui, scope = w }
+            _ = ui::press{ &ui, id = warn_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+            ui::add_tooltip{ &ui, anchor = warn_id, text = tr::repo_broken_slot{ lang } }
+        }
         // The +: New unit… at the repo's top.
         let plus_id = ui::make_id{ ui, name = "new unit" }
         let plus = ui::press{ &ui, id = plus_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
@@ -227,13 +238,14 @@ namespace zultree2 {
         let plus_tip = ui::take_text{ &ui }
         ui::add_tooltip{ &ui, anchor = plus_id, text = plus_tip }
         if plus.clicked { open_new_unit{ &fs, &app, lang, repo = repo.id, parent = null } }
-        // Its context menu.
-        ui::write_fmt{ &ui, text = @fmt("repo menu {}", repo.id) }
+        // Its context menu, named by its group too: a repo has a row in Recent and one in All.
+        ui::write_fmt{ &ui, text = @fmt("repo menu {} {}", r.group, repo.id) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_context_menu{ &ui, id = popup, target = id, opts = ui::Opts{ .. } }
         if menu.open {
             if ui::add_menu_item{ &ui, label = tr::repo_menu_new_unit{ lang }, opts = ui::Opts{ id = "new unit", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = repo.id, parent = null } }
             if ui::add_menu_item{ &ui, label = tr::repo_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_repo{ &app, repo = repo.id } }
+            if ui::add_menu_item{ &ui, label = tr::repo_menu_settings{ lang }, opts = ui::Opts{ id = "repo settings", icon = ui::lucide::settings, .. } } { open_repo_settings{ &app, repo = repo.id } }
             ui::add_menu_separator{ &ui }
             let mut hiding = is_hiding_repo_done{ panel = app.units, repo = repo.id }
             if ui::add_menu_check{ &ui, label = tr::repo_menu_hide_done{ lang }, value = &hiding, opts = ui::Opts{ id = "hide done units", .. } } {
@@ -283,8 +295,9 @@ namespace zultree2 {
     // A unit's row, two lines on its guide lines: its chevron when it has children shown, its
     // mark (an open circle, a tick in the success colour when done), its title (cut with dots;
     // whole in a tooltip), and for a parent its children done ("2/4", in the success colour when
-    // all are); then its branch (its base branch when it has none), small and muted, and the files
-    // its worktree changed ("· 3 files", changes.ctx) when Changes listed some. The first
+    // all are); then its branch (its base branch when it has none), small and muted, where its work
+    // is ("· pool/2", "· own worktree", "· Parked" or "· No worktree"), and the files its worktree
+    // changed ("· 3 files", changes.ctx) when Changes listed some. The first
     // line is UNIT_LINE high, and the guides turn at its middle; the second line's guides go on
     // beside it, with a line down from the chevron to the children when they show. A click (or Enter) brings the unit's tab to the
     // front or opens it; a click on the chevron folds it.
@@ -359,15 +372,28 @@ namespace zultree2 {
         }
         {
             let second = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = mark + 6.0, .. }, gap = 4.0, align_y = ui::Align::center, .. } }
-            // Its branch; a unit with none (made before worktrees) shows its base branch. Then the
-            // files its worktree changed, as Changes last listed them, when there are any and it
-            // still has the worktree.
+            // Its branch; a unit with none (made before worktrees) shows its base branch. Then where
+            // its work is, and the files its worktree changed, as Changes last listed them, when
+            // there are any and it still has the worktree.
             let branch = if u.branch.len > 0 { u.branch } else { u.base_branch }
-            let files = if u.worktree.len > 0 { find_change_count{ app, unit = u.id } ifnull 0 } else { 0 }
+            let has = u.slot != 0 or u.worktree.len > 0
+            let files = if has { find_change_count{ app, unit = u.id } ifnull 0 } else { 0 }
             if branch.len > 0 {
                 ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.text_disabled }
-                ui::add_text{ &ui, text = branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = if files > 0 { ui::FIT } else { ui::GROW }, .. } }
+                ui::add_text{ &ui, text = branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::FIT, .. } }
             }
+            if u.slot != 0 {
+                ui::write_fmt{ &ui, text = @fmt("· ") }
+                ui::write_fmt{ &ui, text = tr::unit_slot{ lang, n = @as(i64, u.slot), _ } }
+            } else if u.worktree.len > 0 {
+                ui::write_fmt{ &ui, text = @fmt("· {}", tr::unit_legacy_worktree{ lang }) }
+            } else if is_parked{ u } {
+                ui::write_fmt{ &ui, text = @fmt("· {}", tr::unit_parked{ lang }) }
+            } else {
+                ui::write_fmt{ &ui, text = @fmt("· {}", tr::unit_no_worktree{ lang }) }
+            }
+            let place = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = place, style = ui::TextStyle{ color = if has { t.text_muted } else { t.text_disabled }, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = if files > 0 { ui::FIT } else { ui::GROW }, .. } }
             if files > 0 {
                 ui::write_fmt{ &ui, text = tr::unit_changed_files{ lang, count = @as(i64, files), _ } }
                 let counted = ui::take_text{ &ui }

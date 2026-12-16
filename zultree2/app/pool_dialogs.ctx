@@ -1,0 +1,275 @@
+// The pool's dialogs (pool.ctx), of form.ctx's kind, each one size in every state: a fixed status
+// line under its fields, and its buttons where they are whatever it says.
+//
+//  - Get worktree: what it does (a slot of the repo's pool taken, the unit's branch checked out,
+//    its saved changes put back), the unit's branch and where its saved changes are. From the
+//    unit's Get worktree it starts at once; from Open folder or Open terminal of a unit with no
+//    worktree it asks first (Get worktree, Enter), then opens it. At a full pool its status line
+//    asks: Park it (the unit that used its slot longest ago, named) or One more slot. When the
+//    unit's saved changes didn't go back as they were, it says so and stays up. Cancel, One more
+//    slot (enabled only by the question), and Get worktree or Park it.
+//  - Repo settings (a repo's context menu): the free slots its pool keeps ready and its most, and
+//    its slots, each with its state (free, held by a unit, broken with why) and Remove for a free
+//    or broken one, which asks first when the slot has changes not committed. Cancel, Remove
+//    anyway (enabled only by the question), and Save (Enter), which keeps the two numbers.
+//
+// While git works for a dialog its status line says "Working…" and its buttons, its close cross
+// and Escape do nothing; when git fails the status line says what git said.
+
+use std::{Fs, list}
+
+namespace zultree2 {
+    // The slots Repo settings shows without scrolling, and each one's row's height.
+    const SLOT_ROWS: f32 = 5.0
+    const SLOT_ROW_HIGH: f32 = 30.0
+
+    // ---- Get worktree
+
+    // Get worktree for `unit`, then its folder opened (`launch`; none: the dialog starts at once,
+    // else it asks first); refused while git works.
+    fn open_get_worktree { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, launch: LaunchKind } {
+        if refuse_if_busy{ &app, lang } { return }
+        if store::find_unit{ store = app.store, unit } == null { return }
+        begin_dialog_of{ &app, kind = DialogKind::get_worktree }
+        app.dialog.unit = unit
+        app.dialog.launch = launch
+        app.dialog.focus = false
+        if launch == LaunchKind::none { start_get{ &fs, &app, lang, unit, launch, choice = GetChoice::none } }
+    }
+
+    fn show_get_worktree { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let lang = ui.lang
+        let t = ui.theme
+        let u = store::find_unit{ store = app.store, unit = app.dialog.unit } ifnull {
+            app.dialog.open = false
+            return
+        }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull {
+            app.dialog.open = false
+            return
+        }
+        let title = get_unit_title{ u, lang }
+        if app.dialog.launch != LaunchKind::none {
+            ui::write_fmt{ &ui, text = tr::get_open_text{ lang, title, repo = r.name, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::get_text{ lang, title, repo = r.name, _ } }
+        }
+        let said = ui::take_text{ &ui }
+        let d = begin_working_dialog{ &ui, &app, title = tr::get_title{ lang }, id = "get worktree dialog", width = 540.0 }
+        if d.open {
+            let words = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 3.0 }, clip = true, .. } }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = words }
+            let mut rb: [TITLE_MOST]u8
+            let ref = if u.branch.len > 0 { write_stash_ref{ branch = u.branch, into = rb[..] } } else { rb[..0] }
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 2.0, .. }, .. } }
+            add_place_line{ &ui, icon = ui::lucide::git_branch, label = tr::new_unit_branch{ lang }, value = if u.branch.len > 0 { u.branch } else { "—" }, id = "place branch" }
+            let folder = get_unit_folder{ app = &app, u }
+            add_place_line{ &ui, icon = ui::lucide::folder, label = tr::new_unit_folder{ lang }, value = if folder.len > 0 { folder } else { "—" }, id = "place folder" }
+            ui::end{ &ui, scope = col }
+            let working = is_working{ app }
+            let full = is_pool_full_asking{ app }
+            let other = if full { find_park_choice{ store = app.store, repo = r.id, unit = u.id } } else { null }
+            let mine = app.work.opened == app.dialog.opened and app.work.op == Op::none
+            let restore = if mine { app.work.restore } else { slot::Restore::none }
+            if full {
+                if let o = other {
+                    let ou = store::find_unit{ store = app.store, unit = o } ifnull { return }
+                    ui::write_fmt{ &ui, text = tr::get_full{ lang, repo = r.name, most = @as(i64, r.most), other = get_unit_title{ u = ou, lang }, _ } }
+                } else {
+                    ui::write_fmt{ &ui, text = tr::get_full_none{ lang, repo = r.name, most = @as(i64, r.most), _ } }
+                }
+                let question = ui::take_text{ &ui }
+                add_form_status{ &ui, id = "get status", text = question, tone = Tone::ask, lines = 3 }
+            } else if restore == slot::Restore::conflict {
+                ui::write_fmt{ &ui, text = tr::get_conflict{ lang, files = get_last_lines{ text = get_work_message{ app = &app }, count = 1 }, ref, _ } }
+                let words = ui::take_text{ &ui }
+                add_form_status{ &ui, id = "get status", text = words, tone = Tone::bad, lines = 3 }
+            } else if restore == slot::Restore::moved {
+                ui::write_fmt{ &ui, text = tr::get_moved{ lang, ref, _ } }
+                let words = ui::take_text{ &ui }
+                add_form_status{ &ui, id = "get status", text = words, tone = Tone::ask, lines = 3 }
+            } else if not add_work_status{ &ui, app, id = "get status", lines = 3 } {
+                add_form_status{ &ui, id = "get status", text = "", tone = Tone::hint, lines = 3 }
+            }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, enabled = not working } {
+                drop_work{ &app }
+                app.dialog.open = false
+            }
+            if add_form_button{ &ui, label = tr::button_one_more{ lang }, id = "one more slot", enabled = full } {
+                start_get{ &fs, &app, lang, unit = u.id, launch = app.dialog.launch, choice = GetChoice::more }
+            }
+            let labels: [2][]u8 = [tr::button_get_worktree{ lang }, tr::button_park_it{ lang }]
+            let has = u.slot != 0 or u.worktree.len > 0
+            let can = if full { other != null } else { not working and not has and not (app.work.op == Op::get and app.work.opened == app.dialog.opened) }
+            if add_go_button_of{ &ui, label = if full { labels[1] } else { labels[0] }, labels = labels[..], id = "get go", enabled = can } {
+                start_get{ &fs, &app, lang, unit = u.id, launch = app.dialog.launch, choice = if full { GetChoice::park } else { GetChoice::none } }
+            }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // ---- Repo settings
+
+    fn open_repo_settings { mut app: App, repo: u64 } {
+        let r = store::find_repo{ store = app.store, repo } ifnull { return }
+        begin_dialog_of{ &app, kind = DialogKind::repo_settings }
+        app.dialog.repo = repo
+        let mut nb: [16]u8
+        fill_first{ d = &app.dialog, text = write_text{ into = nb[..], text = @fmt("{}", r.ready) } }
+        fill_second{ d = &app.dialog, text = write_text{ into = nb[..], text = @fmt("{}", r.most) } }
+    }
+
+    // A count typed: its digits, at most 4 of them; null for none or anything else.
+    fn read_typed_count { text: []u8 } -> ?u32 {
+        if text.len == 0 or text.len > 4 { return null }
+        let mut n: u32 = 0
+        for c in text {
+            if c < '0' or c > '9' { return null }
+            n = n * 10 + @as(u32, c - '0')
+        }
+        return n
+    }
+
+    fn is_digit_char { c: u32 } -> bool { return c >= '0' and c <= '9' }
+
+    // Whether a pool may keep `ready` ready of `most` (store::set_pool's rule).
+    fn is_pool_size_ok { ready: ?u32, most: ?u32 } -> bool {
+        let r = ready ifnull { return false }
+        let m = most ifnull { return false }
+        return m >= 1 and m <= store::SLOT_MOST and r <= m
+    }
+
+    fn show_repo_settings { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let lang = ui.lang
+        let t = ui.theme
+        let r = store::find_repo{ store = app.store, repo = app.dialog.repo } ifnull {
+            app.dialog.open = false
+            return
+        }
+        ui::write_fmt{ &ui, text = tr::repo_settings_title{ lang, name = r.name, _ } }
+        let title = ui::take_text{ &ui }
+        let d = begin_working_dialog{ &ui, &app, title, id = "repo settings dialog", width = 560.0 }
+        if d.open {
+            let working = is_working{ app }
+            {
+                let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
+                let ready_field = begin_field{ &ui, label = tr::repo_settings_ready{ lang } }
+                take_dialog_focus{ &ui, &app, label = "pool ready" }
+                let mut ready = ui::TextBuf{ bytes = app.dialog.first[..8], len = @min(app.dialog.first_len, 8) }
+                _ = ui::add_text_field{ &ui, label = "pool ready", text = &ready, rules = ui::TextRules{ filter = is_digit_char, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+                app.dialog.first_len = ready.len
+                ui::end{ &ui, scope = ready_field }
+                let most_field = begin_field{ &ui, label = tr::repo_settings_most{ lang } }
+                let mut most = ui::TextBuf{ bytes = app.dialog.second[..8], len = @min(app.dialog.second_len, 8) }
+                _ = ui::add_text_field{ &ui, label = "pool most", text = &most, rules = ui::TextRules{ filter = is_digit_char, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+                app.dialog.second_len = most.len
+                ui::end{ &ui, scope = most_field }
+                ui::end{ &ui, scope = row }
+            }
+            let ready_n = read_typed_count{ text = app.dialog.first[..app.dialog.first_len] }
+            let most_n = read_typed_count{ text = app.dialog.second[..app.dialog.second_len] }
+            let ok = is_pool_size_ok{ ready = ready_n, most = most_n }
+            show_slot_list{ &ui, &app, repo = r.id, working }
+            let asking = is_drop_asking{ app }
+            if not add_work_status{ &ui, app, id = "repo settings status", lines = 3 } {
+                if asking {
+                    ui::write_fmt{ &ui, text = tr::unit_slot{ lang, n = @as(i64, app.work.drop_n), _ } }
+                    let name = ui::take_text{ &ui }
+                    let mut nb: [32]u8
+                    let slot_name = write_text{ into = nb[..], text = @fmt("{}", name) }
+                    ui::write_fmt{ &ui, text = tr::repo_settings_changes{ lang, slot = slot_name, count = @as(i64, app.work.drop_changes), _ } }
+                    let question = ui::take_text{ &ui }
+                    add_form_status{ &ui, id = "repo settings status", text = question, tone = Tone::ask, lines = 3 }
+                } else if not ok {
+                    add_form_status{ &ui, id = "repo settings status", text = tr::repo_settings_bad_numbers{ lang }, tone = Tone::bad, lines = 3 }
+                } else {
+                    ui::write_fmt{ &ui, text = tr::repo_settings_text{ lang, repo = r.name, _ } }
+                    let hint = ui::take_text{ &ui }
+                    add_form_status{ &ui, id = "repo settings status", text = hint, tone = Tone::hint, lines = 3 }
+                }
+            }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, enabled = not working } {
+                drop_work{ &app }
+                app.dialog.open = false
+            }
+            let labels: [1][]u8 = [tr::button_remove_anyway{ lang }]
+            if add_danger_button{ &ui, label = labels[0], labels = labels[..], id = "remove slot anyway", icon = ui::lucide::trash_2, enabled = asking } {
+                drop_slot_anyway{ &app, lang }
+            }
+            let go = add_go_button{ &ui, label = tr::button_save{ lang }, id = "repo settings save", enabled = ok and not working }
+            ui::end{ &ui, scope = buttons }
+            if go and ok and not working {
+                let rn = ready_n ifnull 0
+                let mn = most_n ifnull 0
+                store::set_pool{ &fs, store = &app.store, repo = r.id, ready = rn, most = mn } iferr err{ error } {
+                    say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+                    return
+                }
+                drop_work{ &app }
+                app.dialog.open = false
+                app.changes = app.changes + 1
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // The repo's slots, a row each in a box SLOT_ROWS rows high (scrolling past them): its name
+    // ("pool/2"), its state, and Remove for a free or broken one.
+    fn show_slot_list { mut ui: ui::Ui, mut app: App, repo: u64, working: bool } {
+        let lang = ui.lang
+        let t = ui.theme
+        let label = begin_field{ &ui, label = tr::repo_settings_slots{ lang } }
+        let frame = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = SLOT_ROWS * SLOT_ROW_HIGH + 10.0 },
+            border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius * 1.5 }, ..
+        } }
+        let scroll = ui::begin_scroll{ &ui, id = "pool slots", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 4.0 }, .. }, tab_stop = false, .. } }
+        let mut slots = list::new(store::Slot){ realloc = std::heap::alloc, heap = app.heap }
+        defer list::free{ list = &slots }
+        store::list_slots{ store = app.store, repo, into = &slots } iferr {}
+        if slots.len == 0 {
+            ui::add_text{ &ui, text = tr::repo_settings_no_slots{ lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. } }
+        }
+        let busy = is_git_busy{ app }
+        for s in list::items{ list = slots } {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = SLOT_ROW_HIGH }, padding = ui::Insets{ left = 6.0, right = 2.0, .. }, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            let state = store::get_slot_state{ slot = s }
+            let icon = match state { free => ui::lucide::circle, held => ui::lucide::circle_check, broken => ui::lucide::circle_alert }
+            let color = match state { free => t.text_muted, held => t.accent, broken => t.danger }
+            ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color }
+            ui::write_fmt{ &ui, text = tr::unit_slot{ lang, n = @as(i64, s.n), _ } }
+            let name = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::fix{ size = t.font_size * 4.5 }, .. } }
+            match state {
+                free => { ui::write_fmt{ &ui, text = @fmt("{}", tr::repo_settings_free{ lang }) } }
+                held => {
+                    let holder = if let h = store::find_unit{ store = app.store, unit = s.unit } { get_unit_title{ u = h, lang } } else { "—" }
+                    ui::write_fmt{ &ui, text = tr::repo_settings_held{ lang, title = holder, _ } }
+                }
+                broken => { ui::write_fmt{ &ui, text = tr::repo_settings_broken{ lang, why = get_last_lines{ text = s.why, count = 1 }, _ } } }
+            }
+            let what = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("slot state {}", s.n) }
+            let state_name = ui::take_text{ &ui }
+            let state_id = ui::make_id{ ui, name = state_name }
+            let words = ui::begin_element{ &ui, id = state_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = what, style = ui::TextStyle{ color = if state == store::SlotState::broken { t.danger } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = words }
+            ui::describe{ &ui, id = state_id, role = ui::Role::label, label = what, value = 0.0, flags = 0 }
+            if state == store::SlotState::broken { ui::add_tooltip{ &ui, anchor = state_id, text = s.why } }
+            ui::write_fmt{ &ui, text = @fmt("remove slot {}", s.n) }
+            let id = ui::take_text{ &ui }
+            if ui::add_button{ &ui, label = tr::button_remove{ lang }, opts = ui::Opts{ id, icon = ui::lucide::trash_2, tip = tr::repo_settings_remove_tip{ lang }, enabled = state != store::SlotState::held and not working and not busy, .. } } {
+                start_drop_slot{ &app, lang, repo, n = s.n, discard = 0 }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = scroll }
+        ui::end{ &ui, scope = frame }
+        ui::end{ &ui, scope = label }
+    }
+}
