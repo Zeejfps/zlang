@@ -1,0 +1,69 @@
+// Renaming a thread (DESIGN.md §11): its `renamed` event gives its title, kept through a restart
+// and over its first message's line; a title that isn't one line of 1 to proto::TITLE_MOST bytes
+// is refused, and one as it was makes no event.
+
+use std::{Fs, Mem, Test, Threads, fs, heap, list, sync, utf8}
+
+namespace rename_tests {
+    #test
+    fn a_rename_titles_the_thread_through_a_restart { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let data = try slot_tests::path_in{ &t, b = &db, name = "rename_data" }
+        slot_tests::remove_tree{ &fs, &mem, dir = data }
+        defer slot_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut tb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &tb, text = @fmt("{}/threads/3", data) }
+        let dir = utf8::view{ b = tb }.bytes
+        try client::make_dirs{ &fs, dir }
+        let mut mb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &mb, text = @fmt("{}/meta.json", dir) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = mb }.bytes, bytes = "{\"id\":3,\"project\":0,\"agent\":\"claude\",\"cwd\":\"C:/work\",\"mode\":\"ask\"}\n" }
+        // Renamed before its first message: the message doesn't title it.
+        let log: []u8 =
+            \\{"n":1,"time":1,"event":{"type":"renamed","title":"Fix the build"}}
+            \\{"n":2,"time":2,"agent":1,"event":{"type":"user_text","text":"hi\nthere"}}
+            \\
+        let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &lb, text = @fmt("{}/events.jsonl", dir) }
+        _ = try fs::write_all{ &fs, path = utf8::view{ b = lb }.bytes, bytes = log }
+
+        {
+            let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+            defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+            try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+            try sync::with{ guarded = &hub, run = rename{ &t, &fs, &mem, _ } }
+        }
+        // Loaded again, the last rename titles it.
+        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        try sync::with{ guarded = &hub, run = check_title{ &t, title = "Tidy the docs", count = null, _ } }
+    }
+
+    fn rename { mut t: Test, mut value: hub::Hub, mut fs: Fs, mut mem: Mem } -> ! {
+        // Loading may add events of its own (the old thread's agent, its message that didn't run).
+        let th = hub::find{ value, id = 3 } ifnull { return hub::no_thread{ id = 3 } }
+        let loaded = log::count{ lines = th.lines }
+        try check_title{ &t, value, title = "Fix the build", count = loaded }
+        @expect(&t, hub::rename_thread{ &value, &fs, &mem, thread = 3, title = "", time = 3 } is hub::bad_setting)
+        @expect(&t, hub::rename_thread{ &value, &fs, &mem, thread = 3, title = "two\nlines", time = 3 } is hub::bad_setting)
+        let long: [121]u8 = ['a'; 121]
+        @expect(&t, hub::rename_thread{ &value, &fs, &mem, thread = 3, title = long[..], time = 3 } is hub::bad_setting)
+        @expect(&t, hub::rename_thread{ &value, &fs, &mem, thread = 4, title = "x", time = 3 } is hub::no_thread)
+        // As it was: no event.
+        try hub::rename_thread{ &value, &fs, &mem, thread = 3, title = "Fix the build", time = 3 }
+        try check_title{ &t, value, title = "Fix the build", count = loaded }
+        let version = value.threads_version
+        try hub::rename_thread{ &value, &fs, &mem, thread = 3, title = "Tidy the docs", time = 3 }
+        try check_title{ &t, value, title = "Tidy the docs", count = loaded + 1 }
+        @expect(&t, value.threads_version != version)
+    }
+
+    // The thread's title, and how many events it has (null: not checked).
+    fn check_title { mut t: Test, value: hub::Hub, title: []u8, count: ?u64 } -> ! {
+        let th = hub::find{ value, id = 3 } ifnull { return hub::no_thread{ id = 3 } }
+        @expect(&t, list::items{ list = th.title } == title)
+        if let n = count { @expect(&t, log::count{ lines = th.lines } == n) }
+    }
+}

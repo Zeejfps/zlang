@@ -488,7 +488,7 @@ namespace desk {
         app.dirty = true
     }
 
-    // The menu of a row (app.tree_menu): a thread's Archive… or Unarchive (pool.ctx); a server's
+    // The menu of a row (app.tree_menu): a thread's Rename… (rename.ctx) and Archive… or Unarchive (pool.ctx); a server's
     // own items (servers.ctx); a project's New thread, Todos, Roles (each that project's panel,
     // brought forward), Project settings… and Copy path; then for a server's or a project's
     // Fold all, Unfold all and Fold others. `opened`: a row opened it this frame.
@@ -500,6 +500,7 @@ namespace desk {
             if r.kind == TreeKind::thread {
                 if has_link{ app, server = r.server } {
                     let th = list::items{ list = get_client{ app, server = r.server }.threads }[r.thread]
+                    add_rename_item{ &ui, &app, server = r.server, th }
                     add_archive_item{ &ui, &app, &mailbox, &mem, server = r.server, th }
                 }
                 ui::end{ &ui, scope = menu }

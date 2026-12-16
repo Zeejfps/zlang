@@ -244,12 +244,12 @@ namespace client {
     // base branch (`base`, if `has_base`), its agent's program (null: its role's) and role (`role`
     // its id, 0 for none; `new_role` a new role's description, if `new_role_len` isn't 0); the
     // device to revoke.
-    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role, picture, list_files, pair_code }
-    const ASKED_COUNT: usize = 29
+    enum Asked: u8 { add_project, new_thread, send, stop, archive, unarchive, get_settings, set_settings, remove_slot, changes, file_diff, revert, answer, set_mode, remove_message, devices, revoke, add_agent, remove_agent, change_agent, change_todos, save_role, restore_role, delete_role, copy_role, read_role, picture, list_files, pair_code, rename_thread }
+    const ASKED_COUNT: usize = 30
     struct Pending {
         request: u32, asked: Asked, project: u32 = 0, thread: u64 = 0, slot: u32 = 0, turn: u32 = 0, approval: u32 = 0, agent: ?proto::Agent = null, base: [256]u8 = [0; 256], base_len: usize = 0, has_base: bool = false, device: u32 = 0, role: u64 = 0, new_role: [1000]u8 = [0; 1000], new_role_len: usize = 0, tag: u64 = 0,
         // A new thread's agent's mode, model, effort and name (null and empty: the request leaves
-        // them out), kept through a question as the rest is. A model or an effort asked for as
+        // them out), kept through a question as the rest is; a rename_thread's title, in `name`. A model or an effort asked for as
         // empty (`has_model`, `has_effort`: the program's own) is said so, never left out, which
         // would let the server fill it from a saved role.
         mode: ?proto::Mode = null, model: [100]u8 = [0; 100], model_len: usize = 0, has_model: bool = false, effort: [100]u8 = [0; 100], effort_len: usize = 0, has_effort: bool = false, name: [200]u8 = [0; 200], name_len: usize = 0,
@@ -1070,6 +1070,7 @@ namespace client {
                         change_todos => " (changing a todo list)",
                         save_role => " (saving a role)", restore_role => " (restoring a role)", delete_role => " (deleting a role)", copy_role => " (copying a role)", read_role => " (reading a role)",
                         picture => " (fetching a picture)", list_files => " (listing the slot's files)", pair_code => " (making a pairing code)",
+                        rename_thread => " (renaming a thread)",
                     } }
                     if asked == Asked::read_role and client.role_read.request == request { client.role_read.changes = client.role_read.changes +% 1 }
                 } else {
@@ -3029,6 +3030,16 @@ namespace client {
     fn ask_change_agent { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, agent: u32, kind: ?proto::Agent, model: ?[]u8, effort: ?[]u8, name: ?[]u8 } -> ! {
         let request = try take_pending_request{ &client, pending = Pending{ request = 0, asked = Asked::change_agent, thread, .. } }
         try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::change_agent{ request, thread, agent, kind, model, effort, name } }
+    }
+
+    // Renames the thread: `title` its title from now on (one line of 1 to proto::TITLE_MOST
+    // bytes, or the server refuses it).
+    fn ask_rename_thread { mut client: Client, mut mailbox: sync::Guarded(Mailbox), mut mem: Mem, thread: u64, title: []u8 } -> ! {
+        let mut pending = Pending{ request = 0, asked = Asked::rename_thread, thread, .. }
+        pending.name_len = @min(title.len, pending.name.len)
+        slice::copy(u8){ dst = pending.name[..pending.name_len], src = title[..pending.name_len] }
+        let request = try take_pending_request{ &client, pending }
+        try queue{ &mailbox, &mem, link = client.link, message = proto::ToServer::rename_thread{ request, thread, title } }
     }
 
     // The agent the last add_agent added, once.

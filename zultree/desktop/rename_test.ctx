@@ -1,0 +1,80 @@
+// A thread's Rename… (rename.ctx): from its menu in Threads, the dialog holds its title with the
+// keys in the field; Save is off while the title is empty; Enter asks the server to rename it,
+// which the demo's server does. The data is demo.ctx's.
+
+use std::{Mem, Test, Threads, heap, list, sync}
+
+namespace rename_tests {
+    struct Frame { ui: ui::Ui, d: ui_test::Driver }
+
+    fn step { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show_all{ &app, &mailbox, &mem, _ } } }
+    }
+
+    fn show_all { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
+        desk::show_threads_panel{ &ui, &app, &mailbox, &mem, followed = desk::find_followed_thread{ app } }
+        desk::show_rename_thread{ &ui, &app, &mailbox, &mem }
+    }
+
+    fn click { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8, button: u8 } -> bool {
+        let n = find_labeled{ ui = f.ui, label } ifnull { return false }
+        _ = ui_test::move_pointer{ ui = &f.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &f.ui, button, down = true, clicks = 1 }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &f.ui, button, down = false, clicks = 1 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        return true
+    }
+
+    fn is_enabled { ui: ui::Ui, label: []u8 } -> bool {
+        let n = find_labeled{ ui, label } ifnull { return false }
+        return (n.flags & ui::NODE_DISABLED) == 0
+    }
+
+    fn get_title { app: desk::App, thread: u64 } -> []u8 from app {
+        for t in list::items{ list = desk::get_client{ app, server = 0 }.threads } { if t.id == thread { return list::items{ list = t.title } } }
+        return ""
+    }
+
+    #test
+    fn renames_a_thread_from_its_menu { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_test_app{ heap = &h }
+        app.now = 10 * desk::DAY_MS
+        try desk::add_demo_data{ &app, servers = 1, down = false }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let ui = try make_transcript_ui{ heap = &h }
+        let mut f = Frame{ ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
+        step{ &f, &app, &mailbox, &mem, count = 3 }
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "std: json reader", button = 1 })
+        @require(&t, click{ &f, &app, &mailbox, &mem, label = "rename item", button = 0 })
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, app.thread_rename.open and app.thread_rename.thread == desk::ThreadRef{ id = 9, .. })
+        let held: []u8 = app.thread_rename.title[..app.thread_rename.title_len]
+        @expect(&t, held == "std: json reader")
+        let field = find_labeled{ ui = f.ui, label = "thread title" } ifnull { return missing_node }
+        @expect(&t, (field.flags & ui::NODE_FOCUSED) != 0)
+        // Emptied: Save is off, and Enter does nothing.
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::a, mods = ui::MOD_CTRL }
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::backspace, mods = 0 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, app.thread_rename.title_len == 0 and not is_enabled{ ui = f.ui, label = "save" })
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::enter, mods = 0 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, app.thread_rename.open)
+        // A title typed, Enter: the request goes, the dialog closes, the demo's server renames it.
+        _ = ui_test::type_text{ ui = &f.ui, text = "JSON reader rewrite" }
+        step{ &f, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::tap_key{ ui = &f.ui, key = ui::Key::enter, mods = 0 }
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, not app.thread_rename.open)
+        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @expect(&t, sent == "{\"type\":\"rename_thread\",\"request\":1,\"thread\":9,\"title\":\"JSON reader rewrite\"}\n")
+        for _ in 0..desk::DIALOG_DEMO_FRAMES { try desk::answer_demo_manage{ &app } }
+        @expect(&t, get_title{ app, thread = 9 } == "JSON reader rewrite")
+        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, find_labeled{ ui = f.ui, label = "JSON reader rewrite" } != null)
+        @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
+    }
+}

@@ -247,7 +247,7 @@ namespace desk {
             env = DEMO_ENV[..], claude = "", codex = "C:/tools/codex-0.170/codex.exe", branch = "", mode = proto::Mode::auto_edit, catch_up = 16000 }
     }
 
-    // Answers what the client asked about roles, archives and settings (above): a read at once,
+    // Answers what the client asked about roles, archives, renames and settings (above): a read at once,
     // a change after DIALOG_DEMO_FRAMES frames.
     fn answer_demo_manage { mut app: App } -> ! {
         let c = find_client{ &app, server = 0 }
@@ -255,7 +255,7 @@ namespace desk {
         let mut change: ?client::Pending = null
         for p in list::items{ list = c.pending } {
             if (p.asked == client::Asked::read_role or p.asked == client::Asked::get_settings) and read == null { read = p }
-            let changes = p.asked == client::Asked::archive or p.asked == client::Asked::unarchive or p.asked == client::Asked::set_settings or p.asked == client::Asked::remove_slot
+            let changes = p.asked == client::Asked::archive or p.asked == client::Asked::unarchive or p.asked == client::Asked::set_settings or p.asked == client::Asked::remove_slot or p.asked == client::Asked::rename_thread
                 or p.asked == client::Asked::save_role or p.asked == client::Asked::restore_role or p.asked == client::Asked::delete_role or p.asked == client::Asked::copy_role
             if changes and change == null { change = p }
         }
@@ -288,6 +288,15 @@ namespace desk {
                 try reply_demo{ &app, request = p.request, error = null, made = null }
             }
             save_role | restore_role | delete_role | copy_role => { try answer_demo_role_change{ &app, p } }
+            rename_thread => {
+                for &t in list::items{ list = c.threads } {
+                    if t.id != p.thread { continue }
+                    list::clear{ list = &t.title }
+                    for b in p.name[..p.name_len] { try list::push{ list = &t.title, item = b } }
+                }
+                c.listings = c.listings + 1
+                try reply_demo{ &app, request = p.request, error = null, made = null }
+            }
             else => { try reply_demo{ &app, request = p.request, error = null, made = null } }
         }
     }

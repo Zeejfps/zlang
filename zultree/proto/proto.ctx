@@ -44,7 +44,8 @@ namespace proto {
     // the device's nonce, which both proofs cover (proof.ctx). 22: Claude's models come from the
     // server too, and an agent's models name the model it runs unless told (models' `default`).
     // 23: an approval the agent's mode doesn't ask for is allowed by the server (answer `mode`).
-    const VERSION: u32 = 23
+    // 24: a thread can be renamed (rename_thread, the `renamed` event).
+    const VERSION: u32 = 24
 
     // A message's pictures (DESIGN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -77,6 +78,9 @@ namespace proto {
         }
         return null
     }
+
+    // The most bytes of a thread's title: its first message's first line cut there, or a rename.
+    const TITLE_MOST: usize = 120
 
     // The most files a `checkpoint` event or a `changes` answer lists; the most bytes of a file's
     // diff a `file_diff` answer holds (a page); and the most bytes of a file's diff the server
@@ -117,6 +121,9 @@ namespace proto {
         // Unarchives the thread: a slot again (its old one if free), its work put back. `more` as
         // new_thread's.
         unarchive{ request: u32, thread: u64, more: bool },
+        // Renames the thread: its title from now on, one line of 1 to TITLE_MOST bytes (a title
+        // as it was is no change, and no event). Its `renamed` event says so.
+        rename_thread{ request: u32, thread: u64, title: []u8 },
         // Asks for the project's settings: answered `settings`, or a `reply` with an error.
         get_settings{ request: u32, project: u32 },
         // Changes the project's settings, all of them.
@@ -643,6 +650,9 @@ namespace proto {
         archived{ slot: []u8, files: u32, head: []u8, detached: bool },
         // The thread was unarchived into the slot `slot`; `restored`: its saved work went back.
         unarchived{ slot: []u8, restored: bool },
+        // The thread was renamed (rename_thread): its title from now on, which its first message
+        // no longer gives it.
+        renamed{ title: []u8 },
         // A turn's checkpoint (DESIGN.md §4.8): the slot's files as turn `turn` left them, saved as
         // the commit `commit` at refs/agent-ckpt/<thread>/<turn>, and the files the turn changed
         // since `base`, the checkpoint before it (the first FILES_MOST of them; `count` in all).

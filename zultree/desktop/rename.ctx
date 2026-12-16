@@ -1,0 +1,71 @@
+// Rename… (DESIGN.md §11): a thread's menu item, in Threads and on its tab, and its dialog, of
+// form.ctx's kind and one size in every state: the title, Cancel and Save (Enter). The server
+// keeps the title, so every client shows it; it is one line of 1 to proto::TITLE_MOST bytes,
+// which the field's room holds it to, and its filter to no control characters. Save is off while the title is empty or the server can't
+// be reached.
+
+use std::{list, sync, Mem}
+
+namespace desk {
+    // The Rename dialog: whether it is open, the thread it renames, its field, and whether the
+    // field is to take the keys.
+    struct ThreadRename {
+        open: bool = false, thread: ThreadRef = ThreadRef{ .. }, focus: bool = false,
+        title: [proto::TITLE_MOST]u8 = [0; proto::TITLE_MOST], title_len: usize = 0,
+    }
+
+    // A thread's menu item: Rename…, which opens the dialog with its title as it is.
+    fn add_rename_item { mut ui: ui::Ui, mut app: App, server: u32, th: client::Thread } {
+        if ui::add_menu_item{ &ui, label = tr::thread_menu_rename{ lang = ui.lang }, opts = ui::Opts{ id = "rename item", icon = ui::lucide::pencil, enabled = has_link{ app, server }, .. } } {
+            app.thread_rename.thread = ThreadRef{ server, id = th.id }
+            app.thread_rename.title_len = copy_into{ into = app.thread_rename.title[..], text = list::items{ list = th.title } }
+            app.thread_rename.open = true
+            app.thread_rename.focus = true
+        }
+    }
+
+    fn show_rename_thread { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+        if not app.thread_rename.open { return }
+        let lang = ui.lang
+        let thread = app.thread_rename.thread
+        if find_thread{ app, thread } == null {
+            app.thread_rename.open = false
+            return
+        }
+        let d = ui::begin_dialog{ &ui, title = tr::rename_thread_title{ lang }, open = &app.thread_rename.open, opts = ui::Opts{ id = "rename thread", box = get_dialog_box{ width = 480.0 }, .. } }
+        if d.open {
+            let field = begin_field{ &ui, label = tr::rename_thread_label{ lang }, width = ui::GROW }
+            if app.thread_rename.focus {
+                ui::set_focus{ &ui, id = ui::make_id{ ui, name = "thread title" } }
+                app.thread_rename.focus = false
+            }
+            let mut text = ui::TextBuf{ bytes = app.thread_rename.title[..], len = app.thread_rename.title_len }
+            let entered = ui::add_text_field{ &ui, label = "thread title", text = &text, rules = ui::TextRules{ filter = is_title_char, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            ui::end{ &ui, scope = field }
+            app.thread_rename.title_len = text.len
+            let title = trim{ text = app.thread_rename.title[..app.thread_rename.title_len] }
+            let linked = has_link{ app, server = thread.server }
+            add_form_status{ &ui, id = "rename thread status", text = if title.len == 0 { tr::rename_thread_empty{ lang } } else { tr::rename_thread_hint{ lang } }, tone = Tone::hint, lines = 2 }
+            let go_labels: [1][]u8 = [tr::button_save{ lang }]
+            let width = measure_form_button{ &ui, labels = go_labels[..] }
+            let cancel_labels: [1][]u8 = [tr::button_cancel{ lang }]
+            let cancel_width = measure_form_button{ &ui, labels = cancel_labels[..] }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, width = cancel_width } { app.thread_rename.open = false }
+            let ready = title.len > 0 and linked
+            let save = add_go_button{ &ui, label = go_labels[0], id = "save", width, enabled = ready }
+            ui::end{ &ui, scope = buttons }
+            if (save or entered) and ready {
+                client::ask_rename_thread{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, title } iferr {}
+                app.thread_rename.open = false
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Whether a title takes the character `c`: none of the control characters (a line break
+    // among them), which the server refuses in a title.
+    fn is_title_char { c: u32 } -> bool {
+        return c >= 32 and c != 127 and not (c >= 0x80 and c < 0xA0)
+    }
+}
