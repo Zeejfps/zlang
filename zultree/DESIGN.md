@@ -1010,7 +1010,7 @@ Every agent has a mode, and the mode can change at any time:
   again keeps nothing of another server's), and each again when it changes. It follows each project's todo list (`subscribe_todos`, §4.4), and is sent each
   project's roles (§4.3, protocol 11).
 - Messages that change things (new thread, add, change or take out an agent, send message, answer
-  approval, stop, archive, revert, change mode, change a todo list, change a role) get a reply saying whether they
+  approval, stop, archive, rename a thread, revert, change mode, change a todo list, change a role) get a reply saying whether they
   worked. A message to an agent, its Stop and its mode name it by its number.
 - A reply can carry a question (a pool that is full, a slot with changes to throw away, a revert).
   The client asks the user, and sends the request again with the answer.
@@ -1292,7 +1292,7 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
   tab back to where it was last docked; dragged by its title bar over a window it docks as a tab
   does, all its tabs together. The tab menu: Close, Close others in this group, Close tabs to the
   right, Split right, Split down, Open in a new window, Dock back (in a floating window), then the
-  app's Show in Threads and Archive… (thread tabs only). The group's ⋮: Close every tab in this
+  app's Show in Threads, Rename… and Archive… (thread tabs only). The group's ⋮: Close every tab in this
   group, Split right and Split down (of the tab shown), and Open in a new window and Dock back for
   the group as a whole (ui's `float_dock_group`, `return_dock_group`). The View menu: Threads,
   Changes and Todos as checks with Ctrl+1 to 3 (Roles, with Ctrl+4, since M8 step 7), then the
@@ -1473,6 +1473,11 @@ M9 builds this (steps 2 to 4), on std's TLS (ctxlang/docs/todo/net.md, TLS).
     that turn ends; a stop refused says why and Stop is on again; Archiving… with its steps in
     words; a refusal.
     One size in every state; Archive is Enter.
+  - **Rename…** (a thread's menu in Threads and on its tab, above Archive…, its item's id
+    `rename item`; `desktop/rename.ctx`): the title in a field with the keys, no control
+    characters, at most 120 bytes; the status line says the title is kept on the server, so
+    every device shows it ("A thread needs a title." while empty); Cancel and Save (Enter), Save
+    off while the title is empty or the server can't be reached. One size in every state.
   - **An archived thread's tab:** where the composer was, a foot of one height: "Archived at Dec 3,
     14:29. The branch agent/2 and the transcript stay; 3 uncommitted files are kept in
     refs/agent-stash/2. Unarchive to send messages: it takes C:/dev/zlang-pool/3 again if that
@@ -2632,7 +2637,9 @@ in `zultree/fixtures/`.
 
 ## 11. Defaults
 
-- A thread's title is the first line of its first message. It can be renamed.
+- A thread's title is the first line of its first message. It can be renamed (`rename_thread`,
+  protocol 24): one line of 1 to 120 bytes with no control characters, kept as the thread's
+  `renamed` event, so it holds through a restart and a first message after it doesn't change it.
 - Notifications only appear when none of the app's windows is focused.
 - Stopping the server stops running turns and marks them interrupted, within 5 seconds (2 when the
   system asks) and the time to read what the agents wrote.

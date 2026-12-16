@@ -212,15 +212,12 @@ namespace hub {
         reverts: list::List(ckpt::Revert, heap::Heap),  // its reverts, as their events said: what an undo puts back
         began: list::List(u8, heap::Heap),      // the branch its branch was made from, or its commit (empty: not known; meta.json's `branch`)
         waiting: list::List(Waiting, heap::Heap),   // your messages whose turns haven't started and that weren't removed, oldest first
-        title: list::List(u8, heap::Heap),      // the first line of its first message, at most TITLE_MOST bytes
+        title: list::List(u8, heap::Heap),      // its last rename's title, else the first line of its first message, at most proto::TITLE_MOST bytes
         last_time: u64,                         // its last event's time
         approvals: list::List(approval::Pending, heap::Heap),  // its approvals waiting for an answer, oldest first (approval.ctx)
         rules: list::List(approval::Rule, heap::Heap),         // what its agents' allows for this agent allow
         last_approval: u32,                     // its last approval's number
     }
-
-    // A title's most bytes.
-    const TITLE_MOST: usize = 120
 
     // A thread a connection follows, and the number of the last of its events it was sent.
     struct Sub { thread: u64, sent: u64 }
@@ -325,7 +322,7 @@ namespace hub {
     }
 
     // What check_settings refused.
-    enum Setting: u8 { model, effort, name }
+    enum Setting: u8 { model, effort, name, title }
 
     // The role an agent is added with (DESIGN.md §4.3, role.ctx): a saved role's id, the version
     // it gets and its name then (id 0: none), or a new role's description to research (empty:
@@ -354,6 +351,7 @@ namespace hub {
             model => "a model is at most 100 letters, digits and . _ : / [ ] -",
             effort => "an effort is at most 100 letters, digits and . _ : / [ ] -",
             name => "a name is at most 200 bytes, with no control characters",
+            title => "a title is 1 to 120 bytes on one line, with no control characters",
         }
     }
 
@@ -758,6 +756,10 @@ namespace hub {
                 t.archived = false
                 return true
             }
+            renamed{ title } => {
+                try set_bytes{ list = &t.title, bytes = title }
+                return true
+            }
             turn_ended{ turn } => {
                 // A thread in another's slot takes no checkpoints: the slot's are that thread's.
                 if t.project != 0 and not t.archived and t.host == 0 {
@@ -926,13 +928,13 @@ namespace hub {
         for &a in list::items{ list = t.agents } { if a.run == Run::running { a.link.closing = true } }
     }
 
-    // A title from a message: its first line, at most TITLE_MOST bytes, ended where a character
+    // A title from a message: its first line, at most proto::TITLE_MOST bytes, ended where a character
     // starts.
     fn first_line { text: []u8 } -> []u8 from text {
         let mut n: usize = 0
         while n < text.len and text[n] != '\n' and text[n] != '\r' { n = n + 1 }
-        if n > TITLE_MOST {
-            n = TITLE_MOST
+        if n > proto::TITLE_MOST {
+            n = proto::TITLE_MOST
             while n > 0 and not utf8::is_boundary{ s = utf8::of{ chars = text }, i = n } { n = n - 1 }
         }
         return text[..n]
@@ -1211,6 +1213,17 @@ namespace hub {
         let r = m.len + e.len + k.len
         let role: ?[]u8 = if role_id != null { all[r..] } else { null }
         _ = try record{ &value, &fs, &mem, thread, agent, time, event = proto::Event::agent_changed{ agent = program, model = all[..m.len], effort = all[m.len..m.len + e.len], name = all[m.len + e.len..r], fresh = switch, role, role_id, role_version } }
+    }
+
+    // Renames the thread (DESIGN.md §11): its `renamed` event, its title from then on. A title is
+    // 1 to proto::TITLE_MOST bytes on one line, with no control characters (bad_setting
+    // otherwise); one as it was is no event. An archived thread may be renamed too.
+    fn rename_thread { mut value: Hub, mut fs: Fs, mut mem: Mem, thread: u64, title: []u8, time: u64 } -> ! {
+        if title.len == 0 or title.len > proto::TITLE_MOST { return bad_setting{ what = Setting::title } }
+        for c in title { if c < 32 or c == 127 { return bad_setting{ what = Setting::title } } }
+        let t = find{ value, id = thread } ifnull { return no_thread{ id = thread } }
+        if title == list::items{ list = t.title } { return }
+        _ = try record{ &value, &fs, &mem, thread, agent = null, time, event = proto::Event::renamed{ title } }
     }
 
     // Drops the messages waiting for the thread's agent `agent`.

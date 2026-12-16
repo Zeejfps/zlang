@@ -535,6 +535,13 @@ namespace conn {
                     err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
+            rename_thread{ request, thread, title } => {
+                let time = agent::read_time{ &clock }
+                match sync::with{ guarded = &hub, run = hub::rename_thread{ &fs, &mem, thread, title, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                }
+            }
             subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
             stop{ request, thread, agent = number, turn } => {
                 let time = agent::read_time{ &clock }

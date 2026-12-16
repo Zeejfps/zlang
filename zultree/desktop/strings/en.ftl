@@ -1109,6 +1109,10 @@ rename-server-hint = The name this app shows for it, kept in this app's settings
 remove-server-title-of = Remove { $server } from this app
 remove-server-text = Forget { $server } here? Its threads go on running on it; this app stops connecting to it and forgets its token. Pairing again brings it back.
 remove-server-go = Remove
+rename-thread-title = Rename thread
+rename-thread-label = Title
+rename-thread-hint = The title the thread is listed by, kept on its server, so every device shows it.
+rename-thread-empty = A thread needs a title.
 rename-agent-title = Rename agent
 rename-agent-empty = Empty: the agent is named by its program and its number.
 remove-agent-title = Take out of the thread
@@ -1235,6 +1239,7 @@ notice-approval = { $count ->
 
 ## Archive and unarchive (DESIGN.md §4.8).
 # A thread's menu, in Threads and on its tab.
+thread-menu-rename = Rename…
 thread-menu-archive = Archive…
 thread-menu-unarchive = Unarchive
 # A project's archived threads, at the bottom of its threads in Threads.
