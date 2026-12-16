@@ -1,0 +1,239 @@
+// zultree2's desktop app (zultree2/PLAN.md, milestone 1), the application without its host: ui/core
+// and ui/widgets over the store (zultree2/store). main.ctx is the host around it: the windows, the
+// fonts, the store's folder.
+//
+// Every panel is a tab of a dock (ui/widgets/dock.ctx), whose layout is `app.layout` (layouts.ctx
+// has the rules): Units, and a tab for each open unit. The main window is the menu bar and the
+// dock's root 0; each floating window is a root of the same layout (ui_desk's docks open and close
+// them). units.ctx draws Units, unit_tab.ctx a unit's tab.
+//
+// Keys: each command's is in COMMAND_KEYS (Ctrl+1 Units, Ctrl+Q quit): the main window's menu
+// items carry them, and a floating window, which has no menu bar, takes the same strokes itself;
+// the dock takes Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W in the window that has the keyboard.
+
+use std::{heap}
+
+namespace zultree2 {
+    // The app: the store, the layout, what was focused last, a tab to focus in its window's next
+    // frame (0: none) and the root whose window the host brings forward (`raise`); the wall clock
+    // at the turn (unix seconds); the Units panel; `changes`, counted up by every change a window's
+    // frame makes that the other windows draw again for; whether to quit.
+    struct App {
+        heap: *mut heap::Heap,
+        store: store::Store,
+        layout: ui::DockLayout,
+        focus: Focus = Focus{ .. },
+        want: u64 = 0,
+        raise: ?u8 = null,
+        now: u64 = 0,
+        units: UnitsPanel,
+        changes: u64 = 0,
+        quit: bool = false,
+    }
+
+    fn make_app { heap: *mut heap::Heap, store: store::Store } -> App {
+        return App{ heap, store, layout = make_default_layout{}, units = make_units_panel{ heap }, .. }
+    }
+
+    // What a window's frame may change that the other windows draw again for, as it was before it.
+    struct Mark { layout: ui::DockLayout, focus: Focus, changes: u64 }
+
+    fn mark_app { app: App } -> Mark { return Mark{ layout = app.layout, focus = app.focus, changes = app.changes } }
+
+    fn has_changed { app: App, mark: Mark } -> bool {
+        return app.layout != mark.layout or app.focus != mark.focus or app.changes != mark.changes
+    }
+
+    // ---- opening units
+
+    // The unit whose tab is followed (null: none).
+    fn find_followed_unit { app: App } -> ?u64 {
+        return get_tab_unit{ tab = find_followed_tab{ layout = app.layout, focus = app.focus } }
+    }
+
+    // Brings `unit`'s tab to the front, or opens it (layouts.ctx, open_tab), focused in its
+    // window's next frame, that window brought forward with the keyboard.
+    fn show_unit { mut app: App, unit: u64 } {
+        if store::find_unit{ store = app.store, unit } == null { return }
+        let tab = get_unit_tab{ unit }
+        let group = open_tab{ layout = &app.layout, focus = app.focus, tab } ifnull { return }
+        app.want = tab
+        app.focus.tab = tab
+        app.raise = ui::find_dock_root{ layout = app.layout, node = group }
+        app.changes = app.changes + 1
+    }
+
+    // Shows panel `tab` wherever it is, or where it was when hidden, and focuses it, its window
+    // brought forward with the keyboard.
+    fn focus_panel { mut app: App, tab: u64 } {
+        let g = show_panel{ layout = &app.layout, tab } ifnull { return }
+        app.want = tab
+        app.raise = ui::find_dock_root{ layout = app.layout, node = g }
+        app.changes = app.changes + 1
+    }
+
+    // The unit tabs of units no longer in the store closed. Whether any was.
+    fn close_gone_units { mut app: App } -> bool {
+        return close_gone_tabs{ layout = &app.layout, keep = keeps_tab{ store = app.store, _ } }
+    }
+
+    fn keeps_tab { store: store::Store, tab: u64 } -> bool {
+        let unit = get_tab_unit{ tab } ifnull { return true }
+        return store::find_unit{ store, unit } != null
+    }
+
+    // ---- commands
+
+    enum Command: u8 { quit, units }
+
+    struct CommandKey { command: Command, shortcut: ui::Shortcut }
+
+    const COMMAND_KEYS: [2]CommandKey = [
+        CommandKey{ command = Command::quit, shortcut = ui::Shortcut{ key = ui::Key::q, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::units, shortcut = ui::Shortcut{ key = ui::Key::digit_1, mods = ui::MOD_CTRL } },
+    ]
+
+    fn get_command_key { command: Command } -> ui::Shortcut {
+        for k in COMMAND_KEYS { if k.command == command { return k.shortcut } }
+        return ui::Shortcut{ .. }
+    }
+
+    fn do_command { mut app: App, command: Command } {
+        match command {
+            quit => { app.quit = true }
+            units => { focus_panel{ &app, tab = TAB_UNITS } }
+        }
+    }
+
+    // ---- a window
+
+    // Window `root`'s interface: the main window's (root 0) menu bar and dock, or a floating
+    // window's dock. `windows`: what the docks of the windows share; `active`: the window has the
+    // keyboard.
+    fn show_window { mut ui: ui::Ui, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
+        let t = ui.theme
+        if root == 0 { _ = close_gone_units{ &app } }
+        let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
+        if root == 0 {
+            show_menu_bar{ &ui, &app }
+        } else {
+            take_keys{ &ui, &app }
+        }
+        show_dock{ &ui, &app, root, windows, active }
+        ui::end{ &ui, scope = screen }
+    }
+
+    // The part of a split's room the unit group keeps at least, however narrow the window.
+    const CENTRE_SHARE: f32 = 0.45
+
+    // The dock of `root`: every tab's header, the panels, the empty unit group; the focus noted
+    // after it (a press in a group, or the keys in a strip of the window that has them).
+    fn show_dock { mut ui: ui::Ui, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.layout, root, opts = ui::DockOpts{
+            windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, least = ui::DockLeast{ w = 200.0, h = 120.0, share = CENTRE_SHARE }, ..
+        } }
+        if app.want != 0 {
+            if ui::focus_dock_tab{ &ui, &dock, tab = app.want } { app.want = 0 }
+        }
+        let followed = find_followed_unit{ app }
+        while ui::next_dock{ &ui, &dock } {
+            match dock.step {
+                tab{ id } => {
+                    if let unit = get_tab_unit{ tab = id } {
+                        let label = if let u = store::find_unit{ store = app.store, unit } { get_unit_title{ u, lang } } else { tr::unit_gone{ lang } }
+                        ui::set_dock_tab{ &ui, &dock, label, dot = t.text_disabled, closable = true }
+                    } else {
+                        ui::set_dock_tab{ &ui, &dock, label = tr::tab_units{ lang }, dot = null, closable = true }
+                        ui::keep_dock_tab_hidden{ &dock }
+                    }
+                }
+                panel{ id } => {
+                    if let unit = get_tab_unit{ tab = id } {
+                        show_unit_tab{ &ui, &app, unit }
+                    } else {
+                        show_units_panel{ &ui, &app, followed }
+                    }
+                }
+                empty{ group } => { show_empty_group{ &ui } }
+                none => {}
+            }
+        }
+        ui::end{ &ui, scope = dock.scope }
+        if dock.changed {
+            settle_unit_groups{ layout = &app.layout }
+            app.changes = app.changes + 1
+        }
+        _ = note_focus{ focus = &app.focus, layout = app.layout, root, focused = pick_focused_group{ pressed = dock.pressed, keyed = dock.keyed, active } }
+    }
+
+    // The group a dock walk focused: a press in it, else the strip the keys are in, but only in
+    // the window that has the keyboard.
+    fn pick_focused_group { pressed: u8, keyed: u8, active: bool } -> u8 {
+        if pressed != ui::DOCK_NONE { return pressed }
+        return if active { keyed } else { ui::DOCK_NONE }
+    }
+
+    // A unit's title, or "Untitled" for none.
+    fn get_unit_title { u: store::Unit, lang: l10n::Lang } -> []u8 from u {
+        if u.title.len == 0 { return tr::unit_untitled{ lang } }
+        return u.title
+    }
+
+    // The unit group with no tab: "No unit open", and where to pick one.
+    fn show_empty_group { mut ui: ui::Ui } {
+        let t = ui.theme
+        let lang = ui.lang
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 6.0, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
+        ui::add_text{ &ui, text = tr::group_no_unit{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = tr::group_no_unit_hint{ lang }, style = ui::TextStyle{ color = t.text_disabled, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = col }
+    }
+
+    // ---- the menu bar
+
+    fn add_command_item { mut ui: ui::Ui, mut app: App, label: []u8, icon: ?ui::Icon, command: Command } {
+        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ shortcut = get_command_key{ command }, icon, .. } } { do_command{ &app, command } }
+    }
+
+    fn show_menu_bar { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        let opts = ui::Opts{ .. }
+        let bar = ui::begin_menu_bar{ &ui, opts }
+        {
+            let file = ui::begin_menu{ &ui, label = tr::menu_file{ lang }, opts }
+            if file.open { add_command_item{ &ui, &app, label = tr::menu_quit{ lang }, icon = ui::lucide::log_out, command = Command::quit } }
+            ui::end{ &ui, scope = file }
+        }
+        {
+            let view = ui::begin_menu{ &ui, label = tr::menu_view{ lang }, opts }
+            if view.open {
+                let mut shown = has_panel{ layout = app.layout, tab = TAB_UNITS }
+                if ui::add_menu_check{ &ui, label = tr::tab_units{ lang }, value = &shown, opts = ui::Opts{ shortcut = get_command_key{ command = Command::units }, .. } } { do_command{ &app, command = Command::units } }
+            }
+            ui::end{ &ui, scope = view }
+        }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // A floating window's keys: every command's (COMMAND_KEYS), which the main window's menus take
+    // there.
+    fn take_keys { mut ui: ui::Ui, mut app: App } {
+        let mut keys: [2]ui::Shortcut
+        for k at i in COMMAND_KEYS { keys[i] = k.shortcut }
+        while true {
+            let which = ui::take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }
+            do_command{ &app, command = COMMAND_KEYS[which].command }
+        }
+    }
+
+    // `text` without spaces, tabs and line breaks at either end.
+    fn trim { text: []u8 } -> []u8 from text {
+        let mut a: usize = 0
+        let mut b = text.len
+        while a < b and (text[a] == ' ' or text[a] == '\t' or text[a] == '\r' or text[a] == '\n') { a = a + 1 }
+        while b > a and (text[b - 1] == ' ' or text[b - 1] == '\t' or text[b - 1] == '\r' or text[b - 1] == '\n') { b = b - 1 }
+        return text[a..b]
+    }
+}

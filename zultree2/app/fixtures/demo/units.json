@@ -1,0 +1,20 @@
+{"version":1,"next_repo":4,"next_unit":15,
+ "repos":[
+  {"id":1,"name":"zlang","path":"G:/Dev/zlang","done_rule":"the PR is merged","active":1765896400},
+  {"id":2,"name":"kotor","path":"G:/Dev/kotor","done_rule":"","active":1765727200},
+  {"id":3,"name":"gitbench","path":"G:/Dev/gitbench","done_rule":"","active":1764172000}],
+ "units":[
+  {"id":1,"repo":1,"title":"Threading: general loans","description":"Loans of any place, not just locals, and &thread fn values, so std can offer tasks and a safe thread::spawn.\n\nSplit first: each child is one PR.","base_branch":"main","done":false,"created":1765000000},
+  {"id":2,"repo":1,"parent":1,"title":"loan checker","base_branch":"main","done":true,"created":1765000100},
+  {"id":3,"repo":1,"parent":1,"title":"&thread fn values","base_branch":"main","done":true,"created":1765000200},
+  {"id":4,"repo":1,"parent":1,"title":"std tasks","base_branch":"main","done":false,"created":1765000300},
+  {"id":5,"repo":1,"parent":1,"title":"safe thread::spawn","base_branch":"main","done":false,"created":1765000400},
+  {"id":6,"repo":1,"title":"heap: arena reset","base_branch":"main","done":false,"created":1765100000},
+  {"id":7,"repo":1,"parent":4,"title":"task groups","base_branch":"unit/std-tasks","done":false,"created":1765000500},
+  {"id":8,"repo":1,"title":"json_gen: optional fields","base_branch":"main","done":true,"created":1764000000},
+  {"id":9,"repo":2,"title":"dialog parser","description":"Read .dlg files into the dialog tree the conversation screen walks.","base_branch":"main","done":false,"created":1765200000},
+  {"id":10,"repo":2,"parent":9,"title":"reply conditions","base_branch":"main","done":true,"created":1765200100},
+  {"id":11,"repo":2,"parent":9,"title":"script hooks","base_branch":"unit/dialog-parser","done":false,"created":1765200200},
+  {"id":12,"repo":2,"title":"save game loader","base_branch":"main","done":true,"created":1764500000},
+  {"id":13,"repo":3,"title":"bench harness","base_branch":"main","done":false,"created":1764100000},
+  {"id":14,"repo":3,"title":"report charts","base_branch":"main","done":true,"created":1764150000}]}

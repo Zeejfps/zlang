@@ -1,0 +1,250 @@
+// zultree2, the desktop app (zultree2/PLAN.md): app.ctx, units.ctx and layouts.ctx are the
+// application; this file is its host's own part, on ui/desk's loop (ui_desk) with its floating dock
+// windows (ui/desk/dock.ctx): the store's folder, the fonts, the windows' palettes, languages and
+// the app's turns of a loop that draws only when an event came or the interface asked for a frame.
+//
+//   kotor/tools/ctxc run zultree2/app                       a window; close it to quit
+//   kotor/tools/ctxc run zultree2/app -- --headless --wait 2 --shot ui/out/zultree2.png
+//   kotor/tools/ctxc run zultree2/app -- --app-data DIR --now 1765900000 --headless --shot OUT.png
+//
+//   --app-data DIR       the app's own folder, where the store keeps units.json (default
+//                        %LOCALAPPDATA%\zultree2 on Windows, ~/.local/share/zultree2 elsewhere); it
+//                        and the folders on the way to it are made when they are not there.
+//                        zultree2/app/fixtures/demo holds a small store for pictures: copy it first,
+//                        since the app writes to the store it opens
+//   --now SECONDS        the time the app takes as now, unix seconds (default: the clock's), so a
+//                        picture of a fixed store shows the same Recent
+//   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
+//   --icons PATH         the icon font (default: Lucide's, ui/icons/lucide/lucide.ttf from the
+//                        repository's root; without one the marks are drawn as lines)
+//   --lang TAG           the language, a BCP 47 tag: en, en-XA (the test language); over the OS's
+//                        languages. The words are strings/*.ftl
+//   --theme dark|light|system   zultree's palettes (theme.ctx); system (the default) follows the
+//                        OS's choice as it changes
+//   --scale S            device pixels a logical unit; in a window, the monitor's scale times S
+//   --size WxH           the main window in logical units (default 1440x900)
+//   --headless           no window: draw into an offscreen target of a hidden one
+//   --wait S             headless: draw a frame every tenth of a second for S seconds, then stop
+//                        (default: two frames, at once)
+//   --shot PATH          when it stops, write the main window's last frame as a PNG
+//   --shots DIR          when it stops, every window's last frame as DIR/zultree2-dock-NAME.png
+//   --script PATH, --frames N   as every program on ui/desk takes them (ui/desk/options.ctx)
+//
+// A store that is there but can't be read (store.ctx says when) is said, and the app does not
+// start: it never writes over a store it could not read.
+//
+// It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
+// otherwise, saying why.
+
+use std::{Args, Clock, Fs, Io, Mem, Proc, arena, clock, heap, io, json, mem, slice, utf8}
+
+const PROGRAM: []u8 = "zultree2"
+// The Uis made: the main window, the drag's preview, seven floating windows and a spare slot.
+const DOCK_UIS: usize = 10
+
+struct Options {
+    host: ui_desk::Options,
+    app_data: ?[]u8, shots: ?[]u8,
+    now: u64,                       // --now's seconds; 0: the clock's
+    wait: f32,                      // headless: seconds to draw for; 0: two frames
+}
+
+fn main {
+    mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut clock: Clock,
+    mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
+} -> i32 {
+    let opts = read_options{ &io, args } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree2 [--app-data DIR] [--now SECONDS] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        return 2
+    }
+    let mut folder_buf: [4096]u8
+    let folder = zultree2::find_app_folder{ &proc, given = opts.app_data, into = folder_buf[..] } ifnull {
+        io::eprint_fmt{ &io, text = @fmt("zultree2: no folder for the app's data: give --app-data DIR\n") }
+        return 1
+    }
+    zultree2::make_folders{ &fs, dir = folder } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree2: can't make the folder {}: {}\n", folder, error) }
+        return 1
+    }
+
+    let buf = mem::reserve{ &mem, size = 4294967296 } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree2: out of memory" } }
+        return 1
+    }
+    let mut heap = arena::new{ buf }
+    let mut lib = ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree2: the font library did not start" } }
+        return 1
+    }
+    defer ui_fonts::close{ &lib }
+    let font = ui_fonts::add_text_face{ &lib, path = opts.host.font }
+    let face = font.face ifnull {
+        io::print_fmt{ &io, text = @fmt("zultree2: no font it can read at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
+        return 1
+    }
+    let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
+    let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
+
+    // The store, from std's heap.
+    let mut h = heap::new{ &mem }
+    let store = store::load{ &fs, &mem, heap = &h, dir = folder } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree2: can't read the store in {}: {}\n", folder, error) }
+        return 1
+    }
+    // The language: --lang, else the OS's list; and the faces for what the font lacks.
+    let system_lang = ui_sdl::get_preferred_languages{ &sdl }
+    let forced: ?l10n::Lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { null }
+    let lang = forced ifnull system_lang
+    _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
+
+    let mut app = zultree2::make_app{ heap = &h, store }
+    app.now = if opts.now > 0 { opts.now } else { read_now{ &clock } }
+    let mut log: [16384]u8
+    let code = run{ &io, &sdl, &lib, &clock, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, log = log[..] } iferr err{ error } {
+        ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
+        return 1
+    }
+    io::flush{ &io }
+    return code
+}
+
+// The wall clock in unix seconds (0 before 1970).
+fn read_now { mut clock: Clock } -> u64 {
+    let wall = clock::read_wall{ &clock }
+    return if wall > 0 { @as(u64, wall) / 1000000000 } else { 0 }
+}
+
+// ---- options
+
+fn read_options { mut io: Io, args: Args } -> ?Options {
+    let mut o = Options{
+        host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
+        app_data = null, shots = null, now = 0, wait = 0.0,
+    }
+    let mut i: usize = 0
+    while i < args.len {
+        match ui_desk::read_option{ &io, program = PROGRAM, args, at = i, opts = &o.host } {
+            taken{ next } => {
+                i = next
+                continue
+            }
+            bad => { return null }
+            other => {}
+        }
+        let a = args[i]
+        let v = ui_desk::get_value{ &io, program = PROGRAM, args, at = i } ifnull { return null }
+        i = i + 2
+        if slice::eq_bytes{ a, b = "--app-data" } {
+            o.app_data = v
+        } else if slice::eq_bytes{ a, b = "--shots" } {
+            o.shots = v
+        } else if slice::eq_bytes{ a, b = "--now" } {
+            let n = json::decode_u64{ text = v } iferr { return null }
+            if n < 1 { return null }
+            o.now = n
+        } else if slice::eq_bytes{ a, b = "--wait" } {
+            let s = ui_test::parse_decimal{ s = v } ifnull { return null }
+            if not (s > 0.0) or s > 600.0 { return null }
+            o.wait = s
+        } else {
+            ui_desk::say_unknown{ &io, program = PROGRAM, option = a }
+            return null
+        }
+    }
+    // Headless, a frame every tenth of a second for --wait seconds; else two frames.
+    if o.host.headless and o.host.frames < 0 and o.host.script == null and o.wait > 0.0 { o.host.frames = ui::ceil_pixels{ v = o.wait * 10.0 } }
+    ui_desk::finish_options{ opts = &o.host }
+    return o
+}
+
+// ---- the app's turns
+
+struct Shell {
+    app: zultree2::App,
+    docks: ui_desk::Docks,
+    lang: l10n::Lang,
+    theme: ui::ThemeChoice,             // --theme's, else system
+    system_dark: bool,                  // the system's last answer
+    given: [10]?bool,                   // the palette each window was given last, by slot
+    clock_now: bool,                    // the time is the clock's (no --now)
+}
+
+fn run {
+    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock,
+    face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: zultree2::App, opts: Options,
+    lang: l10n::Lang, log: []mut u8,
+} -> !i32 {
+    let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree2", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
+    defer ui_desk::close{ desk = &d, &sdl }
+    if opts.wait > 0.0 { d.pause = 100 }
+    d.provider = ui_fonts::get_provider{ lib = &lib }
+    let cap = ui::Capacity{ elements = 32768, cmds = 65536, .. }
+    let mut uis: [10]ui::Ui
+    for k in 0..DOCK_UIS {
+        uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang, cap }
+        ui::give_heap{ ui = &uis[k], heap = clip_heap }
+    }
+    let docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang } }
+    let mut shell = Shell{
+        app, docks, lang, theme = opts.host.theme, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
+        given = [null; 10], clock_now = opts.now == 0,
+    }
+    _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layout, main = uis[0] }
+    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &clock, _ } }
+    if let dir = opts.shots {
+        if not ui_desk::write_dock_shots{ docks = shell.docks, desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], dir } { d.failed = true }
+    }
+    let s = lib.stats
+    let refused = s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated + s.bad_size + s.fallbacks_full
+    io::print_fmt{ &io, text = @fmt("zultree2: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} refused, {} characters missing\n",
+        d.frames, d.unclean, d.dropped, refused, s.missing) }
+    let ok = ui_desk::is_clean{ desk = d } and refused == 0 and script_failed == 0 and ui::find_dock_fault{ layout = shell.app.layout } == ui::DockFault::none
+    return if ok { 0 } else { 1 }
+}
+
+// The app's part of each turn: the time, the floating windows matched to the layout; a window's
+// frame (the other windows draw again when it changed the app); the system's theme as it changes,
+// which the palette follows if the theme is system; a floating window closed or moved.
+fn take_turn {
+    mut shell: Shell, mut clock: Clock,
+    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
+} -> ui_desk::Reply {
+    match turn {
+        tick => {
+            if shell.clock_now { shell.app.now = read_now{ &clock } }
+            let mut changed = false
+            if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layout, main = ui } {
+                zultree2::settle_unit_groups{ layout = &shell.app.layout }
+                changed = true
+            }
+            return ui_desk::Reply{ changed, quit = shell.app.quit }
+        }
+        frame{ window } => {
+            ui.lang = shell.lang
+            let dark = ui::is_choice_dark{ choice = shell.theme, system_dark = shell.system_dark }
+            ui_desk::follow_theme{ &desk, &sdl, &ui, window, dark, theme = zultree2::make_zultree_theme{ choice = shell.theme, system_dark = shell.system_dark }, given = shell.given[..] }
+            if ui_desk::is_docks_preview{ docks = shell.docks, window } {
+                ui::add_dock_outline{ &ui }
+                return ui_desk::Reply{ .. }
+            }
+            let root = ui_desk::find_window_root{ docks = shell.docks, window } ifnull { return ui_desk::Reply{ .. } }
+            let before = zultree2::mark_app{ app = shell.app }
+            let active = ui_sdl::get_focused_window{ host = desk.host } == window
+            zultree2::show_window{ &ui, app = &shell.app, root, windows = &shell.docks.windows, active }
+            if let r = shell.app.raise {
+                if let w = shell.docks.roots[@as(usize, r) % ui::DOCK_ROOTS] { ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = w } }
+                shell.app.raise = null
+            }
+            return ui_desk::Reply{ changed = zultree2::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
+        }
+        event{ window, event } => {
+            if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
+            if ui_desk::take_docks_event{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layout, window, event } {
+                zultree2::settle_unit_groups{ layout = &shell.app.layout }
+                return ui_desk::Reply{ changed = true, .. }
+            }
+        }
+        else => {}
+    }
+    return ui_desk::Reply{ .. }
+}

@@ -1,0 +1,414 @@
+// The Units tab (zultree2/PLAN.md, milestone 1, step 3): a filter field behind a search icon; then
+// a tree as a row list (only the rows in view are recorded) of two groups, Recent and All, each a
+// root (its name in capitals) that folds; then Show done at the foot.
+//
+//  - Recent: the repos whose activity (store::Repo.active) is in the last 7 days (RECENT_SECONDS),
+//    newest first, unfolded unless folded here; "Nothing in the last 7 days" when there is none.
+//  - All: every repo, in the order it was added, each folded unless unfolded here.
+//
+// A repo's row: its chevron, its icon, its name in bold (its path in a tooltip) and how many of its
+// units are open. Under it its units as a tree (store::list_tree), each under its parent on a guide
+// line. A unit's row is two lines: its chevron when it has children shown (a unit folds), its mark
+// (an open circle, or a tick when it is done) and its title, and for a parent how many of its
+// children are done ("2/4"); then, muted, its base branch. A unit done is left out, with its
+// children, unless Show done is on (it is off at the start), but not while a child of it, or
+// theirs, is open: that one shows where it is, under its done parent. A repo none of whose units
+// shows says "No units yet" or "Every unit is done".
+//
+// The filter takes the units whose title holds what is typed (letters of either case alike), with
+// the units above them, and every unit of a repo whose name holds it; it treats every fold as open
+// and leaves out each repo and group it takes nothing of, and says "No unit matches" when it takes
+// nothing at all.
+//
+// Folds are this run's: kept by each row's key (a group's, a repo's in its group, a unit's in its
+// group), so a repo folds in Recent and All apart. Rows fold by the chevron or the name, a unit by
+// its chevron only (a click on it opens its tab); Left and Right on a focused row too.
+//
+// A click on a unit (or Enter) brings its tab to the front, or opens it in the unit group focused
+// last. Keys as zultree's Threads tree: Up and Down to the row before and after, Left folds an open
+// row or goes to the one above it, Right unfolds a folded one or goes to the first under it.
+//
+// The rows are made again each frame (list_unit_rows), from the store, the time, the filter, Show
+// done and the folds alone, so units_test.ctx checks them without a window.
+
+use std::{ascii, heap, list, map}
+
+namespace zultree2 {
+    // The groups.
+    const GROUP_RECENT: u8 = 0
+    const GROUP_ALL: u8 = 1
+    // What "the last 7 days" is, in seconds.
+    const RECENT_SECONDS: u64 = 604800
+    const NO_PLACE: usize = 18446744073709551615
+    // Each row's kind in its key (make_row_key).
+    const KEY_GROUP: u64 = 1
+    const KEY_REPO: u64 = 2
+    const KEY_UNIT: u64 = 3
+    const KEY_EMPTY: u64 = 4
+    const KEY_RECENT_NONE: u64 = 5
+    const KEY_NO_REPOS: u64 = 6
+    const KEY_NO_MATCH: u64 = 7
+    // A unit row's first line's height, and the room above it, in logical units.
+    const UNIT_LINE: f32 = 24.0
+    const UNIT_TOP: f32 = 2.0
+
+    // A row of the tree: what it is, its group, its repo and unit (by id), its depth (each a guide
+    // line); whether it is folded as shown (never while a filter is typed); for a unit whether it
+    // has children shown (so it folds), and how many children it has and how many are done; for a
+    // repo how many of its units are open; for a note whether its repo has units (all done, then);
+    // its guide lines: whether it is its parent's last row, and which levels above its own go on
+    // below it (bit k: its ancestor at depth k + 1 has a row after it; mark_unit_lines).
+    enum RowKind: u8 { group, repo, unit, empty, recent_none, no_repos, no_match }
+    struct UnitRow {
+        kind: RowKind = RowKind::group, group: u8 = 0, repo: u64 = 0, unit: u64 = 0, depth: u32 = 0,
+        folded: bool = false, parent: bool = false, children: u32 = 0, done: u32 = 0, open: u32 = 0,
+        has_units: bool = false, last: bool = true, continues: u64 = 0,
+    }
+
+    // The Units panel: its rows and their keys, the row list's cache, the scratch lists that make
+    // them; the folds (a row's key: folded or not, where it is not as by default); the filter;
+    // Show done; the key of a row to bring into view and of one to give the focus to (0: none).
+    struct UnitsPanel {
+        rows: list::List(UnitRow, heap::Heap), keys: list::List(u64, heap::Heap),
+        cache: ui::RowCache,
+        repos: list::List(store::Repo, heap::Heap), order: list::List(usize, heap::Heap),
+        tree: list::List(store::Row, heap::Heap), units: list::List(store::Unit, heap::Heap),
+        shown: list::List(bool, heap::Heap), shown_child: list::List(bool, heap::Heap),
+        below_open: list::List(bool, heap::Heap), below_match: list::List(bool, heap::Heap), child_seen: list::List(bool, heap::Heap),
+        folds: map::Map(u64, bool, heap::Heap),
+        filter: [256]u8 = [0; 256], filter_len: usize = 0,
+        show_done: bool = false,
+        scroll: u64 = 0, focus: u64 = 0,
+    }
+
+    fn make_units_panel { heap: *mut heap::Heap } -> UnitsPanel {
+        return UnitsPanel{
+            rows = list::new(UnitRow){ realloc = heap::alloc, heap }, keys = list::new(u64){ realloc = heap::alloc, heap },
+            cache = ui::make_row_cache{ heap, guess = 40.0, follow = false },
+            repos = list::new(store::Repo){ realloc = heap::alloc, heap }, order = list::new(usize){ realloc = heap::alloc, heap },
+            tree = list::new(store::Row){ realloc = heap::alloc, heap }, units = list::new(store::Unit){ realloc = heap::alloc, heap },
+            shown = list::new(bool){ realloc = heap::alloc, heap }, shown_child = list::new(bool){ realloc = heap::alloc, heap },
+            below_open = list::new(bool){ realloc = heap::alloc, heap }, below_match = list::new(bool){ realloc = heap::alloc, heap },
+            child_seen = list::new(bool){ realloc = heap::alloc, heap },
+            folds = map::make(u64, bool){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    // ---- the rows
+
+    // The tree's rows and their keys (above), as `store` holds them at `now` (unix seconds).
+    fn list_unit_rows { mut panel: UnitsPanel, store: store::Store, now: u64 } -> ! {
+        list::clear{ list = &panel.rows }
+        list::clear{ list = &panel.keys }
+        list::clear{ list = &panel.repos }
+        try store::list_repos{ store, into = &panel.repos }
+        let filter = trim{ text = panel.filter[..panel.filter_len] }
+        let count = panel.repos.len
+        if count == 0 {
+            let kind = if filter.len == 0 { RowKind::no_repos } else { RowKind::no_match }
+            try add_unit_row{ &panel, row = UnitRow{ kind, .. }, key = make_row_key{ kind = if filter.len == 0 { KEY_NO_REPOS } else { KEY_NO_MATCH }, group = 0, id = 0 } }
+            try finish_rows{ &panel }
+            return
+        }
+        // Recent: the repos active in the last 7 days, newest first (the later added first of two
+        // alike).
+        list::clear{ list = &panel.order }
+        for r at i in list::items{ list = panel.repos } {
+            if not is_recent{ active = r.active, now } { continue }
+            try list::push{ list = &panel.order, item = i }
+            let order = list::items{ list = panel.order }
+            let mut k = order.len - 1
+            while k > 0 and is_newer{ a = list::items{ list = panel.repos }[order[k]], b = list::items{ list = panel.repos }[order[k - 1]] } {
+                let x = order[k]
+                order[k] = order[k - 1]
+                order[k - 1] = x
+                k = k - 1
+            }
+        }
+        try list_group{ &panel, store, group = GROUP_RECENT, filter }
+        // All: every repo, in the order they were added.
+        list::clear{ list = &panel.order }
+        for i in 0..count { try list::push{ list = &panel.order, item = i } }
+        try list_group{ &panel, store, group = GROUP_ALL, filter }
+        if panel.rows.len == 0 { try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::no_match, .. }, key = make_row_key{ kind = KEY_NO_MATCH, group = 0, id = 0 } } }
+        try finish_rows{ &panel }
+    }
+
+    // Whether a repo active at `active` was active in the last 7 days at `now` (or after it).
+    fn is_recent { active: u64, now: u64 } -> bool {
+        return active > 0 and (active >= now or now - active <= RECENT_SECONDS)
+    }
+
+    // Whether `a` comes before `b` in Recent: active later, or as late and added later.
+    fn is_newer { a: store::Repo, b: store::Repo } -> bool {
+        return a.active > b.active or (a.active == b.active and a.id > b.id)
+    }
+
+    fn finish_rows { mut panel: UnitsPanel } -> ! {
+        mark_unit_lines{ &panel }
+        try ui::sync_rows{ rows = &panel.cache, keys = list::items{ list = panel.keys } }
+    }
+
+    // Group `group`'s row, and unless it is folded its repos (`panel.order`, places in
+    // `panel.repos`). With a filter, nothing at all when it takes nothing in it; without, Recent
+    // with no repo says so.
+    fn list_group { mut panel: UnitsPanel, store: store::Store, group: u8, filter: []u8 } -> ! {
+        let at = panel.rows.len
+        let key = make_row_key{ kind = KEY_GROUP, group, id = 0 }
+        let folded = filter.len == 0 and is_folded{ panel, key, by_default = false }
+        try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::group, group, folded, .. }, key }
+        if folded { return }
+        let mut any = false
+        for k in 0..panel.order.len {
+            let r = list::items{ list = panel.repos }[list::items{ list = panel.order }[k]]
+            if try list_repo_rows{ &panel, store, group, repo = r, filter } { any = true }
+        }
+        if any { return }
+        if filter.len > 0 {
+            panel.rows.len = at
+            panel.keys.len = at
+            return
+        }
+        if group == GROUP_RECENT and not folded { try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::recent_none, group, depth = 1, .. }, key = make_row_key{ kind = KEY_RECENT_NONE, group, id = 0 } } }
+    }
+
+    // Repo `repo`'s row in `group` at depth 1, and unless it is folded its units (above), or a note
+    // when none shows. Whether the repo was listed (with a filter, not when it takes nothing of it).
+    fn list_repo_rows { mut panel: UnitsPanel, store: store::Store, group: u8, repo: store::Repo, filter: []u8 } -> !bool {
+        list::clear{ list = &panel.tree }
+        try store::list_tree{ store, repo = repo.id, rows = &panel.tree }
+        let n = panel.tree.len
+        list::clear{ list = &panel.units }
+        let mut deepest: u32 = 0
+        let mut open: u32 = 0
+        for row in list::items{ list = panel.tree } {
+            let u = store::find_unit{ store, unit = row.unit } ifnull store::Unit{ id = row.unit, repo = repo.id, parent = null, title = "", description = "", base_branch = "", done = true, created = 0 }
+            try list::push{ list = &panel.units, item = u }
+            if not u.done { open = open + 1 }
+            if row.depth > deepest { deepest = row.depth }
+        }
+        try size_flags{ flags = &panel.shown, count = n }
+        try size_flags{ flags = &panel.shown_child, count = n }
+        try size_flags{ flags = &panel.below_open, count = @as(usize, deepest) + 2 }
+        try size_flags{ flags = &panel.below_match, count = @as(usize, deepest) + 2 }
+        try size_flags{ flags = &panel.child_seen, count = @as(usize, deepest) + 2 }
+        let tree = list::items{ list = panel.tree }
+        let units = list::items{ list = panel.units }
+        let shown = list::items{ list = panel.shown }
+        let shown_child = list::items{ list = panel.shown_child }
+        let below_open = list::items{ list = panel.below_open }
+        let below_match = list::items{ list = panel.below_match }
+        let child_seen = list::items{ list = panel.child_seen }
+        let repo_taken = filter.len > 0 and has_text{ text = repo.name, part = filter }
+        // From the end, each unit's: whether a unit under it is open, or taken by the filter; so
+        // whether it shows; and whether a child of it shows. below_*[k] says it of the rows of depth
+        // k or more since the last of a lesser depth; child_seen[k] of those of depth k alone.
+        let mut taken = filter.len == 0 or repo_taken
+        let mut i = n
+        while i > 0 {
+            i = i - 1
+            let d = @as(usize, tree[i].depth)
+            let u = units[i]
+            let open_under = below_open[d + 1]
+            let match_under = below_match[d + 1]
+            shown_child[i] = child_seen[d + 1]
+            for k in d + 1..below_open.len {
+                below_open[k] = false
+                below_match[k] = false
+                child_seen[k] = false
+            }
+            let matches = filter.len == 0 or repo_taken or has_text{ text = u.title, part = filter }
+            shown[i] = (panel.show_done or not u.done or open_under) and (matches or match_under)
+            if shown[i] { taken = true }
+            for k in 0..d + 1 {
+                if not u.done or open_under { below_open[k] = true }
+                if matches or match_under { below_match[k] = true }
+            }
+            if shown[i] { child_seen[d] = true }
+        }
+        if not taken { return false }
+        let key = make_row_key{ kind = KEY_REPO, group, id = repo.id }
+        let folded = filter.len == 0 and is_folded{ panel, key, by_default = group == GROUP_ALL }
+        try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::repo, group, repo = repo.id, depth = 1, folded, open, .. }, key }
+        if folded { return true }
+        let mut listed: usize = 0
+        i = 0
+        while i < n {
+            let row = tree[i]
+            if not shown[i] {
+                i = skip_under{ tree, at = i }
+                continue
+            }
+            let u = units[i]
+            let ukey = make_row_key{ kind = KEY_UNIT, group, id = u.id }
+            let ufolded = filter.len == 0 and shown_child[i] and is_folded{ panel, key = ukey, by_default = false }
+            let counts = store::count_children{ store, unit = u.id }
+            try add_unit_row{ &panel, row = UnitRow{
+                kind = RowKind::unit, group, repo = repo.id, unit = u.id, depth = 2 + row.depth, folded = ufolded, parent = shown_child[i],
+                children = @as(u32, counts.children), done = @as(u32, counts.done), ..
+            }, key = ukey }
+            listed = listed + 1
+            i = if ufolded { skip_under{ tree, at = i } } else { i + 1 }
+        }
+        if listed == 0 and filter.len == 0 {
+            try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::empty, group, repo = repo.id, depth = 2, has_units = n > 0, .. }, key = make_row_key{ kind = KEY_EMPTY, group, id = repo.id } }
+        }
+        return true
+    }
+
+    // The place after row `at` of a repo's tree and every row under it.
+    fn skip_under { tree: []store::Row, at: usize } -> usize {
+        let mut j = at + 1
+        while j < tree.len and tree[j].depth > tree[at].depth { j = j + 1 }
+        return j
+    }
+
+    // `list` made `count` long, every flag false.
+    fn size_flags { mut flags: list::List(bool, heap::Heap), count: usize } -> ! {
+        list::clear{ list = &flags }
+        try list::reserve{ list = &flags, extra = count }
+        for _ in 0..count { try list::push{ list = &flags, item = false } }
+    }
+
+    fn add_unit_row { mut panel: UnitsPanel, row: UnitRow, key: u64 } -> ! {
+        try list::push{ list = &panel.rows, item = row }
+        try list::push{ list = &panel.keys, item = key }
+    }
+
+    // A row's key: FNV-1a over its kind, its group and the whole of its id, so no two rows share
+    // one; never 0.
+    fn make_row_key { kind: u64, group: u8, id: u64 } -> u64 {
+        let mut h: u64 = 14695981039346656037
+        for k in 0..8 { h = (h ^ ((kind >> (k * 8)) & 255)) *% 1099511628211 }
+        h = (h ^ @as(u64, group)) *% 1099511628211
+        for k in 0..8 { h = (h ^ ((id >> (k * 8)) & 255)) *% 1099511628211 }
+        return if h == 0 { 1 } else { h }
+    }
+
+    // Each row's guide lines (UnitRow's `last` and `continues`), from the rows as listed: a row has
+    // a sibling after it when a row of its depth comes before any shallower one. Lines go
+    // TREE_GUIDE_LEVELS deep.
+    fn mark_unit_lines { mut panel: UnitsPanel } {
+        let rows = list::items{ list = panel.rows }
+        let most = @as(usize, ui::TREE_GUIDE_LEVELS)
+        let mut seen: [64]bool = [false; 64]
+        let mut i = rows.len
+        while i > 0 {
+            i = i - 1
+            let d = @as(usize, rows[i].depth)
+            rows[i].last = d >= most or not seen[d]
+            if d < most { seen[d] = true }
+            for k in d + 1..most { seen[k] = false }
+        }
+        let mut going: u64 = 0
+        for &r in rows {
+            let own = if r.depth == 0 or r.depth > ui::TREE_GUIDE_LEVELS { 0 } else { r.depth - 1 }
+            let below: u64 = if own == 0 { 0 } else { (@as(u64, 1) << @as(u64, own)) - 1 }
+            r.continues = going & below
+            if r.depth == 0 { going = 0 }
+            if r.depth == 0 or r.depth > ui::TREE_GUIDE_LEVELS { continue }
+            let bit = @as(u64, 1) << @as(u64, own)
+            going = if r.last { going & below } else { (going & below) | bit }
+        }
+    }
+
+    // Whether `part` is in `text`, letters of either case alike (ASCII's).
+    fn has_text { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for start in 0..text.len - part.len + 1 {
+            let mut same = true
+            for c at k in part {
+                if ascii::to_lower{ c = text[start + k] } != ascii::to_lower{ c } {
+                    same = false
+                    break
+                }
+            }
+            if same { return true }
+        }
+        return false
+    }
+
+    // ---- folding
+
+    // Whether the row of `key` is folded: as folded here, else `by_default`.
+    fn is_folded { panel: UnitsPanel, key: u64, by_default: bool } -> bool {
+        return map::get{ m = panel.folds, key } ifnull by_default
+    }
+
+    // The default of a row's fold: a repo in All folded, every other row open.
+    fn get_fold_default { r: UnitRow } -> bool {
+        return r.kind == RowKind::repo and r.group == GROUP_ALL
+    }
+
+    // Row `index` folded or unfolded.
+    fn fold_unit_row { mut panel: UnitsPanel, index: usize, folded: bool } {
+        let key = list::items{ list = panel.keys }[index]
+        map::put{ m = &panel.folds, key, value = folded } iferr {}
+    }
+
+    // Row `index`'s fold flipped, as kept (whatever a filter shows).
+    fn flip_unit_row { mut panel: UnitsPanel, index: usize } {
+        let r = list::items{ list = panel.rows }[index]
+        let key = list::items{ list = panel.keys }[index]
+        fold_unit_row{ &panel, index, folded = not is_folded{ panel, key, by_default = get_fold_default{ r } } }
+    }
+
+    fn can_fold { r: UnitRow } -> bool {
+        return r.kind == RowKind::group or r.kind == RowKind::repo or (r.kind == RowKind::unit and r.parent)
+    }
+
+    // ---- the keys
+
+    // What a key did on a focused row of the tree.
+    enum TreeKey: u8 { none, up, down, left, right, activate }
+
+    // Whether a row is one the keys move to: a group's, a repo's or a unit's.
+    fn is_header_row { r: UnitRow } -> bool {
+        return r.kind == RowKind::group or r.kind == RowKind::repo or r.kind == RowKind::unit
+    }
+
+    // What a key does on row `index`: Up and Down to the header row before and after it; Left
+    // folds an open row that folds, else goes to the row above it; Right unfolds a folded one, else
+    // goes to the first row under it. Enter is the row's click (the caller's).
+    fn move_unit_focus { mut panel: UnitsPanel, index: usize, key: TreeKey } {
+        let rows = list::items{ list = panel.rows }
+        let r = rows[index]
+        let filtering = trim{ text = panel.filter[..panel.filter_len] }.len > 0
+        let mut to: usize = NO_PLACE
+        match key {
+            up => {
+                let mut k = index
+                while k > 0 and to == NO_PLACE {
+                    k = k - 1
+                    if is_header_row{ r = rows[k] } { to = k }
+                }
+            }
+            down => {
+                for k in index + 1..rows.len { if to == NO_PLACE and is_header_row{ r = rows[k] } { to = k } }
+            }
+            left => {
+                if can_fold{ r } and not r.folded and not filtering {
+                    fold_unit_row{ &panel, index, folded = true }
+                } else {
+                    let mut k = index
+                    while k > 0 and to == NO_PLACE {
+                        k = k - 1
+                        if rows[k].depth < r.depth { to = k }
+                    }
+                }
+            }
+            right => {
+                if can_fold{ r } and r.folded {
+                    fold_unit_row{ &panel, index, folded = false }
+                } else if index + 1 < rows.len and rows[index + 1].depth > r.depth and is_header_row{ r = rows[index + 1] } {
+                    to = index + 1
+                }
+            }
+            else => {}
+        }
+        if to == NO_PLACE { return }
+        let key_to = list::items{ list = panel.keys }[to]
+        panel.focus = key_to
+        panel.scroll = key_to
+    }
+}

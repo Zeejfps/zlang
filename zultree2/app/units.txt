@@ -1,0 +1,58 @@
+# Pictures of the Units tab (zultree2/PLAN.md, milestone 1, steps 2 and 3), on the fixture's store
+# (fixtures/demo, copied to a scratch folder first: the app writes to the store it opens):
+#
+#   kotor/tools/ctxc run zultree2/app -- --app-data DIR --now 1765900000 --headless --script zultree2/app/units.txt
+#   (then with --theme light; it names units and groups by their English words)
+#
+# The pictures: ui/out/zultree2-unit-tab.png, a unit's tab opened by a click (its description of
+# two paragraphs); ui/out/zultree2-units.png, a second opened by the keys, std tasks, selected; ui/out/zultree2-units-done.png, Show done on and zlang unfolded in All; and
+# ui/out/zultree2-units-filter.png, the filter "task".
+
+frames 6
+click "Threading: general loans"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-unit-tab.png
+# The keys: Recent folded and unfolded by a click (which focuses it), then down to zlang,
+# Threading and std tasks; Enter opens std tasks' tab beside the first.
+click "Recent"
+frames 2
+click "Recent"
+frames 2
+key down
+frames 2
+key down
+frames 2
+key down
+frames 2
+key enter
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-units.png
+
+click "show done"
+frames 4
+# All folded and unfolded by a click (which focuses it), then its first repo, zlang, unfolded by
+# the keys.
+click "All"
+frames 2
+click "All"
+frames 2
+key down
+frames 2
+key right
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-units-done.png
+
+click "show done"
+frames 2
+click "filter"
+type task
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-units-filter.png

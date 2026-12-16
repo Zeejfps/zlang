@@ -1,0 +1,316 @@
+// The Units tab drawn (units.ctx says what it shows and how it behaves): its filter, its tree as a
+// row list of the rows list_unit_rows made, each row on its guide lines, and Show done at the
+// foot. The look is zultree's Threads panel's (zultree/desktop/panels.ctx): a group's name in
+// small capitals, a repo's in bold after a purple folder, rows filled under the pointer and the
+// unit followed on the selection's fill.
+
+use std::{ascii, list}
+
+namespace zultree2 {
+    const UNITS_LIST: []u8 = "units"
+    // A unit row's chevron's column, in logical units: the chevron's 16 and 4 more to the mark.
+    const SLOT_WIDTH: f32 = 20.0
+
+    // The Units panel, `followed` the unit whose tab is followed (null: none).
+    fn show_units_panel { mut ui: ui::Ui, mut app: App, followed: ?u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        {
+            let top = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 6.0, align_y = ui::Align::center,
+                border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::search, size = ui::get_mark_size{ theme = t }, color = t.text_muted }
+            let mut filter = ui::TextBuf{ bytes = app.units.filter[..], len = app.units.filter_len }
+            _ = ui::add_text_field{ &ui, label = "filter", text = &filter, rules = ui::TextRules{ hint = tr::units_filter{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.units.filter_len = filter.len
+            ui::end{ &ui, scope = top }
+        }
+        show_unit_tree{ &ui, &app, followed }
+        {
+            let bottom = ui::begin_row{ &ui, opts = ui::Opts{ id = "units foot", box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 6.0, align_y = ui::Align::center,
+                border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
+            let before = app.units.show_done
+            _ = ui::add_checkbox{ &ui, label = tr::units_show_done{ lang }, value = &app.units.show_done, opts = ui::Opts{ id = "show done", tip = tr::units_show_done_tooltip{ lang }, .. } }
+            if app.units.show_done != before { app.changes = app.changes + 1 }
+            ui::end{ &ui, scope = bottom }
+        }
+        ui::end{ &ui, scope = col }
+    }
+
+    // The tree under the filter: a row list whose rows are made again each frame and their keys
+    // given to the list, which keeps the heights and the view by key; a row the keys moved to is
+    // brought into view first.
+    fn show_unit_tree { mut ui: ui::Ui, mut app: App, followed: ?u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        list_unit_rows{ panel = &app.units, store = app.store, now = app.now } iferr {}
+        if app.units.scroll != 0 {
+            for key at i in list::items{ list = app.units.keys } {
+                if key == app.units.scroll { ui::reveal_row{ &ui, id = UNITS_LIST, rows = &app.units.cache, index = @as(u32, i) } }
+            }
+            app.units.scroll = 0
+        }
+        let rows = ui::begin_row_list{ &ui, id = UNITS_LIST, rows = &app.units.cache, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 8.0 }, .. }, tab_stop = false, .. } }
+        for i in rows.first..rows.last {
+            if @as(usize, i) >= app.units.rows.len { break }
+            let r = list::items{ list = app.units.rows }[i]
+            let first = i == 0 or list::items{ list = app.units.rows }[i - 1].depth < r.depth
+            let item = ui::begin_list_item{ &ui, rows = app.units.cache, index = i, version = 0, box = ui::Box{ .. } }
+            match r.kind {
+                unit => { show_unit_row{ &ui, &app, r, index = i, selected = if let f = followed { f == r.unit } else { false } } }
+                else => {
+                    let top = get_row_top{ r, first }
+                    let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+                    ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ top, .. } }
+                    match r.kind {
+                        group => { show_group_row{ &ui, &app, r, index = i, top } }
+                        repo => { show_repo_row{ &ui, &app, r, index = i, top } }
+                        else => {
+                            let text = match r.kind {
+                                no_repos => tr::units_no_repos{ lang },
+                                recent_none => tr::units_recent_none{ lang },
+                                no_match => tr::units_no_match{ lang },
+                                else => if r.has_units { tr::units_all_done{ lang } } else { tr::units_no_units{ lang } },
+                            }
+                            let color = if r.kind == RowKind::no_repos { t.text_muted } else { t.text_disabled }
+                            ui::add_text{ &ui, text, style = ui::TextStyle{ color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 4.0, top = 4.0, bottom = 4.0 }, .. } }
+                        }
+                    }
+                    ui::end{ &ui, scope = line }
+                }
+            }
+            ui::end{ &ui, scope = item.scope }
+        }
+        ui::end{ &ui, scope = rows.scope }
+    }
+
+    // A row's spacing above its content: a group's and a repo's apart from the row before (but
+    // the first of its parent's); none for the others.
+    fn get_row_top { r: UnitRow, first: bool } -> f32 {
+        return match r.kind {
+            group => if first { 4.0 } else { 14.0 },
+            repo => if first { 2.0 } else { 6.0 },
+            else => 0.0,
+        }
+    }
+
+    // How a header row (a group's, a repo's or a unit's) was touched: its press, and the key that
+    // worked it while it had the focus.
+    struct TreeTouch { it: ui::Interaction, key: TreeKey }
+
+    // Row `index`'s press as `id`: the focus given to it when the keys moved there; focused, the
+    // key that worked it (Up, Down, Left, Right, Enter or Space).
+    fn press_unit_row { mut ui: ui::Ui, mut app: App, id: ui::Id, index: u32 } -> TreeTouch {
+        let key = list::items{ list = app.units.keys }[index]
+        if app.units.focus == key {
+            ui::set_focus{ &ui, id }
+            ui::set_focus_visible{ &ui, visible = true }
+            app.units.focus = 0
+        }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ tab_stop = false, .. } }
+        let mut touch = TreeTouch{ it, key = TreeKey::none }
+        if not it.focused { return touch }
+        if ui::take_activation{ &ui, it } {
+            touch.key = TreeKey::activate
+        } else if ui::take_key{ &ui, key = ui::Key::up, mods = 0 } {
+            touch.key = TreeKey::up
+        } else if ui::take_key{ &ui, key = ui::Key::down, mods = 0 } {
+            touch.key = TreeKey::down
+        } else if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } {
+            touch.key = TreeKey::left
+        } else if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } {
+            touch.key = TreeKey::right
+        }
+        return touch
+    }
+
+    // A row's keys and fold, after it is drawn: a click or Enter folds a group or a repo; the
+    // arrows move or fold (move_unit_focus).
+    fn follow_row_touch { mut app: App, index: u32, touch: TreeTouch, folds: bool } {
+        if folds and (touch.it.clicked or touch.key == TreeKey::activate) {
+            flip_unit_row{ panel = &app.units, index = @as(usize, index) }
+            app.changes = app.changes + 1
+        }
+        if touch.key != TreeKey::none and touch.key != TreeKey::activate {
+            move_unit_focus{ panel = &app.units, index = @as(usize, index), key = touch.key }
+            app.changes = app.changes + 1
+        }
+    }
+
+    // A fold's chevron, in a box of 16 units: down while open, right while folded.
+    fn add_chevron { mut ui: ui::Ui, folded: bool } {
+        let t = ui.theme
+        let b = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 16.0 }, height = ui::fix{ size = 16.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon = if folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = 12.0, color = t.text_muted }
+        ui::end{ &ui, scope = b }
+    }
+
+    // A row's fill as a button's: pressed while it holds the pointer under it, hovered under it.
+    fn get_row_fill { theme: ui::Theme, it: ui::Interaction } -> ?ui::Color {
+        if it.held and it.hovered { return ui::get_control_pressed{ theme } }
+        if it.hovered { return ui::get_control_hovered{ theme } }
+        return null
+    }
+
+    // A group's row: its chevron and its name in small capitals, muted.
+    fn show_group_row { mut ui: ui::Ui, mut app: App, r: UnitRow, index: u32, top: f32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let name = if r.group == GROUP_RECENT { tr::units_recent{ lang } } else { tr::units_all{ lang } }
+        let id = ui::make_id{ ui, name = if r.group == GROUP_RECENT { "recent" } else { "all" } }
+        let touch = press_unit_row{ &ui, &app, id, index }
+        let spaced = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top, .. }, .. } }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 4.0, top = 2.0, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::center,
+            fill = get_row_fill{ theme = t, it = touch.it }, radius = ui::round{ radius = 5.0 }, ..
+        } }
+        add_chevron{ &ui, folded = r.folded }
+        let mut caps: [64]u8
+        let n = @min(name.len, caps.len)
+        for ch at k in name[..n] { caps[k] = ascii::to_upper{ c = ch } }
+        ui::add_text{ &ui, text = caps[..n], style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = spaced }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label = name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
+        follow_row_touch{ &app, index, touch, folds = true }
+    }
+
+    // A repo's row: its chevron, its icon, its name in bold (cut with dots; its path in a tooltip)
+    // and how many of its units are open.
+    fn show_repo_row { mut ui: ui::Ui, mut app: App, r: UnitRow, index: u32, top: f32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let repo = store::find_repo{ store = app.store, repo = r.repo } ifnull { return }
+        let id = ui::make_id{ ui, name = "repo" }
+        let touch = press_unit_row{ &ui, &app, id, index }
+        let spaced = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top, .. }, .. } }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 8.0, top = 3.0, bottom = 3.0 }, gap = 6.0, align_y = ui::Align::center,
+            fill = get_row_fill{ theme = t, it = touch.it }, radius = ui::round{ radius = 5.0 }, ..
+        } }
+        add_chevron{ &ui, folded = r.folded }
+        ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = t.marks[2].color }
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        ui::add_text{ &ui, text = repo.name, style = ui::TextStyle{ font = bold, color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::write_fmt{ &ui, text = @fmt("{}", r.open) }
+        let count = ui::take_text{ &ui }
+        let count_id = ui::make_id{ ui, name = "open count" }
+        {
+            let c = ui::begin_element{ &ui, id = count_id, axis = ui::Axis::row, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = count, style = ui::TextStyle{ color = t.text_disabled, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = c }
+        }
+        ui::add_spacer{ &ui }
+        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = spaced }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label = repo.name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
+        ui::add_tooltip{ &ui, anchor = id, text = repo.path }
+        ui::write_fmt{ &ui, text = tr::units_open_count{ lang, count = @as(i64, r.open), _ } }
+        let tip = ui::take_text{ &ui }
+        _ = ui::press{ &ui, id = count_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+        ui::add_tooltip{ &ui, anchor = count_id, text = tip }
+        follow_row_touch{ &app, index, touch, folds = true }
+    }
+
+    // A unit's row, two lines on its guide lines: its chevron when it has children shown, its
+    // mark (an open circle, a tick in the success colour when done), its title (cut with dots;
+    // whole in a tooltip), and for a parent its children done ("2/4", in the success colour when
+    // all are); then its base branch, small and muted. The first line is UNIT_LINE high, and the
+    // guides turn at its middle; the second line's guides go on beside it, with a line down from
+    // the chevron to the children when they show. A click (or Enter) brings the unit's tab to the
+    // front or opens it; a click on the chevron folds it.
+    fn show_unit_row { mut ui: ui::Ui, mut app: App, r: UnitRow, index: u32, selected: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let u = store::find_unit{ store = app.store, unit = r.unit } ifnull { return }
+        let title = get_unit_title{ u, lang }
+        let id = ui::make_id{ ui, name = "unit" }
+        let touch = press_unit_row{ &ui, &app, id, index }
+        let it = touch.it
+        let fill: ?ui::Color = if selected { t.selection } else { get_row_fill{ theme = t, it } }
+        let small = t.font_size * 0.85
+        let mark = t.font_size
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+        {
+            // The guides: the first line's, turning at its middle, then the second's going on.
+            let side = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ height = ui::GROW, .. } }
+            let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = UNIT_TOP + UNIT_LINE }, .. } }
+            // A leaf's guide meets the line across its chevron's room: no gap before it.
+            ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ top = UNIT_TOP, gap = if r.parent { 2.0 } else { 0.0 }, .. } }
+            ui::end{ &ui, scope = head }
+            let rest = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, .. } }
+            let own: u64 = if r.depth > 0 and not r.last and r.depth <= ui::TREE_GUIDE_LEVELS { @as(u64, 1) << @as(u64, r.depth - 1) } else { 0 }
+            ui::add_tree_indent{ &ui, depth = r.depth, continues = r.continues | own, guides = ui::TreeGuides{ .. } }
+            ui::end{ &ui, scope = rest }
+            ui::end{ &ui, scope = side }
+        }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 0.0, right = 8.0, .. }, gap = 2.0, fill, radius = ui::round{ radius = 5.0 }, ..
+        } }
+        // The chevron's column (its room and a little more, up to the mark): the chevron at the
+        // first line's middle, and under it the line down to the children; a leaf's guide goes on
+        // across it to the mark.
+        let chevron_id = ui::make_id{ ui, name = "fold" }
+        let chevron = ui::press{ &ui, id = chevron_id, opts = ui::PressOpts{ enabled = r.parent, focusable = false, tab_stop = false, .. } }
+        {
+            let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = SLOT_WIDTH }, height = ui::GROW, .. } }
+            let head = ui::begin_element{ &ui, id = chevron_id, axis = ui::Axis::row, box = ui::Box{
+                width = ui::fix{ size = SLOT_WIDTH }, height = ui::fix{ size = UNIT_TOP + UNIT_LINE }, padding = ui::Insets{ top = UNIT_TOP, .. }, align_y = ui::Align::center, ..
+            } }
+            if r.parent {
+                add_chevron{ &ui, folded = r.folded }
+            } else if r.depth > 0 {
+                let stub = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = SLOT_WIDTH }, height = ui::fix{ size = t.border_width }, fill = t.border, .. } }
+                ui::end{ &ui, scope = stub }
+            }
+            ui::end{ &ui, scope = head }
+            if r.parent and not r.folded {
+                let tail = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 7.0, .. }, .. } }
+                let rule = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = t.border_width }, height = ui::GROW, fill = t.border, .. } }
+                ui::end{ &ui, scope = rule }
+                ui::end{ &ui, scope = tail }
+            }
+            ui::end{ &ui, scope = slot }
+        }
+        let text = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = UNIT_TOP, bottom = 5.0, .. }, .. } }
+        {
+            let first = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = UNIT_LINE }, gap = 6.0, align_y = ui::Align::center, .. } }
+            if u.done {
+                ui::add_icon{ &ui, icon = ui::lucide::check, size = mark, color = t.success }
+            } else {
+                ui::add_icon{ &ui, icon = ui::lucide::circle, size = mark, color = t.text_muted }
+            }
+            ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = if u.done { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if r.children > 0 {
+                ui::write_fmt{ &ui, text = tr::unit_children_done{ lang, done = @as(i64, r.done), count = @as(i64, r.children), _ } }
+                let counted = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = if r.done == r.children { t.success } else { t.text_muted }, size = small, .. }, box = ui::Box{ .. } }
+            }
+            ui::end{ &ui, scope = first }
+        }
+        {
+            let second = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = mark + 6.0, .. }, gap = 4.0, align_y = ui::Align::center, .. } }
+            if u.base_branch.len > 0 {
+                ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.text_disabled }
+                ui::add_text{ &ui, text = u.base_branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            }
+            ui::end{ &ui, scope = second }
+        }
+        ui::end{ &ui, scope = text }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = line }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label = title, value = if r.folded { 0.0 } else { 1.0 },
+            flags = (if selected { ui::NODE_SELECTED } else { 0 }) | (if r.parent and not r.folded { ui::NODE_OPEN } else { 0 }) }
+        ui::add_tooltip{ &ui, anchor = id, text = title }
+        if r.parent and chevron.clicked {
+            flip_unit_row{ panel = &app.units, index = @as(usize, index) }
+            app.changes = app.changes + 1
+        } else if it.clicked or touch.key == TreeKey::activate {
+            show_unit{ &app, unit = r.unit }
+        }
+        follow_row_touch{ &app, index, touch, folds = false }
+    }
+}

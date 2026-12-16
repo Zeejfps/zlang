@@ -1,0 +1,188 @@
+// The app's docked tabs (zultree2/PLAN.md, milestone 1, step 2), as rules over a `ui::DockLayout`
+// with no window, so the tests (layouts_test.ctx) check them without one; app.ctx draws them.
+//
+// The tabs: Units (TAB_UNITS), which exists once and hides when closed (`ui::keep_dock_tab_hidden`:
+// it stays in the layout with its place), and one tab for each open unit, UNIT_TAB_FIRST plus the
+// unit's id (a unit's id is never used again, so neither is its tab's). The default layout is the
+// Focus board's: Units on the left, UNITS_WIDTH wide, and the unit group in the rest.
+//
+// The unit group is the group of the main window marked UNIT_MARK, kept when its last tab goes
+// (`keep_when_empty`), so a unit always has a place to open; it shows "No unit open" then. It
+// closes only when another group of the main window holds a unit tab: that one is the unit group
+// then (`settle_unit_groups`).
+//
+// What was focused last (`Focus`): the unit tab, the group holding unit tabs and the window (root)
+// it is in, noted after each window's dock walk (`note_focus`). A unit opened from Units goes to
+// that group (`open_tab`) when it has no tab yet; Units shows the unit followed (`find_followed_tab`)
+// as selected.
+
+namespace zultree2 {
+    const TAB_UNITS: u64 = 1
+    // The first unit tab: a unit's is this and its id.
+    const UNIT_TAB_FIRST: u64 = 256
+    // A tab the default layout makes its unit group with, then closes.
+    const SEED_TAB: u64 = 255
+    // The Units tab's width in the default layout, in logical units.
+    const UNITS_WIDTH: f32 = 340.0
+    // The unit group's mark (ui's DockNode.mark).
+    const UNIT_MARK: u8 = 1
+
+    // What was focused last: the unit tab (0: none), the group holding unit tabs (DOCK_NONE: none)
+    // with its serial (the group is that node only while the serial is its) and the root it is in.
+    struct Focus { tab: u64 = 0, group: u8 = ui::DOCK_NONE, serial: u32 = 0, root: u8 = 0 }
+
+    fn get_focus_group { layout: ui::DockLayout, focus: Focus } -> u8 {
+        if focus.serial == 0 or ui::get_dock_serial{ layout, node = focus.group } != focus.serial { return ui::DOCK_NONE }
+        return focus.group
+    }
+
+    fn set_focus_group { mut focus: Focus, layout: ui::DockLayout, group: u8 } {
+        focus.group = group
+        focus.serial = ui::get_dock_serial{ layout, node = group }
+    }
+
+    // ---- unit tabs
+
+    fn get_unit_tab { unit: u64 } -> u64 { return UNIT_TAB_FIRST + unit }
+
+    fn is_unit_tab { tab: u64 } -> bool { return tab >= UNIT_TAB_FIRST }
+
+    // The unit a tab is for, or null for the Units tab.
+    fn get_tab_unit { tab: u64 } -> ?u64 {
+        if not is_unit_tab{ tab } { return null }
+        return tab - UNIT_TAB_FIRST
+    }
+
+    fn is_panel_tab { tab: u64 } -> bool { return tab == TAB_UNITS }
+
+    // ---- the default layout
+
+    // The Focus board's layout: Units on the left, the unit group in the rest.
+    fn make_default_layout {} -> ui::DockLayout {
+        let mut layout = ui::make_dock_layout{}
+        _ = ui::add_dock_tab{ &layout, tab = SEED_TAB, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
+        let middle = ui::find_dock_group{ layout, tab = SEED_TAB } ifnull 0
+        _ = ui::set_keep_when_empty{ &layout, group = middle, keep = true }
+        _ = ui::set_dock_mark{ &layout, group = middle, mark = UNIT_MARK }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_UNITS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = UNITS_WIDTH } }
+        _ = ui::close_dock_tab{ &layout, tab = SEED_TAB }
+        return layout
+    }
+
+    // The unit group: the group of the main window marked UNIT_MARK, else the first group there
+    // kept when empty; DOCK_NONE with neither.
+    fn find_unit_group { layout: ui::DockLayout } -> u8 {
+        let marked = ui::find_dock_mark{ layout, root = 0, mark = UNIT_MARK }
+        if marked != ui::DOCK_NONE { return marked }
+        for n at i in layout.nodes {
+            let g = @as(u8, i)
+            if n.kind == ui::DockKind::group and n.keep_when_empty and ui::find_dock_root{ layout, node = g } == 0 { return g }
+        }
+        return ui::DOCK_NONE
+    }
+
+    // Whether `group` holds unit tabs, or is kept for them.
+    fn is_unit_group { layout: ui::DockLayout, group: u8 } -> bool {
+        if not ui::is_dock_group{ layout, node = group } { return false }
+        if layout.nodes[group].keep_when_empty { return true }
+        for i in 0..@as(usize, layout.tab_count) {
+            if layout.tab_groups[i] == group and is_unit_tab{ tab = layout.tabs[i] } { return true }
+        }
+        return false
+    }
+
+    // ---- the rules
+
+    // Brings `tab` (a unit's) to the front wherever it is; without it, opens it at the end of the
+    // unit group focused last, or else the unit group. The tab's group, or null when there is no
+    // room.
+    fn open_tab { mut layout: ui::DockLayout, focus: Focus, tab: u64 } -> ?u8 {
+        if let g = ui::find_dock_group{ layout, tab } {
+            _ = ui::show_dock_tab{ &layout, tab }
+            return g
+        }
+        let mut group = get_focus_group{ layout, focus }
+        if not is_unit_group{ layout, group } { group = find_unit_group{ layout } }
+        if group == ui::DOCK_NONE { group = ui::find_first_dock_group{ layout, root = 0 } }
+        let placed = if group == ui::DOCK_NONE {
+            ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
+        } else {
+            ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::in_group{ group, index = @as(u32, ui::DOCK_TABS) } }
+        }
+        if not placed { return null }
+        settle_unit_groups{ &layout }
+        return ui::find_dock_group{ layout, tab }
+    }
+
+    // The unit group stays kept only while it is the last group of the main window that can hold
+    // unit tabs: empty while another group there holds one, it closes, and that group is the unit
+    // group from then on.
+    fn settle_unit_groups { mut layout: ui::DockLayout } {
+        let main = find_unit_group{ layout }
+        if main != ui::DOCK_NONE { _ = ui::set_dock_mark{ &layout, group = main, mark = UNIT_MARK } }
+        if main == ui::DOCK_NONE or ui::count_dock_tabs{ layout, group = main } > 0 { return }
+        for n at i in layout.nodes {
+            let g = @as(u8, i)
+            if g == main or n.kind != ui::DockKind::group or ui::find_dock_root{ layout, node = g } != 0 { continue }
+            for k in 0..@as(usize, layout.tab_count) {
+                if layout.tab_groups[k] != g or not is_unit_tab{ tab = layout.tabs[k] } { continue }
+                _ = ui::set_keep_when_empty{ &layout, group = g, keep = true }
+                _ = ui::set_dock_mark{ &layout, group = g, mark = UNIT_MARK }
+                _ = ui::set_keep_when_empty{ &layout, group = main, keep = false }
+                return
+            }
+        }
+    }
+
+    // Shows a panel wherever it is, or where it was when it is hidden. Its group, or null.
+    fn show_panel { mut layout: ui::DockLayout, tab: u64 } -> ?u8 {
+        if ui::is_dock_tab_hidden{ layout, tab } {
+            if not ui::reveal_dock_tab{ &layout, tab } { return null }
+        } else {
+            _ = ui::show_dock_tab{ &layout, tab }
+        }
+        return ui::find_dock_group{ layout, tab }
+    }
+
+    fn has_panel { layout: ui::DockLayout, tab: u64 } -> bool {
+        return ui::find_dock_group{ layout, tab } != null
+    }
+
+    // After a window's dock walk: the group the dock says was focused this frame (`focused`,
+    // DOCK_NONE: none) of root `root` noted as the unit group focused last when it holds unit
+    // tabs; in the root focused last, the tab that group shows, a unit's, as the unit tab focused
+    // last. Whether that tab changed.
+    fn note_focus { mut focus: Focus, layout: ui::DockLayout, root: u8, focused: u8 } -> bool {
+        let before = focus.tab
+        if focused != ui::DOCK_NONE and is_unit_group{ layout, group = focused } {
+            set_focus_group{ &focus, layout, group = focused }
+            focus.root = root
+        }
+        let group = get_focus_group{ layout, focus }
+        if focus.root == root and ui::is_dock_group_in{ layout, node = group, root } {
+            let shown = layout.nodes[group].shown
+            if is_unit_tab{ tab = shown } { focus.tab = shown }
+        }
+        return focus.tab != before
+    }
+
+    // The unit tab followed: the one focused last while it is open, else the tab shown in the unit
+    // group focused last (or the unit group) when it is a unit's, else none (0).
+    fn find_followed_tab { layout: ui::DockLayout, focus: Focus } -> u64 {
+        if focus.tab != 0 and ui::find_dock_group{ layout, tab = focus.tab } != null { return focus.tab }
+        let mut group = get_focus_group{ layout, focus }
+        if not ui::is_dock_group{ layout, node = group } { group = find_unit_group{ layout } }
+        if ui::is_dock_group{ layout, node = group } {
+            let shown = layout.nodes[group].shown
+            if is_unit_tab{ tab = shown } { return shown }
+        }
+        return 0
+    }
+
+    // The unit tabs `keep` says no to (their unit gone from the store) closed. Whether any was.
+    fn close_gone_tabs { mut layout: ui::DockLayout, keep: &fn{ tab: u64 } -> bool } -> bool {
+        if ui::keep_dock_tabs{ &layout, keep } == 0 { return false }
+        settle_unit_groups{ &layout }
+        return true
+    }
+}

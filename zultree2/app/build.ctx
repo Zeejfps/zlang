@@ -1,0 +1,44 @@
+use std::{Fs, Mem}
+use build::Build
+
+// zultree2, the desktop app (zultree2/PLAN.md): `kotor/tools/ctxc run zultree2/app` from the
+// repository's root, or `kotor/tools/ctxc exe zultree2/app -o OUT`. How to run it: the top of
+// main.ctx. It is ui's core and widgets, the staged level, outline fonts, OpenGL and the SDL host,
+// with the store (zultree2/store); its words are strings/*.ftl, which l10n's generator makes
+// strings.ctx of.
+#build::sources{ dir = "../../json_gen" }
+#build::sources{ dir = "../../l10n/build" }
+#build::sources{ dir = "../../l10n/gen" }
+#build::sources{ dir = "../../l10n/runtime" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "zultree2", root = "." }
+    build::add_sources{ &b, exe, dir = "../store" }
+    build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
+    build::add_sources{ &b, exe, dir = "../../ui/core" }
+    build::add_sources{ &b, exe, dir = "../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../ui/widgets" }
+    build::add_sources{ &b, exe, dir = "../../ui/stage" }
+    build::add_sources{ &b, exe, dir = "../../ui/fonts" }
+    build::add_sources{ &b, exe, dir = "../../ui/gl" }
+    build::add_sources{ &b, exe, dir = "../../ui/sdl" }
+    build::add_sources{ &b, exe, dir = "../../ui/desk" }
+    build::add_sources{ &b, exe, dir = "../../ui/test" }
+    build::add_sources{ &b, exe, dir = "../../png" }
+    match build::os{ &b } {
+        macos => {
+            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }
+            build::link{ &b, exe, lib = "SDL2" }
+        }
+        windows => { build::link{ &b, exe, lib = "SDL2" } }
+        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+    build::optimize{ &b, exe, level = 2 }
+    // No console window on Windows: the app is started from a shortcut or the desktop, not a
+    // terminal.
+    build::hide_console{ &b, exe, on = true }
+    if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    if not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
+    return 0
+}

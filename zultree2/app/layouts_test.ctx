@@ -1,0 +1,72 @@
+// The app's docked tabs (layouts.ctx) without a window: the default layout (Units on the left, the
+// unit group kept and marked), a unit's tab opened in the unit group and brought to the front again,
+// the tab followed, and the tabs of units gone closed.
+
+use std::{Test}
+
+namespace layouts_tests {
+    fn get_group_of { layout: ui::DockLayout, tab: u64 } -> u8 {
+        return ui::find_dock_group{ layout, tab } ifnull ui::DOCK_NONE
+    }
+
+    // Units is in a group of its own in the main window; the unit group is another, kept when empty.
+    #test
+    fn makes_the_focus_boards_layout { mut t: Test } -> ! {
+        let layout = zultree2::make_default_layout{}
+        let units = get_group_of{ layout, tab = zultree2::TAB_UNITS }
+        let group = zultree2::find_unit_group{ layout }
+        @require(&t, units != ui::DOCK_NONE and group != ui::DOCK_NONE)
+        @expect(&t, units != group)
+        @expect(&t, ui::count_dock_tabs{ layout, group } == 0)
+        @expect(&t, layout.nodes[group].keep_when_empty)
+        @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+        @expect(&t, zultree2::find_followed_tab{ layout, focus = zultree2::Focus{ .. } } == 0)
+    }
+
+    // Two units' tabs open in the unit group, the second shown and followed; the first opened again
+    // comes to the front, not a second tab.
+    #test
+    fn opens_units_in_the_unit_group { mut t: Test } -> ! {
+        let mut layout = zultree2::make_default_layout{}
+        let group = zultree2::find_unit_group{ layout }
+        let focus = zultree2::Focus{ .. }
+        let a = zultree2::get_unit_tab{ unit = 1 }
+        let b = zultree2::get_unit_tab{ unit = 7 }
+        @expect(&t, zultree2::open_tab{ &layout, focus, tab = a } == group)
+        @expect(&t, zultree2::open_tab{ &layout, focus, tab = b } == group)
+        @expect(&t, ui::count_dock_tabs{ layout, group } == 2)
+        @expect(&t, layout.nodes[group].shown == b)
+        @expect(&t, zultree2::find_followed_tab{ layout, focus } == b)
+        @expect(&t, zultree2::get_tab_unit{ tab = b } == 7)
+        @expect(&t, zultree2::get_tab_unit{ tab = zultree2::TAB_UNITS } == null)
+        @expect(&t, zultree2::open_tab{ &layout, focus, tab = a } == group)
+        @expect(&t, ui::count_dock_tabs{ layout, group } == 2)
+        @expect(&t, layout.nodes[group].shown == a)
+    }
+
+    // A unit tab whose unit is gone is closed; the unit group stays, empty.
+    #test
+    fn closes_the_tabs_of_units_gone { mut t: Test } -> ! {
+        let mut layout = zultree2::make_default_layout{}
+        let group = zultree2::find_unit_group{ layout }
+        let focus = zultree2::Focus{ .. }
+        _ = zultree2::open_tab{ &layout, focus, tab = zultree2::get_unit_tab{ unit = 3 } }
+        _ = zultree2::open_tab{ &layout, focus, tab = zultree2::get_unit_tab{ unit = 4 } }
+        @expect(&t, zultree2::close_gone_tabs{ &layout, keep = keeps_odd } )
+        @expect(&t, ui::count_dock_tabs{ layout, group } == 1)
+        @expect(&t, ui::find_dock_group{ layout, tab = zultree2::get_unit_tab{ unit = 3 } } == group)
+        @expect(&t, ui::find_dock_group{ layout, tab = zultree2::TAB_UNITS } != null)
+        @expect(&t, not zultree2::close_gone_tabs{ &layout, keep = keeps_odd })
+        @expect(&t, zultree2::close_gone_tabs{ &layout, keep = keeps_none })
+        @expect(&t, ui::count_dock_tabs{ layout, group } == 0)
+        @expect(&t, zultree2::find_unit_group{ layout } == group)
+    }
+
+    // The Units tab and units of odd ids are kept.
+    fn keeps_odd { tab: u64 } -> bool {
+        let unit = zultree2::get_tab_unit{ tab } ifnull { return true }
+        return unit % 2 == 1
+    }
+
+    fn keeps_none { tab: u64 } -> bool { return zultree2::get_tab_unit{ tab } == null }
+}

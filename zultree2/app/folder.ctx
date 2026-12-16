@@ -1,0 +1,65 @@
+// The app's data folder, where the store keeps units.json (zultree2/store): the folder `--app-data`
+// names, else %LOCALAPPDATA%\zultree2 on Windows and $HOME/.local/share/zultree2 elsewhere. The app
+// makes it, and each folder on the way to it, when they are not there.
+
+use std::{Fs, Proc, fs, proc, slice}
+
+namespace zultree2 {
+    // The app's data folder (above), into `into`: `given`, else the platform's. Null when the
+    // platform's base folder is not set, or the path does not fit.
+    fn find_app_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 from given and into {
+        if let g = given { return g }
+        let windows = proc::os{ &proc } == std::Os::windows
+        let base = proc::env{ &proc, name = if windows { "LOCALAPPDATA" } else { "HOME" } } ifnull { return null }
+        let tail: []u8 = if windows { "\\zultree2" } else { "/.local/share/zultree2" }
+        if base.len + tail.len > into.len { return null }
+        slice::copy(u8){ dst = into[..base.len], src = base }
+        slice::copy(u8){ dst = into[base.len..base.len + tail.len], src = tail }
+        return into[..base.len + tail.len]
+    }
+
+    // Makes `dir` and each folder on the way to it that is not there, past its root: a drive's
+    // (`C:\`), a share's (`\\server\share`), or a device path's (`\\?\C:`, `\\?\UNC\server\share`),
+    // whose parts are no folders to make.
+    fn make_folders { mut fs: Fs, dir: []u8 } -> ! {
+        let root = find_root_len{ dir }
+        for c at i in dir {
+            if i <= root { continue }
+            if (c == '/' or c == '\\') and dir[i - 1] != ':' and dir[i - 1] != '/' and dir[i - 1] != '\\' {
+                try make_folder{ &fs, dir = dir[..i] }
+            }
+        }
+        try make_folder{ &fs, dir }
+    }
+
+    // Where the root of `dir` ends (above): the index of the separator after it, or dir.len when
+    // there is none; 0 for a path whose root is no more than a drive or a separator.
+    fn find_root_len { dir: []u8 } -> usize {
+        if dir.len < 2 or not is_separator{ c = dir[0] } or not is_separator{ c = dir[1] } { return 0 }
+        let mut at: usize = 2
+        let mut parts: u32 = 2                 // \\server\share: two parts after the two separators
+        if dir.len >= 4 and (dir[2] == '?' or dir[2] == '.') and is_separator{ c = dir[3] } {
+            at = 4
+            let unc: []u8 = "UNC"
+            if dir.len >= 8 and dir[4..7] == unc and is_separator{ c = dir[7] } {
+                at = 8
+            } else {
+                parts = 1                      // \\?\C: : the drive
+            }
+        }
+        while parts > 0 and at <= dir.len {
+            while at < dir.len and not is_separator{ c = dir[at] } { at = at + 1 }
+            parts = parts - 1
+            if parts > 0 { at = at + 1 }
+        }
+        return @min(at, dir.len)
+    }
+
+    fn is_separator { c: u8 } -> bool { return c == '/' or c == '\\' }
+
+    fn make_folder { mut fs: Fs, dir: []u8 } -> ! {
+        fs::make_dir{ &fs, path = dir } iferr err{ error } {
+            if not (error is fs::exists) { return error }
+        }
+    }
+}

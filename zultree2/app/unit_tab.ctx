@@ -1,0 +1,73 @@
+// A unit's tab (zultree2/PLAN.md, milestone 1; step 5 makes it whole): for now its title, bold a size
+// up, with its mark (an open circle, or a tick when it is done); a line of its repo and base branch,
+// muted; and its description, read only ("No description" when it has none). A column READING_MOST
+// wide at most, in the middle of the tab, as zultree's transcript is.
+
+namespace zultree2 {
+    // The widest the tab's column is, in logical units.
+    const READING_MOST: f32 = 860.0
+
+    fn show_unit_tab { mut ui: ui::Ui, mut app: App, unit: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let outer = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, .. } }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, height = ui::GROW, padding = ui::Insets{ left = 20.0, right = 20.0, top = 16.0, bottom = 16.0 }, gap = 10.0, .. }, .. } }
+        let u = store::find_unit{ store = app.store, unit } ifnull {
+            ui::add_text{ &ui, text = tr::unit_gone{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = col }
+            ui::end{ &ui, scope = outer }
+            return
+        }
+        {
+            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            if u.done {
+                ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size + 2.0, color = t.success }
+            } else {
+                ui::add_icon{ &ui, icon = ui::lucide::circle, size = t.font_size + 2.0, color = t.text_muted }
+            }
+            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+            ui::add_text{ &ui, text = get_unit_title{ u, lang }, style = ui::TextStyle{ font = bold, size = t.font_size + 2.0, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = head }
+        }
+        {
+            let facts = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            let small = t.font_size - 1.0
+            if let r = store::find_repo{ store = app.store, repo = u.repo } {
+                ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = small, color = t.marks[2].color }
+                ui::add_text{ &ui, text = r.name, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+            }
+            if u.base_branch.len > 0 {
+                ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.text_disabled }
+                ui::add_text{ &ui, text = u.base_branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            }
+            ui::add_text{ &ui, text = if u.done { tr::unit_done{ lang } } else { tr::unit_open{ lang } }, style = ui::TextStyle{ color = if u.done { t.success } else { t.text_muted }, size = small, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = facts }
+        }
+        ui::add_text{ &ui, text = tr::unit_description{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ padding = ui::Insets{ top = 8.0, .. }, .. } }
+        if u.description.len > 0 {
+            // A line of the text each, wrapped; an empty line a line's room (a text's line break
+            // is no character a font draws).
+            let lines = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+            let text = u.description
+            let mut start: usize = 0
+            while start <= text.len {
+                let mut end = start
+                while end < text.len and text[end] != '\n' { end = end + 1 }
+                let mut line = text[start..end]
+                if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
+                if line.len == 0 {
+                    let gap = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.font_size * 1.3 }, .. } }
+                    ui::end{ &ui, scope = gap }
+                } else {
+                    ui::add_text{ &ui, text = line, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                }
+                start = end + 1
+            }
+            ui::end{ &ui, scope = lines }
+        } else {
+            ui::add_text{ &ui, text = tr::unit_no_description{ lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = outer }
+    }
+}
