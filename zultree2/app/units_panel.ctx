@@ -226,13 +226,13 @@ namespace zultree2 {
         ui::write_fmt{ &ui, text = tr::units_new_unit_tip{ lang, name = repo.name, _ } }
         let plus_tip = ui::take_text{ &ui }
         ui::add_tooltip{ &ui, anchor = plus_id, text = plus_tip }
-        if plus.clicked { open_new_unit{ &fs, &app, repo = repo.id, parent = null } }
+        if plus.clicked { open_new_unit{ &fs, &app, lang, repo = repo.id, parent = null } }
         // Its context menu.
         ui::write_fmt{ &ui, text = @fmt("repo menu {}", repo.id) }
         let popup = ui::take_text{ &ui }
         let menu = ui::begin_context_menu{ &ui, id = popup, target = id, opts = ui::Opts{ .. } }
         if menu.open {
-            if ui::add_menu_item{ &ui, label = tr::repo_menu_new_unit{ lang }, opts = ui::Opts{ id = "new unit", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = repo.id, parent = null } }
+            if ui::add_menu_item{ &ui, label = tr::repo_menu_new_unit{ lang }, opts = ui::Opts{ id = "new unit", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = repo.id, parent = null } }
             if ui::add_menu_item{ &ui, label = tr::repo_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_repo{ &app, repo = repo.id } }
             ui::add_menu_separator{ &ui }
             let mut hiding = is_hiding_repo_done{ panel = app.units, repo = repo.id }
@@ -283,9 +283,9 @@ namespace zultree2 {
     // A unit's row, two lines on its guide lines: its chevron when it has children shown, its
     // mark (an open circle, a tick in the success colour when done), its title (cut with dots;
     // whole in a tooltip), and for a parent its children done ("2/4", in the success colour when
-    // all are); then its base branch, small and muted. The first line is UNIT_LINE high, and the
-    // guides turn at its middle; the second line's guides go on beside it, with a line down from
-    // the chevron to the children when they show. A click (or Enter) brings the unit's tab to the
+    // all are); then its branch (its base branch when it has none), small and muted. The first
+    // line is UNIT_LINE high, and the guides turn at its middle; the second line's guides go on
+    // beside it, with a line down from the chevron to the children when they show. A click (or Enter) brings the unit's tab to the
     // front or opens it; a click on the chevron folds it.
     fn show_unit_row { mut ui: ui::Ui, mut fs: Fs, mut app: App, r: UnitRow, index: u32, selected: bool } {
         let t = ui.theme
@@ -358,9 +358,11 @@ namespace zultree2 {
         }
         {
             let second = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = mark + 6.0, .. }, gap = 4.0, align_y = ui::Align::center, .. } }
-            if u.base_branch.len > 0 {
+            // Its branch; a unit with none (made before worktrees) shows its base branch.
+            let branch = if u.branch.len > 0 { u.branch } else { u.base_branch }
+            if branch.len > 0 {
                 ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.text_disabled }
-                ui::add_text{ &ui, text = u.base_branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::add_text{ &ui, text = branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
             }
             ui::end{ &ui, scope = second }
         }

@@ -21,9 +21,11 @@ namespace zultree2 {
     // The app: the store, the layout, what was focused last, a tab to focus in its window's next
     // frame (0: none) and the root whose window the host brings forward (`raise`); the wall clock
     // at the turn (unix seconds); the Units panel; the dialog up and the folder picker Browse…
-    // asked for; the open units' description editors (unit_tab.ctx); the problem shown (empty:
-    // none); `changes`, counted up by every change a window's frame makes that the other windows
-    // draw again for; whether to quit.
+    // asked for; the open units' description editors (unit_tab.ctx); the git work (work.ctx,
+    // worktrees.ctx), the repo's unit branches it listed for the dialog up (`names`, a line
+    // each) and the units whose worktrees it removes (`targets`); the folder to open or start a
+    // terminal in (launch.ctx); the problem shown (empty: none); `changes`, counted up by every
+    // change a window's frame makes that the other windows draw again for; whether to quit.
     struct App {
         heap: *mut heap::Heap,
         store: store::Store,
@@ -36,13 +38,18 @@ namespace zultree2 {
         dialog: Dialog = Dialog{ .. },
         browse: Browse = Browse{ .. },
         edits: list::List(DescEdit, heap::Heap),
+        work: Work = Work{ .. },
+        names: list::List(u8, heap::Heap),
+        targets: list::List(Target, heap::Heap),
+        launch: Launch = Launch{ .. },
         problem: Problem = Problem{ .. },
         changes: u64 = 0,
         quit: bool = false,
     }
 
     fn make_app { heap: *mut heap::Heap, store: store::Store } -> App {
-        return App{ heap, store, layout = make_default_layout{}, units = make_units_panel{ heap }, edits = list::new(DescEdit){ realloc = heap::alloc, heap }, .. }
+        return App{ heap, store, layout = make_default_layout{}, units = make_units_panel{ heap }, edits = list::new(DescEdit){ realloc = heap::alloc, heap },
+            names = list::new(u8){ realloc = heap::alloc, heap }, targets = list::new(Target){ realloc = heap::alloc, heap }, .. }
     }
 
     // What a window's frame may change that the other windows draw again for, as it was before it.

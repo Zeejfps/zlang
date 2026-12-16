@@ -1,0 +1,90 @@
+// A unit's Open folder and Open terminal (unit_tab.ctx): the frame asks (App.launch), and the
+// host (main.ctx) does it after the frame. Open folder hands the OS the folder's `file:` URL, which
+// it opens in its file manager. Open terminal starts a terminal in the folder, on its own (a
+// detached process, let go of at once):
+//
+//   Windows   Windows Terminal (`wt -d .`) where it is installed, else a console of cmd
+//             (`cmd /c start cmd`, whose `start` gives it a window of its own)
+//   macOS     Terminal (`open -a Terminal FOLDER`)
+//   Linux     $TERMINAL, else x-terminal-emulator
+//
+// Each started in the folder, which no command line carries but macOS's.
+
+use std::{Proc, proc, slice}
+
+namespace zultree2 {
+    enum LaunchKind: u8 { none, folder, terminal }
+
+    // What the frame asked to open, and the folder.
+    struct Launch { kind: LaunchKind = LaunchKind::none, path: [PATH_MOST]u8 = [0; PATH_MOST], len: usize = 0 }
+
+    fn ask_launch { mut app: App, kind: LaunchKind, path: []u8 } {
+        if path.len > app.launch.path.len { return }
+        slice::copy(u8){ dst = app.launch.path[..path.len], src = path }
+        app.launch.len = path.len
+        app.launch.kind = kind
+    }
+
+    // The launch asked for, taken: its kind (none: none) and its folder.
+    fn take_launch { mut app: App } -> LaunchKind {
+        let kind = app.launch.kind
+        app.launch.kind = LaunchKind::none
+        return kind
+    }
+
+    fn get_launch_path { app: *App } -> []u8 from app { return app.launch.path[..app.launch.len] }
+
+    error url_too_long
+
+    // The `file:` URL of the folder at `path` (absolute; `\` read as `/`), into `into`: every byte
+    // but letters, digits, `-._~/:` written `%XX`.
+    fn write_file_url { path: []u8, into: []mut u8 } -> ![]u8 from into {
+        let mut n: usize = 0
+        let start: []u8 = if path.len > 0 and (path[0] == '/' or path[0] == '\\') { "file://" } else { "file:///" }
+        if start.len > into.len { return url_too_long }
+        slice::copy(u8){ dst = into[..start.len], src = start }
+        n = start.len
+        let hex: []u8 = "0123456789ABCDEF"
+        for b in path {
+            let c = if b == '\\' { '/' } else { b }
+            let plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '.' or c == '_' or c == '~' or c == '/' or c == ':'
+            if plain {
+                if n + 1 > into.len { return url_too_long }
+                into[n] = c
+                n = n + 1
+            } else {
+                if n + 3 > into.len { return url_too_long }
+                into[n] = '%'
+                into[n + 1] = hex[@as(usize, c >> 4)]
+                into[n + 2] = hex[@as(usize, c & 15)]
+                n = n + 3
+            }
+        }
+        return into[..n]
+    }
+
+    // A terminal started in the folder at `path` (above).
+    fn open_terminal { mut proc: Proc, path: []u8 } -> ! {
+        match proc::os{ &proc } {
+            windows => {
+                start_detached{ &proc, argv = ["wt", "-d", "."], dir = path } iferr err{ error } {
+                    if not (error is proc::not_found) { return error }
+                    try start_detached{ &proc, argv = ["cmd.exe", "/c", "start", "cmd.exe"], dir = path }
+                }
+            }
+            macos => { try start_detached{ &proc, argv = ["open", "-a", "Terminal", path], dir = path } }
+            linux => {
+                let named = proc::env{ &proc, name = "TERMINAL" } ifnull ""
+                let program: []u8 = if named.len > 0 { named } else { "x-terminal-emulator" }
+                try start_detached{ &proc, argv = [program], dir = path }
+            }
+        }
+    }
+
+    // `argv` started in `dir` on its own, with no streams of this program's, and let go of.
+    fn start_detached { mut proc: Proc, argv: [][]u8, dir: []u8 } -> ! {
+        let options = proc::Options{ dir, stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore, detached = true, leftovers = proc::Leftovers::keep, .. }
+        let mut child = try proc::spawn{ &proc, argv, options }
+        proc::release{ &proc, &child }
+    }
+}

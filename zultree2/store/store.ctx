@@ -3,19 +3,23 @@
 //
 // A repo is a name, a path (the absolute folder of a git repo), its done rule (a text, maybe
 // empty) and the time of its last activity (unix seconds, which callers set). A unit is a title,
-// a description, its repo, its parent (another unit of the repo, or none), its base branch,
-// whether it is done, and when it was made. Each has an id, one past the last of its kind, never
+// a description, its repo, its parent (another unit of the repo, or none), its base branch, its
+// own branch and its worktree's folder (each empty when it has none: a unit made before
+// worktrees, or one whose worktree was removed keeps its branch), whether it is done, and when it
+// was made. Each has an id, one past the last of its kind, never
 // used again.
 //
 // Everything is kept in one file, `units.json`, in the folder the caller gives, written whole on
 // every change: to `units.json.new`, then renamed over the old. A change whose file can't be
 // written is undone, and its error returned. A missing file is an empty store; a file that is
 // there but can't be read (an error, JSON this can't take, ids that don't fit together, a later
-// version's) is an error, and nothing is read.
+// version's) is an error, and nothing is read. A file of version 1, from before units had
+// branches and worktrees, is read as one whose units have none; the next change writes version 2.
 //
-//   {"version":1,"next_repo":2,"next_unit":3,
+//   {"version":2,"next_repo":2,"next_unit":3,
 //    "repos":[{"id":1,"name":"zlang","path":"G:/Dev/zlang","done_rule":"","active":1765900000}],
 //    "units":[{"id":1,"repo":1,"title":"Threading","description":"","base_branch":"main",
+//              "branch":"unit/threading","worktree":"G:/Dev/zlang.units/threading",
 //              "done":false,"created":1765900000},
 //             {"id":2,"repo":1,"parent":1,"title":"loan checker",...}]}
 //
@@ -27,7 +31,7 @@ use std::{Fs, Mem, alloc, arena, fs, heap, json, list, map, mem, slice}
 namespace store {
     const STORE_FILE: []u8 = "units.json"
     const STORE_NEW: []u8 = "units.json.new"
-    const STORE_VERSION: u32 = 1
+    const STORE_VERSION: u32 = 2
 
     #json_gen::codec
     struct SavedStore { version: u32, next_repo: u64, next_unit: u64, repos: []SavedRepo, units: []SavedUnit }
@@ -36,7 +40,7 @@ namespace store {
     struct SavedRepo { id: u64, name: []u8, path: []u8, done_rule: []u8 = "", active: u64 = 0 }
 
     #json_gen::codec
-    struct SavedUnit { id: u64, repo: u64, parent: ?u64, title: []u8, description: []u8 = "", base_branch: []u8, done: bool = false, created: u64 = 0 }
+    struct SavedUnit { id: u64, repo: u64, parent: ?u64, title: []u8, description: []u8 = "", base_branch: []u8, branch: []u8 = "", worktree: []u8 = "", done: bool = false, created: u64 = 0 }
 
     // A repo, as callers see it. Its texts are the store's: they last until the next change.
     struct Repo { id: u64, name: []u8, path: []u8, done_rule: []u8, active: u64 }
@@ -44,7 +48,7 @@ namespace store {
     // A unit of work, as callers see it, its texts as a repo's.
     struct Unit {
         id: u64, repo: u64, parent: ?u64,
-        title: []u8, description: []u8, base_branch: []u8,
+        title: []u8, description: []u8, base_branch: []u8, branch: []u8, worktree: []u8,
         done: bool, created: u64,
     }
 
@@ -54,7 +58,7 @@ namespace store {
 
     struct UnitRecord {
         id: u64, repo: u64, parent: ?u64,
-        title: []mut u8, description: []mut u8, base_branch: []mut u8,
+        title: []mut u8, description: []mut u8, base_branch: []mut u8, branch: []mut u8, worktree: []mut u8,
         done: bool, created: u64, gone: bool = false,
     }
 
@@ -110,7 +114,10 @@ namespace store {
             return error
         }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = text, count = 0 }
-        let pages = mem::reserve{ &mem, size = 4 * text.len + 65536 } ifnull { return alloc::out_of_memory }
+        // Room for what the file reads into: a unit of a few bytes of text takes some hundred once
+        // read (its record, the lists grown, the maps of ids), so 32 times the text, which a
+        // version 1 file's smallest units, read as version 2's, fit in.
+        let pages = mem::reserve{ &mem, size = 32 * text.len + 1048576 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
         let mut reader = json::Reader{ input = text, .. }
@@ -147,12 +154,14 @@ namespace store {
             at.done_rule = try copy_text{ heap = store.heap, text = r.done_rule }
         }
         for u in saved.units {
-            let unit = UnitRecord{ id = u.id, repo = u.repo, parent = u.parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, done = u.done, created = u.created, .. }
+            let unit = UnitRecord{ id = u.id, repo = u.repo, parent = u.parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, branch = no_text{}, worktree = no_text{}, done = u.done, created = u.created, .. }
             try list::push{ list = &store.units, item = unit }
             let at = list::at{ list = store.units, i = store.units.len - 1 }
             at.title = try copy_text{ heap = store.heap, text = u.title }
             at.description = try copy_text{ heap = store.heap, text = u.description }
             at.base_branch = try copy_text{ heap = store.heap, text = u.base_branch }
+            at.branch = try copy_text{ heap = store.heap, text = u.branch }
+            at.worktree = try copy_text{ heap = store.heap, text = u.worktree }
         }
         store.next_repo = saved.next_repo
         store.next_unit = saved.next_unit
@@ -186,7 +195,7 @@ namespace store {
     fn find_unit { store: Store, unit: u64 } -> ?Unit from store {
         let i = find_unit_at{ store, unit } ifnull { return null }
         let u = list::items{ list = store.units }[i]
-        return Unit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, done = u.done, created = u.created }
+        return Unit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, worktree = u.worktree, done = u.done, created = u.created }
     }
 
     fn see_repo { r: RepoRecord } -> Repo from r {
@@ -311,17 +320,25 @@ namespace store {
     // ---- units
 
     // A new unit of `repo`, under `parent` (null: at the top; else a unit of the same repo), with
-    // no description, made `now`: its id.
-    fn add_unit { mut fs: Fs, mut store: Store, repo: u64, parent: ?u64, title: []u8, base_branch: []u8, now: u64 } -> !u64 {
+    // no description, its branch and its worktree's folder (empty: none), made `now`: its id.
+    fn add_unit { mut fs: Fs, mut store: Store, repo: u64, parent: ?u64, title: []u8, base_branch: []u8, branch: []u8, worktree: []u8, now: u64 } -> !u64 {
         if title.len == 0 { return empty_text{ what = "title" } }
         if find_repo_at{ store, repo } == null { return no_repo{ repo } }
         if parent != null {
             let p = find_unit{ store, unit = parent } ifnull { return no_unit{ unit = parent } }
             if p.repo != repo { return other_repo{ unit = parent, repo = p.repo } }
         }
-        let mut unit = UnitRecord{ id = store.next_unit, repo, parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, done = false, created = now, .. }
+        let mut unit = UnitRecord{ id = store.next_unit, repo, parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, branch = no_text{}, worktree = no_text{}, done = false, created = now, .. }
         unit.title = try copy_text{ heap = store.heap, text = title }
         unit.base_branch = copy_text{ heap = store.heap, text = base_branch } iferr err{ error } {
+            free_unit{ heap = store.heap, unit }
+            return error
+        }
+        unit.branch = copy_text{ heap = store.heap, text = branch } iferr err{ error } {
+            free_unit{ heap = store.heap, unit }
+            return error
+        }
+        unit.worktree = copy_text{ heap = store.heap, text = worktree } iferr err{ error } {
             free_unit{ heap = store.heap, unit }
             return error
         }
@@ -365,6 +382,30 @@ namespace store {
         let old = items[i].base_branch
         items[i].base_branch = fresh
         return keep_text{ &fs, &store, old, fresh, place = &items[i].base_branch }
+    }
+
+    // The unit's branch and its worktree's folder (either empty: none), both written at once.
+    fn set_worktree { mut fs: Fs, mut store: Store, unit: u64, branch: []u8, worktree: []u8 } -> ! {
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let fresh_branch = try copy_text{ heap = store.heap, text = branch }
+        let fresh_worktree = copy_text{ heap = store.heap, text = worktree } iferr err{ error } {
+            free_text{ heap = store.heap, text = fresh_branch }
+            return error
+        }
+        let items = list::items{ list = store.units }
+        let old_branch = items[i].branch
+        let old_worktree = items[i].worktree
+        items[i].branch = fresh_branch
+        items[i].worktree = fresh_worktree
+        save{ &fs, store } iferr err{ error } {
+            items[i].branch = old_branch
+            items[i].worktree = old_worktree
+            free_text{ heap = store.heap, text = fresh_branch }
+            free_text{ heap = store.heap, text = fresh_worktree }
+            return error
+        }
+        free_text{ heap = store.heap, text = old_branch }
+        free_text{ heap = store.heap, text = old_worktree }
     }
 
     // The unit marked done (true) or open (false). Its children are as they were.
@@ -470,7 +511,7 @@ namespace store {
         let mut nu: usize = 0
         for u in units {
             if u.gone { continue }
-            saved_units[nu] = SavedUnit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, done = u.done, created = u.created }
+            saved_units[nu] = SavedUnit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, branch = u.branch, worktree = u.worktree, done = u.done, created = u.created }
             nu = nu + 1
         }
         let value = SavedStore{ version = STORE_VERSION, next_repo = store.next_repo, next_unit = store.next_unit, repos = saved_repos[..nr], units = saved_units[..nu] }
@@ -526,5 +567,7 @@ namespace store {
         free_text{ heap, text = unit.title }
         free_text{ heap, text = unit.description }
         free_text{ heap, text = unit.base_branch }
+        free_text{ heap, text = unit.branch }
+        free_text{ heap, text = unit.worktree }
     }
 }

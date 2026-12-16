@@ -9,11 +9,23 @@
 //    it, added already) or the name (none), or what Add will add. Cancel and Add (Enter).
 //  - New unit: in a repo (at its top) or under a unit: its title, and its base branch, which is
 //    the repo's branch now (`.git/HEAD`; `main` when that is not a branch or can't be read) for a
-//    unit at the top, and the parent's base branch for a child. Cancel and Create (Enter); the new
-//    unit opens in a tab.
+//    unit at the top, and the parent's base branch for a child; under them the branch and the
+//    folder it makes (worktrees.ctx), once git listed the repo's unit branches. Cancel and Create
+//    (Enter): git makes the branch and the worktree, and then the unit is made and opens in a tab.
+//  - Make worktree, for a unit with none: what it makes, a new branch from the base or a worktree
+//    on the unit's branch that is there, and the branch and the folder. Cancel and Make (Enter).
+//  - Mark done, for a unit with a worktree: what it does (the worktree removed, the branch kept),
+//    and in its status line "Working…" while git removes it, or the question when the worktree
+//    has changes not committed. Cancel and Remove anyway, enabled only by the question.
 //  - Rename a unit, rename a repo, a unit's base branch: one field each. Cancel and Save (Enter).
 //  - Delete a unit, remove a repo: a question, saying how many units go with it (a repo's removal
-//    touches no file). Cancel and the danger button; Enter does not delete.
+//    touches no file; a unit's removes the worktrees of the units deleted, and keeps their
+//    branches). Cancel and the danger button; Enter does not delete. A worktree with changes not
+//    committed asks again, and the button says Delete anyway.
+//
+// While git works for a dialog its status line says "Working…" and its buttons, its close cross
+// and Escape do nothing; when git fails the status line says what git said, and nothing else
+// changed.
 //
 // What the user typed is the dialog's, and checked by functions with no window (check_new_unit,
 // find_add_repo_state), which actions_test.ctx checks. A change the store could not write leaves
@@ -22,7 +34,7 @@
 use std::{Fs, map, slice}
 
 namespace zultree2 {
-    enum DialogKind: u8 { none, add_repo, new_unit, rename_unit, rename_repo, base_branch, delete_unit, remove_repo }
+    enum DialogKind: u8 { none, add_repo, new_unit, make_worktree, mark_done, rename_unit, rename_repo, base_branch, delete_unit, remove_repo }
 
     // The most bytes of a folder's path, and of a title, a name or a branch.
     const PATH_MOST: usize = 4096
@@ -82,8 +94,10 @@ namespace zultree2 {
         begin_dialog_of{ &app, kind = DialogKind::add_repo }
     }
 
-    // New unit in `repo`, under `parent` (null: at its top), its base branch the default (above).
-    fn open_new_unit { mut fs: Fs, mut app: App, repo: u64, parent: ?u64 } {
+    // New unit in `repo`, under `parent` (null: at its top), its base branch the default (above);
+    // refused while git works.
+    fn open_new_unit { mut fs: Fs, mut app: App, lang: l10n::Lang, repo: u64, parent: ?u64 } {
+        if refuse_if_busy{ &app, lang } { return }
         let r = store::find_repo{ store = app.store, repo } ifnull { return }
         let mut bb: [TITLE_MOST]u8
         let base = if let p = parent {
@@ -96,6 +110,29 @@ namespace zultree2 {
         app.dialog.repo = repo
         app.dialog.unit = parent ifnull 0
         fill_second{ d = &app.dialog, text = if base.len > 0 { base } else { DEFAULT_BRANCH } }
+        start_names{ &app, repo }
+    }
+
+    // Make worktree, for `unit`; refused while git works.
+    fn open_make_worktree { mut app: App, lang: l10n::Lang, unit: u64 } {
+        if refuse_if_busy{ &app, lang } { return }
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        begin_dialog_of{ &app, kind = DialogKind::make_worktree }
+        app.dialog.unit = unit
+        app.dialog.repo = u.repo
+        start_names{ &app, repo = u.repo }
+    }
+
+    // Mark done, for `unit`, which has a worktree: its removal starts at once.
+    fn open_mark_done { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64 } {
+        if store::find_unit{ store = app.store, unit } == null { return }
+        begin_dialog_of{ &app, kind = DialogKind::mark_done }
+        app.dialog.unit = unit
+        app.dialog.focus = false
+        if not start_remove{ &fs, &app, lang, unit, then = Then::done } {
+            app.dialog.open = false
+            _ = do_set_done{ &fs, &app, lang, unit, done = true }
+        }
     }
 
     fn open_rename_unit { mut app: App, unit: u64 } {
@@ -192,6 +229,8 @@ namespace zultree2 {
         match app.dialog.kind {
             add_repo => { show_add_repo{ &ui, &fs, &app } }
             new_unit => { show_new_unit{ &ui, &fs, &app } }
+            make_worktree => { show_make_worktree{ &ui, &fs, &app } }
+            mark_done => { show_mark_done{ &ui, &fs, &app } }
             rename_unit => { show_one_field{ &ui, &fs, &app } }
             rename_repo => { show_one_field{ &ui, &fs, &app } }
             base_branch => { show_one_field{ &ui, &fs, &app } }
@@ -200,6 +239,88 @@ namespace zultree2 {
             none => { app.dialog.open = false }
         }
         if not app.dialog.open { app.dialog.kind = DialogKind::none }
+    }
+
+    // A dialog's `open`, as begin_dialog takes it: a copy while git works for it, so that Escape
+    // and the close cross leave it open (keep_dialog_open after begin_dialog).
+    fn begin_working_dialog { mut ui: ui::Ui, mut app: App, title: []u8, id: []u8, width: f32 } -> ui::Scope {
+        let working = is_working{ app }
+        let mut open = app.dialog.open
+        let d = ui::begin_dialog{ &ui, title, open = &open, opts = ui::Opts{ id, enabled = not working, box = get_dialog_box{ width }, .. } }
+        if not working { app.dialog.open = open }
+        return d
+    }
+
+    // The status line of a dialog git works for, when it says something: "Working…" while git
+    // works, else what went wrong (git's words: their last lines, the whole in the tooltip), else
+    // that the folder is no worktree of the unit's, else nothing (false).
+    fn add_work_status { mut ui: ui::Ui, app: App, id: []u8, lines: u32 } -> bool {
+        let lang = ui.lang
+        if is_working{ app } {
+            add_form_status{ &ui, id, text = tr::work_working{ lang }, tone = Tone::hint, lines }
+            return true
+        }
+        if has_work_failed{ app } {
+            if app.work.no_git {
+                add_form_status{ &ui, id, text = tr::work_no_git{ lang }, tone = Tone::bad, lines }
+                return true
+            }
+            let words = get_work_message{ app = &app }
+            ui::write_fmt{ &ui, text = tr::work_git_said{ lang, said = get_last_lines{ text = words, count = lines - 1 }, _ } }
+            let shown = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::work_git_said{ lang, said = words, _ } }
+            let whole = ui::take_text{ &ui }
+            add_form_status_with{ &ui, id, text = shown, tip = whole, tone = Tone::bad, lines }
+            return true
+        }
+        if is_mismatched{ app } {
+            ui::write_fmt{ &ui, text = tr::work_not_worktree{ lang, path = get_target_folder{ app = &app }, _ } }
+            let said = ui::take_text{ &ui }
+            add_form_status{ &ui, id, text = said, tone = Tone::bad, lines }
+            return true
+        }
+        return false
+    }
+
+    // The last `count` lines of `text` (at least one), without the line breaks at its end.
+    fn get_last_lines { text: []u8, count: u32 } -> []u8 from text {
+        let t = trim{ text }
+        let mut left = @max(count, 1)
+        let mut i = t.len
+        while i > 0 {
+            if t[i - 1] == '\n' {
+                left = left - 1
+                if left == 0 { break }
+            }
+            i = i - 1
+        }
+        return t[i..]
+    }
+
+    // The branch and the folder a unit's worktree goes to, two muted lines of a label and its
+    // value, a fixed height; dashes while they aren't known.
+    fn show_place { mut ui: ui::Ui, place: *Place, known: bool, repo_path: []u8 } {
+        let lang = ui.lang
+        let mut pb: [PATH_MOST]u8
+        let branch: []u8 = if known { place.branch[..place.branch_len] } else { "—" }
+        let folder: []u8 = if known { write_worktree_path{ repo_path, name = place.name[..place.name_len], into = pb[..] } } else { "—" }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 2.0, .. }, .. } }
+        add_place_line{ &ui, icon = ui::lucide::git_branch, label = tr::new_unit_branch{ lang }, value = branch, id = "place branch" }
+        add_place_line{ &ui, icon = ui::lucide::folder, label = tr::new_unit_folder{ lang }, value = folder, id = "place folder" }
+        ui::end{ &ui, scope = col }
+    }
+
+    fn add_place_line { mut ui: ui::Ui, icon: ui::Icon, label: []u8, value: []u8, id: []u8 } {
+        let t = ui.theme
+        let small = t.font_size * 0.9
+        let key = ui::make_id{ ui, name = id }
+        let row = ui::begin_element{ &ui, id = key, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.5 }, gap = 6.0, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon, size = small, color = t.text_disabled }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ width = ui::fix{ size = t.font_size * 4.0 }, .. } }
+        ui::add_text{ &ui, text = value, style = ui::TextStyle{ color = t.text, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id = key, role = ui::Role::label, label = value, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = key, text = value }
     }
 
     // The field named `label` takes the keys this frame when the dialog asked it to.
@@ -272,7 +393,7 @@ namespace zultree2 {
             add_form_status{ &ui, id = "add repo status", text = status, tone, lines = 2 }
             let can = state == AddRepoState::ready
             let buttons = begin_buttons{ &ui }
-            if add_cancel_button{ &ui } { app.dialog.open = false }
+            if add_cancel_button{ &ui, enabled = true } { app.dialog.open = false }
             let go = add_go_button{ &ui, label = tr::button_add{ lang }, id = "add repo go", enabled = can }
             ui::end{ &ui, scope = buttons }
             if (go or entered_folder or entered_name) and can {
@@ -296,7 +417,7 @@ namespace zultree2 {
             return
         }
         let title_text = if parent != null { tr::new_child_title{ lang } } else { tr::new_unit_title{ lang } }
-        let d = ui::begin_dialog{ &ui, title = title_text, open = &app.dialog.open, opts = ui::Opts{ id = "new unit dialog", box = get_dialog_box{ width = 500.0 }, .. } }
+        let d = begin_working_dialog{ &ui, &app, title = title_text, id = "new unit dialog", width = 540.0 }
         if d.open {
             let field = begin_field{ &ui, label = tr::new_unit_name{ lang } }
             take_dialog_focus{ &ui, &app, label = "unit title" }
@@ -312,6 +433,10 @@ namespace zultree2 {
             let t = trim{ text = app.dialog.first[..app.dialog.first_len] }
             let b = trim{ text = app.dialog.second[..app.dialog.second_len] }
             let check = check_new_unit{ title = t, base = b }
+            // The branch and the folder, once git listed the repo's unit branches.
+            let known = has_names{ app, repo = repo.id } and t.len > 0
+            let place = if known { find_place{ &fs, store = app.store, repo = repo.id, repo_path = repo.path, title = t, branch = "", taken = get_names{ app = &app } } } else { Place{ .. } }
+            show_place{ &ui, place = &place, known, repo_path = repo.path }
             let mut tone = Tone::bad
             match check {
                 ok => {
@@ -326,19 +451,104 @@ namespace zultree2 {
                 no_base => { ui::write_fmt{ &ui, text = @fmt("{}", tr::new_unit_no_base{ lang }) } }
             }
             let status = ui::take_text{ &ui }
-            add_form_status{ &ui, id = "new unit status", text = status, tone, lines = 2 }
-            let can = check == UnitCheck::ok
+            let working = is_working{ app }
+            if not add_work_status{ &ui, app, id = "new unit status", lines = 3 } { add_form_status{ &ui, id = "new unit status", text = status, tone, lines = 3 } }
+            let can = check == UnitCheck::ok and known and not working
             let buttons = begin_buttons{ &ui }
-            if add_cancel_button{ &ui } { app.dialog.open = false }
+            if add_cancel_button{ &ui, enabled = not working } {
+                drop_work{ &app }
+                app.dialog.open = false
+            }
             let go = add_go_button{ &ui, label = tr::button_create{ lang }, id = "new unit go", enabled = can }
             ui::end{ &ui, scope = buttons }
             if (go or entered_title or entered_base) and can {
-                if let id = do_add_unit{ &fs, &app, lang, repo = repo.id, parent, title = t, base_branch = b } {
-                    app.dialog.open = false
-                    reveal_new_unit{ &app, repo = repo.id, parent }
-                    show_unit{ &app, unit = id }
+                start_make{ &app, repo, unit = 0, parent = parent ifnull 0, title = t, base = b, place }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Make worktree (above).
+    fn show_make_worktree { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let lang = ui.lang
+        let u = store::find_unit{ store = app.store, unit = app.dialog.unit } ifnull {
+            app.dialog.open = false
+            return
+        }
+        let repo = store::find_repo{ store = app.store, repo = u.repo } ifnull {
+            app.dialog.open = false
+            return
+        }
+        let d = begin_working_dialog{ &ui, &app, title = tr::make_worktree_title{ lang }, id = "make worktree dialog", width = 540.0 }
+        if d.open {
+            let known = has_names{ app, repo = repo.id }
+            let place = if known { find_place{ &fs, store = app.store, repo = repo.id, repo_path = repo.path, title = get_unit_title{ u, lang }, branch = u.branch, taken = get_names{ app = &app } } } else { Place{ .. } }
+            show_place{ &ui, place = &place, known, repo_path = repo.path }
+            let working = is_working{ app }
+            if not add_work_status{ &ui, app, id = "make worktree status", lines = 3 } {
+                if known {
+                    if place.existing {
+                        ui::write_fmt{ &ui, text = tr::make_worktree_existing{ lang, branch = place.branch[..place.branch_len], _ } }
+                    } else {
+                        ui::write_fmt{ &ui, text = tr::make_worktree_new{ lang, branch = place.branch[..place.branch_len], base = u.base_branch, _ } }
+                    }
+                }
+                let said = ui::take_text{ &ui }
+                add_form_status{ &ui, id = "make worktree status", text = said, tone = Tone::hint, lines = 3 }
+            }
+            let can = known and not working
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, enabled = not working } {
+                drop_work{ &app }
+                app.dialog.open = false
+            }
+            let go = add_go_button{ &ui, label = tr::button_make{ lang }, id = "make worktree go", enabled = can }
+            ui::end{ &ui, scope = buttons }
+            if go and can {
+                start_make{ &app, repo, unit = u.id, parent = 0, title = u.title, base = u.base_branch, place }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Mark done (above).
+    fn show_mark_done { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let lang = ui.lang
+        let u = store::find_unit{ store = app.store, unit = app.dialog.unit } ifnull {
+            app.dialog.open = false
+            return
+        }
+        ui::write_fmt{ &ui, text = tr::mark_done_text{ lang, title = get_unit_title{ u, lang }, branch = u.branch, _ } }
+        let said = ui::take_text{ &ui }
+        let d = begin_working_dialog{ &ui, &app, title = tr::mark_done_title{ lang }, id = "mark done dialog", width = 500.0 }
+        if d.open {
+            let t = ui.theme
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let folder: []u8 = if u.worktree.len > 0 { u.worktree } else { "—" }
+            add_place_line{ &ui, icon = ui::lucide::folder, label = tr::new_unit_folder{ lang }, value = folder, id = "place folder" }
+            let working = is_working{ app }
+            let asking = is_asking{ app }
+            let mismatched = is_mismatched{ app }
+            if not add_work_status{ &ui, app, id = "mark done status", lines = 3 } {
+                if asking {
+                    ui::write_fmt{ &ui, text = tr::mark_done_changes{ lang, count = @as(i64, count_asked{ app }), _ } }
+                    let question = ui::take_text{ &ui }
+                    add_form_status{ &ui, id = "mark done status", text = question, tone = Tone::ask, lines = 3 }
+                } else {
+                    add_form_status{ &ui, id = "mark done status", text = "", tone = Tone::hint, lines = 3 }
                 }
             }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, enabled = not working } {
+                drop_work{ &app }
+                app.dialog.open = false
+            }
+            let labels: [2][]u8 = [tr::button_remove_anyway{ lang }, tr::button_forget{ lang }]
+            let label = if mismatched { labels[1] } else { labels[0] }
+            if add_danger_button{ &ui, label, labels = labels[..], id = "remove anyway", icon = ui::lucide::trash_2, enabled = asking or mismatched } {
+                if mismatched { forget_worktree{ &fs, &app, lang } } else { remove_anyway{ &fs, &app, lang } }
+            }
+            ui::end{ &ui, scope = buttons }
         }
         ui::end{ &ui, scope = d }
     }
@@ -380,7 +590,7 @@ namespace zultree2 {
             }
             add_form_status{ &ui, id = "one field status", text = status, tone = if empty { Tone::bad } else { Tone::hint }, lines = 2 }
             let buttons = begin_buttons{ &ui }
-            if add_cancel_button{ &ui } { app.dialog.open = false }
+            if add_cancel_button{ &ui, enabled = true } { app.dialog.open = false }
             let go = add_go_button{ &ui, label = tr::button_save{ lang }, id = "save", enabled = not empty }
             ui::end{ &ui, scope = buttons }
             if (go or entered) and not empty {
@@ -405,6 +615,12 @@ namespace zultree2 {
                 return
             }
             ui::write_fmt{ &ui, text = tr::delete_unit_text{ lang, title = get_unit_title{ u, lang }, count = @as(i64, count_units_under{ store = app.store, unit = u.id }), _ } }
+            // While the worktrees are being removed, App.targets is the removal's.
+            let worktrees = if app.work.op == Op::remove and app.work.opened == app.dialog.opened { app.targets.len } else { count_targets{ app, unit = u.id, then = Then::delete } }
+            if worktrees > 0 {
+                ui::write_fmt{ &ui, text = @fmt(" ") }
+                ui::write_fmt{ &ui, text = tr::delete_unit_worktrees{ lang, count = @as(i64, worktrees), _ } }
+            }
         } else {
             let r = store::find_repo{ store = app.store, repo = app.dialog.repo } ifnull {
                 app.dialog.open = false
@@ -414,16 +630,39 @@ namespace zultree2 {
         }
         let said = ui::take_text{ &ui }
         let title = if deleting { tr::delete_unit_title{ lang } } else { tr::remove_repo_title{ lang } }
-        let d = ui::begin_dialog{ &ui, title, open = &app.dialog.open, opts = ui::Opts{ id = "confirm dialog", box = get_dialog_box{ width = 460.0 }, .. } }
+        let d = begin_working_dialog{ &ui, &app, title, id = "confirm dialog", width = 480.0 }
         if d.open {
             app.dialog.focus = false
-            add_form_status{ &ui, id = "confirm status", text = said, tone = Tone::ask, lines = 3 }
+            let working = is_working{ app }
+            let asking = is_asking{ app }
+            let mismatched = deleting and is_mismatched{ app }
+            if not add_work_status{ &ui, app, id = "confirm status", lines = 3 } {
+                if asking {
+                    ui::write_fmt{ &ui, text = tr::delete_unit_changes{ lang, count = @as(i64, count_asked{ app }), _ } }
+                    let question = ui::take_text{ &ui }
+                    add_form_status{ &ui, id = "confirm status", text = question, tone = Tone::ask, lines = 3 }
+                } else {
+                    add_form_status{ &ui, id = "confirm status", text = said, tone = Tone::ask, lines = 3 }
+                }
+            }
             let buttons = begin_buttons{ &ui }
-            if add_cancel_button{ &ui } { app.dialog.open = false }
-            let label = if deleting { tr::button_delete{ lang } } else { tr::button_remove{ lang } }
-            if add_danger_button{ &ui, label, id = if deleting { "delete go" } else { "remove go" }, icon = ui::lucide::trash_2 } {
-                let done = if deleting { do_delete_unit{ &fs, &app, lang, unit = app.dialog.unit } } else { do_remove_repo{ &fs, &app, lang, repo = app.dialog.repo } }
-                if done { app.dialog.open = false }
+            if add_cancel_button{ &ui, enabled = not working } {
+                drop_work{ &app }
+                app.dialog.open = false
+            }
+            let labels: [4][]u8 = [tr::button_delete{ lang }, tr::button_delete_anyway{ lang }, tr::button_forget{ lang }, tr::button_remove{ lang }]
+            let label = if not deleting { labels[3] } else if mismatched { labels[2] } else if asking { labels[1] } else { labels[0] }
+            let shown: [][]u8 = if deleting { labels[..3] } else { labels[3..] }
+            if add_danger_button{ &ui, label, labels = shown, id = if deleting { "delete go" } else { "remove go" }, icon = ui::lucide::trash_2, enabled = not working } {
+                if not deleting {
+                    if do_remove_repo{ &fs, &app, lang, repo = app.dialog.repo } { app.dialog.open = false }
+                } else if mismatched {
+                    forget_worktree{ &fs, &app, lang }
+                } else if asking {
+                    remove_anyway{ &fs, &app, lang }
+                } else if not start_remove{ &fs, &app, lang, unit = app.dialog.unit, then = Then::delete } {
+                    if do_delete_unit{ &fs, &app, lang, unit = app.dialog.unit } { app.dialog.open = false }
+                }
             }
             ui::end{ &ui, scope = buttons }
         }

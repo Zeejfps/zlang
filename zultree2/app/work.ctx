@@ -1,0 +1,371 @@
+// git off the window's thread (zultree2/PLAN.md, milestone 2): the app never runs git in a frame.
+// It asks for one job at a time (GitJob: a page of a repo's unit branches, make a worktree, take
+// back one just made, count a worktree's changes, remove one) and the host (main.ctx) hands it to
+// one task, the git worker, through a mailbox (GitBox, under a lock): the worker runs it with zgit
+// (zultree2/git), leaves its result in the mailbox and wakes the window, whose next tick takes it
+// (take_git_result), and the operation it was for goes on (worktrees.ctx).
+//
+// One git operation at a time, in every window: while a job is wanted, out or awaited
+// (is_git_busy), an action that would start another is refused, and says so in the problem bar.
+// So every result that comes is the running operation's, and it is always taken, whatever dialog
+// is up by then; the host waits for the job out before the app quits, and takes its result.
+//
+// The app's side is Work: the job it wants handed over (`want`), the one the worker has
+// (`flying`, by the version the mailbox gave it), and whether the operation awaits a result
+// (`waiting`, the dialog's "Working…").
+//
+// Before it counts a worktree's changes or removes it, the worker asks git which worktree is at
+// the unit's folder: one that is no worktree of the repo, or is on another branch, is neither
+// counted nor removed (`mismatch`), and the dialog offers to forget it instead.
+
+use std::{Fs, Mem, Proc, Threads, alloc, fixed, fmt, fs, heap, list, proc, slice, sync, utf8}
+
+namespace zultree2 {
+    // The most bytes of a job's result: a page of a repo's unit branches, one a line, or what went
+    // wrong (git's standard error, zgit::ERR_MOST at most).
+    const RESULT_MOST: usize = 32768
+    // The prefix of every unit's branch (Decision 8), and of the branches listed for New unit.
+    const UNIT_PREFIX: []u8 = "unit"
+
+    enum JobKind: u8 { none, names, make, unmake, check, remove }
+
+    // A job for the git worker: its kind and version (the mailbox's); the repo's folder; the
+    // worktree's folder (make, unmake, check, remove); the branch (the unit's) and the base (make: a
+    // new branch from the base, or with `existing` a worktree on the branch that is there; unmake
+    // deletes the branch too unless it was `existing`); `force` (remove); names' page from `offset`.
+    struct GitJob {
+        kind: JobKind = JobKind::none, version: u32 = 0,
+        repo: [PATH_MOST]u8 = [0; PATH_MOST], repo_len: usize = 0,
+        path: [PATH_MOST]u8 = [0; PATH_MOST], path_len: usize = 0,
+        branch: [TITLE_MOST]u8 = [0; TITLE_MOST], branch_len: usize = 0,
+        base: [TITLE_MOST]u8 = [0; TITLE_MOST], base_len: usize = 0,
+        existing: bool = false, force: bool = false,
+        offset: usize = 0,
+    }
+
+    // What a job came to: its version and kind; whether it failed (`no_git`: git is not on PATH),
+    // then `text` is git's words (or the error's name when git said none); whether the folder is
+    // not the unit's worktree (check, remove: nothing done); the files with changes (check; and a
+    // remove without force that found some, and removed nothing); names' page of branches, one a
+    // line, and where the next starts when there is one (`more`, `next`).
+    struct GitResult {
+        version: u32 = 0, kind: JobKind = JobKind::none,
+        failed: bool = false, no_git: bool = false, mismatch: bool = false,
+        changes: u32 = 0,
+        text: [RESULT_MOST]u8 = [0; RESULT_MOST], len: usize = 0,
+        more: bool = false, next: usize = 0,
+    }
+
+    // The mailbox: the last job given and its version, and the last result.
+    struct GitBox { job: GitJob = GitJob{ .. }, given: u32 = 0, result: GitResult = GitResult{ .. } }
+
+    // ---- the worker
+
+    // The git worker, a task of the host's: each job given, run, its result left and the window
+    // woken; until it is cancelled.
+    fn run_git_worker { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut mailbox: sync::Guarded(GitBox), wake: &thread fn{} } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut seen: u32 = 0
+        while true {
+            let job = try sync::when{ &threads, guarded = &mailbox, ready = has_new_job{ seen, _ }, run = take_job{ _ } }
+            seen = job.version
+            let mut result = GitResult{ version = job.version, kind = job.kind, .. }
+            run_git_job{ &proc, &fs, heap = &h, job, &result }
+            sync::with{ guarded = &mailbox, run = put_result{ result, _ } }
+            wake{}
+        }
+    }
+
+    fn has_new_job { value: GitBox, seen: u32 } -> bool { return value.given != seen }
+
+    fn take_job { mut value: GitBox } -> !GitJob { return value.job }
+
+    fn put_result { mut value: GitBox, result: GitResult } { value.result = result }
+
+    // The job handed to the worker: its version.
+    fn give_job { mut value: GitBox, job: GitJob } -> u32 {
+        value.given = value.given +% 1
+        if value.given == 0 { value.given = 1 }
+        value.job = job
+        value.job.version = value.given
+        return value.given
+    }
+
+    fn read_result_version { value: GitBox } -> u32 { return value.result.version }
+
+    fn read_result { value: GitBox } -> GitResult { return value.result }
+
+    // A page of `text` (lines, each ended by a line feed) from `offset`: whole lines, as many as fit
+    // `into` (one longer than it, cut).
+    struct Page { len: usize, next: usize, more: bool }
+
+    fn take_page { text: []u8, offset: usize, into: []mut u8 } -> Page {
+        let from = @min(offset, text.len)
+        let rest = text[from..]
+        if rest.len <= into.len {
+            slice::copy(u8){ dst = into[..rest.len], src = rest }
+            return Page{ len = rest.len, next = text.len, more = false }
+        }
+        let mut n = into.len
+        while n > 0 and rest[n - 1] != '\n' { n = n - 1 }
+        if n == 0 { n = into.len }
+        slice::copy(u8){ dst = into[..n], src = rest[..n] }
+        return Page{ len = n, next = from + n, more = true }
+    }
+
+    // Whether the folder of a check or remove job is the unit's worktree (`ours`), is no worktree
+    // and gone (`gone`: nothing to count or remove), or neither (`mismatch`).
+    enum Verdict: u8 { ours, gone, mismatch }
+
+    fn judge_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, branch: []u8, mut said: zgit::Said } -> !Verdict {
+        let mut bb: [TITLE_MOST]u8
+        let on = try zgit::find_worktree{ &proc, &fs, repo, path, into = bb[..], &said }
+        if on == null {
+            if fs::get_kind{ &fs, path } is err { return Verdict::gone }
+            return Verdict::mismatch
+        }
+        return if on == branch { Verdict::ours } else { Verdict::mismatch }
+    }
+
+    // One job run with zgit, into `result`.
+    fn run_git_job { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, job: GitJob, mut result: GitResult } {
+        let mut said = zgit::Said{ .. }
+        let repo = job.repo[..job.repo_len]
+        let path = job.path[..job.path_len]
+        let branch = job.branch[..job.branch_len]
+        let base = job.base[..job.base_len]
+        match job.kind {
+            names => {
+                let mut names = list::new(u8){ realloc = heap::alloc, heap }
+                defer list::free{ list = &names }
+                zgit::list_branches{ &proc, &fs, repo, prefix = UNIT_PREFIX, into = &names, &said } iferr err{ error } {
+                    fail_job{ &result, &said, error }
+                    return
+                }
+                let page = take_page{ text = list::items{ list = names }, offset = job.offset, into = result.text[..] }
+                result.len = page.len
+                result.next = page.next
+                result.more = page.more
+            }
+            make => {
+                if job.existing {
+                    zgit::add_worktree_on{ &proc, &fs, repo, path, branch, &said } iferr err{ error } { fail_job{ &result, &said, error } }
+                } else {
+                    zgit::add_worktree{ &proc, &fs, repo, path, branch, base, &said } iferr err{ error } { fail_job{ &result, &said, error } }
+                }
+            }
+            unmake => {
+                zgit::remove_worktree{ &proc, &fs, repo, path, branch, force = true, &said } iferr err{ error } {
+                    fail_job{ &result, &said, error }
+                    return
+                }
+                if not job.existing {
+                    zgit::delete_branch{ &proc, &fs, repo, branch, force = true, &said } iferr err{ error } { fail_job{ &result, &said, error } }
+                }
+            }
+            check => {
+                let verdict = judge_worktree{ &proc, &fs, repo, path, branch, &said } iferr err{ error } {
+                    fail_job{ &result, &said, error }
+                    return
+                }
+                if verdict == Verdict::mismatch {
+                    result.mismatch = true
+                    return
+                }
+                // A worktree whose folder is gone has nothing to lose.
+                if fs::get_kind{ &fs, path } is err { return }
+                result.changes = zgit::count_changes{ &proc, &fs, dir = path, &said } iferr err{ error } {
+                    fail_job{ &result, &said, error }
+                    return
+                }
+            }
+            remove => {
+                if not job.force {
+                    // Counted again: a worktree may have changed since its check.
+                    let verdict = judge_worktree{ &proc, &fs, repo, path, branch, &said } iferr err{ error } {
+                        fail_job{ &result, &said, error }
+                        return
+                    }
+                    if verdict == Verdict::mismatch {
+                        result.mismatch = true
+                        return
+                    }
+                    if verdict == Verdict::gone { return }
+                    if not (fs::get_kind{ &fs, path } is err) {
+                        result.changes = zgit::count_changes{ &proc, &fs, dir = path, &said } iferr err{ error } {
+                            fail_job{ &result, &said, error }
+                            return
+                        }
+                        if result.changes > 0 { return }
+                    }
+                }
+                zgit::remove_worktree{ &proc, &fs, repo, path, branch, force = job.force, &said } iferr err{ error } {
+                    if error is zgit::not_a_worktree or error is zgit::other_branch {
+                        result.mismatch = true
+                        return
+                    }
+                    fail_job{ &result, &said, error }
+                }
+            }
+            none => {}
+        }
+    }
+
+    // A failed job's result: git's words, or the error's name where git said none.
+    fn fail_job { mut result: GitResult, said: *zgit::Said, error: error } {
+        result.failed = true
+        result.no_git = error is proc::not_found
+        let words = zgit::get_message{ said }
+        let mut f = fixed::new{ buf = result.text[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        if error is zgit::git_failed and words.len > 0 {
+            utf8::push_fmt{ &b, text = @fmt("{}", words) } iferr {}
+        } else {
+            utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
+        }
+        result.len = utf8::view{ b }.bytes.len
+    }
+
+    // ---- the app's side
+
+    // The most bytes of what went wrong kept for a dialog: a store's error and git's words.
+    const MESSAGE_MOST: usize = RESULT_MOST + PROBLEM_MOST
+
+    // The git work of the app (above): the job wanted and the one out; the operation and its
+    // dialog's opening; what went wrong last (`failed`, `no_git`, `message`).
+    struct Work {
+        job: GitJob = GitJob{ .. },
+        want: bool = false,
+        flying: bool = false, flying_version: u32 = 0,
+        waiting: bool = false,
+        op: Op = Op::none,
+        opened: u32 = 0,
+        failed: bool = false, no_git: bool = false,
+        message: [MESSAGE_MOST]u8 = [0; MESSAGE_MOST], message_len: usize = 0,
+        // make: the unit given a worktree (0: a new unit of `repo`, under `parent` (0: at its
+        // top), titled `title`).
+        unit: u64 = 0, repo: u64 = 0, parent: u64 = 0,
+        title: [TITLE_MOST]u8 = [0; TITLE_MOST], title_len: usize = 0,
+        // remove: what follows, the phase, the target (App.targets) it is at, and whether its
+        // folder is no worktree of the unit's (the dialog offers to forget it).
+        then: Then = Then::done, phase: Phase = Phase::check, at: usize = 0, mismatch: bool = false,
+        // names: the repo whose unit branches App.names holds, once they all came (`names_ok`).
+        names_repo: u64 = 0, names_ok: bool = false,
+    }
+
+    // An operation: listing a repo's unit branches (for New unit and Make worktree), making a
+    // worktree, taking back one whose unit could not be saved, removing the worktrees of units
+    // (marked done, or deleted).
+    enum Op: u8 { none, names, make, unmake, remove }
+    enum Then: u8 { done, delete }
+    enum Phase: u8 { check, ask, remove }
+
+    // Whether git works for the app: a job wanted, out, or awaited. No other operation starts.
+    fn is_git_busy { app: App } -> bool { return app.work.want or app.work.flying or app.work.waiting }
+
+    // An action refused while git works: said in the problem bar. Whether it was.
+    fn refuse_if_busy { mut app: App, lang: l10n::Lang } -> bool {
+        if not is_git_busy{ app } { return false }
+        set_problem{ problem = &app.problem, text = @fmt("{}", tr::problem_git_busy{ lang }) }
+        app.changes = app.changes + 1
+        return true
+    }
+
+    // The last failure forgotten, for an operation's new step the user asked for.
+    fn clear_failure { mut app: App } {
+        app.work.failed = false
+        app.work.no_git = false
+        app.work.message_len = 0
+    }
+
+    // `job` wanted, the operation waiting for its result.
+    fn want_job { mut app: App, job: GitJob } {
+        app.work.job = job
+        app.work.want = true
+        app.work.waiting = true
+        app.changes = app.changes + 1
+    }
+
+    // Whether the host has a job to hand over now: one wanted, and none out.
+    fn has_job_to_give { app: App } -> bool { return app.work.want and not app.work.flying }
+
+    // The host handed the wanted job over, as version `version`.
+    fn note_job_given { mut app: App, version: u32 } {
+        app.work.want = false
+        app.work.flying = true
+        app.work.flying_version = version
+    }
+
+    // Whether the host is to look for a result of version `version`: the job out's.
+    fn is_result_due { app: App, version: u32 } -> bool { return app.work.flying and version == app.work.flying_version }
+
+    // A result the host took from the mailbox, of the job out: the operation goes on.
+    fn take_git_result { mut fs: Fs, mut app: App, lang: l10n::Lang, result: GitResult } {
+        if not is_result_due{ app, version = result.version } { return }
+        app.work.flying = false
+        app.work.waiting = false
+        app.changes = app.changes + 1
+        if result.failed {
+            // An unmake's failure is said after the store's error that asked for it.
+            if app.work.op != Op::unmake { app.work.message_len = 0 }
+            app.work.failed = true
+            app.work.no_git = result.no_git
+            add_work_message{ &app, text = result.text[..result.len] }
+            if app.work.op == Op::names or app.work.op == Op::unmake or app.work.op == Op::make { app.work.op = Op::none }
+            return
+        }
+        match app.work.op {
+            names => { take_names{ &app, result } }
+            make => { finish_make{ &fs, &app, lang } }
+            unmake => { app.work.op = Op::none }
+            remove => { step_remove{ &fs, &app, lang, result } }
+            none => {}
+        }
+    }
+
+    // `text` added to what went wrong, on a line of its own.
+    fn add_work_message { mut app: App, text: []u8 } {
+        let mut n = app.work.message_len
+        if n > 0 and n < app.work.message.len {
+            app.work.message[n] = '\n'
+            n = n + 1
+        }
+        let k = @min(text.len, app.work.message.len - n)
+        slice::copy(u8){ dst = app.work.message[n..n + k], src = text[..k] }
+        app.work.message_len = n + k
+    }
+
+    // The operation failed in the app, not in git: `text` its words.
+    fn fail_work { mut app: App, text: fmt::Writer(alloc::Error) } {
+        app.work.failed = true
+        app.work.no_git = false
+        let mut f = fixed::new{ buf = app.work.message[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        utf8::push_fmt{ &b, text } iferr {}
+        app.work.message_len = utf8::view{ b }.bytes.len
+        app.changes = app.changes + 1
+    }
+
+    // What went wrong last, as the dialogs say it.
+    fn get_work_message { app: *App } -> []u8 from app {
+        return app.work.message[..app.work.message_len]
+    }
+
+    // ---- filling a job
+
+    fn fill_bytes { into: []mut u8, text: []u8 } -> usize {
+        let n = @min(text.len, into.len)
+        slice::copy(u8){ dst = into[..n], src = text[..n] }
+        return n
+    }
+
+    fn make_job { kind: JobKind, repo: []u8 } -> GitJob {
+        let mut job = GitJob{ kind, .. }
+        job.repo_len = fill_bytes{ into = job.repo[..], text = repo }
+        return job
+    }
+
+    fn set_job_path { mut job: GitJob, path: []u8 } { job.path_len = fill_bytes{ into = job.path[..], text = path } }
+    fn set_job_branch { mut job: GitJob, branch: []u8 } { job.branch_len = fill_bytes{ into = job.branch[..], text = branch } }
+    fn set_job_base { mut job: GitJob, base: []u8 } { job.base_len = fill_bytes{ into = job.base[..], text = base } }
+}

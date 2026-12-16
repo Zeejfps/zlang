@@ -35,6 +35,11 @@ namespace zultree2 {
     // The status line (above): `text` in `tone`, `lines` lines high (what is past them hidden, the
     // whole in its tooltip), named `id` (its node a label, its value the tone).
     fn add_form_status { mut ui: ui::Ui, id: []u8, text: []u8, tone: Tone, lines: u32 } {
+        add_form_status_with{ &ui, id, text, tip = text, tone, lines }
+    }
+
+    // The same, its tooltip `tip` (a longer text, of which `text` is a part).
+    fn add_form_status_with { mut ui: ui::Ui, id: []u8, text: []u8, tip: []u8, tone: Tone, lines: u32 } {
         let t = ui.theme
         let fill = match tone { hint => t.field, ask => ui::get_warning_surface{ theme = t }, bad => ui::get_danger_surface{ theme = t } }
         let color = match tone { hint => t.text_muted, ask => t.warning, bad => t.danger }
@@ -53,7 +58,7 @@ namespace zultree2 {
         ui::end{ &ui, scope = words }
         ui::end{ &ui, scope = el }
         ui::describe{ &ui, id = el_id, role = ui::Role::label, label = id, value = @as(f32, @as(u8, tone)), flags = 0 }
-        if text.len > 0 { ui::add_tooltip{ &ui, anchor = el_id, text } }
+        if tip.len > 0 { ui::add_tooltip{ &ui, anchor = el_id, text = tip } }
     }
 
     // `text`'s width in logical units at `size`.
@@ -78,12 +83,12 @@ namespace zultree2 {
         return row
     }
 
-    // The dialog's Cancel, as wide as its label needs.
-    fn add_cancel_button { mut ui: ui::Ui } -> bool {
+    // The dialog's Cancel, as wide as its label needs (disabled while git works for the dialog).
+    fn add_cancel_button { mut ui: ui::Ui, enabled: bool } -> bool {
         let lang = ui.lang
         let labels: [1][]u8 = [tr::button_cancel{ lang }]
         let width = measure_form_button{ &ui, labels = labels[..] }
-        return ui::add_button{ &ui, label = labels[0], opts = ui::Opts{ id = "cancel", box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
+        return ui::add_button{ &ui, label = labels[0], opts = ui::Opts{ id = "cancel", enabled, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
     }
 
     // The dialog's main action, `label`, named `id`, as wide as its label needs; Enter works it
@@ -94,24 +99,31 @@ namespace zultree2 {
         return ui::add_primary_button{ &ui, label, opts = ui::Opts{ id, enabled, shortcut = ui::Shortcut{ key = ui::Key::enter, mods = 0 }, box = ui::Box{ width = ui::fix{ size = width }, .. }, .. } }
     }
 
-    // A dialog's button of the danger colour (a deletion), DANGER_BUTTON_WIDTH font sizes wide, an
-    // icon before its label, filled in the theme's danger_fill, its label on_accent (hovered and
-    // held, ui's get_danger_hovered and get_danger_pressed). Whether it was clicked (or Enter and
-    // Space while focused).
-    fn add_danger_button { mut ui: ui::Ui, label: []u8, id: []u8, icon: ui::Icon } -> bool {
+    // A dialog's button of the danger colour (a deletion), DANGER_BUTTON_WIDTH font sizes wide or
+    // as wide as the longest of `labels` (every label it shows in any state) needs, an icon before
+    // its label, filled in the theme's danger_fill, its label on_accent (hovered and
+    // held, ui's get_danger_hovered and get_danger_pressed; disabled, faded to half). Whether it
+    // was clicked (or Enter and Space while focused).
+    fn add_danger_button { mut ui: ui::Ui, label: []u8, labels: [][]u8, id: []u8, icon: ui::Icon, enabled: bool } -> bool {
         let t = ui.theme
+        let mut most: f32 = 0.0
+        for l in labels { most = @max(most, measure_words{ &ui, text = l, size = t.font_size }) }
+        let need = most + t.font_size * 0.85 + 6.0 + 16.0 + 4.0
+        let width = @max(t.font_size * DANGER_BUTTON_WIDTH, need)
         let key = ui::make_id{ ui, name = id }
-        let it = ui::press{ &ui, id = key, opts = ui::PressOpts{ .. } }
-        let fill = if it.held { ui::get_danger_pressed{ theme = t } } else if it.hovered { ui::get_danger_hovered{ theme = t } } else { ui::get_danger_fill{ theme = t } }
+        let it = ui::press{ &ui, id = key, opts = ui::PressOpts{ enabled, .. } }
+        let lit = if it.held { ui::get_danger_pressed{ theme = t } } else if it.hovered { ui::get_danger_hovered{ theme = t } } else { ui::get_danger_fill{ theme = t } }
+        let fill = if enabled { lit } else { ui::mix_color{ a = lit, b = t.surface, amount = 0.5 } }
         let b = ui::begin_element{ &ui, id = key, axis = ui::Axis::row, box = ui::Box{
-            width = ui::fix{ size = t.font_size * DANGER_BUTTON_WIDTH }, height = ui::fix{ size = t.control_height }, gap = 6.0, align_x = ui::Align::center, align_y = ui::Align::center,
+            width = ui::fix{ size = width }, height = ui::fix{ size = t.control_height }, gap = 6.0, align_x = ui::Align::center, align_y = ui::Align::center,
             padding = ui::Insets{ left = 8.0, right = 8.0, .. }, fill, radius = ui::round{ radius = t.radius }, ..
         } }
         ui::add_icon{ &ui, icon, size = t.font_size * 0.85, color = t.on_accent }
         ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.on_accent, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = b }
-        ui::describe{ &ui, id = key, role = ui::Role::button, label = id, value = 0.0, flags = 0 }
+        ui::describe{ &ui, id = key, role = ui::Role::button, label = id, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        if not enabled { return false }
         return it.clicked or (it.focused and ui::take_activation{ &ui, it })
     }
 }

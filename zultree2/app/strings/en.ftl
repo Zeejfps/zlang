@@ -83,6 +83,16 @@ unit-hide-done-tip = Leave out the children that are done
 unit-new-child = New child unit…
 # The unit is no longer in the store.
 unit-gone = This unit was deleted
+# The unit's branch and worktree: its line's label, the buttons beside its folder, and what
+# shows when it has none (an open unit offers to make one).
+unit-worktree = Worktree
+unit-open-folder = Open folder
+unit-open-terminal = Open terminal
+unit-no-worktree = No worktree
+unit-make-worktree = Make worktree…
+# A done unit's branch, which stays when its worktree is removed.
+# @arg branch: []u8
+unit-branch-kept = Its branch { $branch } stays.
 
 ## The dialogs' buttons.
 button-cancel = Cancel
@@ -91,6 +101,22 @@ button-create = Create
 button-save = Save
 button-delete = Delete
 button-remove = Remove
+button-make = Make
+button-remove-anyway = Remove anyway
+button-delete-anyway = Delete anyway
+button-forget = Forget it
+
+## git's work, in a dialog's status line.
+work-working = Working…
+# What git said when it failed.
+# @arg said: []u8
+work-git-said = git: { $said }
+work-no-git = git was not found. Install it, or put it on PATH, and try again.
+# After a store's error, when git's new worktree and branch were removed again.
+work-taken-back = The branch and the worktree git made were removed again
+# A unit's folder that git lists as no worktree of the repo on the unit's branch.
+# @arg path: []u8
+work-not-worktree = { $path } is not this unit's worktree (or it is on another branch): nothing was removed. Forget it to drop the folder from the unit and keep its files.
 
 ## Add repo.
 add-repo-title = Add a repo
@@ -126,6 +152,29 @@ new-unit-repo-text = A unit of { $repo }. Its work starts from the base branch.
 new-unit-child-text = A child of “{ $parent }”. Its work starts from the base branch.
 new-unit-no-title = A unit needs a title.
 new-unit-no-base = A unit needs a base branch.
+# The branch and the folder a new unit (or Make worktree) makes, each a label and its value.
+new-unit-branch = Branch
+new-unit-folder = Folder
+
+## Make worktree, for a unit that has none.
+make-worktree-title = Make worktree
+# @arg branch: []u8
+# @arg base: []u8
+make-worktree-new = Makes the branch { $branch } from { $base }, and its worktree.
+# @arg branch: []u8
+make-worktree-existing = Makes a worktree on the unit's branch { $branch }, which is there.
+
+## Mark done, for a unit with a worktree.
+mark-done-title = Mark done
+# @arg title: []u8
+# @arg branch: []u8
+mark-done-text = Marking “{ $title }” done removes its worktree. Its branch { $branch } stays.
+# The worktree has changes not committed: the question.
+# @arg count: i64
+mark-done-changes = { $count ->
+    [one] One file in the worktree has changes not committed. Remove it anyway? They are lost.
+   *[other] { $count } files in the worktree have changes not committed. Remove it anyway? They are lost.
+}
 
 ## Rename, and a unit's base branch.
 rename-unit-title = Rename unit
@@ -150,6 +199,18 @@ delete-unit-text = { $count ->
     [one] Delete “{ $title }” and the unit under it? This can't be undone.
    *[other] Delete “{ $title }” and the { $count } units under it? This can't be undone.
 }
+# After delete-unit-text, when the units deleted have worktrees.
+# @arg count: i64
+delete-unit-worktrees = { $count ->
+    [one] Its worktree is removed too; its branch stays.
+   *[other] Their { $count } worktrees are removed too; their branches stay.
+}
+# The worktrees have changes not committed: the question.
+# @arg count: i64
+delete-unit-changes = { $count ->
+    [one] One file in its worktrees has changes not committed. Delete anyway? They are lost.
+   *[other] { $count } files in its worktrees have changes not committed. Delete anyway? They are lost.
+}
 remove-repo-title = Remove repo
 # @arg name: []u8
 # @arg count: i64
@@ -162,4 +223,7 @@ remove-repo-text = { $count ->
 ## What went wrong, in the bar under the menus.
 problem-store = Couldn't save the units
 problem-settings = Couldn't save the settings
+problem-git-busy = git is still working on another unit: try again when it is done
+problem-open-folder = Couldn't open the folder
+problem-open-terminal = Couldn't open a terminal
 problem-dismiss = Dismiss

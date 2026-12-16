@@ -1,0 +1,125 @@
+# Pictures of units' worktrees (zultree2/PLAN.md, milestone 2, steps 2 and 3), on a throwaway repo
+# under ui/out and the store of fixtures/worktrees (copied first: the app writes to the store it
+# opens), from the repository's root at G:/Dev/zlang, where the fixture's paths are:
+#
+#   R=ui/out/zultree2-m2; rm -rf $R; mkdir -p $R/shop $R/data
+#   cp zultree2/app/fixtures/worktrees/units.json $R/data/
+#   git -C $R/shop init -q -b main
+#   echo "# shop" > $R/shop/README.md
+#   git -C $R/shop add README.md
+#   git -C $R/shop -c user.name=t -c user.email=t@t commit -q -m first
+#   git -C $R/shop branch unit/cart-badge
+#   git -C $R/shop worktree add -q --no-track -b unit/search-typo-tolerance $PWD/$R/shop.units/search-typo-tolerance main
+#   echo "typos" > $R/shop.units/search-typo-tolerance/notes.txt
+#   echo "more" >> $R/shop.units/search-typo-tolerance/README.md
+#   kotor/tools/ctxc run zultree2/app -- --app-data $R/data --now 1765900000 --headless --script zultree2/app/worktrees.txt
+#
+# A scripted run's ticks wait for git's answers (main.ctx). The + of shop's row is clicked by its
+# pixels at scale 1 (Recent and All each have one).
+# The pictures:
+#
+#   ui/out/zultree2-m2-new-unit.png     New unit in shop, a title typed: the branch and the folder
+#                                       it will make
+#   ui/out/zultree2-m2-unit-tab.png     the new unit's tab: its branch and its worktree's folder,
+#                                       Open folder and Open terminal
+#   ui/out/zultree2-m2-changes.png      Mark done of "Search: typo tolerance", whose worktree has
+#                                       changes not committed: the question
+#   ui/out/zultree2-m2-git-error.png    New unit from a base branch that isn't there: git's words
+#   ui/out/zultree2-m2-no-worktree.png  "Old notes", made before worktrees: No worktree, and
+#                                       Make worktree…
+#   ui/out/zultree2-m2-make.png         its Make worktree: a new branch from its base
+#   ui/out/zultree2-m2-done.png         "Search: typo tolerance" marked done with Remove anyway: no
+#                                       worktree, its branch kept
+#   ui/out/zultree2-m2-reopen.png       "Cart badge", done, marked open: Make worktree on its branch
+#                                       that is there
+#   ui/out/zultree2-m2-delete.png       Delete of "Cart badge", which has a worktree again
+#
+# Then: Old notes has unit/old-notes and its worktree; Search: typo tolerance is done, its folder
+# gone and its branch kept; Cart badge is deleted, its worktree gone and unit/cart-badge kept.
+
+frames 6
+move 316 159
+down
+up
+frames 4
+type "Checkout: retry failed payments"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-new-unit.png
+key enter
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-unit-tab.png
+
+click "Search: typo tolerance"
+frames 4
+click "mark"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-changes.png
+click "cancel"
+frames 4
+
+move 316 159
+down
+up
+frames 4
+type "Gift cards"
+click "unit base"
+key a ctrl
+type "release/9.9"
+key enter
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-git-error.png
+click "cancel"
+frames 4
+
+click "Old notes"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-no-worktree.png
+
+click "make worktree"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-make.png
+key enter
+frames 6
+
+click "Search: typo tolerance"
+frames 4
+click "mark"
+frames 6
+click "remove anyway"
+frames 8
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-done.png
+
+click "Cart badge"
+frames 4
+click "mark"
+frames 4
+click "make worktree"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-reopen.png
+key enter
+frames 6
+click "unit more"
+frames 4
+click "delete"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-delete.png
+click "delete go"
+frames 8

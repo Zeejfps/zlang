@@ -13,7 +13,7 @@
 #   ui/out/zultree2-unit-menu.png     std tasks' context menu, opened by a right click on its row
 #   ui/out/zultree2-new-unit.png      New child unit under Threading, a title typed
 #   ui/out/zultree2-unit-edited.png   Threading's tab: its description edited, std tasks marked done
-#                                     from its menu, and a child added
+#                                     from its menu
 #   ui/out/zultree2-delete.png        Delete unit's question for Threading, from its tab's "…" menu
 #
 # actions-light.txt takes two of them in the light palette.
@@ -40,7 +40,8 @@ shot ui/out/zultree2-unit-menu.png
 click "mark"
 frames 4
 
-# Threading's tab, and a child made from its New child unit…, which opens in a tab of its own.
+# Threading's tab, and its New child unit…, cancelled: Create would make a branch and a worktree in
+# the fixture's repo, G:/Dev/zlang itself.
 click "Threading: general loans"
 frames 4
 click "new child"
@@ -50,7 +51,7 @@ frames 4
 move 0 0
 frames 2
 shot ui/out/zultree2-new-unit.png
-key enter
+key escape
 frames 6
 
 # Back to Threading's tab (its dock tab, the first): its description edited, then a click beside

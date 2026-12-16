@@ -1,0 +1,523 @@
+// Units' branches and worktrees (zultree2/PLAN.md, milestone 2, steps 2 and 3; Decision 8): what
+// the app does with git, each operation a dialog's, its git jobs run off the window's thread, one
+// operation at a time (work.ctx).
+//
+//  - A unit's name is made from its title (make_unit_name): its letters in lower case and its
+//    digits, every run of other characters one `-`, none at either end, at most NAME_MOST bytes
+//    (a word the cut falls in left out; `unit` when nothing is left), then made unique
+//    (pick_unit_name): `-2`, `-3`, … while its branch `unit/<name>` collides with a branch of the
+//    repo (as git listed them all, or a unit's of the same repo), or a folder `<repo>.units/<name>`
+//    is there. Two branches collide when they are one, or one is a folder of the other
+//    (`unit/a` and `unit/a/b`, which git can't both have), letters of either case alike (refs on
+//    Windows and macOS are files). Its branch is `unit/<name>`, its worktree
+//    `<repo>.units/<name>`, a folder beside the repo's.
+//  - New unit (and Make worktree, for a unit that has none) lists the repo's unit branches first
+//    (names jobs, a page each, until all came) and then shows the branch and the folder it will
+//    make. Its Create makes them (a make job): the branch from the base and its worktree; only
+//    then is the unit made, with them. A unit whose branch is still there (one marked done, then
+//    open again) gets a worktree on that branch instead, in a folder named after it. If git fails
+//    nothing is made, and the dialog says what git said. If the store can't be written once git
+//    made them, git's work is taken back (an unmake job: the worktree removed and the branch it
+//    made, which holds nothing yet, deleted), so a second try makes the same names.
+//  - Mark done of a unit with a worktree, and Delete of a unit with worktrees (its own or those
+//    of units under it), remove them first: each worktree's changes not committed are counted
+//    (check jobs), and when there are any the dialog asks first; Remove anyway (Delete anyway)
+//    passes --force for the worktrees that had changes then, and only for them. Then each is
+//    removed (remove jobs), a worktree not forced counted again first: one that has changes now
+//    stops the removal, and the dialog asks again. Each unit keeps its branch, without its
+//    worktree; then the unit is marked done, or deleted. A folder that is no worktree of the repo
+//    on the unit's branch is not touched: the dialog says so and offers Forget it, which drops
+//    the folder from the unit and leaves the files. When git fails the dialog says so and stops
+//    there: the store is changed only for what git did. When the store can't be written after
+//    git removed a worktree, the dialog says so; the unit still names the folder, and Mark done
+//    (or Delete) again finds it gone, removes nothing and forgets it.
+//
+// Removing a repo from zultree touches no file.
+
+use std::{Fs, alloc, ascii, fixed, fmt, fs, list, utf8}
+
+namespace zultree2 {
+    // The most bytes of a unit's name made from its title, before a `-2`.
+    const NAME_MOST: usize = 40
+
+    // ---- names and places
+
+    // `title` made a unit's name (above), into `into` (at least NAME_MOST bytes).
+    fn make_unit_name { title: []u8, into: []mut u8 } -> []u8 from into {
+        let most = @min(NAME_MOST, into.len)
+        let mut n: usize = 0
+        let mut gap = false
+        for c in title {
+            let low = ascii::to_lower{ c }
+            if (low >= 'a' and low <= 'z') or (c >= '0' and c <= '9') {
+                let room = if gap and n > 0 { 2 } else { 1 }
+                if n + room > most {
+                    // Cut inside a word: the word goes.
+                    if not gap {
+                        let mut k = n
+                        while k > 0 and into[k - 1] != '-' { k = k - 1 }
+                        if k > 1 { n = k - 1 }
+                    }
+                    break
+                }
+                if gap and n > 0 {
+                    into[n] = '-'
+                    n = n + 1
+                }
+                gap = false
+                into[n] = low
+                n = n + 1
+            } else {
+                gap = true
+            }
+        }
+        if n == 0 { return copy_branch{ into, name = UNIT_PREFIX } }
+        return into[..n]
+    }
+
+    // The branch of a unit named `name`, `unit/<name>`, into `into`.
+    fn write_unit_branch { name: []u8, into: []mut u8 } -> []u8 from into {
+        return write_text{ into, text = @fmt("{}/{}", UNIT_PREFIX, name) }
+    }
+
+    // The folder of a repo's worktrees, `<repo>.units`, into `into`.
+    fn write_units_folder { repo_path: []u8, into: []mut u8 } -> []u8 from into {
+        return write_text{ into, text = @fmt("{}.units", trim_path_end{ path = repo_path }) }
+    }
+
+    // The worktree of a unit named `name`, `<repo>.units/<name>`, into `into`.
+    fn write_worktree_path { repo_path: []u8, name: []u8, into: []mut u8 } -> []u8 from into {
+        return write_text{ into, text = @fmt("{}.units/{}", trim_path_end{ path = repo_path }, name) }
+    }
+
+    // `text` written into `into`, cut where it doesn't fit.
+    fn write_text { into: []mut u8, text: fmt::Writer(alloc::Error) } -> []u8 from into {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        utf8::push_fmt{ &b, text } iferr {}
+        let n = utf8::view{ b }.bytes.len
+        return into[..n]
+    }
+
+    // Whether the name `name` is taken in `repo`, at `repo_path`: its branch `unit/<name>`
+    // collides with a line of `taken` (the repo's unit branches) or a branch of a unit of the
+    // repo, or a folder (or file) `<repo>.units/<name>` is there.
+    fn is_name_taken { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, name: []u8, taken: []u8 } -> bool {
+        let mut bb: [TITLE_MOST]u8
+        let branch = write_unit_branch{ name, into = bb[..] }
+        let mut start: usize = 0
+        for c at i in taken {
+            if c != '\n' { continue }
+            if do_branches_collide{ a = taken[start..i], b = branch } { return true }
+            start = i + 1
+        }
+        if start < taken.len and do_branches_collide{ a = taken[start..], b = branch } { return true }
+        for u in list::items{ list = store.units } {
+            if not u.gone and u.repo == repo and u.branch.len > 0 and do_branches_collide{ a = u.branch, b = branch } { return true }
+        }
+        let mut pb: [PATH_MOST]u8
+        let path = write_worktree_path{ repo_path, name, into = pb[..] }
+        return not (fs::get_kind{ &fs, path } is err)
+    }
+
+    // Whether two branches can't both be: one, or one a folder of the other, letters of either
+    // case alike.
+    fn do_branches_collide { a: []u8, b: []u8 } -> bool {
+        let n = @min(a.len, b.len)
+        for i in 0..n { if ascii::to_lower{ c = a[i] } != ascii::to_lower{ c = b[i] } { return false } }
+        if a.len == b.len { return true }
+        return if a.len > b.len { a[n] == '/' } else { b[n] == '/' }
+    }
+
+    // Whether `text`'s lines (each ended by a line feed) hold `line`.
+    fn has_line { text: []u8, line: []u8 } -> bool {
+        let mut start: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            if text[start..i] == line { return true }
+            start = i + 1
+        }
+        return start < text.len and text[start..] == line
+    }
+
+    // The name of a new unit titled `title` in the repo at `repo_path`, made unique (above), into
+    // `into`.
+    fn pick_unit_name { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, title: []u8, taken: []u8, into: []mut u8 } -> []u8 from into {
+        let mut nb: [NAME_MOST]u8
+        let base = make_unit_name{ title, into = nb[..] }
+        return pick_free_name{ &fs, store, repo, repo_path, base, taken, folder_only = false, into }
+    }
+
+    // `base`, or `base-2`, `base-3`, …: the first not taken (is_name_taken; with `folder_only`,
+    // the first whose folder is not there), into `into`.
+    fn pick_free_name { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, base: []u8, taken: []u8, folder_only: bool, into: []mut u8 } -> []u8 from into {
+        let mut k: u32 = 1
+        while k < 100000 {
+            let name = if k == 1 { write_text{ into, text = @fmt("{}", base) } } else { write_text{ into, text = @fmt("{}-{}", base, k) } }
+            let free = if folder_only { is_folder_free{ &fs, repo_path, name } } else { not is_name_taken{ &fs, store, repo, repo_path, name, taken } }
+            if free { return name }
+            k = k + 1
+        }
+        return write_text{ into, text = @fmt("{}", base) }
+    }
+
+    fn is_folder_free { mut fs: Fs, repo_path: []u8, name: []u8 } -> bool {
+        let mut pb: [PATH_MOST]u8
+        let path = write_worktree_path{ repo_path, name, into = pb[..] }
+        return fs::get_kind{ &fs, path } is err
+    }
+
+    // Where a unit's worktree goes (New unit, Make worktree): the branch, the folder's name under
+    // `<repo>.units`, and whether the branch is there (a worktree on it) or is made from the base.
+    struct Place {
+        branch: [TITLE_MOST]u8 = [0; TITLE_MOST], branch_len: usize = 0,
+        name: [TITLE_MOST]u8 = [0; TITLE_MOST], name_len: usize = 0,
+        existing: bool = false,
+    }
+
+    // The place of a unit titled `title` with the branch `branch` (empty: none) in `repo`, against
+    // its unit branches `taken`: on `branch` when it is one of them, its folder named after it
+    // (without `unit/`) and made unique among the folders; else a new name from the title.
+    fn find_place { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, title: []u8, branch: []u8, taken: []u8 } -> Place {
+        let mut p = Place{ .. }
+        if branch.len > 0 and has_line{ text = taken, line = branch } {
+            p.existing = true
+            p.branch_len = fill_bytes{ into = p.branch[..], text = branch }
+            let prefix_len = UNIT_PREFIX.len + 1
+            let mut nb: [NAME_MOST]u8
+            let own = if branch.len > prefix_len and branch[..UNIT_PREFIX.len] == UNIT_PREFIX and branch[UNIT_PREFIX.len] == '/' { branch[prefix_len..] } else { make_unit_name{ title = branch, into = nb[..] } }
+            let mut fb: [TITLE_MOST]u8
+            let name = pick_free_name{ &fs, store, repo, repo_path, base = own, taken, folder_only = true, into = fb[..] }
+            p.name_len = fill_bytes{ into = p.name[..], text = name }
+            return p
+        }
+        let mut fb: [TITLE_MOST]u8
+        let name = pick_unit_name{ &fs, store, repo, repo_path, title, taken, into = fb[..] }
+        p.name_len = fill_bytes{ into = p.name[..], text = name }
+        let mut bb: [TITLE_MOST]u8
+        p.branch_len = fill_bytes{ into = p.branch[..], text = write_unit_branch{ name, into = bb[..] } }
+        return p
+    }
+
+    // ---- the operations
+
+    // Whether the dialog up is the one the operation runs for, and it waits for git.
+    fn is_working { app: App } -> bool {
+        return app.work.waiting and app.work.opened == app.dialog.opened
+    }
+
+    // Whether the operation of the dialog up failed (its words: get_work_message).
+    fn has_work_failed { app: App } -> bool {
+        return app.work.failed and app.work.opened == app.dialog.opened
+    }
+
+    // The operation of the dialog up dropped (its Cancel), when git is not working for it.
+    fn drop_work { mut app: App } {
+        if app.work.opened != app.dialog.opened or is_git_busy{ app } { return }
+        app.work.op = Op::none
+        app.work.mismatch = false
+        clear_failure{ &app }
+    }
+
+    // The unit branches of `repo` asked of git, for the dialog up (App.names, once they all came).
+    fn start_names { mut app: App, repo: u64 } {
+        let r = store::find_repo{ store = app.store, repo } ifnull { return }
+        list::clear{ list = &app.names }
+        clear_failure{ &app }
+        app.work.op = Op::names
+        app.work.names_repo = repo
+        app.work.names_ok = false
+        app.work.opened = app.dialog.opened
+        want_job{ &app, job = make_job{ kind = JobKind::names, repo = r.path } }
+    }
+
+    // Whether the dialog up has its repo's unit branches.
+    fn has_names { app: App, repo: u64 } -> bool {
+        return app.work.names_ok and app.work.names_repo == repo and app.work.opened == app.dialog.opened
+    }
+
+    // A page of the names: kept, and the next asked for while there is one.
+    fn take_names { mut app: App, result: GitResult } {
+        list::reserve{ list = &app.names, extra = result.len } iferr {
+            app.work.op = Op::none
+            fail_work{ &app, text = @fmt("{}", alloc::out_of_memory) }
+            return
+        }
+        for c in result.text[..result.len] { list::push{ list = &app.names, item = c } iferr {} }
+        if result.more {
+            let mut job = app.work.job
+            job.offset = result.next
+            want_job{ &app, job }
+            return
+        }
+        app.work.op = Op::none
+        app.work.names_ok = true
+    }
+
+    // The repo's unit branches as git listed them.
+    fn get_names { app: *App } -> []u8 from app {
+        return list::items{ list = app.names }
+    }
+
+    // A worktree made for `place` in `repo`, from `base` unless the branch is there: for unit
+    // `unit`, or (0) for a new unit under `parent` (0: at the top) titled `title`, made once git
+    // made it. The dialog's button is enabled only when git is not busy.
+    fn start_make { mut app: App, repo: store::Repo, unit: u64, parent: u64, title: []u8, base: []u8, place: Place } {
+        if is_git_busy{ app } { return }
+        let mut job = make_job{ kind = JobKind::make, repo = repo.path }
+        let mut pb: [PATH_MOST]u8
+        set_job_path{ &job, path = write_worktree_path{ repo_path = repo.path, name = place.name[..place.name_len], into = pb[..] } }
+        set_job_branch{ &job, branch = place.branch[..place.branch_len] }
+        set_job_base{ &job, base }
+        job.existing = place.existing
+        clear_failure{ &app }
+        app.work.op = Op::make
+        app.work.unit = unit
+        app.work.repo = repo.id
+        app.work.parent = parent
+        app.work.title_len = fill_bytes{ into = app.work.title[..], text = title }
+        app.work.opened = app.dialog.opened
+        want_job{ &app, job }
+    }
+
+    // git made the worktree: the new unit made with it, or the unit given it; the dialog closed
+    // (a new unit's tab opened). A store that can't be written takes git's work back (unmake),
+    // and the dialog says why.
+    fn finish_make { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        app.work.op = Op::none
+        let job = app.work.job
+        let branch = job.branch[..job.branch_len]
+        let worktree = job.path[..job.path_len]
+        let mine = app.dialog.open and app.dialog.opened == app.work.opened
+        if app.work.unit == 0 {
+            let parent: ?u64 = if app.work.parent != 0 { app.work.parent } else { null }
+            let id = store::add_unit{ &fs, store = &app.store, repo = app.work.repo, parent, title = app.work.title[..app.work.title_len], base_branch = job.base[..job.base_len], branch, worktree, now = app.now } iferr err{ error } {
+                take_back_make{ &app, lang, error }
+                return
+            }
+            touch_unit_repo{ &fs, &app, lang, repo = app.work.repo }
+            if mine { app.dialog.open = false }
+            reveal_new_unit{ &app, repo = app.work.repo, parent }
+            show_unit{ &app, unit = id }
+            return
+        }
+        store::set_worktree{ &fs, store = &app.store, unit = app.work.unit, branch, worktree } iferr err{ error } {
+            take_back_make{ &app, lang, error }
+            return
+        }
+        touch_unit_repo{ &fs, &app, lang, repo = app.work.repo }
+        if mine { app.dialog.open = false }
+    }
+
+    // The store's `error` said, and the worktree just made (and its branch, when it made one)
+    // taken back.
+    fn take_back_make { mut app: App, lang: l10n::Lang, error: error } {
+        fail_work{ &app, text = @fmt("{}: {}. {}", tr::problem_store{ lang }, error, tr::work_taken_back{ lang }) }
+        let mut job = app.work.job
+        job.kind = JobKind::unmake
+        app.work.op = Op::unmake
+        want_job{ &app, job }
+    }
+
+    // A unit whose worktree a removal takes: the files with changes its last count found, and
+    // whether it goes with them (Remove anyway, for those that had changes when asked).
+    struct Target { unit: u64, dirty: u32 = 0, force: bool = false }
+
+    // The units whose worktrees go with `unit` marked done (its own) or deleted (its own and
+    // those of the units under it), into `into`.
+    fn list_targets { app: App, unit: u64, then: Then, mut into: list::List(Target, std::heap::Heap) } {
+        list::clear{ list = &into }
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        if u.worktree.len > 0 { list::push{ list = &into, item = Target{ unit, .. } } iferr {} }
+        if then == Then::done { return }
+        let mut rows = list::new(store::Row){ realloc = std::heap::alloc, heap = app.heap }
+        defer list::free{ list = &rows }
+        store::list_tree{ store = app.store, repo = u.repo, &rows } iferr { return }
+        let mut seen = false
+        let mut depth: u32 = 0
+        for r in list::items{ list = rows } {
+            if seen {
+                if r.depth <= depth { break }
+                let c = store::find_unit{ store = app.store, unit = r.unit } ifnull { continue }
+                if c.worktree.len > 0 { list::push{ list = &into, item = Target{ unit = r.unit, .. } } iferr {} }
+            } else if r.unit == unit {
+                seen = true
+                depth = r.depth
+            }
+        }
+    }
+
+    // How many worktrees go with `unit` (list_targets), in a list of its own: the removal's
+    // (App.targets) is never touched.
+    fn count_targets { app: App, unit: u64, then: Then } -> usize {
+        let mut into = list::new(Target){ realloc = std::heap::alloc, heap = app.heap }
+        defer list::free{ list = &into }
+        list_targets{ app, unit, then, &into }
+        return into.len
+    }
+
+    // `unit` marked done, or deleted, its worktrees removed first (above); false, nothing started,
+    // when it has none to remove. Refused (true, the problem said) while git works.
+    fn start_remove { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, then: Then } -> bool {
+        if refuse_if_busy{ &app, lang } { return true }
+        list_targets{ app, unit, then, into = &app.targets }
+        if app.targets.len == 0 { return false }
+        clear_failure{ &app }
+        app.work.op = Op::remove
+        app.work.unit = unit
+        app.work.then = then
+        app.work.phase = Phase::check
+        app.work.at = 0
+        app.work.mismatch = false
+        app.work.opened = app.dialog.opened
+        go_on_removing{ &fs, &app, lang }
+        return true
+    }
+
+    // The files with changes the dialog asks about: those of the targets not forced.
+    fn count_asked { app: App } -> u64 {
+        let mut n: u64 = 0
+        for t in list::items{ list = app.targets } { if not t.force { n = n + @as(u64, t.dirty) } }
+        return n
+    }
+
+    // Remove anyway: the worktrees that have changes now removed with them; the others counted
+    // again as they are removed.
+    fn remove_anyway { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        if not is_asking{ app } { return }
+        for &t in list::items{ list = app.targets } { if t.dirty > 0 { t.force = true } }
+        app.work.phase = Phase::remove
+        app.work.at = 0
+        clear_failure{ &app }
+        go_on_removing{ &fs, &app, lang }
+    }
+
+    // Forget it: the folder that is no worktree of the unit's dropped from the unit (its files
+    // left), and the removal goes on.
+    fn forget_worktree { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        if not is_mismatched{ app } { return }
+        let targets = list::items{ list = app.targets }
+        if app.work.at >= targets.len { return }
+        let unit = targets[app.work.at].unit
+        if let u = store::find_unit{ store = app.store, unit } {
+            store::set_worktree{ &fs, store = &app.store, unit, branch = u.branch, worktree = "" } iferr err{ error } {
+                fail_work{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+                return
+            }
+        }
+        app.work.mismatch = false
+        clear_failure{ &app }
+        app.work.at = app.work.at + 1
+        go_on_removing{ &fs, &app, lang }
+    }
+
+    // Whether the dialog up asks whether to remove worktrees with changes.
+    fn is_asking { app: App } -> bool {
+        return app.work.op == Op::remove and app.work.phase == Phase::ask and not app.work.mismatch and app.work.opened == app.dialog.opened and not is_git_busy{ app }
+    }
+
+    // Whether the dialog up says the folder is no worktree of the unit's, and offers to forget it.
+    fn is_mismatched { app: App } -> bool {
+        return app.work.op == Op::remove and app.work.mismatch and app.work.opened == app.dialog.opened and not is_git_busy{ app }
+    }
+
+    // The folder the removal is at (empty: none).
+    fn get_target_folder { app: *App } -> []u8 from app {
+        let targets = list::items{ list = app.targets }
+        if app.work.at >= targets.len { return "" }
+        let u = store::find_unit{ store = app.store, unit = targets[app.work.at].unit } ifnull { return "" }
+        return u.worktree
+    }
+
+    // A check or remove job done: the next one, or what follows them.
+    fn step_remove { mut fs: Fs, mut app: App, lang: l10n::Lang, result: GitResult } {
+        let targets = list::items{ list = app.targets }
+        if app.work.at >= targets.len { return }
+        if result.mismatch {
+            app.work.mismatch = true
+            return
+        }
+        let target = targets[app.work.at].unit
+        match app.work.phase {
+            check => { targets[app.work.at].dirty = result.changes }
+            remove => {
+                if result.changes > 0 {
+                    // Changes since the check: asked again, nothing more removed.
+                    targets[app.work.at].dirty = result.changes
+                    app.work.phase = Phase::ask
+                    return
+                }
+                let u = store::find_unit{ store = app.store, unit = target } ifnull {
+                    app.work.at = app.work.at + 1
+                    go_on_removing{ &fs, &app, lang }
+                    return
+                }
+                store::set_worktree{ &fs, store = &app.store, unit = target, branch = u.branch, worktree = "" } iferr err{ error } {
+                    fail_work{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+                    return
+                }
+            }
+            ask => { return }
+        }
+        app.work.at = app.work.at + 1
+        go_on_removing{ &fs, &app, lang }
+    }
+
+    // The job for the target the removal is at (a unit gone, or with no worktree now, passed
+    // over), or, past the last: from the checks to the question or the removals, or from the
+    // removals to marking the unit done or deleting it.
+    fn go_on_removing { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        while true {
+            let targets = list::items{ list = app.targets }
+            if app.work.at < targets.len {
+                let t = targets[app.work.at]
+                let u = store::find_unit{ store = app.store, unit = t.unit } ifnull {
+                    app.work.at = app.work.at + 1
+                    continue
+                }
+                let r = store::find_repo{ store = app.store, repo = u.repo } ifnull {
+                    app.work.at = app.work.at + 1
+                    continue
+                }
+                if u.worktree.len == 0 {
+                    app.work.at = app.work.at + 1
+                    continue
+                }
+                let kind = if app.work.phase == Phase::check { JobKind::check } else { JobKind::remove }
+                let mut job = make_job{ kind, repo = r.path }
+                set_job_path{ &job, path = u.worktree }
+                set_job_branch{ &job, branch = u.branch }
+                job.force = t.force
+                want_job{ &app, job }
+                return
+            }
+            if app.work.phase == Phase::check {
+                if count_asked{ app } > 0 {
+                    app.work.phase = Phase::ask
+                    app.changes = app.changes + 1
+                    return
+                }
+                app.work.phase = Phase::remove
+                app.work.at = 0
+                continue
+            }
+            break
+        }
+        // Every worktree removed: the unit marked done, or deleted.
+        app.work.op = Op::none
+        let done = if app.work.then == Then::done { do_set_done{ &fs, &app, lang, unit = app.work.unit, done = true } } else { do_delete_unit{ &fs, &app, lang, unit = app.work.unit } }
+        if done and app.dialog.open and app.dialog.opened == app.work.opened { app.dialog.open = false }
+    }
+
+    // Mark done, or open, as the user asks it: a unit with a worktree marked done through its
+    // dialog (dialogs.ctx), which removes the worktree first, unless git is busy.
+    fn ask_set_done { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, done: bool } {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        if done and u.worktree.len > 0 {
+            if refuse_if_busy{ &app, lang } { return }
+            open_mark_done{ &fs, &app, lang, unit }
+            return
+        }
+        _ = do_set_done{ &fs, &app, lang, unit, done }
+    }
+}

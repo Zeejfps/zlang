@@ -1,0 +1,415 @@
+// Units' branches and worktrees (worktrees.ctx, work.ctx), without a window and without git: names
+// made from titles and made unique (collisions of refs, of either case, only within a repo), the
+// place a worktree goes, a folder's URL, the pages of a long branch list; and each operation
+// driven as the host drives it (the job handed over, its result given back), git's answers made
+// up here: a new unit made only once its worktree is, and git's work taken back when the store
+// can't be written; Make worktree on a branch that is there; Mark done asking about changes,
+// forcing only what had them, asking again when another got some; a folder that is no worktree
+// forgotten; Delete removing the worktrees under it; a second operation refused while one runs;
+// git's failures leaving the store as it was. The store is in a folder beside this file, made and
+// removed by each test; no git runs.
+
+use std::{Fs, Mem, Test, fs, heap, list, slice, test}
+
+namespace worktrees_tests {
+    const REPO_PATH: []u8 = "C:/nowhere/shop"
+
+    // A folder of the test's own beside this file, `name`, emptied of what a run before left.
+    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+        let dir = try store::join_path{ into, dir = test::dir{ &t }, name }
+        clean_dir{ &fs, dir }
+        try fs::make_dir{ &fs, path = dir }
+        return dir
+    }
+
+    fn clean_dir { mut fs: Fs, dir: []u8 } {
+        let mut pb: [4096]u8
+        for name in [store::STORE_FILE, store::STORE_NEW] {
+            let path = store::join_path{ into = pb[..], dir, name } iferr { return }
+            _ = fs::remove{ &fs, path } iferr {}
+            _ = fs::remove_dir{ &fs, path } iferr {}
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    fn get_lang {} -> l10n::Lang { return l10n::pick_tag{ tag = "en" } }
+
+    // The store's next write made to fail (a folder where it writes units.json.new), or to work.
+    fn block_store { mut fs: Fs, dir: []u8, on: bool } -> ! {
+        let mut pb: [4096]u8
+        let path = try store::join_path{ into = pb[..], dir, name = store::STORE_NEW }
+        if on { try fs::make_dir{ &fs, path } } else { try fs::remove_dir{ &fs, path } }
+    }
+
+    fn make_check { changes: u32 } -> zultree2::GitResult { return zultree2::GitResult{ kind = zultree2::JobKind::check, changes, .. } }
+
+    fn make_mismatch { kind: zultree2::JobKind } -> zultree2::GitResult { return zultree2::GitResult{ kind, mismatch = true, .. } }
+
+    // The job the app wants, handed over as `version`; the result the test makes of it given back.
+    fn answer { mut fs: Fs, mut app: zultree2::App, version: u32, result: zultree2::GitResult } -> bool {
+        if not zultree2::has_job_to_give{ app } { return false }
+        zultree2::note_job_given{ &app, version }
+        let mut r = result
+        r.version = version
+        zultree2::take_git_result{ &fs, &app, lang = get_lang{}, result = r }
+        return true
+    }
+
+    fn make_ok { kind: zultree2::JobKind } -> zultree2::GitResult { return zultree2::GitResult{ kind, .. } }
+
+    fn make_names { text: []u8 } -> zultree2::GitResult {
+        let mut r = zultree2::GitResult{ kind = zultree2::JobKind::names, .. }
+        slice::copy(u8){ dst = r.text[..text.len], src = text }
+        r.len = text.len
+        return r
+    }
+
+    fn make_failure { kind: zultree2::JobKind, words: []u8 } -> zultree2::GitResult {
+        let mut r = zultree2::GitResult{ kind, failed = true, .. }
+        slice::copy(u8){ dst = r.text[..words.len], src = words }
+        r.len = words.len
+        return r
+    }
+
+    fn get_job_path { app: *zultree2::App } -> []u8 from app { return app.work.job.path[..app.work.job.path_len] }
+    fn get_job_branch { app: *zultree2::App } -> []u8 from app { return app.work.job.branch[..app.work.job.branch_len] }
+
+    // A title's name: lower case, runs of other characters one `-`, none at the ends, cut, `unit`
+    // for none.
+    #test
+    fn makes_names_from_titles { mut t: Test } -> ! {
+        let mut nb: [64]u8
+        @expect(&t, zultree2::make_unit_name{ title = "Checkout: retry failed payments", into = nb[..] } == "checkout-retry-failed-payments")
+        @expect(&t, zultree2::make_unit_name{ title = "  --Std TASKS!!  ", into = nb[..] } == "std-tasks")
+        @expect(&t, zultree2::make_unit_name{ title = "&thread fn values", into = nb[..] } == "thread-fn-values")
+        @expect(&t, zultree2::make_unit_name{ title = "über 2", into = nb[..] } == "ber-2")
+        @expect(&t, zultree2::make_unit_name{ title = "★★★", into = nb[..] } == "unit")
+        let long = zultree2::make_unit_name{ title = "a very long title that goes on and on past forty characters", into = nb[..] }
+        @expect(&t, long.len <= zultree2::NAME_MOST)
+        @expect(&t, long == "a-very-long-title-that-goes-on-and-on")
+    }
+
+    // A name taken by a branch git listed (or one it would be a folder of, or under, in either
+    // case), a branch of a unit of the same repo (not another's), or a folder there, gets `-2`.
+    #test
+    fn makes_names_unique { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "names.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut pb: [4096]u8
+        let repo_path = try store::join_path{ into = pb[..], dir, name = "shop" }
+        let mut ub: [4096]u8
+        let units = zultree2::write_units_folder{ repo_path, into = ub[..] }
+        @expect(&t, units.len == repo_path.len + 6)
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &s }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = repo_path, now = 1 }
+        let other = try store::add_repo{ &fs, store = &s, name = "other", path = "C:/nowhere/other", now = 1 }
+        _ = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "x", base_branch = "main", branch = "unit/cart-3", worktree = "", now = 1 }
+        _ = try store::add_unit{ &fs, store = &s, repo = other, parent = null, title = "y", base_branch = "main", branch = "unit/search", worktree = "", now = 1 }
+        let mut nb: [256]u8
+        // Another repo's unit/search reserves nothing here.
+        @expect(&t, zultree2::pick_unit_name{ &fs, store = s, repo = r, repo_path, title = "Search", taken = "unit/cart\n", into = nb[..] } == "search")
+        @expect(&t, zultree2::pick_unit_name{ &fs, store = s, repo = other, repo_path, title = "Search", taken = "", into = nb[..] } == "search-2")
+        @expect(&t, zultree2::pick_unit_name{ &fs, store = s, repo = r, repo_path, title = "Cart", taken = "unit/cart\nunit/cart-2\n", into = nb[..] } == "cart-4")
+        // A branch under the name, a branch the name would be under, either case.
+        @expect(&t, zultree2::pick_unit_name{ &fs, store = s, repo = r, repo_path, title = "Foo", taken = "unit/foo/bar\n", into = nb[..] } == "foo-2")
+        @expect(&t, zultree2::pick_unit_name{ &fs, store = s, repo = r, repo_path, title = "Foo", taken = "UNIT/Foo", into = nb[..] } == "foo-2")
+        @expect(&t, zultree2::do_branches_collide{ a = "unit", b = "unit/foo" })
+        @expect(&t, not zultree2::do_branches_collide{ a = "unit/foo", b = "unit/foobar" })
+        // A folder in the way.
+        try fs::make_dir{ &fs, path = units }
+        let mut fb: [4096]u8
+        let folder = zultree2::write_worktree_path{ repo_path, name = "search", into = fb[..] }
+        try fs::make_dir{ &fs, path = folder }
+        defer _ = fs::remove_dir{ &fs, path = units } iferr {}
+        defer _ = fs::remove_dir{ &fs, path = folder } iferr {}
+        @expect(&t, zultree2::pick_unit_name{ &fs, store = s, repo = r, repo_path, title = "Search", taken = "", into = nb[..] } == "search-2")
+        // A branch that is there: its own folder name, made unique among the folders only.
+        let on = zultree2::find_place{ &fs, store = s, repo = r, repo_path, title = "Search things", branch = "unit/search", taken = "unit/search\n" }
+        @expect(&t, on.existing)
+        @expect(&t, on.branch[..on.branch_len] == "unit/search")
+        @expect(&t, on.name[..on.name_len] == "search-2")
+        // A branch that is gone: a new one from the title.
+        let fresh = zultree2::find_place{ &fs, store = s, repo = r, repo_path, title = "Search things", branch = "unit/search", taken = "" }
+        @expect(&t, not fresh.existing)
+        @expect(&t, fresh.branch[..fresh.branch_len] == "unit/search-things")
+        @expect(&t, zultree2::has_line{ text = "a\nunit/x\n", line = "unit/x" } and not zultree2::has_line{ text = "unit/xy\n", line = "unit/x" })
+    }
+
+    // A long list of branches comes in pages of whole lines, every one of them.
+    #test
+    fn pages_a_long_branch_list { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let text: []u8 = "unit/a\nunit/bb\nunit/ccc\n"
+        let mut buf: [10]u8
+        let into: []u8 = buf[..]
+        let p1 = zultree2::take_page{ text, offset = 0, into = buf[..] }
+        @expect(&t, p1.more and into[..p1.len] == "unit/a\n")
+        let p2 = zultree2::take_page{ text, offset = p1.next, into = buf[..] }
+        @expect(&t, p2.more and into[..p2.len] == "unit/bb\n")
+        let p3 = zultree2::take_page{ text, offset = p2.next, into = buf[..] }
+        @expect(&t, not p3.more and into[..p3.len] == "unit/ccc\n")
+
+        // The app asks for the next page until the last, and only then has the names.
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "pages.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = REPO_PATH, now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        zultree2::open_new_unit{ &fs, &app, lang = get_lang{}, repo = r, parent = null }
+        let mut first = make_names{ text = "unit/a\n" }
+        first.more = true
+        first.next = 7
+        @expect(&t, answer{ &fs, &app, version = 1, result = first })
+        @expect(&t, not zultree2::has_names{ app, repo = r })
+        @expect(&t, app.work.job.kind == zultree2::JobKind::names and app.work.job.offset == 7)
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_names{ text = "unit/bb\n" } })
+        @expect(&t, zultree2::has_names{ app, repo = r })
+        @expect(&t, zultree2::get_names{ app = &app } == "unit/a\nunit/bb\n")
+    }
+
+    #test
+    fn writes_a_folders_url { mut t: Test } -> ! {
+        let mut ub: [256]u8
+        @expect(&t, (try zultree2::write_file_url{ path = "G:\\Dev\\my shop.units\\a#b", into = ub[..] }) == "file:///G:/Dev/my%20shop.units/a%23b")
+        @expect(&t, (try zultree2::write_file_url{ path = "/home/me/x", into = ub[..] }) == "file:///home/me/x")
+        let mut small: [10]u8
+        @expect(&t, zultree2::write_file_url{ path = "/home/me/x", into = small[..] } is zultree2::url_too_long)
+        @expect(&t, zultree2::get_last_lines{ text = "a\nb\nfatal: x\n", count = 2 } == "b\nfatal: x")
+        @expect(&t, zultree2::get_last_lines{ text = "one", count = 2 } == "one")
+    }
+
+    // New unit: the names asked first, then the worktree; the unit made only once git made it,
+    // with its branch and its folder. git's failure makes nothing and keeps its words; a store
+    // that can't be written takes git's work back, and the next try makes the same names.
+    #test
+    fn a_new_unit_is_made_after_its_worktree { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "new-unit.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = REPO_PATH, now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        zultree2::open_new_unit{ &fs, &app, lang = get_lang{}, repo = r, parent = null }
+        @expect(&t, app.work.want and app.work.job.kind == zultree2::JobKind::names)
+        @expect(&t, zultree2::is_working{ app })
+        @expect(&t, answer{ &fs, &app, version = 1, result = make_names{ text = "unit/cart\n" } })
+        @expect(&t, zultree2::has_names{ app, repo = r } and not zultree2::is_working{ app })
+
+        let repo = store::find_repo{ store = app.store, repo = r } ifnull { return }
+        let place = zultree2::find_place{ &fs, store = app.store, repo = r, repo_path = repo.path, title = "Cart", branch = "", taken = zultree2::get_names{ app = &app } }
+        zultree2::start_make{ &app, repo, unit = 0, parent = 0, title = "Cart", base = "main", place }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::make and not app.work.job.existing)
+        @expect(&t, get_job_branch{ app = &app } == "unit/cart-2")
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.units/cart-2")
+        // git fails: nothing is made, and its words are kept, the last line shown.
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_failure{ kind = zultree2::JobKind::make, words = "Preparing worktree\nfatal: invalid reference: main" } })
+        @expect(&t, app.store.units.len == 0)
+        @expect(&t, zultree2::has_work_failed{ app })
+        @expect(&t, zultree2::get_work_message{ app = &app } == "Preparing worktree\nfatal: invalid reference: main")
+        @expect(&t, not zultree2::is_git_busy{ app })
+
+        // git makes it, but the store can't be written: git's worktree and its new branch taken
+        // back, the store's error said.
+        try block_store{ &fs, dir, on = true }
+        zultree2::start_make{ &app, repo, unit = 0, parent = 0, title = "Cart", base = "main", place }
+        @expect(&t, not zultree2::has_work_failed{ app })
+        @expect(&t, answer{ &fs, &app, version = 3, result = make_ok{ kind = zultree2::JobKind::make } })
+        @expect(&t, app.store.units.len == 0)
+        @expect(&t, app.work.job.kind == zultree2::JobKind::unmake and not app.work.job.existing)
+        @expect(&t, get_job_branch{ app = &app } == "unit/cart-2" and get_job_path{ app = &app } == "C:/nowhere/shop.units/cart-2")
+        @expect(&t, zultree2::has_work_failed{ app } and zultree2::is_working{ app })
+        @expect(&t, answer{ &fs, &app, version = 4, result = make_ok{ kind = zultree2::JobKind::unmake } })
+        @expect(&t, zultree2::has_work_failed{ app } and not zultree2::is_git_busy{ app })
+        try block_store{ &fs, dir, on = false }
+
+        // Again, and it all works: the same names, the unit with them, and its tab.
+        zultree2::start_make{ &app, repo, unit = 0, parent = 0, title = "Cart", base = "main", place }
+        @expect(&t, get_job_branch{ app = &app } == "unit/cart-2")
+        @expect(&t, answer{ &fs, &app, version = 5, result = make_ok{ kind = zultree2::JobKind::make } })
+        @require(&t, app.store.units.len == 1)
+        let u = store::find_unit{ store = app.store, unit = 1 } ifnull { return }
+        @expect(&t, u.title == "Cart" and u.base_branch == "main")
+        @expect(&t, u.branch == "unit/cart-2" and u.worktree == "C:/nowhere/shop.units/cart-2")
+        @expect(&t, not app.dialog.open)
+        @expect(&t, zultree2::find_followed_unit{ app } == 1)
+    }
+
+    // While git works for one operation, another is refused (said in the problem bar), in every
+    // window; a Delete dialog's count leaves the running removal's targets as they are; and the
+    // running operation's result is taken whatever dialog is up.
+    #test
+    fn a_second_operation_is_refused_while_git_works { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "busy.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = REPO_PATH, now = 1 }
+        let a = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "A", base_branch = "main", branch = "unit/a", worktree = "C:/nowhere/shop.units/a", now = 1 }
+        let b = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "B", base_branch = "main", branch = "unit/b", worktree = "C:/nowhere/shop.units/b", now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let lang = get_lang{}
+        zultree2::ask_set_done{ &fs, &app, lang, unit = a, done = true }
+        let opened = app.dialog.opened
+        zultree2::note_job_given{ &app, version = 1 }
+        @expect(&t, zultree2::is_git_busy{ app })
+        // From a floating window: Mark done of B, New unit, Make worktree, Delete of B.
+        zultree2::ask_set_done{ &fs, &app, lang, unit = b, done = true }
+        @expect(&t, app.dialog.opened == opened and app.problem.len > 0)
+        zultree2::open_new_unit{ &fs, &app, lang, repo = r, parent = null }
+        zultree2::open_make_worktree{ &app, lang, unit = b }
+        @expect(&t, app.dialog.opened == opened)
+        zultree2::open_delete_unit{ &app, unit = b }
+        @expect(&t, zultree2::count_targets{ app, unit = b, then = zultree2::Then::delete } == 1)
+        @expect(&t, zultree2::start_remove{ &fs, &app, lang, unit = b, then = zultree2::Then::delete })
+        @require(&t, app.targets.len == 1)
+        @expect(&t, list::items{ list = app.targets }[0].unit == a)
+        @expect(&t, store::find_unit{ store = app.store, unit = b } != null)
+        // A's check comes while B's Delete is up: taken, and A's removal goes on.
+        zultree2::take_git_result{ &fs, &app, lang, result = zultree2::GitResult{ version = 1, kind = zultree2::JobKind::check, .. } }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::remove and get_job_path{ app = &app } == "C:/nowhere/shop.units/a")
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_ok{ kind = zultree2::JobKind::remove } })
+        let done = store::find_unit{ store = app.store, unit = a } ifnull { return }
+        @expect(&t, done.done and done.worktree == "")
+        let kept = store::find_unit{ store = app.store, unit = b } ifnull { return }
+        @expect(&t, kept.worktree == "C:/nowhere/shop.units/b")
+        // B's Delete dialog is still up, and not closed by A's end.
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::delete_unit)
+    }
+
+    // Mark done: the changes counted, the question, Remove anyway with --force; the unit done
+    // without its worktree, its branch kept. A failed removal changes nothing; a removal whose
+    // store write fails leaves the unit naming the folder, and the next Mark done forgets it.
+    #test
+    fn mark_done_asks_about_changes { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "mark-done.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = REPO_PATH, now = 1 }
+        let u = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Cart", base_branch = "main", branch = "unit/cart", worktree = "C:/nowhere/shop.units/cart", now = 1 }
+        let plain = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Plain", base_branch = "main", branch = "", worktree = "", now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let lang = get_lang{}
+        // A unit with no worktree is marked done at once.
+        zultree2::ask_set_done{ &fs, &app, lang, unit = plain, done = true }
+        @expect(&t, not app.dialog.open and not zultree2::has_job_to_give{ app })
+        @expect(&t, (store::find_unit{ store = app.store, unit = plain } ifnull { return }).done)
+
+        zultree2::ask_set_done{ &fs, &app, lang, unit = u, done = true }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::mark_done)
+        @expect(&t, app.work.job.kind == zultree2::JobKind::check and get_job_branch{ app = &app } == "unit/cart")
+        @expect(&t, answer{ &fs, &app, version = 1, result = make_check{ changes = 2 } })
+        @expect(&t, zultree2::is_asking{ app } and zultree2::count_asked{ app } == 2)
+        @expect(&t, not zultree2::has_job_to_give{ app })
+        zultree2::remove_anyway{ &fs, &app, lang }
+        @expect(&t, app.work.job.kind == zultree2::JobKind::remove and app.work.job.force)
+        // git refuses: the unit as it was, the dialog open with its words.
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_failure{ kind = zultree2::JobKind::remove, words = "fatal: locked" } })
+        let kept = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, not kept.done and kept.worktree == "C:/nowhere/shop.units/cart")
+        @expect(&t, app.dialog.open and zultree2::has_work_failed{ app })
+
+        // Again: clean now, removed without asking, but the store can't be written: said, and
+        // the unit still names the folder.
+        app.dialog.open = false
+        zultree2::ask_set_done{ &fs, &app, lang, unit = u, done = true }
+        @expect(&t, answer{ &fs, &app, version = 3, result = make_check{ changes = 0 } })
+        @expect(&t, app.work.job.kind == zultree2::JobKind::remove and not app.work.job.force)
+        try block_store{ &fs, dir, on = true }
+        @expect(&t, answer{ &fs, &app, version = 4, result = make_ok{ kind = zultree2::JobKind::remove } })
+        try block_store{ &fs, dir, on = false }
+        @expect(&t, zultree2::has_work_failed{ app })
+        let named = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, not named.done and named.worktree == "C:/nowhere/shop.units/cart")
+        // Mark done again: git finds the folder gone (no changes, nothing to remove), and it is
+        // forgotten.
+        app.dialog.open = false
+        zultree2::ask_set_done{ &fs, &app, lang, unit = u, done = true }
+        @expect(&t, answer{ &fs, &app, version = 5, result = make_check{ changes = 0 } })
+        @expect(&t, answer{ &fs, &app, version = 6, result = make_ok{ kind = zultree2::JobKind::remove } })
+        let done = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, done.done and done.worktree == "" and done.branch == "unit/cart")
+        @expect(&t, not app.dialog.open)
+
+        // Marked open, its Make worktree is on the branch that is there.
+        zultree2::ask_set_done{ &fs, &app, lang, unit = u, done = false }
+        zultree2::open_make_worktree{ &app, lang, unit = u }
+        @expect(&t, answer{ &fs, &app, version = 7, result = make_names{ text = "unit/cart\n" } })
+        let repo = store::find_repo{ store = app.store, repo = r } ifnull { return }
+        let again = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        let place = zultree2::find_place{ &fs, store = app.store, repo = r, repo_path = repo.path, title = again.title, branch = again.branch, taken = zultree2::get_names{ app = &app } }
+        zultree2::start_make{ &app, repo, unit = u, parent = 0, title = again.title, base = again.base_branch, place }
+        @expect(&t, app.work.job.existing and get_job_branch{ app = &app } == "unit/cart")
+        @expect(&t, answer{ &fs, &app, version = 8, result = make_ok{ kind = zultree2::JobKind::make } })
+        let made = store::find_unit{ store = app.store, unit = u } ifnull { return }
+        @expect(&t, made.worktree == "C:/nowhere/shop.units/cart" and made.branch == "unit/cart")
+    }
+
+    // Delete: the worktrees of the unit and of the units under it checked; Delete anyway forces
+    // only the one that had changes; another that got changes since is not forced, and the
+    // dialog asks again; a folder that is no worktree of its unit is forgotten, not removed; then
+    // the units deleted.
+    #test
+    fn delete_removes_the_worktrees_under_it { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "delete.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = REPO_PATH, now = 1 }
+        let top = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Top", base_branch = "main", branch = "unit/top", worktree = "C:/nowhere/shop.units/top", now = 1 }
+        let mid = try store::add_unit{ &fs, store = &s, repo = r, parent = top, title = "Mid", base_branch = "main", branch = "unit/mid", worktree = "C:/nowhere/shop.units/mid", now = 1 }
+        let leaf = try store::add_unit{ &fs, store = &s, repo = r, parent = mid, title = "Leaf", base_branch = "main", branch = "unit/leaf", worktree = "C:/nowhere/shop.units/leaf", now = 1 }
+        let other = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Other", base_branch = "main", branch = "unit/other", worktree = "C:/nowhere/shop.units/other", now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let lang = get_lang{}
+        @expect(&t, zultree2::count_targets{ app, unit = top, then = zultree2::Then::delete } == 3)
+        @expect(&t, zultree2::count_targets{ app, unit = top, then = zultree2::Then::done } == 1)
+        zultree2::open_delete_unit{ &app, unit = top }
+        @expect(&t, zultree2::start_remove{ &fs, &app, lang, unit = top, then = zultree2::Then::delete })
+        // Checks: top clean, mid with changes, leaf clean.
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.units/top")
+        @expect(&t, answer{ &fs, &app, version = 1, result = make_check{ changes = 0 } })
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.units/mid")
+        @expect(&t, answer{ &fs, &app, version = 2, result = make_check{ changes = 3 } })
+        @expect(&t, answer{ &fs, &app, version = 3, result = make_check{ changes = 0 } })
+        @expect(&t, zultree2::is_asking{ app } and zultree2::count_asked{ app } == 3)
+        zultree2::remove_anyway{ &fs, &app, lang }
+        // top not forced, and removed; mid forced; leaf not forced, and has changes now.
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.units/top" and not app.work.job.force)
+        @expect(&t, answer{ &fs, &app, version = 4, result = make_ok{ kind = zultree2::JobKind::remove } })
+        @expect(&t, (store::find_unit{ store = app.store, unit = top } ifnull { return }).worktree == "")
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.units/mid" and app.work.job.force)
+        @expect(&t, answer{ &fs, &app, version = 5, result = make_ok{ kind = zultree2::JobKind::remove } })
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.units/leaf" and not app.work.job.force)
+        @expect(&t, answer{ &fs, &app, version = 6, result = zultree2::GitResult{ kind = zultree2::JobKind::remove, changes = 1, .. } })
+        @expect(&t, zultree2::is_asking{ app } and zultree2::count_asked{ app } == 1)
+        @expect(&t, (store::find_unit{ store = app.store, unit = leaf } ifnull { return }).worktree == "C:/nowhere/shop.units/leaf")
+        // Asked again: now leaf goes with its changes, but its folder is no worktree of its own.
+        zultree2::remove_anyway{ &fs, &app, lang }
+        @expect(&t, get_job_path{ app = &app } == "C:/nowhere/shop.units/leaf" and app.work.job.force)
+        @expect(&t, answer{ &fs, &app, version = 7, result = make_mismatch{ kind = zultree2::JobKind::remove } })
+        @expect(&t, zultree2::is_mismatched{ app })
+        @expect(&t, zultree2::get_target_folder{ app = &app } == "C:/nowhere/shop.units/leaf")
+        @expect(&t, store::find_unit{ store = app.store, unit = leaf } != null)
+        zultree2::forget_worktree{ &fs, &app, lang }
+        @expect(&t, store::find_unit{ store = app.store, unit = top } == null)
+        @expect(&t, store::find_unit{ store = app.store, unit = mid } == null)
+        @expect(&t, store::find_unit{ store = app.store, unit = leaf } == null)
+        let kept = store::find_unit{ store = app.store, unit = other } ifnull { return }
+        @expect(&t, kept.worktree == "C:/nowhere/shop.units/other")
+        @expect(&t, not app.dialog.open)
+    }
+}

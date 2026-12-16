@@ -1,0 +1,237 @@
+// zgit over throwaway repos made beside this file and removed before and after: the branch, a
+// worktree made from a base and removed (refused with changes, then forced), one made again on the
+// branch that stayed, the changes and a file's diff against the base, and git's words when it
+// fails. Needs git on PATH, and skips without it.
+
+use std::{Fs, Mem, Proc, Test, fs, heap, list, test, utf8}
+
+namespace zgit_tests {
+    // A test's folders beside this file: the repo, and the folder beside it for its worktrees
+    // (`<repo>.units`, as zultree2 makes them).
+    struct Scene { repo: []u8, units: []u8 }
+
+    // `a/b`, from `heap`.
+    fn join { mut heap: heap::Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut sb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &sb, text = @fmt("{}/{}", a, b) }
+        return try list::take{ list = &sb.bytes }
+    }
+
+    fn git { mut t: Test, mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8 } -> ! {
+        let mut said: zgit::Said
+        _ = try zgit::run{ &proc, &fs, dir, args, keep = std::slice::empty(u8){}, whole = null, &said }
+        @require(&t, said.code == 0)
+    }
+
+    // The scene of a test named `name`: a repo on `main` with `a.txt` ("one\ntwo\n") and `b.txt`
+    // ("b\n") in its one commit. Null, the test skipped, without git.
+    fn set_scene { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut heap: heap::Heap, name: []u8 } -> !?Scene {
+        let mut said: zgit::Said
+        _ = zgit::run{ &proc, &fs, dir = ".", args = ["--version"], keep = std::slice::empty(u8){}, whole = null, &said } iferr {
+            test::skip{ &t, why = "needs git on PATH" }
+            return null
+        }
+        let mut rb = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &rb, text = @fmt("{}/{}_repo", test::dir{ &t }, name) }
+        let repo = try list::take{ list = &rb.bytes }
+        let mut ub = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &ub, text = @fmt("{}.units", repo) }
+        let units = try list::take{ list = &ub.bytes }
+        let scene = Scene{ repo, units }
+        clear_scene{ &fs, &mem, scene }
+        try fs::make_dir{ &fs, path = repo }
+        try git{ &t, &proc, &fs, dir = repo, args = ["init", "-q", "-b", "main"] }
+        try git{ &t, &proc, &fs, dir = repo, args = ["config", "user.email", "test@example.com"] }
+        try git{ &t, &proc, &fs, dir = repo, args = ["config", "user.name", "test"] }
+        try git{ &t, &proc, &fs, dir = repo, args = ["config", "core.autocrlf", "false"] }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = "a.txt" }, bytes = "one\ntwo\n" }
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = repo, b = "b.txt" }, bytes = "b\n" }
+        try git{ &t, &proc, &fs, dir = repo, args = ["add", "a.txt", "b.txt"] }
+        try git{ &t, &proc, &fs, dir = repo, args = ["commit", "-q", "-m", "first"] }
+        return scene
+    }
+
+    fn clear_scene { mut fs: Fs, mut mem: Mem, scene: Scene } {
+        remove_tree{ &fs, &mem, dir = scene.units }
+        remove_tree{ &fs, &mem, dir = scene.repo }
+    }
+
+    fn remove_tree { mut fs: Fs, mut mem: Mem, dir: []u8 } {
+        let mut h = heap::new{ &mem }
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        for e in entries {
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, e.name) } iferr { continue }
+            let path = utf8::view{ b }.bytes
+            match e.kind {
+                directory => { remove_tree{ &fs, &mem, dir = path } }
+                link => { fs::remove_dir{ &fs, path } iferr { _ = fs::remove{ &fs, path } iferr {} } }
+                else => { _ = fs::remove{ &fs, path } iferr {} }
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    fn is_there { mut fs: Fs, path: []u8 } -> bool {
+        return not (fs::get_kind{ &fs, path } is err)
+    }
+
+    fn has { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    // The branch, a worktree made from it and removed: refused while it has changes, then forced;
+    // the branch stays, and a worktree is made on it again.
+    #test
+    fn a_worktree_is_made_and_removed { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "worktree" } ifnull { return }
+        defer clear_scene{ &fs, &mem, scene }
+        let mut said: zgit::Said
+        let mut bb: [256]u8
+        @expect(&t, (try zgit::find_branch{ &proc, &fs, dir = scene.repo, into = bb[..], &said }) == "main")
+        @expect(&t, try zgit::has_branch{ &proc, &fs, repo = scene.repo, branch = "main", &said })
+        @expect(&t, not try zgit::has_branch{ &proc, &fs, repo = scene.repo, branch = "unit/first", &said })
+
+        let wt = try join{ heap = &h, a = scene.units, b = "first" }
+        try zgit::add_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/first", base = "main", &said }
+        @expect(&t, is_there{ &fs, path = try join{ heap = &h, a = wt, b = "a.txt" } })
+        @expect(&t, (try zgit::find_branch{ &proc, &fs, dir = wt, into = bb[..], &said }) == "unit/first")
+        @expect(&t, try zgit::has_branch{ &proc, &fs, repo = scene.repo, branch = "unit/first", &said })
+        @expect(&t, try zgit::count_changes{ &proc, &fs, dir = wt, &said } == 0)
+
+        // The branch's names: unit/first, and a second made beside it.
+        let wt2 = try join{ heap = &h, a = scene.units, b = "second" }
+        try zgit::add_worktree{ &proc, &fs, repo = scene.repo, path = wt2, branch = "unit/second", base = "unit/first", &said }
+        let mut names = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &names }
+        try zgit::list_branches{ &proc, &fs, repo = scene.repo, prefix = "unit", into = &names, &said }
+        let listed: []u8 = list::items{ list = names }
+        @expect(&t, listed == "unit/first\nunit/second\n")
+
+        // A change and an untracked file: two files with changes; git won't remove it.
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "a.txt" }, bytes = "one\n" }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "new.txt" }, bytes = "x\n" }
+        @expect(&t, try zgit::count_changes{ &proc, &fs, dir = wt, &said } == 2)
+        let refused = zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/first", force = false, &said }
+        @expect(&t, refused is zgit::git_failed)
+        @expect(&t, zgit::get_message{ said = &said }.len > 0)
+        @expect(&t, is_there{ &fs, path = wt })
+
+        // Forced: gone, the branch kept; a worktree on it again holds its commit, not the changes.
+        // Not on the branch named, nor at a folder git lists: refused before git removes anything.
+        @expect(&t, zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/second", force = true, &said } is zgit::other_branch)
+        @expect(&t, zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = scene.units, branch = "unit/first", force = true, &said } is zgit::not_a_worktree)
+        @expect(&t, is_there{ &fs, path = wt })
+        let mut bb2: [256]u8
+        // Named with `\` and another case of the drive's letter, it is the same folder.
+        let mut other: [4096]u8
+        for c at i in wt { other[i] = if c == '/' { '\\' } else { c } }
+        @expect(&t, (try zgit::find_worktree{ &proc, &fs, repo = scene.repo, path = other[..wt.len], into = bb2[..], &said }) == "unit/first")
+        @expect(&t, zgit::is_same_path{ a = "G:/Dev/x/", b = "g:\\dev\\X" } and not zgit::is_same_path{ a = "/a/B", b = "/a/b" })
+        try zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/first", force = true, &said }
+        @expect(&t, not is_there{ &fs, path = wt })
+        @expect(&t, try zgit::find_worktree{ &proc, &fs, repo = scene.repo, path = wt, into = bb2[..], &said } == null)
+        @expect(&t, try zgit::has_branch{ &proc, &fs, repo = scene.repo, branch = "unit/first", &said })
+        try zgit::add_worktree_on{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/first", &said }
+        @expect(&t, try zgit::count_changes{ &proc, &fs, dir = wt, &said } == 0)
+
+        // Two worktrees whose folders went some other way (a drive not mounted): removing one
+        // drops its own entry only, and the other stays listed.
+        let wt3 = try join{ heap = &h, a = scene.units, b = "third" }
+        try zgit::add_worktree{ &proc, &fs, repo = scene.repo, path = wt3, branch = "unit/third", base = "main", &said }
+        remove_tree{ &fs, &mem, dir = wt2 }
+        remove_tree{ &fs, &mem, dir = wt3 }
+        try zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt2, branch = "unit/second", force = false, &said }
+        @expect(&t, try zgit::find_worktree{ &proc, &fs, repo = scene.repo, path = wt2, into = bb2[..], &said } == null)
+        @expect(&t, (try zgit::find_worktree{ &proc, &fs, repo = scene.repo, path = wt3, into = bb2[..], &said }) == "unit/third")
+        // Gone from git's list and from the disk: nothing to do.
+        try zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt2, branch = "unit/second", force = false, &said }
+        try zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt3, branch = "unit/third", force = false, &said }
+        let made_again = try join{ heap = &h, a = scene.units, b = "second-again" }
+        try zgit::add_worktree_on{ &proc, &fs, repo = scene.repo, path = made_again, branch = "unit/second", &said }
+        try zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = made_again, branch = "unit/second", force = false, &said }
+        try zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/first", force = false, &said }
+        // A branch deleted: -d one that is merged, -D any.
+        try git{ &t, &proc, &fs, dir = scene.repo, args = ["branch", "unit/ahead", "main"] }
+        try zgit::delete_branch{ &proc, &fs, repo = scene.repo, branch = "unit/ahead", force = false, &said }
+        @expect(&t, not try zgit::has_branch{ &proc, &fs, repo = scene.repo, branch = "unit/ahead", &said })
+        try zgit::delete_branch{ &proc, &fs, repo = scene.repo, branch = "unit/third", force = true, &said }
+        @expect(&t, not try zgit::has_branch{ &proc, &fs, repo = scene.repo, branch = "unit/third", &said })
+    }
+
+    // The files changed against the base: a commit on the branch, a change not committed, a
+    // file gone, an untracked file and a binary one; then one file's diff, and an untracked one's.
+    #test
+    fn changes_against_the_base { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "changes" } ifnull { return }
+        defer clear_scene{ &fs, &mem, scene }
+        let mut said: zgit::Said
+        let wt = try join{ heap = &h, a = scene.units, b = "work" }
+        try zgit::add_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/work", base = "main", &said }
+        // main moves on after the branch left it: its commit is no change of the branch's.
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = scene.repo, b = "main.txt" }, bytes = "moved on\n" }
+        try git{ &t, &proc, &fs, dir = scene.repo, args = ["add", "main.txt"] }
+        try git{ &t, &proc, &fs, dir = scene.repo, args = ["commit", "-q", "-m", "main moves"] }
+        // On the branch: a.txt committed with a line added; b.txt gone, not committed; c.txt new,
+        // untracked, of three lines (the last without a line feed); d.bin untracked and binary.
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "a.txt" }, bytes = "one\ntwo\nthree\n" }
+        try git{ &t, &proc, &fs, dir = wt, args = ["commit", "-q", "-am", "three"] }
+        try fs::remove{ &fs, path = try join{ heap = &h, a = wt, b = "b.txt" } }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "c.txt" }, bytes = "1\n2\n3" }
+        let binary: [4]u8 = ['a', 0, 'b', '\n']
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "d.bin" }, bytes = binary[..] }
+
+        let mut changes = zgit::make_changes{ heap = &h }
+        defer zgit::free_changes{ &changes }
+        try zgit::list_changes{ &proc, &fs, dir = wt, base = "main", &changes, &said }
+        let files = list::items{ list = changes.files }
+        @require(&t, files.len == 4)
+        @expect(&t, zgit::get_path{ changes, change = files[0] } == "a.txt")
+        @expect(&t, files[0].added == 1 and files[0].removed == 0 and not files[0].untracked)
+        @expect(&t, zgit::get_path{ changes, change = files[1] } == "b.txt")
+        @expect(&t, files[1].added == 0 and files[1].removed == 1)
+        @expect(&t, zgit::get_path{ changes, change = files[2] } == "c.txt")
+        @expect(&t, files[2].added == 3 and files[2].untracked and not files[2].binary)
+        @expect(&t, zgit::get_path{ changes, change = files[3] } == "d.bin")
+        @expect(&t, files[3].binary and files[3].untracked)
+
+        let mut diff = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &diff }
+        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "a.txt", into = &diff, &said }
+        @expect(&t, has{ text = list::items{ list = diff }, part = "\n+three\n" })
+        list::clear{ list = &diff }
+        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "c.txt", into = &diff, &said }
+        @expect(&t, has{ text = list::items{ list = diff }, part = "+1\n+2\n+3" })
+        list::clear{ list = &diff }
+        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "main.txt", into = &diff, &said }
+        @expect(&t, diff.len == 0)
+        try zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/work", force = true, &said }
+    }
+
+    // git's words when it fails: a base that is no commit, a branch that is there already, a
+    // folder that is no repo; a name that reads as an option is refused before git runs.
+    #test
+    fn failures_carry_gits_words { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "fails" } ifnull { return }
+        defer clear_scene{ &fs, &mem, scene }
+        let mut said: zgit::Said
+        let wt = try join{ heap = &h, a = scene.units, b = "x" }
+        let no_base = zgit::add_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/x", base = "nothing-here", &said }
+        @expect(&t, no_base is zgit::git_failed)
+        @expect(&t, has{ text = zgit::get_message{ said = &said }, part = "nothing-here" })
+        @expect(&t, not is_there{ &fs, path = wt })
+        @expect(&t, zgit::add_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "main", base = "main", &said } is zgit::git_failed)
+        @expect(&t, has{ text = zgit::get_message{ said = &said }, part = "main" })
+        @expect(&t, zgit::add_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "-x", base = "main", &said } is zgit::bad_name)
+        @expect(&t, zgit::add_worktree{ &proc, &fs, repo = scene.repo, path = "relative/x", branch = "unit/x", base = "main", &said } is zgit::not_absolute)
+        let mut bb: [256]u8
+        @expect(&t, zgit::find_branch{ &proc, &fs, dir = scene.units, into = bb[..], &said } is err)
+        @expect(&t, zgit::count_changes{ &proc, &fs, dir = scene.units, &said } is err)
+    }
+}

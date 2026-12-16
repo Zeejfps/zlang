@@ -1,7 +1,8 @@
 // What the app does to the store (zultree2/store) when the user asks: add a repo, rename or remove
-// one; make a unit, rename it, mark it done or open, change its base branch or its description,
-// delete it. Each is one call here, which makes the change and, for a change to a unit, sets its
-// repo's activity to now (store::touch_repo), so Recent follows real use. A change the store could
+// one; rename a unit, mark it done or open, change its base branch or its description, delete it
+// (a unit is made, and its worktree removed first, by worktrees.ctx). Each is one call here, which
+// makes the change and, for a change to a unit, sets its repo's activity to now
+// (store::touch_repo), so Recent follows real use. A change the store could
 // not write (its error) is never dropped: it is the app's problem (`App.problem`), which the main
 // window shows in a bar until it is dismissed, and the call answers false.
 //
@@ -74,16 +75,6 @@ namespace zultree2 {
         }
         app.changes = app.changes + 1
         return true
-    }
-
-    // A unit made: its id, or null.
-    fn do_add_unit { mut fs: Fs, mut app: App, lang: l10n::Lang, repo: u64, parent: ?u64, title: []u8, base_branch: []u8 } -> ?u64 {
-        let id = store::add_unit{ &fs, store = &app.store, repo, parent, title, base_branch, now = app.now } iferr err{ error } {
-            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
-            return null
-        }
-        touch_unit_repo{ &fs, &app, lang, repo }
-        return id
     }
 
     // The repo of `unit`, or null when it is gone.

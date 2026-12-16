@@ -3,8 +3,12 @@
 // windows (ui/desk/dock.ctx): the store's folder, the fonts, the windows' palettes, languages and
 // the app's turns of a loop that draws only when an event came or the interface asked for a frame;
 // the settings (settings.ctx), read at the start and written whenever what they hold changes; Add
-// repo's folder picker, asked after the frame that wanted it and answered by an event; and, as it
-// quits, the descriptions edited written (unit_tab.ctx).
+// repo's folder picker, asked after the frame that wanted it and answered by an event; the git
+// worker (work.ctx), a task that runs the app's git jobs, handed over after the frame or the tick
+// that wanted them, and wakes the loop when one is done, whose tick takes its result (as it
+// quits, the app waits for git's work and takes it, so the store says what git did); Open folder
+// and Open terminal (launch.ctx), done after the frame that asked; and, as it quits, the
+// descriptions edited written (unit_tab.ctx).
 //
 //   kotor/tools/ctxc run zultree2/app                       a window; close it to quit
 //   kotor/tools/ctxc run zultree2/app -- --headless --wait 2 --shot ui/out/zultree2.png
@@ -32,7 +36,9 @@
 //                        (default: two frames, at once)
 //   --shot PATH          when it stops, write the main window's last frame as a PNG
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree2-dock-NAME.png
-//   --script PATH, --frames N   as every program on ui/desk takes them (ui/desk/options.ctx)
+//   --script PATH, --frames N   as every program on ui/desk takes them (ui/desk/options.ctx); a
+//                        scripted run's ticks wait for the git job out, so its pictures never
+//                        depend on how fast git is
 //
 // A store that is there but can't be read (store.ctx says when) is said, and the app does not
 // start: it never writes over a store it could not read.
@@ -40,7 +46,7 @@
 // It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
 // otherwise, saying why.
 
-use std::{Args, Clock, Fs, Io, Mem, Proc, arena, clock, heap, io, json, mem, slice, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Proc, Threads, arena, clock, heap, io, json, mem, slice, sync, task, utf8}
 
 // How long after a failed write of the settings the next is tried, in seconds.
 const RETRY_SECONDS: u64 = 5
@@ -57,7 +63,7 @@ struct Options {
 }
 
 fn main {
-    mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut clock: Clock,
+    mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
@@ -118,11 +124,22 @@ fn main {
         bad => { io::eprint_fmt{ &io, text = @fmt("zultree2: the settings in {} can't be read: the app starts from its defaults\n", folder) } }
         none => {}
     }
-    let mut log: [16384]u8
-    let code = run{ &io, &sdl, &lib, &clock, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, folder, frozen, log = log[..] } iferr err{ error } {
-        ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
+    // The git worker, which wakes the window's wait with SDL's thread-safe calls alone
+    // (ui_sdl::Waking).
+    let mut mailbox = sync::make(zultree2::GitBox){ &threads, value = zultree2::GitBox{ .. } }
+    let waker = ui_sdl::make_waker{ &sdl }
+    let mut workers = task::Group{ .. }
+    task::start_concurrent_in{ &threads, group = &workers, run = zultree2::run_git_worker{ &proc, &fs, &mem, &threads, &mailbox, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree2: can't start the git worker's task" } }
         return 1
     }
+    let mut log: [16384]u8
+    let code = run{ &io, &sdl, &lib, &clock, &proc, &threads, &mailbox, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, folder, frozen, log = log[..] } iferr err{ error } {
+        ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
+        task::cancel_all{ &threads, group = &workers }
+        return 1
+    }
+    task::cancel_all{ &threads, group = &workers }
     io::flush{ &io }
     return code
 }
@@ -188,12 +205,13 @@ struct Shell {
     clock_now: bool,                    // the time is the clock's (no --now)
     folder: []u8,                       // the app's folder, for settings.json
     frozen: bool,                       // the settings are a later version's: none are written
+    scripted: bool,                     // --script: each tick waits for the git job out, so a picture never depends on git's speed
     saved: u64,                         // the hash of what settings.json holds as this run wrote it (0: none yet)
     failed: bool, retry_at: u64,        // the last write failed (said once), and when to try again
 }
 
 fn run {
-    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock,
+    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox),
     face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: zultree2::App, opts: Options,
     lang: l10n::Lang, folder: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
@@ -211,11 +229,13 @@ fn run {
     let mut shell = Shell{
         app, docks, lang, theme = opts.host.theme, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
         given = [null; 10], clock_now = opts.now == 0,
-        folder, frozen, saved = 0, failed = false, retry_at = 0,
+        folder, frozen, scripted = opts.host.script != null, saved = 0, failed = false, retry_at = 0,
     }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layout, main = uis[0] }
-    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &clock, _ } }
-    // Quitting: the descriptions edited, and the settings, written.
+    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &clock, &proc, &threads, &mailbox, _ } }
+    // Quitting: git's work for the app finished and taken, so the store says what git did; then
+    // the descriptions edited, and the settings, written.
+    finish_git_work{ &shell, &threads, &mailbox, &fs }
     zultree2::save_descriptions{ &fs, app = &shell.app, lang }
     shell.retry_at = 0
     save_settings_if_changed{ &shell, desk = &d, &sdl, &io, &fs }
@@ -234,13 +254,15 @@ fn run {
 // frame (the other windows draw again when it changed the app); the system's theme as it changes,
 // which the palette follows if the theme is system; a floating window closed or moved.
 fn take_turn {
-    mut shell: Shell, mut clock: Clock,
+    mut shell: Shell, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox),
     mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
 } -> ui_desk::Reply {
     match turn {
         tick => {
             if shell.clock_now { shell.app.now = read_now{ &clock } }
-            let mut changed = false
+            if shell.scripted { wait_git_result{ &shell, &threads, &mailbox } }
+            let mut changed = take_git_result{ &shell, &mailbox, &fs }
+            give_git_job{ &shell, &mailbox }
             if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layout, main = ui } {
                 zultree2::settle_unit_groups{ layout = &shell.app.layout }
                 changed = true
@@ -269,6 +291,8 @@ fn take_turn {
                 shell.app.browse.wanted = false
                 ask_browse_folder{ &shell, &desk, &sdl, &fs, window, lang = shell.lang }
             }
+            give_git_job{ &shell, &mailbox }
+            take_launch{ &shell, &sdl, &proc }
             save_settings_if_changed{ &shell, &desk, &sdl, &io, &fs }
             return ui_desk::Reply{ changed = zultree2::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
         }
@@ -286,6 +310,72 @@ fn take_turn {
         else => {}
     }
     return ui_desk::Reply{ .. }
+}
+
+// The git job the app wants handed to the worker, when none is out.
+fn give_git_job { mut shell: Shell, mut mailbox: sync::Guarded(zultree2::GitBox) } {
+    if not zultree2::has_job_to_give{ app = shell.app } { return }
+    let version = sync::with{ guarded = &mailbox, run = zultree2::give_job{ job = shell.app.work.job, _ } }
+    zultree2::note_job_given{ app = &shell.app, version }
+}
+
+// The app quits: the job out waited for and its result taken, and the jobs that follow from it
+// (a worktree taken back, the next of a removal) handed over and waited for the same, until git
+// has nothing left to do for the app.
+fn finish_git_work { mut shell: Shell, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox), mut fs: Fs } {
+    let mut rounds: u32 = 0
+    while (shell.app.work.flying or zultree2::has_job_to_give{ app = shell.app }) and rounds < 1000 {
+        give_git_job{ &shell, &mailbox }
+        wait_git_result{ &shell, &threads, &mailbox }
+        _ = take_git_result{ &shell, &mailbox, &fs }
+        rounds = rounds + 1
+    }
+}
+
+// A scripted run's tick: the job out's result waited for.
+fn wait_git_result { mut shell: Shell, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox) } {
+    if not shell.app.work.flying { return }
+    _ = sync::when{ &threads, guarded = &mailbox, ready = has_result{ version = shell.app.work.flying_version, _ }, run = notice_result{ _ } } iferr {}
+}
+
+fn has_result { value: zultree2::GitBox, version: u32 } -> bool { return value.result.version == version }
+
+fn notice_result { mut value: zultree2::GitBox } -> ! {}
+
+// The worker's result, when it is the job out's: taken, and the operation it was for goes on.
+// Whether it was.
+fn take_git_result { mut shell: Shell, mut mailbox: sync::Guarded(zultree2::GitBox), mut fs: Fs } -> bool {
+    if not shell.app.work.flying { return false }
+    let version = sync::with{ guarded = &mailbox, run = zultree2::read_result_version{ _ } }
+    if not zultree2::is_result_due{ app = shell.app, version } { return false }
+    let result = sync::with{ guarded = &mailbox, run = zultree2::read_result{ _ } }
+    zultree2::take_git_result{ &fs, app = &shell.app, lang = shell.lang, result }
+    return true
+}
+
+// Open folder or Open terminal, as the frame asked (launch.ctx); one that fails is the app's
+// problem.
+fn take_launch { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut proc: Proc } {
+    let kind = zultree2::take_launch{ app = &shell.app }
+    if kind == zultree2::LaunchKind::none { return }
+    let path = zultree2::get_launch_path{ app = &shell.app }
+    match kind {
+        folder => {
+            let mut ub: [12400]u8
+            let opened = if let url = zultree2::write_file_url{ path, into = ub[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false }
+            if not opened {
+                zultree2::set_problem{ problem = &shell.app.problem, text = @fmt("{}: {}", tr::problem_open_folder{ lang = shell.lang }, path) }
+                shell.app.changes = shell.app.changes + 1
+            }
+        }
+        terminal => {
+            zultree2::open_terminal{ &proc, path } iferr err{ error } {
+                zultree2::set_problem{ problem = &shell.app.problem, text = @fmt("{}: {}", tr::problem_open_terminal{ lang = shell.lang }, error) }
+                shell.app.changes = shell.app.changes + 1
+            }
+        }
+        none => {}
+    }
 }
 
 // Add repo's Browse… (dialogs.ctx): the OS's folder picker for `window`, starting in the folder

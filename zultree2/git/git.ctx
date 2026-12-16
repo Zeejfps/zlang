@@ -1,0 +1,522 @@
+// zultree2's git (zultree2/PLAN.md, milestone 2, step 1): branches, worktrees and changes, through
+// the git program. No UI. Every call runs git (found on PATH) and waits for it, so a program with a
+// window runs them on a task.
+//
+//   find_branch      the branch a repo or worktree is on (null: HEAD is detached)
+//   has_branch       whether a branch is there
+//   list_branches    the branches under a prefix (`unit` for unit/…), one a line
+//   add_worktree     a new branch from a base, and a worktree on it (git worktree add -b)
+//   add_worktree_on  a worktree on a branch that is there
+//   delete_branch    a branch deleted (git branch -d; -D only when asked)
+//   find_worktree    which branch the worktree at a folder is on, as git worktree list says
+//                    (null: no worktree of the repo there)
+//   remove_worktree  a worktree removed (git worktree remove; --force only when asked), only
+//                    when git lists it at that folder on the branch the caller names. One whose
+//                    folder is gone is removed the same way: git drops just its own entry. No
+//                    call here runs git worktree prune, which would drop every worktree whose
+//                    folder can't be seen now (one on a drive not mounted) with it
+//   count_changes    how many files of a worktree have changes not committed, untracked ones too
+//                    (git status --porcelain)
+//   list_changes     the files changed against a base: git diff --numstat from the merge-base of
+//                    the base and HEAD to the files as they are, then the untracked files, their
+//                    lines counted here
+//   read_diff        one file's diff against the base, as text (an untracked file's against
+//                    nothing)
+//
+// A call whose git fails returns git_failed{ step }, `step` saying what it was doing, and the
+// caller's Said holds git's exit code and the words it wrote to its standard error (get_message;
+// the last ERR_MOST bytes of a longer one, where git's `fatal:` line is), for the app to show. Nothing here passes --force unless the caller says so.
+//
+// git runs in the folder it is given (`git -C DIR`), with settings the user's config can't change
+// the meaning of (GIT_CONFIG), never asking for a password (GIT_ENV), its standard output read
+// through a pipe and its standard error written to a file in the system's temporary folder, so
+// neither can fill and stop it.
+
+use std::{Fs, Proc, alloc, fixed, fmt, fs, heap, list, proc, slice, utf8}
+
+namespace zgit {
+    // The most bytes of git's standard error kept.
+    const ERR_MOST: usize = 16384
+    // The most bytes of a path or a ref's name.
+    const PATH_MOST: usize = 4096
+    // The bytes of an untracked file looked at for a NUL, which makes it binary (as git does).
+    const BINARY_PEEK: usize = 8000
+
+    // Settings every git command runs with, over the user's: paths as they are, every untracked
+    // file listed (not a folder for them), no colour, no pager, pathspecs taken literally.
+    const GIT_CONFIG: [12][]u8 = ["--literal-pathspecs", "--no-pager", "-c", "core.quotePath=false", "-c", "status.showUntrackedFiles=all", "-c", "color.ui=false", "-c", "advice.detachedHead=false", "-c", "diff.noprefix=false"]
+    // git never asks for a password, and reading the status takes no lock others wait for.
+    const GIT_ENV: [2][]u8 = ["GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"]
+
+    // What git said: its exit code, and what it wrote to its standard error, its end where it
+    // doesn't all fit (`cut`).
+    struct Said { code: i32 = 0, err: [ERR_MOST]u8 = [0; ERR_MOST], err_len: usize = 0, cut: bool = false }
+
+    // A git command that failed: what it was doing; the Said holds what git said.
+    error git_failed{ step: []u8 }
+    // A branch or a base that is empty or would read as an option (`-x`), or a worktree's path
+    // that isn't whole.
+    error bad_name
+    error not_absolute
+    error too_long
+    // remove_worktree: no worktree of the repo at the folder (and the folder is there), or one on
+    // another branch (or none).
+    error not_a_worktree
+    error other_branch
+
+    // A file changed against the base: its path (in Changes.names, get_path), its lines added and
+    // removed (none for a binary file), and whether git does not keep it yet (untracked).
+    struct Change { at: usize, len: usize, added: u64 = 0, removed: u64 = 0, binary: bool = false, untracked: bool = false }
+
+    // The files changed against a base (list_changes): the tracked ones in git's order, then the
+    // untracked ones. Its memory is `heap`'s.
+    struct Changes { heap: *mut heap::Heap, names: list::List(u8, heap::Heap), files: list::List(Change, heap::Heap) }
+
+    fn make_changes { heap: *mut heap::Heap } -> Changes {
+        return Changes{ heap, names = list::new(u8){ realloc = heap::alloc, heap }, files = list::new(Change){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_changes { mut changes: Changes } {
+        list::free{ list = &changes.names }
+        list::free{ list = &changes.files }
+    }
+
+    fn clear_changes { mut changes: Changes } {
+        list::clear{ list = &changes.names }
+        list::clear{ list = &changes.files }
+    }
+
+    // A change's path, from the worktree's folder, with `/`.
+    fn get_path { changes: Changes, change: Change } -> []u8 from changes {
+        return list::items{ list = changes.names }[change.at..change.at + change.len]
+    }
+
+    // What git wrote to its standard error, without the line breaks at its end.
+    fn get_message { said: *Said } -> []u8 from said {
+        return trim_end{ text = said.err[..said.err_len] }
+    }
+
+    // ---- branches
+
+    // The branch the repo or worktree at `dir` is on, into `into`; null when its HEAD is detached.
+    fn find_branch { mut proc: Proc, mut fs: Fs, dir: []u8, into: []mut u8, mut said: Said } -> !?[]u8 from into {
+        let got = try run{ &proc, &fs, dir, args = ["symbolic-ref", "--quiet", "--short", "HEAD"], keep = into, whole = null, &said }
+        if said.code == 1 { return null }
+        if said.code != 0 { return git_failed{ step = "read the branch" } }
+        if got.kept >= into.len { return too_long }
+        return trim_end{ text = into[..got.kept] }
+    }
+
+    // Whether the repo at `repo` has a branch `branch`.
+    fn has_branch { mut proc: Proc, mut fs: Fs, repo: []u8, branch: []u8, mut said: Said } -> !bool {
+        try check_name{ name = branch }
+        let mut rb: [PATH_MOST]u8
+        let r = try write_fmt{ into = rb[..], text = @fmt("refs/heads/{}", branch) }
+        let mut keep: [128]u8
+        _ = try run{ &proc, &fs, dir = repo, args = ["rev-parse", "--verify", "--quiet", r], keep = keep[..], whole = null, &said }
+        if said.code == 0 { return true }
+        if said.code == 1 { return false }
+        return git_failed{ step = "look for the branch" }
+    }
+
+    // The branches of the repo at `repo` named `prefix` or under `prefix/`, added to `into`, each
+    // followed by a line feed (`unit/a\nunit/b\n`).
+    fn list_branches { mut proc: Proc, mut fs: Fs, repo: []u8, prefix: []u8, mut into: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        try check_name{ name = prefix }
+        let mut pb: [PATH_MOST]u8
+        let pattern = try write_fmt{ into = pb[..], text = @fmt("refs/heads/{}", prefix) }
+        _ = try run{ &proc, &fs, dir = repo, args = ["for-each-ref", "--format=%(refname:lstrip=2)", pattern], keep = slice::empty(u8){}, whole = &into, &said }
+        if said.code != 0 { return git_failed{ step = "list the branches" } }
+    }
+
+    // ---- worktrees
+
+    // A new branch `branch` from `base` (a branch, or any commit git takes), and a worktree on it
+    // at `path` (absolute; git makes the folders on the way). The branch tracks nothing.
+    fn add_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, branch: []u8, base: []u8, mut said: Said } -> ! {
+        try check_name{ name = branch }
+        try check_name{ name = base }
+        if not fs::is_absolute{ path } { return not_absolute }
+        _ = try run{ &proc, &fs, dir = repo, args = ["worktree", "add", "--no-track", "-b", branch, path, base], keep = slice::empty(u8){}, whole = null, &said }
+        if said.code != 0 { return git_failed{ step = "make the worktree" } }
+    }
+
+    // A worktree at `path` (absolute) on `branch`, which is there.
+    fn add_worktree_on { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, branch: []u8, mut said: Said } -> ! {
+        try check_name{ name = branch }
+        if not fs::is_absolute{ path } { return not_absolute }
+        _ = try run{ &proc, &fs, dir = repo, args = ["worktree", "add", path, branch], keep = slice::empty(u8){}, whole = null, &said }
+        if said.code != 0 { return git_failed{ step = "make the worktree" } }
+    }
+
+    // The branch `branch` deleted: with `force` (-D) whatever it holds, else (-d) only when it is
+    // merged.
+    fn delete_branch { mut proc: Proc, mut fs: Fs, repo: []u8, branch: []u8, force: bool, mut said: Said } -> ! {
+        try check_name{ name = branch }
+        let flag: []u8 = if force { "-D" } else { "-d" }
+        _ = try run{ &proc, &fs, dir = repo, args = ["branch", flag, "--", branch], keep = slice::empty(u8){}, whole = null, &said }
+        if said.code != 0 { return git_failed{ step = "delete the branch" } }
+    }
+
+    // The branch of the worktree of the repo at `repo` whose folder is `path` (absolute), into
+    // `into`: null when git lists none there, empty when its HEAD is detached. Folders are
+    // compared as paths (`/` and `\` alike; on a drive letter's path, letters of either case).
+    fn find_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, into: []mut u8, mut said: Said } -> !?[]u8 from into {
+        let mut keep: [65536]u8
+        let got = try run{ &proc, &fs, dir = repo, args = ["worktree", "list", "--porcelain", "-z"], keep = keep[..], whole = null, &said }
+        if said.code != 0 { return git_failed{ step = "list the worktrees" } }
+        if got.kept < got.size { return too_long }
+        let text = keep[..got.kept]
+        let mut mine = false
+        let mut found = false
+        let mut n: usize = 0
+        let mut start: usize = 0
+        for c at i in text {
+            if c != 0 { continue }
+            let field = text[start..i]
+            start = i + 1
+            let tree: []u8 = "worktree "
+            let head: []u8 = "branch refs/heads/"
+            if field.len >= tree.len and field[..tree.len] == tree {
+                if found { break }
+                mine = is_same_path{ a = field[tree.len..], b = path }
+                found = mine
+            } else if mine and field.len > head.len and field[..head.len] == head {
+                let b = field[head.len..]
+                if b.len > into.len { return too_long }
+                slice::copy(u8){ dst = into[..b.len], src = b }
+                n = b.len
+            }
+        }
+        if not found { return null }
+        return into[..n]
+    }
+
+    // The worktree at `path` (absolute) removed, when git lists it there on `branch`:
+    // not_a_worktree when it lists none there and the folder is there, other_branch when it is on
+    // another branch or detached; nothing at all when it lists none and the folder is gone. git
+    // refuses one with changes not committed (untracked files too) unless `force`. Its branch
+    // stays.
+    fn remove_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, branch: []u8, force: bool, mut said: Said } -> ! {
+        if not fs::is_absolute{ path } { return not_absolute }
+        let mut bb: [PATH_MOST]u8
+        let on = try find_worktree{ &proc, &fs, repo, path, into = bb[..], &said }
+        if on == null {
+            if fs::get_kind{ &fs, path } is err { return }
+            return not_a_worktree
+        }
+        if on != branch { return other_branch }
+        if force {
+            _ = try run{ &proc, &fs, dir = repo, args = ["worktree", "remove", "--force", path], keep = slice::empty(u8){}, whole = null, &said }
+        } else {
+            _ = try run{ &proc, &fs, dir = repo, args = ["worktree", "remove", path], keep = slice::empty(u8){}, whole = null, &said }
+        }
+        if said.code != 0 { return git_failed{ step = "remove the worktree" } }
+    }
+
+    // Whether two absolute paths name one folder as far as their words tell: `/` and `\` alike,
+    // separators at the end left out, and, on a drive letter's path, letters of either case.
+    fn is_same_path { a: []u8, b: []u8 } -> bool {
+        let x = trim_separators{ path = a }
+        let y = trim_separators{ path = b }
+        if x.len != y.len { return false }
+        let windows = (x.len >= 2 and x[1] == ':') or (y.len >= 2 and y[1] == ':')
+        for c at i in x {
+            let d = y[i]
+            if (c == '/' or c == '\\') and (d == '/' or d == '\\') { continue }
+            if c == d { continue }
+            if windows and to_lower{ c } == to_lower{ c = d } { continue }
+            return false
+        }
+        return true
+    }
+
+    fn to_lower { c: u8 } -> u8 { return if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
+
+    // ---- changes
+
+    // How many files of the worktree at `dir` have changes not committed: changed, staged, new
+    // and untracked ones (not ignored ones), a line each of git status --porcelain.
+    fn count_changes { mut proc: Proc, mut fs: Fs, dir: []u8, mut said: Said } -> !u32 {
+        let got = try run{ &proc, &fs, dir, args = ["status", "--porcelain=v1", "--untracked-files=all", "--ignored=no"], keep = slice::empty(u8){}, whole = null, &said }
+        if said.code != 0 { return git_failed{ step = "read the worktree's changes" } }
+        return got.lines
+    }
+
+    // The files of the worktree at `dir` changed against `base`, into `changes` (emptied first):
+    // from the merge-base of `base` and HEAD to the files as they are now (commits, staged and
+    // unstaged changes alike; a rename is a file gone and one new), then the untracked files,
+    // their lines all added.
+    fn list_changes { mut proc: Proc, mut fs: Fs, dir: []u8, base: []u8, mut changes: Changes, mut said: Said } -> ! {
+        clear_changes{ &changes }
+        let mut mb: [128]u8
+        let from = try find_merge_base{ &proc, &fs, dir, base, into = mb[..], &said }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = changes.heap }
+        defer list::free{ list = &out }
+        _ = try run{ &proc, &fs, dir, args = ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", from, "--"], keep = slice::empty(u8){}, whole = &out, &said }
+        if said.code != 0 { return git_failed{ step = "list the changed files" } }
+        try read_numstat{ text = list::items{ list = out }, &changes }
+        list::clear{ list = &out }
+        _ = try run{ &proc, &fs, dir, args = ["ls-files", "--others", "--exclude-standard", "-z"], keep = slice::empty(u8){}, whole = &out, &said }
+        if said.code != 0 { return git_failed{ step = "list the untracked files" } }
+        let text = list::items{ list = out }
+        let mut start: usize = 0
+        for c at i in text {
+            if c != 0 { continue }
+            let name = text[start..i]
+            start = i + 1
+            if name.len == 0 { continue }
+            let mut change = try push_name{ &changes, name }
+            change.untracked = true
+            let mut pb: [8192]u8
+            let path = try write_fmt{ into = pb[..], text = @fmt("{}/{}", dir, name) }
+            let lines = count_file_lines{ &fs, path }
+            change.added = lines.lines
+            change.binary = lines.binary
+            try list::push{ list = &changes.files, item = change }
+        }
+    }
+
+    // git diff --numstat -z's records (`ADDED\tREMOVED\tPATH\0`; `-\t-\tPATH` for a binary
+    // file) added to `changes`.
+    fn read_numstat { text: []u8, mut changes: Changes } -> ! {
+        let mut start: usize = 0
+        for c at i in text {
+            if c != 0 { continue }
+            let record = text[start..i]
+            start = i + 1
+            let t1 = find_byte{ text = record, byte = '\t' } ifnull { continue }
+            let rest = record[t1 + 1..]
+            let t2 = find_byte{ text = rest, byte = '\t' } ifnull { continue }
+            let added = record[..t1]
+            let removed = rest[..t2]
+            let mut change = try push_name{ &changes, name = rest[t2 + 1..] }
+            if added == "-" {
+                change.binary = true
+            } else {
+                change.added = read_count{ text = added }
+                change.removed = read_count{ text = removed }
+            }
+            try list::push{ list = &changes.files, item = change }
+        }
+    }
+
+    // `name` added to the changes' names: a Change of it, not yet listed.
+    fn push_name { mut changes: Changes, name: []u8 } -> !Change {
+        let at = changes.names.len
+        try list::reserve{ list = &changes.names, extra = name.len }
+        for c in name { try list::push{ list = &changes.names, item = c } }
+        return Change{ at, len = name.len, .. }
+    }
+
+    // The diff of one file of the worktree at `dir` against `base` (from their merge-base to the
+    // file as it is), added to `into`: git diff's text, or, for an untracked file, its diff
+    // against nothing. Empty when the file has no change.
+    fn read_diff { mut proc: Proc, mut fs: Fs, dir: []u8, base: []u8, path: []u8, mut into: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        let mut mb: [128]u8
+        let from = try find_merge_base{ &proc, &fs, dir, base, into = mb[..], &said }
+        let mut keep: [8]u8
+        let untracked = try run{ &proc, &fs, dir, args = ["ls-files", "--others", "--exclude-standard", "-z", "--", path], keep = keep[..], whole = null, &said }
+        if said.code != 0 { return git_failed{ step = "look for the file" } }
+        if untracked.size > 0 {
+            _ = try run{ &proc, &fs, dir, args = ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", "/dev/null", path], keep = slice::empty(u8){}, whole = &into, &said }
+            // --no-index answers 1 when the files differ, as they do.
+            if said.code != 0 and said.code != 1 { return git_failed{ step = "read the file's diff" } }
+            return
+        }
+        _ = try run{ &proc, &fs, dir, args = ["diff", "--no-ext-diff", "--no-textconv", from, "--", path], keep = slice::empty(u8){}, whole = &into, &said }
+        if said.code != 0 { return git_failed{ step = "read the file's diff" } }
+    }
+
+    // The merge-base of `base` and HEAD in `dir`, a commit's name, into `into`.
+    fn find_merge_base { mut proc: Proc, mut fs: Fs, dir: []u8, base: []u8, into: []mut u8, mut said: Said } -> ![]u8 from into {
+        try check_name{ name = base }
+        let got = try run{ &proc, &fs, dir, args = ["merge-base", base, "HEAD"], keep = into, whole = null, &said }
+        if said.code != 0 { return git_failed{ step = "find where the branch left its base" } }
+        if got.kept >= into.len { return too_long }
+        let name = trim_end{ text = into[..got.kept] }
+        if name.len == 0 { return git_failed{ step = "find where the branch left its base" } }
+        return name
+    }
+
+    // ---- a file's lines
+
+    // An untracked file's lines (a last one without a line feed counts), and whether it is binary
+    // (a NUL in its first BINARY_PEEK bytes; its lines are then not counted). A file that can't
+    // be read has none.
+    struct Lines { lines: u64 = 0, binary: bool = false }
+
+    fn count_file_lines { mut fs: Fs, path: []u8 } -> Lines {
+        let mut out = Lines{ .. }
+        let kind = fs::get_kind{ &fs, path } iferr { return out }
+        if kind != fs::Kind::file { return out }
+        let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr { return out }
+        defer _ = fs::close{ &fs, file } iferr {}
+        let mut buf: [65536]u8
+        let mut seen: u64 = 0
+        let mut last: u8 = '\n'
+        while true {
+            let n = fs::read{ &fs, file, into = buf[..] } iferr { break }
+            if n == 0 { break }
+            for c at i in buf[..n] {
+                if c == '\n' { out.lines = out.lines + 1 }
+                if c == 0 and seen + @as(u64, i) < @as(u64, BINARY_PEEK) {
+                    out.binary = true
+                    out.lines = 0
+                    return out
+                }
+            }
+            seen = seen + @as(u64, n)
+            last = buf[n - 1]
+        }
+        if last != '\n' { out.lines = out.lines + 1 }
+        return out
+    }
+
+    // ---- running git
+
+    // What a run of git gave: how many bytes of its standard output `keep` holds, how many lines
+    // and bytes it wrote in all.
+    struct Got { kept: usize = 0, lines: u32 = 0, size: u64 = 0 }
+
+    // git in `dir` with `args` (at most 12), as the header says: its standard output into `keep`
+    // as far as it fits and, where there is one, added to `whole` too; its exit code and its
+    // standard error into `said`.
+    fn run { mut proc: Proc, mut fs: Fs, dir: []u8, args: [][]u8, keep: []mut u8, whole: ?*mut list::List(u8, heap::Heap), mut said: Said } -> !Got {
+        let mut argv: [28][]u8
+        argv[0] = "git"
+        argv[1] = "-C"
+        argv[2] = dir
+        for c at i in GIT_CONFIG { argv[3 + i] = c }
+        let from = 3 + GIT_CONFIG.len
+        if args.len > argv.len - from { @panic("zgit: at most 12 arguments") }
+        for a at i in args { argv[from + i] = a }
+        said.code = 0
+        said.err_len = 0
+        let mut pb: [4200]u8
+        // Its errors' file, open to read and write (fs::Mode::create): what git writes there is
+        // read back through it, so it is never opened again once written.
+        let mut err: fs::File
+        let err_path = try open_temp{ &proc, &fs, into = pb[..], file = &err }
+        defer _ = fs::remove{ &fs, path = err_path } iferr {}
+        defer _ = fs::close{ &fs, file = err } iferr {}
+        let options = proc::Options{ env = GIT_ENV[..], stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, .. }
+        let mut child = try proc::spawn{ &proc, argv = argv[..from + args.len], options }
+        let mut got = Got{ .. }
+        if let out = child.stdout {
+            read_output{ &proc, pipe = out, keep, whole, &got } iferr err{ error } {
+                _ = proc::kill{ &proc, child } iferr {}
+                _ = proc::wait{ &proc, &child } iferr { proc::release{ &proc, &child } }
+                return error
+            }
+        }
+        said.code = proc::wait{ &proc, &child } iferr err{ error } {
+            _ = proc::kill{ &proc, child } iferr {}
+            proc::release{ &proc, &child }
+            return error
+        }
+        // git wrote through a copy of the handle, which shares its position: back to the start,
+        // and its last ERR_MOST bytes kept.
+        try fs::seek{ &fs, file = err, offset = 0 }
+        said.cut = false
+        while true {
+            if said.err_len == said.err.len {
+                let half = said.err.len / 2
+                slice::copy(u8){ dst = said.err[..half], src = said.err[half..] }
+                said.err_len = half
+                said.cut = true
+            }
+            let n = try fs::read{ &fs, file = err, into = said.err[said.err_len..] }
+            if n == 0 { break }
+            said.err_len = said.err_len + n
+        }
+        return got
+    }
+
+    // git's standard output until it ends: into `keep` as far as it fits, into `whole` (if there
+    // is one) all of it, its lines (a last one without a line feed counts) and bytes counted.
+    fn read_output { mut proc: Proc, pipe: proc::Pipe, keep: []mut u8, whole: ?*mut list::List(u8, heap::Heap), mut got: Got } -> ! {
+        let mut chunk: [16384]u8
+        let mut last: u8 = '\n'
+        while true {
+            let n = try proc::read{ &proc, pipe, into = chunk[..] }
+            if n == 0 { break }
+            got.size = got.size + @as(u64, n)
+            if let w = whole {
+                try list::reserve{ list = w, extra = n }
+                for c in chunk[..n] { try list::push{ list = w, item = c } }
+            }
+            for c in chunk[..n] { if c == '\n' and got.lines < 4294967295 { got.lines = got.lines + 1 } }
+            last = chunk[n - 1]
+            let k = @min(n, keep.len - got.kept)
+            slice::copy(u8){ dst = keep[got.kept..got.kept + k], src = chunk[..k] }
+            got.kept = got.kept + k
+        }
+        if last != '\n' and got.lines < 4294967295 { got.lines = got.lines + 1 }
+    }
+
+    // A new empty file in the system's temporary folder for git's standard error: its path, in
+    // `into`, and the file open to read and write (`file`), which the caller closes. Named after a
+    // counter, taken where no file has the name.
+    fn open_temp { mut proc: Proc, mut fs: Fs, into: []mut u8, mut file: fs::File } -> ![]u8 {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let dir: []u8 = (if windows { proc::env{ &proc, name = "TEMP" } } else { proc::env{ &proc, name = "TMPDIR" } }) ifnull (if windows { "." } else { "/tmp" })
+        let mut k: u32 = 0
+        while true {
+            let path = try write_fmt{ into, text = @fmt("{}/zultree2-git-{}.err", trim_separators{ path = dir }, k) }
+            file = fs::open{ &fs, path, mode = fs::Mode::create } iferr err{ error } {
+                // Taken, or (Windows) still being deleted.
+                if not (error is fs::exists | fs::permission_denied) or k > 100000 { return error }
+                k = k + 1
+                continue
+            }
+            return path
+        }
+        return into[..0]
+    }
+
+    // ---- small things
+
+    // A branch's or a base's name git can't read as an option: not empty, no `-` first.
+    fn check_name { name: []u8 } -> ! {
+        if name.len == 0 or name[0] == '-' { return bad_name }
+        for c in name { if c == 0 or c == '\n' or c == '\r' { return bad_name } }
+    }
+
+    fn find_byte { text: []u8, byte: u8 } -> ?usize {
+        for c at i in text { if c == byte { return i } }
+        return null
+    }
+
+    // A count's digits; 0 for none or what isn't one.
+    fn read_count { text: []u8 } -> u64 {
+        let mut n: u64 = 0
+        for c in text {
+            if c < '0' or c > '9' { return 0 }
+            n = n *% 10 +% @as(u64, c - '0')
+        }
+        return n
+    }
+
+    // `text` without the line breaks and spaces at its end.
+    fn trim_end { text: []u8 } -> []u8 from text {
+        let mut n = text.len
+        while n > 0 and (text[n - 1] == '\n' or text[n - 1] == '\r' or text[n - 1] == ' ') { n = n - 1 }
+        return text[..n]
+    }
+
+    // `path` without the separators at its end (one is kept for a root, `/`).
+    fn trim_separators { path: []u8 } -> []u8 from path {
+        let mut end = path.len
+        while end > 1 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
+        return path[..end]
+    }
+
+    // `text` written into `into`.
+    fn write_fmt { into: []mut u8, text: fmt::Writer(alloc::Error) } -> ![]u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        utf8::push_fmt{ &b, text } iferr { return too_long }
+        return utf8::view{ b }.bytes
+    }
+}

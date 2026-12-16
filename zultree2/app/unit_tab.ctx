@@ -6,6 +6,9 @@
 //    it is done) and a menu behind "…": New child unit…, Rename…, Delete….
 //  - A line of its repo and its base branch, muted, with a pencil that changes the base branch
 //    (a dialog, dialogs.ctx).
+//  - Its worktree: its branch and its folder, with Open folder (the OS's file manager) and Open
+//    terminal (launch.ctx). A unit with none says "No worktree": an open one has Make worktree…
+//    (a dialog), a done one says that its branch stays.
 //  - Its description in the multi-line editor, its text a `ui::TextEdit` on the app's heap (one
 //    for each unit whose tab is open, made from the store's text the first time the tab draws).
 //    The rule for saving: the description is written to the store when its editor loses the
@@ -17,7 +20,8 @@
 //    unit…. The children it leaves out are one line after the rest, "2 done hidden", which turns
 //    the switch off.
 //
-// Mark done and Mark open, and every change, set the repo's activity (actions.ctx).
+// Mark done and Mark open, and every change, set the repo's activity (actions.ctx). Mark done of a
+// unit with a worktree removes the worktree first, in its dialog (worktrees.ctx).
 
 use std::{Fs, list}
 
@@ -106,6 +110,7 @@ namespace zultree2 {
         if let u = found {
             show_unit_head{ &ui, &fs, &app, u }
             show_unit_facts{ &ui, &app, u }
+            show_unit_worktree{ &ui, &app, u }
             add_section_label{ &ui, text = tr::unit_description{ lang } }
             show_description{ &ui, &fs, &app, unit }
             show_unit_children{ &ui, &fs, &app, unit }
@@ -138,7 +143,7 @@ namespace zultree2 {
         add_state_chip{ &ui, done = u.done }
         let mark_label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
         if ui::add_button{ &ui, label = mark_label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
-            _ = do_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
+            ask_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
         }
         let more_id = ui::make_id{ ui, name = "unit more" }
         let more = ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "unit more", icon = ui::lucide::ellipsis, tip = tr::unit_more{ lang }, .. } }
@@ -153,12 +158,12 @@ namespace zultree2 {
     // has its own button and switch for them), Delete….
     fn add_unit_menu_items { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, marks: bool } {
         let lang = ui.lang
-        if ui::add_menu_item{ &ui, label = tr::unit_menu_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = u.repo, parent = u.id } }
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = u.id } }
         if ui::add_menu_item{ &ui, label = tr::unit_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_unit{ &app, unit = u.id } }
         if marks {
             let label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
             if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
-                _ = do_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
+                ask_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
             }
             ui::add_menu_separator{ &ui }
             let mut hiding = is_hiding_done{ panel = app.units, unit = u.id }
@@ -213,6 +218,49 @@ namespace zultree2 {
         ui::end{ &ui, scope = facts }
     }
 
+    // The worktree's line (above): its branch, its folder (whole in its tooltip), Open folder and
+    // Open terminal; or "No worktree", and Make worktree… for an open unit.
+    fn show_unit_worktree { mut ui: ui::Ui, mut app: App, u: store::Unit } {
+        let t = ui.theme
+        let lang = ui.lang
+        let small = t.font_size - 1.0
+        // One height whether its buttons show or not.
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+        if u.worktree.len > 0 {
+            ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.accent }
+            ui::add_text{ &ui, text = u.branch, style = ui::TextStyle{ color = t.text, size = small, .. }, box = ui::Box{ padding = ui::Insets{ right = 8.0, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::folder, size = small, color = t.text_disabled }
+            let path_id = ui::make_id{ ui, name = "worktree path" }
+            let path = ui::begin_element{ &ui, id = path_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = u.worktree, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = path }
+            ui::describe{ &ui, id = path_id, role = ui::Role::label, label = u.worktree, value = 0.0, flags = 0 }
+            ui::add_tooltip{ &ui, anchor = path_id, text = u.worktree }
+            if ui::add_button{ &ui, label = tr::unit_open_folder{ lang }, opts = ui::Opts{ id = "open folder", icon = ui::lucide::folder_open, .. } } {
+                ask_launch{ &app, kind = LaunchKind::folder, path = u.worktree }
+            }
+            if ui::add_button{ &ui, label = tr::unit_open_terminal{ lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, .. } } {
+                ask_launch{ &app, kind = LaunchKind::terminal, path = u.worktree }
+            }
+        } else {
+            ui::add_icon{ &ui, icon = ui::lucide::folder_x, size = small, color = t.text_disabled }
+            ui::add_text{ &ui, text = tr::unit_no_worktree{ lang }, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+            if u.done {
+                if u.branch.len > 0 {
+                    ui::write_fmt{ &ui, text = tr::unit_branch_kept{ lang, branch = u.branch, _ } }
+                    let said = ui::take_text{ &ui }
+                    ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.text_disabled, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                }
+            } else {
+                ui::add_spacer{ &ui }
+                if ui::add_button{ &ui, label = tr::unit_make_worktree{ lang }, opts = ui::Opts{ id = "make worktree", icon = ui::lucide::folder_plus, .. } } {
+                    open_make_worktree{ &app, lang, unit = u.id }
+                }
+            }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
     // The description's editor; written when it loses the focus (above).
     fn show_description { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
         let lang = ui.lang
@@ -247,7 +295,7 @@ namespace zultree2 {
                 set_hiding_done{ panel = &app.units, unit, on = hiding }
                 app.changes = app.changes + 1
             }
-            if ui::add_button{ &ui, label = tr::unit_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = u.repo, parent = unit } }
+            if ui::add_button{ &ui, label = tr::unit_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = unit } }
             ui::end{ &ui, scope = head }
         }
         if counts.children == 0 {

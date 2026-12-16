@@ -159,11 +159,11 @@ namespace units_tests {
         defer store::free{ store = &s }
         let r = try store::add_repo{ &fs, store = &s, name = "r", path = "C:/r", now = 100 }
         let q = try store::add_repo{ &fs, store = &s, name = "q", path = "C:/q", now = 100 }
-        let top = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "top", base_branch = "main", now = 100 }
-        let mid = try store::add_unit{ &fs, store = &s, repo = r, parent = top, title = "mid", base_branch = "main", now = 100 }
-        let leaf = try store::add_unit{ &fs, store = &s, repo = r, parent = mid, title = "leaf", base_branch = "main", now = 100 }
-        let other = try store::add_unit{ &fs, store = &s, repo = r, parent = top, title = "other", base_branch = "main", now = 100 }
-        let gone = try store::add_unit{ &fs, store = &s, repo = q, parent = null, title = "gone", base_branch = "main", now = 100 }
+        let top = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "top", base_branch = "main", branch = "", worktree = "", now = 100 }
+        let mid = try store::add_unit{ &fs, store = &s, repo = r, parent = top, title = "mid", base_branch = "main", branch = "", worktree = "", now = 100 }
+        let leaf = try store::add_unit{ &fs, store = &s, repo = r, parent = mid, title = "leaf", base_branch = "main", branch = "", worktree = "", now = 100 }
+        let other = try store::add_unit{ &fs, store = &s, repo = r, parent = top, title = "other", base_branch = "main", branch = "", worktree = "", now = 100 }
+        let gone = try store::add_unit{ &fs, store = &s, repo = q, parent = null, title = "gone", base_branch = "main", branch = "", worktree = "", now = 100 }
         try store::set_done{ &fs, store = &s, unit = top, done = true }
         try store::set_done{ &fs, store = &s, unit = mid, done = true }
         try store::set_done{ &fs, store = &s, unit = other, done = true }
