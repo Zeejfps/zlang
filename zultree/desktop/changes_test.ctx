@@ -87,6 +87,8 @@ struct Scene { app: desk::App, ui: ui::Ui, d: ui_test::Driver }
 fn make_scene { mut heap: heap::Heap, width: i32, height: i32 } -> !Scene {
     let mut app = try make_test_app{ &heap }
     app.demo = true
+    // The files as a list, in the server's order (the tree has tests of its own, below).
+    app.settings.changes_tree = false
     try desk::add_demo_data{ &app, servers = 1, down = false }
     let mut ui = try make_transcript_ui{ &heap }
     // The palette's diff fills and code colours, the test font kept.
@@ -712,5 +714,124 @@ fn a_failure_can_be_selected_and_copied { mut t: Test, mut threads: Threads, mut
     step_changes{ &s, &mailbox, &mem, frames = 1 }
     press_key{ &s, &mailbox, &mem, key = ui::Key::c, mods = ui::MOD_CTRL }
     @expect(&t, ui_test::get_clipboard{ d = s.d } == why)
+    @expect(&t, s.d.unclean == 0)
+}
+
+// ---- the files as a tree (change_tree.ctx)
+
+// The rows' kinds, depths and words, as `KIND DEPTH WORDS` lines ("+" a folded folder).
+fn write_change_rows { app: desk::App, mut h: heap::Heap } -> ![]u8 {
+    let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+    let files = list::items{ list = desk::get_client{ app, server = 0 }.changes.files }
+    for r in list::items{ list = app.changes.rows } {
+        let path: []u8 = if r.kind == desk::ChangeRowKind::more { "" } else { list::items{ list = files[r.file].path } }
+        let kind: []u8 = match r.kind { file => "file", folder => if r.folded { "+dir" } else { "dir" }, more => "more" }
+        for c in kind { try list::push{ list = &out, item = c } }
+        try list::push{ list = &out, item = ' ' }
+        try list::push{ list = &out, item = '0' + @as(u8, r.depth) }
+        try list::push{ list = &out, item = ' ' }
+        for c in path[r.from..r.to] { try list::push{ list = &out, item = c } }
+        try list::push{ list = &out, item = '\n' }
+    }
+    return list::items{ list = out }
+}
+
+fn make_tree_scene { mut heap: heap::Heap, width: i32, height: i32 } -> !Scene {
+    let mut s = try make_scene{ &heap, width, height }
+    s.app.settings.changes_tree = true
+    return s
+}
+
+// The tree: folders first, then files, each by name; a folder holding one folder alone is one
+// row with it; the tree's first file picked. A click folds a folder and unfolds it.
+#test
+fn the_files_show_as_a_tree_of_their_folders { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_tree_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    let rows = try write_change_rows{ app = s.app, &h }
+    @expect(&t, rows ==
+        \\dir 0 ctxlang/std
+        \\dir 1 json
+        \\file 2 reader.ctx
+        \\dir 1 tests
+        \\dir 2 data
+        \\file 3 large.json
+        \\file 2 json_test.ctx
+        \\file 1 json.ctx
+        \\file 1 json_legacy.ctx
+        \\dir 0 tools
+        \\file 1 fuzz_json.sh
+        \\dir 0 zultree/desktop
+        \\dir 1 icons
+        \\file 2 logo.png
+        \\dir 1 web
+        \\file 2 app.min.js
+        \\
+    )
+    @expect(&t, s.app.changes.picked == 4 and has_drawn{ ui = s.ui, text = "Renamed from ctxlang/std/json_reader.ctx." })
+    @expect(&t, has_drawn{ ui = s.ui, text = "ctxlang/std" } and has_drawn{ ui = s.ui, text = "reader.ctx" })
+    // A click on a folder folds it; again, unfolds it.
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "tests" })
+    @expect(&t, not has_drawn{ ui = s.ui, text = "json_test.ctx" } and has_drawn{ ui = s.ui, text = "json.ctx" })
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "tests" })
+    @expect(&t, has_drawn{ ui = s.ui, text = "json_test.ctx" })
+    @expect(&t, s.d.unclean == 0)
+}
+
+// The keys through the tree: Down from a file to a folder focuses it (the pick stays); Left folds
+// an open folder, Right unfolds it and then goes in; Down to a file picks it; Left goes up.
+#test
+fn the_keys_go_through_the_tree { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_tree_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "reader.ctx" })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::down, mods = 0 }
+    @expect(&t, s.app.changes.picked == 4 and is_focused_folder{ s, path = "ctxlang/std/tests" })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::left, mods = 0 }
+    @expect(&t, not has_drawn{ ui = s.ui, text = "json_test.ctx" })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::right, mods = 0 }
+    @expect(&t, has_drawn{ ui = s.ui, text = "json_test.ctx" } and is_focused_folder{ s, path = "ctxlang/std/tests" })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::right, mods = 0 }
+    @expect(&t, is_focused_folder{ s, path = "ctxlang/std/tests/data" })
+    press_key{ &s, &mailbox, &mem, key = ui::Key::down, mods = 0 }
+    @expect(&t, s.app.changes.picked == 2)
+    press_key{ &s, &mailbox, &mem, key = ui::Key::left, mods = 0 }
+    @expect(&t, is_focused_folder{ s, path = "ctxlang/std/tests/data" } and s.app.changes.picked == 2)
+    // Enter on a folder folds it.
+    press_key{ &s, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    @expect(&t, not has_drawn{ ui = s.ui, text = "large.json" })
+    @expect(&t, s.d.unclean == 0)
+}
+
+fn is_focused_folder { s: Scene, path: []u8 } -> bool {
+    for i in 0..ui::get_node_count{ ui = s.ui } {
+        let n = ui::get_node{ ui = s.ui, index = i } ifnull { continue }
+        if n.label == path and n.role == ui::Role::tree_node { return (n.flags & ui::NODE_FOCUSED) != 0 }
+    }
+    return false
+}
+
+// The view's switch: the list shows each file with its folder, in the server's order, and is kept
+// in the settings; back to the tree, the picked file's row in view, its folders unfolded.
+#test
+fn the_view_switches_between_a_tree_and_a_list { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut s = try make_tree_scene{ heap = &h, width = 1200, height = 600 }
+    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    step_changes{ &s, &mailbox, &mem, frames = 6 }
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "zultree/desktop" })
+    s.app.dirty = false
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "files as a list", show = show_changes{ app = &s.app, &mailbox, &mem, _ } })
+    step_changes{ &s, &mailbox, &mem, frames = 2 }
+    @expect(&t, not s.app.settings.changes_tree and s.app.dirty)
+    @expect(&t, has_drawn{ ui = s.ui, text = "logo.png" } and has_drawn{ ui = s.ui, text = "zultree/desktop/icons" })
+    @require(&t, click_text{ &s, &mailbox, &mem, text = "logo.png" })
+    @require(&t, ui_test::click{ d = &s.d, ui = &s.ui, path = "files as a tree", show = show_changes{ app = &s.app, &mailbox, &mem, _ } })
+    step_changes{ &s, &mailbox, &mem, frames = 2 }
+    @expect(&t, s.app.settings.changes_tree and s.app.changes.picked == 3 and has_drawn{ ui = s.ui, text = "logo.png" })
     @expect(&t, s.d.unclean == 0)
 }

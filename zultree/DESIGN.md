@@ -2172,11 +2172,21 @@ at the end.
     known); for a turn, who ran it, your message that started it and the file count. Where the
     line is too long it is cut before "· 6 files", which stays whole.
   - "Changed since" is cut first where the row is short, so Refresh and Revert… keep their room.
-- **The files**, on the left, a row list: each its status's icon, its name, its folder muted,
-  and +N −M in the diff colours, a count of none left out (a deleted file shows only −M, a mode
-  change alone neither; a binary file's icon instead). The picked one is on the selection's fill,
-  rounded, as a thread's row in Threads. A list longer than a page (1000 files) asks for the next
-  page as it nears its end.
+  - At the row's end, the files' view: a list or a tree, two icons in a segmented control, kept
+    in `settings.json` (`changes_view`; the tree unless set).
+- **The files**, on the left, a row list (`desktop/change_tree.ctx`): each its status's icon,
+  its name, and +N −M in the diff colours, a count of none left out (a deleted file shows only
+  −M, a mode change alone neither; a binary file's icon instead). The picked one is on the
+  selection's fill, rounded, as a thread's row in Threads. A list longer than a page (1000 files)
+  asks for the next page as it nears its end.
+  - As a list: the files in the server's order, each with its folder muted after its name.
+  - As a tree: the files under their folders, Threads' guide lines between the levels; at each
+    level the folders first, then the files, each by name (case counted last). A folder that
+    holds one folder and nothing else is one row with it ("ctxlang/std"), so a chain of folders
+    takes one level. A folder's row: its chevron, its folder icon, its name, its path in a
+    tooltip; a click folds or unfolds it. The folds are kept by folder path while the app runs,
+    for every thread. The tree's first file is picked as the changes come; a file picked under a
+    folded folder (the view switched back) unfolds its folders.
 - **Narrow, stacked.** A panel under 640 units wide (where the default layout docks Changes, 440
   wide) has the files above the diff (150 units high at first, its splitter dragged as the side
   one is), so the diff has the panel's whole width; wider, the files are beside it (300 at
@@ -2203,8 +2213,11 @@ at the end.
     a megabyte costs a frame what shows, wherever it is scrolled. Selectable and copyable: a copy is the head's path and the code, no numbers.
   - The client reads each page once as it comes (`desk::DiffDoc`): its lines, numbers, spans and
     hunks; a line longer than what came is looked through once.
-- **Keys.** The file list is one tab stop (the picked row, or the first in view). Up and Down
-  pick the file before or after; Enter gives the diff the keys. With either focused, n and p, or
+- **Keys.** The file list is one tab stop (the folder row it was left on, else the picked file's
+  row, else the first in view). Up and Down go to the row before or after, picking a file; Left
+  folds an open folder, else goes to the folder above; Right unfolds a folded one, else goes to
+  its first row; Enter (and a folder's Space) folds or unfolds a folder, and gives a file's diff
+  the keys. With either focused, n and p, or
   Alt+Down and Alt+Up, bring the next or the previous hunk to the view's top. The diff takes the
   row list's keys and Ctrl+C.
 - **"Turn 7 changed 2 files"** in the transcript brings Changes to the front at that turn,

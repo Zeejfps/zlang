@@ -6,7 +6,7 @@
 // the folder `--app-data` names. It is written whole to `settings.json.new`, then renamed over the
 // old, whenever a setting or the layout changes.
 //
-//   {"version":4,"theme":"system","language":"","notifications":true,"current":1,
+//   {"version":4,"theme":"system","language":"","notifications":true,"changes_view":"tree","current":1,
 //    "layouts":[{"name":"","saved":DOCK,"live":DOCK},{"name":"Review","saved":DOCK,"live":DOCK}],
 //    "folds":[{"server":HASH},{"server":HASH,"project":3}],
 //    "todo_folds":[{"server":HASH,"project":3,"group":7}],
@@ -14,7 +14,8 @@
 //
 // `language` is a BCP 47 tag, empty for the system's. `notifications`: whether a turn's end and an
 // agent's approval are notified of (ui/PLAN.md §12.17); a file without it (version 2's first
-// files) has them on. `folds` are the servers and projects folded
+// files) has them on. `changes_view`: the Changes panel's files as a "tree" or a "list"
+// (change_tree.ctx); a file without it shows the tree. `folds` are the servers and projects folded
 // in Threads: a server by the hash of its address (hash_server), a project by its server's and its
 // id; version 1's files have none. `todo_folds` are the groups folded in Todos (DESIGN.md §6.4), each
 // by its server's hash, its project and its id: this app's alone, never the server's; versions 1
@@ -56,6 +57,7 @@ namespace desk {
     struct Settings {
         theme: ui::ThemeChoice = ui::ThemeChoice::system, lang: [16]u8 = [0; 16], lang_len: usize = 0,
         notify: bool = true,
+        changes_tree: bool = true,
         folds: [FOLDS_MOST]Fold = [Fold{ .. }; FOLDS_MOST], fold_count: usize = 0,
         todo_folds: [TODO_FOLDS_MOST]TodoFold = [TodoFold{ .. }; TODO_FOLDS_MOST], todo_fold_count: usize = 0,
         remembered: [SERVERS_MOST]Remembered = [Remembered{ .. }; SERVERS_MOST], remembered_count: usize = 0,
@@ -213,6 +215,8 @@ namespace desk {
         try json::write_string{ &writer, s = settings.lang[..settings.lang_len] }
         try json::write_key{ &writer, key = "notifications" }
         try json::write_bool{ &writer, value = settings.notify }
+        try json::write_key{ &writer, key = "changes_view" }
+        try json::write_string{ &writer, s = if settings.changes_tree { "tree" } else { "list" } }
         try json::write_key{ &writer, key = "current" }
         try json::write_u64{ &writer, n = @as(u64, layouts.current) }
         try json::write_key{ &writer, key = "layouts" }
@@ -355,6 +359,11 @@ namespace desk {
             } else if json::match_string{ text = name, s = "notifications" } {
                 let boolean{ value } = try json::read_token{ &reader } else { return bad_settings }
                 settings.notify = value
+            } else if json::match_string{ text = name, s = "changes_view" } {
+                let mut buf: [8]u8
+                if let s = try read_string{ &reader, into = buf[..] } {
+                    if s == "tree" { settings.changes_tree = true } else if s == "list" { settings.changes_tree = false }
+                }
             } else if json::match_string{ text = name, s = "current" } {
                 let number{ text = digits } = try json::read_token{ &reader } else { return bad_settings }
                 current = json::decode_u64{ text = digits } iferr { 0 }

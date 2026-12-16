@@ -1,0 +1,297 @@
+// The Changes panel's file rows (changes.ctx), as a list or as a tree (DESIGN.md §6.5), the
+// settings' `changes_tree` saying which.
+//
+//  - A list: every file in the order the server gives them, its name and its folder.
+//  - A tree: the files under their folders, at each level the folders first, then the files, each
+//    by name (letters' case counted last). A folder that holds one folder and nothing else is one
+//    row with it ("ctxlang/std"), so a chain of folders takes one level. A folder folds and
+//    unfolds; the folds are kept by each folder's path while the app runs, for every thread.
+//
+// The rows are made again only when what they come from changes: the changes (their request,
+// version and files), the view, or a fold.
+
+use std::{heap, list}
+
+namespace desk {
+    enum ChangeRowKind: u8 { file, folder, more }
+
+    // A row: a file (`file`, its place among the changes' files), a folder, or the files not come
+    // yet. A row's words are bytes `from` to `to` of its file's path (a folder's: of the first
+    // file under it, whose path up to `to` is the folder's path); its depth in the tree (0: the
+    // top, and every row of the list); its guide lines (as Threads' rows: `last`, `continues`);
+    // whether a folder is folded; its key in the row list.
+    struct ChangeRow { kind: ChangeRowKind, file: u32 = 0, from: u32 = 0, to: u32 = 0, depth: u32 = 0, last: bool = true, continues: u64 = 0, folded: bool = false, key: u64 = 0 }
+
+    // What the rows were made from, so they are made again when it changes.
+    struct ChangeRowsMade { request: u32 = 0, version: u32 = 0, files: usize = 0, count: u32 = 0, tree: bool = false, folds: u32 = 0, made: bool = false }
+
+    // The key of the row of the files to come, and the bit that keys a folder (by its path's hash).
+    const MORE_ROW_KEY: u64 = 4611686018427387904
+    const FOLDER_ROW_BIT: u64 = 9223372036854775808
+    const NO_NODE: u32 = 4294967295
+
+    // A node of the tree as it is made: a folder or a file, its words (as ChangeRow's), its first
+    // and last child, and the one after it.
+    struct ChangeNode { folder: bool, file: u32, from: u32, to: u32, first: u32 = NO_NODE, last: u32 = NO_NODE, next: u32 = NO_NODE }
+
+    // The rows, made again if what they come from changed. Whether they were.
+    fn make_change_rows { mut app: App } -> !bool {
+        let c = get_client{ app, server = app.changes.server }.changes
+        let made = ChangeRowsMade{ request = c.request, version = c.version, files = c.files.len, count = c.count, tree = app.settings.changes_tree, folds = app.changes.folds_version, made = true }
+        if app.changes.made == made { return false }
+        app.changes.made = made
+        list::clear{ list = &app.changes.rows }
+        let files = list::items{ list = c.files }
+        if app.settings.changes_tree {
+            try make_tree_rows{ &app, files }
+        } else {
+            for i in 0..files.len {
+                let path: []u8 = list::items{ list = files[i].path }
+                try list::push{ list = &app.changes.rows, item = ChangeRow{ kind = ChangeRowKind::file, file = @as(u32, i), from = 0, to = @as(u32, path.len), key = @as(u64, i) + 1, .. } }
+            }
+        }
+        if @as(usize, c.count) > files.len { try list::push{ list = &app.changes.rows, item = ChangeRow{ kind = ChangeRowKind::more, key = MORE_ROW_KEY, .. } } }
+        mark_change_lines{ rows = list::items{ list = app.changes.rows } }
+        list::clear{ list = &app.changes.keys }
+        for r in list::items{ list = app.changes.rows } { try list::push{ list = &app.changes.keys, item = r.key } }
+        try ui::sync_rows{ rows = &app.changes.files, keys = list::items{ list = app.changes.keys } }
+        app.changes.rows_version = app.changes.rows_version +% 1
+        return true
+    }
+
+    // The tree's rows: the files in the tree's order, made into nodes, then walked.
+    fn make_tree_rows { mut app: App, files: []client::File } -> ! {
+        let mut order = list::new(u32){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &order }
+        let mut spare = list::new(u32){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &spare }
+        for i in 0..files.len {
+            try list::push{ list = &order, item = @as(u32, i) }
+            try list::push{ list = &spare, item = 0 }
+        }
+        sort_files{ files, order = list::items{ list = order }, spare = list::items{ list = spare } }
+        let mut nodes = list::new(ChangeNode){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &nodes }
+        try list::push{ list = &nodes, item = ChangeNode{ folder = true, file = 0, from = 0, to = 0, .. } }
+        for f in list::items{ list = order } { try add_file_node{ &nodes, files, file = f } }
+        try walk_nodes{ &app, nodes = list::items{ list = nodes }, files, node = 0, depth = 0 }
+    }
+
+    // File `file` put in the tree: its folders, each the last folder its parent has if it is that
+    // one (the files come in the tree's order, so a folder's files come together), else a new
+    // one; then the file.
+    fn add_file_node { mut nodes: list::List(ChangeNode, heap::Heap), files: []client::File, file: u32 } -> ! {
+        let path: []u8 = list::items{ list = files[file].path }
+        let mut parent: u32 = 0
+        let mut at: usize = 0
+        while true {
+            let mut end = at
+            while end < path.len and path[end] != '/' { end = end + 1 }
+            if end >= path.len {
+                try add_child{ &nodes, parent, node = ChangeNode{ folder = false, file, from = @as(u32, at), to = @as(u32, path.len), .. } }
+                return
+            }
+            let last = list::items{ list = nodes }[parent].last
+            let mut found = NO_NODE
+            if last != NO_NODE {
+                let n = list::items{ list = nodes }[last]
+                let name: []u8 = list::items{ list = files[n.file].path }[n.from..n.to]
+                if n.folder and name == path[at..end] { found = last }
+            }
+            if found == NO_NODE {
+                found = @as(u32, nodes.len)
+                try add_child{ &nodes, parent, node = ChangeNode{ folder = true, file, from = @as(u32, at), to = @as(u32, end), .. } }
+            }
+            parent = found
+            at = end + 1
+        }
+    }
+
+    fn add_child { mut nodes: list::List(ChangeNode, heap::Heap), parent: u32, node: ChangeNode } -> ! {
+        let n = @as(u32, nodes.len)
+        try list::push{ list = &nodes, item = node }
+        let all = list::items{ list = nodes }
+        if all[parent].last == NO_NODE { all[parent].first = n } else { all[all[parent].last].next = n }
+        all[parent].last = n
+    }
+
+    // The rows of node `node`'s children at `depth`: a folder's row (as one with the folders
+    // it alone holds), then unless it is folded its children's; a file's row.
+    fn walk_nodes { mut app: App, nodes: []ChangeNode, files: []client::File, node: u32, depth: u32 } -> ! {
+        let mut k = nodes[node].first
+        while k != NO_NODE {
+            let n = nodes[k]
+            if n.folder {
+                let mut end = k
+                while nodes[end].first != NO_NODE and nodes[end].first == nodes[end].last and nodes[nodes[end].first].folder { end = nodes[end].first }
+                let to = nodes[end].to
+                let key = hash_folder{ path = list::items{ list = files[n.file].path }[..to] } | FOLDER_ROW_BIT
+                let folded = is_change_folded{ app, key }
+                try list::push{ list = &app.changes.rows, item = ChangeRow{ kind = ChangeRowKind::folder, file = n.file, from = n.from, to, depth, folded, key, .. } }
+                if not folded { try walk_nodes{ &app, nodes, files, node = end, depth = depth + 1 } }
+            } else {
+                try list::push{ list = &app.changes.rows, item = ChangeRow{ kind = ChangeRowKind::file, file = n.file, from = n.from, to = n.to, depth, key = @as(u64, n.file) + 1, .. } }
+            }
+            k = n.next
+        }
+    }
+
+    // ---- the tree's order
+
+    // Whether path `a` comes before path `b` in the tree: at the first part they differ in, a
+    // folder before a file, else by name; then the shorter.
+    fn compare_paths { a: []u8, b: []u8 } -> i32 {
+        let mut i: usize = 0
+        while true {
+            let mut ea = i
+            while ea < a.len and a[ea] != '/' { ea = ea + 1 }
+            let mut eb = i
+            while eb < b.len and b[eb] != '/' { eb = eb + 1 }
+            let a_dir = ea < a.len
+            let b_dir = eb < b.len
+            if a_dir != b_dir { return if a_dir { -1 } else { 1 } }
+            let by = compare_names{ a = a[i..ea], b = b[i..eb] }
+            if by != 0 { return by }
+            if not a_dir { return 0 }
+            // The same folder: on to the next part (ea == eb here).
+            i = ea + 1
+        }
+        return 0
+    }
+
+    // Names by their letters with case left out, then (as a tie) by their bytes.
+    fn compare_names { a: []u8, b: []u8 } -> i32 {
+        let n = @min(a.len, b.len)
+        for i in 0..n {
+            let x = to_lower{ c = a[i] }
+            let y = to_lower{ c = b[i] }
+            if x != y { return if x < y { -1 } else { 1 } }
+        }
+        if a.len != b.len { return if a.len < b.len { -1 } else { 1 } }
+        for i in 0..n { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+        return 0
+    }
+
+    fn to_lower { c: u8 } -> u8 { return if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
+
+    // The files' places, `order`, put in the tree's order: a merge sort, `spare` as long, so a
+    // thread's thousands of files take n log n.
+    fn sort_files { files: []client::File, order: []mut u32, spare: []mut u32 } {
+        let n = order.len
+        let mut width: usize = 1
+        let mut from_order = true
+        while width < n {
+            let src = if from_order { order } else { spare }
+            let dst = if from_order { spare } else { order }
+            let mut lo: usize = 0
+            while lo < n {
+                let mid = @min(lo + width, n)
+                let hi = @min(lo + 2 * width, n)
+                let mut i = lo
+                let mut j = mid
+                let mut k = lo
+                while k < hi {
+                    let take_left = j >= hi or (i < mid and compare_paths{ a = list::items{ list = files[src[i]].path }, b = list::items{ list = files[src[j]].path } } <= 0)
+                    if take_left {
+                        dst[k] = src[i]
+                        i = i + 1
+                    } else {
+                        dst[k] = src[j]
+                        j = j + 1
+                    }
+                    k = k + 1
+                }
+                lo = hi
+            }
+            from_order = not from_order
+            width = width * 2
+        }
+        if not from_order { for i in 0..n { order[i] = spare[i] } }
+    }
+
+    // The first file in the view's order: the tree's first, or the list's.
+    fn find_first_file { app: App } -> u32 {
+        let files = list::items{ list = get_client{ app, server = app.changes.server }.changes.files }
+        if not app.settings.changes_tree or files.len == 0 { return 0 }
+        let mut first: u32 = 0
+        for i in 1..files.len {
+            if compare_paths{ a = list::items{ list = files[i].path }, b = list::items{ list = files[first].path } } < 0 { first = @as(u32, i) }
+        }
+        return first
+    }
+
+    // ---- folds
+
+    // A folder's path as its fold and its row's key name it: FNV-1a over its bytes, its top bit
+    // left for FOLDER_ROW_BIT.
+    fn hash_folder { path: []u8 } -> u64 {
+        let mut h: u64 = 14695981039346656037
+        for c in path {
+            h = h ^ @as(u64, c)
+            h = h *% 1099511628211
+        }
+        return h & (FOLDER_ROW_BIT - 1)
+    }
+
+    fn is_change_folded { app: App, key: u64 } -> bool {
+        for k in list::items{ list = app.changes.folds } { if k == key { return true } }
+        return false
+    }
+
+    // Folds or unfolds the folder whose row's key is `key`.
+    fn fold_change_folder { mut app: App, key: u64, folded: bool } {
+        let folds = list::items{ list = app.changes.folds }
+        for k at i in folds {
+            if k != key { continue }
+            if folded { return }
+            folds[i] = folds[folds.len - 1]
+            _ = list::pop{ list = &app.changes.folds }
+            app.changes.folds_version = app.changes.folds_version +% 1
+            return
+        }
+        if not folded { return }
+        list::push{ list = &app.changes.folds, item = key } iferr { return }
+        app.changes.folds_version = app.changes.folds_version +% 1
+    }
+
+    // Every folder above file `file` unfolded, so its row shows.
+    fn unfold_to_file { mut app: App, file: u32 } {
+        let files = list::items{ list = get_client{ app, server = app.changes.server }.changes.files }
+        if @as(usize, file) >= files.len { return }
+        let path: []u8 = list::items{ list = files[file].path }
+        for i in 0..path.len {
+            if path[i] == '/' { fold_change_folder{ &app, key = hash_folder{ path = path[..i] } | FOLDER_ROW_BIT, folded = false } }
+        }
+    }
+
+    // The row of file `file`, if it shows.
+    fn find_file_row { app: App, file: u32 } -> ?u32 {
+        for r at i in list::items{ list = app.changes.rows } { if r.kind == ChangeRowKind::file and r.file == file { return @as(u32, i) } }
+        return null
+    }
+
+    // Each row's guide lines, as Threads' (panels.ctx's mark_tree_lines): a row has a sibling
+    // after it when a row of its depth comes before any shallower one.
+    fn mark_change_lines { rows: []mut ChangeRow } {
+        let most = @as(usize, ui::TREE_GUIDE_LEVELS)
+        let mut seen: [64]bool = [false; 64]
+        let mut i = rows.len
+        while i > 0 {
+            i = i - 1
+            let d = @as(usize, rows[i].depth)
+            rows[i].last = d >= most or not seen[d]
+            if d < most { seen[d] = true }
+            for k in d + 1..most { seen[k] = false }
+        }
+        let mut going: u64 = 0
+        for &r in rows {
+            let own = if r.depth == 0 or r.depth > ui::TREE_GUIDE_LEVELS { 0 } else { r.depth - 1 }
+            let below: u64 = if own == 0 { 0 } else { (@as(u64, 1) << @as(u64, own)) - 1 }
+            r.continues = going & below
+            if r.depth == 0 { going = 0 }
+            if r.depth == 0 or r.depth > ui::TREE_GUIDE_LEVELS { continue }
+            let bit = @as(u64, 1) << @as(u64, own)
+            going = if r.last { going & below } else { (going & below) | bit }
+        }
+    }
+}
