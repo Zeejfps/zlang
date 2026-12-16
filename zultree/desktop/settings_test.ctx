@@ -18,7 +18,7 @@ fn writes_and_reads_the_settings_and_layouts { mut t: Test, mut mem: Mem } -> ! 
     @require(&t, try desk::save_layout_as{ &layouts, name = "Review" })
     @require(&t, ui::hide_dock_tab{ layout = &layouts.layout, tab = desk::TAB_THREADS })
     _ = desk::open_tab{ layout = &layouts.layout, focus = desk::Focus{ .. }, tab = 256 }
-    let mut settings = desk::Settings{ theme = ui::ThemeChoice::light, .. }
+    let mut settings = desk::Settings{ theme = ui::ThemeChoice::light, changes_tree = false, .. }
     let tag: []u8 = "en-XA"
     for c at i in tag { settings.lang[i] = c }
     settings.lang_len = tag.len
@@ -26,6 +26,7 @@ fn writes_and_reads_the_settings_and_layouts { mut t: Test, mut mem: Mem } -> ! 
     let read = try desk::read_settings{ text, heap = &h }
     // the settings, the current layout and the names as they were
     @expect(&t, read.settings.theme == ui::ThemeChoice::light and read.settings.lang[..read.settings.lang_len] == tag)
+    @expect(&t, not read.settings.changes_tree)
     @expect(&t, read.layouts.current == 1 and read.layouts.named.len == 2)
     let review: []u8 = list::items{ list = read.layouts.named }[1].name[..6]
     @expect(&t, review == "Review")
@@ -57,6 +58,8 @@ fn reads_what_it_can { mut t: Test, mut mem: Mem } -> ! {
     // layout that does not read, a named one without a name, one past the layouts there are
     let read = try desk::read_settings{ text = "{\"version\":1,\"theme\":\"blue\",\"language\":\"??\",\"later\":[1,{\"a\":2}],\"current\":5,\"layouts\":[{\"name\":\"\",\"live\":{\"version\":1,\"roots\":[{\"tabs\":[1],\"shown\":2}]}},{\"name\":\"\",\"saved\":{\"version\":1,\"roots\":[null]}}]}", heap = &h }
     @expect(&t, read.settings.theme == ui::ThemeChoice::system and read.settings.lang_len == 0)
+    // a file without the files' view shows them as a tree
+    @expect(&t, read.settings.changes_tree)
     @expect(&t, read.layouts.current == 0 and read.layouts.named.len == 1)
     @expect(&t, read.layouts.layout == desk::make_default_layout{})
 }

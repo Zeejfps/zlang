@@ -64,6 +64,12 @@ namespace desk {
     struct ChangesPanel {
         request: u32 = 0, docs: list::List(DiffDoc, heap::Heap), picked: u32 = NO_FILE,
         files: ui::RowCache, keys: list::List(u64, heap::Heap),
+        // The file rows, as a list or a tree (change_tree.ctx), what they were made from, a count
+        // of their makings (their items' version); the folders folded (their rows' keys) and a
+        // count of the folds' changes; the folder row the list's tab stop is on (0: none, the
+        // picked file's), and the folder row to take the focus in the next frame (0: none).
+        rows: list::List(ChangeRow, heap::Heap), made: ChangeRowsMade = ChangeRowsMade{ .. }, rows_version: u32 = 0,
+        folds: list::List(u64, heap::Heap), folds_version: u32 = 0, cursor: u64 = 0, focus_key: u64 = 0,
         focus_file: bool = false, reveal_file: bool = false, focus_diff: bool = false, jump: i32 = 0,
         asked_for: ThreadRef = ThreadRef{ .. }, server: u32 = 0,
         note_select: ui::TextSelection = ui::TextSelection{ .. },   // the selection in a failure's note (add_changes_error)
@@ -72,7 +78,10 @@ namespace desk {
     }
 
     fn make_changes_panel { heap: *mut heap::Heap } -> ChangesPanel {
-        return ChangesPanel{ docs = list::new(DiffDoc){ realloc = heap::alloc, heap }, files = ui::make_row_cache{ heap, guess = 26.0, follow = false }, keys = list::new(u64){ realloc = heap::alloc, heap }, .. }
+        return ChangesPanel{
+            docs = list::new(DiffDoc){ realloc = heap::alloc, heap }, files = ui::make_row_cache{ heap, guess = 26.0, follow = false }, keys = list::new(u64){ realloc = heap::alloc, heap },
+            rows = list::new(ChangeRow){ realloc = heap::alloc, heap }, folds = list::new(u64){ realloc = heap::alloc, heap }, ..
+        }
     }
 
     fn show_changes_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
@@ -186,7 +195,7 @@ namespace desk {
             ui::scroll_to_row{ rows = &app.changes.files, index = 0 }
         }
         if not c.have or c.files.len == 0 { return }
-        if app.changes.picked == NO_FILE or @as(usize, app.changes.picked) >= c.files.len { app.changes.picked = 0 }
+        if app.changes.picked == NO_FILE or @as(usize, app.changes.picked) >= c.files.len { app.changes.picked = find_first_file{ app } }
         let file = app.changes.picked
         client::ask_file_diff{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem, file } iferr {}
         _ = find_diff_doc{ &app, file }
@@ -255,6 +264,13 @@ namespace desk {
                 let live = if let th = find_thread{ app, thread = followed } { not th.archived } else { false }
                 if ui::add_button{ &ui, label = tr::changes_revert{ lang }, opts = ui::Opts{ id = "revert turn", icon = ui::lucide::undo_2, tip, enabled = live, .. } } { revert = true }
             }
+            // The files' view: a list or a tree.
+            let view = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ padding = ui::inset{ by = 2.0 }, gap = 2.0, align_y = ui::Align::center,
+                border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. }, .. } }
+            let tree = app.settings.changes_tree
+            if add_icon_segment{ &ui, name = "files as a list", icon = ui::lucide::list, on = not tree, tip = tr::changes_view_list_tip{ lang } } and tree { set_changes_view{ &app, tree = false } }
+            if add_icon_segment{ &ui, name = "files as a tree", icon = ui::lucide::list_tree, on = tree, tip = tr::changes_view_tree_tip{ lang } } and not tree { set_changes_view{ &app, tree = true } }
+            ui::end{ &ui, scope = view }
             ui::end{ &ui, scope = row }
         }
         // The line under it, of one height: what the changes are against or whose turn they are,
@@ -282,6 +298,34 @@ namespace desk {
         if revert { open_revert{ &app, thread = followed, turn, undo = 0 } }
     }
 
+    // The files shown as a tree or a list, kept in the settings; the picked file's row in view.
+    fn set_changes_view { mut app: App, tree: bool } {
+        app.settings.changes_tree = tree
+        app.dirty = true
+        app.changes.cursor = 0
+        app.changes.reveal_file = true
+    }
+
+    // A segment of the files' view: its icon, filled while it is the one shown, its tooltip.
+    // Whether it was clicked (or Enter and Space).
+    fn add_icon_segment { mut ui: ui::Ui, name: []u8, icon: ui::Icon, on: bool, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if on { t.control } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let side = t.control_height - 6.0
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = side + 4.0 }, height = ui::fix{ size = side }, align_x = ui::Align::center, align_y = ui::Align::center,
+            fill, radius = ui::round{ radius = t.radius - 1.0 }, ..
+        } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = if on { t.text } else { t.text_muted } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius - 1.0 } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = (if on { ui::NODE_CHECKED } else { 0 }) | (if it.focused { ui::NODE_FOCUSED } else { 0 }) }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
     // A segment of the pick: its label (and a chevron, for a menu), filled while it is the one
     // shown. Whether it was clicked (or Enter and Space).
     fn add_segment { mut ui: ui::Ui, name: []u8, label: []u8, on: bool, chevron: bool, tip: []u8 } -> bool {
@@ -297,7 +341,7 @@ namespace desk {
         if chevron { ui::add_icon{ &ui, icon = ui::lucide::chevron_down, size = t.font_size * 0.8, color = t.text_muted } }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius - 1.0 } }
         ui::end{ &ui, scope = b }
-        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = if on { ui::NODE_CHECKED } else { 0 } }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = (if on { ui::NODE_CHECKED } else { 0 }) | (if it.focused { ui::NODE_FOCUSED } else { 0 }) }
         ui::add_tooltip{ &ui, anchor = id, text = tip }
         return it.clicked or (it.focused and ui::take_activation{ &ui, it })
     }
@@ -377,69 +421,151 @@ namespace desk {
 
     // ---- the files
 
-    // The changes' files as a row list (above), and the row that says more are coming.
+    // The changes' rows (change_tree.ctx: the files as a list or a tree) as a row list (above),
+    // and the row that says more are coming. The list is one tab stop: the folder row it was left
+    // on, else the picked file's, else the first drawn. Up and Down go to the row before and
+    // after (a file's picked); Left folds an open folder, else goes to the folder above; Right
+    // unfolds a folded one, else goes to its first row; Enter (and Space, a folder's) unfolds or
+    // folds a folder, and gives a file's diff the focus; a click on a folder folds or unfolds it.
     fn show_change_files { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let t = ui.theme
         let lang = ui.lang
         let c = get_client{ app, server = app.changes.server }.changes
         let shown = c.files.len
         let more = @as(usize, c.count) > shown
-        let rows_count = shown + @as(usize, more)
-        if app.changes.keys.len != rows_count {
-            list::clear{ list = &app.changes.keys }
-            for i in 0..rows_count { list::push{ list = &app.changes.keys, item = @as(u64, i) + 1 } iferr {} }
-            ui::sync_rows{ rows = &app.changes.files, keys = list::items{ list = app.changes.keys } } iferr {}
-        }
+        _ = make_change_rows{ &app } iferr { false }
         if app.changes.reveal_file and app.changes.picked != NO_FILE {
-            ui::reveal_row{ &ui, id = FILES_ROWS, rows = &app.changes.files, index = app.changes.picked }
+            if find_file_row{ app, file = app.changes.picked } == null {
+                unfold_to_file{ &app, file = app.changes.picked }
+                _ = make_change_rows{ &app } iferr { false }
+            }
+            if let at = find_file_row{ app, file = app.changes.picked } { ui::reveal_row{ &ui, id = FILES_ROWS, rows = &app.changes.files, index = at } }
             app.changes.reveal_file = false
         }
+        let count = @as(u32, app.changes.rows.len)
+        let tree = app.settings.changes_tree
         let rows = ui::begin_row_list{ &ui, id = FILES_ROWS, rows = &app.changes.files, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 6.0, right = 6.0, top = 6.0, bottom = 6.0 }, .. }, tab_stop = false, .. } }
-        let last = @min(rows.last, @as(u32, rows_count))
-        // The list's one tab stop: the picked file's row where it is drawn, else the first drawn.
+        let last = @min(rows.last, count)
         let picked = app.changes.picked
-        let stop = if picked >= rows.first and picked < last and @as(usize, picked) < shown { picked } else { rows.first }
-        let mut moved: i32 = 0
-        let mut clicked: ?u32 = null
-        let mut enter = false
+        let mut stop = rows.first
+        let mut stop_found = false
         for i in rows.first..last {
-            let item = ui::begin_list_item{ &ui, rows = app.changes.files, index = i, version = c.version, box = ui::Box{ width = ui::GROW, .. } }
-            if @as(usize, i) >= shown {
-                ui::write_fmt{ &ui, text = tr::changes_more_files{ lang, count = @as(i64, @as(usize, c.count) - shown), _ } }
-                let text = ui::take_text{ &ui }
-                ui::add_text{ &ui, text = if c.more_failed { tr::changes_more_failed{ lang } } else { text }, style = ui::TextStyle{ color = if c.more_failed { t.danger } else { t.text_muted }, size = t.font_size * 0.85, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, top = 4.0, bottom = 4.0, .. }, .. } }
-            } else {
-                let f = list::items{ list = c.files }[i]
-                let touch = show_file_row{ &ui, &app, f, index = i, picked = i == picked, tab = i == stop }
-                if touch.clicked { clicked = i }
-                if touch.key != 0 { moved = touch.key }
-                if touch.enter { enter = true }
-                if touch.hunk != 0 { app.changes.jump = touch.hunk }
+            let r = list::items{ list = app.changes.rows }[i]
+            if app.changes.cursor != 0 and r.key == app.changes.cursor {
+                stop = i
+                stop_found = true
             }
+        }
+        if not stop_found {
+            for i in rows.first..last {
+                let r = list::items{ list = app.changes.rows }[i]
+                if r.kind == ChangeRowKind::file and r.file == picked { stop = i }
+            }
+        }
+        let mut clicked: ?u32 = null
+        let mut moved: ?u32 = null
+        let mut acted: ?u32 = null
+        let mut key = FileTouch{ .. }
+        for i in rows.first..last {
+            let r = list::items{ list = app.changes.rows }[i]
+            let item = ui::begin_list_item{ &ui, rows = app.changes.files, index = i, version = c.version +% app.changes.rows_version, box = ui::Box{ width = ui::GROW, .. } }
+            let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+            ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, .. } }
+            let mut touch = FileTouch{ .. }
+            match r.kind {
+                more => {
+                    ui::write_fmt{ &ui, text = tr::changes_more_files{ lang, count = @as(i64, @as(usize, c.count) - shown), _ } }
+                    let text = ui::take_text{ &ui }
+                    ui::add_text{ &ui, text = if c.more_failed { tr::changes_more_failed{ lang } } else { text }, style = ui::TextStyle{ color = if c.more_failed { t.danger } else { t.text_muted }, size = t.font_size * 0.85, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, top = 4.0, bottom = 4.0, .. }, .. } }
+                }
+                file => {
+                    let f = list::items{ list = c.files }[r.file]
+                    touch = show_file_row{ &ui, &app, f, r, picked = r.file == picked, tab = i == stop, tree }
+                }
+                folder => { touch = show_folder_row{ &ui, &app, r, tab = i == stop } }
+            }
+            ui::end{ &ui, scope = line }
             ui::end{ &ui, scope = item.scope }
+            if touch.clicked { clicked = i }
+            if touch.key != 0 or touch.side != 0 or touch.enter {
+                acted = i
+                key = touch
+            }
+            if touch.hunk != 0 { app.changes.jump = touch.hunk }
         }
         ui::end{ &ui, scope = rows.scope }
         // Near the end, the next page of files.
-        if more and @as(usize, rows.last) + 20 >= shown { client::ask_more_files{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem } iferr {} }
-        if let i = clicked { pick_file{ &app, &mailbox, &mem, file = i, focus = false } }
-        if moved != 0 and picked != NO_FILE {
-            let next = @as(i64, picked) + @as(i64, moved)
-            if next >= 0 and next < @as(i64, shown) { pick_file{ &app, &mailbox, &mem, file = @as(u32, next), focus = true } }
+        if more and @as(usize, rows.last) + 20 >= app.changes.rows.len { client::ask_more_files{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem } iferr {} }
+        if let i = clicked {
+            let r = list::items{ list = app.changes.rows }[i]
+            if r.kind == ChangeRowKind::folder {
+                app.changes.cursor = r.key
+                fold_change_folder{ &app, key = r.key, folded = not r.folded }
+            } else if r.kind == ChangeRowKind::file {
+                app.changes.cursor = 0
+                pick_file{ &app, &mailbox, &mem, file = r.file, focus = false }
+            }
         }
-        if enter { app.changes.focus_diff = true }
-        if app.changes.jump != 0 or app.changes.focus_diff or app.changes.focus_file { ui::set_animating{ &ui } }
+        if let i = acted {
+            let r = list::items{ list = app.changes.rows }[i]
+            let folder = r.kind == ChangeRowKind::folder
+            if key.key != 0 {
+                moved = find_row_by{ app, from = i, step = key.key }
+            } else if key.enter {
+                if folder { fold_change_folder{ &app, key = r.key, folded = not r.folded } } else { app.changes.focus_diff = true }
+            } else if key.side < 0 {
+                if folder and not r.folded { fold_change_folder{ &app, key = r.key, folded = true } } else { moved = find_parent_row{ app, at = i } }
+            } else if key.side > 0 and folder {
+                if r.folded { fold_change_folder{ &app, key = r.key, folded = false } } else { moved = find_row_by{ app, from = i, step = 1 } }
+            }
+        }
+        if let j = moved {
+            let r = list::items{ list = app.changes.rows }[j]
+            if r.kind == ChangeRowKind::file {
+                app.changes.cursor = 0
+                pick_file{ &app, &mailbox, &mem, file = r.file, focus = true }
+            } else {
+                app.changes.cursor = r.key
+                app.changes.focus_key = r.key
+                ui::reveal_row{ &ui, id = FILES_ROWS, rows = &app.changes.files, index = j }
+            }
+        }
+        if app.changes.jump != 0 or app.changes.focus_diff or app.changes.focus_file or app.changes.focus_key != 0 { ui::set_animating{ &ui } }
     }
 
-    // What a file's row was asked: a click, a move (-1 Up, 1 Down), Enter, a hunk (-1, 1).
-    struct FileTouch { clicked: bool = false, key: i32 = 0, enter: bool = false, hunk: i32 = 0 }
+    // The row `step` rows from row `from` (-1 the one before, 1 the one after), if there is one
+    // that isn't the files to come.
+    fn find_row_by { app: App, from: u32, step: i32 } -> ?u32 {
+        let next = @as(i64, from) + @as(i64, step)
+        if next < 0 or next >= @as(i64, app.changes.rows.len) { return null }
+        let r = list::items{ list = app.changes.rows }[@as(usize, next)]
+        if r.kind == ChangeRowKind::more { return null }
+        return @as(u32, next)
+    }
 
-    // A file's row: its status's icon, its name and its folder, its lines added and removed (a
-    // count of none left out; that it is binary instead); on the selection's fill while picked,
-    // rounded, as a thread's row. Focused, its keys.
-    fn show_file_row { mut ui: ui::Ui, mut app: App, f: client::File, index: u32, picked: bool, tab: bool } -> FileTouch {
+    // The folder row above row `at`: the nearest before it that is shallower.
+    fn find_parent_row { app: App, at: u32 } -> ?u32 {
+        let rows = list::items{ list = app.changes.rows }
+        let depth = rows[at].depth
+        let mut i = at
+        while i > 0 {
+            i = i - 1
+            if rows[i].depth < depth { return i }
+        }
+        return null
+    }
+
+    // What a row was asked: a click, a move (-1 Up, 1 Down), Left (-1) or Right (1), Enter (or
+    // a folder's Space), a hunk (-1, 1).
+    struct FileTouch { clicked: bool = false, key: i32 = 0, side: i32 = 0, enter: bool = false, hunk: i32 = 0 }
+
+    // A file's row: its status's icon, its name and (in the list) its folder, its lines added
+    // and removed (a count of none left out; that it is binary instead); on the selection's fill
+    // while picked, rounded, as a thread's row. Focused, its keys.
+    fn show_file_row { mut ui: ui::Ui, mut app: App, f: client::File, r: ChangeRow, picked: bool, tab: bool, tree: bool } -> FileTouch {
         let t = ui.theme
         let lang = ui.lang
-        let key = ui::push_key{ &ui, key = @as(u64, index) }
+        let key = ui::push_key{ &ui, key = r.key }
         // Its node is "changed/PATH": no other list's path ends so.
         let named = ui::push_id{ &ui, name = "changed" }
         let id = ui::make_id{ ui, name = "file" }
@@ -454,14 +580,15 @@ namespace desk {
         let fill: ?ui::Color = if picked { t.selection } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
         let path: []u8 = list::items{ list = f.path }
         let old: []u8 = list::items{ list = f.old }
-        let cut = find_name_start{ path }
+        let cut = if tree { @as(usize, r.from) } else { find_name_start{ path } }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 26.0 }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center,
             fill, radius = ui::round{ radius = 5.0 }, .. } }
         let look = get_status_look{ theme = t, f }
         ui::add_icon{ &ui, icon = look.icon, size = t.font_size * 0.9, color = look.color }
-        // The name keeps its width; the folder gives up its room first.
-        ui::add_text{ &ui, text = path[cut..], style = ui::TextStyle{ size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
-        let folder = if cut > 0 { path[..cut - 1] } else { "" }
+        // The name keeps its width (cut with dots only in a tree too narrow for it); the folder
+        // gives up its room first.
+        ui::add_text{ &ui, text = path[cut..], style = ui::TextStyle{ size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let folder = if cut > 0 and not tree { path[..cut - 1] } else { "" }
         ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         if f.binary {
             ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.85, color = t.text_muted }
@@ -470,7 +597,7 @@ namespace desk {
         }
         if it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
         ui::end{ &ui, scope = row }
-        ui::describe{ &ui, id, role = ui::Role::button, label = path, value = 0.0, flags = if picked { ui::NODE_CHECKED } else { 0 } }
+        ui::describe{ &ui, id, role = ui::Role::button, label = path, value = 0.0, flags = (if picked { ui::NODE_CHECKED } else { 0 }) | (if it.focused { ui::NODE_FOCUSED } else { 0 }) }
         if f.status == proto::FileStatus::renamed and old.len > 0 {
             ui::write_fmt{ &ui, text = tr::changes_renamed{ lang, old, _ } }
             let tip = ui::take_text{ &ui }
@@ -478,6 +605,41 @@ namespace desk {
         } else {
             ui::add_tooltip{ &ui, anchor = id, text = path }
         }
+        ui::end{ &ui, scope = named }
+        ui::end{ &ui, scope = key }
+        return touch
+    }
+
+    // A folder's row in the tree: its chevron, its icon, its name (the folders it alone holds
+    // with it, "ctxlang/std"); its path in a tooltip. Focused, its keys.
+    fn show_folder_row { mut ui: ui::Ui, mut app: App, r: ChangeRow, tab: bool } -> FileTouch {
+        let t = ui.theme
+        let key = ui::push_key{ &ui, key = r.key }
+        let named = ui::push_id{ &ui, name = "folder" }
+        let id = ui::make_id{ ui, name = "row" }
+        if app.changes.focus_key == r.key {
+            ui::set_focus{ &ui, id }
+            ui::set_focus_visible{ &ui, visible = true }
+            app.changes.focus_key = 0
+        }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ tab_stop = tab, .. } }
+        let mut touch = FileTouch{ clicked = it.clicked, .. }
+        if it.focused {
+            if ui::take_activation{ &ui, it } { touch.enter = true } else { touch = take_file_keys{ &ui, touch } }
+            touch.hunk = 0
+        }
+        let files = list::items{ list = get_client{ app, server = app.changes.server }.changes.files }
+        let path: []u8 = list::items{ list = files[r.file].path }
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 26.0 }, padding = ui::Insets{ left = 4.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill, radius = ui::round{ radius = 5.0 }, .. } }
+        ui::add_icon{ &ui, icon = if r.folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = t.font_size * 0.8, color = t.text_muted }
+        ui::add_icon{ &ui, icon = if r.folded { ui::lucide::folder } else { ui::lucide::folder_open }, size = t.font_size * 0.9, color = t.text_muted }
+        ui::add_text{ &ui, text = path[r.from..r.to], style = ui::TextStyle{ size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label = path[..r.to], value = if r.folded { 0.0 } else { 1.0 }, flags = (if r.folded { 0 } else { ui::NODE_OPEN }) | (if it.focused { ui::NODE_FOCUSED } else { 0 }) }
+        ui::add_tooltip{ &ui, anchor = id, text = path[..r.to] }
         ui::end{ &ui, scope = named }
         ui::end{ &ui, scope = key }
         return touch
@@ -499,11 +661,13 @@ namespace desk {
         }
     }
 
-    // A focused file row's keys: Up and Down, Enter, and the hunk keys.
+    // A focused row's keys: Up and Down, Left and Right, Enter, and the hunk keys.
     fn take_file_keys { mut ui: ui::Ui, touch: FileTouch } -> FileTouch {
         let mut out = touch
         if ui::take_key{ &ui, key = ui::Key::up, mods = 0 } { out.key = -1 }
         else if ui::take_key{ &ui, key = ui::Key::down, mods = 0 } { out.key = 1 }
+        else if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } { out.side = -1 }
+        else if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } { out.side = 1 }
         else if ui::take_key{ &ui, key = ui::Key::enter, mods = 0 } { out.enter = true }
         else { out.hunk = take_hunk_keys{ &ui } }
         return out
