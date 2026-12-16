@@ -1,0 +1,906 @@
+// zultree2's MCP server (PLAN.md, milestone 4): the zultree tools for the units' agents, over
+// MCP's Streamable HTTP transport, on 127.0.0.1 only, at PATH. JSON-RPC 2.0, one message a POST,
+// answered with plain JSON (never an event stream, which the transport allows). Copied from
+// zultree/server's mcp.ctx and cut down: no TLS, no devices or pairing, no tools of its own.
+//
+// The app and the server share a Hub, under a lock (sync::Guarded):
+//
+// - The app gives the Hub its tools (name, description, input's JSON schema), which tools/list
+//   lists, and a token for each agent (add_token: 32 bytes of the Hub's random keys, as 64 hex
+//   digits) mapped to a caller id, the agent's unit. The agent is started with the URL and its
+//   token (agents::Mcp); remove_token ends it, and its sessions.
+// - listen takes a port of 127.0.0.1 (0: one the system picks) and gives the listener and its
+//   port; write_url the URL the agents are given. serve, run on a task, takes its connections
+//   until cancelled, which stops the server: it cancels the connections and closes the listener.
+// - A tools/call is put in the Hub, waiting, and the server calls `wake`. The app takes it
+//   (take_call, a copy in the app's heap, or answer_calls with a handler) wherever it runs, its
+//   window's thread after a frame, and answers it (answer): a text, the tool's result, or a failure's text (the result's
+//   isError). An answer that doesn't come within Options.answer_ns is the error -32603, and the
+//   call is gone: a later answer to it is dropped.
+//
+// HTTP, as zultree's server does it:
+//
+// - Every request carries `Authorization: Bearer TOKEN`, a token the app added. Anything else is
+//   answered 401 after Options.wrong_token_ns, and never reaches a tool. A request with an
+//   `Origin` that isn't this machine's, or a Host that isn't a loopback address or `localhost`
+//   (DNS rebinding's), is answered 403. Each refusal closes the connection.
+// - `initialize` makes a session: its id, from the Hub's keys, goes back in `Mcp-Session-Id`,
+//   and every later request must carry it, and the same caller's token: a request without one is
+//   answered 400, one with an id the server doesn't have (or another caller's) 404, after which
+//   the client initializes again. Its protocol version is the client's where the server speaks
+//   it (VERSIONS), else the newest it speaks; a later request's `MCP-Protocol-Version` that
+//   isn't the session's is answered 400. A DELETE ends the session. A caller keeps
+//   CALLER_SESSIONS_MOST sessions and the server SESSIONS_MOST, dropping the oldest.
+// - A caller has at most CALLS_MOST requests at once (429 past them), and the server
+//   Options.connections_most connections (one past them is closed at once). A body is read as
+//   it comes, within BODY_NS (408), into memory as long as it is.
+// - Methods: initialize, ping, tools/list and tools/call (a tool the Hub doesn't have is the
+//   error -32602, and never reaches the app). Any other request is -32601. A notification or a
+//   response from the client is answered 202, with no body. A GET is 405: the server sends no
+//   messages of its own.
+// - A body that isn't JSON is -32700, one that isn't a JSON-RPC message -32600 (a batch, an
+//   array, among them; a request whose id is null or neither a string nor an integer; a message
+//   with neither a method nor an id with a result or an error), each answered 400. An
+//   initialize whose params don't name a protocol version is -32602. A body over BODY_MOST is
+//   413.
+//
+// Nothing here writes a token anywhere: not to a file, a log or an answer.
+
+use std::{Mem, Net, Threads, alloc, arena, fixed, heap, http, json, list, mem, net, random, slice, sync, task, thread, utf8}
+
+namespace mcp {
+    const SECOND: u64 = 1000000000
+    const PATH: []u8 = "/mcp"
+    // The longest body read, and the most sessions kept.
+    const BODY_MOST: usize = 4194304
+    const SESSIONS_MOST: usize = 1024
+    // The most sessions one caller keeps (its oldest goes), and of its requests at once.
+    const CALLER_SESSIONS_MOST: usize = 8
+    const CALLS_MOST: u32 = 16
+    // How long a request's body has to come.
+    const BODY_NS: u64 = 30 * SECOND
+    // How long the app has to answer a tools/call, how long a wrong token's answer waits, and the
+    // most connections at once: Options' defaults.
+    const ANSWER_NS: u64 = 60 * SECOND
+    const WRONG_TOKEN_NS: u64 = SECOND
+    const CONNECTIONS_MOST: u32 = 64
+    // The protocol versions the server speaks, newest first.
+    const VERSIONS: [3][]u8 = ["2025-11-25", "2025-06-18", "2025-03-26"]
+    const VERSION_MOST: usize = 32
+    // The longest request id the server answers.
+    const ID_MOST: usize = 256
+    // A token: 32 random bytes as hex digits.
+    const TOKEN_LEN: usize = 64
+
+    // JSON-RPC's error codes.
+    const PARSE_ERROR: i64 = -32700
+    const INVALID_REQUEST: i64 = -32600
+    const NO_METHOD: i64 = -32601
+    const INVALID_PARAMS: i64 = -32602
+    const INTERNAL_ERROR: i64 = -32603
+    const NO_SESSION: i64 = -32001
+
+    // A tool as tools/list gives it: `schema` is its input's JSON Schema, JSON text.
+    struct Tool { name: []u8, description: []u8, schema: []u8 }
+
+    // What initialize says of the server.
+    struct Info { name: []u8 = "zultree", version: []u8 = "0.1.0", instructions: []u8 = "" }
+
+    // What serve allows: how long the app has to answer a call, how long a wrong token's 401
+    // waits, and the most connections at once.
+    struct Options { answer_ns: u64 = ANSWER_NS, wrong_token_ns: u64 = WRONG_TOKEN_NS, connections_most: u32 = CONNECTIONS_MOST }
+
+    // A caller's token, a session, and how many of a caller's requests run.
+    struct Token { caller: u64, token: [64]u8 }
+    struct Session { id: [32]u8, caller: u64, version: [32]u8, version_len: usize }
+    struct Calls { caller: u64, n: u32 }
+
+    // A tools/call in the Hub: its tool's name and arguments (JSON text) until the app takes
+    // them, then its answer once it is given.
+    struct Waiting {
+        id: u64, caller: u64, tool: []mut u8, arguments: []mut u8,
+        taken: bool = false, answered: bool = false, failed: bool = false, text: []mut u8,
+    }
+
+    // A call the app took: its tool's name and arguments are the app's, which free_call frees.
+    struct Call { id: u64, caller: u64, tool: []mut u8, arguments: []mut u8 }
+
+    // An answer, as the connection takes it from the Hub: its text is the connection's.
+    struct Answer { failed: bool, text: []mut u8 }
+
+    // What the app and the server share. `heap` is the app's, used under the lock only, and
+    // outlives the Hub; `tools` and `info` too.
+    struct Hub {
+        heap: *mut heap::Heap,
+        keys: random::Generator,
+        tools: []Tool,
+        info: Info,
+        tokens: list::List(Token, heap::Heap),
+        sessions: list::List(Session, heap::Heap),
+        calls: list::List(Calls, heap::Heap),
+        waiting: list::List(Waiting, heap::Heap),
+        next_call: u64 = 1,
+        connections: u32 = 0,
+    }
+
+    // A Hub with `tools`, made with `keys` (random::seed's, the system's random source).
+    fn new { heap: *mut heap::Heap, keys: random::Generator, tools: []Tool, info: Info } -> Hub from heap and info and tools {
+        return Hub{
+            heap, keys, tools, info,
+            tokens = list::new(Token){ realloc = heap::alloc, heap },
+            sessions = list::new(Session){ realloc = heap::alloc, heap },
+            calls = list::new(Calls){ realloc = heap::alloc, heap },
+            waiting = list::new(Waiting){ realloc = heap::alloc, heap },
+            ..
+        }
+    }
+
+    // Frees what the Hub holds, once serve has ended.
+    fn free { mut value: Hub } {
+        for w in list::items{ list = value.waiting } { free_waiting{ heap = value.heap, w } }
+        list::free{ list = &value.tokens }
+        list::free{ list = &value.sessions }
+        list::free{ list = &value.calls }
+        list::free{ list = &value.waiting }
+    }
+
+    // ---- tokens
+
+    // A new token for `caller`, in place of any it had (whose sessions end).
+    fn add_token { mut value: Hub, caller: u64 } -> ![64]u8 {
+        remove_token{ &value, caller }
+        let token = make_token{ keys = &value.keys }
+        try list::push{ list = &value.tokens, item = Token{ caller, token } }
+        return token
+    }
+
+    // `caller`'s token works no more, and its sessions end.
+    fn remove_token { mut value: Hub, caller: u64 } {
+        let tokens = list::items{ list = value.tokens }
+        for t at i in tokens {
+            if t.caller != caller { continue }
+            tokens[i] = tokens[tokens.len - 1]
+            _ = list::pop{ list = &value.tokens }
+            break
+        }
+        let mut at: usize = 0
+        while at < value.sessions.len {
+            if list::items{ list = value.sessions }[at].caller == caller { remove_session_at{ &value, at } } else { at = at + 1 }
+        }
+    }
+
+    // Who `token` is; null where it is no caller's. Every token is looked at, whichever matches.
+    fn find_caller { value: Hub, token: []u8 } -> ?u64 {
+        if token.len == 0 { return null }
+        let mut found: ?u64 = null
+        for t in list::items{ list = value.tokens } {
+            if same_secret{ a = t.token[..], b = token } { found = t.caller }
+        }
+        return found
+    }
+
+    // A new token, 32 bytes of `keys` as 64 hex digits.
+    fn make_token { mut keys: random::Generator } -> [64]u8 {
+        let mut bytes: [32]u8
+        random::generate{ generator = &keys, into = bytes[..] }
+        let mut token: [64]u8
+        write_hex{ bytes = bytes[..], into = token[..] }
+        return token
+    }
+
+    fn write_hex { bytes: []u8, into: []mut u8 } {
+        let digits: []u8 = "0123456789abcdef"
+        for c at i in bytes {
+            into[2 * i] = digits[c >> 4]
+            into[2 * i + 1] = digits[c & 15]
+        }
+    }
+
+    // Whether a and b are the same bytes, in a time that depends on their lengths only.
+    fn same_secret { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        let mut diff: u8 = 0
+        for c at i in a { diff = diff | (c ^ b[i]) }
+        return diff == 0
+    }
+
+    // ---- the app's side of calls, under the lock
+
+    // Whether a call waits for the app to take it.
+    fn has_call { value: Hub } -> bool {
+        for w in list::items{ list = value.waiting } { if not w.taken { return true } }
+        return false
+    }
+
+    // The oldest call not taken, copied into `heap`, the app's from then on (free_call); null
+    // where there is none.
+    fn take_call { mut value: Hub, mut heap: heap::Heap } -> !?Call {
+        for &w in list::items{ list = value.waiting } {
+            if w.taken { continue }
+            let tool = try copy_into{ &heap, text = w.tool }
+            let arguments = copy_into{ &heap, text = w.arguments } iferr err{ error } {
+                free_from{ &heap, text = tool }
+                return error
+            }
+            w.taken = true
+            return Call{ id = w.id, caller = w.caller, tool, arguments }
+        }
+        return null
+    }
+
+    fn free_call { mut mem: Mem, call: Call } {
+        let mut h = heap::new{ &mem }
+        free_text{ heap = &h, text = call.tool }
+        free_text{ heap = &h, text = call.arguments }
+    }
+
+    // Answers call `id` with `text`: the tool's result, or where `failed` why it failed. False
+    // where the call is gone (its time was up, or its connection ended): the answer is dropped.
+    fn answer { mut value: Hub, id: u64, text: []u8, failed: bool } -> bool {
+        for &w in list::items{ list = value.waiting } {
+            if w.id != id or w.answered { continue }
+            w.text = copy_text{ heap = value.heap, text } iferr {
+                w.failed = true
+                w.answered = true
+                return true
+            }
+            w.failed = failed
+            w.answered = true
+            return true
+        }
+        return false
+    }
+
+    // Takes every call waiting and answers each with `handle`, run outside the lock: its text
+    // into `text`, and whether it failed. A `handle` that fails is the call's failure, its text
+    // the error's name. How many calls it answered.
+    fn answer_calls { mut hub: sync::Guarded(Hub), mut mem: Mem, handle: &fn{ caller: u64, tool: []u8, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool } -> usize {
+        let mut h = heap::new{ &mem }
+        let mut n: usize = 0
+        while true {
+            let took = sync::with{ guarded = &hub, run = take_call{ heap = &h, _ } } iferr { break }
+            let call = took ifnull { break }
+            let mut text = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let failed = handle{ caller = call.caller, tool = call.tool, arguments = call.arguments, &text } iferr err{ error } {
+                utf8::clear{ b = &text }
+                utf8::push_fmt{ b = &text, text = @fmt("the tool couldn't run: {}", error) } iferr {}
+                true
+            }
+            _ = sync::with{ guarded = &hub, run = answer{ id = call.id, text = utf8::view{ b = text }.bytes, failed, _ } }
+            utf8::free{ b = &text }
+            free_call{ &mem, call }
+            n = n + 1
+        }
+        return n
+    }
+
+    // ---- the server's side of calls, under the lock
+
+    // Call of `tool` with `arguments` from `caller`, waiting: its id.
+    fn add_waiting { mut value: Hub, caller: u64, tool: []u8, arguments: []u8 } -> !u64 {
+        let id = value.next_call
+        let t = try copy_text{ heap = value.heap, text = tool }
+        let a = copy_text{ heap = value.heap, text = arguments } iferr err{ error } {
+            free_text{ heap = value.heap, text = t }
+            return error
+        }
+        list::push{ list = &value.waiting, item = Waiting{ id, caller, tool = t, arguments = a, text = slice::empty(u8){}, .. } } iferr err{ error } {
+            free_text{ heap = value.heap, text = t }
+            free_text{ heap = value.heap, text = a }
+            return error
+        }
+        value.next_call = id + 1
+        return id
+    }
+
+    fn is_answered { value: Hub, id: u64 } -> bool {
+        for w in list::items{ list = value.waiting } { if w.id == id { return w.answered } }
+        return true
+    }
+
+    // Call `id`'s answer, its text copied into `heap`, the caller's; a call that is gone, a
+    // failure.
+    fn take_answer { mut value: Hub, id: u64, mut heap: heap::Heap } -> !Answer {
+        for w in list::items{ list = value.waiting } {
+            if w.id == id { return Answer{ failed = w.failed, text = try copy_into{ &heap, text = w.text } } }
+        }
+        return Answer{ failed = true, text = slice::empty(u8){} }
+    }
+
+    // Waits for call `id`'s answer: take_answer's.
+    fn wait_answer { mut threads: Threads, mut hub: sync::Guarded(Hub), id: u64, mut heap: heap::Heap } -> !Answer {
+        return try sync::when{ &threads, guarded = &hub, ready = is_answered{ id, _ }, run = take_answer{ id, &heap, _ } }
+    }
+
+    // Call `id` is gone from the Hub, with what it still holds.
+    fn drop_waiting { mut value: Hub, id: u64 } {
+        let items = list::items{ list = value.waiting }
+        for w at i in items {
+            if w.id != id { continue }
+            free_waiting{ heap = value.heap, w }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &value.waiting }
+            return
+        }
+    }
+
+    fn free_waiting { heap: *mut heap::Heap, w: Waiting } {
+        free_text{ heap, text = w.tool }
+        free_text{ heap, text = w.arguments }
+        free_text{ heap, text = w.text }
+    }
+
+    fn copy_text { heap: *mut heap::Heap, text: []u8 } -> ![]mut u8 {
+        if text.len == 0 { return slice::empty(u8){} }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    // copy_text and free_text, with a heap of the caller's own.
+    fn copy_into { mut heap: heap::Heap, text: []u8 } -> ![]mut u8 {
+        if text.len == 0 { return slice::empty(u8){} }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &heap, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    fn free_from { mut heap: heap::Heap, text: []mut u8 } {
+        if text.len == 0 { return }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &heap, mem = text, count = 0 } iferr {}
+    }
+
+    fn free_text { heap: *mut heap::Heap, text: []mut u8 } {
+        if text.len == 0 { return }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = text, count = 0 } iferr {}
+    }
+
+    // ---- sessions, in the Hub
+
+    // A new session of `caller` at `version`: its id.
+    fn add_session { mut value: Hub, caller: u64, version: []u8 } -> ![32]u8 {
+        let mut bytes: [16]u8
+        random::generate{ generator = &value.keys, into = bytes[..] }
+        let mut id: [32]u8
+        write_hex{ bytes = bytes[..], into = id[..] }
+        // The caller's oldest goes past its most; anyone's oldest past the server's.
+        let mut own: usize = 0
+        let mut oldest: ?usize = null
+        for s at i in list::items{ list = value.sessions } {
+            if s.caller != caller { continue }
+            own = own + 1
+            if oldest == null { oldest = i }
+        }
+        if own >= CALLER_SESSIONS_MOST { if let at = oldest { remove_session_at{ &value, at } } }
+        if value.sessions.len >= SESSIONS_MOST { remove_session_at{ &value, at = 0 } }
+        let mut s = Session{ id, caller, version = [0; 32], version_len = @min(version.len, VERSION_MOST) }
+        slice::copy(u8){ dst = s.version[..s.version_len], src = version[..s.version_len] }
+        try list::push{ list = &value.sessions, item = s }
+        return id
+    }
+
+    // Session `id` of `caller`; null where there is none (or it is another caller's).
+    fn find_session { value: Hub, id: []u8, caller: u64 } -> ?Session {
+        let mut found: ?Session = null
+        for s in list::items{ list = value.sessions } {
+            if same_secret{ a = s.id[..], b = id } and s.caller == caller { found = s }
+        }
+        return found
+    }
+
+    // Ends session `id` of `caller`: whether it had one.
+    fn end_session { mut value: Hub, id: []u8, caller: u64 } -> bool {
+        for s at i in list::items{ list = value.sessions } {
+            if same_secret{ a = s.id[..], b = id } and s.caller == caller {
+                remove_session_at{ &value, at = i }
+                return true
+            }
+        }
+        return false
+    }
+
+    fn remove_session_at { mut value: Hub, at: usize } {
+        let items = list::items{ list = value.sessions }
+        for k in at + 1..items.len { items[k - 1] = items[k] }
+        _ = list::pop{ list = &value.sessions }
+    }
+
+    // A caller's request begins: whether it may, with fewer than CALLS_MOST of its own running.
+    fn begin_call { mut value: Hub, caller: u64 } -> bool {
+        for &c in list::items{ list = value.calls } {
+            if c.caller != caller { continue }
+            if c.n >= CALLS_MOST { return false }
+            c.n = c.n + 1
+            return true
+        }
+        list::push{ list = &value.calls, item = Calls{ caller, n = 1 } } iferr { return false }
+        return true
+    }
+
+    fn end_call { mut value: Hub, caller: u64 } {
+        let calls = list::items{ list = value.calls }
+        for &c at i in calls {
+            if c.caller != caller { continue }
+            c.n = c.n - 1
+            if c.n == 0 {
+                calls[i] = calls[calls.len - 1]
+                _ = list::pop{ list = &value.calls }
+            }
+            return
+        }
+    }
+
+    // A connection begins: whether it may, with fewer than `most` open.
+    fn begin_connection { mut value: Hub, most: u32 } -> bool {
+        if value.connections >= most { return false }
+        value.connections = value.connections + 1
+        return true
+    }
+
+    fn end_connection { mut value: Hub } { value.connections = value.connections - 1 }
+
+    // ---- listening
+
+    // A listener and the port it took.
+    struct Listening { listener: net::Listener, port: u16 }
+
+    // Listens on 127.0.0.1:`port`, or where it is 0 on a port the system picks.
+    fn listen { mut net: Net, port: u16 } -> !Listening {
+        let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port }, backlog = 0 }
+        let at = net::listener_address{ &net, listener } iferr err{ error } {
+            net::close_listener{ &net, listener }
+            return error
+        }
+        return Listening{ listener, port = at.port }
+    }
+
+    // The URL the agents are given: `http://127.0.0.1:PORT/mcp`, in `into`.
+    fn write_url { port: u16, into: []mut u8 } -> ![]u8 from into {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("http://127.0.0.1:{}{}", port, PATH) }
+        return into[..utf8::view{ b }.bytes.len]
+    }
+
+    // Takes `listener`'s connections until cancelled, which cancels them and closes the
+    // listener. `wake` is called when a call waits for the app.
+    fn serve { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), listener: net::Listener, options: Options, wake: &thread fn{} } -> ! {
+        defer net::close_listener{ &net, listener }
+        let mut conns = task::Group{ failures = task::Failures::keep, .. }
+        defer task::cancel_all{ &threads, group = &conns }
+        while true {
+            let socket = net::accept{ &net, listener } iferr err{ error } {
+                if error is net::aborted { continue }
+                if error is net::too_many_open {
+                    thread::sleep{ &threads, nanoseconds = SECOND / 10 }
+                    try task::check{ cancel = &threads }
+                    continue
+                }
+                return error
+            }
+            if not sync::with{ guarded = &hub, run = begin_connection{ most = options.connections_most, _ } } {
+                net::close{ &net, socket }
+                continue
+            }
+            task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &mem, &hub, socket, options, wake, _ } } iferr {
+                sync::with{ guarded = &hub, run = end_connection{ _ } }
+                net::close{ &net, socket }
+            }
+        }
+    }
+
+    fn connection { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), socket: net::Socket, options: Options, wake: &thread fn{} } -> ! {
+        defer net::close{ &net, socket }
+        defer sync::with{ guarded = &hub, run = end_connection{ _ } }
+        let mut buffer: [16384]u8
+        let mut fields: [100]http::Header
+        let mut headers = fields[..]
+        let mut conn = http::open{ stream = http::Stream::plain{ socket }, buffer = buffer[..] }
+        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = route{ &threads, &mem, &hub, options, wake, _ } }
+    }
+
+    // A request: to PATH, the tools'; anything else 404, and the connection closes.
+    fn route { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange } -> ! {
+        if not is_path{ target = exchange.request.target } {
+            return http::send_response{ &net, conn = exchange.conn, status = 404, headers = [], body = http::Body::bytes{ bytes = "zultree: the tools are at /mcp\n" }, close = true }
+        }
+        return try respond{ &threads, &mem, &hub, options, wake, &net, exchange }
+    }
+
+    // Whether a request's target is the MCP server's.
+    fn is_path { target: []u8 } -> bool {
+        if target == PATH { return true }
+        return target.len > PATH.len and target[..PATH.len] == PATH and target[PATH.len] == '?'
+    }
+
+    // ---- HTTP
+
+    // A JSON-RPC message, as far as the server reads it: a request has a method and an id, a
+    // notification a method alone, a response neither.
+    #json_gen::codec
+    struct Message { jsonrpc: ?[]u8, id: ?json::Raw, method: ?[]u8, params: ?json::Raw }
+
+    #json_gen::codec
+    struct InitializeParams { protocolVersion: []u8 }
+
+    #json_gen::codec
+    struct CallParams { name: []u8, arguments: ?json::Raw }
+
+    // What a message's object says beyond its fields' values: whether it has an `id` that is
+    // null, and a `result` or an `error` (a response's), null or not.
+    struct Keys { null_id: bool = false, result: bool = false, error: bool = false }
+
+    // The keys of the object `text` (whole, checked JSON) as Keys says.
+    fn find_keys { text: []u8 } -> !Keys {
+        let mut keys = Keys{ .. }
+        let mut reader = json::Reader{ input = text, .. }
+        if not (try json::read_token{ &reader } is begin_object) { return keys }
+        while true {
+            let k = try json::read_token{ &reader }
+            let key{ text = name } = k else { break }
+            if json::match_string{ text = name, s = "id" } and try json::peek_token{ reader } is null_ { keys.null_id = true }
+            if json::match_string{ text = name, s = "result" } { keys.result = true }
+            if json::match_string{ text = name, s = "error" } { keys.error = true }
+            try json::skip_value{ &reader }
+        }
+        return keys
+    }
+
+    // Whether a request's id is one MCP takes: a string, or an integer.
+    fn is_good_id { id: json::Raw } -> bool {
+        let text = id.text
+        if text.len == 0 { return false }
+        if text[0] == '"' { return true }
+        for c at i in text {
+            if c == '-' and i == 0 and text.len > 1 { continue }
+            if not (c is '0'..='9') { return false }
+        }
+        return true
+    }
+
+    // Answers a request to PATH, as the header says.
+    fn respond { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange } -> ! {
+        let request = exchange.request
+        // A Host this server isn't (DNS rebinding's), refused.
+        let host = http::find_header{ headers = request.headers, name = "host" } ifnull ""
+        if not is_server_host{ host } { return refuse_error{ &net, exchange, status = 403, code = INVALID_REQUEST, message = "requests to another host than this machine are refused" } }
+        if let origin = http::find_header{ headers = request.headers, name = "origin" } {
+            if not is_server_origin{ origin } { return refuse_error{ &net, exchange, status = 403, code = INVALID_REQUEST, message = "requests from another origin than this machine are refused" } }
+        }
+        let auth = http::find_header{ headers = request.headers, name = "authorization" } ifnull ""
+        let prefix: []u8 = "Bearer "
+        let token: []u8 = if auth.len > prefix.len and is_bearer{ auth } { auth[prefix.len..] } else { "" }
+        let found = sync::with{ guarded = &hub, run = find_caller{ token, _ } }
+        let caller = found ifnull {
+            thread::sleep{ &threads, nanoseconds = options.wrong_token_ns }
+            return refuse_error{ &net, exchange, status = 401, code = INVALID_REQUEST, message = "a token of zultree's is needed: Authorization: Bearer TOKEN" }
+        }
+        let session = http::find_header{ headers = request.headers, name = "mcp-session-id" }
+        if request.method == "DELETE" {
+            let id = session ifnull { return respond_error{ &net, exchange, status = 400, id = null, code = NO_SESSION, message = "no Mcp-Session-Id" } }
+            if not sync::with{ guarded = &hub, run = end_session{ id, caller, _ } } { return respond_error{ &net, exchange, status = 404, id = null, code = NO_SESSION, message = "no such session" } }
+            return http::respond{ &net, exchange, status = 200, headers = [], body = "" }
+        }
+        if request.method != "POST" {
+            let allow: [1]http::Header = [http::Header{ name = "Allow", value = "POST, DELETE" }]
+            return http::respond{ &net, exchange, status = 405, headers = allow[..], body = "" }
+        }
+        // At most CALLS_MOST of a caller's requests at once.
+        if not sync::with{ guarded = &hub, run = begin_call{ caller, _ } } {
+            return respond_error{ &net, exchange, status = 429, id = null, code = INVALID_REQUEST, message = "too many requests of yours at once" }
+        }
+        defer sync::with{ guarded = &hub, run = end_call{ caller, _ } }
+        // The body, as long as it says it is (at most BODY_MOST), read within BODY_NS.
+        if request.framing is length{ n } {
+            if n > BODY_MOST { return respond_error{ &net, exchange, status = 413, id = null, code = INVALID_REQUEST, message = "the request is too long" } }
+        }
+        let mut h = heap::new{ &mem }
+        let mut body = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &body }
+        let read = task::run_within{ cancel = &threads, nanoseconds = BODY_NS, run = read_body{ &net, conn = exchange.conn, &body, _ } } iferr {
+            return respond_error{ &net, exchange, status = 408, id = null, code = INVALID_REQUEST, message = "the request's body didn't come in time" }
+        }
+        if not read { return respond_error{ &net, exchange, status = 413, id = null, code = INVALID_REQUEST, message = "the request is too long" } }
+        let version = http::find_header{ headers = request.headers, name = "mcp-protocol-version" }
+        return try post{ &threads, &mem, &hub, options, wake, &net, exchange, caller, session, version, text = list::items{ list = body } }
+    }
+
+    // A request's body into `body`: whether it was at most BODY_MOST bytes (else it stops there).
+    fn read_body { mut net: Net, conn: *mut http::Connection, mut body: list::List(u8, heap::Heap) } -> !bool {
+        let mut chunk: [65536]u8
+        while true {
+            let got = try http::read_body{ &net, conn, into = chunk[..] }
+            if got == 0 { return true }
+            if body.len + got > BODY_MOST { return false }
+            try list::reserve{ list = &body, extra = got }
+            for c in chunk[..got] { try list::push{ list = &body, item = c } }
+        }
+        return true
+    }
+
+    // Whether a Host header names this server, on 127.0.0.1: a loopback address or `localhost`,
+    // any port.
+    fn is_server_host { host: []u8 } -> bool {
+        let name = find_host_name{ host } ifnull { return false }
+        return is_loopback_name{ name }
+    }
+
+    // Whether `name`, a Host's or an Origin's without its port (IPv6 without brackets), is this
+    // machine's loopback: `localhost` or a loopback address.
+    fn is_loopback_name { name: []u8 } -> bool {
+        if name == "localhost" { return true }
+        let ip = net::parse_ip{ text = name } iferr { return false }
+        return net::is_loopback{ ip }
+    }
+
+    // The name of a Host header, or an Origin's host, without its port: `[v6]`'s inside, or what
+    // comes before the one colon. Null where it isn't one.
+    fn find_host_name { host: []u8 } -> ?[]u8 from host {
+        if host.len == 0 { return null }
+        let mut name: []u8 = host
+        if host[0] == '[' {
+            let mut end: usize = 0
+            for c at i in host { if c == ']' and end == 0 { end = i } }
+            if end == 0 { return null }
+            let rest = host[end + 1..]
+            if rest.len > 0 and (rest[0] != ':' or not is_port{ text = rest[1..] }) { return null }
+            name = host[1..end]
+        } else {
+            let mut colons: usize = 0
+            let mut last: usize = 0
+            for c at i in host { if c == ':' { colons = colons + 1; last = i } }
+            if colons > 1 { return null }
+            if colons == 1 {
+                if not is_port{ text = host[last + 1..] } { return null }
+                name = host[..last]
+            }
+        }
+        return name
+    }
+
+    fn is_port { text: []u8 } -> bool {
+        if text.len == 0 or text.len > 5 { return false }
+        for c in text { if not (c is '0'..='9') { return false } }
+        return true
+    }
+
+    // Whether `auth` starts with `Bearer ` (the scheme's case ignored).
+    fn is_bearer { auth: []u8 } -> bool {
+        let scheme: []u8 = "bearer "
+        if auth.len < scheme.len { return false }
+        for c at i in scheme {
+            let d = auth[i]
+            let lower = if d is 'A'..='Z' { d - 'A' + 'a' } else { d }
+            if lower != c { return false }
+        }
+        return true
+    }
+
+    // Whether an Origin is a page of this machine's loopback: `http://` or `https://` and a
+    // loopback host. Claude Code and Codex send none; a browser's page elsewhere does, and is
+    // refused.
+    fn is_server_origin { origin: []u8 } -> bool {
+        let schemes: [2][]u8 = ["http://", "https://"]
+        for scheme in schemes {
+            if origin.len > scheme.len and origin[..scheme.len] == scheme {
+                let name = find_host_name{ host = origin[scheme.len..] } ifnull { return false }
+                return is_loopback_name{ name }
+            }
+        }
+        return false
+    }
+
+    // A POST's JSON-RPC message, `text`, from `caller`, as the header says.
+    fn post { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, mut net: Net, exchange: http::Exchange, caller: u64, session: ?[]u8, version: ?[]u8, text: []u8 } -> ! {
+        let pages = mem::reserve{ &mem, size = BODY_MOST * 4 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        if json::from{ text } is err {
+            return respond_error{ &net, exchange, status = 400, id = null, code = PARSE_ERROR, message = "the body isn't JSON" }
+        }
+        let mut reader = json::Reader{ input = text, .. }
+        let message = read_message{ &reader, heap = &scratch, realloc = arena::alloc } iferr {
+            return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "the body isn't a JSON-RPC message (a batch is not taken)" }
+        }
+        if let i = message.id {
+            if i.text.len > ID_MOST { return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "the id is too long" } }
+        }
+        if (message.jsonrpc ifnull "") != "2.0" {
+            return respond_error{ &net, exchange, status = 400, id = message.id, code = INVALID_REQUEST, message = "jsonrpc isn't \"2.0\"" }
+        }
+        let keys = find_keys{ text } iferr { Keys{ .. } }
+        if keys.null_id { return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "an id is a string or an integer, never null" } }
+        let method = message.method ifnull {
+            // A response from the client, which has its id and a result or an error: the server
+            // asked nothing, so nothing waits for it. Anything else is no JSON-RPC message.
+            if message.id == null or keys.result == keys.error { return respond_error{ &net, exchange, status = 400, id = message.id, code = INVALID_REQUEST, message = "a message is a request, a notification or a response" } }
+            return http::respond{ &net, exchange, status = 202, headers = [], body = "" }
+        }
+        let id = message.id ifnull {
+            // A notification: nothing to answer.
+            return http::respond{ &net, exchange, status = 202, headers = [], body = "" }
+        }
+        if not is_good_id{ id } { return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "an id is a string or an integer" } }
+        if method == "initialize" {
+            return try initialize{ &hub, &mem, &net, exchange, caller, id, params = message.params, &scratch }
+        }
+        let known = method == "ping" or method == "tools/list" or method == "tools/call"
+        if not known { return respond_error{ &net, exchange, status = 200, id, code = NO_METHOD, message = "no such method" } }
+        let given = session ifnull { return respond_error{ &net, exchange, status = 400, id, code = NO_SESSION, message = "no Mcp-Session-Id: initialize first" } }
+        let s = sync::with{ guarded = &hub, run = find_session{ id = given, caller, _ } } ifnull {
+            return respond_error{ &net, exchange, status = 404, id, code = NO_SESSION, message = "no such session: initialize again" }
+        }
+        if let v = version {
+            if v != s.version[..s.version_len] { return respond_error{ &net, exchange, status = 400, id, code = INVALID_REQUEST, message = "MCP-Protocol-Version isn't the session's" } }
+        }
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        if method == "ping" {
+            try begin_result{ &writer, id }
+            try json::begin_object{ &writer }
+            try json::end_object{ &writer }
+        } else if method == "tools/list" {
+            try begin_result{ &writer, id }
+            try sync::with{ guarded = &hub, run = write_tools{ &writer, _ } }
+        } else {
+            let raw = message.params ifnull { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "tools/call takes params" } }
+            let mut pr = json::Reader{ input = raw.text, .. }
+            let params = read_call_params{ reader = &pr, heap = &scratch, realloc = arena::alloc } iferr {
+                return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "tools/call's params are a tool's name and its arguments" }
+            }
+            if not sync::with{ guarded = &hub, run = has_tool{ name = params.name, _ } } {
+                return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "no such tool" }
+            }
+            let arguments: []u8 = if let a = params.arguments { a.text } else { "{}" }
+            let got = call_app{ &threads, &hub, options, wake, caller, tool = params.name, arguments, heap = &h } iferr err{ error } {
+                if error is task::deadline_passed { return respond_error{ &net, exchange, status = 200, id, code = INTERNAL_ERROR, message = "zultree didn't answer in time" } }
+                return error
+            }
+            defer free_from{ heap = &h, text = got.text }
+            try begin_result{ &writer, id }
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "content" }
+            try json::begin_array{ &writer }
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "type" }
+            try json::write_string{ &writer, s = "text" }
+            try json::write_key{ &writer, key = "text" }
+            try json::write_string{ &writer, s = got.text }
+            try json::end_object{ &writer }
+            try json::end_array{ &writer }
+            try json::write_key{ &writer, key = "isError" }
+            try json::write_bool{ &writer, value = got.failed }
+            try json::end_object{ &writer }
+        }
+        try json::end_object{ &writer }
+        let json_type: [1]http::Header = [http::Header{ name = "Content-Type", value = "application/json" }]
+        try http::respond{ &net, exchange, status = 200, headers = json_type[..], body = json::view{ writer } }
+    }
+
+    fn has_tool { value: Hub, name: []u8 } -> bool {
+        for t in value.tools { if t.name == name { return true } }
+        return false
+    }
+
+    // tools/list's result: `{"tools":[{"name":..,"description":..,"inputSchema":..},..]}`.
+    fn write_tools(S) { value: Hub, mut writer: json::Writer(S) } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "tools" }
+        try json::begin_array{ &writer }
+        for t in value.tools {
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "name" }
+            try json::write_string{ &writer, s = t.name }
+            try json::write_key{ &writer, key = "description" }
+            try json::write_string{ &writer, s = t.description }
+            try json::write_key{ &writer, key = "inputSchema" }
+            try json::write_raw{ &writer, raw = json::Raw{ text = t.schema } }
+            try json::end_object{ &writer }
+        }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
+    }
+
+    // Puts the call in the Hub, wakes the app, and waits for its answer within
+    // Options.answer_ns (task::deadline_passed past it), its text copied into `heap`. The call is gone from the Hub after,
+    // whatever came.
+    fn call_app { mut threads: Threads, mut hub: sync::Guarded(Hub), options: Options, wake: &thread fn{}, caller: u64, tool: []u8, arguments: []u8, mut heap: heap::Heap } -> !Answer {
+        let call = try sync::with{ guarded = &hub, run = add_waiting{ caller, tool, arguments, _ } }
+        defer sync::with{ guarded = &hub, run = drop_waiting{ id = call, _ } }
+        wake{}
+        return try task::run_within{ cancel = &threads, nanoseconds = options.answer_ns, run = wait_answer{ &threads, &hub, id = call, &heap, _ } }
+    }
+
+    // `initialize`: a new session, at the client's protocol version where the server speaks it,
+    // else its newest.
+    fn initialize { mut hub: sync::Guarded(Hub), mut mem: Mem, mut net: Net, exchange: http::Exchange, caller: u64, id: json::Raw, params: ?json::Raw, mut scratch: arena::Arena } -> ! {
+        // Its params name the client's protocol version, or it is refused.
+        let raw = params ifnull { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "initialize takes params with a protocolVersion" } }
+        let mut pr = json::Reader{ input = raw.text, .. }
+        let read = read_initialize_params{ reader = &pr, heap = &scratch, realloc = arena::alloc } iferr {
+            return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "initialize takes params with a protocolVersion" }
+        }
+        let asked = read.protocolVersion
+        let mut version: []u8 = VERSIONS[0]
+        for v in VERSIONS { if v == asked { version = v } }
+        let session = try sync::with{ guarded = &hub, run = add_session{ caller, version, _ } }
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try begin_result{ &writer, id }
+        try sync::with{ guarded = &hub, run = write_initialized{ &writer, version, _ } }
+        try json::end_object{ &writer }
+        let headers: [2]http::Header = [http::Header{ name = "Content-Type", value = "application/json" }, http::Header{ name = "Mcp-Session-Id", value = session[..] }]
+        try http::respond{ &net, exchange, status = 200, headers = headers[..], body = json::view{ writer } }
+    }
+
+    // initialize's result: the version, the tools capability, and the Hub's Info.
+    fn write_initialized(S) { value: Hub, mut writer: json::Writer(S), version: []u8 } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "protocolVersion" }
+        try json::write_string{ &writer, s = version }
+        try json::write_key{ &writer, key = "capabilities" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "tools" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "listChanged" }
+        try json::write_bool{ &writer, value = false }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        try json::write_key{ &writer, key = "serverInfo" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "name" }
+        try json::write_string{ &writer, s = value.info.name }
+        try json::write_key{ &writer, key = "version" }
+        try json::write_string{ &writer, s = value.info.version }
+        try json::end_object{ &writer }
+        if value.info.instructions.len > 0 {
+            try json::write_key{ &writer, key = "instructions" }
+            try json::write_string{ &writer, s = value.info.instructions }
+        }
+        try json::end_object{ &writer }
+    }
+
+    // `{"jsonrpc":"2.0","id":ID,"result":`, which the result's value and an end_object finish.
+    fn begin_result(S) { mut writer: json::Writer(S), id: json::Raw } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "jsonrpc" }
+        try json::write_string{ &writer, s = "2.0" }
+        try json::write_key{ &writer, key = "id" }
+        try json::write_raw{ &writer, raw = id }
+        try json::write_key{ &writer, key = "result" }
+    }
+
+    // A JSON-RPC error answer, with HTTP's `status`: `id` the request's (null where it has none
+    // or couldn't be read).
+    fn respond_error { mut net: Net, exchange: http::Exchange, status: u16, id: ?json::Raw, code: i64, message: []u8 } -> ! {
+        return send_error{ &net, exchange, status, id, code, message, close = false }
+    }
+
+    // respond_error, then the connection closes: for a request that showed no token of zultree's.
+    fn refuse_error { mut net: Net, exchange: http::Exchange, status: u16, code: i64, message: []u8 } -> ! {
+        return send_error{ &net, exchange, status, id = null, code, message, close = true }
+    }
+
+    fn send_error { mut net: Net, exchange: http::Exchange, status: u16, id: ?json::Raw, code: i64, message: []u8, close: bool } -> ! {
+        let mut b: [1024]u8
+        let mut f = fixed::new{ buf = b[..] }
+        let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &f }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "jsonrpc" }
+        try json::write_string{ &writer, s = "2.0" }
+        try json::write_key{ &writer, key = "id" }
+        if let i = id { try json::write_raw{ &writer, raw = i } } else { try json::write_null{ &writer } }
+        try json::write_key{ &writer, key = "error" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "code" }
+        try json::write_i64{ &writer, n = code }
+        try json::write_key{ &writer, key = "message" }
+        try json::write_string{ &writer, s = message }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        let json_type: [1]http::Header = [http::Header{ name = "Content-Type", value = "application/json" }]
+        try http::send_response{ &net, conn = exchange.conn, status, headers = json_type[..], body = http::Body::bytes{ bytes = json::view{ writer } }, close }
+    }
+}

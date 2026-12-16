@@ -1,0 +1,402 @@
+// mcp's tests, copied from zultree/server's mcp_test.ctx and made for this server: the protocol
+// over HTTP on a free port of 127.0.0.1 (initialize, sessions, tools/list, ping, tools/call, the
+// errors), who may call (an added token; never a wrong one, a removed one, none, a page's origin
+// or another host), calls reaching the app's handler with the caller's id, the app's time limit,
+// and stopping the server.
+
+use std::{Mem, Net, Test, Threads, alloc, fixed, fmt, heap, http, json, mem, net, random, slice, sync, task, utf8}
+
+namespace mcp_tests {
+    const MS: u64 = 1000000
+    const INIT: []u8 = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}"
+    const PING: []u8 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"
+
+    const TOOLS: [3]mcp::Tool = [
+        mcp::Tool{ name = "unit_get", description = "Your unit.", schema = "{\"type\":\"object\",\"properties\":{}}" },
+        mcp::Tool{ name = "unit_done", description = "Marks a unit done.", schema = "{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"integer\"}},\"required\":[\"unit\"]}" },
+        mcp::Tool{ name = "fail", description = "Always fails.", schema = "{\"type\":\"object\"}" },
+    ]
+
+    // ---- an HTTP client
+
+    // An answer: its status, its Mcp-Session-Id (empty: none), and its body, in `into`.
+    struct Answer { status: u16, session: [64]u8, session_len: usize, body: []u8 }
+
+    error closed_early
+
+    // Sends `method` /mcp with `body` and the headers given (empty: left out), on a connection
+    // of its own, and reads the answer into `into`.
+    fn ask { mut net: Net, at: net::Address, host: []u8, method: []u8, token: []u8, session: []u8, origin: []u8, version: []u8, body: []u8, into: []mut u8 } -> !Answer from into {
+        let socket = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket }
+        let mut hb: [4096]u8
+        let mut f = fixed::new{ buf = hb[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("{} /mcp HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", method, if host.len > 0 { host } else { "127.0.0.1" }, body.len) }
+        if token.len > 0 { try utf8::push_fmt{ &b, text = @fmt("Authorization: Bearer {}\r\n", token) } }
+        if session.len > 0 { try utf8::push_fmt{ &b, text = @fmt("Mcp-Session-Id: {}\r\n", session) } }
+        if origin.len > 0 { try utf8::push_fmt{ &b, text = @fmt("Origin: {}\r\n", origin) } }
+        if version.len > 0 { try utf8::push_fmt{ &b, text = @fmt("MCP-Protocol-Version: {}\r\n", version) } }
+        try utf8::push_fmt{ &b, text = @fmt("\r\n") }
+        _ = try net::send{ &net, socket, bytes = utf8::view{ b }.bytes }
+        if body.len > 0 { _ = try net::send{ &net, socket, bytes = body } }
+        let mut n: usize = 0
+        while n < into.len {
+            let got = try net::receive{ &net, socket, into = into[n..] }
+            if got == 0 { break }
+            n = n + got
+        }
+        let mut fields: [32]http::Header
+        let mut headers = fields[..]
+        let head = try http::parse_response_head{ buffer = into[..n], &headers } ifnull { return closed_early }
+        let mut answer = Answer{ status = head.status, session = [0; 64], session_len = 0, body = into[head.size..n] }
+        if let s = http::find_header{ headers = head.headers, name = "mcp-session-id" } {
+            answer.session_len = @min(s.len, 64)
+            slice::copy(u8){ dst = answer.session[..answer.session_len], src = s[..answer.session_len] }
+        }
+        return answer
+    }
+
+    // A POST of `body` with `token`, in `session`.
+    fn post { mut net: Net, at: net::Address, token: []u8, session: []u8, body: []u8, into: []mut u8 } -> !Answer from into {
+        return try ask{ &net, at, host = "", method = "POST", token, session, origin = "", version = "", body, into }
+    }
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    fn write_fmt { into: []mut u8, text: fmt::Writer(alloc::Error) } -> alloc::Error![]u8 from into {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text }
+        return into[..utf8::view{ b }.bytes.len]
+    }
+
+    // A session of `token`'s: its id, into `id`.
+    fn open_session { mut t: Test, mut net: Net, at: net::Address, token: []u8, into: []mut u8, mut id: [64]u8 } -> !usize {
+        let a = try post{ &net, at, token, session = "", body = INIT, into }
+        @require(&t, a.status == 200)
+        @expect(&t, contains{ text = a.body, part = "\"protocolVersion\":\"2025-06-18\"" })
+        @require(&t, a.session_len == 32)
+        id = a.session
+        return a.session_len
+    }
+
+    // tools/call of `name` with `arguments`, in session `session` of `token`.
+    fn call_tool { mut net: Net, at: net::Address, token: []u8, session: []u8, name: []u8, arguments: []u8, into: []mut u8 } -> !Answer from into {
+        let mut bb: [8192]u8
+        let body = try write_fmt{ into = bb[..], text = @fmt("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"{}\",\"arguments\":{}}}}}", name, arguments) }
+        return try post{ &net, at, token, session, body, into }
+    }
+
+    // Whether a call's answer is a failed call (or no answer at all).
+    fn failed { a: Answer } -> bool { return a.status != 200 or contains{ text = a.body, part = "\"isError\":true" } }
+
+    // ---- the app's side
+
+    fn no_wake {} {}
+
+    fn nothing { mut value: mcp::Hub } -> ! {}
+
+    // The test's handler: says who called which tool with what; `fail` fails.
+    fn handle { caller: u64, tool: []u8, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool {
+        try utf8::push_fmt{ b = &text, text = @fmt("caller {} ran {} with {}", caller, tool, arguments) }
+        return tool == "fail"
+    }
+
+    // Answers calls as they come, until cancelled.
+    fn answer_all { mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(mcp::Hub) } -> ! {
+        while true {
+            try sync::when{ &threads, guarded = &hub, ready = mcp::has_call{ _ }, run = nothing{ _ } }
+            _ = mcp::answer_calls{ &hub, &mem, handle = handle{ _ } }
+        }
+    }
+
+    fn add_token { mut value: mcp::Hub, caller: u64 } -> ![64]u8 { return try mcp::add_token{ &value, caller } }
+
+    fn count_waiting { value: mcp::Hub } -> usize { return value.waiting.len }
+    fn count_connections { value: mcp::Hub } -> u32 { return value.connections }
+
+    fn options_fast {} -> mcp::Options { return mcp::Options{ wrong_token_ns = MS, .. } }
+
+    // ---- the protocol
+
+    // initialize gives a session at the client's version (or the newest the server speaks);
+    // later requests need it, the same caller's; tools/list lists the app's tools; ping; a
+    // notification and a GET; DELETE ends it; JSON that is wrong, or isn't JSON-RPC, a method or
+    // a tool that isn't there; and who may call: an added token, never none, a wrong one, a
+    // removed one, a page's origin or another host.
+    #test
+    fn the_protocol_and_who_may_call { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [7; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
+        let a1 = try sync::with{ guarded = &hub, run = add_token{ caller = 11, _ } }
+        let a2 = try sync::with{ guarded = &hub, run = add_token{ caller = 22, _ } }
+        let one: []u8 = a1[..]
+        let two: []u8 = a2[..]
+
+        let listening = try mcp::listen{ &net, port = 0 }
+        let at = net::Address{ ip = net::LOOPBACK_V4, port = listening.port }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, &hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
+        let mut answering: task::Task(!)
+        try task::start_concurrent{ &threads, task = &answering, run = answer_all{ &threads, &mem, &hub, _ } }
+        let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+
+        let mut sid: [64]u8
+        let n = try open_session{ &t, &net, at, token = one, into, id = &sid }
+        let session: []u8 = sid[..n]
+        // A version the server doesn't speak gets its newest.
+        let newer = try post{ &net, at, token = one, session = "", body = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\"}}", into }
+        @expect(&t, newer.status == 200)
+        @expect(&t, contains{ text = newer.body, part = "\"id\":\"x\",\"result\":{\"protocolVersion\":\"2025-11-25\"" })
+        @expect(&t, contains{ text = newer.body, part = "\"serverInfo\":{\"name\":\"zultree\"" })
+        // A notification, a response, a GET.
+        @expect(&t, (try post{ &net, at, token = one, session, body = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", into }).status == 202)
+        @expect(&t, (try post{ &net, at, token = one, session, body = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}", into }).status == 202)
+        @expect(&t, (try ask{ &net, at, host = "", method = "GET", token = one, session, origin = "", version = "", body = "", into }).status == 405)
+        // tools/list: the app's tools, as JSON; ping.
+        let listed = try ask{ &net, at, host = "", method = "POST", token = one, session, origin = "", version = "2025-06-18", body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}", into }
+        @expect(&t, listed.status == 200)
+        @expect(&t, contains{ text = listed.body, part = "{\"name\":\"unit_done\",\"description\":\"Marks a unit done.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"integer\"}},\"required\":[\"unit\"]}}" })
+        @expect(&t, contains{ text = listed.body, part = "\"name\":\"unit_get\"" })
+        let mut lr = json::Reader{ input = listed.body, .. }
+        @expect(&t, json::read_raw{ reader = &lr } is ok)
+        let ping = try post{ &net, at, token = one, session, body = PING, into }
+        @expect(&t, ping.status == 200 and contains{ text = ping.body, part = "\"id\":2,\"result\":{}" })
+        // Another version than the session's.
+        @expect(&t, (try ask{ &net, at, host = "", method = "POST", token = one, session, origin = "", version = "2025-03-26", body = PING, into }).status == 400)
+
+        // No session, a session that isn't there, another caller's.
+        let none = try post{ &net, at, token = one, session = "", body = PING, into }
+        @expect(&t, none.status == 400 and contains{ text = none.body, part = "-32001" })
+        @expect(&t, (try post{ &net, at, token = one, session = "0123456789abcdef0123456789abcdef", body = PING, into }).status == 404)
+        @expect(&t, (try post{ &net, at, token = two, session, body = PING, into }).status == 404)
+
+        // Not JSON-RPC messages: neither a request, a notification nor a response; an id that is
+        // null, a boolean, an object or a fraction. A response (to nothing) is taken.
+        let bodies: [6][]u8 = [
+            "{\"jsonrpc\":\"2.0\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":5}",
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":{\"a\":1},\"method\":\"ping\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}",
+        ]
+        for body in bodies {
+            let wrong = try post{ &net, at, token = one, session, body, into }
+            @expect(&t, wrong.status == 400 and contains{ text = wrong.body, part = "\"code\":-32600" })
+        }
+        @expect(&t, (try post{ &net, at, token = one, session, body = "{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"error\":{\"code\":1,\"message\":\"no\"}}", into }).status == 202)
+        @expect(&t, (try post{ &net, at, token = one, session, body = "{\"jsonrpc\":\"2.0\",\"id\":-3,\"method\":\"ping\"}", into }).status == 200)
+        // An initialize whose params name no protocol version: refused, and no session made.
+        for body in ["{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\",\"params\":42}", "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\"}", "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"initialize\",\"params\":{}}"] {
+            let no_version = try post{ &net, at, token = one, session = "", body, into }
+            @expect(&t, no_version.session_len == 0 and contains{ text = no_version.body, part = "\"id\":8,\"error\":{\"code\":-32602" })
+        }
+
+        // Malformed: not JSON, a batch, no jsonrpc, a method and a tool that aren't there.
+        let bad = try post{ &net, at, token = one, session, body = "{\"jsonrpc\":", into }
+        @expect(&t, bad.status == 400 and contains{ text = bad.body, part = "\"code\":-32700" })
+        let batch = try post{ &net, at, token = one, session, body = "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]", into }
+        @expect(&t, batch.status == 400 and contains{ text = batch.body, part = "\"code\":-32600" })
+        let old = try post{ &net, at, token = one, session, body = "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}", into }
+        @expect(&t, old.status == 400 and contains{ text = old.body, part = "\"id\":1,\"error\":{\"code\":-32600" })
+        let discover = try ask{ &net, at, host = "", method = "POST", token = one, session = "", origin = "", version = "2026-07-28", body = "{\"jsonrpc\":\"2.0\",\"id\":\"server-discover-probe-1\",\"method\":\"server/discover\",\"params\":{}}", into }
+        @expect(&t, discover.status == 200 and contains{ text = discover.body, part = "\"code\":-32601" })
+        let no_tool = try post{ &net, at, token = one, session, body = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"rm_rf\",\"arguments\":{}}}", into }
+        @expect(&t, contains{ text = no_tool.body, part = "\"id\":4,\"error\":{\"code\":-32602" })
+        let no_params = try post{ &net, at, token = one, session, body = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\"}", into }
+        @expect(&t, contains{ text = no_params.body, part = "\"id\":4,\"error\":{\"code\":-32602" })
+
+        // Who may call: no token, a wrong one, a page's origin, another host; a loopback page and
+        // `localhost` are this machine's.
+        @expect(&t, (try post{ &net, at, token = "", session = "", body = INIT, into }).status == 401)
+        @expect(&t, (try post{ &net, at, token = "nope", session = "", body = INIT, into }).status == 401)
+        let mut lower: [64]u8 = a1
+        lower[0] = if lower[0] == 'a' { 'b' } else { 'a' }
+        @expect(&t, (try post{ &net, at, token = lower[..], session = "", body = INIT, into }).status == 401)
+        @expect(&t, (try ask{ &net, at, host = "", method = "POST", token = one, session = "", origin = "https://evil.example", version = "", body = INIT, into }).status == 403)
+        @expect(&t, (try ask{ &net, at, host = "", method = "POST", token = one, session = "", origin = "http://localhost:3000", version = "", body = INIT, into }).status == 200)
+        @expect(&t, (try ask{ &net, at, host = "evil.example:8000", method = "POST", token = one, session = "", origin = "", version = "", body = INIT, into }).status == 403)
+        @expect(&t, (try ask{ &net, at, host = "localhost:8000", method = "POST", token = one, session = "", origin = "", version = "", body = INIT, into }).status == 200)
+
+        // A caller keeps 8 sessions: its oldest goes.
+        let mut first: [64]u8
+        let fl = try open_session{ &t, &net, at, token = one, into, id = &first }
+        for _ in 0..8 {
+            let mut other: [64]u8
+            _ = try open_session{ &t, &net, at, token = one, into, id = &other }
+        }
+        @expect(&t, (try post{ &net, at, token = one, session = first[..fl], body = PING, into }).status == 404)
+        // A caller's requests at once: at most 16.
+        for _ in 0..16 { @expect(&t, sync::with{ guarded = &hub, run = mcp::begin_call{ caller = 99, _ } }) }
+        @expect(&t, not sync::with{ guarded = &hub, run = mcp::begin_call{ caller = 99, _ } })
+        sync::with{ guarded = &hub, run = mcp::end_call{ caller = 99, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = mcp::begin_call{ caller = 99, _ } })
+
+        // DELETE ends the session.
+        @expect(&t, (try ask{ &net, at, host = "", method = "DELETE", token = one, session = first[..fl], origin = "", version = "", body = "", into }).status == 404)
+        let mut live: [64]u8
+        let ln = try open_session{ &t, &net, at, token = one, into, id = &live }
+        @expect(&t, (try ask{ &net, at, host = "", method = "DELETE", token = one, session = live[..ln], origin = "", version = "", body = "", into }).status == 200)
+        @expect(&t, (try post{ &net, at, token = one, session = live[..ln], body = PING, into }).status == 404)
+
+        // A token removed: refused at once, its sessions gone; another caller's still works.
+        let mut tid: [64]u8
+        let tn = try open_session{ &t, &net, at, token = two, into, id = &tid }
+        sync::with{ guarded = &hub, run = mcp::remove_token{ caller = 22, _ } }
+        @expect(&t, (try post{ &net, at, token = two, session = tid[..tn], body = PING, into }).status == 401)
+        @expect(&t, (try post{ &net, at, token = two, session = "", body = INIT, into }).status == 401)
+        @expect(&t, (try post{ &net, at, token = one, session = live[..ln], body = INIT, into }).status == 200)
+
+        _ = task::cancel{ &threads, task = &answering }
+        _ = task::cancel{ &threads, task = &serving }
+        sync::with{ guarded = &hub, run = mcp::free{ _ } }
+    }
+
+    // A call reaches the app's handler with the caller's id, its tool and its arguments, and
+    // the handler's text comes back as the result; a failure is a result with isError; each
+    // agent is its own caller, and its token gets nobody else's id.
+    #test
+    fn calls_reach_the_app_with_the_callers_id { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [3; 32] }, tools = TOOLS[..], info = mcp::Info{ instructions = "Units of work.", .. } } }
+        let a1 = try sync::with{ guarded = &hub, run = add_token{ caller = 5, _ } }
+        let a2 = try sync::with{ guarded = &hub, run = add_token{ caller = 6, _ } }
+        @expect(&t, a1 != a2)
+        // A token is 64 hex digits.
+        for c in a1 { @expect(&t, c is '0'..='9' or c is 'a'..='f') }
+
+        let listening = try mcp::listen{ &net, port = 0 }
+        let at = net::Address{ ip = net::LOOPBACK_V4, port = listening.port }
+        let mut ub: [64]u8
+        let url = try mcp::write_url{ port = listening.port, into = ub[..] }
+        let mut eb: [64]u8
+        @expect(&t, url == try write_fmt{ into = eb[..], text = @fmt("http://127.0.0.1:{}/mcp", listening.port) })
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, &hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
+        let mut answering: task::Task(!)
+        try task::start_concurrent{ &threads, task = &answering, run = answer_all{ &threads, &mem, &hub, _ } }
+        let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+
+        let mut s1: [64]u8
+        let n1 = try open_session{ &t, &net, at, token = a1[..], into, id = &s1 }
+        let init = try post{ &net, at, token = a1[..], session = "", body = INIT, into }
+        @expect(&t, contains{ text = init.body, part = "\"instructions\":\"Units of work.\"" })
+        let mut s2: [64]u8
+        let n2 = try open_session{ &t, &net, at, token = a2[..], into, id = &s2 }
+
+        let got = try call_tool{ &net, at, token = a1[..], session = s1[..n1], name = "unit_done", arguments = "{\"unit\":3}", into }
+        @expect(&t, not failed{ a = got })
+        @expect(&t, contains{ text = got.body, part = "\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"caller 5 ran unit_done with {\\\"unit\\\":3}\"}],\"isError\":false}" })
+        let other = try call_tool{ &net, at, token = a2[..], session = s2[..n2], name = "unit_get", arguments = "{}", into }
+        @expect(&t, contains{ text = other.body, part = "caller 6 ran unit_get with {}" })
+        // Arguments left out are an empty object.
+        let bare = try post{ &net, at, token = a2[..], session = s2[..n2], body = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"unit_get\"}}", into }
+        @expect(&t, contains{ text = bare.body, part = "caller 6 ran unit_get with {}" })
+        let fails = try call_tool{ &net, at, token = a1[..], session = s1[..n1], name = "fail", arguments = "{}", into }
+        @expect(&t, fails.status == 200 and failed{ a = fails } and contains{ text = fails.body, part = "caller 5 ran fail" })
+        // Nothing is left waiting.
+        @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ _ } } == 0)
+
+        _ = task::cancel{ &threads, task = &answering }
+        _ = task::cancel{ &threads, task = &serving }
+        sync::with{ guarded = &hub, run = mcp::free{ _ } }
+    }
+
+    // A call the app doesn't answer within Options.answer_ns is the error -32603, and is gone:
+    // an answer after that is dropped.
+    #test
+    fn an_answer_that_doesnt_come_in_time { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [4; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
+        let a1 = try sync::with{ guarded = &hub, run = add_token{ caller = 8, _ } }
+        let listening = try mcp::listen{ &net, port = 0 }
+        let at = net::Address{ ip = net::LOOPBACK_V4, port = listening.port }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, &hub, listener = listening.listener, options = mcp::Options{ answer_ns = 200 * MS, wrong_token_ns = MS, .. }, wake = no_wake{ _ }, _ } }
+        let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let mut s1: [64]u8
+        let n1 = try open_session{ &t, &net, at, token = a1[..], into, id = &s1 }
+
+        // Nobody answers: the call waits, then is the error.
+        let late = try call_tool{ &net, at, token = a1[..], session = s1[..n1], name = "unit_get", arguments = "{}", into }
+        @expect(&t, late.status == 200 and contains{ text = late.body, part = "\"id\":7,\"error\":{\"code\":-32603" })
+        @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ _ } } == 0)
+        @expect(&t, not sync::with{ guarded = &hub, run = mcp::has_call{ _ } })
+        // An answer to it is dropped.
+        @expect(&t, not sync::with{ guarded = &hub, run = mcp::answer{ id = 1, text = "too late", failed = false, _ } })
+
+        _ = task::cancel{ &threads, task = &serving }
+        sync::with{ guarded = &hub, run = mcp::free{ _ } }
+    }
+
+    // A call that waits on the app, from a task of its own: its answer's status, 0 where its
+    // connection ended without one.
+    fn wait_on_call { mut net: Net, at: net::Address, token: []u8, session: []u8, mut status: u16 } -> ! {
+        let mut into: [4096]u8
+        let a = call_tool{ &net, at, token, session, name = "unit_get", arguments = "{}", into = into[..] } iferr { return }
+        status = a.status
+    }
+
+    fn has_waiting { value: mcp::Hub } -> bool { return value.waiting.len > 0 }
+
+    fn wait_waiting { mut threads: Threads, mut hub: sync::Guarded(mcp::Hub) } -> ! {
+        try sync::when{ &threads, guarded = &hub, ready = has_waiting{ _ }, run = nothing{ _ } }
+    }
+
+    // Stopping the server (cancelling serve's task) ends its connections, a call waiting on the
+    // app among them, which is gone from the Hub, and closes the listener: its port is free.
+    #test
+    fn stopping_the_server { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut hub = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [5; 32] }, tools = TOOLS[..], info = mcp::Info{ .. } } }
+        let a1 = try sync::with{ guarded = &hub, run = add_token{ caller = 9, _ } }
+        let listening = try mcp::listen{ &net, port = 0 }
+        let at = net::Address{ ip = net::LOOPBACK_V4, port = listening.port }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, &hub, listener = listening.listener, options = options_fast{}, wake = no_wake{ _ }, _ } }
+        let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages = into }
+        let mut s1: [64]u8
+        let n1 = try open_session{ &t, &net, at, token = a1[..], into, id = &s1 }
+
+        // A call that waits on the app, which never answers.
+        let mut status: u16 = 1
+        let mut calling: task::Task(!)
+        try task::start_concurrent{ &threads, task = &calling, run = wait_on_call{ &net, at, token = a1[..], session = s1[..n1], &status, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 5000 * MS, run = wait_waiting{ &threads, &hub, _ } }
+        @expect(&t, sync::with{ guarded = &hub, run = mcp::has_call{ _ } })
+
+        _ = task::cancel{ &threads, task = &serving }
+        try task::wait{ &threads, task = &calling }
+        @expect(&t, status == 1)
+        @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ _ } } == 0)
+        @expect(&t, sync::with{ guarded = &hub, run = count_connections{ _ } } == 0)
+        // The port is free again.
+        let again = try mcp::listen{ &net, port = listening.port }
+        net::close_listener{ &net, listener = again.listener }
+        sync::with{ guarded = &hub, run = mcp::free{ _ } }
+    }
+
+    // The Host a request names must be this machine's loopback: a loopback address or
+    // `localhost`, any port. An Origin, where there is one, the same.
+    #test
+    fn the_host_must_name_the_server { mut t: Test } {
+        for host in ["127.0.0.1", "127.0.0.1:8000", "localhost", "localhost:9000", "[::1]:8000", "127.0.0.2:1"] {
+            @expect(&t, mcp::is_server_host{ host })
+        }
+        for host in ["", "evil.example", "evil.example:8000", "100.64.1.2:8000", "127.0.0.1:x", "127.0.0.1:8000:1", "[::1", "localhost.evil.example", "192.168.1.20"] {
+            @expect(&t, not mcp::is_server_host{ host })
+        }
+        for origin in ["http://localhost:3000", "http://127.0.0.1:3000", "https://127.0.0.2", "http://[::1]:3000"] { @expect(&t, mcp::is_server_origin{ origin }) }
+        for origin in ["https://evil.example", "null", "http://192.168.1.1", "ftp://localhost"] { @expect(&t, not mcp::is_server_origin{ origin }) }
+    }
+}
