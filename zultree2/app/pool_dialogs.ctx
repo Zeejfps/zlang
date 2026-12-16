@@ -8,10 +8,13 @@
 //    asks: Park it (the unit that used its slot longest ago, named) or One more slot. When the
 //    unit's saved changes didn't go back as they were, it says so and stays up. Cancel, One more
 //    slot (enabled only by the question), and Get worktree or Park it.
-//  - Repo settings (a repo's context menu): the free slots its pool keeps ready and its most, and
+//  - Repo settings (a repo's context menu): its done rule (what done means for its units, a
+//    multi-line field of a fixed height, which every agent of the repo is told and unit_get gives,
+//    tools.ctx), the free slots its pool keeps ready and its most, and
 //    its slots, each with its state (free, held by a unit, broken with why) and Remove for a free
 //    or broken one, which asks first when the slot has changes not committed. Cancel, Remove
-//    anyway (enabled only by the question), and Save (Enter), which keeps the two numbers.
+//    anyway (enabled only by the question), and Save (Enter), which keeps the rule and the two
+//    numbers.
 //
 // While git works for a dialog its status line says "Working…" and its buttons, its close cross
 // and Escape do nothing; when git fails the status line says what git said.
@@ -120,6 +123,8 @@ namespace zultree2 {
         let mut nb: [16]u8
         fill_first{ d = &app.dialog, text = write_text{ into = nb[..], text = @fmt("{}", r.ready) } }
         fill_second{ d = &app.dialog, text = write_text{ into = nb[..], text = @fmt("{}", r.most) } }
+        ui::set_edit_text{ edit = &app.rule_edit, text = r.done_rule } iferr {}
+        ui::clear_edit_history{ edit = &app.rule_edit }
     }
 
     // A count typed: its digits, at most 4 of them; null for none or anything else.
@@ -169,6 +174,11 @@ namespace zultree2 {
                 ui::end{ &ui, scope = most_field }
                 ui::end{ &ui, scope = row }
             }
+            {
+                let rule_field = begin_field{ &ui, label = tr::repo_settings_rule{ lang } }
+                _ = ui::add_text_editor{ &ui, label = "done rule", edit = &app.rule_edit, rules = ui::EditorRules{ hint = tr::repo_settings_rule_hint{ lang }, min_lines = 3, max_lines = 3, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::repo_settings_rule_tip{ lang }, .. } }
+                ui::end{ &ui, scope = rule_field }
+            }
             let ready_n = read_typed_count{ text = app.dialog.first[..app.dialog.first_len] }
             let most_n = read_typed_count{ text = app.dialog.second[..app.dialog.second_len] }
             let ok = is_pool_size_ok{ ready = ready_n, most = most_n }
@@ -209,6 +219,9 @@ namespace zultree2 {
                     say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
                     return
                 }
+                // The done rule, as typed but the spaces and line breaks at its ends.
+                let rule = trim{ text = ui::get_edit_text{ edit = app.rule_edit } }
+                if not save_done_rule{ &fs, &app, lang, repo = r.id, rule } { return }
                 drop_work{ &app }
                 app.dialog.open = false
                 app.changes = app.changes + 1
@@ -271,5 +284,18 @@ namespace zultree2 {
         ui::end{ &ui, scope = scroll }
         ui::end{ &ui, scope = frame }
         ui::end{ &ui, scope = label }
+    }
+
+    // `repo`'s done rule set to `rule` where it changed; false where the store couldn't be written
+    // (the app's problem). Agents started from then on are told it (tools.ctx's brief).
+    fn save_done_rule { mut fs: Fs, mut app: App, lang: l10n::Lang, repo: u64, rule: []u8 } -> bool {
+        let r = store::find_repo{ store = app.store, repo } ifnull { return false }
+        if r.done_rule == rule { return true }
+        store::set_done_rule{ &fs, store = &app.store, repo, rule } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return false
+        }
+        app.changes = app.changes + 1
+        return true
     }
 }

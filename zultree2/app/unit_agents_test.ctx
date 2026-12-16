@@ -7,7 +7,7 @@
 // (zultree/fakeagent) started by the agents' keeper, a message sent, its events in the unit's log
 // and transcript. Each test's store is a folder beside this file, made and removed by it.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, json, list, slice, sync, task, test, thread, utf8}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, random, fs, heap, json, list, slice, sync, task, test, thread, utf8}
 
 namespace unit_agents_tests {
     const SECOND: u64 = 1000000000
@@ -268,14 +268,16 @@ namespace unit_agents_tests {
         @require(&t, zultree2::send_to_agent{ &fs, &app, lang, unit = 1, text = "Run the tests" })
         @expect(&t, zultree2::get_agent_state{ app, unit = 1 } == talk::State::working)
         let mut hub = sync::make(zultree2::AgentHub){ &threads, value = zultree2::make_agent_hub{ heap = &h } }
+        let mut tools = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [1; 32] }, tools = zultree2::TOOLS[..], info = mcp::Info{ .. } } }
+        defer sync::with{ guarded = &tools, run = mcp::free{ _ } }
         let mut keeper = task::Group{ .. }
         defer task::cancel_all{ &threads, group = &keeper }
         try task::start_concurrent_in{ &threads, group = &keeper, run = zultree2::run_agents{ &threads, &proc, &fs, &mem, &clock, &hub, wake = no_wake{ _ }, _ } }
-        zultree2::give_agent_work{ &app, &hub }
+        zultree2::give_agent_work{ &app, &hub, &tools }
         // Its events taken as the window's ticks would, until the turn has ended (30 s at most).
         let mut rounds: u32 = 0
         while rounds < 600 {
-            _ = zultree2::take_agent_results{ &app, &hub }
+            _ = zultree2::take_agent_results{ &app, &hub, &tools }
             let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
             if talk::find_running_turn{ entries = a.tr.entries } == 0 and a.tr.entries.len > 3 and zultree2::get_agent_state{ app, unit = 1 } == talk::State::idle { break }
             thread::sleep{ &threads, nanoseconds = SECOND / 20 }
@@ -296,10 +298,10 @@ namespace unit_agents_tests {
         @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
         // Close agent: its task ends, the log stays.
         zultree2::close_agent{ &app, unit = 1 }
-        zultree2::give_agent_work{ &app, &hub }
+        zultree2::give_agent_work{ &app, &hub, &tools }
         rounds = 0
         while rounds < 600 and zultree2::is_agent_live{ app, unit = 1 } {
-            _ = zultree2::take_agent_results{ &app, &hub }
+            _ = zultree2::take_agent_results{ &app, &hub, &tools }
             thread::sleep{ &threads, nanoseconds = SECOND / 20 }
             rounds = rounds + 1
         }
@@ -399,7 +401,7 @@ namespace unit_agents_tests {
         let hp: *mut heap::Heap = &h
         let mut hub = zultree2::make_agent_hub{ heap = hp }
         let spec = zultree2::Spec{ kind = agents::Kind::claude, mode = agents::Mode::ask, program = list::new([]mut u8){ realloc = heap::alloc, heap = hp },
-            id = slice::empty(u8){}, cwd = slice::empty(u8){}, model = slice::empty(u8){}, effort = slice::empty(u8){}, dir = slice::empty(u8){}, log = slice::empty(u8){}, groups = slice::empty(u8){} }
+            id = slice::empty(u8){}, cwd = slice::empty(u8){}, model = slice::empty(u8){}, effort = slice::empty(u8){}, dir = slice::empty(u8){}, log = slice::empty(u8){}, groups = slice::empty(u8){}, .. }
         @require(&t, zultree2::add_box{ value = &hub, unit = 5, spec })
         @expect(&t, zultree2::add_order{ value = &hub, unit = 5, order = zultree2::Order{ kind = zultree2::OrderKind::send, text = try zultree2::copy_text{ heap = hp, text = "late" }, .. } })
         zultree2::end_box{ value = &hub, unit = 5 }
@@ -432,7 +434,7 @@ namespace unit_agents_tests {
         zultree2::load_unit_agents{ &fs, app = &again }
         let b = zultree2::find_unit_agent{ app = &again, unit = 1 } ifnull { return no_such }
         @expect(&t, b.mode == agents::Mode::full)
-        let spec = zultree2::make_agent_spec{ app = &again, unit = 1 } ifnull { return no_such }
+        let spec = zultree2::make_agent_spec{ app = &again, unit = 1, mcp_token = "" } ifnull { return no_such }
         @expect(&t, spec.mode == agents::Mode::full)
     }
 
@@ -471,6 +473,6 @@ namespace unit_agents_tests {
         let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
         @expect(&t, a.log_error.len > 0)
         @expect(&t, not zultree2::send_to_agent{ &fs, &app, lang = get_lang{}, unit = 1, text = "go" })
-        @expect(&t, app.agents.starts.len == 0 and zultree2::make_agent_spec{ app = &app, unit = 1 } == null)
+        @expect(&t, app.agents.starts.len == 0 and zultree2::make_agent_spec{ app = &app, unit = 1, mcp_token = "" } == null)
     }
 }

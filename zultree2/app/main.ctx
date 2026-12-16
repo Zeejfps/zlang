@@ -61,7 +61,7 @@
 // It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
 // otherwise, saying why.
 
-use std::{Args, Clock, Fs, Io, Mem, Proc, Threads, arena, clock, heap, io, json, list, mem, slice, sync, task, thread, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, random, clock, heap, io, json, list, mem, slice, sync, task, thread, utf8}
 
 // How long after a failed write of the settings the next is tried, in seconds.
 const RETRY_SECONDS: u64 = 5
@@ -82,7 +82,7 @@ struct Options {
 }
 
 fn main {
-    mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
+    mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock, mut net: Net, mut random: Random,
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
@@ -172,8 +172,22 @@ fn main {
         task::cancel_all{ &threads, group = &workers }
         return 1
     }
+    // The zultree tools (tools.ctx): the MCP server on a port of 127.0.0.1 the system picks, which
+    // wakes the window when a call comes; the agents are given its URL. One that can't listen is
+    // said, and the agents run without the tools.
+    let mut tools = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed{ &random }, tools = zultree2::TOOLS[..], info = mcp::Info{ instructions = "zultree's units of work: your own unit, its repo's units, and marking a unit done.", .. } } }
+    if let listening = mcp::listen{ &net, port = 0 } iferr null {
+        let started = task::start_concurrent_in{ &threads, group = &workers, run = mcp::serve{ &net, &threads, &mem, hub = &tools, listener = listening.listener, options = mcp::Options{ .. }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } }
+        if started is ok {
+            if let url = mcp::write_url{ port = listening.port, into = app.mcp_url[..] } iferr null { app.mcp_url_len = url.len }
+        } else {
+            io::eprintln{ &io, s = utf8::from_literal{ "zultree2: can't start the zultree tools' task: agents run without them" } }
+        }
+    } else {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree2: can't listen on 127.0.0.1 for the zultree tools: agents run without them" } }
+    }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &mailbox, &hub, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, folder, frozen, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &mailbox, &hub, &tools, &mem, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, folder, frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         task::cancel_all{ &threads, group = &workers }
         return 1
@@ -276,7 +290,7 @@ struct Shell {
 
 fn run {
     mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox),
-    mut hub: sync::Guarded(zultree2::AgentHub), face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: zultree2::App, opts: Options,
+    mut hub: sync::Guarded(zultree2::AgentHub), mut tools: sync::Guarded(mcp::Hub), mut mem: Mem, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: zultree2::App, opts: Options,
     lang: l10n::Lang, folder: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree2", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
@@ -297,11 +311,11 @@ fn run {
         read_out = zultree2::make_read_out{ heap = clip_heap },
     }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layout, main = uis[0] }
-    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &clock, &proc, &threads, &mailbox, &hub, _ } }
+    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &clock, &proc, &threads, &mailbox, &hub, &tools, &mem, _ } }
     // Quitting: git's work for the app finished and taken, so the store says what git did; then
     // the descriptions edited, and the settings, written.
     finish_git_work{ &shell, &threads, &mailbox, &fs }
-    finish_agents{ &shell, &threads, &hub }
+    finish_agents{ &shell, &threads, &hub, &tools }
     zultree2::save_descriptions{ &fs, app = &shell.app, lang }
     zultree2::save_drafts{ &fs, app = &shell.app }
     shell.retry_at = 0
@@ -322,7 +336,7 @@ fn run {
 // which the palette follows if the theme is system; a floating window closed or moved.
 fn take_turn {
     mut shell: Shell, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox),
-    mut hub: sync::Guarded(zultree2::AgentHub), mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
+    mut hub: sync::Guarded(zultree2::AgentHub), mut tools: sync::Guarded(mcp::Hub), mut mem: Mem, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
 } -> ui_desk::Reply {
     match turn {
         tick => {
@@ -331,8 +345,10 @@ fn take_turn {
             let mut changed = take_git_result{ &shell, &mailbox, &fs }
             if take_read_result{ &shell, &mailbox } { changed = true }
             give_git_job{ &shell, &mailbox, &fs }
-            if take_agent_results{ &shell, &hub } { changed = true }
-            give_agent_work{ &shell, &hub }
+            if take_agent_results{ &shell, &hub, &tools } { changed = true }
+            // The zultree tools' calls answered (tools.ctx).
+            if zultree2::answer_tool_calls{ &fs, app = &shell.app, &tools, &mem } > 0 { changed = true }
+            give_agent_work{ &shell, &hub, &tools }
             if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layout, main = ui } {
                 zultree2::settle_unit_groups{ layout = &shell.app.layout }
                 changed = true
@@ -362,7 +378,8 @@ fn take_turn {
                 ask_browse_folder{ &shell, &desk, &sdl, &fs, window, lang = shell.lang }
             }
             give_git_job{ &shell, &mailbox, &fs }
-            give_agent_work{ &shell, &hub }
+            _ = zultree2::answer_tool_calls{ &fs, app = &shell.app, &tools, &mem }
+            give_agent_work{ &shell, &hub, &tools }
             take_launch{ &shell, &sdl, &proc }
             // A link an agent wrote, clicked (transcript.ctx: web and mail addresses only).
             if shell.app.opened.len > 0 {
@@ -401,12 +418,12 @@ fn take_turn {
 const AGENTS_QUIT_ROUNDS: u32 = 140
 const AGENTS_QUIT_NS: u64 = 50000000
 
-fn finish_agents { mut shell: Shell, mut threads: Threads, mut hub: sync::Guarded(zultree2::AgentHub) } {
+fn finish_agents { mut shell: Shell, mut threads: Threads, mut hub: sync::Guarded(zultree2::AgentHub), mut tools: sync::Guarded(mcp::Hub) } {
     zultree2::close_all_agents{ app = &shell.app }
     let mut rounds: u32 = 0
     while rounds < AGENTS_QUIT_ROUNDS {
-        give_agent_work{ &shell, &hub }
-        _ = take_agent_results{ &shell, &hub }
+        give_agent_work{ &shell, &hub, &tools }
+        _ = take_agent_results{ &shell, &hub, &tools }
         if not zultree2::has_live_agent{ app = shell.app } { return }
         thread::sleep{ &threads, nanoseconds = AGENTS_QUIT_NS }
         rounds = rounds + 1
@@ -415,13 +432,13 @@ fn finish_agents { mut shell: Shell, mut threads: Threads, mut hub: sync::Guarde
 
 // The agents' starts and orders the app made, handed to the hub (agent_host.ctx): each start's
 // Spec made now (its unit's folder as it is), then the orders, in the order they were made.
-fn give_agent_work { mut shell: Shell, mut hub: sync::Guarded(zultree2::AgentHub) } {
-    zultree2::give_agent_work{ app = &shell.app, &hub }
+fn give_agent_work { mut shell: Shell, mut hub: sync::Guarded(zultree2::AgentHub), mut tools: sync::Guarded(mcp::Hub) } {
+    zultree2::give_agent_work{ app = &shell.app, &hub, &tools }
 }
 
 // Each running agent's events and state taken from the hub (unit_agents.ctx). Whether any came.
-fn take_agent_results { mut shell: Shell, mut hub: sync::Guarded(zultree2::AgentHub) } -> bool {
-    return zultree2::take_agent_results{ app = &shell.app, &hub }
+fn take_agent_results { mut shell: Shell, mut hub: sync::Guarded(zultree2::AgentHub), mut tools: sync::Guarded(mcp::Hub) } -> bool {
+    return zultree2::take_agent_results{ app = &shell.app, &hub, &tools }
 }
 
 // The git job the app wants handed to the worker, when none is out; else the pool's, when it

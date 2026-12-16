@@ -868,3 +868,6 @@ problem-agent-releasing = The unit is being parked, marked done, deleted or remo
 get-other-busy = The agent of the unit to park is in the middle of a turn: stop it, or wait for it to end, then try again
 composer-log-failed = Couldn't write the agent's log
 composer-log-failed-tip = The agent's events show here but aren't in its log yet: they are written again with the next ones
+repo-settings-rule = Done rule
+repo-settings-rule-hint = What done means for this repo's units, as its agents are told
+repo-settings-rule-tip = Every agent of the repo is told this rule, and marks its unit done when it holds (or when you say so)

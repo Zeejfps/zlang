@@ -24,6 +24,7 @@
 #                                    Needs you on the right lists it; Checkout's row and tab amber
 #   ui/out/zultree2-m3-steps.png     the same, the second turn's steps opened
 #   ui/out/zultree2-m3-start.png     Gift cards' tab: Start agent
+#   ui/out/zultree2-m4-repo-settings.png   shop's Repo settings: its done rule (milestone 4)
 
 frames 6
 click "Checkout: retry failed payments"
@@ -52,3 +53,14 @@ frames 6
 move 0 0
 frames 2
 shot ui/out/zultree2-m3-start.png
+
+# Repo settings of shop, from its row's context menu: the done rule above the pool's numbers.
+move 90 159
+down 1
+up 1
+frames 4
+click "repo settings"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m4-repo-settings.png

@@ -1,0 +1,263 @@
+// The zultree tools an agent calls (zultree2/PLAN.md, milestone 4), the app's side: zultree2/mcp
+// serves them on 127.0.0.1 (main.ctx starts it with the app, on a port the system picks), and the
+// window's thread answers each call after a frame or a tick (answer_tool_calls), over the store as
+// it is then. An agent's caller id is its unit: each agent's task is started with the server's URL
+// and a token of its unit's (agent_host.ctx's Spec, agents::Start's `mcp`), which goes when the
+// task ends or the unit does.
+//
+//  - unit_get: the caller's own unit: its id, title, description, repo, base branch, branch, the
+//    folder its work is in (its slot's; "" with none), whether it is done; its parent's id and
+//    title (null at the top); its children (id, title, done); and its repo's done rule.
+//  - unit_list: the caller's repo's units as a tree, parents before children: id, title, parent
+//    (null at the top), depth, done, branch.
+//  - unit_done: marks done the caller's own unit (`unit` left out, or its id) or one under it, by
+//    the path Mark done takes in the window: the unit's worktree given back (parked), its agent
+//    closed first. Another unit is refused, and so is one whose agent's turn runs. The caller's
+//    own unit is marked done in the store at once, and its park waits for the caller's turn to
+//    end (`park_after`, settled at each frame): the agent is told to stop working in it.
+//
+// Every agent is told of them in its brief (write_brief): that it works in zultree on its unit,
+// which, what done means in its repo (the repo's done rule), and when to use each tool.
+
+use std::{Fs, Mem, heap, json, list, sync, utf8}
+
+namespace zultree2 {
+    const TOOLS: [3]mcp::Tool = [
+        mcp::Tool{ name = "unit_get", description = "Gives your unit of work: its title, description, repo, branches and folder, whether it is done, its parent and its children, and what done means in its repo (the done rule). Use it when you start, and whenever you need to know what the unit is for or what is left.", schema = "{\"type\":\"object\",\"properties\":{}}" },
+        mcp::Tool{ name = "unit_list", description = "Lists every unit of your repo as a tree (parents before children), each with its id, title, parent, branch and whether it is done. Use it to see the work around yours, or to find a unit's id.", schema = "{\"type\":\"object\",\"properties\":{}}" },
+        mcp::Tool{ name = "unit_done", description = "Marks a unit done: your own unit (leave `unit` out), or one under it by its id. Use it only when the repo's done rule holds for that unit, or when the user tells you to. Its worktree is given back: marking your own unit done ends your work in it, so stop working in its folder after.", schema = "{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"integer\",\"description\":\"The unit's id; leave it out for your own unit.\"}}}" },
+    ]
+
+    error no_such_unit
+
+    // Answers every call waiting in `tools` (the MCP server's hub), on the window's thread.
+    fn answer_tool_calls { mut fs: Fs, mut app: App, mut tools: sync::Guarded(mcp::Hub), mut mem: Mem } -> usize {
+        return mcp::answer_calls{ hub = &tools, &mem, handle = handle_tool{ &fs, &app, _ } }
+    }
+
+    // One call: `caller` (a unit) called `tool` with `arguments` (JSON); its answer's text into
+    // `text`. Whether it failed.
+    fn handle_tool { mut fs: Fs, mut app: App, caller: u64, tool: []u8, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool {
+        let lang = l10n::pick_tag{ tag = "en" }
+        if store::find_unit{ store = app.store, unit = caller } == null {
+            try utf8::push_fmt{ b = &text, text = @fmt("your unit ({}) is no longer in zultree", caller) }
+            return true
+        }
+        if tool == "unit_get" {
+            try write_unit_get{ app, unit = caller, &text }
+            return false
+        }
+        if tool == "unit_list" {
+            try write_unit_list{ app, unit = caller, &text }
+            return false
+        }
+        if tool == "unit_done" { return try do_unit_done{ &fs, &app, lang, caller, arguments, &text } }
+        try utf8::push_fmt{ b = &text, text = @fmt("no tool {}", tool) }
+        return true
+    }
+
+    // ---- unit_get, unit_list
+
+    fn write_json_text { mut text: utf8::Builder(heap::Heap), writer: json::Writer(heap::Heap) } -> ! {
+        try utf8::push_fmt{ b = &text, text = @fmt("{}", json::view{ writer }) }
+    }
+
+    fn write_unit_get { app: App, unit: u64, mut text: utf8::Builder(heap::Heap) } -> ! {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return no_such_unit }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return no_such_unit }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = app.heap }
+        defer json::free{ &writer }
+        try json::begin_object{ &writer }
+        try write_field_u64{ &writer, key = "id", n = u.id }
+        try write_field_text{ &writer, key = "title", s = u.title }
+        try write_field_text{ &writer, key = "description", s = u.description }
+        try write_field_text{ &writer, key = "repo", s = r.name }
+        try write_field_text{ &writer, key = "base_branch", s = u.base_branch }
+        try write_field_text{ &writer, key = "branch", s = u.branch }
+        try write_field_text{ &writer, key = "folder", s = get_unit_folder{ app = &app, u } }
+        try json::write_key{ &writer, key = "done" }
+        try json::write_bool{ &writer, value = u.done }
+        try json::write_key{ &writer, key = "parent" }
+        let parent = if let p = u.parent { store::find_unit{ store = app.store, unit = p } } else { null }
+        if let p = parent {
+            try json::begin_object{ &writer }
+            try write_field_u64{ &writer, key = "id", n = p.id }
+            try write_field_text{ &writer, key = "title", s = p.title }
+            try json::end_object{ &writer }
+        } else {
+            try json::write_null{ &writer }
+        }
+        try json::write_key{ &writer, key = "children" }
+        try json::begin_array{ &writer }
+        let mut kids = list::new(u64){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &kids }
+        try store::list_children{ store = app.store, repo = u.repo, parent = unit, into = &kids }
+        for k in list::items{ list = kids } {
+            let c = store::find_unit{ store = app.store, unit = k } ifnull { continue }
+            try json::begin_object{ &writer }
+            try write_field_u64{ &writer, key = "id", n = c.id }
+            try write_field_text{ &writer, key = "title", s = c.title }
+            try json::write_key{ &writer, key = "done" }
+            try json::write_bool{ &writer, value = c.done }
+            try json::end_object{ &writer }
+        }
+        try json::end_array{ &writer }
+        try write_field_text{ &writer, key = "done_rule", s = r.done_rule }
+        try json::end_object{ &writer }
+        try write_json_text{ &text, writer }
+    }
+
+    fn write_unit_list { app: App, unit: u64, mut text: utf8::Builder(heap::Heap) } -> ! {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return no_such_unit }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return no_such_unit }
+        let mut rows = list::new(store::Row){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &rows }
+        try store::list_tree{ store = app.store, repo = u.repo, &rows }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = app.heap }
+        defer json::free{ &writer }
+        try json::begin_object{ &writer }
+        try write_field_text{ &writer, key = "repo", s = r.name }
+        try json::write_key{ &writer, key = "units" }
+        try json::begin_array{ &writer }
+        for row in list::items{ list = rows } {
+            let c = store::find_unit{ store = app.store, unit = row.unit } ifnull { continue }
+            try json::begin_object{ &writer }
+            try write_field_u64{ &writer, key = "id", n = c.id }
+            try write_field_text{ &writer, key = "title", s = c.title }
+            try json::write_key{ &writer, key = "parent" }
+            if let p = c.parent { try json::write_u64{ &writer, n = p } } else { try json::write_null{ &writer } }
+            try write_field_u64{ &writer, key = "depth", n = @as(u64, row.depth) }
+            try json::write_key{ &writer, key = "done" }
+            try json::write_bool{ &writer, value = c.done }
+            try write_field_text{ &writer, key = "branch", s = c.branch }
+            try json::end_object{ &writer }
+        }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
+        try write_json_text{ &text, writer }
+    }
+
+    fn write_field_text { mut writer: json::Writer(heap::Heap), key: []u8, s: []u8 } -> ! {
+        try json::write_key{ &writer, key }
+        try json::write_string{ &writer, s }
+    }
+
+    fn write_field_u64 { mut writer: json::Writer(heap::Heap), key: []u8, n: u64 } -> ! {
+        try json::write_key{ &writer, key }
+        try json::write_u64{ &writer, n }
+    }
+
+    // ---- unit_done
+
+    // `arguments`' `unit` (null: left out); a value that is no unit id refused.
+    fn read_unit_arg { arguments: []u8 } -> !?u64 {
+        if arguments.len == 0 { return null }
+        let mut reader = json::Reader{ input = arguments, .. }
+        if not (try json::read_token{ &reader } is begin_object) { return no_such_unit }
+        let mut found: ?u64 = null
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text = name } = token else { return no_such_unit }
+            if json::match_string{ text = name, s = "unit" } {
+                let value = try json::read_token{ &reader }
+                if value is null_ { continue }
+                let number{ text = digits } = value else { return no_such_unit }
+                found = try json::decode_u64{ text = digits }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        return found
+    }
+
+    // unit_done (the header). Whether it failed.
+    fn do_unit_done { mut fs: Fs, mut app: App, lang: l10n::Lang, caller: u64, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool {
+        let asked = read_unit_arg{ arguments } iferr {
+            try utf8::push_fmt{ b = &text, text = @fmt("`unit` must be a unit's id (a whole number), or left out for your own unit") }
+            return true
+        }
+        let unit = asked ifnull caller
+        let u = store::find_unit{ store = app.store, unit } ifnull {
+            try utf8::push_fmt{ b = &text, text = @fmt("there is no unit {}", unit) }
+            return true
+        }
+        if not is_unit_under{ store = app.store, unit, top = caller } {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} isn't yours: you may mark done only your own unit ({}) or a unit under it", unit, caller) }
+            return true
+        }
+        if u.done {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is done already", unit) }
+            return false
+        }
+        if unit == caller {
+            // The caller's turn runs: the unit is done now, its worktree parked once the turn ends.
+            if not do_set_done{ &fs, &app, lang, unit, done = true } {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {} couldn't be marked done: the store couldn't be written", unit) }
+                return true
+            }
+            if find_target{ u } != null {
+                _ = list::push{ list = &app.agents.park_after, item = unit } iferr {}
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {} is marked done. Its worktree is given back when this turn ends: stop working in it, and end your turn.", unit) }
+            } else {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {} is marked done.", unit) }
+            }
+            return false
+        }
+        // A unit under the caller's: as Mark done in the window, but never with a dialog of its
+        // agent's turn.
+        if is_agent_working{ app, unit } {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {}'s own agent is in the middle of a turn: it can't be marked done now", unit) }
+            return true
+        }
+        ask_set_done{ &fs, &app, lang, unit, done = true }
+        let now = store::find_unit{ store = app.store, unit } ifnull { return no_such_unit }
+        if now.done {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is marked done.", unit) }
+            return false
+        }
+        let releasing = app.work.op == Op::release and app.work.unit == unit
+        let closing = app.agents.after.then == AgentThen::done and app.agents.after.unit == unit
+        if releasing or closing {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is being marked done: its worktree is given back first.", unit) }
+            return false
+        }
+        try utf8::push_fmt{ b = &text, text = @fmt("unit {} couldn't be marked done now (git is busy with another unit): try again in a moment", unit) }
+        return true
+    }
+
+    // At the main window's frame: each unit an agent marked done itself whose worktree waits to be
+    // given back, parked once its agent's turn has ended (ask_park: the agent closed first).
+    fn settle_park_after { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        let mut i: usize = 0
+        while i < app.agents.park_after.len {
+            let unit = list::items{ list = app.agents.park_after }[i]
+            let gone = if let x = store::find_unit{ store = app.store, unit } { find_target{ u = x } == null } else { true }
+            if not gone and (is_agent_working{ app, unit } or is_git_busy{ app } or app.dialog.open or app.agents.after.then != AgentThen::none) {
+                i = i + 1
+                continue
+            }
+            let items = list::items{ list = app.agents.park_after }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &app.agents.park_after }
+            if not gone { ask_park{ &fs, &app, lang, unit } }
+        }
+    }
+
+    // ---- the brief
+
+    // What `unit`'s agent is told besides your messages (agents::Start's `brief`).
+    fn write_brief { app: *App, unit: u64, mut text: utf8::Builder(heap::Heap) } -> ! {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return no_such_unit }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return no_such_unit }
+        try utf8::push_fmt{ b = &text, text = @fmt("You work in zultree, which tracks units of work across repos. Your unit is {}, \"{}\", in the repo {}", u.id, u.title, r.name) }
+        if u.branch.len > 0 { try utf8::push_fmt{ b = &text, text = @fmt(", on the branch {} (based on {})", u.branch, u.base_branch) } }
+        try utf8::push_fmt{ b = &text, text = @fmt(".\n\n") }
+        if r.done_rule.len > 0 {
+            try utf8::push_fmt{ b = &text, text = @fmt("What done means in {}:\n{}\n\n", r.name, r.done_rule) }
+        } else {
+            try utf8::push_fmt{ b = &text, text = @fmt("{} has no done rule: a unit is done when the user says so.\n\n", r.name) }
+        }
+        try utf8::push_fmt{ b = &text, text = @fmt("zultree's tools: unit_get (your unit, its parent and children, and the done rule), unit_list (your repo's units), unit_done (marks your unit, or one under it, done: only when the done rule holds or the user tells you to; marking your own unit done ends your work in its folder).\n") }
+    }
+}

@@ -29,7 +29,7 @@
 //    it (or, for Delete, of a unit under it) runs, the dialog offering Stop; else each agent with
 //    a task closed first, and the action goes on once their tasks have ended (`after`).
 
-use std::{Fs, alloc, arena, fs, heap, json, list, slice}
+use std::{Fs, alloc, arena, fs, heap, json, list, slice, utf8}
 
 namespace zultree2 {
     // What a scripted or tested run gives as the agents' programs: each a program and the arguments
@@ -85,6 +85,8 @@ namespace zultree2 {
         starts: list::List(u64, heap::Heap),
         after: AfterClose = AfterClose{ .. },
         after_units: list::List(u64, heap::Heap),
+        // Units their own agents marked done (unit_done), parked once their turns end (tools.ctx).
+        park_after: list::List(u64, heap::Heap),
         programs: Programs = Programs{ .. },
         // What the hub gave at a tick, before it is read (take_agent_results), and the memory a line
         // is read into.
@@ -103,7 +105,7 @@ namespace zultree2 {
             all = list::new(UnitAgent){ realloc = heap::alloc, heap }, asks = list::new(AgentAsk){ realloc = heap::alloc, heap },
             starts = list::new(u64){ realloc = heap::alloc, heap }, taken = list::new(u8){ realloc = heap::alloc, heap },
             failure = list::new(u8){ realloc = heap::alloc, heap }, bounced = list::new([]mut u8){ realloc = heap::alloc, heap },
-            after_units = list::new(u64){ realloc = heap::alloc, heap }, ..
+            after_units = list::new(u64){ realloc = heap::alloc, heap }, park_after = list::new(u64){ realloc = heap::alloc, heap }, ..
         }
     }
 
@@ -518,7 +520,7 @@ namespace zultree2 {
     fn has_agent_work { app: App } -> bool { return app.agents.starts.len > 0 or app.agents.asks.len > 0 }
 
     // `unit`'s agent's Spec, its texts the hub's (copied onto the app's heap, which the hub shares).
-    fn make_agent_spec { app: *App, unit: u64 } -> ?Spec {
+    fn make_agent_spec { app: *App, unit: u64, mcp_token: []u8 } -> ?Spec {
         let a = find_unit_agent{ app, unit } ifnull { return null }
         // Lines of the app's own not yet in the log, or a log that can't be read: no task.
         if a.unwritten.len > 0 or a.log_error.len > 0 { return null }
@@ -529,7 +531,7 @@ namespace zultree2 {
         let program: [][]u8 = if given.len > 0 { given } else { own[..] }
         let mut spec = Spec{
             kind = a.kind, mode = a.mode, program = list::new([]mut u8){ realloc = heap::alloc, heap },
-            id = slice::empty(u8){}, cwd = slice::empty(u8){}, model = slice::empty(u8){}, effort = slice::empty(u8){}, dir = slice::empty(u8){}, log = slice::empty(u8){}, groups = slice::empty(u8){},
+            id = slice::empty(u8){}, cwd = slice::empty(u8){}, model = slice::empty(u8){}, effort = slice::empty(u8){}, dir = slice::empty(u8){}, log = slice::empty(u8){}, groups = slice::empty(u8){}, ..
         }
         let mut ib: [32]u8
         let mut db: [PATH_MOST]u8
@@ -542,7 +544,21 @@ namespace zultree2 {
             free_spec{ heap, &spec }
             return null
         }
+        // The zultree tools and the brief.
+        let mut bb = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &bb }
+        let told = fill_tools{ &spec, heap, url = if mcp_token.len > 0 { app.mcp_url[..app.mcp_url_len] } else { "" }, token = mcp_token, brief = if write_brief{ app, unit, text = &bb } is ok { utf8::view{ b = bb }.bytes } else { "" } }
+        if told is err {
+            free_spec{ heap, &spec }
+            return null
+        }
         return spec
+    }
+
+    fn fill_tools { mut spec: Spec, heap: *mut heap::Heap, url: []u8, token: []u8, brief: []u8 } -> ! {
+        spec.mcp_url = try copy_text{ heap, text = url }
+        spec.mcp_token = try copy_text{ heap, text = token }
+        spec.brief = try copy_text{ heap, text = brief }
     }
 
     fn fill_spec { mut spec: Spec, heap: *mut heap::Heap, program: [][]u8, id: []u8, cwd: []u8, model: []u8, effort: []u8, dir: []u8, log: []u8, groups: []u8 } -> ! {

@@ -1,0 +1,277 @@
+// The zultree tools (tools.ctx), without a window: each tool's answer over a store; unit_done of
+// the caller's own unit (done at once, its park after its turn), of a unit under it, and of
+// another (refused); the brief; an agent's token given as its task starts and taken back as it
+// ends; and one call through a real HTTP round trip: zultree2/mcp's server on a free port of
+// 127.0.0.1, a client's tools/call answered by the app's own path (answer_tool_calls). Each test's
+// store is a folder beside this file, made and removed by it.
+
+use std::{Fs, Mem, Net, Test, Threads, fixed, fs, heap, http, net, random, slice, sync, task, test, utf8}
+
+namespace tools_tests {
+    const SECOND: u64 = 1000000000
+
+    error no_such
+
+    fn get_lang {} -> l10n::Lang { return l10n::pick_tag{ tag = "en" } }
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    fn make_dir { mut t: Test, mut fs: Fs, mut heap: heap::Heap, name: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        let dir = utf8::view{ b }.bytes
+        zultree2::remove_tree{ &fs, heap = &heap, dir }
+        try fs::make_dir{ &fs, path = dir }
+        return dir
+    }
+
+    // A store in `dir`: the repo "shop" (its done rule "the PR is merged"), and its units: 1
+    // "Checkout" at the top, 2 "Retry" under it (its own worktree `dir`), 3 "Tests" under 2,
+    // 4 "Search" at the top.
+    fn make_scene { mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, dir: []u8 } -> !zultree2::App {
+        let mut s = try store::load{ &fs, &mem, heap, dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = dir, now = 1 }
+        try store::set_done_rule{ &fs, store = &s, repo = r, rule = "the PR is merged" }
+        let a = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Checkout", base_branch = "main", branch = "unit/checkout", worktree = "", now = 1 }
+        let b = try store::add_unit{ &fs, store = &s, repo = r, parent = a, title = "Retry", base_branch = "main", branch = "unit/retry", worktree = dir, now = 1 }
+        _ = try store::add_unit{ &fs, store = &s, repo = r, parent = b, title = "Tests", base_branch = "main", branch = "", worktree = "", now = 1 }
+        _ = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Search", base_branch = "main", branch = "", worktree = "", now = 1 }
+        let mut app = zultree2::make_app{ heap, store = s }
+        app.now = 1765900000
+        return app
+    }
+
+    // A call of `tool` by `caller` with `arguments`: its answer, and whether it failed.
+    struct Answered { failed: bool, text: []u8 }
+
+    fn call { mut fs: Fs, mut app: zultree2::App, mut b: utf8::Builder(heap::Heap), caller: u64, tool: []u8, arguments: []u8 } -> !Answered from b {
+        utf8::clear{ &b }
+        let failed = try zultree2::handle_tool{ &fs, &app, caller, tool, arguments, text = &b }
+        return Answered{ failed, text = utf8::view{ b }.bytes }
+    }
+
+    // unit_get: the caller's unit, its parent, its children and the done rule; unit_list: the
+    // repo's units as a tree.
+    #test
+    fn answers_unit_get_and_unit_list { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_get" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        let got = try call{ &fs, &app, &b, caller = 2, tool = "unit_get", arguments = "{}" }
+        @expect(&t, not got.failed)
+        @expect(&t, contains{ text = got.text, part = "{\"id\":2,\"title\":\"Retry\",\"description\":\"\",\"repo\":\"shop\",\"base_branch\":\"main\",\"branch\":\"unit/retry\",\"folder\":\"" })
+        @expect(&t, contains{ text = got.text, part = "\"done\":false,\"parent\":{\"id\":1,\"title\":\"Checkout\"},\"children\":[{\"id\":3,\"title\":\"Tests\",\"done\":false}],\"done_rule\":\"the PR is merged\"}" })
+        let top = try call{ &fs, &app, &b, caller = 4, tool = "unit_get", arguments = "{}" }
+        @expect(&t, contains{ text = top.text, part = "\"parent\":null,\"children\":[]" })
+        let all = try call{ &fs, &app, &b, caller = 3, tool = "unit_list", arguments = "{}" }
+        @expect(&t, not all.failed)
+        @expect(&t, contains{ text = all.text, part = "{\"repo\":\"shop\",\"units\":[{\"id\":1,\"title\":\"Checkout\",\"parent\":null,\"depth\":0,\"done\":false,\"branch\":\"unit/checkout\"},{\"id\":2,\"title\":\"Retry\",\"parent\":1,\"depth\":1," })
+        @expect(&t, contains{ text = all.text, part = "{\"id\":3,\"title\":\"Tests\",\"parent\":2,\"depth\":2," })
+        @expect(&t, contains{ text = all.text, part = "{\"id\":4,\"title\":\"Search\"" })
+    }
+
+    // unit_done: a unit not under the caller's refused; one under it done; the caller's own
+    // done at once, its worktree's park waiting for its turn to end; then parked.
+    #test
+    fn marks_units_done { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_done" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        let other = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":1}" }
+        @expect(&t, other.failed and contains{ text = other.text, part = "isn't yours" })
+        @expect(&t, not (store::find_unit{ store = app.store, unit = 1 } ifnull { return no_such }).done)
+        let bad = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":\"x\"}" }
+        @expect(&t, bad.failed)
+        let child = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":3}" }
+        @expect(&t, not child.failed and contains{ text = child.text, part = "unit 3 is marked done" })
+        @expect(&t, (store::find_unit{ store = app.store, unit = 3 } ifnull { return no_such }).done)
+        // Its own, while its turn runs: done now, the park after.
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 2, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 2 } ifnull { return no_such }
+        a.live = true
+        try talk::apply_event{ tr = &a.tr, time = 1, event = agents::Event::user_text{ text = "finish" } }
+        try talk::apply_event{ tr = &a.tr, time = 2, event = agents::Event::turn_started{ turn = 1 } }
+        let own = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{}" }
+        @expect(&t, not own.failed and contains{ text = own.text, part = "given back when this turn ends" })
+        @expect(&t, (store::find_unit{ store = app.store, unit = 2 } ifnull { return no_such }).done)
+        @expect(&t, app.agents.park_after.len == 1)
+        zultree2::settle_park_after{ &fs, &app, lang }
+        @expect(&t, app.agents.park_after.len == 1 and not app.dialog.open)
+        // The turn ends: the agent is closed first, then the worktree parked.
+        try talk::apply_event{ tr = &a.tr, time = 3, event = agents::Event::turn_ended{ turn = 1, end = agents::TurnEnd::done, usage = agents::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
+        a.status = agents::Status::idle
+        zultree2::settle_park_after{ &fs, &app, lang }
+        @expect(&t, app.agents.park_after.len == 0 and app.agents.after.then == zultree2::AgentThen::park)
+        a.live = false
+        zultree2::finish_after{ &fs, &app, lang }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::park)
+        let again = try call{ &fs, &app, &b, caller = 2, tool = "unit_done", arguments = "{\"unit\":2}" }
+        @expect(&t, not again.failed and contains{ text = again.text, part = "done already" })
+    }
+
+    // The brief names the unit, the repo, its done rule and the tools.
+    #test
+    fn writes_the_brief { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_brief" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        try zultree2::write_brief{ app = &app, unit = 2, text = &b }
+        let brief = utf8::view{ b }.bytes
+        @expect(&t, contains{ text = brief, part = "You work in zultree" })
+        @expect(&t, contains{ text = brief, part = "Your unit is 2, \"Retry\", in the repo shop, on the branch unit/retry" })
+        @expect(&t, contains{ text = brief, part = "What done means in shop:\nthe PR is merged" })
+        @expect(&t, contains{ text = brief, part = "unit_get" } and contains{ text = brief, part = "unit_list" } and contains{ text = brief, part = "unit_done" })
+    }
+
+    fn count_tokens { value: mcp::Hub } -> usize { return value.tokens.len }
+    fn find_token_caller { value: mcp::Hub, token: []u8 } -> ?u64 { return mcp::find_caller{ value, token } }
+
+    // A spec's zultree tools and brief, as its task gets them.
+    struct Seen { url: [64]u8, url_len: usize, token: [64]u8, token_len: usize, brief: bool }
+
+    fn read_spec { mut value: zultree2::AgentHub, unit: u64 } -> Seen {
+        let mut seen = Seen{ url = [0; 64], url_len = 0, token = [0; 64], token_len = 0, brief = false }
+        let b = zultree2::find_box{ value = &value, unit } ifnull { return seen }
+        seen.url_len = @min(b.spec.mcp_url.len, 64)
+        slice::copy(u8){ dst = seen.url[..seen.url_len], src = b.spec.mcp_url[..seen.url_len] }
+        seen.token_len = @min(b.spec.mcp_token.len, 64)
+        slice::copy(u8){ dst = seen.token[..seen.token_len], src = b.spec.mcp_token[..seen.token_len] }
+        seen.brief = contains{ text = b.spec.brief, part = "Your unit is 2" }
+        return seen
+    }
+
+    // An agent's task is given the tools' URL and a token of its unit's as it starts (its
+    // agents::Start's `mcp`), and the token goes as its task ends.
+    #test
+    fn gives_and_takes_back_tokens { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_token" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let url: []u8 = "http://127.0.0.1:4567/mcp"
+        slice::copy(u8){ dst = app.mcp_url[..url.len], src = url }
+        app.mcp_url_len = url.len
+        let lang = get_lang{}
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 2, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        @require(&t, zultree2::send_to_agent{ &fs, &app, lang, unit = 2, text = "go" })
+        let mut hub = sync::make(zultree2::AgentHub){ &threads, value = zultree2::make_agent_hub{ heap = &h } }
+        let mut tools = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [2; 32] }, tools = zultree2::TOOLS[..], info = mcp::Info{ .. } } }
+        defer sync::with{ guarded = &tools, run = mcp::free{ _ } }
+        zultree2::give_agent_work{ &app, &hub, &tools }
+        @expect(&t, sync::with{ guarded = &tools, run = count_tokens{ _ } } == 1)
+        let seen = sync::with{ guarded = &hub, run = read_spec{ unit = 2, _ } }
+        @expect(&t, seen.url[..seen.url_len] == url and seen.token_len == 64 and seen.brief)
+        @expect(&t, sync::with{ guarded = &tools, run = find_token_caller{ token = seen.token[..seen.token_len], _ } } == 2)
+        // The task ends (none ran it here): the token works no more.
+        sync::with{ guarded = &hub, run = zultree2::end_box{ unit = 2, _ } }
+        _ = zultree2::take_agent_results{ &app, &hub, &tools }
+        @expect(&t, sync::with{ guarded = &tools, run = count_tokens{ _ } } == 0)
+        // Its message never taken: it starts again for it, with a token of its own then.
+        @expect(&t, app.agents.starts.len == 1)
+        zultree2::give_agent_work{ &app, &hub, &tools }
+        @expect(&t, sync::with{ guarded = &tools, run = count_tokens{ _ } } == 1)
+    }
+
+    // ---- through HTTP
+
+    const INIT: []u8 = "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}"
+    const CALL: []u8 = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"unit_get\",\"arguments\":{}}}"
+
+    error closed_early
+    error no_session
+
+    // A POST of `body` with `token` (and `session`, "" for none): the answer's head and body read
+    // into `into`; its session id into `id` (how long; 0 for none). Its body's end.
+    fn post { mut net: Net, at: net::Address, token: []u8, session: []u8, body: []u8, into: []mut u8, mut id: [64]u8 } -> !usize {
+        let socket = try net::connect{ &net, address = at }
+        defer net::close{ &net, socket }
+        let mut hb: [4096]u8
+        let mut f = fixed::new{ buf = hb[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        try utf8::push_fmt{ &b, text = @fmt("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nAuthorization: Bearer {}\r\n", body.len, token) }
+        if session.len > 0 { try utf8::push_fmt{ &b, text = @fmt("Mcp-Session-Id: {}\r\n", session) } }
+        try utf8::push_fmt{ &b, text = @fmt("\r\n") }
+        _ = try net::send{ &net, socket, bytes = utf8::view{ b }.bytes }
+        _ = try net::send{ &net, socket, bytes = body }
+        let mut n: usize = 0
+        while n < into.len {
+            let got = try net::receive{ &net, socket, into = into[n..] }
+            if got == 0 { break }
+            n = n + got
+        }
+        let mut fields: [32]http::Header
+        let mut headers = fields[..]
+        let head = try http::parse_response_head{ buffer = into[..n], &headers } ifnull { return closed_early }
+        if let s = http::find_header{ headers = head.headers, name = "mcp-session-id" } {
+            let k = @min(s.len, 64)
+            slice::copy(u8){ dst = id[..k], src = s[..k] }
+            id[63] = @as(u8, k)
+        }
+        return n
+    }
+
+    // A client: a session, then unit_get; the answer's bytes into `into`, how many.
+    fn ask_unit_get { mut net: Net, at: net::Address, token: []u8, into: []mut u8 } -> !usize {
+        let mut sid: [64]u8 = [0; 64]
+        _ = try post{ &net, at, token, session = "", body = INIT, into, id = &sid }
+        let k = @as(usize, sid[63])
+        if k == 0 { return no_session }
+        let mut keep: [64]u8 = sid
+        return try post{ &net, at, token, session = keep[..k], body = CALL, into, id = &sid }
+    }
+
+    fn no_wake {} {}
+
+    fn add_token { mut value: mcp::Hub, caller: u64 } -> ![64]u8 { return try mcp::add_token{ &value, caller } }
+
+    // The server on a free port; a client's unit_get, by unit 2's token, answered by the app's own
+    // path on this thread: unit 2's unit, in the tool's result.
+    #test
+    fn answers_a_call_over_http { mut t: Test, mut fs: Fs, mut mem: Mem, mut net: Net, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "tools_http" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let mut tools = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [3; 32] }, tools = zultree2::TOOLS[..], info = mcp::Info{ .. } } }
+        let token = try sync::with{ guarded = &tools, run = add_token{ caller = 2, _ } }
+        let listening = try mcp::listen{ &net, port = 0 }
+        let at = net::Address{ ip = net::LOOPBACK_V4, port = listening.port }
+        let mut serving: task::Task(!)
+        try task::start_concurrent{ &threads, task = &serving, run = mcp::serve{ &net, &threads, &mem, hub = &tools, listener = listening.listener, options = mcp::Options{ .. }, wake = no_wake{ _ }, _ } }
+        let mut buf: [65536]u8
+        let into: []mut u8 = buf[..]
+        let mut client: task::Task(!usize)
+        try task::start_concurrent{ &threads, task = &client, run = ask_unit_get{ &net, at, token = token[..], into, _ } }
+        // The window's turns: calls answered until the client has its answer (30 s at most).
+        let mut rounds: u32 = 0
+        let mut answered: usize = 0
+        while rounds < 3000 {
+            answered = answered + zultree2::answer_tool_calls{ &fs, &app, &tools, &mem }
+            if task::wait_for{ &threads, task = &client, nanoseconds = SECOND / 100 } { break }
+            rounds = rounds + 1
+        }
+        let n = task::wait{ &threads, task = &client } iferr { 0 }
+        _ = task::cancel{ &threads, task = &serving } iferr {}
+        sync::with{ guarded = &tools, run = mcp::free{ _ } }
+        @expect(&t, answered == 1)
+        let body: []u8 = buf[..n]
+        @expect(&t, contains{ text = body, part = "HTTP/1.1 200" })
+        @expect(&t, contains{ text = body, part = "\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"id\\\":2,\\\"title\\\":\\\"Retry\\\"" })
+        @expect(&t, contains{ text = body, part = "\\\"done_rule\\\":\\\"the PR is merged\\\"}" })
+        @expect(&t, not contains{ text = body, part = "\"isError\":true" })
+    }
+}

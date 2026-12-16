@@ -40,11 +40,13 @@ namespace zultree2 {
 
     // What an agent's task starts it with (agents::Start's): its program and the arguments before
     // the run's, the folder it works in, its mode, model and effort ("": the program's own), its own
-    // folder (raw.jsonl, stderr.log), the unit's log, and where process groups are recorded.
+    // folder (raw.jsonl, stderr.log), the unit's log, where process groups are recorded, the
+    // zultree tools' URL and its token ("": none; tools.ctx), and its brief.
     struct Spec {
         kind: agents::Kind, mode: agents::Mode,
         program: list::List([]mut u8, heap::Heap),
         id: []mut u8, cwd: []mut u8, model: []mut u8, effort: []mut u8, dir: []mut u8, log: []mut u8, groups: []mut u8,
+        mcp_url: []mut u8 = slice::empty(u8){}, mcp_token: []mut u8 = slice::empty(u8){}, brief: []mut u8 = slice::empty(u8){},
     }
 
     // A unit's agent as the app and its task share it: its Spec; the orders not yet taken; the
@@ -91,7 +93,7 @@ namespace zultree2 {
     fn free_spec { heap: *mut heap::Heap, mut spec: Spec } {
         for a in list::items{ list = spec.program } { free_text{ heap, text = a } }
         list::free{ list = &spec.program }
-        let texts: [7][]mut u8 = [spec.id, spec.cwd, spec.model, spec.effort, spec.dir, spec.log, spec.groups]
+        let texts: [10][]mut u8 = [spec.id, spec.cwd, spec.model, spec.effort, spec.dir, spec.log, spec.groups, spec.mcp_url, spec.mcp_token, spec.brief]
         for t in texts { free_text{ heap, text = t } }
     }
 
@@ -437,7 +439,9 @@ namespace zultree2 {
     }
 
     // The most bytes of a Spec's texts, copied out of the hub (copy_spec).
-    const SPEC_MOST: usize = 65536
+    const SPEC_MOST: usize = 262144
+    // The texts a Spec has before its program's words.
+    const SPEC_FIXED: usize = 10
     const SPEC_TEXTS: usize = 40
 
     // A Spec's texts as copy_spec laid them out in a buffer of the task's: where each ends (its id,
@@ -452,7 +456,7 @@ namespace zultree2 {
         let s = b.spec
         let mut view = SpecView{ kind = s.kind, mode = s.mode, .. }
         let mut at: usize = 0
-        let fixed: [7][]u8 = [s.id, s.cwd, s.model, s.effort, s.dir, s.log, s.groups]
+        let fixed: [SPEC_FIXED][]u8 = [s.id, s.cwd, s.model, s.effort, s.dir, s.log, s.groups, s.mcp_url, s.mcp_token, s.brief]
         for t in fixed { at = try put_spec_text{ &view, into, at, text = t } }
         for a in list::items{ list = s.program } { at = try put_spec_text{ &view, into, at, text = a } }
         return view
@@ -474,13 +478,15 @@ namespace zultree2 {
     // The link of a Spec copied out (copy_spec; agents::make_link copies it all onto `heap`).
     fn make_spec_link { heap: *mut heap::Heap, buf: []u8, view: !SpecView } -> !agents::Link {
         let v = try view
-        if v.count < 7 { return agents::no_program }
+        if v.count < SPEC_FIXED { return agents::no_program }
         let mut program = list::new([]u8){ realloc = heap::alloc, heap }
         defer list::free{ list = &program }
-        for k in 7..v.count { try list::push{ list = &program, item = get_spec_text{ view = v, buf, k } } }
+        for k in SPEC_FIXED..v.count { try list::push{ list = &program, item = get_spec_text{ view = v, buf, k } } }
         let start = agents::Start{
             kind = v.kind, id = get_spec_text{ view = v, buf, k = 0 }, program = list::items{ list = program }, cwd = get_spec_text{ view = v, buf, k = 1 }, mode = v.mode,
-            model = get_spec_text{ view = v, buf, k = 2 }, effort = get_spec_text{ view = v, buf, k = 3 }, dir = get_spec_text{ view = v, buf, k = 4 }, group_dir = get_spec_text{ view = v, buf, k = 6 }, ..
+            model = get_spec_text{ view = v, buf, k = 2 }, effort = get_spec_text{ view = v, buf, k = 3 }, dir = get_spec_text{ view = v, buf, k = 4 }, group_dir = get_spec_text{ view = v, buf, k = 6 },
+            mcp = if get_spec_text{ view = v, buf, k = 7 }.len > 0 { agents::Mcp{ url = get_spec_text{ view = v, buf, k = 7 }, token = get_spec_text{ view = v, buf, k = 8 } } } else { null },
+            brief = get_spec_text{ view = v, buf, k = 9 }, ..
         }
         return try agents::make_link{ heap, start }
     }
@@ -561,10 +567,23 @@ namespace zultree2 {
     // The agents' starts and orders the app made (unit_agents.ctx), handed to the hub: each
     // start's Spec made now (its unit's folder as it is), then the orders, in the order they were
     // made.
-    fn give_agent_work { mut app: App, mut hub: sync::Guarded(AgentHub) } {
+    // Each start's agent gets a token of the zultree tools' (`tools`, the MCP server's hub), its
+    // unit its caller, where the server runs (app.mcp_url).
+    fn give_agent_work { mut app: App, mut hub: sync::Guarded(AgentHub), mut tools: sync::Guarded(mcp::Hub) } {
         if not has_agent_work{ app } { return }
         for unit in list::items{ list = app.agents.starts } {
-            let spec = make_agent_spec{ app = &app, unit } ifnull { continue }
+            let mut token: [mcp::TOKEN_LEN]u8 = [0; mcp::TOKEN_LEN]
+            let mut has_token = false
+            if app.mcp_url_len > 0 {
+                if let made = sync::with{ guarded = &tools, run = mcp::add_token{ caller = unit, _ } } iferr null {
+                    token = made
+                    has_token = true
+                }
+            }
+            let spec = make_agent_spec{ app = &app, unit, mcp_token = if has_token { token[..] } else { "" } } ifnull {
+                if has_token { sync::with{ guarded = &tools, run = mcp::remove_token{ caller = unit, _ } } }
+                continue
+            }
             _ = sync::with{ guarded = &hub, run = add_box{ unit, spec, _ } }
         }
         list::clear{ list = &app.agents.starts }
@@ -575,7 +594,7 @@ namespace zultree2 {
     }
 
     // Each running agent's events and state taken from the hub. Whether anything changed.
-    fn take_agent_results { mut app: App, mut hub: sync::Guarded(AgentHub) } -> bool {
+    fn take_agent_results { mut app: App, mut hub: sync::Guarded(AgentHub), mut tools: sync::Guarded(mcp::Hub) } -> bool {
         let before = app.changes
         let mut k: usize = 0
         while k < app.agents.all.len {
@@ -589,6 +608,8 @@ namespace zultree2 {
             if asked { continue }
             let got = sync::with{ guarded = &hub, run = take_box{ unit, models_version = a.models_version, events = &app.agents.taken, models = &a.models, default_model = &a.default_model, failure = &app.agents.failure, bounced = &app.agents.bounced, _ } }
             take_agent_box{ &app, unit, got }
+            // Its task ended: its token works no more.
+            if got.ended or not got.had { sync::with{ guarded = &tools, run = mcp::remove_token{ caller = unit, _ } } }
         }
         return app.changes != before
     }
