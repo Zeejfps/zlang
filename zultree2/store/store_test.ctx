@@ -1,0 +1,256 @@
+use std::{Fs, Mem, Test, fs, heap, list, test}
+
+namespace store_tests {
+    // A folder of the test's own beside this file, `name`, emptied of what a run before left.
+    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+        let dir = try store::join_path{ into, dir = test::dir{ &t }, name }
+        clean_dir{ &fs, dir }
+        try fs::make_dir{ &fs, path = dir }
+        return dir
+    }
+
+    // The test's folder and what the store writes in it gone.
+    fn clean_dir { mut fs: Fs, dir: []u8 } {
+        let mut pb: [4096]u8
+        for name in [store::STORE_FILE, store::STORE_NEW] {
+            let path = store::join_path{ into = pb[..], dir, name } iferr { return }
+            _ = fs::remove{ &fs, path } iferr {}
+            _ = fs::remove_dir{ &fs, path } iferr {}
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    fn write_file { mut fs: Fs, dir: []u8, text: []u8 } -> ! {
+        let mut pb: [4096]u8
+        let path = try store::join_path{ into = pb[..], dir, name = store::STORE_FILE }
+        _ = try fs::write_all{ &fs, path, bytes = text }
+    }
+
+    #test
+    fn saves_and_loads_back { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "round-trip.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let zlang = try store::add_repo{ &fs, store = &s, name = "zlang", path = "G:/Dev/zlang", now = 100 }
+        let kotor = try store::add_repo{ &fs, store = &s, name = "kotor", path = "G:/Dev/kotor", now = 200 }
+        try store::set_done_rule{ &fs, store = &s, repo = zlang, rule = "the PR is merged" }
+        try store::touch_repo{ &fs, store = &s, repo = kotor, now = 300 }
+        try store::rename_repo{ &fs, store = &s, repo = kotor, name = "KOTOR" }
+        let a = try store::add_unit{ &fs, store = &s, repo = zlang, parent = null, title = "Threading", base_branch = "main", now = 110 }
+        let b = try store::add_unit{ &fs, store = &s, repo = zlang, parent = a, title = "loan checker", base_branch = "main", now = 120 }
+        try store::set_description{ &fs, store = &s, unit = a, description = "general loans\nand \"quotes\"" }
+        try store::set_base_branch{ &fs, store = &s, unit = b, base_branch = "unit/threading" }
+        try store::rename_unit{ &fs, store = &s, unit = b, title = "the loan checker" }
+        try store::set_done{ &fs, store = &s, unit = b, done = true }
+        store::free{ store = &s }
+
+        let mut r = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &r }
+        let mut list_of = list::new(store::Repo){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &list_of }
+        try store::list_repos{ store = r, into = &list_of }
+        let repos = list::items{ list = list_of }
+        @require(&t, repos.len == 2)
+        @expect(&t, repos[0].id == zlang)
+        @expect(&t, repos[0].name == "zlang")
+        @expect(&t, repos[0].path == "G:/Dev/zlang")
+        @expect(&t, repos[0].done_rule == "the PR is merged")
+        @expect(&t, repos[0].active == 100)
+        @expect(&t, repos[1].name == "KOTOR")
+        @expect(&t, repos[1].done_rule == "")
+        @expect(&t, repos[1].active == 300)
+        let ua = store::find_unit{ store = r, unit = a } ifnull { return }
+        @expect(&t, ua.title == "Threading")
+        @expect(&t, ua.description == "general loans\nand \"quotes\"")
+        @expect(&t, ua.parent == null)
+        @expect(&t, ua.base_branch == "main")
+        @expect(&t, ua.done == false)
+        @expect(&t, ua.created == 110)
+        let ub = store::find_unit{ store = r, unit = b } ifnull { return }
+        @expect(&t, ub.title == "the loan checker")
+        @expect(&t, ub.parent == a)
+        @expect(&t, ub.repo == zlang)
+        @expect(&t, ub.base_branch == "unit/threading")
+        @expect(&t, ub.done == true)
+        @expect(&t, r.next_repo == 3 and r.next_unit == 3)
+        // Marked open again, and saved so.
+        try store::set_done{ &fs, store = &r, unit = b, done = false }
+        let again = store::find_unit{ store = r, unit = b } ifnull { return }
+        @expect(&t, again.done == false)
+    }
+
+    #test
+    fn a_missing_file_is_an_empty_store { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "missing.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &s }
+        @expect(&t, s.repos.len == 0)
+        @expect(&t, s.units.len == 0)
+        // A folder that isn't there yet is made at the first change.
+        let mut nb: [4096]u8
+        let inner = try store::join_path{ into = nb[..], dir, name = "inner" }
+        let mut n = try store::load{ &fs, &mem, heap = &h, dir = inner }
+        defer store::free{ store = &n }
+        _ = try store::add_repo{ &fs, store = &n, name = "zlang", path = "G:/Dev/zlang", now = 1 }
+        let mut fb: [4096]u8
+        let file = try store::join_path{ into = fb[..], dir = inner, name = store::STORE_FILE }
+        @expect(&t, fs::size{ &fs, path = file } is ok)
+        clean_dir{ &fs, dir = inner }
+    }
+
+    #test
+    fn a_file_that_cant_be_read_is_an_error { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "corrupt.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        try write_file{ &fs, dir, text = "{\"version\":1,\"next_repo\":" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is err)
+        try write_file{ &fs, dir, text = "" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is err)
+        try write_file{ &fs, dir, text = "{\"version\":1,\"next_repo\":1,\"next_unit\":1,\"repos\":[],\"units\":[]} x" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is err)
+        try write_file{ &fs, dir, text = "{\"version\":2,\"next_repo\":1,\"next_unit\":1,\"repos\":[],\"units\":[]}" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::newer_store{ version == 2 })
+        // A unit of no repo, a unit under one after it, an id given twice.
+        try write_file{ &fs, dir, text = "{\"version\":1,\"next_repo\":2,\"next_unit\":2,\"repos\":[],\"units\":[{\"id\":1,\"repo\":1,\"title\":\"a\",\"base_branch\":\"main\"}]}" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::bad_store)
+        try write_file{ &fs, dir, text = "{\"version\":1,\"next_repo\":2,\"next_unit\":3,\"repos\":[{\"id\":1,\"name\":\"z\",\"path\":\"/z\"}],\"units\":[{\"id\":1,\"repo\":1,\"parent\":2,\"title\":\"a\",\"base_branch\":\"main\"},{\"id\":2,\"repo\":1,\"title\":\"b\",\"base_branch\":\"main\"}]}" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::bad_store)
+        try write_file{ &fs, dir, text = "{\"version\":1,\"next_repo\":3,\"next_unit\":1,\"repos\":[{\"id\":1,\"name\":\"z\",\"path\":\"/z\"},{\"id\":1,\"name\":\"y\",\"path\":\"/y\"}],\"units\":[]}" }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is store::bad_store)
+        // A units.json that is a folder.
+        let mut pb: [4096]u8
+        let path = try store::join_path{ into = pb[..], dir, name = store::STORE_FILE }
+        try fs::remove{ &fs, path }
+        try fs::make_dir{ &fs, path }
+        @expect(&t, store::load{ &fs, &mem, heap = &h, dir } is err)
+    }
+
+    // A change whose file can't be written is undone.
+    #test
+    fn a_change_that_cant_be_saved_is_undone { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "unsaved.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &s }
+        let repo = try store::add_repo{ &fs, store = &s, name = "zlang", path = "/zlang", now = 1 }
+        let unit = try store::add_unit{ &fs, store = &s, repo, parent = null, title = "first", base_branch = "main", now = 1 }
+        // The file in writing can't be made: a folder is in its place.
+        let mut pb: [4096]u8
+        let temp = try store::join_path{ into = pb[..], dir, name = store::STORE_NEW }
+        try fs::make_dir{ &fs, path = temp }
+        @expect(&t, store::rename_unit{ &fs, store = &s, unit, title = "second" } is err)
+        @expect(&t, store::add_unit{ &fs, store = &s, repo, parent = null, title = "other", base_branch = "main", now = 2 } is err)
+        @expect(&t, store::delete_unit{ &fs, store = &s, unit } is err)
+        let u = store::find_unit{ store = s, unit } ifnull { return }
+        @expect(&t, u.title == "first")
+        @expect(&t, s.units.len == 1 and s.next_unit == 2)
+    }
+
+    #test
+    fn lists_a_tree_in_the_order_units_were_made { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "tree.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &s }
+        let z = try store::add_repo{ &fs, store = &s, name = "zlang", path = "/zlang", now = 1 }
+        let k = try store::add_repo{ &fs, store = &s, name = "kotor", path = "/kotor", now = 1 }
+        let a = try store::add_unit{ &fs, store = &s, repo = z, parent = null, title = "a", base_branch = "main", now = 1 }
+        let other = try store::add_unit{ &fs, store = &s, repo = k, parent = null, title = "kotor's", base_branch = "main", now = 1 }
+        let b = try store::add_unit{ &fs, store = &s, repo = z, parent = null, title = "b", base_branch = "main", now = 1 }
+        let a1 = try store::add_unit{ &fs, store = &s, repo = z, parent = a, title = "a1", base_branch = "main", now = 1 }
+        let b1 = try store::add_unit{ &fs, store = &s, repo = z, parent = b, title = "b1", base_branch = "main", now = 1 }
+        let a2 = try store::add_unit{ &fs, store = &s, repo = z, parent = a, title = "a2", base_branch = "main", now = 1 }
+        let a11 = try store::add_unit{ &fs, store = &s, repo = z, parent = a1, title = "a11", base_branch = "main", now = 1 }
+        // A parent of another repo is refused.
+        @expect(&t, store::add_unit{ &fs, store = &s, repo = z, parent = other, title = "x", base_branch = "main", now = 1 } is store::other_repo)
+        let mut rows = list::new(store::Row){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &rows }
+        try store::list_tree{ store = s, repo = z, &rows }
+        let got = list::items{ list = rows }
+        let want = [
+            store::Row{ unit = a, depth = 0 }, store::Row{ unit = a1, depth = 1 }, store::Row{ unit = a11, depth = 2 },
+            store::Row{ unit = a2, depth = 1 }, store::Row{ unit = b, depth = 0 }, store::Row{ unit = b1, depth = 1 },
+        ]
+        @require(&t, got.len == want.len)
+        for w at i in want { @expect(&t, got[i] == w) }
+        let mut kids = list::new(u64){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &kids }
+        try store::list_children{ store = s, repo = z, parent = a, into = &kids }
+        let ids: []u64 = list::items{ list = kids }
+        @expect(&t, ids == [a1, a2])
+        list::clear{ list = &kids }
+        try store::list_children{ store = s, repo = z, parent = null, into = &kids }
+        let top: []u64 = list::items{ list = kids }
+        @expect(&t, top == [a, b])
+    }
+
+    #test
+    fn deletes_a_unit_with_its_children { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "delete.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let z = try store::add_repo{ &fs, store = &s, name = "zlang", path = "/zlang", now = 1 }
+        let k = try store::add_repo{ &fs, store = &s, name = "kotor", path = "/kotor", now = 1 }
+        let a = try store::add_unit{ &fs, store = &s, repo = z, parent = null, title = "a", base_branch = "main", now = 1 }
+        let a1 = try store::add_unit{ &fs, store = &s, repo = z, parent = a, title = "a1", base_branch = "main", now = 1 }
+        let a2 = try store::add_unit{ &fs, store = &s, repo = z, parent = a, title = "a2", base_branch = "main", now = 1 }
+        let a11 = try store::add_unit{ &fs, store = &s, repo = z, parent = a1, title = "a11", base_branch = "main", now = 1 }
+        let kk = try store::add_unit{ &fs, store = &s, repo = k, parent = null, title = "k", base_branch = "main", now = 1 }
+        try store::delete_unit{ &fs, store = &s, unit = a1 }
+        @expect(&t, store::find_unit{ store = s, unit = a1 } == null)
+        @expect(&t, store::find_unit{ store = s, unit = a11 } == null)
+        @expect(&t, store::find_unit{ store = s, unit = a } != null)
+        @expect(&t, store::find_unit{ store = s, unit = a2 } != null)
+        @expect(&t, store::delete_unit{ &fs, store = &s, unit = a1 } is store::no_unit)
+        // An id is never used again, after a load too.
+        store::free{ store = &s }
+        let mut r = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &r }
+        @expect(&t, r.units.len == 3)
+        @expect(&t, store::find_unit{ store = r, unit = a11 } == null)
+        let next = try store::add_unit{ &fs, store = &r, repo = z, parent = null, title = "c", base_branch = "main", now = 1 }
+        @expect(&t, next == kk + 1)
+        // A repo removed takes its units.
+        try store::remove_repo{ &fs, store = &r, repo = z }
+        @expect(&t, store::find_repo{ store = r, repo = z } == null)
+        @expect(&t, r.units.len == 1)
+        @expect(&t, store::find_unit{ store = r, unit = kk } != null)
+    }
+
+    #test
+    fn counts_a_units_children_and_those_done { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "counts.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &s }
+        let z = try store::add_repo{ &fs, store = &s, name = "zlang", path = "/zlang", now = 1 }
+        let a = try store::add_unit{ &fs, store = &s, repo = z, parent = null, title = "a", base_branch = "main", now = 1 }
+        @expect(&t, store::count_children{ store = s, unit = a } == store::Counts{ children = 0, done = 0 })
+        let a1 = try store::add_unit{ &fs, store = &s, repo = z, parent = a, title = "a1", base_branch = "main", now = 1 }
+        let a2 = try store::add_unit{ &fs, store = &s, repo = z, parent = a, title = "a2", base_branch = "main", now = 1 }
+        _ = try store::add_unit{ &fs, store = &s, repo = z, parent = a, title = "a3", base_branch = "main", now = 1 }
+        // A grandchild counts for its own parent only.
+        let a11 = try store::add_unit{ &fs, store = &s, repo = z, parent = a1, title = "a11", base_branch = "main", now = 1 }
+        try store::set_done{ &fs, store = &s, unit = a2, done = true }
+        try store::set_done{ &fs, store = &s, unit = a11, done = true }
+        @expect(&t, store::count_children{ store = s, unit = a } == store::Counts{ children = 3, done = 1 })
+        @expect(&t, store::count_children{ store = s, unit = a1 } == store::Counts{ children = 1, done = 1 })
+        try store::set_done{ &fs, store = &s, unit = a1, done = true }
+        @expect(&t, store::count_children{ store = s, unit = a } == store::Counts{ children = 3, done = 2 })
+    }
+}

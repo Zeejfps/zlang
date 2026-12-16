@@ -1,0 +1,521 @@
+// zultree2's store (zultree2/PLAN.md, milestone 1, step 1): the repos and the units of work,
+// kept on disk. No UI.
+//
+// A repo is a name, a path (the absolute folder of a git repo), its done rule (a text, maybe
+// empty) and the time of its last activity (unix seconds, which callers set). A unit is a title,
+// a description, its repo, its parent (another unit of the repo, or none), its base branch,
+// whether it is done, and when it was made. Each has an id, one past the last of its kind, never
+// used again.
+//
+// Everything is kept in one file, `units.json`, in the folder the caller gives, written whole on
+// every change: to `units.json.new`, then renamed over the old. A change whose file can't be
+// written is undone, and its error returned. A missing file is an empty store; a file that is
+// there but can't be read (an error, JSON this can't take, ids that don't fit together, a later
+// version's) is an error, and nothing is read.
+//
+//   {"version":1,"next_repo":2,"next_unit":3,
+//    "repos":[{"id":1,"name":"zlang","path":"G:/Dev/zlang","done_rule":"","active":1765900000}],
+//    "units":[{"id":1,"repo":1,"title":"Threading","description":"","base_branch":"main",
+//              "done":false,"created":1765900000},
+//             {"id":2,"repo":1,"parent":1,"title":"loan checker",...}]}
+//
+// Units are kept in the order they were made, so a unit's parent always comes before it, and a
+// unit's children are in the order they were made.
+
+use std::{Fs, Mem, alloc, arena, fs, heap, json, list, map, mem, slice}
+
+namespace store {
+    const STORE_FILE: []u8 = "units.json"
+    const STORE_NEW: []u8 = "units.json.new"
+    const STORE_VERSION: u32 = 1
+
+    #json_gen::codec
+    struct SavedStore { version: u32, next_repo: u64, next_unit: u64, repos: []SavedRepo, units: []SavedUnit }
+
+    #json_gen::codec
+    struct SavedRepo { id: u64, name: []u8, path: []u8, done_rule: []u8 = "", active: u64 = 0 }
+
+    #json_gen::codec
+    struct SavedUnit { id: u64, repo: u64, parent: ?u64, title: []u8, description: []u8 = "", base_branch: []u8, done: bool = false, created: u64 = 0 }
+
+    // A repo, as callers see it. Its texts are the store's: they last until the next change.
+    struct Repo { id: u64, name: []u8, path: []u8, done_rule: []u8, active: u64 }
+
+    // A unit of work, as callers see it, its texts as a repo's.
+    struct Unit {
+        id: u64, repo: u64, parent: ?u64,
+        title: []u8, description: []u8, base_branch: []u8,
+        done: bool, created: u64,
+    }
+
+    // A repo and a unit as the store holds them: their texts in the store's heap, and whether
+    // they are going (a change being written that takes them out).
+    struct RepoRecord { id: u64, name: []mut u8, path: []mut u8, done_rule: []mut u8, active: u64, gone: bool = false }
+
+    struct UnitRecord {
+        id: u64, repo: u64, parent: ?u64,
+        title: []mut u8, description: []mut u8, base_branch: []mut u8,
+        done: bool, created: u64, gone: bool = false,
+    }
+
+    // A row of a repo's tree: a unit and how deep it is (0: a unit at the top).
+    struct Row { unit: u64, depth: u32 }
+
+    // How many children a unit has, and how many of them are done.
+    struct Counts { children: usize, done: usize }
+
+    // The store: its folder, its repos and units (in the order they were made, gone ones only
+    // while a change is being written), and the next id of each kind. Its memory is `heap`'s.
+    struct Store {
+        heap: *mut heap::Heap,
+        dir: []mut u8,
+        repos: list::List(RepoRecord, heap::Heap),
+        units: list::List(UnitRecord, heap::Heap),
+        next_repo: u64,
+        next_unit: u64,
+    }
+
+    error no_repo{ repo: u64 }
+    error no_unit{ unit: u64 }
+    error empty_text{ what: []u8 }             // a repo's name or path, or a unit's title, empty
+    error repo_exists{ repo: u64 }             // a repo of that path is in the store already
+    error other_repo{ unit: u64, repo: u64 }   // a parent that is a unit of another repo
+    error newer_store{ version: u32 }          // a file of a later version
+    error bad_store{ why: []u8 }               // a file whose ids don't fit together
+
+    // ---- loading
+
+    // The store in folder `dir` (absolute), its memory from `heap`: empty where there is no
+    // units.json; an error where there is one that can't be read whole.
+    fn load { mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, dir: []u8 } -> !Store {
+        let mut s = Store{
+            heap, dir = try copy_text{ heap, text = dir },
+            repos = list::new(RepoRecord){ realloc = heap::alloc, heap },
+            units = list::new(UnitRecord){ realloc = heap::alloc, heap },
+            next_repo = 1, next_unit = 1,
+        }
+        read_file{ &fs, &mem, store = &s } iferr err{ error } {
+            free{ store = &s }
+            return error
+        }
+        return s
+    }
+
+    fn read_file { mut fs: Fs, mut mem: Mem, mut store: Store } -> ! {
+        let mut pb: [4096]u8
+        let path = try join_path{ into = pb[..], dir = store.dir, name = STORE_FILE }
+        let mut h = heap::new{ &mem }
+        let text = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = text, count = 0 }
+        let pages = mem::reserve{ &mem, size = 4 * text.len + 65536 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut reader = json::Reader{ input = text, .. }
+        let saved = try read_saved_store{ &reader, heap = &scratch, realloc = arena::alloc }
+        if not (try json::read_token{ &reader } is end) { return bad_store{ why = "more after the store's object" } }
+        if saved.version > STORE_VERSION { return newer_store{ version = saved.version } }
+        // Ids that don't fit together: a repo or unit given twice, or at or past the next id, a
+        // unit of no repo, or under a unit not before it or of another repo.
+        let mut repos = map::make(u64, bool){ realloc = arena::alloc, heap = &scratch }
+        for r in saved.repos {
+            if r.id == 0 or r.id >= saved.next_repo { return bad_store{ why = "a repo's id is past the next" } }
+            if map::has{ m = repos, key = r.id } { return bad_store{ why = "two repos of one id" } }
+            try map::put{ m = &repos, key = r.id, value = true }
+        }
+        let mut units = map::make(u64, u64){ realloc = arena::alloc, heap = &scratch }
+        for u in saved.units {
+            if u.id == 0 or u.id >= saved.next_unit { return bad_store{ why = "a unit's id is past the next" } }
+            if map::has{ m = units, key = u.id } { return bad_store{ why = "two units of one id" } }
+            if not map::has{ m = repos, key = u.repo } { return bad_store{ why = "a unit of no repo" } }
+            if u.parent != null {
+                let parent_repo = map::get{ m = units, key = u.parent } ifnull { return bad_store{ why = "a unit under none before it" } }
+                if parent_repo != u.repo { return bad_store{ why = "a unit under another repo's" } }
+            }
+            try map::put{ m = &units, key = u.id, value = u.repo }
+        }
+        try list::reserve{ list = &store.repos, extra = saved.repos.len }
+        try list::reserve{ list = &store.units, extra = saved.units.len }
+        for r in saved.repos {
+            let repo = RepoRecord{ id = r.id, name = no_text{}, path = no_text{}, done_rule = no_text{}, active = r.active, .. }
+            try list::push{ list = &store.repos, item = repo }
+            let at = list::at{ list = store.repos, i = store.repos.len - 1 }
+            at.name = try copy_text{ heap = store.heap, text = r.name }
+            at.path = try copy_text{ heap = store.heap, text = r.path }
+            at.done_rule = try copy_text{ heap = store.heap, text = r.done_rule }
+        }
+        for u in saved.units {
+            let unit = UnitRecord{ id = u.id, repo = u.repo, parent = u.parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, done = u.done, created = u.created, .. }
+            try list::push{ list = &store.units, item = unit }
+            let at = list::at{ list = store.units, i = store.units.len - 1 }
+            at.title = try copy_text{ heap = store.heap, text = u.title }
+            at.description = try copy_text{ heap = store.heap, text = u.description }
+            at.base_branch = try copy_text{ heap = store.heap, text = u.base_branch }
+        }
+        store.next_repo = saved.next_repo
+        store.next_unit = saved.next_unit
+    }
+
+    // Everything the store holds given back to its heap.
+    fn free { mut store: Store } {
+        for r in list::items{ list = store.repos } { free_repo{ heap = store.heap, repo = r } }
+        for u in list::items{ list = store.units } { free_unit{ heap = store.heap, unit = u } }
+        list::free{ list = &store.repos }
+        list::free{ list = &store.units }
+        free_text{ heap = store.heap, text = store.dir }
+        store.dir = no_text{}
+    }
+
+    // ---- reading
+
+    // The repos, in the order they were added, into `into`.
+    fn list_repos(S) { store: Store, mut into: list::List(Repo, S) } -> ! {
+        for r in list::items{ list = store.repos } {
+            if r.gone { continue }
+            try list::push{ list = &into, item = see_repo{ r } }
+        }
+    }
+
+    fn find_repo { store: Store, repo: u64 } -> ?Repo from store {
+        let i = find_repo_at{ store, repo } ifnull { return null }
+        return see_repo{ r = list::items{ list = store.repos }[i] }
+    }
+
+    fn find_unit { store: Store, unit: u64 } -> ?Unit from store {
+        let i = find_unit_at{ store, unit } ifnull { return null }
+        let u = list::items{ list = store.units }[i]
+        return Unit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, done = u.done, created = u.created }
+    }
+
+    fn see_repo { r: RepoRecord } -> Repo from r {
+        return Repo{ id = r.id, name = r.name, path = r.path, done_rule = r.done_rule, active = r.active }
+    }
+
+    // The children of `parent` in `repo` (null: the units at the top), in the order they were
+    // made, into `into`.
+    fn list_children(S) { store: Store, repo: u64, parent: ?u64, mut into: list::List(u64, S) } -> ! {
+        for u in list::items{ list = store.units } {
+            if u.gone or u.repo != repo or u.parent != parent { continue }
+            try list::push{ list = &into, item = u.id }
+        }
+    }
+
+    // `repo`'s tree, a row each unit, into `rows`: each unit, then its children under it, in the
+    // order they were made.
+    fn list_tree(S) { store: Store, repo: u64, mut rows: list::List(Row, S) } -> ! {
+        try push_rows{ store, repo, parent = null, depth = 0, &rows }
+    }
+
+    fn push_rows(S) { store: Store, repo: u64, parent: ?u64, depth: u32, mut rows: list::List(Row, S) } -> ! {
+        for u in list::items{ list = store.units } {
+            if u.gone or u.repo != repo or u.parent != parent { continue }
+            try list::push{ list = &rows, item = Row{ unit = u.id, depth } }
+            try push_rows{ store, repo, parent = u.id, depth = depth + 1, &rows }
+        }
+    }
+
+    // How many children `unit` has (its own, not theirs), and how many of them are done.
+    fn count_children { store: Store, unit: u64 } -> Counts {
+        let mut c = Counts{ children = 0, done = 0 }
+        for u in list::items{ list = store.units } {
+            if u.gone or u.parent != unit { continue }
+            c.children = c.children + 1
+            if u.done { c.done = c.done + 1 }
+        }
+        return c
+    }
+
+    // ---- repos
+
+    // A new repo, its activity `now`: its id. A path another repo has is repo_exists.
+    fn add_repo { mut fs: Fs, mut store: Store, name: []u8, path: []u8, now: u64 } -> !u64 {
+        if name.len == 0 { return empty_text{ what = "name" } }
+        if path.len == 0 { return empty_text{ what = "path" } }
+        for r in list::items{ list = store.repos } { if r.path == path { return repo_exists{ repo = r.id } } }
+        let mut repo = RepoRecord{ id = store.next_repo, name = no_text{}, path = no_text{}, done_rule = no_text{}, active = now, .. }
+        repo.name = try copy_text{ heap = store.heap, text = name }
+        repo.path = copy_text{ heap = store.heap, text = path } iferr err{ error } {
+            free_repo{ heap = store.heap, repo }
+            return error
+        }
+        list::push{ list = &store.repos, item = repo } iferr err{ error } {
+            free_repo{ heap = store.heap, repo }
+            return error
+        }
+        store.next_repo = store.next_repo + 1
+        save{ &fs, store } iferr err{ error } {
+            store.next_repo = store.next_repo - 1
+            _ = list::pop{ list = &store.repos }
+            free_repo{ heap = store.heap, repo }
+            return error
+        }
+        return repo.id
+    }
+
+    fn rename_repo { mut fs: Fs, mut store: Store, repo: u64, name: []u8 } -> ! {
+        if name.len == 0 { return empty_text{ what = "name" } }
+        let i = find_repo_at{ store, repo } ifnull { return no_repo{ repo } }
+        let fresh = try copy_text{ heap = store.heap, text = name }
+        let items = list::items{ list = store.repos }
+        let old = items[i].name
+        items[i].name = fresh
+        return keep_text{ &fs, &store, old, fresh, place = &items[i].name }
+    }
+
+    // The repo's done rule (empty: none).
+    fn set_done_rule { mut fs: Fs, mut store: Store, repo: u64, rule: []u8 } -> ! {
+        let i = find_repo_at{ store, repo } ifnull { return no_repo{ repo } }
+        let fresh = try copy_text{ heap = store.heap, text = rule }
+        let items = list::items{ list = store.repos }
+        let old = items[i].done_rule
+        items[i].done_rule = fresh
+        return keep_text{ &fs, &store, old, fresh, place = &items[i].done_rule }
+    }
+
+    // The repo's last activity, `now`.
+    fn touch_repo { mut fs: Fs, mut store: Store, repo: u64, now: u64 } -> ! {
+        let i = find_repo_at{ store, repo } ifnull { return no_repo{ repo } }
+        let items = list::items{ list = store.repos }
+        let old = items[i].active
+        items[i].active = now
+        save{ &fs, store } iferr err{ error } {
+            items[i].active = old
+            return error
+        }
+    }
+
+    // The repo gone from the store, and its units with it.
+    fn remove_repo { mut fs: Fs, mut store: Store, repo: u64 } -> ! {
+        let i = find_repo_at{ store, repo } ifnull { return no_repo{ repo } }
+        list::items{ list = store.repos }[i].gone = true
+        for &u in list::items{ list = store.units } { if u.repo == repo { u.gone = true } }
+        save{ &fs, store } iferr err{ error } {
+            list::items{ list = store.repos }[i].gone = false
+            for &u in list::items{ list = store.units } { u.gone = false }
+            return error
+        }
+        drop_gone{ &store }
+    }
+
+    // ---- units
+
+    // A new unit of `repo`, under `parent` (null: at the top; else a unit of the same repo), with
+    // no description, made `now`: its id.
+    fn add_unit { mut fs: Fs, mut store: Store, repo: u64, parent: ?u64, title: []u8, base_branch: []u8, now: u64 } -> !u64 {
+        if title.len == 0 { return empty_text{ what = "title" } }
+        if find_repo_at{ store, repo } == null { return no_repo{ repo } }
+        if parent != null {
+            let p = find_unit{ store, unit = parent } ifnull { return no_unit{ unit = parent } }
+            if p.repo != repo { return other_repo{ unit = parent, repo = p.repo } }
+        }
+        let mut unit = UnitRecord{ id = store.next_unit, repo, parent, title = no_text{}, description = no_text{}, base_branch = no_text{}, done = false, created = now, .. }
+        unit.title = try copy_text{ heap = store.heap, text = title }
+        unit.base_branch = copy_text{ heap = store.heap, text = base_branch } iferr err{ error } {
+            free_unit{ heap = store.heap, unit }
+            return error
+        }
+        list::push{ list = &store.units, item = unit } iferr err{ error } {
+            free_unit{ heap = store.heap, unit }
+            return error
+        }
+        store.next_unit = store.next_unit + 1
+        save{ &fs, store } iferr err{ error } {
+            store.next_unit = store.next_unit - 1
+            _ = list::pop{ list = &store.units }
+            free_unit{ heap = store.heap, unit }
+            return error
+        }
+        return unit.id
+    }
+
+    fn rename_unit { mut fs: Fs, mut store: Store, unit: u64, title: []u8 } -> ! {
+        if title.len == 0 { return empty_text{ what = "title" } }
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let fresh = try copy_text{ heap = store.heap, text = title }
+        let items = list::items{ list = store.units }
+        let old = items[i].title
+        items[i].title = fresh
+        return keep_text{ &fs, &store, old, fresh, place = &items[i].title }
+    }
+
+    fn set_description { mut fs: Fs, mut store: Store, unit: u64, description: []u8 } -> ! {
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let fresh = try copy_text{ heap = store.heap, text = description }
+        let items = list::items{ list = store.units }
+        let old = items[i].description
+        items[i].description = fresh
+        return keep_text{ &fs, &store, old, fresh, place = &items[i].description }
+    }
+
+    fn set_base_branch { mut fs: Fs, mut store: Store, unit: u64, base_branch: []u8 } -> ! {
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let fresh = try copy_text{ heap = store.heap, text = base_branch }
+        let items = list::items{ list = store.units }
+        let old = items[i].base_branch
+        items[i].base_branch = fresh
+        return keep_text{ &fs, &store, old, fresh, place = &items[i].base_branch }
+    }
+
+    // The unit marked done (true) or open (false). Its children are as they were.
+    fn set_done { mut fs: Fs, mut store: Store, unit: u64, done: bool } -> ! {
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let items = list::items{ list = store.units }
+        let old = items[i].done
+        if old == done { return }
+        items[i].done = done
+        save{ &fs, store } iferr err{ error } {
+            items[i].done = old
+            return error
+        }
+    }
+
+    // The unit gone from the store, and its children, and theirs: callers ask the user first.
+    fn delete_unit { mut fs: Fs, mut store: Store, unit: u64 } -> ! {
+        let i = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let items = list::items{ list = store.units }
+        items[i].gone = true
+        // A parent comes before its children, so one pass finds them all.
+        for k in i + 1..items.len {
+            let p = items[k].parent ifnull { continue }
+            for j in i..k {
+                if items[j].id == p {
+                    items[k].gone = items[j].gone
+                    break
+                }
+            }
+        }
+        save{ &fs, store } iferr err{ error } {
+            for &u in items { u.gone = false }
+            return error
+        }
+        drop_gone{ &store }
+    }
+
+    // ---- inside
+
+    // Where the repo is in the list, if it is there and not gone.
+    fn find_repo_at { store: Store, repo: u64 } -> ?usize {
+        for r at i in list::items{ list = store.repos } { if r.id == repo and not r.gone { return i } }
+        return null
+    }
+
+    fn find_unit_at { store: Store, unit: u64 } -> ?usize {
+        for u at i in list::items{ list = store.units } { if u.id == unit and not u.gone { return i } }
+        return null
+    }
+
+    // A text changed in `place` (from `old` to `fresh`) written: `old` freed, or, where it
+    // can't be written, put back and `fresh` freed.
+    fn keep_text { mut fs: Fs, mut store: Store, old: []mut u8, fresh: []mut u8, mut place: []mut u8 } -> ! {
+        save{ &fs, store } iferr err{ error } {
+            place = old
+            free_text{ heap = store.heap, text = fresh }
+            return error
+        }
+        free_text{ heap = store.heap, text = old }
+    }
+
+    // The repos and units marked gone taken out of the lists, and their texts freed.
+    fn drop_gone { mut store: Store } {
+        let repos = list::items{ list = store.repos }
+        let mut n: usize = 0
+        for r in repos {
+            if r.gone {
+                free_repo{ heap = store.heap, repo = r }
+                continue
+            }
+            repos[n] = r
+            n = n + 1
+        }
+        store.repos.len = n
+        let units = list::items{ list = store.units }
+        n = 0
+        for u in units {
+            if u.gone {
+                free_unit{ heap = store.heap, unit = u }
+                continue
+            }
+            units[n] = u
+            n = n + 1
+        }
+        store.units.len = n
+    }
+
+    // The store as it is (gone ones left out) written to units.json: whole to units.json.new,
+    // then renamed over the old. The folder is made if it isn't there (its parents are not).
+    fn save { mut fs: Fs, store: Store } -> ! {
+        let repos = list::items{ list = store.repos }
+        let units = list::items{ list = store.units }
+        let saved_repos = try alloc::make(SavedRepo, heap::Heap){ realloc = heap::alloc, heap = store.heap, count = repos.len }
+        defer _ = alloc::resize(SavedRepo, heap::Heap){ realloc = heap::alloc, heap = store.heap, mem = saved_repos, count = 0 } iferr {}
+        let saved_units = try alloc::make(SavedUnit, heap::Heap){ realloc = heap::alloc, heap = store.heap, count = units.len }
+        defer _ = alloc::resize(SavedUnit, heap::Heap){ realloc = heap::alloc, heap = store.heap, mem = saved_units, count = 0 } iferr {}
+        let mut nr: usize = 0
+        for r in repos {
+            if r.gone { continue }
+            saved_repos[nr] = SavedRepo{ id = r.id, name = r.name, path = r.path, done_rule = r.done_rule, active = r.active }
+            nr = nr + 1
+        }
+        let mut nu: usize = 0
+        for u in units {
+            if u.gone { continue }
+            saved_units[nu] = SavedUnit{ id = u.id, repo = u.repo, parent = u.parent, title = u.title, description = u.description, base_branch = u.base_branch, done = u.done, created = u.created }
+            nu = nu + 1
+        }
+        let value = SavedStore{ version = STORE_VERSION, next_repo = store.next_repo, next_unit = store.next_unit, repos = saved_repos[..nr], units = saved_units[..nu] }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = store.heap }
+        defer json::free{ &writer }
+        try write_saved_store{ &writer, value }
+        fs::make_dir{ &fs, path = store.dir } iferr err{ error } { if not (error is fs::exists) { return error } }
+        let mut a: [4096]u8
+        let mut b: [4096]u8
+        let temp = try join_path{ into = a[..], dir = store.dir, name = STORE_NEW }
+        let path = try join_path{ into = b[..], dir = store.dir, name = STORE_FILE }
+        _ = try fs::write_all{ &fs, path = temp, bytes = json::view{ writer } }
+        fs::rename{ &fs, from = temp, to = path } iferr err{ error } {
+            _ = fs::remove{ &fs, path = temp } iferr {}
+            return error
+        }
+    }
+
+    error path_too_long
+
+    // `dir` and `name` joined with a `/`, into `into`.
+    fn join_path { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+        let n = dir.len + 1 + name.len
+        if n > into.len { return path_too_long }
+        slice::copy(u8){ dst = into[..dir.len], src = dir }
+        into[dir.len] = '/'
+        slice::copy(u8){ dst = into[dir.len + 1..n], src = name }
+        return into[..n]
+    }
+
+    fn no_text {} -> []mut u8 { return slice::empty(u8){} }
+
+    // `text` copied into `heap`'s memory.
+    fn copy_text { heap: *mut heap::Heap, text: []u8 } -> ![]mut u8 {
+        if text.len == 0 { return no_text{} }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    fn free_text { heap: *mut heap::Heap, text: []mut u8 } {
+        if text.len == 0 { return }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = text, count = 0 } iferr {}
+    }
+
+    fn free_repo { heap: *mut heap::Heap, repo: RepoRecord } {
+        free_text{ heap, text = repo.name }
+        free_text{ heap, text = repo.path }
+        free_text{ heap, text = repo.done_rule }
+    }
+
+    fn free_unit { heap: *mut heap::Heap, unit: UnitRecord } {
+        free_text{ heap, text = unit.title }
+        free_text{ heap, text = unit.description }
+        free_text{ heap, text = unit.base_branch }
+    }
+}
