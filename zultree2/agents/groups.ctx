@@ -18,7 +18,8 @@ namespace groups {
     const PATH_MOST: usize = 4200
 
     // Checks that a group can be recorded in `dir` before a process starts: makes the folder,
-    // writes a file `probe-NAME` there and removes it. Nothing for an empty `dir`.
+    // writes a file `probe-NAME` there and removes it. NAME is the agent's own (agents::Start's
+    // `id`), so agents starting at once don't collide. Nothing for an empty `dir`.
     fn check { mut fs: Fs, dir: []u8, name: []u8 } -> ! {
         if dir.len == 0 { return }
         try make_dirs{ &fs, dir }

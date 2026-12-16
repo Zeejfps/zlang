@@ -305,7 +305,7 @@ namespace approval_tests {
     fn the_link_never_allows_what_it_shouldnt { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let program: [1][]u8 = ["unused"]
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agents::Start{ kind = agents::Kind::claude, program = program[..], cwd = "/w", mode = agents::Mode::ask, .. } } }
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agents::Start{ kind = agents::Kind::claude, id = "test", program = program[..], cwd = "/w", mode = agents::Mode::ask, .. } } }
         defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
         let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }

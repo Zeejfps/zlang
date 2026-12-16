@@ -18,8 +18,9 @@
 // - run_process starts the process and watches it: it waits for the process to end, and kills
 //   it and everything it started (its process group) when a Stop's turn hasn't ended `stop_ns`
 //   after the Stop came, when its output ended `stop_ns` ago and it still runs, when it was
-//   closed `stop_ns` ago and still runs, when it is killed, or at once when it can't go on (Codex
-//   couldn't open its thread; its input can't be written). It closes a process that has had
+//   closed `stop_ns` ago and still runs, when the agent was closed twice `stop_ns` ago and it
+//   still runs (whether or not a turn ever started), when it is killed, or at once when it can't
+//   go on (Codex couldn't open its thread; its input can't be written). It closes a process that has had
 //   nothing to do for `idle_ns`, and one whose agent is closed once no turn of its runs or was
 //   asked: its input is closed, which ends Claude and Codex alike, once the writing task has
 //   ended.
@@ -90,12 +91,14 @@ namespace agents {
     error not_running                       // no turn runs: nothing to stop
     error bad_mode                          // a mode that is none of the four
     error too_long                          // a text past the room it is written into
+    error agent_closed                      // the agent was closed (or killed): it takes no more messages
 
     // The zultree tools an agent is given: the MCP server's address, and the token its process
     // calls them with.
     struct Mcp { url: []u8, token: []u8 }
 
-    // What an agent is run as. `program`: the command that runs it, its program and then any
+    // What an agent is run as. `id`: the agent's name, unique among the app's agents (a file
+    // name's characters), which names its probe file in `group_dir` (groups::check). `program`: the command that runs it, its program and then any
     // arguments that come before the run's (a test's fakeagent takes its recording so); `args`:
     // arguments after the run's. `cwd`: where it works. `model` and `effort`: empty for the
     // program's own. `session`: the session it resumes (empty for a new one). `item`, `turn` and
@@ -107,6 +110,7 @@ namespace agents {
     // long a process with nothing to do stays (`idle_ns`).
     struct Start {
         kind: Kind,
+        id: []u8,
         program: [][]u8,
         cwd: []u8,
         mode: Mode,
@@ -142,7 +146,9 @@ namespace agents {
     // approvals waiting and its rules (approval.ctx), your messages waiting for it (`inbox`,
     // oldest first), whether its next message is told its session was lost (`lost_note`, until a
     // turn starts), and what happened to it (`activity`: its events and its input written; an idle
-    // time starts again at each). The events not yet taken (`events`, JSON lines), the models the
+    // time starts again at each). The events not yet taken (`events`, JSON lines), whether any
+    // was recorded since the run last called `wake` (`unwoken`: the app's own calls record events
+    // too, and the run wakes for them), the models the
     // agent named (`models`, agents::Models' JSON; `models_version` counts them) and Claude's own
     // model (`default_model`). Whether it is closed (`ending`) or to be killed (`kill`), and whether
     // its run has ended (`ended`).
@@ -169,6 +175,7 @@ namespace agents {
         heap: *mut heap::Heap,
         windows: bool = false,
         kind: Kind,
+        id: []mut u8,
         program: list::List([]mut u8, heap::Heap),
         args: list::List([]mut u8, heap::Heap),
         env: list::List([]mut u8, heap::Heap),
@@ -196,6 +203,7 @@ namespace agents {
         lost_note: bool = false,
         activity: u64 = 0,
         events: list::List(u8, heap::Heap),
+        unwoken: bool = false,
         models: list::List(u8, heap::Heap),
         models_version: u64 = 0,
         default_model: list::List(u8, heap::Heap),
@@ -254,6 +262,7 @@ namespace agents {
     fn make_link { heap: *mut heap::Heap, start: Start } -> !Link {
         let mut value = Link{
             heap, kind = start.kind,
+            id = try copy_bytes{ heap, bytes = start.id },
             program = list::new([]mut u8){ realloc = heap::alloc, heap },
             args = list::new([]mut u8){ realloc = heap::alloc, heap },
             env = list::new([]mut u8){ realloc = heap::alloc, heap },
@@ -309,7 +318,7 @@ namespace agents {
         list::free{ list = &value.outbox }
         list::free{ list = &value.requests }
         list::free{ list = &value.sent }
-        let owned: [8][]mut u8 = [value.cwd, value.model, value.effort, value.mcp_url, value.mcp_token, value.brief, value.dir, value.group_dir]
+        let owned: [9][]mut u8 = [value.id, value.cwd, value.model, value.effort, value.mcp_url, value.mcp_token, value.brief, value.dir, value.group_dir]
         for b in owned { free_bytes{ heap, bytes = b } }
         for &p in list::items{ list = value.approvals } { approval::free_pending{ &p } }
         list::free{ list = &value.approvals }
@@ -380,12 +389,14 @@ namespace agents {
         for c in line { try list::push{ list = &value.events, item = c } }
         try note{ &value, event, live = true }
         value.activity = value.activity +% 1
+        value.unwoken = true
     }
 
     // What the link keeps of an event: the session (cleared when it couldn't be resumed, which
     // the next message is told of), the last item, turn and approval numbers, the mode, the
     // approvals waiting and the rules allowing for this agent made (approval.ctx); and, of one
-    // this run made (`live`), whether a turn runs.
+    // this run made (`live`), whether a turn runs. A turn that started, replayed or live, told the
+    // agent of a session lost: the next message isn't told again.
     fn note { mut value: Link, event: Event, live: bool } -> ! {
         match event {
             session{ id } => { try set_bytes{ list = &value.session, bytes = id } }
@@ -396,11 +407,11 @@ namespace agents {
             }
             turn_started{ turn } => {
                 value.turn = @max(value.turn, turn)
+                value.lost_note = false
                 if live {
                     value.busy = true
                     value.turn = turn
                     value.asked = false
-                    value.lost_note = false
                 }
             }
             turn_ended{ turn } => {
@@ -454,8 +465,9 @@ namespace agents {
     // ---- what the app asks
 
     // Your message: its `user_text` event, and it waits for the agent (a process starts for it,
-    // if none runs).
+    // if none runs). agent_closed once the agent is closed or killed: it would never run.
     fn send { mut value: Link, text: []u8, time: u64 } -> ! {
+        if value.ending or value.ended { return agent_closed }
         try list::reserve{ list = &value.inbox, extra = 1 }
         let copy = try copy_bytes{ heap = value.heap, bytes = text }
         try record{ &value, time, event = Event::user_text{ text } }
@@ -511,7 +523,8 @@ namespace agents {
     fn set_windows { mut value: Link, windows: bool } { value.windows = windows }
 
     // Runs the agent until it is closed and no process runs, or the task is cancelled (the
-    // header). `wake` is called when events came.
+    // header). `wake` is called when events came, the app's own calls' too (send, set_mode, ...):
+    // at once while no process runs, else at the watching task's next look.
     fn run { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{} } -> ! {
         let windows = proc::os{ &proc } == std::Os::windows
         sync::with{ guarded = &shared, run = set_windows{ windows, _ } }
@@ -525,9 +538,10 @@ namespace agents {
         wake{}
         while true {
             let time = read_time{ &clock }
-            let go = try sync::when{ &threads, guarded = &shared, ready = has_work{ _ }, run = claim{ time, _ } }
+            let claimed = try sync::when{ &threads, guarded = &shared, ready = has_work{ _ }, run = claim{ time, _ } }
             wake{}
-            if not go { return }
+            if claimed == Claimed::end { return }
+            if claimed == Claimed::events { continue }
             let wait = try run_one{ &threads, &proc, &fs, &mem, &clock, &shared, wake }
             wake{}
             if wait > 0 { thread::sleep{ &threads, nanoseconds = wait } }
@@ -544,12 +558,18 @@ namespace agents {
     }
 
     fn has_work { value: Link } -> bool {
-        return value.ending or value.inbox.len > 0
+        return value.ending or value.inbox.len > 0 or value.unwoken
     }
 
-    // A process is to start: its link as a new process has it. False where the agent is closed:
-    // your messages still waiting won't run, and an `error` says so.
-    fn claim { mut value: Link, time: u64 } -> !bool {
+    // What the run does after a claim: end, wake for events alone, or start a process.
+    enum Claimed: u8 { end, events, start }
+
+    // The run's next step, decided under one lock (the caller wakes after it): where the agent is
+    // closed, its run ends (`ended` at once, so no message is taken after: your messages still
+    // waiting won't run, and an `error` says so); where no message waits, only events came;
+    // otherwise a process is to start, its link as a new process has it.
+    fn claim { mut value: Link, time: u64 } -> !Claimed {
+        value.unwoken = false
         if value.ending {
             if value.inbox.len > 0 {
                 let mut buf: [256]u8
@@ -557,8 +577,10 @@ namespace agents {
                 try record{ &value, time, event = Event::error{ text } }
                 free_texts{ heap = value.heap, list = &value.inbox }
             }
-            return false
+            mark_ended{ &value }
+            return Claimed::end
         }
+        if value.inbox.len == 0 { return Claimed::events }
         clear_link{ &value }
         value.proc_mode = value.mode
         value.mode_wanted = value.mode
@@ -571,7 +593,7 @@ namespace agents {
                 try list::push{ list = &value.requests, item = try copy_bytes{ heap = value.heap, bytes = id } }
             }
         }
-        return true
+        return Claimed::start
     }
 
     // A link as a process that hasn't started has it.
@@ -673,11 +695,12 @@ namespace agents {
 
     // What a process starts from, copied out of the link into memory of its own, from std's heap
     // (free_launch): the agent's program, its command line's arguments and its variables, where it
-    // works, its mode, model, effort, session and last numbers, its brief and folders, the zultree
+    // works, its mode, model, effort, session and last numbers, its id, its brief and folders, the zultree
     // tools, and the agent's last turn when it started (`begun`). `closing` where it is to end
     // before it starts.
     struct Launch {
         kind: Kind,
+        id: []mut u8,
         program: []mut []mut u8,
         args: []mut []mut u8,
         env: []mut []mut u8,
@@ -700,6 +723,7 @@ namespace agents {
 
     fn read_launch { mut value: Link, mut mem: Mem } -> !Launch {
         let mut heap = heap::new{ &mem }
+        let id = try copy_bytes{ heap = &heap, bytes = value.id }
         let program = try copy_texts{ &heap, texts = list::items{ list = value.program } }
         let args = try copy_texts{ &heap, texts = list::items{ list = value.args } }
         let env = try copy_texts{ &heap, texts = list::items{ list = value.env } }
@@ -713,7 +737,7 @@ namespace agents {
         let mcp_url = try copy_bytes{ heap = &heap, bytes = value.mcp_url }
         let mcp_token = try copy_bytes{ heap = &heap, bytes = value.mcp_token }
         let launch = Launch{
-            kind = value.kind, program, args, env, cwd, model, effort, session, mode = value.mode, item = value.item, turn = value.turn,
+            kind = value.kind, id, program, args, env, cwd, model, effort, session, mode = value.mode, item = value.item, turn = value.turn,
             brief, dir, group_dir, mcp_url, mcp_token, has_mcp = value.has_mcp, begun = value.turn, closing = value.closing or value.ending,
         }
         // The process starts in the mode the launch says: what the link says it runs in is that
@@ -739,7 +763,7 @@ namespace agents {
         free_texts_of{ heap, texts = launch.program }
         free_texts_of{ heap, texts = launch.args }
         free_texts_of{ heap, texts = launch.env }
-        let owned: [9][]mut u8 = [launch.cwd, launch.model, launch.effort, launch.session, launch.brief, launch.dir, launch.group_dir, launch.mcp_url, launch.mcp_token]
+        let owned: [10][]mut u8 = [launch.id, launch.cwd, launch.model, launch.effort, launch.session, launch.brief, launch.dir, launch.group_dir, launch.mcp_url, launch.mcp_token]
         for b in owned { free_bytes{ heap, bytes = b } }
     }
 
@@ -785,8 +809,10 @@ namespace agents {
     // a process whose output has ended or that can't go on, or that was closed (0: no such time
     // yet), since when the process has had nothing to do (0: it has work) and the agent's
     // activity then (anything since starts the time again), whether its input is to be closed now
-    // (`close_input`, once) and whether it has killed the process.
-    struct Watch { stopping: bool = false, stop_turn: u32 = 0, kill_at: u64 = 0, end_at: u64 = 0, close_at: u64 = 0, idle_since: u64 = 0, activity: u64 = 0, close_input: bool = false, killed: bool = false }
+    // (`close_input`, once), whether it has killed the process, when it kills a process whose
+    // agent was closed whatever its turns (`closed_at`: twice `stop_ns` after the close, a Stop's
+    // time and a close's; 0: not closed), and whether events came that the run is to wake for.
+    struct Watch { stopping: bool = false, stop_turn: u32 = 0, kill_at: u64 = 0, end_at: u64 = 0, close_at: u64 = 0, closed_at: u64 = 0, idle_since: u64 = 0, activity: u64 = 0, close_input: bool = false, killed: bool = false, wake: bool = false }
 
     // Starts the agent's process where it works and runs it, as the header says, until the
     // process has ended and its output has been read. None starts where it is to end first.
@@ -849,8 +875,9 @@ namespace agents {
         }
         let stderr = if let f = err { proc::Stdio::file{ file = f } } else { proc::Stdio::ignore }
         let options = proc::Options{ env = list::items{ list = env }, dir = launch.cwd, stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr, group = true, die_with_parent = true, .. }
-        // Its group can be recorded, or it doesn't start.
-        try groups::check{ &fs, dir = launch.group_dir, name = "agent" }
+        // Its group can be recorded, or it doesn't start: probed by a file named after the agent,
+        // so agents starting at once don't collide.
+        try groups::check{ &fs, dir = launch.group_dir, name = launch.id }
         let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options }
         // Its group, in the groups' folder until it has been waited for (groups.ctx). One that
         // can't be recorded now (the folder changed since its check) is ended at once, and the
@@ -899,6 +926,11 @@ namespace agents {
                 break
             }
             sync::with{ guarded = &shared, run = watch_process{ &proc, &clock, child, input_open = input != null, &watch, _ } }
+            // Events the app's own calls recorded meanwhile.
+            if watch.wake {
+                watch.wake = false
+                wake{}
+            }
             // A closed process's input, once its writing task has ended: Claude and Codex end at
             // its end.
             if watch.close_input {
@@ -908,10 +940,10 @@ namespace agents {
         }
         ran.killed = watch.killed
         // The process has ended, and what it started with it: its output ends; its input is
-        // written no more.
-        _ = task::cancel{ &threads, task = &writer }
-        let read = task::wait{ &threads, task = &reader }
+        // written no more. Only a task that started is cancelled or waited for.
+        if fed is ok { _ = task::cancel{ &threads, task = &writer } }
         if started is err{ error } { return error }
+        let read = task::wait{ &threads, task = &reader }
         if fed is err{ error } { return error }
         if read is err{ error } { return error }
     }
@@ -922,11 +954,17 @@ namespace agents {
     // for `idle_ns` (anything that happened to the agent meanwhile starts the time again), or when
     // the agent is closed and no turn of its runs or was asked (a running turn is asked to stop);
     // and kills it when a Stop's turn is still running at its time, when it ought to end and
-    // hasn't, or when it is killed. Decided under the link's lock, the time read under it too, so
+    // hasn't, when the agent was closed twice `stop_ns` ago (a message written whose turn never
+    // started keeps it from being closed), or when it is killed. Decided under the link's lock, the time read under it too, so
     // a Stop's time starts no earlier than the Stop.
     fn watch_process { mut value: Link, mut proc: Proc, mut clock: Clock, child: proc::Child, input_open: bool, mut watch: Watch } {
         let now = clock::read_monotonic{ &clock }
         let stop_ns = value.stop_ns
+        if value.unwoken {
+            value.unwoken = false
+            watch.wake = true
+        }
+        if value.ending and watch.closed_at == 0 { watch.closed_at = now + 2 * stop_ns }
         if value.ending and not value.closing {
             if value.busy and value.stop == Stop::none {
                 value.stop = Stop::asked
@@ -954,7 +992,7 @@ namespace agents {
         if watch.end_at == 0 and (value.exited or value.close or value.broken) {
             watch.end_at = if value.exited { now + stop_ns } else { now }
         }
-        let due = (watch.stopping and now >= watch.kill_at) or (watch.end_at != 0 and now >= watch.end_at) or (watch.close_at != 0 and now >= watch.close_at) or value.kill
+        let due = (watch.stopping and now >= watch.kill_at) or (watch.end_at != 0 and now >= watch.end_at) or (watch.close_at != 0 and now >= watch.close_at) or (watch.closed_at != 0 and now >= watch.closed_at) or value.kill
         if due and not watch.killed {
             _ = proc::kill{ &proc, child } iferr {}
             watch.killed = true

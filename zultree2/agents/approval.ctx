@@ -669,10 +669,24 @@ namespace approval {
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
         let told = try write_answer_line{ &writer, reply = p.reply, request = list::items{ list = p.request }, input = list::items{ list = p.input }, allow, message }
-        try list::reserve{ list = &value.outbox, extra = 1 }
+        // The line's copy and room for it first: once the answer is recorded, its line can't
+        // fail to be queued.
+        let line = try agents::copy_bytes{ heap = value.heap, bytes = if send { json::view{ writer } } else { "" } }
+        list::reserve{ list = &value.outbox, extra = 1 } iferr err{ error } {
+            agents::free_bytes{ heap = value.heap, bytes = line }
+            return error
+        }
         let said: ?[]u8 = if answer == agents::Answer::deny and message.len > 0 { message } else { null }
-        try agents::record{ &value, time, event = agents::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != agents::Answer::deny, mode = if plan or answer == agents::Answer::mode { now } else { null }, cancel } }
-        if send { try agents::push_line{ &value, line = json::view{ writer } } }
+        let recorded = agents::record{ &value, time, event = agents::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != agents::Answer::deny, mode = if plan or answer == agents::Answer::mode { now } else { null }, cancel } }
+        if recorded is err{ error } {
+            agents::free_bytes{ heap = value.heap, bytes = line }
+            return error
+        }
+        if send {
+            try list::push{ list = &value.outbox, item = line }
+        } else {
+            agents::free_bytes{ heap = value.heap, bytes = line }
+        }
         if plan {
             // Claude may have left plan mode itself: it is asked for the agent's after this answer,
             // once an answer to a mode it was asked for has come (agent.ctx's needs_mode).
