@@ -70,7 +70,14 @@ These answer the open questions. Each is a proposal until the owner signs it off
 5. Every unit has a base branch. Split first: each child's base is the parent's base. Build, then split: the agent picks each child's base, so children can be stacked or separate.
 6. One agent per unit. The agent is Claude or Codex, picked when the agent is started.
 7. The agent splits its unit when you ask it to, with no step for you to accept. The children show up in the tree as it makes them.
-8. A unit's branch is `unit/<name>`. Its worktree is `<repo>.units/<name>`, a folder beside the repo.
+8. A unit's branch is `unit/<name>`. Its work is done in a slot of its repo's pool: a worktree in
+   `<repo>.pool/<N>`, a folder beside the repo. Slots are kept and reused, so a unit costs no
+   checkout and its build output stays.
+9. A new unit takes no slot. It takes one when work starts in it (Get worktree, Open folder, Open
+   terminal, its agent) and keeps it until it is done or parked. A parked or done unit's changes
+   not committed are kept at a hidden ref and come back when it takes a slot again. Nothing parks
+   a unit on a timer.
+10. No scripts run in slots.
 
 ## Programs and packages
 
@@ -116,12 +123,31 @@ The MVP is milestones 1 to 5. Each step has its own tests and is committed when 
 ### 2. Worktrees
 
 1. `git/`: make a branch and worktree from a base, remove a worktree, list changed files and the
-   diff against the base, through the git program.
+   diff against the base, through the git program. (Done: 6ab27bad.)
 2. A new unit makes `unit/<name>` from its base and its worktree. The unit tab shows the branch
-   and the worktree's path, with Open folder and Open terminal.
+   and the worktree's path, with Open folder and Open terminal. (Done: 6ab27bad; step 5 replaces
+   how the worktree is made.)
 3. Mark done removes the worktree and keeps the branch. A worktree with changes not committed
-   asks first.
-4. The Changes tab: the change tree and diff view of the focused unit against its base.
+   asks first. (Done: 6ab27bad; step 5 replaces it.)
+4. The Changes tab: the change tree and diff view of the focused unit against its base. (Done:
+   59de7f5d.)
+5. The pool:
+   - zultree's slot routines move to a package both build: reset a slot to a branch keeping
+     ignored files (`reset --hard`, `clean -fd`), save a slot's changes to a hidden ref through a
+     temporary index and put them back (staged files staged), check that a folder is the repo's
+     worktree, remove a slot (links git doesn't track removed first, never `--force` on a slot
+     with changes without asking).
+   - Each repo has a pool: slots `<repo>.pool/1`, `/2`, ..., how many free slots to keep ready
+     (default 1) and the most (default 4), set in a Repo settings dialog. Free slots are made
+     ahead of need, one at a time.
+   - Get worktree takes a free slot, makes or switches to the unit's branch, and puts back its
+     saved changes. No free slot: make one, or, at the most, the dialog offers to park the idle
+     unit used longest ago, or make one more.
+   - Mark done and Park save the changes to `refs/unit-stash/<name>`, reset the slot, detach it
+     and give it back. No question about changes: nothing is lost.
+   - The unit tab and its row show the slot, or "Parked" / "No worktree".
+   - Worktrees made by step 2 stay where they are and work as before; done or parked, they are
+     removed the safe way (links first) and the unit takes pool slots from then on.
 
 ### 3. One agent in a unit
 
