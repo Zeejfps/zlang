@@ -17,6 +17,26 @@
 // Before it counts a worktree's changes or removes it, the worker asks git which worktree is at
 // the unit's folder: one that is no worktree of the repo, or is on another branch, is neither
 // counted nor removed (`mismatch`), and the dialog offers to forget it instead.
+//
+// Read-only jobs (ReadJob: a worktree's changed files against its base, one file's diff, for the
+// Changes tab, changes.ctx) change nothing, and go by their own rule (and, as check and remove
+// jobs do, read nothing of a folder that is no worktree of the unit's repo on its branch):
+//
+//  - The app wants at most one of each kind (a newer want replaces the one before, which nothing
+//    awaits) and has at most one out. It hands one over only while no mutating job is wanted, out
+//    or awaited (is_git_busy): a read runs while no other git operation does, a list before a
+//    diff.
+//  - A read never makes is_git_busy true, so it never refuses an action, and a mutating job is
+//    handed over whether a read is out or not: the worker takes a mutating job before a read
+//    (take_work), so a read out delays it by that read alone.
+//  - Each has its own place in the mailbox (`read`, `read_given`) and its own result (`read_done`,
+//    with the files or the text in `changes` and `text`), each matched to the job out by its
+//    version: a read's result never stands in for a mutating job's, nor goes over it, and a
+//    mutating job's result is taken as it always is.
+//  - A read's result is taken by the host's tick, the job out's alone, and the Changes tab drops
+//    one for a unit no longer followed, or asked before the unit's worktree last changed
+//    (changes.ctx). As the app quits, no read is handed over and none is waited for: a mutating
+//    job's result is taken as soon as it comes, and a read's is dropped.
 
 use std::{Fs, Mem, Proc, Threads, alloc, fixed, fmt, fs, heap, list, proc, slice, sync, utf8}
 
@@ -56,31 +76,175 @@ namespace zultree2 {
         more: bool = false, next: usize = 0,
     }
 
-    // The mailbox: the last job given and its version, and the last result.
-    struct GitBox { job: GitJob = GitJob{ .. }, given: u32 = 0, result: GitResult = GitResult{ .. } }
+    // A read-only job's kind: the changed files of a worktree against its base, or one file's diff.
+    enum ReadKind: u8 { list, diff }
+
+    // How many read-only jobs the app wants at most: one of each kind.
+    const READ_KINDS: usize = 2
+
+    // A read-only job (above): its kind and version (the mailbox's); the unit it is for, the
+    // Changes tab's count of that unit's worktree changes when it asked (`epoch`), the list it is
+    // of (`stamp`, the list's version) and the file (diff: its place in that list, its side:
+    // `untracked`, and the request's own number, `ask`); the unit's repo and branch, which the
+    // folder must be a worktree of, on that branch; the worktree's folder, the base, and the
+    // file's path (diff).
+    struct ReadJob {
+        kind: ReadKind = ReadKind::list, version: u32 = 0,
+        unit: u64 = 0, epoch: u32 = 0, stamp: u64 = 0, file: u32 = 0, untracked: bool = false, ask: u32 = 0,
+        repo: [PATH_MOST]u8 = [0; PATH_MOST], repo_len: usize = 0,
+        branch: [TITLE_MOST]u8 = [0; TITLE_MOST], branch_len: usize = 0,
+        dir: [PATH_MOST]u8 = [0; PATH_MOST], dir_len: usize = 0,
+        base: [TITLE_MOST]u8 = [0; TITLE_MOST], base_len: usize = 0,
+        path: [PATH_MOST]u8 = [0; PATH_MOST], path_len: usize = 0,
+    }
+
+    // What a read-only job came to: the job's version, kind, unit, epoch, stamp, file and ask;
+    // whether the folder is no worktree of the unit's repo on its branch (`mismatch`: nothing
+    // read); whether it failed (`no_git`: git is not on PATH), its words then in the mailbox's
+    // `text`; else the mailbox holds the files (list) or the diff's text (diff).
+    struct ReadDone {
+        version: u32 = 0, kind: ReadKind = ReadKind::list, unit: u64 = 0, epoch: u32 = 0, stamp: u64 = 0, file: u32 = 0, ask: u32 = 0,
+        mismatch: bool = false, failed: bool = false, no_git: bool = false,
+    }
+
+    // The mailbox: the last job given and its version, and the last result; the last read-only
+    // job given and its version, and what the last came to, with its files (`changes`) or its text
+    // (`text`), on the heap the mailbox was made with.
+    struct GitBox {
+        job: GitJob = GitJob{ .. }, given: u32 = 0, result: GitResult = GitResult{ .. },
+        read: ReadJob = ReadJob{ .. }, read_given: u32 = 0, read_done: ReadDone = ReadDone{ .. },
+        changes: zgit::Changes, text: list::List(u8, heap::Heap),
+    }
+
+    fn make_git_box { heap: *mut heap::Heap } -> GitBox {
+        return GitBox{ changes = zgit::make_changes{ heap }, text = list::new(u8){ realloc = heap::alloc, heap }, .. }
+    }
 
     // ---- the worker
 
-    // The git worker, a task of the host's: each job given, run, its result left and the window
-    // woken; until it is cancelled.
+    // The git worker, a task of the host's: each job given (a mutating one before a read-only
+    // one), run, its result left and the window woken; until it is cancelled. A read-only job's
+    // files or text are made in the worker's own lists, then copied into the mailbox's.
     fn run_git_worker { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut mailbox: sync::Guarded(GitBox), wake: &thread fn{} } -> ! {
         let mut h = heap::new{ &mem }
+        let mut changes = zgit::make_changes{ heap = &h }
+        defer zgit::free_changes{ &changes }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
         let mut seen: u32 = 0
+        let mut seen_read: u32 = 0
         while true {
-            let job = try sync::when{ &threads, guarded = &mailbox, ready = has_new_job{ seen, _ }, run = take_job{ _ } }
-            seen = job.version
-            let mut result = GitResult{ version = job.version, kind = job.kind, .. }
-            run_git_job{ &proc, &fs, heap = &h, job, &result }
-            sync::with{ guarded = &mailbox, run = put_result{ result, _ } }
+            let taken = try sync::when{ &threads, guarded = &mailbox, ready = has_new_work{ seen, seen_read, _ }, run = take_work{ seen, _ } }
+            match taken {
+                git{ job } => {
+                    seen = job.version
+                    let mut result = GitResult{ version = job.version, kind = job.kind, .. }
+                    run_git_job{ &proc, &fs, heap = &h, job, &result }
+                    sync::with{ guarded = &mailbox, run = put_result{ result, _ } }
+                }
+                read{ job } => {
+                    seen_read = job.version
+                    let mut done = ReadDone{ version = job.version, kind = job.kind, unit = job.unit, epoch = job.epoch, stamp = job.stamp, file = job.file, ask = job.ask, .. }
+                    run_read_job{ &proc, &fs, job, &changes, &text, &done }
+                    sync::with{ guarded = &mailbox, run = put_read{ done, changes = &changes, text = list::items{ list = text }, _ } }
+                }
+            }
             wake{}
         }
     }
 
-    fn has_new_job { value: GitBox, seen: u32 } -> bool { return value.given != seen }
+    // A job the worker took: a mutating one, or a read-only one.
+    union Taken { git{ job: GitJob }, read{ job: ReadJob } }
 
-    fn take_job { mut value: GitBox } -> !GitJob { return value.job }
+    fn has_new_work { value: GitBox, seen: u32, seen_read: u32 } -> bool { return value.given != seen or value.read_given != seen_read }
+
+    // The mutating job when one is new, else the read-only one.
+    fn take_work { mut value: GitBox, seen: u32 } -> !Taken {
+        if value.given != seen { return Taken::git{ job = value.job } }
+        return Taken::read{ job = value.read }
+    }
 
     fn put_result { mut value: GitBox, result: GitResult } { value.result = result }
+
+    // A read-only job's result left in the mailbox: what it came to, and its files or text copied
+    // into the mailbox's lists (where memory runs out, it failed, with no words).
+    fn put_read { mut value: GitBox, done: ReadDone, changes: *zgit::Changes, text: []u8 } {
+        value.read_done = done
+        zgit::clear_changes{ changes = &value.changes }
+        list::clear{ list = &value.text }
+        copy_read{ into = &value, changes, text } iferr {
+            zgit::clear_changes{ changes = &value.changes }
+            list::clear{ list = &value.text }
+            value.read_done.failed = true
+        }
+    }
+
+    fn copy_read { mut into: GitBox, changes: *zgit::Changes, text: []u8 } -> ! {
+        try push_all(u8){ list = &into.text, items = text }
+        try push_all(u8){ list = &into.changes.names, items = list::items{ list = changes.names } }
+        try push_all(zgit::Change){ list = &into.changes.files, items = list::items{ list = changes.files } }
+    }
+
+    // `items` added to `list`.
+    fn push_all(T) { mut list: list::List(T, heap::Heap), items: []T } -> ! {
+        try list::reserve{ &list, extra = items.len }
+        for x in items { try list::push{ &list, item = x } }
+    }
+
+    // The read-only job handed to the worker: its version.
+    fn give_read { mut value: GitBox, job: ReadJob } -> u32 {
+        value.read_given = value.read_given +% 1
+        if value.read_given == 0 { value.read_given = 1 }
+        value.read = job
+        value.read.version = value.read_given
+        return value.read_given
+    }
+
+    fn read_done_version { value: GitBox } -> u32 { return value.read_done.version }
+
+    // A read-only job run with zgit, once git says the folder is a worktree of the unit's repo on
+    // the unit's branch (else `mismatch`, nothing read): the files into `changes`, or the diff's
+    // text into `text`; what went wrong into `text`.
+    fn run_read_job { mut proc: Proc, mut fs: Fs, job: ReadJob, mut changes: zgit::Changes, mut text: list::List(u8, heap::Heap), mut done: ReadDone } {
+        let mut said = zgit::Said{ .. }
+        zgit::clear_changes{ &changes }
+        list::clear{ list = &text }
+        let dir = job.dir[..job.dir_len]
+        let base = job.base[..job.base_len]
+        let verdict = judge_worktree{ &proc, &fs, repo = job.repo[..job.repo_len], path = dir, branch = job.branch[..job.branch_len], &said } iferr err{ error } {
+            fail_read{ &done, &text, &said, error }
+            return
+        }
+        if verdict != Verdict::ours {
+            done.mismatch = true
+            return
+        }
+        match job.kind {
+            list => {
+                zgit::list_changes{ &proc, &fs, dir, base, &changes, &said } iferr err{ error } { fail_read{ &done, &text, &said, error } }
+            }
+            diff => {
+                zgit::read_diff{ &proc, &fs, dir, base, path = job.path[..job.path_len], untracked = job.untracked, into = &text, &said } iferr err{ error } { fail_read{ &done, &text, &said, error } }
+            }
+        }
+    }
+
+    // A failed read-only job: git's words (or the error's name where git said none) as its text.
+    fn fail_read { mut done: ReadDone, mut text: list::List(u8, heap::Heap), said: *zgit::Said, error: error } {
+        done.failed = true
+        done.no_git = error is proc::not_found
+        list::clear{ list = &text }
+        let mut buf: [RESULT_MOST]u8
+        let mut f = fixed::new{ buf = buf[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        let words = zgit::get_message{ said }
+        if error is zgit::git_failed and words.len > 0 {
+            utf8::push_fmt{ &b, text = @fmt("{}", words) } iferr {}
+        } else {
+            utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
+        }
+        push_all(u8){ list = &text, items = utf8::view{ b }.bytes } iferr {}
+    }
 
     // The job handed to the worker: its version.
     fn give_job { mut value: GitBox, job: GitJob } -> u32 {
@@ -251,6 +415,10 @@ namespace zultree2 {
         then: Then = Then::done, phase: Phase = Phase::check, at: usize = 0, mismatch: bool = false,
         // names: the repo whose unit branches App.names holds, once they all came (`names_ok`).
         names_repo: u64 = 0, names_ok: bool = false,
+        // Read-only jobs: the one wanted of each kind (ReadKind's order: a list, a diff), and the
+        // one out (`read_flying`, by the version the mailbox gave it).
+        reads: [READ_KINDS]ReadJob = [ReadJob{ .. }; READ_KINDS], read_want: [READ_KINDS]bool = [false; READ_KINDS],
+        read_flying: bool = false, read_version: u32 = 0,
     }
 
     // An operation: listing a repo's unit branches (for New unit and Make worktree), making a
@@ -305,6 +473,13 @@ namespace zultree2 {
         app.work.flying = false
         app.work.waiting = false
         app.changes = app.changes + 1
+        // A worktree made, taken back or removed (or tried): what Changes knows of its unit is
+        // stale.
+        if result.kind == JobKind::make or result.kind == JobKind::unmake { forget_unit_changes{ &app, unit = app.work.unit } }
+        if result.kind == JobKind::remove {
+            let targets = list::items{ list = app.targets }
+            if app.work.at < targets.len { forget_unit_changes{ &app, unit = targets[app.work.at].unit } }
+        }
         if result.failed {
             // An unmake's failure is said after the store's error that asked for it.
             if app.work.op != Op::unmake { app.work.message_len = 0 }
@@ -349,6 +524,72 @@ namespace zultree2 {
     // What went wrong last, as the dialogs say it.
     fn get_work_message { app: *App } -> []u8 from app {
         return app.work.message[..app.work.message_len]
+    }
+
+    // ---- read-only jobs, the app's side
+
+    // `job` wanted, over the one of its kind wanted before.
+    fn want_read { mut app: App, job: ReadJob } {
+        let k = get_read_index{ kind = job.kind }
+        app.work.reads[k] = job
+        app.work.read_want[k] = true
+        app.changes = app.changes + 1
+    }
+
+    // A kind's place in Work.reads.
+    fn get_read_index { kind: ReadKind } -> usize { return match kind { list => 0, diff => 1 } }
+
+    // The kind of read-only job the host is to hand over now (a list before a diff), if one is
+    // wanted, none is out, and no mutating job is wanted, out or awaited.
+    fn find_read_to_give { app: App } -> ?usize {
+        if app.work.read_flying or is_git_busy{ app } { return null }
+        for k in 0..READ_KINDS { if app.work.read_want[k] { return k } }
+        return null
+    }
+
+    // The host handed the read-only job of kind `at` over, as version `version`.
+    fn note_read_given { mut app: App, at: usize, version: u32 } {
+        app.work.read_want[at] = false
+        app.work.read_flying = true
+        app.work.read_version = version
+    }
+
+    fn is_read_due { app: App, version: u32 } -> bool { return app.work.read_flying and version == app.work.read_version }
+
+    // A read-only job's result the host took from the mailbox (its files, or `text`): the Changes
+    // tab takes it, when it is the job out's.
+    fn take_read_result { mut app: App, done: ReadDone, names: []u8, files: []zgit::Change, text: []u8 } {
+        if not is_read_due{ app, version = done.version } { return }
+        app.work.read_flying = false
+        app.changes = app.changes + 1
+        take_changes_read{ &app, done, names, files, text }
+    }
+
+    // A read-only result as the host copies it out of the mailbox: what it came to, its files and
+    // its text, in the host's own lists.
+    struct ReadOut { done: ReadDone = ReadDone{ .. }, changes: zgit::Changes, text: list::List(u8, heap::Heap) }
+
+    fn make_read_out { heap: *mut heap::Heap } -> ReadOut {
+        return ReadOut{ changes = zgit::make_changes{ heap }, text = list::new(u8){ realloc = heap::alloc, heap }, .. }
+    }
+
+    // The mailbox's read-only result copied into `out` (under the mailbox's lock; where memory
+    // runs out, it failed, with no words).
+    fn copy_read_out { mut value: GitBox, mut out: ReadOut } {
+        out.done = value.read_done
+        zgit::clear_changes{ changes = &out.changes }
+        list::clear{ list = &out.text }
+        copy_lists{ &out, from = &value } iferr {
+            zgit::clear_changes{ changes = &out.changes }
+            list::clear{ list = &out.text }
+            out.done.failed = true
+        }
+    }
+
+    fn copy_lists { mut out: ReadOut, from: *GitBox } -> ! {
+        try push_all(u8){ list = &out.text, items = list::items{ list = from.text } }
+        try push_all(u8){ list = &out.changes.names, items = list::items{ list = from.changes.names } }
+        try push_all(zgit::Change){ list = &out.changes.files, items = list::items{ list = from.changes.files } }
     }
 
     // ---- filling a job

@@ -3,15 +3,15 @@
 // fonts, the store's folder.
 //
 // Every panel is a tab of a dock (ui/widgets/dock.ctx), whose layout is `app.layout` (layouts.ctx
-// has the rules): Units, and a tab for each open unit. The main window is the menu bar and the
-// dock's root 0; each floating window is a root of the same layout (ui_desk's docks open and close
-// them). units.ctx draws Units, unit_tab.ctx a unit's tab.
+// has the rules): Units, Changes, and a tab for each open unit. The main window is the menu bar and
+// the dock's root 0; each floating window is a root of the same layout (ui_desk's docks open and
+// close them). units.ctx draws Units, changes.ctx Changes, unit_tab.ctx a unit's tab.
 //
 // The main window also holds the dialog up (dialogs.ctx) and, under the menu bar, the bar that says
 // what went wrong (a change the store could not write, settings that could not be saved) until it
 // is dismissed.
 //
-// Keys: each command's is in COMMAND_KEYS (Ctrl+1 Units, Ctrl+Q quit): the main window's menu
+// Keys: each command's is in COMMAND_KEYS (Ctrl+1 Units, Ctrl+2 Changes, Ctrl+Q quit): the main window's menu
 // items carry them, and a floating window, which has no menu bar, takes the same strokes itself;
 // the dock takes Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W in the window that has the keyboard.
 
@@ -24,7 +24,8 @@ namespace zultree2 {
     // asked for; the open units' description editors (unit_tab.ctx); the git work (work.ctx,
     // worktrees.ctx), the repo's unit branches it listed for the dialog up (`names`, a line
     // each) and the units whose worktrees it removes (`targets`); the folder to open or start a
-    // terminal in (launch.ctx); the problem shown (empty: none); `changes`, counted up by every
+    // terminal in (launch.ctx); the problem shown (empty: none); the Changes tab (changes.ctx);
+    // `changes`, counted up by every
     // change a window's frame makes that the other windows draw again for; whether to quit.
     struct App {
         heap: *mut heap::Heap,
@@ -43,13 +44,14 @@ namespace zultree2 {
         targets: list::List(Target, heap::Heap),
         launch: Launch = Launch{ .. },
         problem: Problem = Problem{ .. },
+        changes_tab: ChangesTab,
         changes: u64 = 0,
         quit: bool = false,
     }
 
     fn make_app { heap: *mut heap::Heap, store: store::Store } -> App {
         return App{ heap, store, layout = make_default_layout{}, units = make_units_panel{ heap }, edits = list::new(DescEdit){ realloc = heap::alloc, heap },
-            names = list::new(u8){ realloc = heap::alloc, heap }, targets = list::new(Target){ realloc = heap::alloc, heap }, .. }
+            names = list::new(u8){ realloc = heap::alloc, heap }, targets = list::new(Target){ realloc = heap::alloc, heap }, changes_tab = make_changes_tab{ heap }, .. }
     }
 
     // What a window's frame may change that the other windows draw again for, as it was before it.
@@ -101,13 +103,14 @@ namespace zultree2 {
 
     // ---- commands
 
-    enum Command: u8 { quit, units, add_repo }
+    enum Command: u8 { quit, units, changes, add_repo }
 
     struct CommandKey { command: Command, shortcut: ui::Shortcut }
 
-    const COMMAND_KEYS: [3]CommandKey = [
+    const COMMAND_KEYS: [4]CommandKey = [
         CommandKey{ command = Command::quit, shortcut = ui::Shortcut{ key = ui::Key::q, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::units, shortcut = ui::Shortcut{ key = ui::Key::digit_1, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::changes, shortcut = ui::Shortcut{ key = ui::Key::digit_2, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::add_repo, shortcut = ui::Shortcut{ key = ui::Key::o, mods = ui::MOD_CTRL } },
     ]
 
@@ -120,6 +123,7 @@ namespace zultree2 {
         match command {
             quit => { app.quit = true }
             units => { focus_panel{ &app, tab = TAB_UNITS } }
+            changes => { focus_panel{ &app, tab = TAB_CHANGES } }
             add_repo => { open_add_repo{ &app } }
         }
     }
@@ -135,6 +139,7 @@ namespace zultree2 {
         if root == 0 {
             _ = close_gone_units{ &app }
             sweep_descriptions{ &fs, &app, lang }
+            note_changes_in_view{ &app }
         }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         if root == 0 {
@@ -172,8 +177,10 @@ namespace zultree2 {
         }
     }
 
-    // The part of a split's room the unit group keeps at least, however narrow the window.
-    const CENTRE_SHARE: f32 = 0.45
+    // The part of a split's room the unit group keeps at least, however narrow the window: at the
+    // main window's default width (1440) the Focus board's Units (340) and Changes (520) keep
+    // their widths, and narrower they give room up in proportion to them.
+    const CENTRE_SHARE: f32 = 0.4
 
     // The dock of `root`: every tab's header, the panels, the empty unit group; the focus noted
     // after it (a press in a group, or the keys in a strip of the window that has them).
@@ -194,13 +201,16 @@ namespace zultree2 {
                         let label = if let u = store::find_unit{ store = app.store, unit } { get_unit_title{ u, lang } } else { tr::unit_gone{ lang } }
                         ui::set_dock_tab{ &ui, &dock, label, dot = t.text_disabled, closable = true }
                     } else {
-                        ui::set_dock_tab{ &ui, &dock, label = tr::tab_units{ lang }, dot = null, closable = true }
+                        let label = if id == TAB_CHANGES { tr::tab_changes{ lang } } else { tr::tab_units{ lang } }
+                        ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
                         ui::keep_dock_tab_hidden{ &dock }
                     }
                 }
                 panel{ id } => {
                     if let unit = get_tab_unit{ tab = id } {
                         show_unit_tab{ &ui, &fs, &app, unit }
+                    } else if id == TAB_CHANGES {
+                        show_changes_tab{ &ui, &app, followed }
                     } else {
                         show_units_panel{ &ui, &fs, &app, followed }
                     }
@@ -264,6 +274,8 @@ namespace zultree2 {
             if view.open {
                 let mut shown = has_panel{ layout = app.layout, tab = TAB_UNITS }
                 if ui::add_menu_check{ &ui, label = tr::tab_units{ lang }, value = &shown, opts = ui::Opts{ shortcut = get_command_key{ command = Command::units }, .. } } { do_command{ &app, command = Command::units } }
+                let mut changes = has_panel{ layout = app.layout, tab = TAB_CHANGES }
+                if ui::add_menu_check{ &ui, label = tr::tab_changes{ lang }, value = &changes, opts = ui::Opts{ shortcut = get_command_key{ command = Command::changes }, .. } } { do_command{ &app, command = Command::changes } }
             }
             ui::end{ &ui, scope = view }
         }
@@ -273,7 +285,7 @@ namespace zultree2 {
     // A floating window's keys: every command's (COMMAND_KEYS), which the main window's menus take
     // there.
     fn take_keys { mut ui: ui::Ui, mut app: App } {
-        let mut keys: [3]ui::Shortcut
+        let mut keys: [4]ui::Shortcut
         for k at i in COMMAND_KEYS { keys[i] = k.shortcut }
         while true {
             let which = ui::take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }

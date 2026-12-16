@@ -1,0 +1,16 @@
+# changes.txt's first picture in the light palette, on the same repo and a fresh copy of the
+# fixture's store (changes.txt's header says how to make them):
+#
+#   kotor/tools/ctxc run zultree2/app -- --app-data $R/data --now 1765900000 --headless --theme light --script zultree2/app/changes-light.txt
+#
+# ui/out/zultree2-m2-changes-tree-light.png: "Checkout: retry failed payments" followed, its files
+# as a tree, src/cart.js picked and its diff below.
+
+frames 6
+click "Checkout: retry failed payments"
+frames 8
+click "changed/src/cart.js"
+frames 8
+move 0 0
+frames 2
+shot ui/out/zultree2-m2-changes-tree-light.png

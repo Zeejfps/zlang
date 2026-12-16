@@ -1,5 +1,5 @@
-// The app's docked tabs (layouts.ctx) without a window: the default layout (Units on the left, the
-// unit group kept and marked), a unit's tab opened in the unit group and brought to the front again,
+// The app's docked tabs (layouts.ctx) without a window: the default layout (Units on the left,
+// Changes on the right, the unit group between, kept and marked), a unit's tab opened in the unit group and brought to the front again,
 // the tab followed, and the tabs of units gone closed.
 
 use std::{Test}
@@ -9,14 +9,17 @@ namespace layouts_tests {
         return ui::find_dock_group{ layout, tab } ifnull ui::DOCK_NONE
     }
 
-    // Units is in a group of its own in the main window; the unit group is another, kept when empty.
+    // Units and Changes are each in a group of their own in the main window; the unit group is
+    // another, kept when empty.
     #test
     fn makes_the_focus_boards_layout { mut t: Test } -> ! {
         let layout = zultree2::make_default_layout{}
         let units = get_group_of{ layout, tab = zultree2::TAB_UNITS }
+        let changes = get_group_of{ layout, tab = zultree2::TAB_CHANGES }
         let group = zultree2::find_unit_group{ layout }
-        @require(&t, units != ui::DOCK_NONE and group != ui::DOCK_NONE)
-        @expect(&t, units != group)
+        @require(&t, units != ui::DOCK_NONE and group != ui::DOCK_NONE and changes != ui::DOCK_NONE)
+        @expect(&t, units != group and changes != group and changes != units)
+        @expect(&t, ui::find_dock_root{ layout, node = changes } == 0)
         @expect(&t, ui::count_dock_tabs{ layout, group } == 0)
         @expect(&t, layout.nodes[group].keep_when_empty)
         @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)

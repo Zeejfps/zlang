@@ -11,7 +11,8 @@
 // line. A unit's row is two lines: its chevron when it has children shown (a unit folds), its mark
 // (an open circle, or a tick when it is done) and its title, and for a parent how many of its
 // children are done ("2/4"); then, muted, its branch (`unit/<name>`; a unit made before worktrees,
-// which has none, its base branch). A repo with no unit says "No units yet".
+// which has none, its base branch) and, when Changes last listed its worktree with changes, how
+// many files ("· 3 files", changes.ctx). A repo with no unit says "No units yet".
 //
 // Done units show, as open ones do, unless a switch hides them: each unit has its own "Hide done
 // children" (its row's context menu, and its tab), and each repo its own for its units at the top

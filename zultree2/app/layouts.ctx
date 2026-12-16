@@ -1,10 +1,12 @@
 // The app's docked tabs (zultree2/PLAN.md, milestone 1, step 2), as rules over a `ui::DockLayout`
 // with no window, so the tests (layouts_test.ctx) check them without one; app.ctx draws them.
 //
-// The tabs: Units (TAB_UNITS), which exists once and hides when closed (`ui::keep_dock_tab_hidden`:
-// it stays in the layout with its place), and one tab for each open unit, UNIT_TAB_FIRST plus the
-// unit's id (a unit's id is never used again, so neither is its tab's). The default layout is the
-// Focus board's: Units on the left, UNITS_WIDTH wide, and the unit group in the rest.
+// The tabs: Units (TAB_UNITS) and Changes (TAB_CHANGES, changes.ctx), each of which exists once and
+// hides when closed (`ui::keep_dock_tab_hidden`: it stays in the layout with its place), and one tab
+// for each open unit, UNIT_TAB_FIRST plus the unit's id (a unit's id is never used again, so
+// neither is its tab's). The default layout is the Focus board's, every part the window's whole
+// height: Units on the left, UNITS_WIDTH wide, Changes on the right, CHANGES_WIDTH wide, and the
+// unit group in the middle.
 //
 // The unit group is the group of the main window marked UNIT_MARK, kept when its last tab goes
 // (`keep_when_empty`), so a unit always has a place to open; it shows "No unit open" then. It
@@ -18,12 +20,15 @@
 
 namespace zultree2 {
     const TAB_UNITS: u64 = 1
+    const TAB_CHANGES: u64 = 2
     // The first unit tab: a unit's is this and its id.
     const UNIT_TAB_FIRST: u64 = 256
     // A tab the default layout makes its unit group with, then closes.
     const SEED_TAB: u64 = 255
     // The Units tab's width in the default layout, in logical units.
     const UNITS_WIDTH: f32 = 340.0
+    // The Changes tab's width in the default layout.
+    const CHANGES_WIDTH: f32 = 520.0
     // The unit group's mark (ui's DockNode.mark).
     const UNIT_MARK: u8 = 1
 
@@ -53,11 +58,11 @@ namespace zultree2 {
         return tab - UNIT_TAB_FIRST
     }
 
-    fn is_panel_tab { tab: u64 } -> bool { return tab == TAB_UNITS }
+    fn is_panel_tab { tab: u64 } -> bool { return tab == TAB_UNITS or tab == TAB_CHANGES }
 
     // ---- the default layout
 
-    // The Focus board's layout: Units on the left, the unit group in the rest.
+    // The Focus board's layout: Units on the left, Changes on the right, the unit group between.
     fn make_default_layout {} -> ui::DockLayout {
         let mut layout = ui::make_dock_layout{}
         _ = ui::add_dock_tab{ &layout, tab = SEED_TAB, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
@@ -65,6 +70,7 @@ namespace zultree2 {
         _ = ui::set_keep_when_empty{ &layout, group = middle, keep = true }
         _ = ui::set_dock_mark{ &layout, group = middle, mark = UNIT_MARK }
         _ = ui::add_dock_tab{ &layout, tab = TAB_UNITS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = UNITS_WIDTH } }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_CHANGES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = CHANGES_WIDTH } }
         _ = ui::close_dock_tab{ &layout, tab = SEED_TAB }
         return layout
     }

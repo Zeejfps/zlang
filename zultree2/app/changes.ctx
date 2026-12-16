@@ -1,0 +1,629 @@
+// The Changes tab (zultree2/PLAN.md, milestone 2, step 4): what the followed unit's worktree
+// changed against its base, as git says it (zgit's list_changes and read_diff, run by the git
+// worker as read-only jobs, work.ctx), drawn with zultree/diffview's change tree and diff view.
+//
+//  - It follows the unit whose tab is followed (find_followed_unit). The unit's files are listed
+//    when the unit followed changes (or its worktree, or its base), when a window of the app gains
+//    the focus, and by Refresh. While a list is being made, the bar says "Working…" and the list
+//    before stays. A list or a diff that comes for a unit no longer followed, or for a list made
+//    again since, is dropped.
+//  - The bar: what the files are against ("Against main"), Working…, Refresh, and the files' view,
+//    a list or a tree, kept in the settings (`changes_view`, settings.ctx). Under it the file count
+//    and the lines added and removed in all, when there are files (the line stays, empty, when not).
+//  - The files (diffview's change tree): each its status's icon, its name (and in the list its
+//    folder), its lines added and removed (a binary file's icon instead); a folder of the tree
+//    folds and unfolds by a click. The file picked is on the selection's fill: at first the first
+//    in the view's order, after a new list the same path while it is there. Its diff is below: a
+//    head of its path and what there is to say of it (a new file, deleted, binary, no lines
+//    changed, being read, or git's words), then its text (diffview's), coloured by the file's
+//    language, unwrapped, selectable and copyable (a drag, Ctrl+C, the right button's menu).
+//  - A unit with no worktree says "No worktree"; a worktree with no change, "No changes against
+//    BASE"; a list git could not make, git's words. Every read first asks git whether the folder
+//    is a worktree of the unit's repo on the unit's branch: one that is not (another branch's
+//    worktree in a folder reused) says so, and nothing of it is listed or counted.
+//  - A file taken out of git's index but still on disk is two rows of one path: the file gone
+//    (git's side) and the untracked one, marked "untracked"; each row's diff is of its own side,
+//    and the file count counts the path once.
+//  - The list and the count of a unit are dropped, and it is listed again, when the app makes,
+//    takes back, removes or forgets its worktree, and when Changes comes into view again (shown
+//    after being hidden, closed or behind another tab). Each diff asked has its own number: only
+//    the last one's answer is shown, read into a doc of its own.
+//
+// Each list's file count is kept for its unit while the app runs (`counts`), and dropped when the
+// tab follows the unit with no worktree; Units shows it on the unit's row ("· 3 files") when it is
+// more than none and the unit has a worktree.
+
+use std::{heap, list, map}
+
+namespace zultree2 {
+    const NO_FILE: u32 = 4294967295
+    const CHANGE_FILES: []u8 = "change files"
+    const CHANGE_DIFF: []u8 = "change diff"
+    // The file list's height at first, above the diff.
+    const CHANGE_FILES_HEIGHT: f32 = 200.0
+    // The diff's rows: its head, and its text.
+    const DIFF_HEAD: u64 = 1
+    const DIFF_TEXT: u64 = 2
+
+    // The tab's state, kept while the app runs: the unit it follows and a hash of its worktree and
+    // base when they were listed (`place`), and a count of that unit's worktree changes the app
+    // made since (`epoch`: a read asked before one is dropped); whether a list is being made
+    // (`listing`) and whether a new one is wanted (`stale`); whether the tab was in view at the
+    // main window's last frame (`in_view`); the last list of that unit (`have`), or that the
+    // folder is no worktree of the unit's (`mismatch`), or that it failed and git's words
+    // (`failed`, `no_git`, `message`): its paths, git's records of its files and the files as
+    // diffview's (their paths slices of `names`), its count of makings (`version`), how many
+    // paths it has (`paths`: a path both gone from git and untracked on disk is two rows, one
+    // path) and its lines added and removed in all; the view (a tree, or a list) and its rows; the
+    // file picked (its place in the list), the number of the last diff asked (`diff_ask`: only
+    // its answer is taken), its diff read (`doc`, made afresh for each answer) once it came
+    // (`diff_have`) or git's words (`diff_failed`, `diff_message`), and a count of the head's
+    // changes; each unit's last path count; the split's sizes.
+    struct ChangesTab {
+        heap: *mut heap::Heap,
+        unit: u64 = 0, place: u64 = 0, epoch: u32 = 0,
+        listing: bool = false, stale: bool = false, in_view: bool = false,
+        have: bool = false, mismatch: bool = false, failed: bool = false, no_git: bool = false, paths: u32 = 0, diff_ask: u32 = 0,
+        message: list::List(u8, heap::Heap),
+        names: list::List(u8, heap::Heap), records: list::List(zgit::Change, heap::Heap), files: list::List(diffview::ChangeFile, heap::Heap),
+        version: u64 = 0, added: u64 = 0, removed: u64 = 0,
+        as_tree: bool = true, tree: diffview::ChangeTree,
+        picked: u32 = NO_FILE,
+        doc: diffview::DiffDoc, diff_have: bool = false, diff_failed: bool = false, diff_mismatch: bool = false, diff_message: list::List(u8, heap::Heap), head_version: u32 = 0,
+        counts: map::Map(u64, u32, heap::Heap),
+        sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = CHANGE_FILES_HEIGHT }, ui::SplitSize::share{ fraction = 1.0 }],
+    }
+
+    fn make_changes_tab { heap: *mut heap::Heap } -> ChangesTab {
+        return ChangesTab{
+            heap, message = list::new(u8){ realloc = heap::alloc, heap },
+            names = list::new(u8){ realloc = heap::alloc, heap }, records = list::new(zgit::Change){ realloc = heap::alloc, heap },
+            files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap },
+            tree = diffview::make_change_tree{ heap }, doc = diffview::make_diff_doc{ heap, path = "" },
+            diff_message = list::new(u8){ realloc = heap::alloc, heap },
+            counts = map::make(u64, u32){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    // ---- following the unit
+
+    // A hash of a unit's worktree and base: when it changes, the unit is listed again.
+    fn hash_place { worktree: []u8, base: []u8 } -> u64 {
+        return @hash(worktree) ^ (@hash(base) *% 1099511628211)
+    }
+
+    // The tab follows `followed` (null: no unit): a unit it didn't follow drops the list shown and
+    // is listed; the one it follows is listed again when its worktree or base changed, or a new
+    // list is wanted (`stale`). A unit with no worktree is not listed, and a list wanted before
+    // (of a worktree it no longer has) is wanted no more.
+    fn follow_changes { mut app: App, followed: ?u64 } {
+        let unit = followed ifnull 0
+        let found = if unit != 0 { store::find_unit{ store = app.store, unit } } else { null }
+        let place = if let u = found { hash_place{ worktree = u.worktree, base = u.base_branch } } else { 0 }
+        if unit != app.changes_tab.unit {
+            drop_change_list{ &app }
+            app.changes_tab.unit = unit
+            app.changes_tab.place = place
+            app.changes_tab.listing = false
+            app.changes_tab.stale = false
+            app.work.read_want[get_read_index{ kind = ReadKind::list }] = false
+            if let u = found {
+                if u.worktree.len > 0 { ask_change_list{ &app, u } } else { _ = map::remove{ m = &app.changes_tab.counts, key = unit } }
+            }
+            return
+        }
+        if place == app.changes_tab.place and not app.changes_tab.stale { return }
+        app.changes_tab.place = place
+        app.changes_tab.stale = false
+        let u = found ifnull { return }
+        if u.worktree.len > 0 {
+            ask_change_list{ &app, u }
+        } else {
+            _ = map::remove{ m = &app.changes_tab.counts, key = unit }
+            app.work.read_want[get_read_index{ kind = ReadKind::list }] = false
+            app.changes_tab.listing = false
+        }
+    }
+
+    // What Changes knows of `unit`'s worktree forgotten, after the app made, took back, removed or
+    // forgot it: its count, and, when it is the unit followed, the list shown and any read asked
+    // of it (their answers dropped by the epoch); it is listed again at the next frame.
+    fn forget_unit_changes { mut app: App, unit: u64 } {
+        if unit == 0 { return }
+        _ = map::remove{ m = &app.changes_tab.counts, key = unit }
+        if unit != app.changes_tab.unit { return }
+        app.changes_tab.epoch = app.changes_tab.epoch +% 1
+        drop_change_list{ &app }
+        app.work.read_want[get_read_index{ kind = ReadKind::list }] = false
+        app.changes_tab.listing = false
+        app.changes_tab.stale = true
+        app.changes = app.changes + 1
+    }
+
+    // At the main window's frame: Changes come into view (shown again after being hidden, closed
+    // or behind another tab) lists its unit again.
+    fn note_changes_in_view { mut app: App } {
+        let layout = app.layout
+        let mut seen = false
+        if let g = ui::find_dock_group{ layout, tab = TAB_CHANGES } {
+            seen = not ui::is_dock_tab_hidden{ layout, tab = TAB_CHANGES } and layout.nodes[g].shown == TAB_CHANGES
+        }
+        if seen and not app.changes_tab.in_view and app.changes_tab.unit != 0 {
+            app.changes_tab.stale = true
+            app.changes = app.changes + 1
+        }
+        app.changes_tab.in_view = seen
+    }
+
+    // A window of the app gained the focus: the unit followed is listed again at the next frame.
+    fn note_window_focused { mut app: App } {
+        if app.changes_tab.unit == 0 { return }
+        app.changes_tab.stale = true
+        app.changes = app.changes + 1
+    }
+
+    // The list shown, its pick and its diff dropped, and a diff wanted of it no more.
+    fn drop_change_list { mut app: App } {
+        app.work.read_want[get_read_index{ kind = ReadKind::diff }] = false
+        app.changes_tab.have = false
+        app.changes_tab.mismatch = false
+        app.changes_tab.paths = 0
+        app.changes_tab.failed = false
+        app.changes_tab.no_git = false
+        list::clear{ list = &app.changes_tab.message }
+        list::clear{ list = &app.changes_tab.names }
+        list::clear{ list = &app.changes_tab.records }
+        list::clear{ list = &app.changes_tab.files }
+        app.changes_tab.version = app.changes_tab.version + 1
+        app.changes_tab.added = 0
+        app.changes_tab.removed = 0
+        app.changes_tab.picked = NO_FILE
+        reset_change_diff{ &app, path = "" }
+    }
+
+    // The diff shown dropped, a new one of the file at `path` to come.
+    fn reset_change_diff { mut app: App, path: []u8 } {
+        let heap = app.changes_tab.heap
+        diffview::free_diff_doc{ doc = &app.changes_tab.doc }
+        app.changes_tab.doc = diffview::make_diff_doc{ heap, path }
+        app.changes_tab.diff_have = false
+        app.changes_tab.diff_failed = false
+        app.changes_tab.diff_mismatch = false
+        list::clear{ list = &app.changes_tab.diff_message }
+        app.changes_tab.head_version = app.changes_tab.head_version +% 1
+    }
+
+    // A read of `u`'s worktree: its repo and branch (the folder must be a worktree of the repo on
+    // the branch), the folder, the base, the epoch.
+    fn make_read_job { app: App, kind: ReadKind, u: store::Unit } -> ReadJob {
+        let mut job = ReadJob{ kind, unit = u.id, epoch = app.changes_tab.epoch, stamp = app.changes_tab.version, .. }
+        if let r = store::find_repo{ store = app.store, repo = u.repo } { job.repo_len = fill_bytes{ into = job.repo[..], text = r.path } }
+        job.branch_len = fill_bytes{ into = job.branch[..], text = u.branch }
+        job.dir_len = fill_bytes{ into = job.dir[..], text = u.worktree }
+        job.base_len = fill_bytes{ into = job.base[..], text = u.base_branch }
+        return job
+    }
+
+    // A list of `u`'s worktree against its base wanted.
+    fn ask_change_list { mut app: App, u: store::Unit } {
+        want_read{ &app, job = make_read_job{ app, kind = ReadKind::list, u } }
+        app.changes_tab.listing = true
+    }
+
+    // The diff of the file picked wanted, the one shown dropped.
+    fn ask_change_diff { mut app: App } {
+        let file = app.changes_tab.picked
+        if @as(usize, file) >= app.changes_tab.files.len { return }
+        let u = store::find_unit{ store = app.store, unit = app.changes_tab.unit } ifnull { return }
+        let path = list::items{ list = app.changes_tab.files }[file].path
+        reset_change_diff{ &app, path }
+        app.changes_tab.diff_ask = app.changes_tab.diff_ask +% 1
+        let mut job = make_read_job{ app, kind = ReadKind::diff, u }
+        job.file = file
+        job.untracked = list::items{ list = app.changes_tab.records }[file].untracked
+        job.ask = app.changes_tab.diff_ask
+        job.path_len = fill_bytes{ into = job.path[..], text = path }
+        want_read{ &app, job }
+    }
+
+    // File `file` picked, its diff wanted.
+    fn pick_change_file { mut app: App, file: u32 } {
+        if file == app.changes_tab.picked and (app.changes_tab.diff_have or app.changes_tab.diff_failed) { return }
+        app.changes_tab.picked = file
+        ask_change_diff{ &app }
+    }
+
+    // ---- what git said
+
+    // A read-only job's result (work.ctx): dropped when it is for a unit not followed, or asked
+    // before the unit's worktree last changed, or (a diff) for a list made again since, a file no
+    // longer picked, or a request not the last; else the list shown, or the diff, read into a doc
+    // made afresh (never added to one read before).
+    fn take_changes_read { mut app: App, done: ReadDone, names: []u8, files: []zgit::Change, text: []u8 } {
+        if done.unit == 0 or done.unit != app.changes_tab.unit or done.epoch != app.changes_tab.epoch { return }
+        match done.kind {
+            list => { take_change_list{ &app, done, names, files, text } }
+            diff => {
+                if done.stamp != app.changes_tab.version or done.file != app.changes_tab.picked or done.ask != app.changes_tab.diff_ask { return }
+                if @as(usize, done.file) >= app.changes_tab.files.len { return }
+                reset_change_diff{ &app, path = list::items{ list = app.changes_tab.files }[done.file].path }
+                if done.failed or done.mismatch {
+                    app.changes_tab.diff_failed = true
+                    app.changes_tab.diff_mismatch = done.mismatch
+                    push_bytes{ list = &app.changes_tab.diff_message, bytes = text } iferr {}
+                    return
+                }
+                app.changes_tab.diff_have = true
+                if diffview::read_diff_doc{ doc = &app.changes_tab.doc, text, whole = true } { ui::touch_row{ rows = &app.changes_tab.doc.rows, index = 1, version = app.changes_tab.doc.version } }
+            }
+        }
+    }
+
+    // A list of the unit followed: shown (the pick kept by its path, else the first file in the
+    // view's order, its diff wanted again), its count kept; or git's words.
+    fn take_change_list { mut app: App, done: ReadDone, names: []u8, files: []zgit::Change, text: []u8 } {
+        app.changes_tab.listing = app.work.read_want[get_read_index{ kind = ReadKind::list }]
+        // The path picked, to find again.
+        let mut was = list::new(u8){ realloc = heap::alloc, heap = app.changes_tab.heap }
+        defer list::free{ list = &was }
+        let mut was_untracked = false
+        if @as(usize, app.changes_tab.picked) < app.changes_tab.files.len {
+            push_bytes{ list = &was, bytes = list::items{ list = app.changes_tab.files }[app.changes_tab.picked].path } iferr {}
+            was_untracked = list::items{ list = app.changes_tab.records }[app.changes_tab.picked].untracked
+        }
+        drop_change_list{ &app }
+        if done.mismatch {
+            app.changes_tab.mismatch = true
+            _ = map::remove{ m = &app.changes_tab.counts, key = done.unit }
+            return
+        }
+        if done.failed {
+            app.changes_tab.failed = true
+            app.changes_tab.no_git = done.no_git
+            push_bytes{ list = &app.changes_tab.message, bytes = text } iferr {}
+            return
+        }
+        fill_change_list{ &app, names, files } iferr {
+            drop_change_list{ &app }
+            app.changes_tab.failed = true
+            return
+        }
+        app.changes_tab.have = true
+        map::put{ m = &app.changes_tab.counts, key = done.unit, value = app.changes_tab.paths } iferr {}
+        let shown = list::items{ list = app.changes_tab.files }
+        if shown.len == 0 { return }
+        let old: []u8 = list::items{ list = was }
+        let mut pick = diffview::find_first_file{ files = shown, tree = app.changes_tab.as_tree }
+        let records = list::items{ list = app.changes_tab.records }
+        if old.len > 0 { for f at i in shown { if f.path == old and records[i].untracked == was_untracked { pick = @as(u32, i) } } }
+        app.changes_tab.picked = pick
+        ask_change_diff{ &app }
+    }
+
+    // git's records copied, and made diffview's files (their paths slices of the names, once all
+    // are in; a record and its file at the same place), with the lines and the paths in all: an
+    // untracked row whose path git also lists (as gone) is the same path.
+    fn fill_change_list { mut app: App, names: []u8, files: []zgit::Change } -> ! {
+        try push_bytes{ list = &app.changes_tab.names, bytes = names }
+        try list::reserve{ list = &app.changes_tab.records, extra = files.len }
+        let all: []u8 = list::items{ list = app.changes_tab.names }
+        try list::reserve{ list = &app.changes_tab.files, extra = files.len }
+        for f in files {
+            if f.at + f.len > all.len { continue }
+            try list::push{ list = &app.changes_tab.records, item = f }
+            let mut again = false
+            if f.untracked { for g in files { if not g.untracked and g.at + g.len <= all.len and all[g.at..g.at + g.len] == all[f.at..f.at + f.len] { again = true } } }
+            if not again { app.changes_tab.paths = app.changes_tab.paths + 1 }
+            let status = match f.status { added => diffview::FileStatus::added, deleted => diffview::FileStatus::deleted, modified => diffview::FileStatus::modified }
+            try list::push{ list = &app.changes_tab.files, item = diffview::ChangeFile{ path = all[f.at..f.at + f.len], added = f.added, removed = f.removed, status, binary = f.binary, .. } }
+            app.changes_tab.added = app.changes_tab.added +% f.added
+            app.changes_tab.removed = app.changes_tab.removed +% f.removed
+        }
+    }
+
+    fn push_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ &list, extra = bytes.len }
+        for c in bytes { try list::push{ &list, item = c } }
+    }
+
+    // How many files the unit's worktree changed when Changes last listed it (null: never).
+    fn find_change_count { app: App, unit: u64 } -> ?u32 {
+        if not map::has{ m = app.changes_tab.counts, key = unit } { return null }
+        return map::get{ m = app.changes_tab.counts, key = unit }
+    }
+
+    // The files shown as a tree or a list, kept in the settings.
+    fn set_changes_view { mut app: App, tree: bool } {
+        app.changes_tab.as_tree = tree
+        app.changes = app.changes + 1
+    }
+
+    // ---- the tab
+
+    fn show_changes_tab { mut ui: ui::Ui, mut app: App, followed: ?u64 } {
+        let lang = ui.lang
+        follow_changes{ &app, followed }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ id = "changes", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        let unit = app.changes_tab.unit
+        let found = if unit != 0 { store::find_unit{ store = app.store, unit } } else { null }
+        let u = found ifnull {
+            add_changes_note{ &ui, text = tr::changes_no_unit{ lang }, danger = false }
+            ui::end{ &ui, scope = col }
+            return
+        }
+        if u.worktree.len == 0 {
+            add_changes_note{ &ui, text = tr::changes_no_worktree{ lang }, danger = false }
+            ui::end{ &ui, scope = col }
+            return
+        }
+        show_changes_bar{ &ui, &app, u }
+        if app.changes_tab.mismatch {
+            add_changes_note{ &ui, text = tr::changes_not_worktree{ lang }, danger = true }
+        } else if not app.changes_tab.have {
+            if app.changes_tab.failed {
+                let text = if app.changes_tab.no_git { tr::work_no_git{ lang } } else { list::items{ list = app.changes_tab.message } }
+                add_changes_note{ &ui, text, danger = true }
+            } else {
+                add_changes_note{ &ui, text = tr::work_working{ lang }, danger = false }
+            }
+        } else if app.changes_tab.files.len == 0 {
+            ui::write_fmt{ &ui, text = tr::changes_none{ lang, base = u.base_branch, _ } }
+            let text = ui::take_text{ &ui }
+            add_changes_note{ &ui, text, danger = false }
+        } else {
+            let t = ui.theme
+            let border = ui::Box{ border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }
+            let mut split = ui::begin_split{ &ui, id = "changes split", axis = ui::Axis::column, sizes = app.changes_tab.sizes[..], opts = ui::SplitOpts{
+                least = [60.0, 120.0], reset = [ui::SplitSize::keep{ size = CHANGE_FILES_HEIGHT }, ui::SplitSize::share{ fraction = 1.0 }], box = border, ..
+            } }
+            while ui::next_split_part{ &ui, split = &split } {
+                if split.part == 0 { show_change_files{ &ui, &app } } else { show_change_diff{ &ui, &app } }
+            }
+            ui::end{ &ui, scope = split.scope }
+        }
+        ui::end{ &ui, scope = col }
+    }
+
+    // A note in the body's place: what is coming, that there is nothing, or what went wrong.
+    fn add_changes_note { mut ui: ui::Ui, text: []u8, danger: bool } {
+        let t = ui.theme
+        let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. }, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = if danger { t.danger } else { t.text_muted }, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = body }
+    }
+
+    // The bar (the header says what it holds), two lines of fixed heights.
+    fn show_changes_bar { mut ui: ui::Ui, mut app: App, u: store::Unit } {
+        let t = ui.theme
+        let lang = ui.lang
+        let small = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }
+        let bar = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 12.0, top = 8.0, bottom = 8.0 }, gap = 6.0, .. }, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size * 0.9, color = t.text_muted }
+            ui::write_fmt{ &ui, text = tr::changes_against{ lang, base = u.base_branch, _ } }
+            let against = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = against, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if app.changes_tab.listing { ui::add_text{ &ui, text = tr::work_working{ lang }, style = small, box = ui::Box{ .. } } }
+            if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "refresh changes", icon = ui::lucide::refresh_cw, tip = tr::changes_refresh_tip{ lang }, .. } } {
+                app.changes_tab.stale = true
+                app.changes = app.changes + 1
+            }
+            let view = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ padding = ui::inset{ by = 2.0 }, gap = 2.0, align_y = ui::Align::center,
+                border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. }, .. } }
+            let tree = app.changes_tab.as_tree
+            if add_view_segment{ &ui, name = "files as a list", icon = ui::lucide::list, on = not tree, tip = tr::changes_view_list_tip{ lang } } and tree { set_changes_view{ &app, tree = false } }
+            if add_view_segment{ &ui, name = "files as a tree", icon = ui::lucide::list_tree, on = tree, tip = tr::changes_view_tree_tip{ lang } } and not tree { set_changes_view{ &app, tree = true } }
+            ui::end{ &ui, scope = view }
+            ui::end{ &ui, scope = row }
+        }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.3 }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            if app.changes_tab.have and app.changes_tab.files.len > 0 {
+                ui::write_fmt{ &ui, text = tr::changes_count{ lang, count = @as(i64, app.changes_tab.paths), _ } }
+                let count = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = count, style = small, box = ui::Box{ .. } }
+                diffview::add_line_counts{ &ui, file = diffview::ChangeFile{ path = "", added = app.changes_tab.added, removed = app.changes_tab.removed, .. }, size = t.font_size * 0.85 }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // A segment of the files' view: its icon, filled while it is the one shown, its tooltip.
+    // Whether it was clicked (or Enter and Space).
+    fn add_view_segment { mut ui: ui::Ui, name: []u8, icon: ui::Icon, on: bool, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if on { t.control } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let side = t.control_height - 6.0
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = side + 4.0 }, height = ui::fix{ size = side }, align_x = ui::Align::center, align_y = ui::Align::center,
+            fill, radius = ui::round{ radius = t.radius - 1.0 }, ..
+        } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = if on { t.text } else { t.text_muted } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius - 1.0 } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = (if on { ui::NODE_CHECKED } else { 0 }) | (if it.focused { ui::NODE_FOCUSED } else { 0 }) }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    // ---- the files
+
+    // The rows (made again when the list, the view or a fold changed) as a row list; a click on a
+    // file picks it, on a folder folds or unfolds it.
+    fn show_change_files { mut ui: ui::Ui, mut app: App } {
+        let files = list::items{ list = app.changes_tab.files }
+        let from = diffview::RowsFrom{ version = app.changes_tab.version, files = files.len, count = @as(u64, files.len), tree = app.changes_tab.as_tree }
+        _ = diffview::make_change_rows{ tree = &app.changes_tab.tree, from, files } iferr { false }
+        let count = @as(u32, app.changes_tab.tree.rows.len)
+        let rows = ui::begin_row_list{ &ui, id = CHANGE_FILES, rows = &app.changes_tab.tree.cache, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 6.0 }, .. }, tab_stop = false, .. } }
+        let picked = app.changes_tab.picked
+        let version = @trunc(u32, app.changes_tab.version) +% app.changes_tab.tree.rows_version
+        let mut clicked: ?u32 = null
+        for i in rows.first..@min(rows.last, count) {
+            let r = list::items{ list = app.changes_tab.tree.rows }[i]
+            let item = ui::begin_list_item{ &ui, rows = app.changes_tab.tree.cache, index = i, version, box = ui::Box{ width = ui::GROW, .. } }
+            let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+            ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, .. } }
+            let hit = match r.kind {
+                file => show_change_file_row{ &ui, f = list::items{ list = app.changes_tab.files }[r.file], r, picked = r.file == picked, tree = app.changes_tab.as_tree, untracked = list::items{ list = app.changes_tab.records }[r.file].untracked },
+                folder => show_change_folder_row{ &ui, path = list::items{ list = app.changes_tab.files }[r.file].path, r },
+                more => false,
+            }
+            ui::end{ &ui, scope = line }
+            ui::end{ &ui, scope = item.scope }
+            if hit { clicked = i }
+        }
+        ui::end{ &ui, scope = rows.scope }
+        let i = clicked ifnull { return }
+        let r = list::items{ list = app.changes_tab.tree.rows }[i]
+        if r.kind == diffview::ChangeRowKind::folder {
+            diffview::fold_change_folder{ tree = &app.changes_tab.tree, key = r.key, folded = not r.folded }
+            app.changes = app.changes + 1
+        } else if r.kind == diffview::ChangeRowKind::file {
+            pick_change_file{ &app, file = r.file }
+        }
+    }
+
+    // A file's row: its status's icon, its name, "untracked" for a file git does not keep (so a
+    // path both gone from git and on disk shows as two rows told apart), (in the list) its
+    // folder, its lines added and removed (a binary file's icon instead); on the selection's fill while picked. Whether it was
+    // clicked (or Enter and Space).
+    fn show_change_file_row { mut ui: ui::Ui, f: diffview::ChangeFile, r: diffview::ChangeRow, picked: bool, tree: bool, untracked: bool } -> bool {
+        let lang = ui.lang
+        let t = ui.theme
+        let key = ui::push_key{ &ui, key = r.key }
+        // Its node is "changed/PATH".
+        let named = ui::push_id{ &ui, name = "changed" }
+        let id = ui::make_id{ ui, name = "file" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if picked { t.selection } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let cut = if tree { @as(usize, r.from) } else { diffview::find_name_start{ path = f.path } }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 26.0 }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill, radius = ui::round{ radius = 5.0 }, .. } }
+        let look = diffview::get_status_look{ theme = t, file = f }
+        ui::add_icon{ &ui, icon = look.icon, size = t.font_size * 0.9, color = look.color }
+        ui::add_text{ &ui, text = f.path[cut..], style = ui::TextStyle{ size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if untracked { ui::add_text{ &ui, text = tr::changes_untracked{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } } }
+        let folder = if cut > 0 and not tree { f.path[..cut - 1] } else { "" }
+        ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if f.binary {
+            ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.85, color = t.text_muted }
+        } else {
+            diffview::add_line_counts{ &ui, file = f, size = t.font_size * 0.8 }
+        }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id, role = ui::Role::button, label = f.path, value = 0.0, flags = (if picked { ui::NODE_CHECKED } else { 0 }) | (if it.focused { ui::NODE_FOCUSED } else { 0 }) }
+        ui::add_tooltip{ &ui, anchor = id, text = f.path }
+        ui::end{ &ui, scope = named }
+        ui::end{ &ui, scope = key }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    // A folder's row in the tree: its chevron, its icon, its name (with the folders it alone
+    // holds, "src/app"); its path in a tooltip. Whether it was clicked (or Enter and Space).
+    fn show_change_folder_row { mut ui: ui::Ui, path: []u8, r: diffview::ChangeRow } -> bool {
+        let t = ui.theme
+        let key = ui::push_key{ &ui, key = r.key }
+        let named = ui::push_id{ &ui, name = "folder" }
+        let id = ui::make_id{ ui, name = "row" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 26.0 }, padding = ui::Insets{ left = 4.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill, radius = ui::round{ radius = 5.0 }, .. } }
+        ui::add_icon{ &ui, icon = if r.folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = t.font_size * 0.8, color = t.text_muted }
+        ui::add_icon{ &ui, icon = if r.folded { ui::lucide::folder } else { ui::lucide::folder_open }, size = t.font_size * 0.9, color = t.text_muted }
+        ui::add_text{ &ui, text = path[r.from..r.to], style = ui::TextStyle{ size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label = path[..r.to], value = if r.folded { 0.0 } else { 1.0 }, flags = (if r.folded { 0 } else { ui::NODE_OPEN }) | (if it.focused { ui::NODE_FOCUSED } else { 0 }) }
+        ui::add_tooltip{ &ui, anchor = id, text = path[..r.to] }
+        ui::end{ &ui, scope = named }
+        ui::end{ &ui, scope = key }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    // ---- the diff
+
+    // The picked file's diff: a row list of its head and its text, selectable and copyable.
+    fn show_change_diff { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let file = app.changes_tab.picked
+        if @as(usize, file) >= app.changes_tab.files.len {
+            add_changes_note{ &ui, text = tr::changes_pick_file{ lang }, danger = false }
+            return
+        }
+        let f = list::items{ list = app.changes_tab.files }[file]
+        let doc = &app.changes_tab.doc
+        let keys: [2]u64 = [DIFF_HEAD, DIFF_TEXT]
+        let count: usize = if doc.code.len > 0 { 2 } else { 1 }
+        ui::sync_rows{ rows = &doc.rows, keys = keys[..count] } iferr {}
+        let rows = ui::begin_row_list{ &ui, id = CHANGE_DIFF, rows = &doc.rows, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.field, .. }, tab_stop = true, .. } }
+        let selecting = ui::begin_selection{ &ui, id = "change diff selection", select = &doc.select, rows = keys[..count], opts = ui::SelectOpts{ focus = rows.id, .. } }
+        for i in rows.first..@min(rows.last, @as(u32, count)) {
+            let version = if i == 0 { app.changes_tab.head_version } else { doc.version }
+            let item = ui::begin_list_item{ &ui, rows = doc.rows, index = i, version, box = ui::Box{ width = ui::GROW, .. } }
+            if i == 0 {
+                let message: []u8 = if app.changes_tab.diff_mismatch { tr::changes_not_worktree{ lang } } else { list::items{ list = app.changes_tab.diff_message } }
+                show_change_head{ &ui, f, doc, have = app.changes_tab.diff_have, failed = app.changes_tab.diff_failed, message, untracked = list::items{ list = app.changes_tab.records }[file].untracked }
+            } else {
+                diffview::add_diff_text{ &ui, doc, key = DIFF_TEXT, keys = rows.id, wrap = false }
+            }
+            ui::end{ &ui, scope = item.scope }
+        }
+        let asked = ui::end_selection{ &ui, select = &doc.select }
+        ui::end{ &ui, scope = rows.scope }
+        let menu = ui::add_selection_menu{ &ui, select = &doc.select, rows = keys[..count], selecting, target = rows.id }
+        if asked or menu { ui::copy_selection{ &ui, select = &doc.select, rows = keys[..count], text_of = get_change_text{ path = f.path, code = list::items{ list = doc.code }, _ } } }
+    }
+
+    // The diff's texts by row and part, for a copy: the head's path, the text row's code.
+    fn get_change_text { path: []u8, code: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+        if part > 0 { return null }
+        if key == DIFF_HEAD { return path }
+        if key == DIFF_TEXT { return code }
+        return null
+    }
+
+    // The diff's head: the file's status icon, its path and its lines added and removed; then what
+    // is to say of it: a new file (one git does not keep yet), deleted, being read, git's words
+    // (or that the folder is no worktree of the unit's), binary, or no lines changed.
+    fn show_change_head { mut ui: ui::Ui, f: diffview::ChangeFile, doc: *mut diffview::DiffDoc, have: bool, failed: bool, message: []u8, untracked: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 12.0, top = 8.0, bottom = 8.0 }, gap = 4.0, fill = t.surface,
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. }, .. } }
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            let look = diffview::get_status_look{ theme = t, file = f }
+            ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
+            ui::add_selectable_text{ &ui, key = DIFF_HEAD, part = 0, text = f.path, style = ui::TextStyle{ font = mono, size = t.font_size * diffview::CODE_SIZE, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if not f.binary { diffview::add_line_counts{ &ui, file = f, size = t.font_size * 0.85 } }
+            ui::end{ &ui, scope = row }
+        }
+        let muted = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }
+        let note = ui::Box{ width = ui::GROW, .. }
+        if untracked {
+            ui::add_text{ &ui, text = tr::changes_untracked_note{ lang }, style = muted, box = note }
+        } else if f.status == diffview::FileStatus::added {
+            ui::add_text{ &ui, text = tr::changes_added{ lang }, style = muted, box = note }
+        }
+        if f.status == diffview::FileStatus::deleted { ui::add_text{ &ui, text = tr::changes_deleted{ lang }, style = muted, box = note } }
+        if failed {
+            ui::add_text{ &ui, text = message, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.85, wrap = true, .. }, box = note }
+        } else if not have {
+            ui::add_text{ &ui, text = tr::changes_diff_reading{ lang }, style = muted, box = note }
+        } else if f.binary or doc.binary {
+            ui::add_text{ &ui, text = tr::changes_binary{ lang }, style = muted, box = note }
+        } else if doc.paras.len == 0 {
+            ui::add_text{ &ui, text = tr::changes_no_lines{ lang }, style = muted, box = note }
+        }
+        ui::end{ &ui, scope = col }
+    }
+}

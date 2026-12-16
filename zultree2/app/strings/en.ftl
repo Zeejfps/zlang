@@ -12,6 +12,7 @@ menu-add-repo = Add repo…
 
 ## The panels' tabs.
 tab-units = Units
+tab-changes = Changes
 
 ## Units: the repos and their units.
 units-filter = Filter units
@@ -39,6 +40,13 @@ units-open-count = { $count ->
 # @arg done: i64
 # @arg count: i64
 unit-children-done = { $done }/{ $count }
+# After a unit's branch on its row: how many files its worktree changed against its base, as the
+# Changes tab last listed them.
+# @arg count: i64
+unit-changed-files = · { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
 # The foot's button, and a repo row's + and its tooltip.
 units-add-repo = Add repo…
 # @arg name: []u8
@@ -227,3 +235,31 @@ problem-git-busy = git is still working on another unit: try again when it is do
 problem-open-folder = Couldn't open the folder
 problem-open-terminal = Couldn't open a terminal
 problem-dismiss = Dismiss
+
+## Changes: the followed unit's worktree against its base.
+changes-no-unit = No unit open
+changes-no-worktree = No worktree
+# What the files are against: the unit's base branch.
+# @arg base: []u8
+changes-against = Against { $base }
+# @arg base: []u8
+changes-none = No changes against { $base }
+# @arg count: i64
+changes-count = { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+changes-refresh-tip = List the changes again
+changes-view-list-tip = The files as a list, each with its folder
+changes-view-tree-tip = The files as a tree of their folders
+changes-pick-file = Pick a file above.
+changes-diff-reading = Reading the diff…
+changes-added = A new file.
+changes-deleted = The file was deleted.
+changes-binary = A binary file: there are no lines to show.
+changes-no-lines = No lines changed.
+# A list or a diff refused: the unit's folder is no worktree of its repo on its branch.
+changes-not-worktree = This folder isn't this unit's worktree (git lists none there on its branch), so nothing of it is shown.
+# After a file's name, for a file git does not keep (yet); and in its diff's head.
+changes-untracked = untracked
+changes-untracked-note = A new file git does not keep yet.

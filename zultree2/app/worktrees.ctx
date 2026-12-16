@@ -405,6 +405,7 @@ namespace zultree2 {
                 return
             }
         }
+        forget_unit_changes{ &app, unit }
         app.work.mismatch = false
         clear_failure{ &app }
         app.work.at = app.work.at + 1

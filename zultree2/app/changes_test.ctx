@@ -1,0 +1,431 @@
+// The Changes tab (changes.ctx) and its read-only jobs (work.ctx), without git: the tab follows the
+// unit followed and lists it (a unit with no worktree not), again when a window gains the focus;
+// a read is handed over only while no mutating job is wanted or out, a mutating job whatever reads
+// are out; git's answers made up here: a list for a unit no longer followed dropped, the one
+// followed shown with its pick and its diff wanted, a diff for a list made again since dropped;
+// the file count kept for the unit and drawn on its row in Units; the tab drawn; the view's switch
+// kept in the settings; only the last diff asked shown, read afresh; a folder that is no worktree
+// of the unit's; a worktree's change, or the tab coming into view, listing again; a path gone
+// from git and on disk as two rows, one path. The store is in a folder beside this file, made and removed by each test.
+
+use std::{Fs, Mem, Test, fs, heap, json, list, map, test}
+
+namespace changes_tests {
+    const REPO_PATH: []u8 = "C:/nowhere/shop"
+
+    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+        let dir = try store::join_path{ into, dir = test::dir{ &t }, name }
+        clean_dir{ &fs, dir }
+        try fs::make_dir{ &fs, path = dir }
+        return dir
+    }
+
+    fn clean_dir { mut fs: Fs, dir: []u8 } {
+        let mut pb: [4096]u8
+        for name in [store::STORE_FILE, store::STORE_NEW] {
+            let path = store::join_path{ into = pb[..], dir, name } iferr { return }
+            _ = fs::remove{ &fs, path } iferr {}
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    // The units of a test: two with worktrees, one without.
+    struct Units { a: u64, b: u64, bare: u64 }
+
+    fn add_units { mut fs: Fs, mut s: store::Store } -> !Units {
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = REPO_PATH, now = 1 }
+        let a = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Cart badge", base_branch = "main", branch = "unit/cart-badge", worktree = "C:/nowhere/shop.units/cart-badge", now = 1 }
+        let b = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Search", base_branch = "dev", branch = "unit/search", worktree = "C:/nowhere/shop.units/search", now = 1 }
+        let bare = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Old notes", base_branch = "main", branch = "", worktree = "", now = 1 }
+        return Units{ a, b, bare }
+    }
+
+    fn get_dir { job: *zultree2::ReadJob } -> []u8 from job { return job.dir[..job.dir_len] }
+    fn get_base { job: *zultree2::ReadJob } -> []u8 from job { return job.base[..job.base_len] }
+    fn get_path { job: *zultree2::ReadJob } -> []u8 from job { return job.path[..job.path_len] }
+
+    // The read wanted of kind `at` handed over as `version`; whether one was to give.
+    fn give_read { mut app: zultree2::App, at: usize, version: u32 } -> bool {
+        if zultree2::find_read_to_give{ app } != at { return false }
+        zultree2::note_read_given{ &app, at, version }
+        return true
+    }
+
+    // git's records of `paths`, their names one after another, each with `added` lines.
+    struct Listed { names: list::List(u8, heap::Heap), files: list::List(zgit::Change, heap::Heap) }
+
+    fn make_listed { mut heap: heap::Heap, paths: [][]u8, added: u64 } -> !Listed {
+        let mut out = Listed{ names = list::new(u8){ realloc = heap::alloc, &heap }, files = list::new(zgit::Change){ realloc = heap::alloc, &heap } }
+        for p in paths {
+            let at = out.names.len
+            for c in p { try list::push{ list = &out.names, item = c } }
+            try list::push{ list = &out.files, item = zgit::Change{ at, len = p.len, added, removed = 1, .. } }
+        }
+        return out
+    }
+
+    // A list's result for `unit`, of version `version`.
+    fn answer_list { mut app: zultree2::App, version: u32, unit: u64, listed: *Listed } {
+        let done = zultree2::ReadDone{ version, kind = zultree2::ReadKind::list, unit, .. }
+        zultree2::take_read_result{ &app, done, names = list::items{ list = listed.names }, files = list::items{ list = listed.files }, text = "" }
+    }
+
+    // The tab follows the unit followed: a unit is listed once, again when a window gains the
+    // focus, and another unit followed is listed in its place; a unit with no worktree is not.
+    // Reads wait while a mutating job is wanted or out; a mutating job goes while a read is out.
+    #test
+    fn follows_the_unit_followed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "follow.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let u = try add_units{ &fs, &s }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @expect(&t, app.work.read_want[0] and app.work.reads[0].unit == u.a and app.changes_tab.listing)
+        @expect(&t, get_dir{ job = &app.work.reads[0] } == "C:/nowhere/shop.units/cart-badge" and get_base{ job = &app.work.reads[0] } == "main")
+        // A read never makes git busy: an action is not refused for it.
+        @expect(&t, not zultree2::is_git_busy{ app })
+        @require(&t, give_read{ &app, at = 0, version = 1 })
+        // Followed again: nothing more asked.
+        zultree2::follow_changes{ &app, followed = u.a }
+        @expect(&t, not app.work.read_want[0])
+        // A window gained the focus: listed again at the next frame.
+        zultree2::note_window_focused{ &app }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @expect(&t, app.work.read_want[0] and app.work.reads[0].unit == u.a)
+        // Another unit: its list wanted in place of the one before.
+        zultree2::follow_changes{ &app, followed = u.b }
+        @expect(&t, app.work.read_want[0] and app.work.reads[0].unit == u.b and app.changes_tab.unit == u.b)
+        // While one read is out, no other goes; a mutating job goes all the same.
+        @expect(&t, zultree2::find_read_to_give{ app } == null)
+        zultree2::want_job{ &app, job = zultree2::make_job{ kind = zultree2::JobKind::check, repo = REPO_PATH } }
+        @expect(&t, zultree2::has_job_to_give{ app })
+        zultree2::note_job_given{ &app, version = 1 }
+        // The read's result taken: the next read still waits for the mutating job.
+        let listed1 = try make_listed{ heap = &h, paths = ["x.txt"], added = 1 }
+        answer_list{ &app, version = 1, unit = u.a, listed = &listed1 }
+        @expect(&t, not app.work.read_flying and zultree2::find_read_to_give{ app } == null)
+        zultree2::take_git_result{ &fs, &app, lang = l10n::pick_tag{ tag = "en" }, result = zultree2::GitResult{ version = 1, kind = zultree2::JobKind::check, .. } }
+        @expect(&t, zultree2::find_read_to_give{ app } == 0)
+        // A unit with no worktree: nothing asked, nothing shown.
+        app.work.read_want[0] = false
+        zultree2::follow_changes{ &app, followed = u.bare }
+        @expect(&t, not app.work.read_want[0] and not app.changes_tab.have and not app.changes_tab.listing)
+        zultree2::follow_changes{ &app, followed = null }
+        @expect(&t, app.changes_tab.unit == 0 and not app.work.read_want[0])
+    }
+
+    // A list that comes for a unit no longer followed is dropped (its count too); the one followed
+    // is shown, its first file in the tree's order picked and its diff wanted, its count kept; a
+    // diff for a list made again since is dropped, the one for the pick read.
+    #test
+    fn drops_what_comes_for_a_unit_no_longer_followed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "stale.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let u = try add_units{ &fs, &s }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @require(&t, give_read{ &app, at = 0, version = 1 })
+        zultree2::follow_changes{ &app, followed = u.b }
+        let listed = try make_listed{ heap = &h, paths = ["src/b.js", "README.md", "src/a.js"], added = 2 }
+        answer_list{ &app, version = 1, unit = u.a, listed = &listed }
+        @expect(&t, not app.changes_tab.have and zultree2::find_change_count{ app, unit = u.a } == null)
+        @expect(&t, app.changes_tab.listing)
+        @require(&t, give_read{ &app, at = 0, version = 2 })
+        answer_list{ &app, version = 2, unit = u.b, listed = &listed }
+        @expect(&t, app.changes_tab.have and not app.changes_tab.listing and app.changes_tab.files.len == 3)
+        @expect(&t, app.changes_tab.added == 6 and app.changes_tab.removed == 3)
+        @expect(&t, zultree2::find_change_count{ app, unit = u.b } == 3)
+        // The tree's first file is src/a.js (a folder before a file), the third given.
+        @expect(&t, app.changes_tab.picked == 2)
+        @expect(&t, app.work.read_want[1] and get_path{ job = &app.work.reads[1] } == "src/a.js" and get_base{ job = &app.work.reads[1] } == "dev")
+        @require(&t, give_read{ &app, at = 1, version = 3 })
+        // A list made again since: the diff asked for the one before is dropped.
+        let stamp = app.work.reads[1].stamp
+        let diff: []u8 = "diff --git a/src/a.js b/src/a.js\n@@ -1 +1,2 @@\n-let a = 1;\n+let a = 2;\n+let b = 3;\n"
+        zultree2::take_read_result{ &app, done = zultree2::ReadDone{ version = 3, kind = zultree2::ReadKind::diff, unit = u.b, stamp = stamp + 1, file = 2, .. }, names = "", files = [], text = diff }
+        @expect(&t, not app.changes_tab.diff_have)
+        // The one for the pick: read.
+        zultree2::ask_change_diff{ &app }
+        @require(&t, give_read{ &app, at = 1, version = 4 })
+        zultree2::take_read_result{ &app, done = zultree2::ReadDone{ version = 4, kind = zultree2::ReadKind::diff, unit = u.b, stamp, file = 2, ask = app.work.reads[1].ask, .. }, names = "", files = [], text = diff }
+        @expect(&t, app.changes_tab.diff_have and app.changes_tab.doc.paras.len == 4)
+        // A new list of the same unit keeps the pick by its path.
+        zultree2::note_window_focused{ &app }
+        zultree2::follow_changes{ &app, followed = u.b }
+        @require(&t, give_read{ &app, at = 0, version = 5 })
+        let again = try make_listed{ heap = &h, paths = ["src/a.js", "z.txt"], added = 1 }
+        answer_list{ &app, version = 5, unit = u.b, listed = &again }
+        @expect(&t, app.changes_tab.picked == 0 and zultree2::find_change_count{ app, unit = u.b } == 2)
+        // A list git couldn't make: its words.
+        zultree2::note_window_focused{ &app }
+        zultree2::follow_changes{ &app, followed = u.b }
+        app.work.read_want[1] = false
+        @require(&t, give_read{ &app, at = 0, version = 6 })
+        zultree2::take_read_result{ &app, done = zultree2::ReadDone{ version = 6, kind = zultree2::ReadKind::list, unit = u.b, failed = true, .. }, names = "", files = [], text = "fatal: Not a valid object name dev" }
+        let words: []u8 = list::items{ list = app.changes_tab.message }
+        @expect(&t, app.changes_tab.failed and not app.changes_tab.have and words == "fatal: Not a valid object name dev")
+    }
+
+    // A diff's answer for the read handed over as `version` (the job wanted of kind diff), with
+    // `text`.
+    fn answer_diff { mut app: zultree2::App, version: u32, text: []u8 } -> bool {
+        if zultree2::find_read_to_give{ app } != 1 { return false }
+        let job = app.work.reads[1]
+        zultree2::note_read_given{ &app, at = 1, version }
+        let done = zultree2::ReadDone{ version, kind = zultree2::ReadKind::diff, unit = job.unit, epoch = job.epoch, stamp = job.stamp, file = job.file, ask = job.ask, .. }
+        zultree2::take_read_result{ &app, done, names = "", files = [], text }
+        return true
+    }
+
+    fn get_repo { job: *zultree2::ReadJob } -> []u8 from job { return job.repo[..job.repo_len] }
+    fn get_branch { job: *zultree2::ReadJob } -> []u8 from job { return job.branch[..job.branch_len] }
+
+    // Each diff asked has its number: the answer to one asked before the last is dropped, even of
+    // the same file in the same list; the answer taken is read into a doc of its own, never added
+    // to the one before.
+    #test
+    fn only_the_last_diff_asked_is_shown_and_whole { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "asks.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let u = try add_units{ &fs, &s }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @require(&t, give_read{ &app, at = 0, version = 1 })
+        let listed = try make_listed{ heap = &h, paths = ["a.js"], added = 1 }
+        answer_list{ &app, version = 1, unit = u.a, listed = &listed }
+        // The first ask, handed over; then the same file asked again before it answers.
+        let first = app.work.reads[1]
+        zultree2::note_read_given{ &app, at = 1, version = 2 }
+        zultree2::ask_change_diff{ &app }
+        let one: []u8 = "@@ -1 +1 @@\n-a\n+b\n"
+        zultree2::take_read_result{ &app, done = zultree2::ReadDone{ version = 2, kind = zultree2::ReadKind::diff, unit = u.a, epoch = first.epoch, stamp = first.stamp, file = 0, ask = first.ask, .. }, names = "", files = [], text = one }
+        @expect(&t, not app.changes_tab.diff_have)
+        @require(&t, answer_diff{ &app, version = 3, text = one })
+        @expect(&t, app.changes_tab.diff_have and app.changes_tab.doc.paras.len == 3)
+        // Asked again and answered with other text: that text alone, not added to the first.
+        zultree2::ask_change_diff{ &app }
+        @require(&t, answer_diff{ &app, version = 4, text = "@@ -1 +1,2 @@\n-a\n+c\n+d\n" })
+        let code: []u8 = list::items{ list = app.changes_tab.doc.code }
+        @expect(&t, app.changes_tab.doc.paras.len == 4 and code == "@@ -1 +1,2 @@\na\nc\nd")
+    }
+
+    // A read carries the unit's repo and branch; a folder git says is no worktree of them shows
+    // that, with no list and no count; the diff's the same.
+    #test
+    fn a_folder_that_is_no_worktree_of_the_unit_shows_nothing { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "mismatch.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let u = try add_units{ &fs, &s }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @expect(&t, get_repo{ job = &app.work.reads[0] } == REPO_PATH and get_branch{ job = &app.work.reads[0] } == "unit/cart-badge")
+        @require(&t, give_read{ &app, at = 0, version = 1 })
+        let listed = try make_listed{ heap = &h, paths = ["x.txt"], added = 1 }
+        answer_list{ &app, version = 1, unit = u.a, listed = &listed }
+        @expect(&t, zultree2::find_change_count{ app, unit = u.a } == 1)
+        zultree2::note_window_focused{ &app }
+        zultree2::follow_changes{ &app, followed = u.a }
+        app.work.read_want[1] = false
+        @require(&t, give_read{ &app, at = 0, version = 2 })
+        zultree2::take_read_result{ &app, done = zultree2::ReadDone{ version = 2, kind = zultree2::ReadKind::list, unit = u.a, mismatch = true, .. }, names = "", files = [], text = "" }
+        @expect(&t, app.changes_tab.mismatch and not app.changes_tab.have and app.changes_tab.files.len == 0)
+        @expect(&t, zultree2::find_change_count{ app, unit = u.a } == null and not app.work.read_want[1])
+        let mut ui = try make_test_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 520, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
+        ui_test::step_frames{ &d, &ui, show = show_changes{ &app, followed = u.a, _ }, count = 2 }
+        @expect(&t, has_drawn_part{ ui, part = "isn't this unit's worktree" })
+    }
+
+    // The app made, took back, removed or forgot a unit's worktree: its count and list dropped,
+    // a read asked before dropped when it answers, and the unit listed again. Changes come into
+    // view again lists it again too.
+    #test
+    fn a_worktree_change_or_coming_into_view_lists_again { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "forget.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let u = try add_units{ &fs, &s }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @require(&t, give_read{ &app, at = 0, version = 1 })
+        let listed = try make_listed{ heap = &h, paths = ["x.txt", "y.txt"], added = 1 }
+        answer_list{ &app, version = 1, unit = u.a, listed = &listed }
+        @expect(&t, app.changes_tab.have and zultree2::find_change_count{ app, unit = u.a } == 2)
+        // A list asked, then the worktree made again at the same folder.
+        zultree2::note_window_focused{ &app }
+        zultree2::follow_changes{ &app, followed = u.a }
+        app.work.read_want[1] = false
+        let old = app.work.reads[0]
+        @require(&t, give_read{ &app, at = 0, version = 2 })
+        zultree2::forget_unit_changes{ &app, unit = u.a }
+        @expect(&t, not app.changes_tab.have and zultree2::find_change_count{ app, unit = u.a } == null)
+        // The read asked before answers: dropped.
+        zultree2::take_read_result{ &app, done = zultree2::ReadDone{ version = 2, kind = zultree2::ReadKind::list, unit = u.a, epoch = old.epoch, .. }, names = list::items{ list = listed.names }, files = list::items{ list = listed.files }, text = "" }
+        @expect(&t, not app.changes_tab.have)
+        // Listed again at the next frame.
+        zultree2::follow_changes{ &app, followed = u.a }
+        @expect(&t, app.work.read_want[0] and app.work.reads[0].epoch != old.epoch)
+        // In view (the first look comes into view), then in view still: no list more.
+        zultree2::note_changes_in_view{ &app }
+        zultree2::follow_changes{ &app, followed = u.a }
+        app.work.read_want[0] = false
+        zultree2::note_changes_in_view{ &app }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @expect(&t, not app.work.read_want[0])
+        // The tab closed (hidden), then shown again: listed again.
+        @require(&t, ui::hide_dock_tab{ layout = &app.layout, tab = zultree2::TAB_CHANGES })
+        zultree2::note_changes_in_view{ &app }
+        @expect(&t, not app.changes_tab.in_view)
+        zultree2::focus_panel{ &app, tab = zultree2::TAB_CHANGES }
+        zultree2::note_changes_in_view{ &app }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @expect(&t, app.changes_tab.in_view and app.work.read_want[0])
+    }
+
+    // A path taken out of git's index but on disk: two rows (the untracked one marked), one path
+    // counted, each row's diff asked of its own side.
+    #test
+    fn a_path_gone_from_git_and_on_disk_is_two_rows_one_path { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "sides.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let u = try add_units{ &fs, &s }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @require(&t, give_read{ &app, at = 0, version = 1 })
+        let mut listed = try make_listed{ heap = &h, paths = ["a.txt", "b.txt", "a.txt"], added = 1 }
+        list::items{ list = listed.files }[0].status = zgit::Status::deleted
+        list::items{ list = listed.files }[2].untracked = true
+        list::items{ list = listed.files }[2].status = zgit::Status::added
+        answer_list{ &app, version = 1, unit = u.a, listed = &listed }
+        @expect(&t, app.changes_tab.files.len == 3 and app.changes_tab.paths == 2 and zultree2::find_change_count{ app, unit = u.a } == 2)
+        // The list's first row is the deletion: its diff of git's side.
+        zultree2::set_changes_view{ &app, tree = false }
+        zultree2::pick_change_file{ &app, file = 0 }
+        @expect(&t, app.work.read_want[1] and not app.work.reads[1].untracked and get_path{ job = &app.work.reads[1] } == "a.txt")
+        zultree2::pick_change_file{ &app, file = 2 }
+        @expect(&t, app.work.reads[1].untracked and get_path{ job = &app.work.reads[1] } == "a.txt")
+        let mut ui = try make_test_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 520, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
+        ui_test::step_frames{ &d, &ui, show = show_changes{ &app, followed = u.a, _ }, count = 3 }
+        @expect(&t, has_drawn{ ui, text = "untracked" } and has_drawn{ ui, text = "2 files" })
+    }
+
+    fn has_drawn_part { ui: ui::Ui, part: []u8 } -> bool {
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is text{ text = span } {
+                let s = ui::get_text{ ui, span }
+                if s.len < part.len { continue }
+                for i in 0..s.len - part.len + 1 { if s[i..i + part.len] == part { return true } }
+            }
+        }
+        return false
+    }
+
+    fn make_test_ui { heap: *mut heap::Heap } -> !ui::Ui {
+        let mut ui = try ui::make{ realloc = heap::alloc, heap, cap = ui::Capacity{ .. } }
+        let def = try ui_test::make_test_font{ realloc = heap::alloc, heap }
+        if let font = ui::add_font{ &ui, font = def } { ui.theme.font = font }
+        return ui
+    }
+
+    fn has_drawn { ui: ui::Ui, text: []u8 } -> bool {
+        for c in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+            if c is text{ text = span } { if ui::get_text{ ui, span } == text { return true } }
+        }
+        return false
+    }
+
+    fn show_units { mut fs: Fs, mut app: zultree2::App, mut ui: ui::Ui } { zultree2::show_units_panel{ &ui, &fs, &app, followed = null } }
+
+    fn show_changes { mut app: zultree2::App, followed: u64, mut ui: ui::Ui } { zultree2::show_changes_tab{ &ui, &app, followed } }
+
+    // A unit's file count is on its row's second line once Changes listed it with changes, not
+    // when it listed none; the tab says what it shows.
+    #test
+    fn counts_show_on_rows_and_the_tab_is_drawn { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "rows.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let u = try add_units{ &fs, &s }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        app.now = 2
+        let mut ui = try make_test_ui{ heap = &h }
+        let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 520, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
+        zultree2::follow_changes{ &app, followed = u.a }
+        @require(&t, give_read{ &app, at = 0, version = 1 })
+        let listed2 = try make_listed{ heap = &h, paths = ["src/a.js", "src/b.js", "c.txt"], added = 4 }
+        answer_list{ &app, version = 1, unit = u.a, listed = &listed2 }
+        ui_test::step_frames{ &d, &ui, show = show_changes{ &app, followed = u.a, _ }, count = 3 }
+        @expect(&t, has_drawn{ ui, text = "3 files" } and has_drawn{ ui, text = "+12" } and has_drawn{ ui, text = "Against main" })
+        @expect(&t, has_drawn{ ui, text = "src" } and has_drawn{ ui, text = "a.js" } and has_drawn{ ui, text = "c.txt" })
+        @expect(&t, app.changes_tab.tree.rows.len == 4)
+        // The list: each file with its folder, no folder's row.
+        zultree2::set_changes_view{ &app, tree = false }
+        ui_test::step_frames{ &d, &ui, show = show_changes{ &app, followed = u.a, _ }, count = 2 }
+        @expect(&t, app.changes_tab.tree.rows.len == 3 and has_drawn{ ui, text = "src" } and has_drawn{ ui, text = "b.js" })
+        // Units: "· 3 files" on Cart badge's row; none on Search's, listed with none.
+        zultree2::follow_changes{ &app, followed = u.b }
+        @require(&t, give_read{ &app, at = 0, version = 2 })
+        let listed3 = try make_listed{ heap = &h, paths = [], added = 0 }
+        answer_list{ &app, version = 2, unit = u.b, listed = &listed3 }
+        @expect(&t, zultree2::find_change_count{ app, unit = u.b } == 0)
+        ui_test::step_frames{ &d, &ui, show = show_changes{ &app, followed = u.b, _ }, count = 2 }
+        @expect(&t, has_drawn{ ui, text = "No changes against dev" })
+        ui_test::step_frames{ &d, &ui, show = show_units{ &fs, &app, _ }, count = 3 }
+        @expect(&t, has_drawn{ ui, text = "· 3 files" })
+        @expect(&t, not has_drawn{ ui, text = "· 0 files" })
+        // A unit with no worktree: its count (one kept from when it had one) dropped.
+        try map::put{ m = &app.changes_tab.counts, key = u.bare, value = 5 }
+        ui_test::step_frames{ &d, &ui, show = show_changes{ &app, followed = u.bare, _ }, count = 2 }
+        @expect(&t, has_drawn{ ui, text = "No worktree" } and zultree2::find_change_count{ app, unit = u.bare } == null)
+        @expect(&t, d.unclean == 0)
+    }
+
+    // The view's switch is written in the settings and read back; a file without it shows the
+    // tree; one that is neither word is left out.
+    #test
+    fn the_view_is_kept_in_the_settings { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let layout = zultree2::make_default_layout{}
+        let panel = zultree2::make_units_panel{ heap = &h }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try zultree2::write_settings(heap::Heap){ &writer, layout, panel, changes_tree = false }
+        let mut back = zultree2::make_units_panel{ heap = &h }
+        let got = try zultree2::read_settings(heap::Heap){ text = json::view{ writer }, folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, keep = keeps_all }
+        @expect(&t, not got.changes_tree)
+        let none = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1}", folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, keep = keeps_all }
+        @expect(&t, none.changes_tree)
+        let odd = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1,\"changes_view\":\"grid\"}", folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, keep = keeps_all }
+        @expect(&t, odd.changes_tree)
+        @expect(&t, map::len{ m = back.folds } == 0)
+    }
+
+    fn keeps_all { tab: u64 } -> bool { return true }
+}

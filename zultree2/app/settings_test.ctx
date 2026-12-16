@@ -38,7 +38,7 @@ namespace settings_tests {
         try map::put{ m = &panel.folds, key = threading, value = true }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
-        try zultree2::write_settings(heap::Heap){ &writer, layout, panel }
+        try zultree2::write_settings(heap::Heap){ &writer, layout, panel, changes_tree = true }
 
         let mut back = zultree2::make_units_panel{ heap = &h }
         let got = try zultree2::read_settings(heap::Heap){ text = json::view{ writer }, folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, keep = zultree2::keeps_tab{ store = s, _ } }
@@ -57,7 +57,8 @@ namespace settings_tests {
     }
 
     // A tab of a unit no longer in the store, and one the app does not know, are dropped; a layout
-    // without Units gets it back at its place, and keeps its unit group.
+    // without Units gets it back at its place, and keeps its unit group; one written before
+    // Changes was gains it.
     #test
     fn drops_the_tabs_of_units_gone { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -69,7 +70,10 @@ namespace settings_tests {
         _ = zultree2::open_tab{ &layout, focus, tab = zultree2::get_unit_tab{ unit = 999 } }
         _ = ui::add_dock_tab{ &layout, tab = 77, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = 200.0 } }
         _ = ui::close_dock_tab{ &layout, tab = zultree2::TAB_UNITS }
+        _ = ui::close_dock_tab{ &layout, tab = zultree2::TAB_CHANGES }
+        @require(&t, ui::find_dock_tab_at{ layout, tab = zultree2::TAB_CHANGES } == null)
         let mended = zultree2::mend_layout{ layout, keep = zultree2::keeps_tab{ store = s, _ } }
+        @expect(&t, ui::find_dock_group{ layout = mended, tab = zultree2::TAB_CHANGES } != null)
         @expect(&t, has_tab{ layout = mended, unit = 2 })
         @expect(&t, not has_tab{ layout = mended, unit = 999 })
         @expect(&t, ui::find_dock_group{ layout = mended, tab = 77 } == null)

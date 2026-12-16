@@ -17,11 +17,11 @@
 //                    folder can't be seen now (one on a drive not mounted) with it
 //   count_changes    how many files of a worktree have changes not committed, untracked ones too
 //                    (git status --porcelain)
-//   list_changes     the files changed against a base: git diff --numstat from the merge-base of
-//                    the base and HEAD to the files as they are, then the untracked files, their
-//                    lines counted here
-//   read_diff        one file's diff against the base, as text (an untracked file's against
-//                    nothing)
+//   list_changes     the files changed against a base: git diff --raw --numstat (one run) from the
+//                    merge-base of the base and HEAD to the files as they are, each with its
+//                    status, then the untracked files (added), their lines counted here
+//   read_diff        one file's diff against the base, as text, of the side its row is (an
+//                    untracked file's against nothing)
 //
 // A call whose git fails returns git_failed{ step }, `step` saying what it was doing, and the
 // caller's Said holds git's exit code and the words it wrote to its standard error (get_message;
@@ -64,9 +64,13 @@ namespace zgit {
     error not_a_worktree
     error other_branch
 
+    // A file's status against the base: there in both (its lines or its mode changed), new, or gone.
+    enum Status: u8 { modified, added, deleted }
+
     // A file changed against the base: its path (in Changes.names, get_path), its lines added and
-    // removed (none for a binary file), and whether git does not keep it yet (untracked).
-    struct Change { at: usize, len: usize, added: u64 = 0, removed: u64 = 0, binary: bool = false, untracked: bool = false }
+    // removed (none for a binary file), its status, and whether git does not keep it yet
+    // (untracked, and added).
+    struct Change { at: usize, len: usize, added: u64 = 0, removed: u64 = 0, binary: bool = false, status: Status = Status::modified, untracked: bool = false }
 
     // The files changed against a base (list_changes): the tracked ones in git's order, then the
     // untracked ones. Its memory is `heap`'s.
@@ -245,17 +249,21 @@ namespace zgit {
 
     // The files of the worktree at `dir` changed against `base`, into `changes` (emptied first):
     // from the merge-base of `base` and HEAD to the files as they are now (commits, staged and
-    // unstaged changes alike; a rename is a file gone and one new), then the untracked files,
-    // their lines all added.
+    // unstaged changes alike; a rename is a file gone and one new), each one's status and lines
+    // from one run of git diff (--raw and --numstat together, so they never disagree), then the
+    // untracked files, their lines all added. An untracked path git diff listed too is left out,
+    // but for one it lists as deleted (taken out of the index, still on disk): that path is two
+    // rows, the file gone from git's side and the untracked one.
     fn list_changes { mut proc: Proc, mut fs: Fs, dir: []u8, base: []u8, mut changes: Changes, mut said: Said } -> ! {
         clear_changes{ &changes }
         let mut mb: [128]u8
         let from = try find_merge_base{ &proc, &fs, dir, base, into = mb[..], &said }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = changes.heap }
         defer list::free{ list = &out }
-        _ = try run{ &proc, &fs, dir, args = ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", from, "--"], keep = slice::empty(u8){}, whole = &out, &said }
+        _ = try run{ &proc, &fs, dir, args = ["diff", "-z", "--raw", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", from, "--"], keep = slice::empty(u8){}, whole = &out, &said }
         if said.code != 0 { return git_failed{ step = "list the changed files" } }
-        try read_numstat{ text = list::items{ list = out }, &changes }
+        try read_raw_numstat{ text = list::items{ list = out }, &changes }
+        let tracked = changes.files.len
         list::clear{ list = &out }
         _ = try run{ &proc, &fs, dir, args = ["ls-files", "--others", "--exclude-standard", "-z"], keep = slice::empty(u8){}, whole = &out, &said }
         if said.code != 0 { return git_failed{ step = "list the untracked files" } }
@@ -265,9 +273,10 @@ namespace zgit {
             if c != 0 { continue }
             let name = text[start..i]
             start = i + 1
-            if name.len == 0 { continue }
+            if name.len == 0 or is_listed_present{ changes, count = tracked, name } { continue }
             let mut change = try push_name{ &changes, name }
             change.untracked = true
+            change.status = Status::added
             let mut pb: [8192]u8
             let path = try write_fmt{ into = pb[..], text = @fmt("{}/{}", dir, name) }
             let lines = count_file_lines{ &fs, path }
@@ -277,27 +286,55 @@ namespace zgit {
         }
     }
 
-    // git diff --numstat -z's records (`ADDED\tREMOVED\tPATH\0`; `-\t-\tPATH` for a binary
-    // file) added to `changes`.
-    fn read_numstat { text: []u8, mut changes: Changes } -> ! {
+    // Whether one of the first `count` changes is `name` and not a deletion.
+    fn is_listed_present { changes: Changes, count: usize, name: []u8 } -> bool {
+        for f in list::items{ list = changes.files }[..count] {
+            if f.status != Status::deleted and get_path{ changes, change = f } == name { return true }
+        }
+        return false
+    }
+
+    // git diff -z --raw --numstat's records added to `changes`: first the raw ones
+    // (`:OLDMODE NEWMODE OLD NEW S\0PATH\0`: S is A added, D deleted, else modified), a change
+    // each, then the numstat ones (`ADDED\tREMOVED\tPATH\0`; `-\t-\tPATH` for a binary file), in
+    // the same order, each put on its path's change.
+    fn read_raw_numstat { text: []u8, mut changes: Changes } -> ! {
         let mut start: usize = 0
+        let mut letter: ?u8 = null
+        let mut next: usize = 0
         for c at i in text {
             if c != 0 { continue }
-            let record = text[start..i]
+            let field = text[start..i]
             start = i + 1
-            let t1 = find_byte{ text = record, byte = '\t' } ifnull { continue }
-            let rest = record[t1 + 1..]
-            let t2 = find_byte{ text = rest, byte = '\t' } ifnull { continue }
-            let added = record[..t1]
-            let removed = rest[..t2]
-            let mut change = try push_name{ &changes, name = rest[t2 + 1..] }
-            if added == "-" {
-                change.binary = true
-            } else {
-                change.added = read_count{ text = added }
-                change.removed = read_count{ text = removed }
+            if let s = letter {
+                letter = null
+                let mut change = try push_name{ &changes, name = field }
+                change.status = if s == 'A' { Status::added } else if s == 'D' { Status::deleted } else { Status::modified }
+                try list::push{ list = &changes.files, item = change }
+                continue
             }
-            try list::push{ list = &changes.files, item = change }
+            if field.len > 0 and field[0] == ':' {
+                letter = if field[field.len - 1] == ' ' { 'M' } else { field[field.len - 1] }
+                continue
+            }
+            let t1 = find_byte{ text = field, byte = '\t' } ifnull { continue }
+            let rest = field[t1 + 1..]
+            let t2 = find_byte{ text = rest, byte = '\t' } ifnull { continue }
+            let added = field[..t1]
+            let removed = rest[..t2]
+            let path = rest[t2 + 1..]
+            let files = list::items{ list = changes.files }
+            for k in next..files.len {
+                if get_path{ changes, change = files[k] } != path { continue }
+                if added == "-" {
+                    files[k].binary = true
+                } else {
+                    files[k].added = read_count{ text = added }
+                    files[k].removed = read_count{ text = removed }
+                }
+                next = k + 1
+                break
+            }
         }
     }
 
@@ -309,21 +346,20 @@ namespace zgit {
         return Change{ at, len = name.len, .. }
     }
 
-    // The diff of one file of the worktree at `dir` against `base` (from their merge-base to the
-    // file as it is), added to `into`: git diff's text, or, for an untracked file, its diff
-    // against nothing. Empty when the file has no change.
-    fn read_diff { mut proc: Proc, mut fs: Fs, dir: []u8, base: []u8, path: []u8, mut into: list::List(u8, heap::Heap), mut said: Said } -> ! {
-        let mut mb: [128]u8
-        let from = try find_merge_base{ &proc, &fs, dir, base, into = mb[..], &said }
-        let mut keep: [8]u8
-        let untracked = try run{ &proc, &fs, dir, args = ["ls-files", "--others", "--exclude-standard", "-z", "--", path], keep = keep[..], whole = null, &said }
-        if said.code != 0 { return git_failed{ step = "look for the file" } }
-        if untracked.size > 0 {
+    // The diff of one file of the worktree at `dir` against `base`, added to `into`: of its
+    // tracked side (`untracked` false: from the merge-base of the base and HEAD to the file as git
+    // has it, git diff's text), or of the untracked file on disk against nothing (`untracked`
+    // true), the side its row in list_changes is (a path can be both). Empty when that side has
+    // no change.
+    fn read_diff { mut proc: Proc, mut fs: Fs, dir: []u8, base: []u8, path: []u8, untracked: bool, mut into: list::List(u8, heap::Heap), mut said: Said } -> ! {
+        if untracked {
             _ = try run{ &proc, &fs, dir, args = ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", "/dev/null", path], keep = slice::empty(u8){}, whole = &into, &said }
             // --no-index answers 1 when the files differ, as they do.
             if said.code != 0 and said.code != 1 { return git_failed{ step = "read the file's diff" } }
             return
         }
+        let mut mb: [128]u8
+        let from = try find_merge_base{ &proc, &fs, dir, base, into = mb[..], &said }
         _ = try run{ &proc, &fs, dir, args = ["diff", "--no-ext-diff", "--no-textconv", from, "--", path], keep = slice::empty(u8){}, whole = &into, &said }
         if said.code != 0 { return git_failed{ step = "read the file's diff" } }
     }

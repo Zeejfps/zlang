@@ -283,7 +283,8 @@ namespace zultree2 {
     // A unit's row, two lines on its guide lines: its chevron when it has children shown, its
     // mark (an open circle, a tick in the success colour when done), its title (cut with dots;
     // whole in a tooltip), and for a parent its children done ("2/4", in the success colour when
-    // all are); then its branch (its base branch when it has none), small and muted. The first
+    // all are); then its branch (its base branch when it has none), small and muted, and the files
+    // its worktree changed ("· 3 files", changes.ctx) when Changes listed some. The first
     // line is UNIT_LINE high, and the guides turn at its middle; the second line's guides go on
     // beside it, with a line down from the chevron to the children when they show. A click (or Enter) brings the unit's tab to the
     // front or opens it; a click on the chevron folds it.
@@ -358,11 +359,19 @@ namespace zultree2 {
         }
         {
             let second = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = mark + 6.0, .. }, gap = 4.0, align_y = ui::Align::center, .. } }
-            // Its branch; a unit with none (made before worktrees) shows its base branch.
+            // Its branch; a unit with none (made before worktrees) shows its base branch. Then the
+            // files its worktree changed, as Changes last listed them, when there are any and it
+            // still has the worktree.
             let branch = if u.branch.len > 0 { u.branch } else { u.base_branch }
+            let files = if u.worktree.len > 0 { find_change_count{ app, unit = u.id } ifnull 0 } else { 0 }
             if branch.len > 0 {
                 ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.text_disabled }
-                ui::add_text{ &ui, text = branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::add_text{ &ui, text = branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = if files > 0 { ui::FIT } else { ui::GROW }, .. } }
+            }
+            if files > 0 {
+                ui::write_fmt{ &ui, text = tr::unit_changed_files{ lang, count = @as(i64, files), _ } }
+                let counted = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
             }
             ui::end{ &ui, scope = second }
         }

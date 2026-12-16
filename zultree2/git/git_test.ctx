@@ -163,8 +163,10 @@ namespace zgit_tests {
         @expect(&t, not try zgit::has_branch{ &proc, &fs, repo = scene.repo, branch = "unit/third", &said })
     }
 
-    // The files changed against the base: a commit on the branch, a change not committed, a
-    // file gone, an untracked file and a binary one; then one file's diff, and an untracked one's.
+    // The files changed against the base, each with its status: a commit on the branch, a file
+    // new in a commit, a change not committed, a file gone, an untracked file and a binary one;
+    // then one file's diff, and an untracked one's; then a file taken out of the index but kept
+    // on disk, a row for each side and each side's diff.
     #test
     fn changes_against_the_base { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -177,9 +179,12 @@ namespace zgit_tests {
         _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = scene.repo, b = "main.txt" }, bytes = "moved on\n" }
         try git{ &t, &proc, &fs, dir = scene.repo, args = ["add", "main.txt"] }
         try git{ &t, &proc, &fs, dir = scene.repo, args = ["commit", "-q", "-m", "main moves"] }
-        // On the branch: a.txt committed with a line added; b.txt gone, not committed; c.txt new,
-        // untracked, of three lines (the last without a line feed); d.bin untracked and binary.
+        // On the branch: a.txt committed with a line added, and e.txt new; b.txt gone, not
+        // committed; c.txt new, untracked, of three lines (the last without a line feed); d.bin
+        // untracked and binary.
         _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "a.txt" }, bytes = "one\ntwo\nthree\n" }
+        _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "e.txt" }, bytes = "new\n" }
+        try git{ &t, &proc, &fs, dir = wt, args = ["add", "e.txt"] }
         try git{ &t, &proc, &fs, dir = wt, args = ["commit", "-q", "-am", "three"] }
         try fs::remove{ &fs, path = try join{ heap = &h, a = wt, b = "b.txt" } }
         _ = try fs::write_all{ &fs, path = try join{ heap = &h, a = wt, b = "c.txt" }, bytes = "1\n2\n3" }
@@ -190,26 +195,44 @@ namespace zgit_tests {
         defer zgit::free_changes{ &changes }
         try zgit::list_changes{ &proc, &fs, dir = wt, base = "main", &changes, &said }
         let files = list::items{ list = changes.files }
-        @require(&t, files.len == 4)
+        @require(&t, files.len == 5)
         @expect(&t, zgit::get_path{ changes, change = files[0] } == "a.txt")
-        @expect(&t, files[0].added == 1 and files[0].removed == 0 and not files[0].untracked)
+        @expect(&t, files[0].added == 1 and files[0].removed == 0 and not files[0].untracked and files[0].status == zgit::Status::modified)
         @expect(&t, zgit::get_path{ changes, change = files[1] } == "b.txt")
-        @expect(&t, files[1].added == 0 and files[1].removed == 1)
-        @expect(&t, zgit::get_path{ changes, change = files[2] } == "c.txt")
-        @expect(&t, files[2].added == 3 and files[2].untracked and not files[2].binary)
-        @expect(&t, zgit::get_path{ changes, change = files[3] } == "d.bin")
-        @expect(&t, files[3].binary and files[3].untracked)
+        @expect(&t, files[1].added == 0 and files[1].removed == 1 and files[1].status == zgit::Status::deleted)
+        @expect(&t, zgit::get_path{ changes, change = files[2] } == "e.txt")
+        @expect(&t, files[2].added == 1 and not files[2].untracked and files[2].status == zgit::Status::added)
+        @expect(&t, zgit::get_path{ changes, change = files[3] } == "c.txt")
+        @expect(&t, files[3].added == 3 and files[3].untracked and not files[3].binary and files[3].status == zgit::Status::added)
+        @expect(&t, zgit::get_path{ changes, change = files[4] } == "d.bin")
+        @expect(&t, files[4].binary and files[4].untracked)
 
         let mut diff = list::new(u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &diff }
-        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "a.txt", into = &diff, &said }
+        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "a.txt", untracked = false, into = &diff, &said }
         @expect(&t, has{ text = list::items{ list = diff }, part = "\n+three\n" })
         list::clear{ list = &diff }
-        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "c.txt", into = &diff, &said }
+        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "c.txt", untracked = true, into = &diff, &said }
         @expect(&t, has{ text = list::items{ list = diff }, part = "+1\n+2\n+3" })
         list::clear{ list = &diff }
-        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "main.txt", into = &diff, &said }
+        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "main.txt", untracked = false, into = &diff, &said }
         @expect(&t, diff.len == 0)
+        // a.txt taken out of the index, still on disk: two rows, the file gone from git's side and
+        // the untracked one, each with its own diff.
+        try git{ &t, &proc, &fs, dir = wt, args = ["rm", "-q", "--cached", "a.txt"] }
+        try zgit::list_changes{ &proc, &fs, dir = wt, base = "main", &changes, &said }
+        let both = list::items{ list = changes.files }
+        @require(&t, both.len == 6)
+        @expect(&t, zgit::get_path{ changes, change = both[0] } == "a.txt" and both[0].status == zgit::Status::deleted and not both[0].untracked and both[0].removed == 2)
+        let mut untracked_a = false
+        for f in both { if f.untracked and zgit::get_path{ changes, change = f } == "a.txt" { untracked_a = f.added == 3 } }
+        @expect(&t, untracked_a)
+        list::clear{ list = &diff }
+        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "a.txt", untracked = false, into = &diff, &said }
+        @expect(&t, has{ text = list::items{ list = diff }, part = "-one\n-two" })
+        list::clear{ list = &diff }
+        try zgit::read_diff{ &proc, &fs, dir = wt, base = "main", path = "a.txt", untracked = true, into = &diff, &said }
+        @expect(&t, has{ text = list::items{ list = diff }, part = "+one\n+two\n+three" })
         try zgit::remove_worktree{ &proc, &fs, repo = scene.repo, path = wt, branch = "unit/work", force = true, &said }
     }
 
