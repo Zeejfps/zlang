@@ -1020,7 +1020,7 @@ namespace client_tests {
         @expect(&t, from == "{\"type\":\"subscribe_todos\",\"project\":1,\"after\":8}\n")
 
         // A change asked for, and what it added.
-        let first = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_group{ name = "H", at = null, id = null } }
+        let first = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_group{ name = "H", parent = null, at = null, id = null } }
         let change = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
         let text: []u8 = change
         @expect(&t, text == "{\"type\":\"change_todos\",\"request\":1,\"project\":1,\"change\":{\"type\":\"add_group\",\"name\":\"H\"}}\n")
@@ -1033,7 +1033,7 @@ namespace client_tests {
         @expect(&t, client::take_made_todo{ client = &c, request = second } == null)
         @expect(&t, client::take_made_todo{ client = &c, request = first } == 4)
         @expect(&t, client::take_made_todo{ client = &c, request = first } == null)
-        let third = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_group{ name = "M", at = null, id = null } }
+        let third = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_group{ name = "M", parent = null, at = null, id = null } }
         let fourth = try client::ask_change_todos{ client = &c, &mailbox, &mem, project = 1, change = proto::TodoChange::add_item{ group = 0, text = "N", notes = null, at = null, id = null } }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"project\":1,\"made\":2}" }
         try post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"project\":1,\"made\":3}" }

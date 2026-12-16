@@ -1,7 +1,9 @@
 // A project's todo list (DESIGN.md §4.4), as the server keeps it and a client copies it: its
-// groups and its items, each kind in a list of its own. The groups are in their order; an item is
-// at the top level (group 0) or in a group, and a group's items (the top level's) are those of it
-// in the order they come. `version` counts the changes made (proto::TodoRecord's `n`).
+// groups and its items, each kind in a list of its own. A group is at the top level (parent 0) or in
+// another group, at most proto::GROUP_DEPTH_MOST deep; an item is at the top level (group 0) or in
+// a group. A group's items (the top level's), and the groups in a group (at the top level), are
+// those of it in the order they come in their list. `version` counts the changes made
+// (proto::TodoRecord's `n`).
 //
 // The server checks a change and fills its ids and places (server/src/todo.ctx); `apply` then
 // makes it, on the server and on each client the same, so their lists stay alike. Every name and
@@ -14,7 +16,8 @@ namespace todos {
     // The group an item of the top level has.
     const TOP: u64 = 0
 
-    struct Group { id: u64, name: list::List(u8, heap::Heap) }
+    // A group: its parent (TOP: the top level) and its name.
+    struct Group { id: u64, parent: u64, name: list::List(u8, heap::Heap) }
 
     // An item: its group (TOP: none), text, state, notes, the threads linked to it, and who made
     // its last change, when.
@@ -75,6 +78,70 @@ namespace todos {
         return n
     }
 
+    // How many groups are in `parent` (TOP: at the top level).
+    fn count_groups { model: Model, parent: u64 } -> u32 {
+        let mut n: u32 = 0
+        for g in list::items{ list = model.groups } { if g.parent == parent { n = n + 1 } }
+        return n
+    }
+
+    // The group's place among the groups in its parent, from 0.
+    fn find_group_place { model: Model, group: Group } -> u32 {
+        let mut n: u32 = 0
+        for g in list::items{ list = model.groups } {
+            if g.id == group.id { return n }
+            if g.parent == group.parent { n = n + 1 }
+        }
+        return n
+    }
+
+    // Whether group `group` may go in `parent` (TOP: the top level): not in itself or a group in
+    // it, and no deeper than proto::GROUP_DEPTH_MOST with the groups in it.
+    fn can_hold { model: Model, parent: u64, group: u64 } -> bool {
+        if parent != TOP and is_under{ model, group = parent, above = group } { return false }
+        return get_depth{ model, group = parent } + get_height{ model, group } <= proto::GROUP_DEPTH_MOST
+    }
+
+    // How deep group `group` is: TOP 0, a group at the top level 1, one in it 2. A group whose
+    // parents don't reach the top level (which the server never makes) is past the most.
+    fn get_depth { model: Model, group: u64 } -> u32 {
+        let mut d: u32 = 0
+        let mut at = group
+        while at != TOP {
+            if d > proto::GROUP_DEPTH_MOST { return d }
+            let g = find_group{ model, id = at } ifnull { return proto::GROUP_DEPTH_MOST + 1 }
+            at = g.parent
+            d = d + 1
+        }
+        return d
+    }
+
+    // Whether group `group` is `above` or in it, at any depth.
+    fn is_under { model: Model, group: u64, above: u64 } -> bool {
+        let mut at = group
+        let mut steps: u32 = 0
+        while at != TOP and steps <= proto::GROUP_DEPTH_MOST {
+            if at == above { return true }
+            let g = find_group{ model, id = at } ifnull { return false }
+            at = g.parent
+            steps = steps + 1
+        }
+        return false
+    }
+
+    // How many levels group `group` and the groups in it take: 1 with none in it, 2 with one that
+    // has none in it, and so on.
+    fn get_height { model: Model, group: u64 } -> u32 {
+        let base = get_depth{ model, group }
+        let mut most: u32 = 1
+        for g in list::items{ list = model.groups } {
+            if g.id == group or not is_under{ model, group = g.id, above = group } { continue }
+            let d = get_depth{ model, group = g.id }
+            if d >= base { most = @max(most, d - base + 1) }
+        }
+        return most
+    }
+
     // Whether thread `thread` is linked to the item.
     fn has_thread { item: Item, thread: u64 } -> bool {
         for t in list::items{ list = item.threads } { if t == thread { return true } }
@@ -98,7 +165,7 @@ namespace todos {
     fn copy_model { mut into: Model, from: Model } -> ! {
         into.version = from.version
         try list::reserve{ list = &into.groups, extra = from.groups.len }
-        for g in list::items{ list = from.groups } { try list::push{ list = &into.groups, item = Group{ id = g.id, name = try copy_text{ model = into, bytes = list::items{ list = g.name } } } } }
+        for g in list::items{ list = from.groups } { try list::push{ list = &into.groups, item = Group{ id = g.id, parent = g.parent, name = try copy_text{ model = into, bytes = list::items{ list = g.name } } } } }
         try list::reserve{ list = &into.items, extra = from.items.len }
         for i in list::items{ list = from.items } {
             let mut text = try copy_text{ model = into, bytes = list::items{ list = i.text } }
@@ -120,7 +187,7 @@ namespace todos {
     // ---- the list whole (proto::ToClient's `todos`, the server's todos.json), in order
 
     fn push_group { mut model: Model, from: proto::TodoGroup } -> ! {
-        try list::push{ list = &model.groups, item = Group{ id = from.id, name = try copy_text{ model, bytes = from.name } } }
+        try list::push{ list = &model.groups, item = Group{ id = from.id, parent = from.parent, name = try copy_text{ model, bytes = from.name } } }
     }
 
     fn push_item { mut model: Model, from: proto::TodoItem } -> ! {
@@ -142,18 +209,20 @@ namespace todos {
         let by = record.by
         let time = record.time
         match record.change {
-            add_group{ name, at, id } => {
-                let place = @min(@as(usize, at ifnull 4294967295), model.groups.len)
-                try insert_at(Group){ list = &model.groups, item = Group{ id = id ifnull 0, name = try copy_text{ model, bytes = name } }, at = place }
+            add_group{ name, parent, at, id } => {
+                let p = parent ifnull TOP
+                let place = place_group{ model, parent = p, at = at ifnull 4294967295 }
+                try insert_at(Group){ list = &model.groups, item = Group{ id = id ifnull 0, parent = p, name = try copy_text{ model, bytes = name } }, at = place }
             }
             rename_group{ group = id, name } => {
                 let g = find_group{ model, id } ifnull { return }
                 try set_text{ text = &g.name, bytes = name }
             }
-            move_group{ group = id, at } => {
+            move_group{ group = id, parent, at } => {
                 let k = index_of_group{ model, id } ifnull { return }
-                let g = remove_at(Group){ list = &model.groups, at = k }
-                try insert_at(Group){ list = &model.groups, item = g, at = @min(@as(usize, at ifnull 4294967295), model.groups.len) }
+                let mut g = remove_at(Group){ list = &model.groups, at = k }
+                g.parent = parent ifnull g.parent
+                try insert_at(Group){ list = &model.groups, item = g, at = place_group{ model, parent = g.parent, at = at ifnull 4294967295 } }
             }
             delete_group{ group = id, with_items } => {
                 let k = index_of_group{ model, id } ifnull { return }
@@ -213,53 +282,94 @@ namespace todos {
         }
     }
 
-    // Group `at` of the model's groups out: its items with it where `with_items`, else moved to
-    // the end of the top level, in their order, each changed last by `by` at `time`. One pass
-    // over the items either way: the others are packed down in their order, then the moved ones
-    // put in after the top level's last.
+    // Group `at` of the model's groups out. Where `with_items`, the groups in it, at any depth, and
+    // the items of each go with it. Otherwise its items move to the end of its parent's items (the
+    // top level's), and the groups in it to the end of its parent's groups, each in their order;
+    // the items moved are changed last by `by` at `time`.
     fn remove_group { mut model: Model, at: usize, with_items: bool, by: proto::By, time: u64 } -> ! {
+        let gone_id = list::items{ list = model.groups }[at].id
+        let parent = list::items{ list = model.groups }[at].parent
+        if with_items {
+            // Every group under it marked first (its parents are read as they still are), then
+            // the groups and items of them packed out in one pass each.
+            let mut under = list::new(u64){ realloc = heap::alloc, heap = model.heap }
+            defer list::free{ list = &under }
+            for g in list::items{ list = model.groups } { if is_under{ model, group = g.id, above = gone_id } { try list::push{ list = &under, item = g.id } } }
+            let marked = list::items{ list = under }
+            let items = list::items{ list = model.items }
+            let mut kept: usize = 0
+            for &i in items {
+                if has_id{ ids = marked, id = i.group } {
+                    free_item{ item = &i }
+                    continue
+                }
+                items[kept] = i
+                kept = kept + 1
+            }
+            while model.items.len > kept { _ = list::pop{ list = &model.items } }
+            let groups = list::items{ list = model.groups }
+            let mut gk: usize = 0
+            for &g in groups {
+                if has_id{ ids = marked, id = g.id } {
+                    list::free{ list = &g.name }
+                    continue
+                }
+                groups[gk] = g
+                gk = gk + 1
+            }
+            while model.groups.len > gk { _ = list::pop{ list = &model.groups } }
+            return
+        }
         let mut gone = remove_at(Group){ list = &model.groups, at }
         list::free{ list = &gone.name }
+        // Its groups, in their order, each to the end of the parent's.
+        let mut moved_groups = list::new(u64){ realloc = heap::alloc, heap = model.heap }
+        defer list::free{ list = &moved_groups }
+        for g in list::items{ list = model.groups } { if g.parent == gone_id { try list::push{ list = &moved_groups, item = g.id } } }
+        for id in list::items{ list = moved_groups } {
+            let k = index_of_group{ model, id } ifnull { continue }
+            let mut g = remove_at(Group){ list = &model.groups, at = k }
+            g.parent = parent
+            try insert_at(Group){ list = &model.groups, item = g, at = place_group{ model, parent, at = 4294967295 } }
+        }
+        // Its items: one pass, the others packed down in their order, then the moved ones put in
+        // after the parent's last.
         let items = list::items{ list = model.items }
         let mut moved = list::new(Item){ realloc = heap::alloc, heap = model.heap }
         defer list::free{ list = &moved }
-        if not with_items {
-            let mut n: usize = 0
-            for i in items { if i.group == gone.id { n = n + 1 } }
-            try list::reserve{ list = &moved, extra = n }
-        }
+        let mut n: usize = 0
+        for i in items { if i.group == gone_id { n = n + 1 } }
+        try list::reserve{ list = &moved, extra = n }
         let mut kept: usize = 0
-        let mut place: usize = 0
+        let mut place: ?usize = null
         for &i in items {
-            if i.group == gone.id {
-                if with_items {
-                    free_item{ item = &i }
-                } else {
-                    let mut m = i
-                    m.group = TOP
-                    m.by = by
-                    m.time = time
-                    try list::push{ list = &moved, item = m }
-                }
+            if i.group == gone_id {
+                let mut m = i
+                m.group = parent
+                m.by = by
+                m.time = time
+                try list::push{ list = &moved, item = m }
                 continue
             }
             items[kept] = i
             kept = kept + 1
-            if i.group == TOP { place = kept }
+            if i.group == parent { place = kept }
         }
-        if with_items {
-            while model.items.len > kept { _ = list::pop{ list = &model.items } }
-            return
-        }
-        // The moved ones go at `place`, those after it up by as many: the list's length is as it
-        // was.
+        // With none of the parent's before, they go where the parent's first would: the end.
+        let to = place ifnull kept
+        // The moved ones go at `to`, those after it up by as many: the list's length is as it was.
         let ms = list::items{ list = moved }
         let mut k = kept
-        while k > place {
+        while k > to {
             k = k - 1
             items[k + ms.len] = items[k]
         }
-        for m at j in ms { items[place + j] = m }
+        for m at j in ms { items[to + j] = m }
+    }
+
+    fn has_id { ids: []u64, id: u64 } -> bool {
+        for x in ids { if x == id { return true } }
+        return false
     }
 
     fn index_of_group { model: Model, id: u64 } -> ?usize {
@@ -285,6 +395,21 @@ namespace todos {
             after = n + 1
         }
         return after ifnull items.len
+    }
+
+    // Where in the model's groups a group goes to be group `at` of those in `parent` (from 0; past
+    // the last: after the last; none there: the end).
+    fn place_group { model: Model, parent: u64, at: u32 } -> usize {
+        let groups = list::items{ list = model.groups }
+        let mut k: u32 = 0
+        let mut after: ?usize = null
+        for g at n in groups {
+            if g.parent != parent { continue }
+            if k == at { return n }
+            k = k + 1
+            after = n + 1
+        }
+        return after ifnull groups.len
     }
 
     // `item` into `list` at index `at`, those from `at` on moved up one.

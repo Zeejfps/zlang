@@ -1178,7 +1178,7 @@ namespace e2e_tests {
             @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_todos })
             let project = list::items{ list = c.projects }[0].id
 
-            let grouping = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_group{ name = "Now", at = null, id = null } }
+            let grouping = try client::ask_change_todos{ client = &c, &mailbox, &mem, project, change = proto::TodoChange::add_group{ name = "Now", parent = null, at = null, id = null } }
             @require(&t, try wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_made_todo{ request = grouping, _ } })
             let group = client::take_made_todo{ client = &c, request = grouping } ifnull { return no_ready_line }
             @require(&t, try wait_for{ &threads, &mem, &clock, c = &c2, mailbox = &mailbox2, done = has_group })

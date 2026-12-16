@@ -24,14 +24,18 @@
 // and it is sent the list whole. A group or item that doesn't fit (an id given twice or past
 // NUMBER_MOST, an item whose group isn't there, a name, text or notes too long, too many links)
 // is left out, its id still used up, the list's version one past the file's, and the file kept as
-// todos.json.bad too. The server goes on either way, and says which projects' lists were damaged.
+// todos.json.bad too; so is a group whose parent isn't kept or that is too deep, and with it the
+// groups and items in it. The server goes on either way, and says which projects' lists were
+// damaged.
 //
-// A file of format 1, from before a project had one list, is migrated as it loads (`migrate`):
-// its lists' groups become the list's groups, in order, each named "LIST · GROUP" where the file
-// had more than one list; its items keep their ids, groups, states, notes, links and authors. A
-// list with no groups had no items, and leaves nothing. The file is kept as todos.json.v1 and the
-// list saved in format 2 at once, its version one past the file's, so every client is sent it
-// whole. The server says how many projects' lists it migrated as it starts.
+// A file of format 1, from before a project had one list, is migrated as it loads (`migrate`).
+// Where it had one list, its groups become the list's groups, at the top level, in order. Where it
+// had more, each list becomes a group at the top level, named as the list and given a new id, and
+// its groups go in it, in order. Its items keep their ids, groups, states, notes, links and
+// authors. The file is kept as todos.json.v1 and the list saved in the format of now at once, its
+// version one past the file's, so every client is sent it whole. The server says how many
+// projects' lists it migrated as it starts. A file of format 2, from before groups went in
+// groups, is read as it is: each of its groups is at the top level.
 
 use std::{Fs, Mem, Threads, alloc, arena, fixed, fs, heap, json, list, map, utf8}
 
@@ -54,8 +58,9 @@ namespace todo {
     const JUMP: u64 = 4294967296
 
     // todos.json's format: 1, a project's todo lists (lists, their groups, the groups' items),
-    // which has no `format`; 2, its one list (groups, and items at the top level or in a group).
-    const FORMAT: u32 = 2
+    // which has no `format`; 2, its one list (groups, and items at the top level or in a group);
+    // 3, as 2 with groups in groups (a group's `parent`).
+    const FORMAT: u32 = 3
 
     // todos.json: its format, the list's version, the next id of each kind, and the list.
     #json_gen::codec
@@ -101,6 +106,8 @@ namespace todo {
     error too_many_links{ item: u64 }
     error bad_change                        // a change this server doesn't know
     error out_of_numbers                    // an id or the version would pass NUMBER_MOST
+    error inside_itself{ group: u64, parent: u64 } // a group moved into itself or a group in it
+    error too_deep{ group: u64 }            // a group (0: a new one) that would go past GROUP_DEPTH_MOST
     error unknown_format{ format: u32 }     // a todos.json of a format this server doesn't know
 
     fn new_todos { heap: *mut heap::Heap } -> Todos {
@@ -133,11 +140,14 @@ namespace todo {
         let m = t.model
         if m.version >= NUMBER_MOST { return out_of_numbers }
         match change {
-            add_group{ name, at } => {
+            add_group{ name, parent, at } => {
                 try check_name{ name }
+                let p = parent ifnull todos::TOP
+                if p != todos::TOP { _ = try get_group{ t = t.*, id = p } }
+                if todos::get_depth{ model = m, group = p } + 1 > proto::GROUP_DEPTH_MOST { return too_deep{ group = 0 } }
                 if t.next.group > NUMBER_MOST { return out_of_numbers }
                 let want: u32 = at ifnull END
-                return proto::TodoChange::add_group{ name, at = @min(want, @as(u32, m.groups.len)), id = t.next.group }
+                return proto::TodoChange::add_group{ name, parent = p, at = @min(want, todos::count_groups{ model = m, parent = p }), id = t.next.group }
             }
             rename_group{ group = id, name } => {
                 try check_name{ name }
@@ -146,12 +156,18 @@ namespace todo {
                 if have == name { return null }
                 return change
             }
-            move_group{ group = id, at } => {
+            move_group{ group = id, parent, at } => {
                 let g = try get_group{ t = t.*, id }
+                let p = parent ifnull g.parent
+                if p != todos::TOP { _ = try get_group{ t = t.*, id = p } }
+                if todos::is_under{ model = m, group = p, above = id } { return inside_itself{ group = id, parent = p } }
+                if todos::get_depth{ model = m, group = p } + todos::get_height{ model = m, group = id } > proto::GROUP_DEPTH_MOST { return too_deep{ group = id } }
+                let mut others = todos::count_groups{ model = m, parent = p }
+                if g.parent == p { others = others - 1 }
                 let want: u32 = at ifnull END
-                let to = @min(want, @as(u32, m.groups.len) - 1)
-                if to == find_group_place{ model = m, group = g.* } { return null }
-                return proto::TodoChange::move_group{ group = id, at = to }
+                let to = @min(want, others)
+                if g.parent == p and to == todos::find_group_place{ model = m, group = g.* } { return null }
+                return proto::TodoChange::move_group{ group = id, parent = p, at = to }
             }
             delete_group{ group = id } => {
                 _ = try get_group{ t = t.*, id }
@@ -253,12 +269,6 @@ namespace todo {
         return i
     }
 
-    // The group's place among the groups, from 0.
-    fn find_group_place { model: todos::Model, group: todos::Group } -> u32 {
-        for g at n in list::items{ list = model.groups } { if g.id == group.id { return @as(u32, n) } }
-        return @as(u32, model.groups.len)
-    }
-
     // The item's place among its group's items (the top level's), from 0.
     fn find_item_place { model: todos::Model, item: todos::Item } -> u32 {
         let mut n: u32 = 0
@@ -337,7 +347,7 @@ namespace todo {
 
     fn copy_out { m: todos::Model, mut heap: heap::Heap } -> !Copied from m {
         let groups = try alloc::make(proto::TodoGroup, heap::Heap){ realloc = heap::alloc, &heap, count = m.groups.len }
-        for g at k in list::items{ list = m.groups } { groups[k] = proto::TodoGroup{ id = g.id, name = list::items{ list = g.name } } }
+        for g at k in list::items{ list = m.groups } { groups[k] = proto::TodoGroup{ id = g.id, parent = g.parent, name = list::items{ list = g.name } } }
         let items = try alloc::make(proto::TodoItem, heap::Heap){ realloc = heap::alloc, &heap, count = m.items.len }
         for i at k in list::items{ list = m.items } {
             items[k] = proto::TodoItem{
@@ -391,7 +401,7 @@ namespace todo {
         let mut g: usize = 0
         let mut i: usize = 0
         while g < c.groups.len {
-            let s = 40 + c.groups[g].name.len
+            let s = 60 + c.groups[g].name.len
             if size > 0 and size + s > PIECE_MOST {
                 try push_piece{ &out, &ends, &mem, project, version, groups = c.groups[g0..g], items = c.items[i0..i], last = false }
                 g0 = g
@@ -511,7 +521,7 @@ namespace todo {
             let whole = try take_saved{ t, saved = m.saved, behind = true, &scratch }
             return Read{ damaged = not whole or not m.whole, migrated = true }
         }
-        if format.format != FORMAT { return unknown_format{ format = format.format } }
+        if format.format != 2 and format.format != FORMAT { return unknown_format{ format = format.format } }
         let saved = try read_saved_todos{ &reader, heap = &scratch, realloc = arena::alloc }
         _ = try json::read_token{ &reader }
         let whole = try take_saved{ t, saved, behind = false, &scratch }
@@ -529,9 +539,21 @@ namespace todo {
             group = @min(@max(t.next.group, saved.next_group), NUMBER_MOST + 1),
             item = @min(@max(t.next.item, saved.next_item), NUMBER_MOST + 1),
         }
+        // Each group that fits on its own, by its id: its parent. A group whose parents don't reach
+        // the top level within GROUP_DEPTH_MOST through groups that fit (a parent left out, a
+        // loop, too deep) is left out too.
+        let mut parents = map::make(u64, u64){ realloc = arena::alloc, heap = &scratch }
         for g in saved.groups {
             if g.id <= NUMBER_MOST { next.group = @max(next.group, g.id + 1) }
-            if g.id == 0 or g.id > NUMBER_MOST or map::has{ m = groups, key = g.id } or not is_name{ name = g.name } {
+            if g.id == 0 or g.id > NUMBER_MOST or map::has{ m = parents, key = g.id } or not is_name{ name = g.name } {
+                whole = false
+                continue
+            }
+            try map::put{ m = &parents, key = g.id, value = g.parent }
+        }
+        for g in saved.groups {
+            if map::get{ m = parents, key = g.id } != g.parent or map::has{ m = groups, key = g.id } { continue }
+            if not is_placed{ parents, group = g.id } {
                 whole = false
                 continue
             }
@@ -561,16 +583,29 @@ namespace todo {
         return whole
     }
 
-    // A file of format 1 as one of format 2, and whether all of it fitted.
+    // Whether group `group`'s parents, in `parents`, reach the top level within GROUP_DEPTH_MOST.
+    fn is_placed { parents: map::Map(u64, u64, arena::Arena), group: u64 } -> bool {
+        let mut at = group
+        for _ in 0..proto::GROUP_DEPTH_MOST {
+            let p = map::get{ m = parents, key = at } ifnull { return false }
+            if p == todos::TOP { return true }
+            at = p
+        }
+        return false
+    }
+
+    // A file of format 1 as one of the format of now, and whether all of it fitted.
     struct Migrated { saved: SavedTodos, whole: bool }
 
-    // A file of format 1 made one of format 2, in memory from `scratch`, held to format 1's rules
-    // first: each list's groups, the lists in order, each list's groups in theirs, named
-    // "LIST · GROUP" where it had more than one list; its items as they were. A list whose id or
-    // name doesn't fit, or given twice, is left out with its groups (and so their items); a group
-    // of no such list, or whose id or name doesn't fit, or given twice, too; an item of no group
-    // kept (group 0, which format 1 never gave, among them) too. Every id written counts toward the
-    // next ids, kept or not. Its version is the file's: take_saved puts it one past, once.
+    // A file of format 1 made one of the format of now, in memory from `scratch`, held to format
+    // 1's rules first: where it had one list, that list's groups at the top level, in order; where
+    // it had more, each list a group at the top level, in order, named as it and numbered after
+    // every group id written, its groups in it, in theirs. Its items as they were. A list whose id
+    // or name doesn't fit, or given twice, is left out with its groups (and so their items); a
+    // group of no such list, or whose id or name doesn't fit, or given twice, too; an item of no
+    // group kept (group 0, which format 1 never gave, among them) too; a list with no number left
+    // for it as well. Every id written counts toward the next ids, kept or not. Its version is the
+    // file's: take_saved puts it one past, once.
     fn migrate { old: SavedLists, mut scratch: arena::Arena } -> !Migrated {
         let mut whole = true
         let mut next_group = @min(old.next_group, NUMBER_MOST + 1)
@@ -597,13 +632,24 @@ namespace todo {
         let mut groups = list::new(proto::TodoGroup){ realloc = arena::alloc, heap = &scratch }
         for l at k in old.lists {
             if map::get{ m = lists, key = l.id } != k { continue }
+            // Where there are several lists, this one's group, all of its own come in.
+            let mut parent = todos::TOP
+            if several {
+                if next_group > NUMBER_MOST {
+                    whole = false
+                    for g in old.groups { if g.list == l.id { _ = map::remove{ m = &kept, key = g.id } } }
+                    continue
+                }
+                parent = next_group
+                next_group = next_group + 1
+                try list::push{ list = &groups, item = proto::TodoGroup{ id = parent, parent = todos::TOP, name = l.name } }
+            }
             // A group given twice is kept at its first place only.
             let mut placed = map::make(u64, bool){ realloc = arena::alloc, heap = &scratch }
             for g in old.groups {
                 if g.list != l.id or map::get{ m = kept, key = g.id } != l.id or map::has{ m = placed, key = g.id } { continue }
                 try map::put{ m = &placed, key = g.id, value = true }
-                let name = if several { try name_group{ list = l.name, group = g.name, &scratch } } else { g.name }
-                try list::push{ list = &groups, item = proto::TodoGroup{ id = g.id, name } }
+                try list::push{ list = &groups, item = proto::TodoGroup{ id = g.id, parent, name = g.name } }
             }
         }
         let mut items = list::new(proto::TodoItem){ realloc = arena::alloc, heap = &scratch }
@@ -619,17 +665,6 @@ namespace todo {
             saved = SavedTodos{ format = FORMAT, version = old.version, next_group, next_item, groups = list::items{ list = groups }, items = list::items{ list = items } },
             whole,
         }
-    }
-
-    // A migrated group's name: "LIST · GROUP", cut to NAME_MOST bytes where a character starts.
-    fn name_group { list: []u8, group: []u8, mut scratch: arena::Arena } -> ![]u8 {
-        let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
-        try utf8::push_fmt{ &b, text = @fmt("{} \u{00B7} {}", list, group) }
-        let whole: []u8 = utf8::view{ b }.bytes
-        if whole.len <= NAME_MOST { return whole }
-        let mut n = NAME_MOST
-        while n > 0 and whole[n] >= 0x80 and whole[n] < 0xC0 { n = n - 1 }
-        return whole[..n]
     }
 
     // Whether a group's name is within a change's limits.
@@ -693,6 +728,14 @@ namespace todo {
             utf8::push_fmt{ &b, text = @fmt("thread {} isn't one of the project's", thread) } iferr {}
         } else if error is too_many_links{ item } {
             utf8::push_fmt{ &b, text = @fmt("item {} has 100 threads linked, its most", item) } iferr {}
+        } else if error is inside_itself{ group, parent } {
+            utf8::push_fmt{ &b, text = @fmt("group {} can't go in group {}, which is itself or in it", group, parent) } iferr {}
+        } else if error is too_deep{ group } {
+            if group == 0 {
+                utf8::push_fmt{ &b, text = @fmt("groups go at most {} deep", proto::GROUP_DEPTH_MOST) } iferr {}
+            } else {
+                utf8::push_fmt{ &b, text = @fmt("group {} and the groups in it would go more than {} deep", group, proto::GROUP_DEPTH_MOST) } iferr {}
+            }
         } else if error is out_of_numbers {
             utf8::push_fmt{ &b, text = @fmt("the project's todo list has used every number it may") } iferr {}
         } else if error is bad_change {

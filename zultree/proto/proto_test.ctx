@@ -75,6 +75,8 @@ namespace proto_tests {
             "{\"type\":\"change_todos\",\"request\":36,\"project\":1,\"change\":{\"type\":\"move_group\",\"group\":2,\"at\":0}}",
             "{\"type\":\"change_todos\",\"request\":37,\"project\":1,\"change\":{\"type\":\"delete_group\",\"group\":2,\"with_items\":false}}",
             "{\"type\":\"change_todos\",\"request\":38,\"project\":1,\"change\":{\"type\":\"move_item\",\"item\":3,\"group\":0}}",
+            "{\"type\":\"change_todos\",\"request\":39,\"project\":1,\"change\":{\"type\":\"add_group\",\"name\":\"Pairing\",\"parent\":2,\"at\":0}}",
+            "{\"type\":\"change_todos\",\"request\":40,\"project\":1,\"change\":{\"type\":\"move_group\",\"group\":4,\"parent\":0,\"at\":1}}",
             "{\"type\":\"new_thread\",\"request\":2,\"project\":1,\"more\":false,\"role\":3}",
             "{\"type\":\"add_agent\",\"request\":22,\"thread\":4,\"agent\":\"claude\",\"new_role\":\"a reviewer of READMEs\"}",
             "{\"type\":\"save_role\",\"request\":40,\"project\":1,\"name\":\"Reviewer\",\"brief\":\"Check it.\\n\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"mode\":\"plan\"}",
@@ -112,7 +114,7 @@ namespace proto_tests {
             "{\"type\":\"files\",\"request\":51,\"thread\":4,\"paths\":[\"README.md\",\"src/a b.ctx\"],\"cut\":false}",
             "{\"type\":\"reply\",\"request\":22,\"thread\":4,\"agent\":2}",
             "{\"type\":\"reply\",\"request\":31,\"made\":7}",
-            "{\"type\":\"todos\",\"project\":1,\"version\":12,\"groups\":[{\"id\":1,\"name\":\"Now\"}],\"items\":[{\"id\":2,\"group\":0,\"text\":\"Fix it\",\"state\":\"open\",\"notes\":\"\",\"threads\":[4,9],\"by\":{\"type\":\"you\"},\"time\":1764590400000},{\"id\":3,\"group\":1,\"text\":\"Ship\",\"state\":\"done\",\"notes\":\"n\",\"threads\":[],\"by\":{\"type\":\"agent\",\"thread\":4,\"agent\":2},\"time\":1764590400001}],\"first\":true,\"last\":true}",
+            "{\"type\":\"todos\",\"project\":1,\"version\":12,\"groups\":[{\"id\":1,\"parent\":0,\"name\":\"Now\"},{\"id\":2,\"parent\":1,\"name\":\"Soon\"}],\"items\":[{\"id\":2,\"group\":0,\"text\":\"Fix it\",\"state\":\"open\",\"notes\":\"\",\"threads\":[4,9],\"by\":{\"type\":\"you\"},\"time\":1764590400000},{\"id\":3,\"group\":1,\"text\":\"Ship\",\"state\":\"done\",\"notes\":\"n\",\"threads\":[],\"by\":{\"type\":\"agent\",\"thread\":4,\"agent\":2},\"time\":1764590400001}],\"first\":true,\"last\":true}",
             "{\"type\":\"todo_changes\",\"project\":1,\"records\":[{\"n\":13,\"time\":1764590400002,\"by\":{\"type\":\"device\",\"device\":2},\"change\":{\"type\":\"link\",\"item\":2,\"thread\":11}},{\"n\":14,\"time\":1764590400003,\"by\":{\"type\":\"you\"},\"change\":{\"type\":\"add_group\",\"name\":\"Later\",\"at\":1,\"id\":4}},{\"n\":15,\"time\":1764590400004,\"by\":{\"type\":\"you\"},\"change\":{\"type\":\"delete_group\",\"group\":1,\"with_items\":true}}]}",
             "{\"type\":\"reply\",\"request\":3,\"error\":\"no such thread\"}",
             "{\"type\":\"reply\",\"request\":3,\"error\":\"all 4 slots are in use\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}",
@@ -252,19 +254,19 @@ namespace proto_tests {
     #test
     fn check_first_answers_any_version { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = try new_heap{ &mem }
-        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":24,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        let ok = proto::check_first{ text = "{\"type\":\"hello\",\"version\":25,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, ok == null)
-        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":24,\"proof\":\"p\",\"nonce\":\"n\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
+        let pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":25,\"proof\":\"p\",\"nonce\":\"n\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, pair == null)
-        // A protocol 20 device's pair, which has no nonce, and a protocol 23 hello: another version.
-        let older_hello = proto::check_first{ text = "{\"type\":\"hello\",\"version\":23,\"token\":\"k\"}", &heap, realloc = arena::alloc }
+        // A protocol 20 device's pair, which has no nonce, and a protocol 24 hello: another version.
+        let older_hello = proto::check_first{ text = "{\"type\":\"hello\",\"version\":24,\"token\":\"k\"}", &heap, realloc = arena::alloc }
         @expect(&t, older_hello == proto::Refusal::wrong_version)
         let older_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":20,\"proof\":\"p\",\"name\":\"n\"}", &heap, realloc = arena::alloc }
         @expect(&t, older_pair == proto::Refusal::wrong_version)
-        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":25}", &heap, realloc = arena::alloc }
+        let later_pair = proto::check_first{ text = "{\"type\":\"pair\",\"version\":26}", &heap, realloc = arena::alloc }
         @expect(&t, later_pair == proto::Refusal::wrong_version)
         // A later version's hello, without a token and with fields of its own.
-        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":25,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
+        let later = proto::check_first{ text = "{\"type\":\"hello\",\"version\":26,\"key\":{\"id\":1}}", &heap, realloc = arena::alloc }
         @expect(&t, later == proto::Refusal::wrong_version)
         let older = proto::check_first{ text = "{\"version\":1,\"type\":\"hello\"}", &heap, realloc = arena::alloc }
         @expect(&t, older == proto::Refusal::wrong_version)

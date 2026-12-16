@@ -179,7 +179,8 @@ namespace todo_tests {
         p.followed = 5
         step{ &p, &app, &mailbox, &mem, count = 3 }
         @expect(&t, app.todos.project == desk::ProjectRef{ id = 2, .. } and has_shape{ ui = p.ui, text = "Combat" })
-        @expect(&t, write_kinds{ app, out = &kinds } == "gi")
+        // Combat's task, then Feats in it, with its own
+        @expect(&t, write_kinds{ app, out = &kinds } == "gigi")
         p.followed = 9
         step{ &p, &app, &mailbox, &mem, count = 3 }
         @expect(&t, app.todos.project == desk::ProjectRef{ id = 1, .. })

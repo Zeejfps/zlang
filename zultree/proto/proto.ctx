@@ -44,8 +44,10 @@ namespace proto {
     // the device's nonce, which both proofs cover (proof.ctx). 22: Claude's models come from the
     // server too, and an agent's models name the model it runs unless told (models' `default`).
     // 23: an approval the agent's mode doesn't ask for is allowed by the server (answer `mode`).
-    // 24: a thread can be renamed (rename_thread, the `renamed` event).
-    const VERSION: u32 = 24
+    // 24: a thread can be renamed (rename_thread, the `renamed` event). 25: a todo group may be in
+    // another group (TodoGroup's `parent`, add_group's and move_group's), at most three deep, and
+    // a group deleted without its items moves them and its groups into its own parent.
+    const VERSION: u32 = 25
 
     // A message's pictures (DESIGN.md §6.3): at most PICTURES_MOST of them, each at most
     // PICTURE_MOST bytes, all of them at most MESSAGE_PICTURES_MOST bytes; PNG, JPEG, GIF or WebP.
@@ -414,12 +416,17 @@ namespace proto {
     // ---- the todo list (DESIGN.md §4.4)
 
     // A project has one todo list: its items (tasks), each at the top level or in a group, and
-    // its groups, named sections of it. Ids are numbered in the project from 1, each kind on its
-    // own, and never used again.
+    // its groups, named sections of it, each at the top level or in another group, at most
+    // GROUP_DEPTH_MOST deep. Ids are numbered in the project from 1, each kind on its own, and
+    // never used again.
 
-    // A group: its id and its name.
+    // The most groups deep: a group at the top level is 1 deep, one in it 2.
+    const GROUP_DEPTH_MOST: u32 = 3
+
+    // A group: its id, the group it is in (0: the top level) and its name. A group's items come
+    // before the groups in it.
     #json_gen::codec
-    struct TodoGroup { id: u64, name: []u8 }
+    struct TodoGroup { id: u64, parent: u64 = 0, name: []u8 }
 
     // An item: its id, its group (0: the top level), its text, its state, its notes ("": none),
     // the threads linked to it (thread ids, in the order they were linked), and who made its last
@@ -439,16 +446,21 @@ namespace proto {
     // One change to a project's todo list. In a request an add's `id` is null and `at` may be
     // null (the end); in a record the server fills them: the id it gave, and the place it went
     // to. An item's `notes` null are none. An item's `group` 0 is the top level.
-    // A place (`at`) is from 0, among the group's items (the top level's) or the groups without
-    // the one moved, and past the last is the end. An edit names the fields it changes: an
-    // `edit_item`'s null field is kept. Deleting a group deletes its items with it where
-    // `with_items`, and otherwise moves them to the end of the top level, in their order.
+    // A group's `parent` is the group it goes in (0: the top level): in a request null is the top
+    // level for an add and the group's own parent for a move; in a record the server fills it. A
+    // group may not go in itself or a group in it, nor deeper than GROUP_DEPTH_MOST with the
+    // groups in it.
+    // A place (`at`) is from 0, among the group's items (the top level's) or among the groups in
+    // the same parent without the one moved, and past the last is the end. An edit names the
+    // fields it changes: an `edit_item`'s null field is kept. Deleting a group deletes its items
+    // and the groups in it, theirs too, where `with_items`; otherwise its items move to the end of
+    // its parent's items, and the groups in it to the end of its parent's groups, in their order.
     // A link names a thread of the project.
     #json_gen::codec
     union TodoChange {
-        add_group{ name: []u8, at: ?u32, id: ?u64 },
+        add_group{ name: []u8, parent: ?u64, at: ?u32, id: ?u64 },
         rename_group{ group: u64, name: []u8 },
-        move_group{ group: u64, at: ?u32 },
+        move_group{ group: u64, parent: ?u64, at: ?u32 },
         delete_group{ group: u64, with_items: bool },
         add_item{ group: u64, text: []u8, notes: ?[]u8, at: ?u32, id: ?u64 },
         edit_item{ item: u64, text: ?[]u8, notes: ?[]u8 },

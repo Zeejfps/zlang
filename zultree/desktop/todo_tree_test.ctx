@@ -1,0 +1,203 @@
+// Groups in groups in the Todos panel (todo_panel.ctx, DESIGN.md §6.4), on kotor's demo list
+// (demo.ctx: Combat, and Feats in it): each level set in, with its guide lines, a group's count
+// taking in the groups in it, folding a group hiding the groups in it; New group inside, its
+// field in the group and its add sent with the parent; a task moved by the keys between a group
+// and the group in it; a group moved by its menu's Move to and by a drag of its heading, and a
+// drag into itself sending nothing; Delete group saying what it holds and where it goes; Left on a
+// folded group to the group it is in.
+
+use std::{Mem, Test, Threads, heap, list, sync}
+
+namespace todo_tree_tests {
+    // kotor's list followed (its thread 5).
+    fn make_kotor_pane { heap: *mut heap::Heap } -> !todo_tests::Pane {
+        let mut p = try todo_tests::make_pane{ heap }
+        p.followed = 5
+        return p
+    }
+
+    fn step { mut p: todo_tests::Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        todo_tests::step{ &p, &app, &mailbox, &mem, count }
+    }
+
+    fn tap { mut p: todo_tests::Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, key: ui::Key, mods: u8 } {
+        todo_tests::tap{ &p, &app, &mailbox, &mem, key, mods }
+    }
+
+    fn find_heading { p: todo_tests::Pane, name: []u8 } -> ?ui::Node {
+        return todo_tests::find_node{ ui = p.ui, role = ui::Role::tree_node, label = name }
+    }
+
+    // The rows' depths, a digit each.
+    fn write_depths { app: desk::App, mut out: [64]u8 } -> []u8 from &out {
+        let mut n: usize = 0
+        for r in list::items{ list = app.todos.row_list } {
+            if n >= out.len { break }
+            out[n] = '0' + @trunc(u8, r.depth)
+            n = n + 1
+        }
+        return out[..n]
+    }
+
+    // The heading `from` dragged past the threshold and let go at `y` past the top of `to`.
+    fn drag_heading { mut p: todo_tests::Pane, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, from: []u8, to: []u8, y: i32 } -> bool {
+        let f = find_heading{ p, name = from } ifnull { return false }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = f.rect.x + 40, y = f.rect.y + f.rect.h / 2 }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = f.rect.x + 40, y = f.rect.y + f.rect.h / 2 + 30 }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        let target = find_heading{ p, name = to } ifnull { return false }
+        _ = ui_test::move_pointer{ ui = &p.ui, x = target.rect.x + 40, y = target.rect.y + y }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        return true
+    }
+
+    // Combat's heading and task at the levels they are, Feats in it a level in, its task another;
+    // Combat's count takes Feats' task in; folded, Combat hides Feats and its task, and Feats'
+    // own fold is kept for when Combat unfolds.
+    #test
+    fn shows_a_group_in_a_group_a_level_in { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_kotor_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        let mut kinds: [64]u8
+        let mut depths: [64]u8
+        @expect(&t, todo_tests::write_kinds{ app, out = &kinds } == "gigi")
+        @expect(&t, write_depths{ app, out = &depths } == "0112")
+        let combat = find_heading{ p, name = "Combat" } ifnull { return }
+        let feats = find_heading{ p, name = "Feats" } ifnull { return }
+        let own = todo_tests::find_node{ ui = p.ui, role = ui::Role::list_row, label = "Saving throws round down" } ifnull { return }
+        let inner = todo_tests::find_node{ ui = p.ui, role = ui::Role::list_row, label = "Power Attack's penalty shown before the roll" } ifnull { return }
+        // each level set in a column further
+        @expect(&t, feats.rect.x > combat.rect.x and own.rect.x == feats.rect.x and inner.rect.x > feats.rect.x)
+        // Combat: none done of its two, Feats' among them; Feats: none of one
+        @expect(&t, has_shape{ ui = p.ui, text = "0/2" } and has_shape{ ui = p.ui, text = "0/1" })
+        // the guide lines: Combat's task has Feats after it at its level, so its line goes on
+        let rows = list::items{ list = app.todos.row_list }
+        @expect(&t, not rows[1].last and rows[2].last and rows[3].last)
+        // Feats folded, then Combat: Combat alone shows
+        desk::fold_todo_group{ &app, project = desk::ProjectRef{ id = 2, .. }, group = 6, folded = true }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, todo_tests::write_kinds{ app, out = &kinds } == "gig")
+        desk::fold_todo_group{ &app, project = desk::ProjectRef{ id = 2, .. }, group = 5, folded = true }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, todo_tests::write_kinds{ app, out = &kinds } == "g")
+        // Combat unfolded: Feats still folded
+        desk::fold_todo_group{ &app, project = desk::ProjectRef{ id = 2, .. }, group = 5, folded = false }
+        step{ &p, &app, &mailbox, &mem, count = 2 }
+        @expect(&t, todo_tests::write_kinds{ app, out = &kinds } == "gig")
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // New group inside, from a group's menu: its field at the end of what the group holds, a level
+    // in; Enter sends the add with the group as its parent. A group as deep as groups go offers
+    // none.
+    #test
+    fn adds_a_group_inside_a_group { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_kotor_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @require(&t, todo_tests::focus_heading{ &p, &app, &mailbox, &mem, below = "Saving throws round down" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::menu, mods = 0 }
+        @require(&t, todo_tests::click{ &p, &app, &mailbox, &mem, role = ui::Role::menu_item, label = "New group inside" })
+        let mut kinds: [64]u8
+        let mut depths: [64]u8
+        @expect(&t, todo_tests::write_kinds{ app, out = &kinds } == "gigin")
+        @expect(&t, write_depths{ app, out = &depths } == "01121")
+        _ = ui_test::type_text{ ui = &p.ui, text = "Spells" }
+        step{ &p, &app, &mailbox, &mem, count = 1 }
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
+        let sent: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, sent == "{\"type\":\"change_todos\",\"request\":1,\"project\":2,\"change\":{\"type\":\"add_group\",\"name\":\"Spells\",\"parent\":5}}\n")
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // Alt+Up on a group's first task takes it to the end of the tasks of the group it is in (above
+    // it in the list); Alt+Down on that group's last task takes it first into the group in it.
+    #test
+    fn moves_a_task_between_a_group_and_the_group_in_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_kotor_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @require(&t, todo_tests::focus_row{ &p, &app, &mailbox, &mem, text = "Power Attack's penalty shown before the roll" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::up, mods = ui::MOD_ALT }
+        let up: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, up == "{\"type\":\"change_todos\",\"request\":1,\"project\":2,\"change\":{\"type\":\"move_item\",\"item\":13,\"group\":5}}\n")
+        @require(&t, todo_tests::focus_row{ &p, &app, &mailbox, &mem, text = "Saving throws round down" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::down, mods = ui::MOD_ALT }
+        let down: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, down == "{\"type\":\"change_todos\",\"request\":2,\"project\":2,\"change\":{\"type\":\"move_item\",\"item\":11,\"group\":6,\"at\":0}}\n")
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // A group's Move to: the top level for a group in a group, and no group it can't go in (not
+    // itself, nor the one it is in); a group dragged by its heading over another's upper half goes
+    // before it, beside it; dragged into a group in itself, nothing is sent.
+    #test
+    fn moves_a_group_by_its_menu_and_a_drag { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_kotor_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @require(&t, todo_tests::focus_heading{ &p, &app, &mailbox, &mem, below = "Power Attack's penalty shown before the roll" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::menu, mods = 0 }
+        @require(&t, todo_tests::click{ &p, &app, &mailbox, &mem, role = ui::Role::menu, label = "group move to" })
+        @expect(&t, todo_tests::find_node{ ui = p.ui, role = ui::Role::menu_item, label = "Combat" } == null)
+        @require(&t, todo_tests::click{ &p, &app, &mailbox, &mem, role = ui::Role::menu_item, label = "top level" })
+        let top: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, top == "{\"type\":\"change_todos\",\"request\":1,\"project\":2,\"change\":{\"type\":\"move_group\",\"group\":6,\"parent\":0}}\n")
+        // Feats over Combat's upper half: first at the top level
+        @require(&t, drag_heading{ &p, &app, &mailbox, &mem, from = "Feats", to = "Combat", y = 3 })
+        let dragged: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, dragged == "{\"type\":\"change_todos\",\"request\":2,\"project\":2,\"change\":{\"type\":\"move_group\",\"group\":6,\"parent\":0,\"at\":0}}\n")
+        @expect(&t, app.todos.dragging == 0 and not app.todos.drag_group)
+        // Combat into Feats, which is in it: nothing
+        let feats = find_heading{ p, name = "Feats" } ifnull { return }
+        @require(&t, drag_heading{ &p, &app, &mailbox, &mem, from = "Combat", to = "Feats", y = feats.rect.h - 3 })
+        let none: []u8 = try todo_tests::take_sent{ &mailbox, &mem }
+        @expect(&t, none.len == 0)
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+
+    // Delete group on a group that holds another says so, with the tasks in all, and moves what it
+    // holds to the top level; on the group in it, what it holds goes into the group it is in. Left
+    // on a folded group in a group focuses the group it is in.
+    #test
+    fn deletes_a_group_that_holds_a_group { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try todo_tests::make_app{ heap = &h }
+        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mut p = try make_kotor_pane{ heap = &h }
+        step{ &p, &app, &mailbox, &mem, count = 4 }
+        @require(&t, todo_tests::focus_heading{ &p, &app, &mailbox, &mem, below = "Saving throws round down" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::delete, mods = 0 }
+        @expect(&t, has_shape{ ui = p.ui, text = "It holds a group, and 2 tasks in all. Where should they go?" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Move what it holds to the top level" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
+        @require(&t, todo_tests::focus_heading{ &p, &app, &mailbox, &mem, below = "Power Attack's penalty shown before the roll" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::delete, mods = 0 }
+        @expect(&t, has_shape{ ui = p.ui, text = "It has 1 task. Where should it go?" })
+        @expect(&t, has_shape{ ui = p.ui, text = "Move what it holds into \u{201C}Combat\u{201D}" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
+        _ = try todo_tests::take_sent{ &mailbox, &mem }
+        // Feats folded, focused: Left goes to Combat
+        @require(&t, todo_tests::focus_heading{ &p, &app, &mailbox, &mem, below = "Power Attack's penalty shown before the roll" })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::left, mods = 0 }
+        @expect(&t, desk::is_todo_folded{ app, project = desk::ProjectRef{ id = 2, .. }, group = 6 })
+        tap{ &p, &app, &mailbox, &mem, key = ui::Key::left, mods = 0 }
+        let combat = find_heading{ p, name = "Combat" } ifnull { return }
+        @expect(&t, combat.flags & ui::NODE_FOCUSED != 0)
+        @expect(&t, todo_tests::is_clean{ ui = p.ui })
+    }
+}

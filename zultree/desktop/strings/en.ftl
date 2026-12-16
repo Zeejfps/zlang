@@ -927,6 +927,10 @@ todos-move-down-tip = Alt+Down
 todos-move-to = Move to
 # Move to's first choice: out of its group, to the top of the list.
 todos-move-to-top = Top level
+# A group in a Move to menu, after the groups it is in: "Server › Pairing".
+todos-group-path = { $parent } › { $group }
+todos-new-group-in = New group inside
+todos-new-group-in-none-tip = Groups go at most three deep
 todos-delete-group = Delete group…
 todos-delete-item = Delete
 todos-notes = Notes
@@ -1001,8 +1005,15 @@ todos-delete-group-text = { $items ->
     [one] It has { $items } task. Where should it go?
    *[other] It has { $items } tasks. Where should they go?
 }
-todos-delete-group-keep = Move its tasks to the top level
-todos-delete-group-all = Delete its tasks too
+# The group holds other groups: the tasks are counted in all of them.
+# @arg items: i64
+todos-delete-group-held = { $groups ->
+    [one] It holds a group, and { $items } tasks in all. Where should they go?
+   *[other] It holds { $groups } groups, and { $items } tasks in all. Where should they go?
+}
+todos-delete-group-keep = Move what it holds to the top level
+todos-delete-group-keep-in = Move what it holds into “{ $group }”
+todos-delete-group-all = Delete what it holds too
 todos-delete-group-go = Delete group
 button-delete = Delete
 

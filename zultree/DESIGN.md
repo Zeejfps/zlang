@@ -27,7 +27,7 @@ not worked around in zultree.
 | **Agent** | One Claude or Codex taking part in a thread, with its own model, effort and permission mode, numbered in its thread (1, 2, 3...). |
 | **Turn** | One message to an agent and everything that agent does in reply. |
 | **Slot** | A git worktree in the project's pool. Every thread works in a slot, never in the project folder. |
-| **Todo list** | A project's one checklist of tasks, some in named groups, that you and agents can both read and change. |
+| **Todo list** | A project's one checklist of tasks, some in named groups (groups can hold groups), that you and agents can both read and change. |
 | **Role** | A saved brief for an agent: how to do a kind of job. Written by agents, reusable. |
 | **zultree tools** | Tools the server offers to agents (through MCP) so they can use zultree themselves. |
 | **Event** | One thing that happened in a thread: text from an agent, a command it ran, an approval it asked for. |
@@ -42,7 +42,7 @@ not worked around in zultree.
    between Claude and Codex.
 2. **Todo lists.** Each project has one todo list: tasks, each open, done or dropped, with
    optional notes and links to the threads working on it, at the top of the list or in a named
-   group. You and agents can both edit it.
+   group. A group can hold other groups, up to three levels. You and agents can both edit it.
 3. **zultree tools.** Agents can read and edit the todo list, start threads, send messages to other
    threads, wait for them, and read their transcripts. "Do items 3 and 4 and have Codex review
    it" is something you say to an agent, and it uses these tools to do it.
@@ -373,8 +373,11 @@ project.
   change, and when: you (a client with the server's local token), a paired device (its number), or
   an agent of a thread (the thread and the agent's number, with the zultree tools: §4.5).
 - **Groups.** A group is an optional named section of the list. A task is either at the top level
-  of the list or in one group. The top level's tasks come first, then the groups, each with its
-  tasks. The groups have an order, and so do the tasks of the top level and of each group.
+  of the list or in one group. A group is either at the top level or in another group, at most
+  three deep (`proto::GROUP_DEPTH_MOST`): a group at the top level is one deep, a group in it two.
+  The top level's tasks come first, then its groups; each group shows its own tasks, then the
+  groups in it. The groups in each place have an order, and so do the tasks of the top level and
+  of each group (protocol 25).
 - Whether a group is folded is not part of the list: each app keeps its own folds (§6.4).
 - Groups and tasks are numbered in their project, each kind from 1. A number is never given again,
   a deleted one's neither. Numbers and versions go up to 2^53 - 1; a change past that is refused.
@@ -383,13 +386,18 @@ project.
 - **Changes**, each one request (`change_todos`):
   - tasks: add (at the top level, or in a group), edit its text or notes, set its state, link and
     unlink a thread, move (within the top level or a group, or between them), delete;
-  - groups: add, rename, move, delete.
-  - Deleting a group says what happens to its tasks: they move to the end of the top level, in
-    their order, or they are deleted with it.
+  - groups: add (at the top level, or in a group), rename, move (within its place, or into another
+    group or the top level), delete. A group can't go into itself or a group in it, and a change
+    that would put a group, or a group in it, more than three deep is refused.
+  - Deleting a group says what happens to what it holds. Kept, its tasks move to the end of the
+    tasks of the place it was in (the top level, or the group it was in), and its groups to the end
+    of the groups there, in their order. Deleted, its tasks, the groups in it at any depth and
+    their tasks all go.
   - An edit names the fields it changes, and the others stay: two edits of different fields of
     one task both stay; of one field, the later wins.
-  - A place is a number from 0 among the tasks of the top level or of a group (among the groups),
-    without the one moved. None, or one past the end, is the end.
+  - A place is a number from 0 among the tasks of the top level or of a group (for a group, among
+    the groups in the place it goes to), without the one moved. None, or one past the end, is the
+    end. A group's move that names no place to go to stays in its own.
   - The server makes changes one at a time. A change to a group or task that was deleted is
     refused, saying so ("item 7 was deleted"); one that never was, too ("the project has no item
     7"). A change that changes nothing (a name, text, notes or state as it was, a link that is
@@ -401,7 +409,7 @@ project.
   list's version), when, who, and the change with the ids and places the server gave it.
 - **Live:** a client follows a project's list with `subscribe_todos{project, after}`. With `after`
   0, or a version the server can't go on from, it is sent the list whole first (`todos`, in pieces
-  of about 1 MiB: the groups, then the tasks, each in its order), then every record as it is made
+  of about 1 MiB: the groups, each with the group it is in, then the tasks, each in its order), then every record as it is made
   (`todo_changes`), as is every other client that follows the project. The server keeps the
   records since it started, at most 16 MiB of them; a client that follows from a version among
   them is sent only the records after it. The project list doesn't carry the list.
@@ -412,7 +420,8 @@ project.
   number is what an add made, and `take_todo_result` how it came out: made, or refused with the
   server's words (or that the connection dropped before the answer; an answer that came before
   the drop, still in the inbox, wins).
-- **Stored** in `projects/<id>/todos.json` (format 2): the list whole, its version and each kind's
+- **Stored** in `projects/<id>/todos.json` (format 3: each group names the group it is in; a file
+  of format 2, whose groups name none, is read with every group at the top level): the list whole, its version and each kind's
   next number, written to a new file and renamed over the old after each change, before any client
   is sent it. Everything else a change needs is made first (the list as it will be, as a copy, the
   file's text, the record and room for it), so a change whose file can't be written leaves the
@@ -422,17 +431,19 @@ project.
     doesn't know) is kept as `todos.json.bad`, and the project's list starts empty, its numbers
     past every number written in it, and its version 2^32 past those. An entry that doesn't fit (a
     number given twice or past the most, a task of no group or of no state the server knows, a
-    name, text or notes too long, more than 100 links) is left out, its number used up, the version
+    name, text or notes too long, more than 100 links, a group whose groups above it don't reach
+    the top level within three levels: one in a group left out, groups in each other, one too deep,
+    with what is in it) is left out, its number used up, the version
     one past the file's, and the file kept as `todos.json.bad` too. Either way every client is
     behind the version, and is sent the list whole. The server says so as it starts, and starts.
   - **Migration.** A file of format 1 (from before M8 step 5: several lists, each with groups) is
     made one list as the server starts:
-    - Each old list's groups become groups, the lists in their order and each list's groups in
-      theirs. Where the file had more than one list, each group's name starts with its list's
-      name: "M7 · Server" (cut to 1,000 bytes where a character starts).
-    - An old list had no tasks outside its groups, so a list with no groups leaves nothing.
+    - Where the file had one list, its groups become groups at the top level, in their order.
+    - Where it had more, each list becomes a group at the top level, named as the list, in their
+      order, numbered after every group number written in the file; its groups go in it, in
+      theirs. A list with no groups is an empty group.
     - Tasks keep their ids, groups, states, notes, links and authors; groups keep their ids.
-    - The old file is kept as `todos.json.v1`, and the list is saved in format 2 at once, its
+    - The old file is kept as `todos.json.v1`, and the list is saved in format 3 at once, its
       version one past the old file's, so every client is sent it whole.
 - The zultree tools (§4.5) make the same changes (`todo::change`, the caller as who) and read the
   same list (`todo::find_todos`).
@@ -492,12 +503,14 @@ M5 step 3 built this (`server/src/mcp.ctx`, `tools.ctx`).
   effort are at most 100 letters, digits and `. _ : / [ ] -`, as they go on the agent's command
   line; a name is at most 200 bytes, with no control characters.
 - **The todo list** (§4.4), one a project:
-  - `read_todos`: the list whole, the top level's tasks, then each group (its id, name and how
-    many of its tasks are done) and its tasks, each with its id, state, text, notes, links and who
-    changed it last.
+  - `read_todos`: the list whole, the top level's tasks, then each group at the top level (its id,
+    name and how many of the tasks in it at any depth are done) and its tasks, then the groups in
+    it the same way (each saying the group it is in), each task with its id, state, text, notes,
+    links and who changed it last.
   - `add_todo_item`: a task, at the top level, or in a group where `group` is given.
   - `edit_todo_item`, `set_todo_state`: a task's text or notes, its state.
-  - `add_todo_group`: a group, whose id `add_todo_item` takes.
+  - `add_todo_group`: a group, at the top level or in the group `parent` names, whose id
+    `add_todo_item` takes.
   - Each change is by the caller. Moving, renaming and deleting are left to clients.
 - **Threads:**
   - `start_thread`: an agent of Claude or Codex, its first message, its mode, model, effort and
@@ -2077,14 +2090,20 @@ made it one list a project.
 - **The top.** "Add a task…" is always there, ready to type in: Enter adds the task at the end of
   the top level, and the field stays for the next; Escape empties it. New group, a small button
   beside it, opens a field at the end of the list for the group's name.
-- **The list.** The top level's tasks come first, then each group. An empty list says how to
-  begin. The rows are a list that draws only those in view (ui's row list), so a list of any
-  length shows.
-- **A group** is a heading across the list: a chevron, its name, how many of its tasks are done of
-  those not dropped ("2/5"), Add task, and its menu (Rename, Add task, Fold or Unfold, Move up, Move
-  down, Delete group…). Its tasks are set in under it.
+- **The list.** The top level's tasks come first, then each group: its heading, its tasks, then
+  the groups in it the same way. An empty list says how to begin. The rows are a list that draws
+  only those in view (ui's row list), so a list of any length shows.
+- **Levels.** A group's tasks and the groups in it are set in under its heading, a level each (18
+  units), with guide lines as in Threads and Changes: a line down each level that goes on, turning
+  into the last row of a level.
+- **A group** is a heading across the list: a chevron, its name, how many of the tasks in it, the
+  groups in it included, are done of those not dropped ("2/5"), Add task, and its menu (Rename,
+  Add task, New group inside, Fold or Unfold, Move up, Move down, Move to, Delete group…). New
+  group inside opens a field at the end of what the group holds; a group three deep has it off,
+  saying groups go at most three deep.
   - A click on the heading folds or unfolds it; so do Space, and Left and Right, on the focused
-    heading. A folded group shows its heading and count only.
+    heading; Left on a folded heading goes to the group it is in. A folded group shows its heading
+    and count only, and hides the groups in it, whose own folds stay as they were.
   - Folds are this app's, not the server's: kept in the app's settings (`todo_folds`, by the
     server's address, the project and the group), so they are as they were when the app starts
     again.
@@ -2107,20 +2126,29 @@ made it one list a project.
   you wrote in them, a line says they changed elsewhere and Save puts yours in their place. Folded
   in unsaved, they are kept to fold out again.
 - **Deleting.** A task's menu, or Delete on its row, deletes it. Delete group… (or Delete on a
-  heading) asks first, in a dialog of a fixed size: the group's name, how many tasks it has, and
-  where they go: to the top level (picked first, so nothing is lost by default) or deleted with
-  it. A group of no tasks offers no choice.
+  heading) asks first, in a dialog of a fixed size: the group's name, how many tasks it has (and,
+  where it holds groups, how many, and the tasks in all of them), and where what it holds goes:
+  up to the place it is in, the top level or the group by name (picked first, so nothing is lost
+  by default), or deleted with it. A group that holds nothing offers no choice.
 - **Moving.** A task is dragged by its row (a grip shows while the row is hovered): its ghost is
   the dock's card, its row is dimmed, and a line in the accent colour shows where it would land:
   above a task in the task's upper half, below it in its lower half; on a group's heading, its
-  upper half the end of what is above it (the top level, or the group before), its lower half the
+  upper half the end of the tasks just above it (of the top level, the group before, or the group
+  it is in; where those are in a folded group, the end of that group's own), its lower half the
   group's first place. The list scrolls while the pointer is near its top or bottom. A drop is sent
   only for a task still in the list, next to a target still there, and not in a frame whose rows
-  changed. Alt+Up and Alt+Down move the focused task one place, and past the end of the top level
-  or a group into the next (the first group's first task up goes to the top level's end); a folded
-  group a task moves into unfolds. The menu has Move up, Move down and Move to: the top level (for
-  a task in a group), then every other group. A group moves by Alt+Up and Alt+Down on its heading,
-  or its menu.
+  changed. Alt+Up and Alt+Down move the focused task one place, and past the end of its tasks
+  into the next shown in the list (a group's first task up goes to the end of the tasks above
+  its heading); a folded group a task moves into unfolds, with the groups it is in. The menu has
+  Move up, Move down and Move to: the top level (for a task in a group), then every other group,
+  as the list has them, by its path ("Combat › Feats").
+- **Moving a group.** Alt+Up and Alt+Down on its heading, or its menu's Move up and Move down, move
+  it among the groups beside it. Its Move to puts it at the end of the top level (for a group in a
+  group) or of a group, among those it may go in: not itself or a group in it, not the one it is
+  in, and none that would take it or a group in it past three deep. Its heading drags too (its
+  ghost the dock's card): on another heading's upper half it goes before that group, beside it;
+  on its lower half, first in it, a line under it a level in. Where it can't go, no line shows and
+  nothing is sent.
 - **Links.** Each linked thread shows by its title ("… (archived)" for an archived one, "Thread 7"
   for one the server no longer lists, which can't be opened); a click opens its tab. Links past
   the row's width are cut off; the menu opens and unlinks each ("Open “…”", "Unlink “…”"), and has
@@ -2143,12 +2171,13 @@ made it one list a project.
   go from row to row, Space ticks (on a heading, folds), Shift+Space drops, Enter and F2 edit,
   Insert adds a task to the row's group (on a top-level task: focuses "Add a task…"), Delete
   deletes, Right and Left fold a task's notes out and in (a group: unfold, fold), Alt+Up and
-  Alt+Down move, and the Menu key or a right click opens the row's menu.
+  Alt+Down move, and the Menu key or a right click opens the row's menu. Left on a folded heading
+  goes to the group it is in.
 - **Looks.** Words on a heading, and on a row or a link hovered or held, keep a text's contrast
   (4.5) in both palettes. Everything shows in the dark and light palettes and in `en-XA`.
 - `--demo 1` has zlang's list (two tasks at the top level; Transcript, folded, Todos and Diff view,
   with tasks open, done and dropped, notes, links, and changes by you, Device 2, the server's
-  computer, Claude 1 and Codex 2) and kotor's (a group); with `--demo-notice` an agent of thread 12
+  computer, Claude 1 and Codex 2) and kotor's (Combat, and Feats in it); with `--demo-notice` an agent of thread 12
   ticks a task. The tour (`desktop/tour.txt`) unfolds a group, folds a task's notes out, opens its
   menu, and drags a task to the top level; `desktop/todos.txt` photographs the list, "Add a task…",
   a group unfolded, a group's menu, Delete group, Move to and New group (`ui/out/zultree-todos-*.png`).

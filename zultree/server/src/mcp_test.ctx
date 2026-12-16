@@ -412,6 +412,14 @@ namespace mcp_tests {
         let read = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = agent, name = "read_todos", arguments = "", &b }
         @expect(&t, not read.failed)
         @expect(&t, contains{ text = read.text, part = "The todo list of project 1 (version 6): 1 item at the top level, 1 group.\n\nTop level\n- item 1 [open] Decide the API\n    last changed by thread 1's agent 1\n\nGroup 1: \"Server\" (1 of 2 done)\n- item 3 [open] Write it all down\n    last changed by thread 1's agent 1\n- item 2 [done] Fix the flake\n    notes: in conn\n      and pool\n    last changed by thread 1's agent 1\n" })
+        // A group in a group: read after its parent's items, and its parent's count takes its
+        // items in.
+        let inner = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = agent, name = "add_todo_group", arguments = "{\"name\":\"Pool\",\"parent\":1}", &b }
+        @expect(&t, not inner.failed and inner.text == "Added group 2 in group 1.")
+        _ = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = agent, name = "add_todo_item", arguments = "{\"group\":2,\"text\":\"Drain it\"}", &b }
+        let nested = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = agent, name = "read_todos", arguments = "", &b }
+        @expect(&t, contains{ text = nested.text, part = "Group 1: \"Server\" (1 of 3 done)\n" })
+        @expect(&t, contains{ text = nested.text, part = "and pool\n    last changed by thread 1's agent 1\n\nGroup 2, in group 1: \"Pool\" (0 of 1 done)\n- item 4 [open] Drain it\n" })
 
         // The errors, in words.
         let state = try use_tool{ &threads, &proc, &fs, &mem, &clock, &hub, data, caller = agent, name = "set_todo_state", arguments = "{\"item\":1,\"state\":\"finished\"}", &b }

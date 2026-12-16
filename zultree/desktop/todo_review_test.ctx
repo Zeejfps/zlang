@@ -117,7 +117,7 @@ namespace todo_review_tests {
     fn add_twin_project { mut app: desk::App } -> ! {
         let p = client::find_todos{ client = desk::get_client{ app = app, server = 0 }, project = 2 } ifnull { return }
         todos::clear{ model = &p.model }
-        for g in 1..5 { try todos::push_group{ model = &p.model, from = proto::TodoGroup{ id = @as(u64, g), name = "Twin group" } } }
+        for g in 1..5 { try todos::push_group{ model = &p.model, from = proto::TodoGroup{ id = @as(u64, g), parent = 0, name = "Twin group" } } }
         let names: [10][]u8 = ["P2 item 1", "P2 item 2", "P2 item 3", "P2 item 4", "P2 item 5", "P2 item 6", "P2 item 7", "P2 item 8", "P2 item 9", "P2 item 10"]
         for name at k in names { try todos::push_item{ model = &p.model, from = proto::TodoItem{ id = @as(u64, k) + 1, group = 1 + @as(u64, k) % 4, text = name, state = proto::TodoState::open, by = proto::By::you, time = 1, .. } } }
         p.model.version = 43

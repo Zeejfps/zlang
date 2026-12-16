@@ -7,7 +7,8 @@
 // the server has several.
 //
 // - The todo list (todo.ctx), one a project: read_todos, add_todo_item, edit_todo_item,
-//   set_todo_state, add_todo_group. A change is todo::change's, by the caller.
+//   set_todo_state, add_todo_group (at the top level or in a group). A change is todo::change's,
+//   by the caller.
 // - Roles (role.ctx): list_roles and read_role (roles not deleted, by name), and save_role,
 //   which saves a version of the role of its name, or a new role, by the caller.
 // - Threads: start_thread (an agent of Claude or Codex, its first message, in a new slot of the
@@ -52,11 +53,11 @@ namespace tools {
     // The tools as tools/list gives them.
     const LIST: []u8 =
         \\{"tools":[
-        \\{"name":"read_todos","title":"Read the todo list","description":"Reads the project's todo list whole. A project has one list: items (tasks) at its top level, then its groups (named sections), each with its items, all in order. Each item has its id, state (open, done or dropped), text, notes, linked threads and who changed it last; each group its id, name and how many of its items are done.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id. An agent's own project unless given; a session outside zultree names it where the server has several."}}},"annotations":{"readOnlyHint":true}},
+        \\{"name":"read_todos","title":"Read the todo list","description":"Reads the project's todo list whole. A project has one list: items (tasks) at its top level, then its groups (named sections), each with its items and then the groups in it (at most three deep), all in order. Each item has its id, state (open, done or dropped), text, notes, linked threads and who changed it last; each group its id, name, the group it is in and how many of the items in it, at any depth, are done.","inputSchema":{"type":"object","properties":{"project":{"type":"integer","description":"The project's id. An agent's own project unless given; a session outside zultree names it where the server has several."}}},"annotations":{"readOnlyHint":true}},
         \\{"name":"add_todo_item","title":"Add a todo item","description":"Adds an item (a task) to the project's todo list, open: at the top level, or in a group if given, at a place among its items (the end unless given). Answers the new item's id.","inputSchema":{"type":"object","properties":{"text":{"type":"string","description":"The item's text: 1 to 10000 bytes."},"group":{"type":"integer","description":"The group's id (read_todos gives them); the top level unless given."},"notes":{"type":"string","description":"Notes for the item: at most 100000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the items of its group (or of the top level), from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["text"]}},
         \\{"name":"edit_todo_item","title":"Edit a todo item","description":"Changes a todo item's text, its notes, or both; what isn't given stays.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"text":{"type":"string","description":"Its new text: 1 to 10000 bytes."},"notes":{"type":"string","description":"Its new notes (empty: none): at most 100000 bytes."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["item"]}},
         \\{"name":"set_todo_state","title":"Set a todo item's state","description":"Marks a todo item open, done or dropped.","inputSchema":{"type":"object","properties":{"item":{"type":"integer","description":"The item's id."},"state":{"type":"string","enum":["open","done","dropped"]},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["item","state"]}},
-        \\{"name":"add_todo_group","title":"Add a group to the todo list","description":"Adds a group (a named section) to the project's todo list, at a place among its groups (the end unless given). Answers the new group's id, which add_todo_item takes.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The group's name: 1 to 1000 bytes."},"at":{"type":"integer","minimum":0,"description":"Its place among the groups, from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["name"]}},
+        \\{"name":"add_todo_group","title":"Add a group to the todo list","description":"Adds a group (a named section) to the project's todo list: at the top level, or in a group if given (groups go at most three deep), at a place among the groups there (the end unless given). Answers the new group's id, which add_todo_item takes.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"The group's name: 1 to 1000 bytes."},"parent":{"type":"integer","description":"The id of the group it goes in (read_todos gives them); the top level unless given."},"at":{"type":"integer","minimum":0,"description":"Its place among the groups where it goes, from 0; the end unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["name"]}},
         \\{"name":"start_thread","title":"Start a thread","description":"Starts a zultree thread with one agent, Claude or Codex, and sends it a first message. It works in a new slot (a git worktree of the project, on a new branch) or in your own slot, beside you. Its mode is no freer than yours. It may have a saved role (role: its name), whose brief it gets and whose suggested program, model, effort and mode fill in what you leave out; or a new role (new_role: a sentence that describes it), which it researches and saves with save_role before it starts on your message. Answers the thread's id: wait_for_turn waits for its answer, and read_thread reads it.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex"],"description":"The program the thread's agent runs; its role's suggestion unless given, which one of them must name."},"message":{"type":"string","description":"The first message to the agent."},"role":{"type":"string","description":"A saved role's name (list_roles lists them)."},"new_role":{"type":"string","description":"Instead of role: a sentence that describes a new role, at most 1000 bytes."},"slot":{"type":"string","enum":["new","mine"],"description":"new: a slot of its own (the default); mine: your slot, where it sees your files as they are and its edits are yours (a session outside zultree has none)."},"mode":{"type":"string","enum":["plan","ask","auto_edit","full"],"description":"What the agent asks the user before: plan reads only; ask, every edit and command; auto_edit, commands only; full, nothing. Its role's, else the project's, unless given, and never freer than yours."},"model":{"type":"string","description":"The model, as the program names it (haiku, opus...); its role's, else the program's own, unless given."},"effort":{"type":"string","description":"The reasoning effort, as the program names it; its role's, else the program's own, unless given."},"name":{"type":"string","description":"A name for the agent."},"base":{"type":"string","description":"For a new slot: the branch it starts from; the project's unless given."},"project":{"type":"integer","description":"The project's id, as read_todos takes it."}},"required":["message"]}},
         \\{"name":"send_message","title":"Send a message to a thread","description":"Sends a message to an agent of a thread, as the user would: it waits for its turn if the thread is working. The agent's mode must be no freer than yours.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id."},"text":{"type":"string","description":"The message."},"agent":{"type":"integer","description":"The agent's number in the thread; its first agent unless given."}},"required":["thread","text"]}},
         \\{"name":"wait_for_turn","title":"Wait for a thread","description":"Waits until a thread has finished working (its turn has ended and no message waits), and answers how its last turn ended with the agent's last text; it fails where the last message to the thread didn't run. Stops early when an agent of the thread waits for the user's approval, and at the timeout, saying so: call it again to wait on. A wait that would wait for your own turn (through the threads it waits for) is refused.","inputSchema":{"type":"object","properties":{"thread":{"type":"integer","description":"The thread's id; not your own."},"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"How long to wait: 300 unless given."},"max_bytes":{"type":"integer","minimum":1000,"maximum":1000000,"description":"The most of the agent's last text to give: 100000 unless given. read_thread gives the same text up to its own max_bytes."}},"required":["thread"]}},
@@ -82,7 +83,7 @@ namespace tools {
     struct StateArgs { item: u64, state: proto::TodoState, project: ?u32 }
 
     #json_gen::codec
-    struct AddGroupArgs { name: []u8, at: ?u32, project: ?u32 }
+    struct AddGroupArgs { name: []u8, parent: ?u64, at: ?u32, project: ?u32 }
 
     // start_thread's slot: a new one, or the caller's own.
     #json_gen::codec
@@ -173,7 +174,7 @@ namespace tools {
         }
         if name == "add_todo_group" {
             let a = try read_add_group_args{ &reader, heap = &scratch, realloc = arena::alloc }
-            let change = proto::TodoChange::add_group{ name = a.name, at = a.at, id = null }
+            let change = proto::TodoChange::add_group{ name = a.name, parent = a.parent, at = a.at, id = null }
             return try sync::with{ guarded = &hub, run = change_todos{ &threads, &fs, &mem, data, caller, calling, project = a.project, time, change, &b, _ } }
         }
         if name == "list_roles" {
@@ -265,7 +266,8 @@ namespace tools {
 
     // ---- the todo list
 
-    // The project's list whole: the top level's items, then each group's heading and items.
+    // The project's list whole: the top level's items, then each group at the top level: its
+    // heading and items, then the groups in it the same way.
     fn read_todos { value: hub::Hub, caller: proto::By, project: ?u32, mut b: utf8::Builder(heap::Heap) } -> ! {
         let p = try find_project{ value, caller, given = project }
         let t = todo::find_todos{ value, project = p } ifnull { return hub::no_project{ id = p } }
@@ -280,17 +282,31 @@ namespace tools {
             try utf8::push_fmt{ &b, text = @fmt("\nTop level\n") }
             try push_items{ &b, model = m, group = todos::TOP }
         }
-        for g in list::items{ list = m.groups } {
+        try push_groups{ &b, model = m, parent = todos::TOP }
+    }
+
+    // The groups in `parent`, in order, each its heading (its id, name, the group it is in, and
+    // how many of the items in it at any depth are done of those not dropped), its items, then
+    // the groups in it.
+    fn push_groups { mut b: utf8::Builder(heap::Heap), model: todos::Model, parent: u64 } -> ! {
+        for g in list::items{ list = model.groups } {
+            if g.parent != parent { continue }
             let mut finished: u32 = 0
             let mut live: u32 = 0
-            for i in list::items{ list = m.items } {
-                if i.group != g.id { continue }
+            for i in list::items{ list = model.items } {
+                if i.group == todos::TOP or not todos::is_under{ model, group = i.group, above = g.id } { continue }
                 if i.state == proto::TodoState::done { finished = finished + 1 }
                 if i.state != proto::TodoState::dropped { live = live + 1 }
             }
-            try utf8::push_fmt{ &b, text = @fmt("\nGroup {}: \"{}\" ({} of {} done)\n", g.id, list::items{ list = g.name }, finished, live) }
-            if todos::count_items{ model = m, group = g.id } == 0 { try utf8::push_fmt{ &b, text = @fmt("(no items)\n") } }
-            try push_items{ &b, model = m, group = g.id }
+            if parent == todos::TOP {
+                try utf8::push_fmt{ &b, text = @fmt("\nGroup {}: \"{}\" ({} of {} done)\n", g.id, list::items{ list = g.name }, finished, live) }
+            } else {
+                try utf8::push_fmt{ &b, text = @fmt("\nGroup {}, in group {}: \"{}\" ({} of {} done)\n", g.id, parent, list::items{ list = g.name }, finished, live) }
+            }
+            let own = todos::count_items{ model, group = g.id }
+            if own == 0 { try utf8::push_fmt{ &b, text = @fmt("(no items)\n") } }
+            try push_items{ &b, model, group = g.id }
+            try push_groups{ &b, model, parent = g.id }
         }
     }
 
@@ -329,7 +345,10 @@ namespace tools {
             add_item{ group } => {
                 if group == todos::TOP { try utf8::push_fmt{ &b, text = @fmt("Added item {} at the top level.", made) } } else { try utf8::push_fmt{ &b, text = @fmt("Added item {} to group {}.", made, group) } }
             }
-            add_group => { try utf8::push_fmt{ &b, text = @fmt("Added group {}.", made) } }
+            add_group{ parent } => {
+                let p = parent ifnull todos::TOP
+                if p == todos::TOP { try utf8::push_fmt{ &b, text = @fmt("Added group {}.", made) } } else { try utf8::push_fmt{ &b, text = @fmt("Added group {} in group {}.", made, p) } }
+            }
             edit_item{ item } => {
                 if after == before { try utf8::push_fmt{ &b, text = @fmt("Item {} was so already: nothing changed.", item) } } else { try utf8::push_fmt{ &b, text = @fmt("Changed item {}.", item) } }
             }
