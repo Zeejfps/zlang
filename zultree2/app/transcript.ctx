@@ -1,0 +1,2277 @@
+// A unit's agent's transcript (zultree2/PLAN.md, milestone 3, step 2), copied from zultree's
+// desktop (zultree/desktop/transcript.ctx and the transcript of panels.ctx, zultree/DESIGN.md
+// §6.2) for one agent of one unit, its entries the unit's log's (talk.ctx); approvals.ctx draws
+// the approval cards. Without what a unit has no use for: several agents, roles, catch-ups,
+// archives, checkpoints and reverts, pictures, other devices.
+//
+// A transcript is a row list (ui/PLAN.md §12.11): an entry a row, only the rows in view recorded,
+// and in a long entry only the lines in view, so every entry shows whatever its length. It stays
+// at its end while the agent writes, and still when scrolled up, where the Latest button takes it
+// back (with a dot once more came below). It starts with the last FIRST_ENTRIES entries and adds
+// older ones above, ENTRIES_STEP at a time, as the view nears its top. Its text is selectable,
+// every entry's heading and text one selection, copied from the entries (so a copy holds those
+// out of view too, the agent's as the markdown it wrote).
+//
+//  - The agent by its program ("Claude", "Codex"), its colour the theme's first mark.
+//  - The agent's turn is a group: one heading (an avatar, the agent, its model and effort, how the
+//    turn stands), its pieces in the text column; its text as markdown (a link clicked is opened
+//    by the OS, web and mail addresses only); your message a bubble on the right, as typed.
+//  - Its steps (thinking, tool calls, approvals once answered) that come one after another are
+//    one foldout: a line that says what they did, folded at first; open, each step a row that
+//    opens to its details: a tool call's edit lines or input, and its output (cut at OUTPUT_LINES
+//    lines or OUTPUT_BYTES bytes, with Show all and Show less).
+//  - A turn's start ("Turn 7", the local time) and a turn's divider (how it ended, how long it
+//    took, its tokens and cost), with Continue under an interrupted turn, Pick a model and Reuse
+//    the message under a failed one.
+//  - The mode, a session lost: quiet lines; an error: a red inset.
+//
+// What is open, and what is shown whole, is the view's (`TranscriptView.shown`, a byte an entry;
+// a foldout's, its run's first entry's), kept while the app runs. A click asks for the change
+// (`EntryAct::toggle`), which the next frame makes with the block's row held where it is
+// (ui::hold_row), so its heading stays under the pointer.
+
+
+use std::{Fs, fmt, heap, list, map, slice}
+
+namespace zultree2 {
+    // An entry's look (TranscriptView.shown): its block open; its output shown whole.
+    const SHOWN_OPEN: u8 = 1
+    const SHOWN_ALL: u8 = 2
+    // A waiting approval's patterns (what Allow for this agent would allow) shown whole.
+    const SHOWN_PATTERNS: u8 = 4
+    // A run of steps' foldout open (on the run's first entry: Steps).
+    const SHOWN_STEPS: u8 = 8
+    // How much of a tool's output shows before Show all.
+    const OUTPUT_LINES: usize = 30
+    const OUTPUT_BYTES: usize = 6000
+    // An open step's body is this far in, past its row's chevron, under its icon.
+    const STEP_BODY_LEFT: f32 = 26.0
+    // A thinking's first line in its row is at most this many bytes.
+    const FIRST_LINE_MOST: usize = 300
+
+    // ---- the agent
+
+    // The agent's mark in the theme: the first mark (orange), as zultree's agent 1.
+    fn get_agent_mark { theme: ui::Theme, number: u32 } -> ui::Mark {
+        let i = if number == 0 { 0 } else { @as(usize, number - 1) % ui::MARK_COUNT }
+        return theme.marks[i]
+    }
+
+    // The colour of the agent's headings: its mark's text colour.
+    fn get_agent_color { theme: ui::Theme, number: u32 } -> ui::Color {
+        return ui::get_mark_text{ theme, mark = get_agent_mark{ theme, number } }
+    }
+
+    // The agent as the transcript names it: its program ("Claude", "Codex").
+    fn write_agent_label { mut ui: ui::Ui, kind: agents::Kind } -> []u8 {
+        ui::write_fmt{ &ui, text = tr::entry_agent{ lang = ui.lang, agent = get_program_word{ program = kind }, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A heading that opens and closes its block: its scope (the caller records its content, then
+    // end_block_head), its id, whether the block is open, whether the pointer is over it, and
+    // whether it was asked to open or close.
+    struct BlockHead { scope: ui::Scope, id: ui::Id, open: bool, hovered: bool, focused: bool, toggled: bool }
+
+    // Opens a block's heading (a tool's, a catch-up's): a click on it, or Enter or Space while it
+    // has the focus, asks to open or close the block (SHOWN_OPEN in `shown`, the entry's look);
+    // hovered, its fill; to the accessibility tree a tree node, open or not, labelled `label`. Its
+    // chevron first.
+    fn begin_block_head { mut ui: ui::Ui, label: []u8, shown: u8 } -> BlockHead {
+        return begin_named_head{ &ui, name = "head", label, shown }
+    }
+
+    // A block's heading by its id's `name` (begin_block_head's), for a row with two headings: a
+    // foldout of steps over the first step's own.
+    fn begin_named_head { mut ui: ui::Ui, name: []u8, label: []u8, shown: u8 } -> BlockHead {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let toggled = it.clicked or (it.focused and ui::take_activation{ &ui, it })
+        let open = shown & SHOWN_OPEN != 0
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let scope = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 8.0, top = 5.0, bottom = 5.0 }, gap = 6.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label, value = if open { 1.0 } else { 0.0 }, flags = if open { ui::NODE_OPEN } else { 0 } }
+        add_chevron{ &ui, folded = not open }
+        return BlockHead{ scope, id, open, hovered = it.hovered, focused = it.focused, toggled }
+    }
+
+    // The colour of a heading's quiet words: muted; under the pointer, a step at a time towards
+    // the text's colour until it has a text's contrast on the hovered fill (muted has less in the
+    // dark palette).
+    fn get_head_muted { theme: ui::Theme, head: BlockHead } -> ui::Color {
+        return get_head_color{ theme, hovered = head.hovered, color = theme.text_muted }
+    }
+
+    // A heading's words of `color` (an outcome's: success, danger, warning, info; a diff's
+    // counts): as they are at rest; under the pointer, moved towards the text's colour, a
+    // twentieth at a time, until they have a text's contrast on the hovered fill (the light
+    // palette's danger has 4.3 on it).
+    fn get_head_color { theme: ui::Theme, hovered: bool, color: ui::Color } -> ui::Color {
+        if not hovered { return color }
+        let fill = ui::get_control_hovered{ theme }
+        return ui::hold_contrast{ front = color, field = fill, selection = fill, toward = theme.text }
+    }
+
+    fn end_block_head { mut ui: ui::Ui, head: BlockHead } {
+        if head.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        ui::end{ &ui, scope = head.scope }
+    }
+
+    // A small muted label over a block's part ("Input", "Output").
+    fn add_part_label { mut ui: ui::Ui, text: []u8 } {
+        let t = ui.theme
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
+    }
+
+    // ---- tool calls
+
+    // A tool's title: what kind it is (a command, an edit, a read, a search, the web, a
+    // sub-agent); an MCP tool, a zultree tool and any other by its name, an MCP tool's
+    // `mcp__SERVER__TOOL` as `SERVER: TOOL`.
+    fn get_tool_title { mut ui: ui::Ui, tool: talk::Tool } -> []u8 {
+        let lang = ui.lang
+        let kind: []u8 = match tool.kind {
+            command => "command", file_edit => "file_edit", file_read => "file_read", search => "search", web => "web", sub_agent => "sub_agent",
+            else => "",
+        }
+        if kind.len > 0 {
+            ui::write_fmt{ &ui, text = tr::tool_kind{ lang, kind, _ } }
+            return ui::take_text{ &ui }
+        }
+        let name: []u8 = list::items{ list = tool.name }
+        if name.len > 5 and name[..5] == "mcp__" {
+            let rest = name[5..]
+            for c at i in rest {
+                if c == '_' and i + 2 < rest.len and rest[i + 1] == '_' {
+                    ui::write_fmt{ &ui, text = @fmt("{}: {}", rest[..i], rest[i + 2..]) }
+                    return ui::take_text{ &ui }
+                }
+            }
+        }
+        ui::write_fmt{ &ui, text = @fmt("{}", name) }
+        return ui::take_text{ &ui }
+    }
+
+    // How a tool stands, in words: running, done, failed (a command's with its exit code), denied,
+    // interrupted.
+    fn write_tool_state { mut ui: ui::Ui, tool: talk::Tool } -> []u8 {
+        let lang = ui.lang
+        if tool.state == talk::ToolState::failed {
+            if let code = tool.exit_code {
+                if code != 0 {
+                    ui::write_fmt{ &ui, text = tr::tool_exit{ lang, code, _ } }
+                    return ui::take_text{ &ui }
+                }
+            }
+        }
+        let state: []u8 = match tool.state { running => "running", done => "done", failed => "failed", denied => "denied", interrupted => "interrupted" }
+        ui::write_fmt{ &ui, text = tr::tool_state{ lang, state, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A tool's heading as one line: its title, what it acts on, how it stands.
+    fn write_tool_head { mut ui: ui::Ui, tool: talk::Tool } -> []u8 {
+        let lang = ui.lang
+        let title = get_tool_title{ &ui, tool }
+        let state = write_tool_state{ &ui, tool }
+        let summary: []u8 = list::items{ list = tool.summary }
+        ui::write_fmt{ &ui, text = tr::tool_head{ lang, title, summary, state, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // How many bytes of a tool's output show before Show all: its first OUTPUT_LINES lines, at
+    // most OUTPUT_BYTES, cut where a character starts, without the carriage return of a line cut
+    // at its break; all of a shorter one.
+    fn count_shown_bytes { text: []u8 } -> usize {
+        let mut lines: usize = 0
+        let mut n = text.len
+        for c at i in text {
+            if c != '\n' { continue }
+            lines = lines + 1
+            if lines == OUTPUT_LINES {
+                n = i
+                break
+            }
+        }
+        // A last line break before the end is the text's, not a line more.
+        if n + 1 == text.len and text[n] == '\n' { n = text.len }
+        if n > OUTPUT_BYTES {
+            n = OUTPUT_BYTES
+            while n > 0 and (text[n] & 0xC0) == 0x80 { n = n - 1 }
+        }
+        if n > 0 and n < text.len and text[n] == '\n' and text[n - 1] == '\r' { n = n - 1 }
+        return n
+    }
+
+    // Whether a text cut short at byte `n` is cut at a line's break.
+    fn is_cut_at_break { text: []u8, n: usize } -> bool {
+        if n >= text.len { return true }
+        return text[n] == '\n' or (text[n] == '\r' and n + 1 < text.len and text[n + 1] == '\n')
+    }
+
+    // What of a tool's output cut short shows, in words: how many of its lines, or where the cut
+    // is inside a line, how many of its bytes.
+    fn write_clipped { mut ui: ui::Ui, all: []u8, shown: []u8 } -> []u8 {
+        let lang = ui.lang
+        if is_cut_at_break{ text = all, n = shown.len } {
+            let mut breaks: usize = 0
+            for c in shown { if c == '\n' { breaks = breaks + 1 } }
+            ui::write_fmt{ &ui, text = tr::tool_clipped{ lang, shown = @as(i64, breaks + 1), lines = @as(i64, count_lines{ text = all }), _ } }
+        } else {
+            ui::write_fmt{ &ui, text = tr::tool_clipped_bytes{ lang, shown = @as(i64, shown.len), bytes = @as(i64, all.len), _ } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // How many lines a text has: its line breaks, and one more unless it ends with one; 0 when empty.
+    fn count_lines { text: []u8 } -> usize {
+        if text.len == 0 { return 0 }
+        let mut n: usize = 0
+        for c in text { if c == '\n' { n = n + 1 } }
+        return if text[text.len - 1] == '\n' { n } else { n + 1 }
+    }
+
+    // The part of a tool's output that shows: all of it with SHOWN_ALL, else its start.
+    fn get_shown_output { tool: talk::Tool, shown: u8 } -> []u8 from tool {
+        let out: []u8 = list::items{ list = tool.output }
+        if shown & SHOWN_ALL != 0 { return out }
+        return out[..count_shown_bytes{ text = out }]
+    }
+
+    // How a tool came out, in a word or a count, for the right of its row: running, waiting for
+    // your approval (`asking`), failed (a command with its exit code), denied, interrupted; done,
+    // as a command's exit code, a read's lines, a search's hits (its output's lines that aren't
+    // empty), or "done". An edit's counts are its own (show_tool_block).
+    fn write_tool_outcome { mut ui: ui::Ui, tool: talk::Tool, asking: bool } -> []u8 {
+        let lang = ui.lang
+        let mut state: []u8 = match tool.state { running => "running", done => "done", failed => "failed", denied => "denied", interrupted => "interrupted" }
+        if asking { state = "asking" }
+        if not asking and (tool.state == talk::ToolState::failed or tool.state == talk::ToolState::done) {
+            if let code = tool.exit_code {
+                ui::write_fmt{ &ui, text = tr::tool_outcome_exit{ lang, code, _ } }
+                return ui::take_text{ &ui }
+            }
+        }
+        if not asking and tool.state == talk::ToolState::done {
+            let out: []u8 = list::items{ list = tool.output }
+            if tool.kind == agents::ToolKind::file_read and out.len > 0 {
+                ui::write_fmt{ &ui, text = tr::tool_outcome_lines{ lang, lines = @as(i64, count_lines{ text = out }), _ } }
+                return ui::take_text{ &ui }
+            }
+            if tool.kind == agents::ToolKind::search and out.len > 0 {
+                ui::write_fmt{ &ui, text = tr::tool_outcome_hits{ lang, hits = @as(i64, count_full_lines{ text = out }), _ } }
+                return ui::take_text{ &ui }
+            }
+        }
+        ui::write_fmt{ &ui, text = tr::tool_outcome{ lang, state, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // The colour of a tool's outcome: a command that exited 0 in the success colour, one done
+    // otherwise muted; running info, failed danger, denied and waiting warning, interrupted muted.
+    fn get_tool_outcome_color { theme: ui::Theme, tool: talk::Tool, asking: bool } -> ui::Color {
+        if asking { return theme.warning }
+        return match tool.state {
+            running => theme.info,
+            done => if tool.exit_code == 0 { theme.success } else { theme.text_muted },
+            failed => theme.danger,
+            denied => theme.warning,
+            interrupted => theme.text_muted,
+        }
+    }
+
+    // A tool's row as one line, as it shows (a copy's): its title, what it acts on, and how it came
+    // out as its row says it (write_tool_outcome; an edit's "+12 −3").
+    fn write_tool_line { mut ui: ui::Ui, tool: talk::Tool, asking: bool } -> []u8 {
+        let lang = ui.lang
+        let title = get_tool_title{ &ui, tool }
+        let summary: []u8 = list::items{ list = tool.summary }
+        let outcome = if not asking and tool.state == talk::ToolState::done and tool.added + tool.removed > 0 {
+            ui::write_fmt{ &ui, text = @fmt("+{} \u{2212}{}", tool.added, tool.removed) }
+            ui::take_text{ &ui }
+        } else { write_tool_outcome{ &ui, tool, asking } }
+        ui::write_fmt{ &ui, text = tr::tool_head{ lang, title, summary, state = outcome, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // How many lines of a text hold more than spaces.
+    fn count_full_lines { text: []u8 } -> usize {
+        let mut n: usize = 0
+        let mut full = false
+        for c in text {
+            if c == '\n' {
+                if full { n = n + 1 }
+                full = false
+            } else if c != ' ' and c != '\r' and c != '\t' {
+                full = true
+            }
+        }
+        if full { n = n + 1 }
+        return n
+    }
+
+    // A step's icon by its tool's kind: a terminal, a file with a pen, a file, a search, a globe,
+    // a bot; a wrench for any other tool (an MCP tool, a zultree tool).
+    fn get_tool_icon { kind: agents::ToolKind } -> ui::Icon {
+        return match kind {
+            command => ui::lucide::square_terminal, file_edit => ui::lucide::file_pen_line, file_read => ui::lucide::file_text,
+            search => ui::lucide::text_search, web => ui::lucide::globe, sub_agent => ui::lucide::bot, else => ui::lucide::wrench,
+        }
+    }
+
+    // A step's row as every step has it (a tool call, thinking, an answered approval): its heading
+    // (`head`, begun by the caller: its chevron) then `icon` in `icon_color`, what kind of step it
+    // is (`kind`, small, in the text's colour) and what it acts on (`target`, muted and cut with
+    // dots, in the monospace face where `mono`); the caller adds its outcome on the right and ends
+    // the heading.
+    fn add_step_words { mut ui: ui::Ui, head: BlockHead, icon: ui::Icon, icon_color: ui::Color, kind: []u8, target: []u8, mono: bool } {
+        let t = ui.theme
+        let small = t.font_size * 0.85
+        let font = if mono { ui::get_style_font{ theme = t, style = ui::FontStyle::mono } } else { t.font }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = icon_color }
+        ui::add_text{ &ui, text = kind, style = ui::TextStyle{ size = small, color = get_head_color{ theme = t, hovered = head.hovered, color = t.text }, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = target, style = ui::TextStyle{ font, size = small, color = get_head_muted{ theme = t, head }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    // An open foldout's guides: the Threads tree's (ui's TreeGuides: its stroke, colour, elbow and
+    // stub), with a branch into each row but the last, the line under the foldout's chevron.
+    fn get_step_guides {} -> ui::TreeGuides {
+        let tree = ui::TreeGuides{ .. }
+        return ui::TreeGuides{ step = RAIL_LEFT + tree.step - tree.at, at = RAIL_LEFT, tick = true, .. }
+    }
+
+    // Whether a step's row is on its open foldout's guide line (`steps`: its run, null for none).
+    fn has_step_guide { steps: ?Steps } -> bool {
+        let s = steps ifnull { return false }
+        return s.open
+    }
+
+    // A step's heading row: on its open foldout's guide line (`steps`), the line's piece first (a
+    // branch into the heading, an elbow for the run's last step), the heading after it; else the
+    // heading alone. Each row draws its own piece, the rows touching, so the line runs unbroken
+    // however many are loaded. The caller records the heading and ends the row.
+    fn begin_step_line { mut ui: ui::Ui, steps: ?Steps } -> ui::Scope {
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+        if has_step_guide{ steps } {
+            let last = if let s = steps { s.last } else { true }
+            ui::add_tree_guides{ &ui, depth = 1, continues = 0, last, guides = get_step_guides{} }
+        }
+        return row
+    }
+
+    // What an open step shows under its row (begin_step_body): beside it its foldout's line going
+    // on to the next step (none after the last), then a column lined up with its icon.
+    struct StepBody { beside: ui::Scope, body: ui::Scope }
+
+    // What an open step shows under its row: a column lined up with its icon (past the chevron),
+    // `gap` between its parts, on its foldout's guide line where it has one (`steps`, as
+    // begin_step_line); end it with end_step_body.
+    fn begin_step_body { mut ui: ui::Ui, gap: f32, steps: ?Steps } -> StepBody {
+        let beside = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
+        if has_step_guide{ steps } {
+            let last = if let s = steps { s.last } else { true }
+            ui::add_tree_indent{ &ui, depth = 1, continues = if last { 0 } else { 1 }, guides = get_step_guides{} }
+        }
+        let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = STEP_BODY_LEFT, top = 2.0, bottom = 4.0, .. }, gap, .. }, .. } }
+        return StepBody{ beside, body }
+    }
+
+    fn end_step_body { mut ui: ui::Ui, body: StepBody } {
+        ui::end{ &ui, scope = body.body }
+        ui::end{ &ui, scope = body.beside }
+    }
+
+    // A tool call's row, row `key` (a step: in its steps' foldout): its heading (part PART_HEAD to
+    // a copy, not selectable itself: a click on it opens and closes the block), its chevron, the
+    // icon of its kind, what kind of tool it is, what it acts on in the monospace face, muted, and
+    // on the right how it came out (an edit's lines put in and taken out, in the diff's colours).
+    // Open, under it, in an inset of the field's colour with no frame: an edit's lines on their
+    // diff fills (part PART_TEXT, from `lines`) where it has them, else its input; then
+    // its output (part PART_MORE, in `output`), cut short as get_shown_output says, with Show all
+    // or Show less. While it waits for its approval (`asking`), its outcome says so. What of its
+    // look (`shown`) was asked to change: SHOWN_OPEN, SHOWN_ALL, or 0. On its open foldout's
+    // guide line where `steps` says so (begin_step_line).
+    fn show_tool_block { mut ui: ui::Ui, e: talk::Entry, key: u64, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, asking: bool, steps: ?Steps } -> u8 {
+        let t = ui.theme
+        let lang = ui.lang
+        let tool = e.tool ifnull { return 0 }
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        let small = t.font_size * 0.85
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+        let summary: []u8 = list::items{ list = tool.summary }
+        let head_text = write_tool_head{ &ui, tool = tool.* }
+        let row = begin_step_line{ &ui, steps }
+        let head = begin_block_head{ &ui, label = head_text, shown }
+        let mut asked: u8 = if head.toggled { SHOWN_OPEN } else { 0 }
+        add_step_words{ &ui, head, icon = get_tool_icon{ kind = tool.kind }, icon_color = get_head_muted{ theme = t, head }, kind = get_tool_title{ &ui, tool = tool.* }, target = summary, mono = true }
+        let counted = not asking and tool.state == talk::ToolState::done and tool.added + tool.removed > 0
+        if counted {
+            ui::write_fmt{ &ui, text = @fmt("+{}", tool.added) }
+            let plus = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("\u{2212}{}", tool.removed) }
+            let minus = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = plus, style = ui::TextStyle{ color = get_head_color{ theme = t, hovered = head.hovered, color = ui::get_diff_added_text{ theme = t } }, size = small, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = minus, style = ui::TextStyle{ color = get_head_color{ theme = t, hovered = head.hovered, color = ui::get_diff_removed_text{ theme = t } }, size = small, .. }, box = ui::Box{ .. } }
+        } else {
+            let outcome = write_tool_outcome{ &ui, tool = tool.*, asking }
+            let color = get_tool_outcome_color{ theme = t, tool = tool.*, asking }
+            ui::add_text{ &ui, text = outcome, style = ui::TextStyle{ color = get_head_color{ theme = t, hovered = head.hovered, color }, size = small, .. }, box = ui::Box{ .. } }
+        }
+        end_block_head{ &ui, head }
+        ui::end{ &ui, scope = row }
+        let name: []u8 = list::items{ list = tool.name }
+        ui::write_fmt{ &ui, text = tr::tool_tip{ lang, name, _ } }
+        let tip = ui::take_text{ &ui }
+        ui::add_tooltip{ &ui, anchor = head.id, text = tip }
+        if head.open {
+            let around = begin_step_body{ &ui, gap = 0.0, steps }
+            let body = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+                width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 6.0, bottom = 8.0 }, gap = 4.0, fill = t.field, radius = ui::round{ radius = 6.0 }, ..
+            }, .. } }
+            let code = ui::TextStyle{ font = mono, size = small, .. }
+            let diff: []u8 = list::items{ list = tool.diff }
+            if diff.len > 0 {
+                ui::add_selectable_diff_text{ &ui, key, part = PART_TEXT, text = diff, style = code, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            } else {
+                add_part_label{ &ui, text = tr::tool_input{ lang } }
+                ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text = list::items{ list = tool.input }, style = code, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            }
+            let all: []u8 = list::items{ list = tool.output }
+            if diff.len == 0 or all.len > 0 { add_part_label{ &ui, text = tr::tool_output{ lang } } }
+            if all.len == 0 {
+                if diff.len == 0 {
+                    let none = if tool.state == talk::ToolState::running { tr::tool_no_output_yet{ lang } } else { tr::tool_no_output{ lang } }
+                    ui::add_text{ &ui, text = none, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+                }
+            } else {
+                let out = get_shown_output{ tool = tool.*, shown }
+                ui::add_selectable_long_text{ &ui, key, part = PART_MORE, text = out, style = code, box = ui::Box{ width = ui::GROW, .. }, lines = &output, version = e.version *% 2 +% @as(u32, shown & SHOWN_ALL) }
+                let whole = shown & SHOWN_ALL != 0
+                if whole or out.len < all.len {
+                    let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+                    if not whole {
+                        let clipped = write_clipped{ &ui, all, shown = out }
+                        // It gives room up to the button when the row is short.
+                        ui::add_text{ &ui, text = clipped, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                    }
+                    let label = if whole { tr::tool_show_less{ lang } } else { tr::tool_show_all{ lang } }
+                    if ui::add_button{ &ui, label, opts = ui::Opts{ id = "show all", icon = if whole { ui::lucide::chevrons_down_up } else { ui::lucide::chevrons_up_down }, .. } } { asked = SHOWN_ALL }
+                    ui::end{ &ui, scope = row }
+                }
+            }
+            ui::end{ &ui, scope = body }
+            end_step_body{ &ui, body = around }
+        }
+        ui::end{ &ui, scope = col }
+        return asked
+    }
+
+    // An agent's thinking, row `key` (a step: in its steps' foldout), as a tool's row: a brain,
+    // "Reasoning summary" ("Thinking…" while it comes), and its first line, muted (part PART_HEAD
+    // to a copy); open, its text under it, muted and small (part PART_TEXT). Whether it was asked
+    // to open or close. On its open foldout's guide line where `steps` says so (begin_step_line).
+    fn show_reasoning { mut ui: ui::Ui, e: talk::Entry, key: u64, mut lines: ui::TextLines, shown: u8, steps: ?Steps } -> bool {
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+        let label = get_reasoning_head{ ui, e }
+        let text: []u8 = list::items{ list = e.text }
+        let row = begin_step_line{ &ui, steps }
+        let head = begin_block_head{ &ui, label, shown }
+        add_step_words{ &ui, head, icon = ui::lucide::brain, icon_color = get_head_muted{ theme = t, head }, kind = label, target = get_first_words{ text }, mono = false }
+        end_block_head{ &ui, head }
+        ui::end{ &ui, scope = row }
+        if head.open {
+            let body = begin_step_body{ &ui, gap = 0.0, steps }
+            ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+            end_step_body{ &ui, body }
+        }
+        ui::end{ &ui, scope = col }
+        return head.toggled
+    }
+
+    // A text's first line that has more than spaces, at most FIRST_LINE_MOST bytes (cut where a
+    // character starts); empty for none.
+    fn get_first_words { text: []u8 } -> []u8 from text {
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' and i + 1 < text.len { continue }
+            let mut end = if c == '\n' { i } else { i + 1 }
+            if end > from and text[end - 1] == '\r' { end = end - 1 }
+            let line = text[from..end]
+            let mut full = false
+            for x in line { if x != ' ' and x != '\r' and x != '\t' { full = true } }
+            if full {
+                let mut n = @min(line.len, FIRST_LINE_MOST)
+                while n > 0 and n < line.len and (line[n] & 0xC0) == 0x80 { n = n - 1 }
+                return line[..n]
+            }
+            from = i + 1
+        }
+        return text[..0]
+    }
+
+    fn get_reasoning_head { ui: ui::Ui, e: talk::Entry } -> []u8 {
+        return if e.whole { tr::entry_reasoning{ lang = ui.lang } } else { tr::entry_reasoning_running{ lang = ui.lang } }
+    }
+    // A quiet line of the transcript, row `key`: `icon` in `color`, then `text` (part PART_HEAD),
+    // muted and small, wrapped where it is long. Lined up with a block's heading (its chevron's
+    // room left empty).
+    fn add_event_line { mut ui: ui::Ui, key: u64, icon: ui::Icon, color: ui::Color, text: []u8 } {
+        let t = ui.theme
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 26.0, right = 8.0, top = 2.0, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::start, .. }, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color }
+        ui::add_selectable_text{ &ui, key, part = PART_HEAD, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = row }
+    }
+}
+
+namespace zultree2 {
+    // ---- an agent's turn as a group (zultree/DESIGN.md §6.2)
+    //
+    // An agent's pieces of one turn (its text, thinking, tools, approvals and errors, as they
+    // come, talk::is_piece) are a group: the first has the group's heading (a round avatar of
+    // the agent's colour with its initial, its name, its program and model, how the turn stands),
+    // and every piece is in the text column, indented past the avatar. A row of the transcript is
+    // still an entry: the group is how its rows are drawn, decided from the entry before each.
+
+    const GROUP_GAP: f32 = 14.0
+    const PIECE_GAP: f32 = 6.0
+    // A transcript starts with its last FIRST_ENTRIES entries and adds older ones above,
+    // ENTRIES_STEP at a time, as the view nears its top.
+    const FIRST_ENTRIES: usize = 40
+    const ENTRIES_STEP: usize = 40
+    const MINUTE_MS: u64 = 60000
+    const DAY_MS: u64 = 86400000
+    // The least room beside the reading column, either side; the band under a transcript that
+    // the Latest button is in: a control's height and this.
+    const READING_SIDE: f32 = 20.0
+    const LATEST_ROOM: f32 = 4.0
+    const AVATAR_SIDE: f32 = 24.0
+    const AVATAR_GAP: f32 = 10.0
+    const BUBBLE_MOST: f32 = 520.0
+    // An open foldout's guide line (get_step_guides): under the middle of the foldout's chevron
+    // (a heading's padding and half its 16 units, less half the line).
+    const RAIL_LEFT: f32 = 11.5
+    // An entry's texts in its row (ui's selection parts): what leads the row (the group's heading,
+    // a turn's start), the foldout of steps its row heads (its line while it is folded), the
+    // entry's own heading, its text, and what more it has (a tool's output, a catch-up's text).
+    const PART_LEAD: u32 = 0
+    const PART_STEPS: u32 = 1
+    const PART_HEAD: u32 = 2
+    const PART_TEXT: u32 = 3
+    const PART_MORE: u32 = 4
+
+    // How an agent's turn stands, as its group's heading says: running, interrupted, failed, or
+    // nothing to say (done, or between turns).
+    enum TurnState: u8 { none, running, interrupted, failed }
+
+    // What leads an entry's row: nothing; the heading of the group it starts (agent `number`'s,
+    // the start of its turn when the transcript has it); or the start of a turn, entry `start`
+    // (drawn by your message that started it, or by the start itself where none did).
+    union Lead { none, group{ number: u32, start: ?usize }, turn{ start: usize } }
+
+    // The time a transcript's times are shown in: now (milliseconds since 1970 UTC), and the local
+    // time's offset from UTC in minutes (ui_sdl::read_utc_offset).
+    struct When { now: u64 = 0, offset: i32 = 0 }
+
+    // The local time's offset at `ms`: now's (main.ctx asks the OS for it at the start).
+    fn get_zone_offset { when: When, ms: u64 } -> i32 {
+        return when.offset
+    }
+
+    // Whether an entry is a piece of an agent's turn (talk::is_piece, of an agent).
+    fn is_group_piece { e: talk::Entry } -> bool {
+        return e.agent != 0 and talk::is_piece{ kind = e.kind }
+    }
+
+    // Whether entry `at` goes on the group of the one before it: both pieces of one agent's turn,
+    // and the one before is loaded (from `first`, the transcript's first row loaded), so the first
+    // row loaded has its group's heading.
+    fn joins_group { entries: []talk::Entry, at: usize, first: usize } -> bool {
+        if at <= first or at >= entries.len { return false }
+        let e = entries[at]
+        let p = entries[at - 1]
+        return is_group_piece{ e } and is_group_piece{ e = p } and p.agent == e.agent and p.turn == e.turn
+    }
+
+    // The entry of turn `turn`'s start, at or before `at`; null for turn 0 or one not there.
+    fn find_turn_start { entries: []talk::Entry, at: usize, turn: u32 } -> ?usize {
+        if turn == 0 { return null }
+        let mut i = @min(at + 1, entries.len)
+        while i > 0 {
+            i = i - 1
+            if entries[i].kind == talk::Kind::turn_start and entries[i].item == turn { return i }
+        }
+        return null
+    }
+
+    // Whether turn start `at` is drawn by your message just before it, the one it started, which
+    // is loaded (from `first`).
+    fn is_start_with_message { entries: []talk::Entry, at: usize, first: usize } -> bool {
+        if at <= first or at >= entries.len { return false }
+        let e = entries[at]
+        let p = entries[at - 1]
+        return e.kind == talk::Kind::turn_start and e.message != 0 and p.kind == talk::Kind::you and p.message == e.message
+    }
+
+    // What leads entry `at`'s row (Lead), the rows loaded from `first`.
+    fn find_lead { entries: []talk::Entry, at: usize, first: usize } -> Lead {
+        let e = entries[at]
+        if is_group_piece{ e } and not joins_group{ entries, at, first } { return Lead::group{ number = e.agent, start = find_turn_start{ entries, at, turn = e.turn } } }
+        if e.kind == talk::Kind::you and is_start_with_message{ entries, at = at + 1, first } { return Lead::turn{ start = at + 1 } }
+        if e.kind == talk::Kind::turn_start and not is_start_with_message{ entries, at, first } { return Lead::turn{ start = at } }
+        return Lead::none
+    }
+
+    // How the turn that starts at entry `start` stands: as it ended (interrupted or failed);
+    // running while it has no end (a turn left open by a run that ended is settled in the log,
+    // unit_agents.ctx); nothing to say else.
+    fn get_turn_state { entries: []talk::Entry, start: ?usize, number: u32 } -> TurnState {
+        let s = start ifnull { return TurnState::none }
+        if let end = entries[s].outcome {
+            return match end { interrupted => TurnState::interrupted, failed => TurnState::failed, else => TurnState::none }
+        }
+        return TurnState::running
+    }
+
+    // The space above entry `at`'s row: none for the first entry, for a turn's start your
+    // message draws and for a step after the first of its foldout (its steps touch, on their
+    // guide line); PIECE_GAP inside a group (a turn's end whose buttons belong to its group too);
+    // GROUP_GAP between the rest.
+    fn get_entry_top { entries: []talk::Entry, at: usize, first: usize } -> f32 {
+        if at == 0 or at >= entries.len or is_start_with_message{ entries, at, first } { return 0.0 }
+        if at > first and joins_steps{ entries, at } { return 0.0 }
+        if joins_group{ entries, at, first } { return PIECE_GAP }
+        let e = entries[at]
+        if e.kind == talk::Kind::turn and has_turn_buttons{ e } and is_group_piece{ e = entries[at - 1] } and entries[at - 1].agent == e.agent { return PIECE_GAP }
+        return GROUP_GAP
+    }
+
+    // Whether a turn's end has buttons under its group: Continue for one interrupted, Reuse the
+    // message (and Pick a model) for one that failed.
+    fn has_turn_buttons { e: talk::Entry } -> bool {
+        let ended = e.ended ifnull { return false }
+        return ended.end == agents::TurnEnd::interrupted or ended.end == agents::TurnEnd::failed
+    }
+
+    // ---- an agent's steps as one foldout (DESIGN.md §6.2)
+    //
+    // An agent's steps (its thinking, its tool calls and its approvals once answered: is_step)
+    // that come one after another in a turn are one foldout, folded at first: a row that says
+    // what they did ("Thought, ran 3 commands, read 2 files"), how many failed and were denied in
+    // their colours, and how long they took. While one runs it says that one instead ("Running
+    // make test…" and how long so far). Its text, an error, a waiting approval or anything else
+    // ends the run, so the transcript reads in order, the agent's words between its foldouts.
+    // Open, each step is a row hung on a guide line from the foldout's chevron (the Threads tree's:
+    // a branch into each row, an elbow into the last), opening to its details.
+    //
+    // The runs are an index the view keeps (index_steps), made again only when the transcript's
+    // entries change or a foldout opens or closes: each entry's run, and each run's ends, whether
+    // it is open and what it did. A row of the list is an entry, but a folded run is one row, its
+    // first entry's, which draws the foldout: a run of any length costs one row and nothing a
+    // frame. An open run is a row an entry: the first of them loaded draws the foldout's heading
+    // over its own step. Whether a run is open is its first entry's look (SHOWN_STEPS), kept while
+    // the app runs; two runs that join (an approval between them answered) are open if either was.
+
+    // No run: an entry that is no step (StepIndex.of).
+    const NO_RUN: u32 = 4294967295
+    // The keys of index_steps' scratch tally, each a hash of a name or a path told apart by kind.
+    const TALLY_READ: u64 = 0x5245414400000000
+    const TALLY_EDIT: u64 = 0x4544495400000000
+    const TALLY_ASKED: u64 = 0x41534b4400000000
+    const TALLY_CALLS: u64 = 0x43414c4c00000000
+    const TALLY_DENIED: u64 = 0x6400000000000000
+    const TALLY_DECLINED: u64 = 0x6300000000000000
+
+    // A run of steps (index_steps): its first entry and the entry after its last; whether its
+    // foldout is open; what its entries say it did (get_steps_summary adds what a frame knows).
+    struct Run { start: usize, end: usize, open: bool, sum: StepsSummary }
+
+    // A transcript's runs of steps as its view keeps them: each entry's run (its place in `runs`;
+    // NO_RUN for an entry that is no step), and the runs in order.
+    struct StepIndex { of: []u32, runs: []Run }
+
+    // A run of steps as entry `at`'s row sees it: its run's place in the index and ends; whether
+    // this row draws the foldout's heading (a folded run's one row; an open run's first row
+    // loaded, from `first`); whether the foldout is open; whether the entry is the run's last
+    // (its row's guide an elbow, not a branch).
+    struct Steps { run: u32, start: usize, end: usize, head: bool, open: bool, last: bool }
+
+    // What a run of steps did, as its foldout says it: how many of each kind (thinking, commands,
+    // files read and files edited, each file once, searches, the web, sub-agents, other tools,
+    // approvals answered); how many failed, and how many denials (each once: a call denied by its
+    // approval counts as that approval, one denied with none apart, an approval denied with no
+    // call as itself; a plan kept planning is no denial); the step in progress (`live`: a tool
+    // running, or thinking still coming while the turn runs) and whether it waits for its
+    // approval (`asking`); the last thinking still coming (`thinking`); how long (`took`, the live
+    // step's so far, else the run's, from its first entry's time to the time of the entry after
+    // it; null where a time isn't known).
+    struct StepsSummary {
+        thought: u32 = 0, commands: u32 = 0, reads: u32 = 0, edits: u32 = 0, searches: u32 = 0, web: u32 = 0, agents: u32 = 0, tools: u32 = 0, answers: u32 = 0,
+        failed: u32 = 0, denied: u32 = 0, live: ?usize = null, asking: bool = false, thinking: ?usize = null, took: ?u64 = null,
+    }
+
+    // Whether an entry is a step of an agent's turn: its thinking, a tool call, an approval once
+    // answered (a waiting one is a card in the open).
+    fn is_step { e: talk::Entry } -> bool {
+        if not is_group_piece{ e } { return false }
+        if e.kind == talk::Kind::tool or e.kind == talk::Kind::reasoning { return true }
+        if e.kind != talk::Kind::approval { return false }
+        let a = e.approval ifnull { return false }
+        return a.answer != agents::Answer::unknown
+    }
+
+    // Whether entry `at` goes on the run of steps of the one before it: both steps of one agent's
+    // turn.
+    fn joins_steps { entries: []talk::Entry, at: usize } -> bool {
+        if at == 0 or at >= entries.len { return false }
+        let e = entries[at]
+        let p = entries[at - 1]
+        return is_step{ e } and is_step{ e = p } and p.agent == e.agent and p.turn == e.turn
+    }
+
+    // The run of steps entry `at` is in, as its row sees it (Steps), the rows loaded from entry
+    // `first`; null for an entry that is no step.
+    fn find_steps { index: StepIndex, at: usize, first: usize } -> ?Steps {
+        if at >= index.of.len { return null }
+        let r = index.of[at]
+        if r == NO_RUN or @as(usize, r) >= index.runs.len { return null }
+        let run = index.runs[r]
+        let head = if run.open { at == @max(run.start, first) } else { at == run.start }
+        return Steps{ run = r, start = run.start, end = run.end, head, open = run.open, last = at + 1 == run.end }
+    }
+
+    // The version entry `at`'s row is measured at: its entry's, and how its steps' foldout has it
+    // draw (none, its step, the heading, the heading and its step), so the list measures it again
+    // when the foldout opens or closes, or older rows load above its heading.
+    fn get_row_version { entries: []talk::Entry, index: StepIndex, at: usize, first: usize } -> u32 {
+        let e = entries[at]
+        let s = find_steps{ index, at, first } ifnull { return e.version *% 8 }
+        let role: u32 = if s.head { if s.open { 4 } else { 3 } } else { 2 }
+        return e.version *% 8 +% role
+    }
+
+    // A key for approval `number` of agent `agent` in index_steps' tally, of `kind`.
+    fn make_tally_key { kind: u64, agent: u32, number: u32 } -> u64 {
+        return kind ^ (@as(u64, agent & 0xFFFF) << 32) ^ @as(u64, number)
+    }
+
+    // A key for a name or a path in index_steps' tally, of `kind` (its top byte the kind's).
+    fn make_name_key { kind: u64, name: []u8 } -> u64 {
+        return (kind & 0xFF00000000000000) | (@hash(name) & 0x00FFFFFFFFFFFFFF)
+    }
+
+    // The runs of a transcript's steps made again, as `entries` are now, into `of` and `runs`
+    // (StepIndex's), each entry looked at a few times however long its run. A run's foldout is open
+    // where any of its entries' looks says so (SHOWN_STEPS in `shown`), and the mark is put on its
+    // first entry alone: two runs that join are open if either was. `tally`: scratch, the
+    // approvals asked and called for, and the files a run read and edited.
+    fn index_steps { entries: []talk::Entry, shown: []mut u8, mut of: list::List(u32, heap::Heap), mut runs: list::List(Run, heap::Heap), mut tally: map::Map(u64, u32, heap::Heap) } -> ! {
+        list::clear{ list = &of }
+        list::clear{ list = &runs }
+        map::clear{ m = &tally }
+        // Each approval by its agent and number, and those a call asks for.
+        for e at k in entries {
+            if e.kind == talk::Kind::approval { try map::put{ m = &tally, key = make_tally_key{ kind = TALLY_ASKED, agent = e.agent, number = e.item }, value = @as(u32, k) } }
+            if let call = e.tool { if call.approval != 0 { try map::put{ m = &tally, key = make_tally_key{ kind = TALLY_CALLS, agent = e.agent, number = call.approval }, value = 1 } } }
+        }
+        try list::reserve{ list = &of, extra = entries.len }
+        let mut k: usize = 0
+        while k < entries.len {
+            if not is_step{ e = entries[k] } {
+                try list::push{ list = &of, item = NO_RUN }
+                k = k + 1
+                continue
+            }
+            let start = k
+            let mut end = k + 1
+            while end < entries.len and joins_steps{ entries, at = end } { end = end + 1 }
+            let r = @as(u32, runs.len)
+            let mut open = false
+            for i in start..end {
+                try list::push{ list = &of, item = r }
+                if i < shown.len and shown[i] & SHOWN_STEPS != 0 {
+                    open = true
+                    shown[i] = shown[i] & ~SHOWN_STEPS
+                }
+            }
+            if open and start < shown.len { shown[start] = shown[start] | SHOWN_STEPS }
+            let sum = try sum_steps{ entries, start, end, &tally }
+            try list::push{ list = &runs, item = Run{ start, end, open, sum } }
+            k = end
+        }
+    }
+
+    // What the run of steps from `start` to `end` did, as its entries say (StepsSummary, but for
+    // what a frame knows: get_steps_summary). `tally`: index_steps', the approvals by number
+    // already in it; the run's files and pairs are added and taken out again.
+    fn sum_steps { entries: []talk::Entry, start: usize, end: usize, mut tally: map::Map(u64, u32, heap::Heap) } -> !StepsSummary {
+        let mut sum = StepsSummary{ .. }
+        let mut keys = list::new(u64){ realloc = heap::alloc, heap = tally.heap }
+        defer list::free{ list = &keys }
+        for k in start..@min(end, entries.len) {
+            let e = entries[k]
+            if e.kind == talk::Kind::reasoning {
+                sum.thought = sum.thought + 1
+                if not e.whole { sum.thinking = k }
+            } else if let a = e.approval {
+                sum.answers = sum.answers + 1
+                if a.answer == agents::Answer::deny and a.kind != agents::ApprovalKind::plan {
+                    let called = map::has{ m = tally, key = make_tally_key{ kind = TALLY_CALLS, agent = e.agent, number = e.item } }
+                    // One a call asks for counts as that call's denial; one no call asks for
+                    // pairs with a call of its tool's name denied with no approval (Codex's file
+                    // change asked before it started, then declined), the two counted once.
+                    let tool: []u8 = list::items{ list = a.tool }
+                    if called or not try take_pair{ &tally, &keys, mine = make_name_key{ kind = TALLY_DENIED, name = tool }, other = make_name_key{ kind = TALLY_DECLINED, name = tool } } { sum.denied = sum.denied + 1 }
+                }
+            } else if let call = e.tool {
+                let summary: []u8 = list::items{ list = call.summary }
+                match call.kind {
+                    command => { sum.commands = sum.commands + 1 }
+                    file_read => { sum.reads = sum.reads + try count_new_files{ &tally, &keys, kind = TALLY_READ, paths = summary } }
+                    file_edit => { sum.edits = sum.edits + try count_new_files{ &tally, &keys, kind = TALLY_EDIT, paths = summary } }
+                    search => { sum.searches = sum.searches + 1 }
+                    web => { sum.web = sum.web + 1 }
+                    sub_agent => { sum.agents = sum.agents + 1 }
+                    else => { sum.tools = sum.tools + 1 }
+                }
+                if call.state == talk::ToolState::failed { sum.failed = sum.failed + 1 }
+                if call.state == talk::ToolState::denied {
+                    let name: []u8 = list::items{ list = call.name }
+                    if call.approval == 0 {
+                        if not try take_pair{ &tally, &keys, mine = make_name_key{ kind = TALLY_DECLINED, name }, other = make_name_key{ kind = TALLY_DENIED, name } } { sum.denied = sum.denied + 1 }
+                    } else if not is_answered_no{ entries, tally, agent = e.agent, number = call.approval } {
+                        sum.denied = sum.denied + 1
+                    }
+                }
+                if call.state == talk::ToolState::running { sum.live = k }
+            }
+        }
+        if end < entries.len {
+            let from = entries[start].time
+            let to = entries[end].time
+            if from > 0 and to >= from { sum.took = to - from }
+        }
+        for key in list::items{ list = keys } { _ = map::remove{ m = &tally, key } }
+        return sum
+    }
+
+    // What run `run` did as its foldout says it in a frame (its summary from the index, and what
+    // the frame knows): thinking still coming while its agent's turn runs is the step in progress
+    // (its turn's state looked up only then); whether a call in progress
+    // waits for its approval; the step in progress's time so far at `now`.
+    fn get_steps_summary { entries: []talk::Entry, run: Run, now: u64 } -> StepsSummary {
+        let mut sum = run.sum
+        if sum.live == null {
+            if let k = sum.thinking {
+                let e = entries[k]
+                if get_turn_state{ entries, start = find_turn_start{ entries, at = k, turn = e.turn }, number = e.agent } == TurnState::running { sum.live = k }
+            }
+        }
+        let k = sum.live ifnull { return sum }
+        let e = entries[k]
+        sum.asking = e.kind == talk::Kind::tool and is_call_asking{ entries, e }
+        sum.took = if e.time > 0 and now >= e.time { now - e.time } else { null }
+        return sum
+    }
+
+    // Whether agent `agent`'s approval `number` was answered no (a plan's too): a call it asked
+    // for, denied, counts as that approval (a plan kept planning not at all), not on its own.
+    fn is_answered_no { entries: []talk::Entry, tally: map::Map(u64, u32, heap::Heap), agent: u32, number: u32 } -> bool {
+        let k = map::get{ m = tally, key = make_tally_key{ kind = TALLY_ASKED, agent, number } } ifnull { return false }
+        if @as(usize, k) >= entries.len { return false }
+        let a = entries[k].approval ifnull { return false }
+        return a.answer == agents::Answer::deny
+    }
+
+    // A denial of one side (`mine`) paired with one of the other (`other`) the run has left
+    // unpaired, by its tool's name: true, and the other's count one less; else false, and mine
+    // counted (its key kept in `keys`, taken out of the tally at the run's end).
+    fn take_pair { mut tally: map::Map(u64, u32, heap::Heap), mut keys: list::List(u64, heap::Heap), mine: u64, other: u64 } -> !bool {
+        let left = map::get{ m = tally, key = other } ifnull 0
+        if left > 0 {
+            try map::put{ m = &tally, key = other, value = left - 1 }
+            return true
+        }
+        let had = map::get{ m = tally, key = mine } ifnull 0
+        try map::put{ m = &tally, key = mine, value = had + 1 }
+        try list::push{ list = &keys, item = mine }
+        return false
+    }
+
+    // How many of the files `paths` names (a tool's summary: one path, or a file change's paths
+    // joined by ", ", a move as "from → to") the run hasn't counted yet, of `kind` (read, edited);
+    // each counted from then on (its key kept in `keys`).
+    fn count_new_files { mut tally: map::Map(u64, u32, heap::Heap), mut keys: list::List(u64, heap::Heap), kind: u64, paths: []u8 } -> !u32 {
+        let mut n: u32 = 0
+        let mut from: usize = 0
+        let mut i: usize = 0
+        while i <= paths.len {
+            let cut = i == paths.len or (paths[i] == ',' and i + 1 < paths.len and paths[i + 1] == ' ')
+            if not cut {
+                i = i + 1
+                continue
+            }
+            let mut path = paths[from..i]
+            // A move by where it came from.
+            for c at j in path {
+                if c == ' ' and j + 4 < path.len and path[j + 1..j + 4] == "→" {
+                    path = path[..j]
+                    break
+                }
+            }
+            if path.len > 0 {
+                let key = make_name_key{ kind, name = path }
+                if not map::has{ m = tally, key } {
+                    try map::put{ m = &tally, key, value = 1 }
+                    try list::push{ list = &keys, item = key }
+                    n = n + 1
+                }
+            }
+            i = i + 2
+            from = i
+        }
+        return n
+    }
+
+    // What a run of steps did, in words (its foldout's line): a phrase of each kind it has, in
+    // order, joined by commas, the first with a capital.
+    fn write_steps_line { mut ui: ui::Ui, sum: StepsSummary } -> []u8 {
+        let lang = ui.lang
+        let mut said: []u8 = ""
+        if sum.thought > 0 { said = tr::steps_thought_first{ lang } }
+        let counts: [8]u32 = [sum.commands, sum.reads, sum.edits, sum.searches, sum.web, sum.agents, sum.tools, sum.answers]
+        for n at i in counts {
+            if n == 0 { continue }
+            let first = said.len == 0
+            let count = @as(i64, n)
+            match i {
+                0 => { if first { ui::write_fmt{ &ui, text = tr::steps_commands_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_commands{ lang, count, _ } } } }
+                1 => { if first { ui::write_fmt{ &ui, text = tr::steps_reads_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_reads{ lang, count, _ } } } }
+                2 => { if first { ui::write_fmt{ &ui, text = tr::steps_edits_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_edits{ lang, count, _ } } } }
+                3 => { if first { ui::write_fmt{ &ui, text = tr::steps_searches_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_searches{ lang, count, _ } } } }
+                4 => { if first { ui::write_fmt{ &ui, text = tr::steps_web_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_web{ lang, count, _ } } } }
+                5 => { if first { ui::write_fmt{ &ui, text = tr::steps_agents_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_agents{ lang, count, _ } } } }
+                6 => { if first { ui::write_fmt{ &ui, text = tr::steps_tools_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_tools{ lang, count, _ } } } }
+                else => { if first { ui::write_fmt{ &ui, text = tr::steps_answers_first{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::steps_answers{ lang, count, _ } } } }
+            }
+            let more = ui::take_text{ &ui }
+            if first {
+                said = more
+            } else {
+                ui::write_fmt{ &ui, text = tr::steps_join{ lang, said, more, _ } }
+                said = ui::take_text{ &ui }
+            }
+        }
+        return said
+    }
+
+    // The step in progress, in words (the foldout's line while it runs): what it does and to
+    // what, or that it waits for your approval.
+    fn write_steps_live { mut ui: ui::Ui, entries: []talk::Entry, sum: StepsSummary } -> []u8 {
+        let lang = ui.lang
+        let at = sum.live ifnull { return "" }
+        let mut kind: []u8 = "thinking"
+        let mut title: []u8 = ""
+        let mut summary: []u8 = ""
+        if let call = entries[at].tool {
+            kind = if sum.asking { "asking" } else {
+                match call.kind { command => "command", file_read => "file_read", file_edit => "file_edit", search => "search", web => "web", sub_agent => "sub_agent", else => "other" }
+            }
+            title = get_tool_title{ &ui, tool = call.* }
+            summary = list::items{ list = call.summary }
+        }
+        ui::write_fmt{ &ui, text = tr::steps_running{ lang, kind, title, summary, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A run of steps' foldout as one line (a copy's, the accessibility tree's): its line (`line`,
+    // write_steps_line's or write_steps_live's), then how many failed and were denied and how long
+    // it took, each after a middle dot.
+    fn write_steps_text { mut ui: ui::Ui, sum: StepsSummary, line: []u8 } -> []u8 {
+        let lang = ui.lang
+        let mut said = line
+        if sum.failed > 0 {
+            ui::write_fmt{ &ui, text = tr::steps_failed{ lang, count = @as(i64, sum.failed), _ } }
+            let failed = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", said, failed) }
+            said = ui::take_text{ &ui }
+        }
+        if sum.denied > 0 {
+            ui::write_fmt{ &ui, text = tr::steps_denied{ lang, count = @as(i64, sum.denied), _ } }
+            let denied = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", said, denied) }
+            said = ui::take_text{ &ui }
+        }
+        if let ms = sum.took {
+            let took = write_duration{ &ui, ms }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", said, took) }
+            said = ui::take_text{ &ui }
+        }
+        return said
+    }
+
+    // A run of steps' foldout heading (begin_named_head's, "steps": a tab stop, a click, Enter or
+    // Space opens and closes it): its chevron, a list's checks (a circle of the info colour while
+    // a step runs), its line (`line`) muted and cut with dots, then on the right how many failed in
+    // the danger colour and were denied in the warning colour, and how long, muted. While a step
+    // runs with its time known, a frame is asked for at the next second, so its time goes on.
+    // Whether it was asked to open or close.
+    fn add_steps_head { mut ui: ui::Ui, steps: Steps, sum: StepsSummary, line: []u8 } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let small = t.font_size * 0.85
+        let live = sum.live != null
+        let label = write_steps_text{ &ui, sum, line }
+        let head = begin_named_head{ &ui, name = "steps", label, shown = if steps.open { SHOWN_OPEN } else { 0 } }
+        let icon = if live { ui::lucide::loader_circle } else { ui::lucide::list_checks }
+        let icon_color = if live { get_head_color{ theme = t, hovered = head.hovered, color = t.info } } else { get_head_muted{ theme = t, head } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = icon_color }
+        ui::add_text{ &ui, text = line, style = ui::TextStyle{ size = small, color = get_head_muted{ theme = t, head }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if sum.failed > 0 {
+            ui::write_fmt{ &ui, text = tr::steps_failed{ lang, count = @as(i64, sum.failed), _ } }
+            let failed = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = failed, style = ui::TextStyle{ size = small, color = get_head_color{ theme = t, hovered = head.hovered, color = t.danger }, .. }, box = ui::Box{ .. } }
+        }
+        if sum.denied > 0 {
+            ui::write_fmt{ &ui, text = tr::steps_denied{ lang, count = @as(i64, sum.denied), _ } }
+            let denied = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = denied, style = ui::TextStyle{ size = small, color = get_head_color{ theme = t, hovered = head.hovered, color = t.warning }, .. }, box = ui::Box{ .. } }
+        }
+        if let ms = sum.took {
+            let took = write_duration{ &ui, ms }
+            ui::add_text{ &ui, text = took, style = ui::TextStyle{ size = small, color = get_head_muted{ theme = t, head }, .. }, box = ui::Box{ .. } }
+            if live { ui::ask_wake{ &ui, after = @as(f32, 1000 - ms % 1000) / 1000.0 } }
+        }
+        end_block_head{ &ui, head }
+        ui::add_tooltip{ &ui, anchor = head.id, text = tr::steps_tip{ lang } }
+        return head.toggled
+    }
+
+    // An agent's program as the group's heading names it ("Claude", "Codex").
+    fn get_program_word { program: agents::Kind } -> []u8 {
+        return if program == agents::Kind::codex { "codex" } else { "claude" }
+    }
+
+    // What a group's heading says after the agent's name: its model and its effort, as the unit's
+    // agent has them now, joined by a middle dot; empty where there is nothing to say.
+    fn write_group_detail { mut ui: ui::Ui, model: []u8, effort: []u8 } -> []u8 {
+        let mut said: []u8 = ""
+        for part in [model, effort] {
+            if part.len == 0 { continue }
+            ui::write_fmt{ &ui, text = @fmt("{}{}{}", said, if said.len > 0 { " · " } else { "" }, part) }
+            said = ui::take_text{ &ui }
+        }
+        return said
+    }
+
+    // The text that leads a row (part PART_LEAD), as a copy has it and the row draws it: a group's
+    // agent by its name (write_agent_label), a turn's start "Turn 7"; empty for none.
+    fn write_lead { mut ui: ui::Ui, lead: Lead, entries: []talk::Entry, kind: agents::Kind, several: bool } -> []u8 {
+        match lead {
+            group{ number, start } => { return write_group_label{ &ui, entries, start, number, kind, several } }
+            turn{ start } => {
+                ui::write_fmt{ &ui, text = tr::turn_label{ lang = ui.lang, turn = @as(i64, entries[start].item), _ } }
+                return ui::take_text{ &ui }
+            }
+            none => { return "" }
+        }
+    }
+
+    // A group's agent as its heading names it: its program.
+    fn write_group_label { mut ui: ui::Ui, entries: []talk::Entry, start: ?usize, number: u32, kind: agents::Kind, several: bool } -> []u8 {
+        return write_agent_label{ &ui, kind }
+    }
+
+    // A group's avatar: a circle of agent `number`'s colour with the first letter of its name
+    // (`label`), in the background's colour.
+    fn add_avatar { mut ui: ui::Ui, number: u32, label: []u8 } {
+        let t = ui.theme
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        let side = AVATAR_SIDE
+        let b = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = side }, height = ui::fix{ size = side }, align_x = ui::Align::center, align_y = ui::Align::center,
+            fill = get_agent_mark{ theme = t, number }.color, radius = ui::round{ radius = side / 2.0 }, ..
+        } }
+        let mut first: [4]u8 = [0; 4]
+        let n = copy_first_char{ text = label, into = &first }
+        ui::add_text{ &ui, text = first[..n], style = ui::TextStyle{ font = bold, size = t.font_size * 0.8, color = t.background, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = b }
+    }
+
+    // The first letter of `text` (its first character that is no punctuation, space or symbol:
+    // ASCII's, and those from U+2000 to U+2BFF and U+3000 to U+303F, the test language's ⟦ among
+    // them) into `into`, an ASCII letter in capitals; how many bytes (0: none).
+    fn copy_first_char { text: []u8, mut into: [4]u8 } -> usize {
+        let mut at: usize = 0
+        while at < text.len {
+            let c = text[at]
+            let n: usize = if c < 0x80 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else { 4 }
+            if at + n > text.len { return 0 }
+            let mut code: u32 = if n == 1 { @as(u32, c) } else if n == 2 { @as(u32, c & 0x1F) } else if n == 3 { @as(u32, c & 0x0F) } else { @as(u32, c & 0x07) }
+            for k in 1..n { code = (code << 6) | @as(u32, text[at + k] & 0x3F) }
+            let ascii_letter = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')
+            let symbol = (code >= 0x2000 and code <= 0x2BFF) or (code >= 0x3000 and code <= 0x303F)
+            if (n == 1 and ascii_letter) or (n > 1 and not symbol) {
+                for k in 0..n { into[k] = text[at + k] }
+                if c >= 'a' and c <= 'z' { into[0] = c - 32 }
+                return n
+            }
+            at = at + n
+        }
+        return 0
+    }
+
+    // A group's heading, row `key`: the agent's name (`label`, part PART_LEAD), semibold; what
+    // `detail` says of its program and model, muted; on the right how its turn stands.
+    fn add_group_head { mut ui: ui::Ui, key: u64, label: []u8, detail: []u8, state: TurnState } {
+        let t = ui.theme
+        let lang = ui.lang
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = AVATAR_SIDE }, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        ui::add_selectable_text{ &ui, key, part = PART_LEAD, text = label, style = ui::TextStyle{ font = bold, size = t.font_size * 0.95, .. }, box = ui::Box{ .. } }
+        if detail.len > 0 { ui::add_text{ &ui, text = detail, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } } } else { ui::add_spacer{ &ui } }
+        if state != TurnState::none {
+            let color = match state { running => t.info, interrupted => t.warning, else => t.danger }
+            let word: []u8 = match state { running => "running", interrupted => "interrupted", else => "failed" }
+            if state == TurnState::running { add_dot{ &ui, color } }
+            ui::write_fmt{ &ui, text = tr::group_state{ lang, state = word, _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // A turn's start, row `key`: "Turn 7" (part PART_LEAD) small and muted, and on the right the
+    // time it started (`start`'s), in the local time of `when`.
+    fn add_turn_head { mut ui: ui::Ui, key: u64, start: talk::Entry, when: When } {
+        let t = ui.theme
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        ui::write_fmt{ &ui, text = tr::turn_label{ lang = ui.lang, turn = @as(i64, start.item), _ } }
+        let label = ui::take_text{ &ui }
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        ui::add_selectable_text{ &ui, key, part = PART_LEAD, text = label, style = ui::TextStyle{ font = bold, color = t.text_muted, size = t.font_size * 0.75, .. }, box = ui::Box{ .. } }
+        ui::add_spacer{ &ui }
+        if start.time > 0 {
+            let time = write_clock_time{ &ui, ms = start.time, when }
+            ui::add_text{ &ui, text = time, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // A time (`ms`, milliseconds since 1970 UTC) in the local time of `when` at that time (its
+    // quarter hour's offset; today by now's): its hours and minutes
+    // ("10:42") on the day `when.now` is; its month and day before them on another.
+    fn write_clock_time { mut ui: ui::Ui, ms: u64, when: When } -> []u8 {
+        let local = shift_local{ ms, offset = get_zone_offset{ when, ms } }
+        let today = shift_local{ ms = when.now, offset = when.offset } / DAY_MS
+        let minutes = local % DAY_MS / MINUTE_MS
+        ui::write_fmt{ &ui, text = @fmt("{}:{:02}", minutes / 60, minutes % 60) }
+        let clock = ui::take_text{ &ui }
+        if local / DAY_MS == today { return clock }
+        let date = to_civil_date{ days = local / DAY_MS }
+        let months: [12][]u8 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+        ui::write_fmt{ &ui, text = tr::turn_date{ lang = ui.lang, month = months[(date.month + 11) % 12], day = @as(i64, date.day), time = clock, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // `ms` moved by `offset` minutes, held at 0 and at the most a u64 holds.
+    fn shift_local { ms: u64, offset: i32 } -> u64 {
+        let shift = @as(i64, offset) * @as(i64, MINUTE_MS)
+        if shift < 0 { return if ms > @as(u64, -shift) { ms - @as(u64, -shift) } else { 0 } }
+        return ms + @as(u64, shift) ifoverflow 18446744073709551615
+    }
+
+    // A day of the calendar: its month (1 to 12) and its day in the month.
+    struct CivilDate { month: u32, day: u32 }
+
+    // Day `days` since 1970-01-01 as its month and day (the proleptic Gregorian calendar; Howard
+    // Hinnant's civil_from_days).
+    fn to_civil_date { days: u64 } -> CivilDate {
+        let z = days + 719468
+        let era = z / 146097
+        let doe = z - era * 146097
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let day = doy - (153 * mp + 2) / 5 + 1
+        let month = if mp < 10 { mp + 3 } else { mp - 9 }
+        return CivilDate{ month = @as(u32, month), day = @as(u32, day) }
+    }
+
+    // A count of tokens, short: as it is below 1,000, then in thousands ("1.2k", "72k") and
+    // millions ("1.3M"), a tenth kept below 10.
+    fn write_tokens { mut ui: ui::Ui, n: u64 } -> []u8 {
+        if n < 1000 {
+            ui::write_fmt{ &ui, text = @fmt("{}", n) }
+        } else if n < 10000 {
+            ui::write_fmt{ &ui, text = write_tenths{ whole = n / 1000, tenth = n % 1000 / 100, unit = "k", _ } }
+        } else if n < 1000000 {
+            ui::write_fmt{ &ui, text = @fmt("{}k", n / 1000) }
+        } else if n < 10000000 {
+            ui::write_fmt{ &ui, text = write_tenths{ whole = n / 1000000, tenth = n % 1000000 / 100000, unit = "M", _ } }
+        } else {
+            ui::write_fmt{ &ui, text = @fmt("{}M", n / 1000000) }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    fn write_tenths(E: error) { put: fmt::Put(E), whole: u64, tenth: u64, unit: []u8 } -> E! {
+        if tenth == 0 { return @fmt(put, "{}{}", whole, unit) }
+        return @fmt(put, "{}.{}{}", whole, tenth, unit)
+    }
+
+    // How long a turn took (`ms`), short: "18s", "2m 04s", "1h 05m".
+    fn write_duration { mut ui: ui::Ui, ms: u64 } -> []u8 {
+        let lang = ui.lang
+        let s = ms / 1000
+        if s < 60 {
+            ui::write_fmt{ &ui, text = tr::duration_seconds{ lang, seconds = @as(i64, s), _ } }
+        } else if s < 3600 {
+            ui::write_fmt{ &ui, text = @fmt("{:02}", s % 60) }
+            let rest = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::duration_minutes{ lang, minutes = @as(i64, s / 60), seconds = rest, _ } }
+        } else {
+            ui::write_fmt{ &ui, text = @fmt("{:02}", s / 60 % 60) }
+            let rest = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::duration_hours{ lang, hours = @as(i64, s / 3600), minutes = rest, _ } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // What a turn's divider says after its first words (part PART_TEXT): how long it took, its
+    // tokens and its cost, joined by middle dots.
+    fn write_turn_usage { mut ui: ui::Ui, e: talk::Entry } -> []u8 {
+        let lang = ui.lang
+        let ended = e.ended ifnull { return "" }
+        let input = write_tokens{ &ui, n = ended.input_tokens }
+        let output = write_tokens{ &ui, n = ended.output_tokens }
+        ui::write_fmt{ &ui, text = tr::turn_tokens{ lang, input, output, _ } }
+        let mut said = ui::take_text{ &ui }
+        if e.took > 0 {
+            let took = write_duration{ &ui, ms = e.took }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", took, said) }
+            said = ui::take_text{ &ui }
+        }
+        if let cost = ended.cost_usd {
+            ui::write_fmt{ &ui, text = tr::turn_cost{ lang, cost, _ } }
+            let money = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", said, money) }
+            said = ui::take_text{ &ui }
+        }
+        return said
+    }
+
+    // A turn's first words on its divider (part PART_HEAD): "Turn 7", "Turn 7 interrupted" or
+    // "Turn 7 failed".
+    fn write_turn_words { mut ui: ui::Ui, e: talk::Entry } -> []u8 {
+        let lang = ui.lang
+        let ended = e.ended ifnull { return "" }
+        let turn = @as(i64, ended.turn)
+        let end: []u8 = match ended.end { done => "done", interrupted => "interrupted", failed => "failed", unknown => "other" }
+        ui::write_fmt{ &ui, text = tr::turn_line{ lang, turn, end, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A line of words that does something when clicked (or Enter and Space while it has the
+    // focus), as wide as its words: `text` in the info colour, its fill while hovered, the hand
+    // over it, a button to the accessibility tree, `tip` its tooltip. Whether it was clicked.
+    fn add_inline_link { mut ui: ui::Ui, name: []u8, text: []u8, tip: []u8, size: f32 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let clicked = it.clicked or (it.focused and ui::take_activation{ &ui, it })
+        if it.hovered { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ left = 3.0, right = 3.0, top = 1.0, bottom = 1.0 }, fill, radius = ui::round{ radius = 3.0 }, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.info, size, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 3.0 } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = text, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return clicked
+    }
+}
+namespace zultree2 {
+    // The four modes as a menu's items, each with what it asks before, the one `now` checked: the
+    // one picked, if one was.
+    fn add_mode_items { mut ui: ui::Ui, now: agents::Mode } -> ?agents::Mode {
+        let mut picked: ?agents::Mode = null
+        for mode in [agents::Mode::ask, agents::Mode::auto_edit, agents::Mode::full, agents::Mode::plan] {
+            let label = get_mode_name{ &ui, mode }
+            let tip = get_mode_tip{ &ui, mode }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ icon = if mode == now { ui::lucide::check } else { null }, tip, .. } } { picked = mode }
+        }
+        return picked
+    }
+
+    // What an entry of a transcript was asked to do: an approval, answered (a deny's message,
+    // `with_message`, is the deny draft's; a plan's approve's mode). A block's look asked to change
+    // (`flag`: SHOWN_OPEN, SHOWN_ALL), which the transcript makes itself. An entry brought into
+    // view, its block opened (`reveal`: an approval's card's link to its call), which the
+    // transcript makes itself. A foldout of steps opened or closed (`fold`, by its run's first
+    // entry), which the transcript makes itself. An interrupted turn's Continue: a message to the
+    // agent that it goes on (`continue_with`). A failed turn's Pick a model (the composer's model
+    // menu, `pick_model`) and Reuse the message (your message that started it back in the
+    // composer, `reuse`, by its entry).
+    union EntryAct {
+        answer{ approval: u32, answer: agents::Answer, mode: ?agents::Mode, with_message: bool }, toggle{ flag: u8 }, reveal{ entry: usize }, fold{ start: usize },
+        continue_with{ agent: u32 }, pick_model{ agent: u32 }, reuse{ entry: usize },
+    }
+
+    // An approval's deny being written: the unit and the approval it is for (unit 0: none), its
+    // message so far, and whether its field takes the focus at its next frame.
+    struct DenyDraft { unit: u64 = 0, approval: u32 = 0, text: [512]u8 = [0; 512], len: usize = 0, focus: bool = false }
+
+    // What an entry of `unit`'s transcript was asked to do, done.
+    fn take_entry_act { mut fs: Fs, mut app: App, unit: u64, act: EntryAct, lang: l10n::Lang } {
+        match act {
+            answer{ approval, answer, mode, with_message } => {
+                let typed = trim{ text = app.deny.text[..app.deny.len] }
+                let mut kept: [512]u8
+                let n = typed.len
+                slice::copy(u8){ dst = kept[..n], src = typed }
+                answer_approval{ &app, unit, approval, answer, message = if with_message { kept[..n] } else { "" }, mode }
+                app.deny.unit = 0
+                app.deny.len = 0
+            }
+            toggle => {}
+            reveal => {}
+            fold => {}
+            continue_with => { _ = send_to_agent{ &fs, &app, lang, unit, text = tr::turn_continue_message{ lang } } }
+            pick_model => { app.model_menu = unit }
+            reuse{ entry } => {
+                let a = find_unit_agent{ app = &app, unit } ifnull { return }
+                let items = list::items{ list = a.tr.entries }
+                if entry >= items.len { return }
+                let draft = find_draft{ &fs, &app, unit } ifnull { return }
+                ui::set_edit_text{ edit = &draft.edit, text = list::items{ list = items[entry].text } } iferr { return }
+                draft.recall = 0
+                draft.dirty = true
+                app.composer_focus = unit
+            }
+        }
+    }
+
+    // A unit's transcript as shown: its rows, the entries loaded (from `from`), each entry's line
+    // breaks (a tool's input's in `texts`, its output's in `outputs`), the selection, the rows'
+    // keys; the agent's entries as markdown (`docs`, made when an entry is first shown; `doc_of` an
+    // entry's place in them, NO_DOC for none); each entry's look (`shown`), and a change of it asked
+    // for, which the next frame makes (`toggle`). Its approvals (approvals.ctx): an entry to bring
+    // into view next frame; the approval whose card takes the keys when it is next drawn (0:
+    // none); the oldest waiting approval the view has seen (0: none); a plan's approval whose
+    // Approve… menu the keys opened (0: none); `jump`: its oldest waiting card is to be brought
+    // into view with the keys once it has one (the Needs you tab's Open). `keyed`: the card the
+    // keys act on as this frame drew it; `seen_card` and `seen_before`: the approval whose card the
+    // last frame and the one before drew with its buttons whole in view (0: none), which a stroke
+    // answers; `seen_buttons` and `buttons_before`, which of its buttons; `guard_card`: the
+    // approval whose card was given the keys last frame. The Latest button's: the last event the
+    // transcript had taken when the view was last at its end. What a frame would otherwise scan
+    // the whole transcript for, made again only when it changed (`scanned`, `scanned_len`). Its
+    // steps' runs (transcript's index_steps), made again with its rows (index_view); `keys`, the
+    // rows from `first` on loaded, whose first is entry `from`; `steps_focus`: the foldout heading
+    // that has the keyboard focus.
+    struct TranscriptView {
+        unit: u64, rows: ui::RowCache, from: usize, texts: list::List(ui::TextLines, heap::Heap), select: ui::TextSelection, keys: list::List(u64, heap::Heap),
+        docs: list::List(ui_md::Doc, heap::Heap), doc_of: list::List(u32, heap::Heap),
+        outputs: list::List(ui::TextLines, heap::Heap), shown: list::List(u8, heap::Heap), toggle: ?Toggle,
+        reveal: ?Reveal = null, focus_card: u32 = 0, seen: u32 = 0, plan_menu: u32 = 0, jump: bool = false,
+        seen_received: u64 = 0,
+        scanned: u64 = 0, scanned_len: usize = 0, scanned_ok: bool = false, waiting: Waiting = Waiting{ .. },
+        rows_changes: u64 = 0, rows_len: usize = 0, rows_ok: bool = false,
+        queued: list::List(u32, heap::Heap), queued_key: u64 = 0,
+        keyed: KeyedCard = KeyedCard{ .. }, seen_card: u32 = 0, seen_before: u32 = 0, seen_buttons: u8 = 0, buttons_before: u8 = 0, guard_card: u32 = 0,
+        run_of: list::List(u32, heap::Heap), runs: list::List(Run, heap::Heap), tally: map::Map(u64, u32, heap::Heap), first: usize = 0,
+        steps_focus: ?StepsFocus = null,
+    }
+
+    // The foldout heading that has the keyboard focus (TranscriptView.steps_focus): its run's
+    // first entry, and the entry whose row draws it.
+    struct StepsFocus { entry: usize, row: usize }
+
+    // A block's look asked to change by a click (EntryAct::toggle, EntryAct::fold): entry `at`'s
+    // `flag` (a foldout's is its run's first entry's), by a click in entry `entry`'s row, `top`
+    // pixels below the view's top when it was clicked.
+    struct Toggle { entry: usize, at: usize, flag: u8, top: i32 }
+    const NO_DOC: u32 = 4294967295
+
+    // A unit's transcript: an entry a row, the agent's turn a group of rows under one heading;
+    // what an entry was asked to do in `app.entry_act`. Its approvals (approvals.ctx): the keys of
+    // the oldest waiting, a card given the keys, a card's link to its call, and the bar while the
+    // card is out of view. Scrolled up, the Latest button over its bottom takes it back to the end
+    // and follows again (with a dot once more came below).
+    fn show_transcript { mut ui: ui::Ui, mut app: App, unit: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let agent = find_unit_agent{ app = &app, unit } ifnull { return }
+        let entries: []talk::Entry = list::items{ list = agent.tr.entries }
+        let heap = app.heap
+        let kind = agent.kind
+        let several = false
+        let changes = agent.tr.changes
+        let received = agent.tr.received
+        let model: []u8 = list::items{ list = agent.model }
+        let effort: []u8 = list::items{ list = agent.effort }
+        let when = When{ now = app.now * 1000, offset = app.utc_offset }
+        let device: u32 = 0
+        // No task runs the agent: nothing waits that could be answered.
+        let offline = not agent.live
+        let view = find_view{ &app, unit } ifnull { return }
+        if entries.len == 0 {
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 20.0 }, align_x = ui::Align::center, .. }, .. } }
+            ui::add_text{ &ui, text = tr::transcript_empty{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = col }
+            return
+        }
+        // The entries changed since the last frame (events taken, messages that stop waiting, an
+        // answer marked): their rows' versions and what waits looked at again; else nothing of
+        // the whole transcript is.
+        let fresh = not view.rows_ok or view.rows_changes != changes or view.rows_len != entries.len
+        follow_entries{ view, heap, entries, fresh } iferr {}
+        view.rows_changes = changes
+        view.rows_len = entries.len
+        view.rows_ok = true
+        refresh_view{ view, entries, changes }
+        // The approvals waiting, and their keys.
+        let waiting = view.waiting
+        take_approval_keys{ &ui, &app, view, entries, waiting, unit }
+        // A block asked to open or close last frame: changed, its row held where it was (its row
+        // found by its entry, older entries having loaded above it since). One that gets shorter
+        // (closed, or its output shown short again) and whose top was above the view has its top
+        // at the view's top. A foldout of steps is its run's first entry's look; opened or closed,
+        // and the foldout of an entry asked into view opened (the call of an approval's card,
+        // each frame until it shows: runs may join meanwhile), the runs and the rows are made again
+        // before the rows are held and drawn.
+        let mut held: ?Toggle = null
+        let mut refold = false
+        if let tg = view.toggle {
+            view.toggle = null
+            if tg.entry < view.shown.len and tg.at < view.shown.len {
+                let look = list::items{ list = view.shown }[tg.at]
+                let shrinks = look & tg.flag != 0
+                list::items{ list = view.shown }[tg.at] = look ^ tg.flag
+                if tg.flag == SHOWN_STEPS { refold = true }
+                held = Toggle{ entry = tg.entry, at = tg.at, flag = tg.flag, top = if shrinks and tg.top < 0 { 0 } else { tg.top } }
+            }
+        }
+        if open_reveal_fold{ view, entries } { refold = true }
+        if refold { index_view{ view, entries } iferr {} }
+        if let tg = held {
+            if let row = find_entry_row{ view = view.*, entry = tg.entry } { ui::hold_row{ rows = &view.rows, index = row, top = tg.top } }
+        }
+        // An entry asked into view.
+        make_reveal{ &ui, view, entries }
+        // The list and, over its bottom, the Latest button.
+        let frame = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        // A column READING_MOST wide at most, in the middle of the list (as the last frame laid it
+        // out), the room beside it empty; the list's bar stays at its edge.
+        let side = get_reading_side{ ui, width = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "transcript" } } { r.w } else { 0 } }
+        let rows = ui::begin_row_list{ &ui, id = "transcript", rows = &view.rows, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = side, right = side, top = 12.0, bottom = 0.0 }, ..
+        }, .. } }
+        let texts = list::items{ list = view.texts }
+        let outputs = list::items{ list = view.outputs }
+        let shown = list::items{ list = view.shown }
+        // The selection is over every row, those older than the rows loaded too, so Select all
+        // and a copy have them all (a folded run's one row its line); the rows loaded are those
+        // from `first` on.
+        let keys = list::items{ list = view.keys }
+        let index = get_step_index{ view = view.* }
+        // The room a bubble has: the list's view less its padding, as the last frame left it.
+        let room = if let v = ui::get_scroll{ ui, id = rows.id } { @as(f32, v.view_w) / ui::get_scale{ ui } - 40.0 } else { BUBBLE_MOST }
+        let selecting = ui::begin_selection{ &ui, id = "selection", select = &view.select, rows = keys, opts = ui::SelectOpts{ focus = rows.id, first = @as(u64, view.first), .. } }
+        let followed = find_followed_unit{ app } == unit
+        for i in rows.first..rows.last {
+            let row = view.first + @as(usize, i)
+            if row >= keys.len { break }
+            let k = @as(usize, keys[row])
+            if k >= entries.len or k >= texts.len or k >= outputs.len or k >= shown.len { break }
+            let e = entries[k]
+            let top = get_entry_top{ entries, at = k, first = view.from }
+            // Its version as it draws now (its heading's row moved): a row in view is measured
+            // anew at once.
+            let version = get_row_version{ entries, index, at = k, first = view.from }
+            if version != list::items{ list = view.rows.versions }[i] { ui::touch_row{ rows = &view.rows, index = i, version } }
+            let item = ui::begin_list_item{ &ui, rows = view.rows, index = i, version, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top, .. }, .. } }
+            let plan = if let a = e.approval { a.kind == agents::ApprovalKind::plan } else { false }
+            let doc = if (e.kind == talk::Kind::agent and e.ended == null) or plan { find_entry_doc{ view, heap, at = k } } else { null }
+            let who = write_agent_label{ &ui, kind }
+            let mut look = EntryLook{ who, several, key = @as(u64, k), device, when, offline, .. }
+            fill_entry_look{ &ui, &look, entries, kind, model, effort, at = k, first = view.from, index }
+            if e.kind == talk::Kind::approval {
+                look.call = find_asked_entry{ entries, at = k }
+                look.program = kind
+                look.keyed = followed and waiting.first == k
+                look.focus = view.focus_card != 0 and view.focus_card == e.item
+                look.guard = view.guard_card != 0 and view.guard_card == e.item
+                look.menu = view.plan_menu != 0 and view.plan_menu == e.item
+                if look.guard { view.guard_card = 0 }
+                if look.focus {
+                    view.focus_card = 0
+                    view.guard_card = e.item
+                }
+                if look.menu { view.plan_menu = 0 }
+            }
+            if e.kind == talk::Kind::tool { look.asking = is_call_asking{ entries, e } }
+            let moved = if let s = look.steps { s.head and move_steps_focus{ &ui, view, steps = s, row = k } } else { false }
+            let act = if e.kind == talk::Kind::you {
+                show_message{ &ui, &app, e, look, lines = &texts[k], unit, room }
+            } else {
+                show_entry{ &ui, e, look, lines = &texts[k], output = &outputs[k], shown = shown[k], doc, opened = &app.opened, unit, deny = &app.deny, keyed = &view.keyed }
+            }
+            // The card the keys act on, drawn (its buttons, by show_approval_card): its list, for
+            // the next frame's strokes.
+            if look.keyed { view.keyed.list = rows.id }
+            if let s = look.steps { if s.head { keep_steps_focus{ ui, view, steps = s, row = k, moved } } }
+            if let a = act {
+                // A block opened or closed: made in the next frame, its row held where it is.
+                if a is toggle{ flag } {
+                    view.toggle = Toggle{ entry = k, at = k, flag, top = item.top }
+                    ui::set_animating{ &ui }
+                } else if a is fold{ start } {
+                    view.toggle = Toggle{ entry = k, at = start, flag = SHOWN_STEPS, top = item.top }
+                    ui::set_animating{ &ui }
+                } else if a is reveal{ entry } {
+                    ask_reveal{ view, entry, focus = 0, open = true }
+                } else {
+                    app.entry_act = a
+                }
+            }
+            ui::end{ &ui, scope = item.scope }
+        }
+        let asked = ui::end_selection{ &ui, select = &view.select }
+        ui::end{ &ui, scope = rows.scope }
+        // Under the list, over the composer, while the list is scrolled up: the Latest button.
+        show_latest_button{ &ui, view, rows, received }
+        ui::end{ &ui, scope = frame }
+        settle_reveal{ ui, view }
+        // Copy and Select all, on a right click or the Menu key; Ctrl+C while it has the focus.
+        let picked = ui::add_selection_menu{ &ui, select = &view.select, rows = keys, selecting, target = rows.id }
+        if picked or asked { ui::copy_selection{ &ui, select = &view.select, rows = keys, text_of = get_entry_text{ entries, kind, several, shown = list::items{ list = view.shown }, index, device, when, first = view.from, _ } } }
+        // Older entries above, the view staying where it is.
+        if rows.near_top and view.first > 0 {
+            add_older_entries{ view } iferr {}
+            // A frame with them at once, so what comes next (the wheel) finds them laid out.
+            ui::set_animating{ &ui }
+        }
+        // The oldest waiting approval out of view: the bar that brings it in.
+        if let k = waiting.first {
+            let who = write_agent_label{ &ui, kind }
+            show_approval_bar{ &ui, view, entries, waiting, who, several }
+        }
+    }
+
+    // The room beside the reading column on either side, in logical units, of a list `width`
+    // pixels wide (0: not laid out yet): READING_SIDE, or more where the list is wider than the
+    // column and those sides.
+    fn get_reading_side { ui: ui::Ui, width: i32 } -> f32 {
+        let wide = @as(f32, width) / ui::get_scale{ ui }
+        return @max(READING_SIDE, (wide - READING_MOST) * 0.5)
+    }
+
+    // The Latest button, while the transcript is scrolled up from its end: in a band of its own
+    // under the list (between it and the composer, always there, so the list's height never
+    // changes as the button comes and goes), in the middle, so it covers nothing of the
+    // transcript; a click (Enter, Space) takes the view to the end, which it follows again.
+    // A dot says more came since the view left the end: an event the transcript took after the
+    // last it had then (`received`, the transcript's).
+    fn show_latest_button { mut ui: ui::Ui, mut view: TranscriptView, rows: ui::RowList, received: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let over = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = t.control_height + LATEST_ROOM }, align_x = ui::Align::center, align_y = ui::Align::center, gap = 0.0, ..
+        } }
+        if rows.pinned {
+            view.seen_received = received
+            ui::end{ &ui, scope = over }
+            return
+        }
+        let fresh = received > view.seen_received
+        let id = ui::make_id{ ui, name = "latest" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 12.0, right = 14.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = ui::get_border_strong{ theme = t } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.control_height / 2.0 }, ..
+        } }
+        ui::add_icon{ &ui, icon = ui::lucide::arrow_down, size = ui::get_mark_size{ theme = t }, color = t.text }
+        ui::add_text{ &ui, text = tr::transcript_latest{ lang }, style = ui::TextStyle{ size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+        if fresh { add_dot{ &ui, color = t.info } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.control_height / 2.0 } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = "latest", value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::transcript_latest_tip{ lang } }
+        ui::end{ &ui, scope = over }
+        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) {
+            ui::pin_rows{ rows = &view.rows }
+            ui::set_animating{ &ui }
+        }
+    }
+
+    // How an entry is shown: who its agent is (`who`, as write_agent_label names it), whether its
+    // unit has several agents (never: one agent a unit), and its row's key (its index) in the
+    // transcript's selection.
+    // An approval's card (approvals.ctx): where an answer comes from (`device`, 0: this app's
+    // computer), the entry of the call it asks about, its agent's program, whether it takes the
+    // keys now (`focus`), whether it is the frame after (`guard`: no Enter or Space presses its
+    // buttons yet, as the frame they went down in didn't show the focus), whether the keys act on it (`keyed`), and whether they opened its plan's
+    // Approve… menu (`menu`). A tool call: whether it waits for its approval (`asking`).
+    // Its group (transcript.ctx): what leads its row (`lead`; for a group, its agent's name in
+    // `label`, what `detail` says of its program and model, how its turn stands in `state`; for
+    // a turn's start, that entry in `start`), whether it is a piece of an agent's turn (drawn in
+    // the text column), whether it is a turn's start your message draws (`hidden`), an agent's
+    // text still coming in a turn that runs (`streaming`), and the time shown (`when`). A failed
+    // turn's end: your message that started it (Reuse the message) and whether an error of the
+    // turn names its model (Pick a model); whether the entry's agent is still the unit's
+    // (`present`: Continue and Pick a model are for it alone). A step (transcript.ctx's foldouts):
+    // its run of steps as its row sees it (`steps`), and for the row of the foldout's heading what
+    // the run did (`sum`) and its line in words (`line`).
+    struct EntryLook {
+        who: []u8, several: bool, key: u64, device: u32 = 0, call: ?usize = null, program: agents::Kind = agents::Kind::claude, focus: bool = false, guard: bool = false, keyed: bool = false, menu: bool = false, asking: bool = false,
+        lead: Lead = Lead::none, label: []u8 = "", detail: []u8 = "", state: TurnState = TurnState::none, start: ?talk::Entry = null,
+        piece: bool = false, hidden: bool = false, streaming: bool = false, when: When = When{ .. },
+        message: ?usize = null, model_error: bool = false, present: bool = false,
+        undo: bool = false, offline: bool = false,
+        steps: ?Steps = null, sum: StepsSummary = StepsSummary{ .. }, line: []u8 = "",
+    }
+
+    // The group's part of entry `at`'s look: what leads its row, whether it is a piece, a turn's
+    // start your message draws, text still coming, and a failed turn's buttons; a step's run, and
+    // what it did where the row heads its foldout (`index`: the transcript's runs).
+    fn fill_entry_look { mut ui: ui::Ui, mut look: EntryLook, entries: []talk::Entry, kind: agents::Kind, model: []u8, effort: []u8, at: usize, first: usize, index: StepIndex } {
+        let e = entries[at]
+        look.steps = find_steps{ index, at, first }
+        if let s = look.steps {
+            if s.head {
+                look.sum = get_steps_summary{ entries, run = index.runs[s.run], now = look.when.now }
+                look.line = if look.sum.live != null { write_steps_live{ &ui, entries, sum = look.sum } } else { write_steps_line{ &ui, sum = look.sum } }
+            }
+        }
+        look.lead = find_lead{ entries, at, first }
+        look.label = write_lead{ &ui, lead = look.lead, entries, kind, several = look.several }
+        if look.lead is group{ number, start } {
+            look.detail = write_group_detail{ &ui, model, effort }
+            look.state = get_turn_state{ entries, start, number }
+        }
+        if look.lead is turn{ start } { look.start = entries[start] }
+        look.piece = is_group_piece{ e }
+        look.hidden = is_start_with_message{ entries, at, first }
+        // The unit's agent: what a turn's buttons go to.
+        look.present = true
+        if e.kind == talk::Kind::agent and not e.whole {
+            look.streaming = get_turn_state{ entries, start = find_turn_start{ entries, at, turn = e.turn }, number = e.agent } == TurnState::running
+        }
+        let ended = e.ended ifnull { return }
+        if ended.end != agents::TurnEnd::failed { return }
+        let s = find_turn_start{ entries, at, turn = ended.turn } ifnull { return }
+        let message = entries[s].message
+        let mut i = s
+        while message != 0 and i > 0 {
+            i = i - 1
+            if entries[i].kind == talk::Kind::you and entries[i].message == message {
+                look.message = i
+                break
+            }
+        }
+        // An error of the turn's that names a model: the model is the trouble.
+        for k in s..at {
+            let x = entries[k]
+            if x.kind == talk::Kind::error and x.agent == e.agent and has_text{ text = list::items{ list = x.text }, part = "model" } { look.model_error = true }
+        }
+    }
+    // An entry's own heading, in the frame's text (part PART_HEAD): your message's, who sent it,
+    // (`who`: its agent); an approval, who asks for
+    // what; a tool, its title, what it acts on and how it stands; thinking, "Reasoning summary";
+    // a catch-up, an agent added, changed, given its role or taken out, who and what; a mode, the
+    // agent's mode; a session lost, its line; none for an agent's text, an error, a turn's start and
+    // a revert, their line; none for an agent's text, an error, a turn's start and end.
+    fn get_entry_head { mut ui: ui::Ui, e: talk::Entry, who: []u8, several: bool } -> []u8 {
+        let lang = ui.lang
+        match e.kind {
+            mode => {
+                let text = write_mode_text{ &ui, mode = e.mode }
+                if not several or e.agent == 0 { return text }
+                ui::write_fmt{ &ui, text = tr::entry_by{ lang, what = text, who, _ } }
+                return ui::take_text{ &ui }
+            }
+            approval => {
+                let a = e.approval ifnull { return "" }
+                let tool: []u8 = list::items{ list = a.tool }
+                let kind: []u8 = match a.kind { command => "command", file_edit => "file_edit", mcp => "mcp", plan => "plan", network => "network", command_input => "command_input", else => "other" }
+                // A sub-agent of the agent asks: "Claude 1's sub-agent".
+                let asker = if a.sub_agent {
+                    ui::write_fmt{ &ui, text = tr::approval_sub_agent{ lang, who, _ } }
+                    ui::take_text{ &ui }
+                } else { who }
+                ui::write_fmt{ &ui, text = tr::approval_asks{ lang, who = asker, kind, tool, _ } }
+                return ui::take_text{ &ui }
+            }
+            // Your message.
+            you => { return tr::entry_you{ lang } }
+            tool => {
+                let call = e.tool ifnull { return "" }
+                return write_tool_head{ &ui, tool = call.* }
+            }
+            reasoning => { return get_reasoning_head{ ui, e } }
+            session_lost => {
+                ui::write_fmt{ &ui, text = tr::entry_session_lost_text{ lang, why = list::items{ list = e.text }, _ } }
+                return ui::take_text{ &ui }
+            }
+            agent | error | turn | turn_start => { return "" }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    // The text of an entry the transcript's selection copies, by its row's key (the entry's
+    // index) and part, as it is shown: PART_LEAD what leads its row (its group's agent, a turn's
+    // start: write_lead), PART_STEPS the line of the foldout of steps its row heads while it is
+    // folded (a step of a folded foldout has no texts; an open foldout's steps have theirs),
+    // PART_HEAD its own heading (get_entry_head; a turn's end its first words); then its text: your message's, an agent's, an error's; thinking's, a catch-up's (what it
+    // held, then its text), an agent's note's and a tool's (its edit's lines or its input, then as
+    // much of its output as shows) while open (`shown`, each entry's look); an approval's parts in
+    // the order its card shows them (approvals.ctx's PART_*; its answer's words), an answered one's line, and its card's parts while it is open, each as much of it as shows; a turn's end's usage, then why its checkpoint failed; null past them. `agents`:
+    // `kind`: the unit's agent's program;
+    // `several`: never (one agent a unit); `index`: its runs of steps; `when`: the time
+    // shown; `first`: the first row loaded (find_lead).
+    fn get_entry_text { entries: []talk::Entry, kind: agents::Kind, several: bool, shown: []u8, index: StepIndex, device: u32, when: When, first: usize, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 {
+        if key >= @as(u64, entries.len) { return null }
+        let at = @as(usize, key)
+        let e = entries[at]
+        let look: u8 = if at < shown.len { shown[at] } else { 0 }
+        let open = look & SHOWN_OPEN != 0
+        // A step: a folded run is its first entry's row alone, which has the foldout's line (its
+        // other entries have no row: nothing); open, each step its own texts.
+        let steps = find_steps{ index, at, first }
+        if let s = steps { if not s.open and at != s.start { return null } }
+        if part == PART_LEAD { return write_lead{ &ui, lead = find_lead{ entries, at, first }, entries, kind, several } }
+        if part == PART_STEPS {
+            let s = steps ifnull { return "" }
+            if s.open { return "" }
+            let sum = get_steps_summary{ entries, run = index.runs[s.run], now = when.now }
+            let line = if sum.live != null { write_steps_live{ &ui, entries, sum } } else { write_steps_line{ &ui, sum } }
+            return write_steps_text{ &ui, sum, line }
+        }
+        if let s = steps { if not s.open { return null } }
+        // A tool's row as it shows, its outcome as it says it.
+        if part == PART_HEAD { if let call = e.tool { return write_tool_line{ &ui, tool = call.*, asking = is_call_asking{ entries, e } } } }
+        if e.kind == talk::Kind::turn_start { return null }
+        if e.kind == talk::Kind::turn {
+            if part == PART_HEAD { return write_turn_words{ &ui, e } }
+            if part == PART_TEXT { return write_turn_usage{ &ui, e } }
+            return null
+        }
+        // An answered approval's line as it shows; its card's parts only while it is open.
+        if let a = e.approval {
+            if a.answer != agents::Answer::unknown {
+                if part == PART_HEAD { return write_answer_line{ &ui, e, a = a.*, device } }
+                if not open { return null }
+            }
+        }
+        if part == PART_HEAD { return get_entry_head{ &ui, e, who = write_agent_label{ &ui, kind }, several } }
+        if let call = e.tool {
+            if not open { return null }
+            if part == PART_TEXT { return if call.diff.len > 0 { list::items{ list = call.diff } } else { list::items{ list = call.input } } }
+            if part == PART_MORE { return get_shown_output{ tool = call.*, shown = look } }
+            return null
+        }
+        // An approval's, in the order its card shows them (approvals.ctx's PART_*): a part it
+        // hasn't is "", so a copy goes on to the next.
+        if let a = e.approval {
+            let waiting = a.answer == agents::Answer::unknown
+            if part == PART_WHO {
+                if waiting { return "" }
+                return get_entry_head{ &ui, e, who = write_agent_label{ &ui, kind }, several }
+            }
+            if part == PART_WHY {
+                let why: []u8 = list::items{ list = a.why }
+                if why.len == 0 { return "" }
+                ui::write_fmt{ &ui, text = tr::approval_why{ lang = ui.lang, why, _ } }
+                return ui::take_text{ &ui }
+            }
+            if part == PART_ROOT { return write_root_text{ &ui, a = a.* } }
+            // As much as the card shows: a long command's, files' or preview's start until its
+            // Show all, the patterns' until theirs; a plan whole.
+            let what: []u8 = list::items{ list = e.text }
+            if part == PART_WHAT { return if a.kind == agents::ApprovalKind::plan { what } else { get_shown_text{ text = what, shown = look } } }
+            if part == PART_PLACE { return write_command_place{ &ui, a = a.* } }
+            if part == PART_PREVIEW {
+                let preview: []u8 = list::items{ list = a.preview }
+                return get_shown_text{ text = preview, shown = look }
+            }
+            if part == PART_COVER { return if waiting { write_cover_text{ &ui, a = a.*, summary = list::items{ list = e.text } } } else { "" } }
+            if part == PART_PATTERNS {
+                let patterns: []u8 = list::items{ list = a.patterns }
+                return if waiting and a.kind != agents::ApprovalKind::plan { get_shown_patterns{ patterns, shown = look } } else { "" }
+            }
+            if part == PART_ANSWER { return write_answer_text{ &ui, a = a.*, device } }
+            return null
+        }
+        if part != PART_TEXT { return null }
+        if e.kind == talk::Kind::reasoning and not open { return null }
+        if e.kind == talk::Kind::mode or e.kind == talk::Kind::session_lost { return null }
+        return list::items{ list = e.text }
+    }
+    // Whether a link an agent wrote may be opened by the OS: `http:`, `https:` and `mailto:`
+    // (in any case) only. A `file:`, a `javascript:` or any other scheme would hand the OS what
+    // it does with them (a program run, a file opened); a link without a scheme names nothing on
+    // this machine. Its destination still shows in its tooltip.
+    fn may_open_link { url: []u8 } -> bool {
+        for scheme in ["http://", "https://", "mailto:"] {
+            if url.len <= scheme.len { continue }
+            let mut same = true
+            for c at i in scheme { if std::ascii::to_lower{ c = url[i] } != c { same = false } }
+            if same { return true }
+        }
+        return false
+    }
+
+    // Entry `at`'s markdown view (an agent's text), made the first time, its code blocks coloured
+    // by their languages (ui_code, over syntax/); null when no memory.
+    fn find_entry_doc { mut view: TranscriptView, heap: *mut heap::Heap into view, at: usize } -> ?*mut ui_md::Doc from heap and view {
+        while view.doc_of.len <= at { list::push{ list = &view.doc_of, item = NO_DOC } iferr { return null } }
+        let mut k = list::items{ list = view.doc_of }[at]
+        if k == NO_DOC {
+            let mut doc = ui_md::make_doc{ heap }
+            ui_md::set_colors{ &doc, colors = ui_code::color_code_line }
+            list::push{ list = &view.docs, item = doc } iferr { return null }
+            k = @as(u32, view.docs.len - 1)
+            list::items{ list = view.doc_of }[at] = k
+        }
+        return &list::items{ list = view.docs }[k]
+    }
+
+    // An entry but your message (show_message), row `look.key` of the transcript's selection.
+    // An agent's piece of its turn is in its group's text column, the group's first with the
+    // group's heading (its avatar, name, program and model, how the turn stands): its text as
+    // markdown in `doc` (a link clicked goes to `opened`, which the host opens), with a caret
+    // under it while it comes; its thinking and its tool calls, rows that open (`lines` and
+    // `output` their texts' line breaks, `shown` their look); its approvals' cards; its errors in
+    // a red inset. A turn's start your message doesn't draw is its line ("Turn 7", the time). A
+    // turn's end is a divider (show_turn_end). A catch-up and an agent added, changed, given its
+    // role or taken out are quiet lines that open to what more they have; a mode, a session lost,
+    // a session lost a quiet line; an error a red inset.
+    // What was pressed.
+    fn show_entry { mut ui: ui::Ui, e: talk::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), unit: u64, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
+        let t = ui.theme
+        let key = look.key
+        if look.hidden { return null }
+        // A step of a folded foldout, not its heading's row: nothing.
+        if let s = look.steps { if not s.head and not s.open { return null } }
+        if e.kind == talk::Kind::turn_start {
+            add_turn_head{ &ui, key, start = e, when = look.when }
+            return null
+        }
+        if e.kind == talk::Kind::turn { return show_turn_end{ &ui, e, look } }
+        if look.piece {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = AVATAR_GAP, align_y = ui::Align::start, .. }, .. } }
+            if look.lead is group{ number } {
+                add_avatar{ &ui, number, label = look.label }
+            } else {
+                let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = AVATAR_SIDE }, .. } }
+                ui::end{ &ui, scope = room }
+            }
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = PIECE_GAP, .. }, .. } }
+            if look.lead is group { add_group_head{ &ui, key, label = look.label, detail = look.detail, state = look.state } }
+            let act = show_piece{ &ui, e, look, &lines, &output, shown, doc, &opened, unit, &deny, &keyed }
+            ui::end{ &ui, scope = col }
+            ui::end{ &ui, scope = row }
+            return act
+        }
+        let head = get_entry_head{ &ui, e, who = look.who, several = look.several }
+        match e.kind {
+            mode => { add_event_line{ &ui, key, icon = ui::lucide::shield, color = if e.agent != 0 { get_agent_mark{ theme = t, number = e.agent }.color } else { t.text_muted }, text = head } }
+            session_lost => { add_event_line{ &ui, key, icon = ui::lucide::refresh_cw, color = t.warning, text = head } }
+            error => { add_error_inset{ &ui, key, text = list::items{ list = e.text } } }
+            else => {
+                // A piece of no agent's (none comes so): as an agent's, across the whole row.
+                return show_piece{ &ui, e, look, &lines, &output, shown, doc, &opened, unit, &deny, &keyed }
+            }
+        }
+        return null
+    }
+
+    // An agent's piece in its group's text column (show_entry). A step: its foldout's heading where
+    // its row has it, then while the foldout is open its own row on the foldout's guide line.
+    fn show_piece { mut ui: ui::Ui, e: talk::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, mut opened: list::List(u8, heap::Heap), unit: u64, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
+        let t = ui.theme
+        let key = look.key
+        if let s = look.steps {
+            let mut act: ?EntryAct = null
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+            if s.head {
+                if add_steps_head{ &ui, steps = s, sum = look.sum, line = look.line } { act = EntryAct::fold{ start = s.start } }
+            }
+            if s.open {
+                let own = show_step{ &ui, e, look, &lines, &output, shown, doc, unit, &deny, &keyed }
+                if own != null { act = own }
+            }
+            ui::end{ &ui, scope = col }
+            return act
+        }
+        match e.kind {
+            approval => { return show_approval_card{ &ui, e, look, unit, &deny, &lines, &output, shown, doc, &keyed } }
+            tool => {
+                let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking, steps = look.steps }
+                return if flag != 0 { EntryAct::toggle{ flag } } else { null }
+            }
+            reasoning => {
+                if show_reasoning{ &ui, e, key, &lines, shown, steps = look.steps } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+                return null
+            }
+            error => {
+                add_error_inset{ &ui, key, text = list::items{ list = e.text } }
+                return null
+            }
+            else => {}
+        }
+        if let md = doc {
+            let drawn = ui_md::add_selectable_markdown{ &ui, key, part = PART_TEXT, text = list::items{ list = e.text }, version = e.version, doc = md, box = ui::Box{ width = ui::GROW, .. } }
+            if let link = drawn.link {
+                // Only a web address or a mail address is handed to the OS (its tooltip shows any).
+                if may_open_link{ url = link } {
+                    opened.len = 0
+                    for c in link { list::push{ list = &opened, item = c } iferr { break } }
+                }
+            }
+        } else {
+            ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text = list::items{ list = e.text }, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+        }
+        // Text still coming: a caret under it.
+        if look.streaming {
+            let caret = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 8.0 }, height = ui::fix{ size = t.font_size }, fill = t.text, radius = ui::round{ radius = 1.0 }, .. } }
+            ui::end{ &ui, scope = caret }
+        }
+        return null
+    }
+
+    // A step's own row (show_piece): a tool call's, thinking's or an answered approval's, on its
+    // foldout's guide line.
+    fn show_step { mut ui: ui::Ui, e: talk::Entry, look: EntryLook, mut lines: ui::TextLines, mut output: ui::TextLines, shown: u8, doc: ?*mut ui_md::Doc, unit: u64, mut deny: DenyDraft, mut keyed: KeyedCard } -> ?EntryAct {
+        let key = look.key
+        match e.kind {
+            tool => {
+                let flag = show_tool_block{ &ui, e, key, &lines, &output, shown, asking = look.asking, steps = look.steps }
+                return if flag != 0 { EntryAct::toggle{ flag } } else { null }
+            }
+            reasoning => {
+                if show_reasoning{ &ui, e, key, &lines, shown, steps = look.steps } { return EntryAct::toggle{ flag = SHOWN_OPEN } }
+                return null
+            }
+            approval => { return show_approval_card{ &ui, e, look, unit, &deny, &lines, &output, shown, doc, &keyed } }
+            else => { return null }
+        }
+    }
+
+    // An error, row `key`: its text (part PART_TEXT) in the danger colour, in a red inset.
+    fn add_error_inset { mut ui: ui::Ui, key: u64, text: []u8 } {
+        let t = ui.theme
+        let inset = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, gap = 8.0, align_y = ui::Align::start,
+            fill = ui::get_danger_surface{ theme = t }, radius = ui::round{ radius = 6.0 }, .. }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::circle_alert, size = t.font_size * 0.9, color = t.danger }
+        ui::add_selectable_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.9, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = inset }
+    }
+
+    // Your message, row `look.key`: on the right, a bubble of the info surface at most
+    // BUBBLE_MOST wide (as wide as its text where that is less), its label ("You", "You →
+    // Builder"; part PART_HEAD) small, in the info colour, over its text (part PART_TEXT, as typed, plain),
+    // under the bubble, that it waits.
+    // The start of the turn it started, just after it, leads the row ("Turn 7", the time). What
+    // was pressed.
+    fn show_message { mut ui: ui::Ui, mut app: App, e: talk::Entry, look: EntryLook, mut lines: ui::TextLines, unit: u64, room: f32 } -> ?EntryAct {
+        let t = ui.theme
+        let key = look.key
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = PIECE_GAP, .. }, .. } }
+        if let s = look.start { add_turn_head{ &ui, key, start = s, when = look.when } }
+        let head = get_entry_head{ &ui, e, who = look.who, several = look.several }
+        let text: []u8 = list::items{ list = e.text }
+        let small = t.font_size * 0.8
+        let width = get_bubble_width{ &ui, text, label = head, label_size = small, room }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let bubble = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::fix{ size = width }, padding = ui::Insets{ left = 12.0, right = 12.0, top = 8.0, bottom = 10.0 }, gap = 4.0, fill = ui::get_info_surface{ theme = t }, radius = ui::round{ radius = 10.0 }, ..
+        }, .. } }
+        ui::add_selectable_text{ &ui, key, part = PART_HEAD, text = head, style = ui::TextStyle{ color = t.info, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_selectable_long_text{ &ui, key, part = PART_TEXT, text, style = ui::TextStyle{ .. }, box = ui::Box{ width = ui::GROW, .. }, &lines, version = e.version }
+        ui::end{ &ui, scope = bubble }
+        ui::end{ &ui, scope = row }
+        let act = show_message_state{ &ui, e }
+        ui::end{ &ui, scope = col }
+        return act
+    }
+
+    // A bubble's width, in logical units: its text's widest line or its label, whichever is
+    // widest, and its padding, at most BUBBLE_MOST and `room` (the
+    // transcript's width less its padding); a text of more than 4,000 bytes is taken as wide as
+    // the most.
+    fn get_bubble_width { mut ui: ui::Ui, text: []u8, label: []u8, label_size: f32, room: f32 } -> f32 {
+        let t = ui.theme
+        let pad: f32 = 24.0
+        let scale = ui::get_scale{ ui }
+        let most = @max(@min(BUBBLE_MOST, room), 60.0)
+        let strip: f32 = 0.0
+        if text.len > 4000 { return most }
+        let size = ui::to_font_size{ ui, size = t.font_size }
+        let mut widest = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = label_size }, text = label }
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' and i + 1 < text.len { continue }
+            let end = if c == '\n' { i } else { i + 1 }
+            widest = @max(widest, ui::measure_text{ &ui, font = t.font, size, text = text[from..end] })
+            from = i + 1
+        }
+        // A pixel or two more, so a line as wide as the bubble isn't broken by rounding.
+        return @min(@max(@as(f32, widest) / scale, strip) + pad + 2.0, most)
+    }
+
+    // Under your message, on the right: that it waits for the agent.
+    fn show_message_state { mut ui: ui::Ui, e: talk::Entry } -> ?EntryAct {
+        if not e.waiting { return null }
+        let t = ui.theme
+        let lang = ui.lang
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        ui::add_spacer{ &ui }
+        ui::add_text{ &ui, text = tr::entry_waiting{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = row }
+        return null
+    }
+
+    // A turn's end, row `look.key`: under an interrupted turn's group, Continue with its agent;
+    // under a failed one's, Pick a model (where an error of the turn names a model) and Reuse the
+    // message (where your message started it). Then a divider, rules either side of small muted
+    // words: "Turn 7" and how it ended (part PART_HEAD); how long it took, its tokens and its cost
+    // (part PART_TEXT).
+    fn show_turn_end { mut ui: ui::Ui, e: talk::Entry, look: EntryLook } -> ?EntryAct {
+        let t = ui.theme
+        let lang = ui.lang
+        let key = look.key
+        let ended = e.ended ifnull { return null }
+        let mut act: ?EntryAct = null
+        let small = t.font_size * 0.8
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 10.0, .. }, .. } }
+        if has_turn_buttons{ e } {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = AVATAR_SIDE + AVATAR_GAP, .. }, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            if ended.end == agents::TurnEnd::interrupted and look.present {
+                ui::write_fmt{ &ui, text = tr::turn_continue{ lang, who = look.who, _ } }
+                let label = ui::take_text{ &ui }
+                if ui::add_button{ &ui, label, opts = ui::Opts{ id = "continue", icon = ui::lucide::play, tip = tr::turn_continue_tip{ lang }, .. } } { act = EntryAct::continue_with{ agent = e.agent } }
+            } else {
+                if look.model_error and look.present {
+                    if ui::add_button{ &ui, label = tr::turn_pick_model{ lang }, opts = ui::Opts{ id = "pick model", icon = ui::lucide::cpu, tip = tr::turn_pick_model_tip{ lang }, .. } } { act = EntryAct::pick_model{ agent = e.agent } }
+                }
+                if let m = look.message {
+                    if ui::add_button{ &ui, label = tr::turn_reuse{ lang }, opts = ui::Opts{ id = "reuse", icon = ui::lucide::corner_up_left, tip = tr::turn_reuse_tip{ lang }, .. } } { act = EntryAct::reuse{ entry = m } }
+                }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        let line_id = ui::make_id{ ui, name = "turn line" }
+        let line = ui::begin_element{ &ui, id = line_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
+        add_rule{ &ui }
+        let words = write_turn_words{ &ui, e }
+        ui::add_selectable_text{ &ui, key, part = PART_HEAD, text = words, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = "·", style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+        ui::add_selectable_text{ &ui, key, part = PART_TEXT, text = write_turn_usage{ &ui, e }, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        add_rule{ &ui }
+        ui::end{ &ui, scope = line }
+        ui::end{ &ui, scope = col }
+        return act
+    }
+
+    // A rule across the rest of its row: a line of the border's colour, the border's width high.
+    fn add_rule { mut ui: ui::Ui } {
+        let t = ui.theme
+        let r = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.border_width }, fill = t.border, .. } }
+        ui::end{ &ui, scope = r }
+    }
+
+    // A small square button of an icon alone, 22 units, flat until hovered, a tab stop, with `tip`
+    // its tooltip and its label to the accessibility tree. Whether it was clicked (or Enter and
+    // Space while it has the focus).
+    fn add_small_icon_button { mut ui: ui::Ui, name: []u8, icon: ui::Icon, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = 22.0 }, height = ui::fix{ size = 22.0 }, align_x = ui::Align::center, align_y = ui::Align::center, fill, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::add_icon{ &ui, icon, size = t.font_size * 0.9, color = if it.hovered { t.text } else { t.text_muted } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 4.0 } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    // A mode's name, and what it asks before, in the frame's text.
+    fn write_mode_text { mut ui: ui::Ui, mode: agents::Mode } -> []u8 {
+        let lang = ui.lang
+        let name = get_mode_name{ &ui, mode }
+        let tip = get_mode_tip{ &ui, mode }
+        ui::write_fmt{ &ui, text = tr::entry_mode_text{ lang, name, tip, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A mode's name, and what it asks before, in the frame's text.
+    fn get_mode_name { mut ui: ui::Ui, mode: agents::Mode } -> []u8 {
+        ui::write_fmt{ &ui, text = tr::mode_name{ lang = ui.lang, mode = get_mode_key{ mode }, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    fn get_mode_tip { mut ui: ui::Ui, mode: agents::Mode } -> []u8 {
+        ui::write_fmt{ &ui, text = tr::mode_tip{ lang = ui.lang, mode = get_mode_key{ mode }, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A mode as the strings select on it.
+    fn get_mode_key { mode: agents::Mode } -> []u8 {
+        return match mode { ask => "ask", auto_edit => "auto_edit", full => "full", plan => "plan", unknown => "other" }
+    }
+    // `unit`'s transcript view, made the first time.
+    fn find_view { mut app: App, unit: u64 } -> ?*mut TranscriptView from app {
+        for &v in list::items{ list = app.views } { if v.unit == unit { return &v } }
+        let made = TranscriptView{
+            unit, rows = ui::make_row_cache{ heap = app.heap, guess = 60.0, follow = true }, from = 0,
+            texts = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap }, select = ui::make_text_selection{},
+            keys = list::new(u64){ realloc = heap::alloc, heap = app.heap },
+            docs = list::new(ui_md::Doc){ realloc = heap::alloc, heap = app.heap }, doc_of = list::new(u32){ realloc = heap::alloc, heap = app.heap },
+            outputs = list::new(ui::TextLines){ realloc = heap::alloc, heap = app.heap }, shown = list::new(u8){ realloc = heap::alloc, heap = app.heap }, toggle = null,
+            queued = list::new(u32){ realloc = heap::alloc, heap = app.heap },
+            run_of = list::new(u32){ realloc = heap::alloc, heap = app.heap }, runs = list::new(Run){ realloc = heap::alloc, heap = app.heap },
+            tally = map::make(u64, u32){ realloc = heap::alloc, heap = app.heap }, ..
+        }
+        list::push{ list = &app.views, item = made } iferr { return null }
+        let items = list::items{ list = app.views }
+        return &items[items.len - 1]
+    }
+
+    // The view follows the entries: a line cache and a look for each entry; when the entries
+    // changed (`fresh`), its runs and rows made again (index_view).
+    fn follow_entries { mut view: TranscriptView, heap: *mut heap::Heap, entries: []talk::Entry, fresh: bool } -> ! {
+        while view.texts.len < entries.len { try list::push{ list = &view.texts, item = ui::make_text_lines{ heap } } }
+        while view.outputs.len < entries.len { try list::push{ list = &view.outputs, item = ui::make_text_lines{ heap } } }
+        while view.shown.len < entries.len { try list::push{ list = &view.shown, item = 0 } }
+        if fresh { try index_view{ &view, entries } }
+    }
+
+    // The view's runs of steps (index_steps) and its rows made again as the entries and the
+    // foldouts are now: its rows' keys every entry's that has a row (a folded run's first alone),
+    // the rows loaded the last FIRST_ENTRIES when it has none, else from the row that holds entry
+    // `from` (a folded run's, where it holds it) on, kept by key (ui::sync_rows), each row's
+    // version told. Linear in the entries, done only when they or a foldout change.
+    fn index_view { mut view: TranscriptView, entries: []talk::Entry } -> ! {
+        try index_steps{ entries, shown = list::items{ list = view.shown }, of = &view.run_of, runs = &view.runs, tally = &view.tally }
+        list::clear{ list = &view.keys }
+        let of = list::items{ list = view.run_of }
+        let runs = list::items{ list = view.runs }
+        try list::reserve{ list = &view.keys, extra = entries.len }
+        for k in 0..entries.len {
+            let r = of[k]
+            if r == NO_RUN or runs[r].open or runs[r].start == k { try list::push{ list = &view.keys, item = @as(u64, k) } }
+        }
+        let keys = list::items{ list = view.keys }
+        if keys.len == 0 {
+            view.first = 0
+            view.from = 0
+            try ui::sync_rows{ rows = &view.rows, keys }
+            return
+        }
+        if ui::count_rows{ rows = view.rows } == 0 {
+            view.first = if keys.len > FIRST_ENTRIES { keys.len - FIRST_ENTRIES } else { 0 }
+        } else {
+            view.first = find_item{ keys, entry = view.from }
+        }
+        view.from = @as(usize, keys[view.first])
+        try ui::sync_rows{ rows = &view.rows, keys = keys[view.first..] }
+        let index = get_step_index{ view = view }
+        let versions = list::items{ list = view.rows.versions }
+        for i in 0..versions.len {
+            let version = get_row_version{ entries, index, at = @as(usize, keys[view.first + i]), first = view.from }
+            if versions[i] != version { ui::touch_row{ rows = &view.rows, index = @as(u32, i), version } }
+        }
+    }
+
+    // The view's runs of steps, as transcript.ctx reads them.
+    fn get_step_index { view: TranscriptView } -> StepIndex {
+        return StepIndex{ of = list::items{ list = view.run_of }, runs = list::items{ list = view.runs } }
+    }
+
+    // The place in `keys` (rows' entries, in order) of the row that holds entry `entry`: the last
+    // whose entry is at or before it (a folded run's row holds its run's every entry).
+    fn find_item { keys: []u64, entry: usize } -> usize {
+        let mut lo: usize = 0
+        let mut hi = keys.len
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2
+            if keys[mid] <= @as(u64, entry) { lo = mid } else { hi = mid }
+        }
+        return lo
+    }
+
+    // The row of the loaded rows that holds entry `entry` (find_item); null where it isn't loaded.
+    fn find_entry_row { view: TranscriptView, entry: usize } -> ?u32 {
+        let keys = list::items{ list = view.keys }
+        if keys.len == 0 { return null }
+        let at = find_item{ keys, entry }
+        if at < view.first or keys[at] > @as(u64, entry) { return null }
+        return @as(u32, at - view.first)
+    }
+
+    // Before a foldout heading is drawn on row `row` (its entry), its run `steps`: the heading
+    // that had the keyboard focus, drawn on another row now (its run joined to the one before it,
+    // older rows loaded above it), takes the focus here, given before its press so the focus
+    // never lapses. Whether it moved.
+    fn move_steps_focus { mut ui: ui::Ui, mut view: TranscriptView, steps: Steps, row: usize } -> bool {
+        let f = view.steps_focus ifnull { return false }
+        if f.row == row or f.entry < steps.start or f.entry >= steps.end { return false }
+        ui::set_focus{ &ui, id = ui::make_id{ ui, name = "steps" } }
+        ui::set_focus_visible{ &ui, visible = true }
+        view.steps_focus = StepsFocus{ entry = steps.start, row }
+        return true
+    }
+
+    // After a foldout heading is drawn on row `row`: whether it has the focus, kept (move_steps_focus
+    // reads it), or let go once it lost it (`moved`: given this frame, not lost).
+    fn keep_steps_focus { ui: ui::Ui, mut view: TranscriptView, steps: Steps, row: usize, moved: bool } {
+        let focused = ui::is_focused{ ui, id = ui::make_id{ ui, name = "steps" } }
+        if focused {
+            view.steps_focus = StepsFocus{ entry = steps.start, row }
+            return
+        }
+        if moved { return }
+        if let f = view.steps_focus { if f.row == row { view.steps_focus = null } }
+    }
+
+    // What waits in the transcript (the approvals, your messages: `waiting`, `queued`), looked for
+    // again only when its entries changed since the view last looked (Transcript.changes, their
+    // number).
+    fn refresh_view { mut view: TranscriptView, entries: []talk::Entry, changes: u64 } {
+        if view.scanned_ok and view.scanned == changes and view.scanned_len == entries.len { return }
+        view.waiting = find_waiting{ entries }
+        list::clear{ list = &view.queued }
+        for e at k in entries {
+            if e.kind != talk::Kind::you or not e.waiting { continue }
+            list::push{ list = &view.queued, item = @as(u32, k) } iferr { return }
+        }
+        view.scanned = changes
+        view.scanned_len = entries.len
+        view.scanned_ok = true
+    }
+
+    // ENTRIES_STEP older rows above the first loaded (fewer at the first), their keys `keys`'.
+    // A foldout's heading may move up from the row that had it: the rows looked at again next.
+    fn add_older_entries { mut view: TranscriptView } -> ! {
+        let k = @min(ENTRIES_STEP, view.first)
+        if k == 0 { return }
+        let keys = list::items{ list = view.keys }
+        try ui::insert_rows{ rows = &view.rows, at = 0, keys = keys[view.first - k..view.first] }
+        view.first = view.first - k
+        view.from = @as(usize, keys[view.first])
+        view.rows_ok = false
+    }
+}

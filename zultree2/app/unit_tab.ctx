@@ -1,5 +1,7 @@
-// A unit's tab (zultree2/PLAN.md, milestone 1, step 5), a column READING_MOST wide at most in the
-// middle of the tab, as zultree's transcript is, scrolling when it is taller than the tab:
+// A unit's tab (zultree2/PLAN.md, milestone 1, step 5; milestone 3, step 2): its head, a column
+// READING_MOST wide at most in the middle of the tab, as zultree's transcript is; under it the
+// unit's agent's transcript filling the rest of the tab (transcript.ctx) and its composer at the
+// bottom (composer.ctx), or for a unit with no agent Start agent (start_agent.ctx). The head:
 //
 //  - Its head: its mark (an open circle, or a tick when it is done), its title, bold a size up, and
 //    its state in a chip ("Open", or "Done" in the success colour); then Mark done (Mark open when
@@ -12,13 +14,16 @@
 //    "Parked" (its changes kept at its hidden ref, named) or "No worktree": an open one has Get
 //    worktree, Open folder and Open terminal (the last two ask to get one first, pool.ctx); a done
 //    one says that its branch stays.
-//  - Its description in the multi-line editor, its text a `ui::TextEdit` on the app's heap (one
+//  - Its description, a section that folds (open at first while the unit has no agent, folded
+//    once it has one; a click on its heading, or Enter and Space, opens and closes it): the
+//    multi-line editor, its text a `ui::TextEdit` on the app's heap (one
 //    for each unit whose tab is open, made from the store's text the first time the tab draws).
 //    The rule for saving: the description is written to the store when its editor loses the
 //    focus, and only when it was changed. Its tab hidden behind another or closed, and the app
 //    quitting, count as losing it (sweep_descriptions, save_descriptions).
-//  - Its children, each a row of its mark and title (and for a parent its own children done,
-//    "2/4"), which opens its tab; above them "N of M done", Hide done (the unit's switch, as in
+//  - Its children, a section that folds as the description does, each a row of its mark and
+//    title (and for a parent its own children done, "2/4"), which opens its tab; in its heading
+//    "N of M done", Hide done (the unit's switch, as in
 //    Units: its done children left out, but not one with an open unit under it) and New child
 //    unit…. The children it leaves out are one line after the rest, "2 done hidden", which turns
 //    the switch off.
@@ -103,26 +108,78 @@ namespace zultree2 {
 
     // ---- the tab
 
+    // Whether a unit's description and children sections are open, as they were opened or folded
+    // (0: as the unit's state has them, above; 1 open; 2 folded).
+    struct UnitFolds { unit: u64, description: u8 = 0, children: u8 = 0 }
+
+    fn find_unit_folds { mut app: App, unit: u64 } -> ?*mut UnitFolds from app {
+        for &f in list::items{ list = app.unit_folds } { if f.unit == unit { return &f } }
+        list::push{ list = &app.unit_folds, item = UnitFolds{ unit, .. } } iferr { return null }
+        let items = list::items{ list = app.unit_folds }
+        return &items[items.len - 1]
+    }
+
+    fn is_fold_open { fold: u8, agent: bool } -> bool { return if fold == 0 { not agent } else { fold == 1 } }
+
     fn show_unit_tab { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
         let t = ui.theme
         let lang = ui.lang
-        let scroll = ui::begin_scroll{ &ui, id = "unit tab", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, tab_stop = false, .. } }
-        let outer = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_x = ui::Align::center, .. } }
-        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, padding = ui::Insets{ left = 20.0, right = 20.0, top = 16.0, bottom = 20.0 }, gap = 10.0, .. }, .. } }
         let found = store::find_unit{ store = app.store, unit }
-        if let u = found {
-            show_unit_head{ &ui, &fs, &app, u }
-            show_unit_facts{ &ui, &app, u }
-            show_unit_worktree{ &ui, &fs, &app, u }
-            add_section_label{ &ui, text = tr::unit_description{ lang } }
-            show_description{ &ui, &fs, &app, unit }
-            show_unit_children{ &ui, &fs, &app, unit }
-        } else {
-            ui::add_text{ &ui, text = tr::unit_gone{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        let pane = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        let agent = has_agent{ app, unit }
+        {
+            let outer = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_x = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = if agent { t.border_width } else { 0.0 }, .. }, .. } }
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, padding = ui::Insets{ left = 20.0, right = 20.0, top = 14.0, bottom = 10.0 }, gap = 8.0, .. }, .. } }
+            if let u = found {
+                show_unit_head{ &ui, &fs, &app, u }
+                show_unit_facts{ &ui, &app, u }
+                show_unit_worktree{ &ui, &fs, &app, u }
+                let folds = find_unit_folds{ &app, unit }
+                let desc_open = if let f = folds { is_fold_open{ fold = f.description, agent } } else { true }
+                if add_fold_head{ &ui, name = "description fold", label = tr::unit_description{ lang }, open = desc_open } {
+                    if let f = folds { f.description = if desc_open { 2 } else { 1 } }
+                    app.changes = app.changes + 1
+                }
+                if desc_open { show_description{ &ui, &fs, &app, unit, lines = if agent { 3 } else { 4 } } }
+                let kids_open = if let f = find_unit_folds{ &app, unit } { is_fold_open{ fold = f.children, agent } } else { true }
+                show_unit_children{ &ui, &fs, &app, unit, open = kids_open }
+            } else {
+                ui::add_text{ &ui, text = tr::unit_gone{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            }
+            ui::end{ &ui, scope = col }
+            ui::end{ &ui, scope = outer }
         }
-        ui::end{ &ui, scope = col }
-        ui::end{ &ui, scope = outer }
-        ui::end{ &ui, scope = scroll }
+        if found != null {
+            if agent {
+                show_transcript{ &ui, &app, unit }
+                if let act = app.entry_act {
+                    app.entry_act = null
+                    take_entry_act{ &fs, &app, unit, act, lang }
+                }
+                show_composer{ &ui, &fs, &app, unit }
+            } else {
+                show_start_agent{ &ui, &fs, &app, unit }
+            }
+        }
+        ui::end{ &ui, scope = pane }
+    }
+
+    // A section's heading that folds it: a chevron and `label`, small and muted, and what follows
+    // in the row the caller adds (none here); a click, or Enter and Space, asks to open or close
+    // it. Whether it was asked.
+    fn add_fold_head { mut ui: ui::Ui, name: []u8, label: []u8, open: bool } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            padding = ui::Insets{ left = 2.0, right = 6.0, top = 2.0, bottom = 2.0 }, gap = 4.0, align_y = ui::Align::center, fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        add_chevron{ &ui, folded = not open }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::tree_node, label, value = if open { 1.0 } else { 0.0 }, flags = if open { ui::NODE_OPEN } else { 0 } }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
     }
 
     // A section's label: small and muted, with room above it.
@@ -306,11 +363,11 @@ namespace zultree2 {
     }
 
     // The description's editor; written when it loses the focus (above).
-    fn show_description { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
+    fn show_description { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64, lines: u32 } {
         let lang = ui.lang
         let at = find_desc_edit{ &app, unit } ifnull { return }
         let e = list::at{ list = app.edits, i = at }
-        let r = ui::add_text_editor{ &ui, label = "description", edit = &e.edit, rules = ui::EditorRules{ hint = tr::unit_description_hint{ lang }, min_lines = 4, max_lines = 18, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        let r = ui::add_text_editor{ &ui, label = "description", edit = &e.edit, rules = ui::EditorRules{ hint = tr::unit_description_hint{ lang }, min_lines = lines, max_lines = lines * 3, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
         e.drawn = true
         if r.changed { e.dirty = true }
         let lost = e.focused and not r.focused
@@ -320,14 +377,17 @@ namespace zultree2 {
 
     // The children: their count done, Hide done, New child unit…, and a row each but those the
     // switch leaves out, then the line of those.
-    fn show_unit_children { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
+    fn show_unit_children { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64, open: bool } {
         let t = ui.theme
         let lang = ui.lang
         let u = store::find_unit{ store = app.store, unit } ifnull { return }
         let counts = store::count_children{ store = app.store, unit }
         {
-            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, padding = ui::Insets{ top = 8.0, .. }, align_y = ui::Align::center, .. }, .. } }
-            ui::add_text{ &ui, text = tr::unit_children{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            if add_fold_head{ &ui, name = "children fold", label = tr::unit_children{ lang }, open } {
+                if let f = find_unit_folds{ &app, unit } { f.children = if open { 2 } else { 1 } }
+                app.changes = app.changes + 1
+            }
             if counts.children > 0 {
                 ui::write_fmt{ &ui, text = tr::unit_children_count{ lang, done = @as(i64, counts.done), count = @as(i64, counts.children), _ } }
                 let said = ui::take_text{ &ui }
@@ -342,6 +402,7 @@ namespace zultree2 {
             if ui::add_button{ &ui, label = tr::unit_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = unit } }
             ui::end{ &ui, scope = head }
         }
+        if not open { return }
         if counts.children == 0 {
             ui::add_text{ &ui, text = tr::unit_no_children{ lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
             return

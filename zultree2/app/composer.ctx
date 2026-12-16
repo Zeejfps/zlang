@@ -1,0 +1,389 @@
+// A unit's composer (zultree/DESIGN.md §6.3, copied from zultree/desktop/composer.ctx for one agent
+// of one unit), at the bottom of its tab: a frame of three rows, as high in every state, as wide
+// as the transcript's reading column at most (READING_MOST), under it in the middle.
+//
+//  - The top row: the agent ("● Claude", its dot in its colour), and on the right its model, effort
+//    and mode (each a menu; the model's is the model picker's list, model_picker.ctx, its Other…
+//    a dialog for any model by its name). While its turn runs, "● running turn
+//    10" and Stop before them. A change of model or effort is the agent's from its next process
+//    (unit_agents.ctx: an agent idle with a process is closed for it); they can't change while a
+//    turn runs. A mode applies at once (Codex's from its next turn).
+//  - The middle: a multi-line editor of the unit's own draft (drafts.ctx), four lines, scrolled
+//    past them: Enter sends it, Shift+Enter starts a new line. Up on its first line recalls your
+//    earlier prompts in this unit, newest first, and Down on its last goes back toward the draft
+//    you had.
+//  - The status row: that Enter queues while the turn runs, or that the agent has no process and
+//    the next message starts one (resuming its session); on the right Close agent (an icon: its
+//    process ends, the transcript stays) and Send, which says Queue while the turn runs (the
+//    message then waits for its next turn).
+
+use std::{Fs, heap, list}
+
+namespace zultree2 {
+    // How many lines the composer's editor shows; more scroll.
+    const COMPOSER_LINES: u32 = 4
+
+    // The composer of `unit`'s agent (above).
+    fn show_composer { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let foot = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 12.0 }, gap = 0.0,
+            align_x = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
+        let draft = find_draft{ &fs, &app, unit } ifnull {
+            ui::end{ &ui, scope = foot }
+            return
+        }
+        let a = find_unit_agent{ app = &app, unit } ifnull {
+            ui::end{ &ui, scope = foot }
+            return
+        }
+        let kind = a.kind
+        let live = a.live
+        let mode = a.mode
+        let state = get_agent_state{ app, unit }
+        let running = state == talk::State::working or state == talk::State::needs_you
+        let turn = talk::find_running_turn{ entries = a.tr.entries }
+        let who = write_agent_label{ &ui, kind }
+        let frame = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, padding = ui::Insets{ left = 10.0, right = 10.0, top = 8.0, bottom = 8.0 }, gap = 6.0, fill = t.surface,
+            border = ui::color_sides{ color = ui::get_border_strong{ theme = t } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 8.0 }, ..
+        }, .. } }
+        // The top row.
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ id = "composer top", box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            add_agent_chip{ &ui, who }
+            ui::add_spacer{ &ui }
+            if running {
+                add_dot{ &ui, color = t.info }
+                ui::write_fmt{ &ui, text = tr::composer_running{ lang, turn = @as(i64, turn), _ } }
+                let said = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+                ui::write_fmt{ &ui, text = tr::composer_stop_tip{ lang, who, _ } }
+                let tip = ui::take_text{ &ui }
+                if add_stop_button{ &ui, name = "stop", label = tr::composer_stop{ lang }, tip } { stop_agent{ &app, unit } }
+            }
+            show_model_picker{ &ui, &fs, &app, unit, running }
+            show_effort_picker{ &ui, &fs, &app, unit, running }
+            show_mode_picker{ &ui, &fs, &app, unit, mode, codex = kind == agents::Kind::codex }
+            ui::end{ &ui, scope = row }
+        }
+        let editor = ui::make_id{ ui, name = "message" }
+        if app.composer_focus == unit {
+            app.composer_focus = 0
+            ui::set_focus{ &ui, id = editor }
+            ui::set_focus_visible{ &ui, visible = true }
+        }
+        ui::write_fmt{ &ui, text = tr::composer_hint{ lang, who, _ } }
+        let hint = ui::take_text{ &ui }
+        let rules = ui::EditorRules{ hint, min_lines = COMPOSER_LINES, max_lines = COMPOSER_LINES, enter = ui::EnterKey::submit, tab = ui::TabKey::focus, .. }
+        let before = draft.edit.version
+        let e = ui::add_text_editor{ &ui, label = "message", edit = &draft.edit, rules, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, tip = tr::composer_tooltip{ lang }, .. } }
+        if draft.edit.version != before {
+            draft.dirty = true
+            draft.changed = app.now
+        }
+        // Up on the first line, Down on the last: your earlier prompts.
+        if draft.recall > 0 and draft.edit.version != draft.recall_version { draft.recall = 0 }
+        if e.up_at_top { recall_prompt{ &app, draft, unit, older = true } }
+        if e.down_at_end and draft.recall > 0 { recall_prompt{ &app, draft, unit, older = false } }
+        // The status row.
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            if a.log_failed {
+                add_status_text{ &ui, name = "log failed", text = tr::composer_log_failed{ lang }, color = t.danger, tip = tr::composer_log_failed_tip{ lang } }
+            } else if running {
+                add_status_text{ &ui, name = "queue hint", text = tr::composer_queue_hint{ lang }, color = t.text_muted, tip = "" }
+            } else if not live {
+                add_status_text{ &ui, name = "resume hint", text = tr::composer_resume_hint{ lang }, color = t.text_muted, tip = "" }
+            }
+            ui::add_spacer{ &ui }
+            if add_quiet_button{ &ui, name = "close agent", label = "", icon = ui::lucide::power, tip = tr::composer_close_tip{ lang }, enabled = live } { close_agent{ &app, unit } }
+            let text = trim{ text = ui::get_edit_text{ edit = draft.edit } }
+            let empty = text.len == 0
+            ui::write_fmt{ &ui, text = tr::composer_queue_tooltip{ lang, who, _ } }
+            let queue_tip = ui::take_text{ &ui }
+            let label = if running { tr::composer_queue{ lang } } else { tr::composer_send{ lang } }
+            let send = ui::add_button{ &ui, label, opts = ui::Opts{ id = "send", icon = if running { ui::lucide::list_plus } else { ui::lucide::send_horizontal }, enabled = not empty, tip = if running { queue_tip } else { "" }, .. } }
+            ui::end{ &ui, scope = row }
+            if (e.submitted or send) and not empty {
+                if send_to_agent{ &fs, &app, lang, unit, text } {
+                    ui::set_edit_text{ edit = &draft.edit, text = "" } iferr {}
+                    draft.recall = 0
+                    draft.dirty = true
+                    draft.changed = app.now
+                }
+            }
+        }
+        ui::end{ &ui, scope = frame }
+        ui::end{ &ui, scope = foot }
+    }
+
+    // The agent the message goes to, "● Claude": its dot and its name in its colour, on its mark's
+    // fill.
+    fn add_agent_chip { mut ui: ui::Ui, who: []u8 } {
+        let t = ui.theme
+        let mark = get_agent_mark{ theme = t, number = 1 }
+        let b = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 8.0, right = 10.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill = ui::get_mark_fill{ theme = t, mark }, border = ui::color_sides{ color = ui::get_mark_border{ theme = t, mark } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        add_dot{ &ui, color = mark.color }
+        ui::add_text{ &ui, text = who, style = ui::TextStyle{ color = get_agent_color{ theme = t, number = 1 }, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = 160.0, .. }, .. } }
+        ui::end{ &ui, scope = b }
+    }
+
+    // A short text of the status row, `name` its tooltip's anchor: `text` in `color`, cut with dots
+    // where the row is short, with `tip` (none when empty).
+    fn add_status_text { mut ui: ui::Ui, name: []u8, text: []u8, color: ui::Color, tip: []u8 } {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::label, label = name, value = 0.0, flags = 0 }
+        if tip.len > 0 {
+            _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+            ui::add_tooltip{ &ui, anchor = id, text = tip }
+        }
+    }
+
+    // A flat button of the composer's top row, an icon and a short label (none: the icon alone),
+    // `tip` its tooltip and its name to the accessibility tree. Whether it was clicked (or Enter and Space).
+    fn add_quiet_button { mut ui: ui::Ui, name: []u8, label: []u8, icon: ui::Icon, tip: []u8, enabled: bool } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let fill: ?ui::Color = if enabled and it.hovered { ui::get_control_hovered{ theme = t } } else { null }
+        let color = if enabled { t.text_muted } else { t.text_disabled }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 6.0, right = 8.0, .. }, gap = 4.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, ..
+        } }
+        ui::add_icon{ &ui, icon, size = ui::get_mark_size{ theme = t }, color }
+        if label.len > 0 { ui::add_text{ &ui, text = label, style = ui::TextStyle{ color, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    // Stop: a button outlined in the danger colour, its label in it, `name` its id. Whether it was
+    // clicked.
+    fn add_stop_button { mut ui: ui::Ui, name: []u8, label: []u8, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill: ?ui::Color = if it.hovered { ui::get_danger_surface{ theme = t } } else { null }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 4.0, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = t.danger }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        ui::add_icon{ &ui, icon = ui::lucide::square, size = t.font_size * 0.7, color = t.danger }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.danger, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    // A menu's button of the composer's top row: `label` (cut with dots past `most` units) and a
+    // chevron, outlined, `tip` its tooltip. Whether it was clicked (or Enter and Space).
+    fn add_menu_button { mut ui: ui::Ui, name: []u8, label: []u8, icon: ?ui::Icon, tip: []u8, enabled: bool, most: f32 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let fill = if enabled and it.hovered { ui::get_control_hovered{ theme = t } } else { t.surface }
+        let color = if enabled { t.text } else { t.text_disabled }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 8.0, right = 6.0, .. }, gap = 4.0, align_y = ui::Align::center,
+            fill, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size * 0.85, color = t.text_muted } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = most, .. }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::chevron_down, size = t.font_size * 0.8, color = t.text_muted }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::combo, label = name, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    // ---- the model, the effort and the mode
+
+    // The agent's model: a menu of the model picker's items (the one it has checked) and Other…;
+    // opened by a failed turn's Pick a model too (`app.model_menu`). Not while a turn runs.
+    fn show_model_picker { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64, running: bool } {
+        let lang = ui.lang
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        let model: []u8 = list::items{ list = a.model }
+        let kind = a.kind
+        let label = if model.len > 0 { model } else { tr::composer_model_own{ lang } }
+        let mut open = add_menu_button{ &ui, name = "model", label, icon = ui::lucide::cpu, tip = if running { tr::composer_setting_running{ lang } } else { tr::composer_model_tooltip{ lang } }, enabled = not running, most = 140.0 }
+        if app.model_menu == unit {
+            app.model_menu = 0
+            open = not running
+        }
+        ui::write_fmt{ &ui, text = @fmt("model {}", unit) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "model" }, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            let mut items = make_model_items{ heap = app.heap }
+            defer free_model_items{ &items }
+            list_model_items{ &ui, app = &app, kind, model, into = &items } iferr {}
+            let mut chosen: ?usize = null
+            for i in 0..count_model_items{ items } {
+                let m = get_model_id{ items, i }
+                let check: ?ui::Icon = if m == model { ui::lucide::check } else { null }
+                let scope = ui::push_key{ &ui, key = @as(u64, i) }
+                if ui::add_menu_item{ &ui, label = get_model_label{ items, i }, opts = ui::Opts{ id = "model item", icon = check, .. } } { chosen = i }
+                ui::end{ &ui, scope }
+            }
+            ui::add_menu_separator{ &ui }
+            if ui::add_menu_item{ &ui, label = tr::model_other{ lang }, opts = ui::Opts{ id = "other model", icon = ui::lucide::pencil, .. } } { open_model_dialog{ &app, unit, model } }
+            if let i = chosen {
+                let m = get_model_id{ items, i }
+                if m != model {
+                    let mut kept: [SETTING_MOST]u8
+                    let n = @min(m.len, kept.len)
+                    for c at k in m[..n] { kept[k] = c }
+                    set_agent_setting{ &fs, &app, lang, unit, model = kept[..n], effort = null }
+                }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The agent's effort: the program's own, then those its model takes. Not while a turn runs.
+    fn show_effort_picker { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64, running: bool } {
+        let lang = ui.lang
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        let effort: []u8 = list::items{ list = a.effort }
+        let kind = a.kind
+        let model: []u8 = list::items{ list = a.model }
+        let label = if effort.len > 0 { effort } else { tr::composer_effort_own{ lang } }
+        let open = add_menu_button{ &ui, name = "effort", label, icon = ui::lucide::gauge, tip = if running { tr::composer_setting_running{ lang } } else { tr::composer_effort_tooltip{ lang } }, enabled = not running, most = 120.0 }
+        ui::write_fmt{ &ui, text = @fmt("effort {}", unit) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "effort" }, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &efforts }
+            let mut keep = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &keep }
+            list_efforts{ app = &app, kind, model, into = &efforts, &keep } iferr {}
+            let mut chosen: ?usize = null
+            let mut own = false
+            if ui::add_menu_item{ &ui, label = tr::composer_effort_own{ lang }, opts = ui::Opts{ id = "own effort", icon = if effort.len == 0 { ui::lucide::check } else { null }, .. } } { own = true }
+            for e at i in list::items{ list = efforts } {
+                let scope = ui::push_key{ &ui, key = @as(u64, i) }
+                if ui::add_menu_item{ &ui, label = e, opts = ui::Opts{ icon = if e == effort { ui::lucide::check } else { null }, .. } } { chosen = i }
+                ui::end{ &ui, scope }
+            }
+            let mut kept: [SETTING_MOST]u8
+            let mut n: usize = 0
+            let mut pick = own and effort.len > 0
+            if let i = chosen {
+                let e = list::items{ list = efforts }[i]
+                if e != effort {
+                    n = @min(e.len, kept.len)
+                    for c at k in e[..n] { kept[k] = c }
+                    pick = true
+                }
+            }
+            if pick { set_agent_setting{ &fs, &app, lang, unit, model = null, effort = kept[..n] } }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // The agent's mode (zultree/DESIGN.md §4.9): one picked applies at once, Codex's (`codex`)
+    // from its next turn.
+    fn show_mode_picker { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64, mode: agents::Mode, codex: bool } {
+        let lang = ui.lang
+        let open = add_menu_button{ &ui, name = "mode", label = get_mode_name{ &ui, mode }, icon = ui::lucide::shield, tip = tr::composer_mode_tooltip{ lang }, enabled = true, most = 120.0 }
+        ui::write_fmt{ &ui, text = @fmt("mode {}", unit) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_button_menu{ &ui, id = popup, anchor = ui::make_id{ ui, name = "mode" }, open, opts = ui::Opts{ .. } }
+        if menu.open {
+            if let m = add_mode_items{ &ui, now = mode } { set_agent_mode{ &fs, &app, unit, mode = m } }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // ---- Up recalls
+
+    // Your prompts in the unit, newest first: the `k`th (from 1); null past the oldest.
+    fn find_prompt { app: *App, unit: u64, k: usize } -> ?[]u8 from app {
+        let a = find_unit_agent{ app, unit } ifnull { return null }
+        let entries = list::items{ list = a.tr.entries }
+        let mut seen: usize = 0
+        let mut i = entries.len
+        while i > 0 {
+            i = i - 1
+            if entries[i].kind != talk::Kind::you { continue }
+            seen = seen + 1
+            if seen == k { return list::items{ list = entries[i].text } }
+        }
+        return null
+    }
+
+    // The draft's text an earlier prompt (`older`) or a later one, back to what the draft had
+    // before the first recall.
+    fn recall_prompt { mut app: App, mut draft: Draft, unit: u64, older: bool } {
+        let k = if older { draft.recall + 1 } else { draft.recall - 1 }
+        if k == 0 {
+            ui::set_edit_text{ edit = &draft.edit, text = list::items{ list = draft.kept } } iferr { return }
+            draft.recall = 0
+            return
+        }
+        let text = find_prompt{ app = &app, unit, k } ifnull { return }
+        if draft.recall == 0 {
+            list::clear{ list = &draft.kept }
+            for c in ui::get_edit_text{ edit = draft.edit } { list::push{ list = &draft.kept, item = c } iferr { return } }
+        }
+        ui::set_edit_text{ edit = &draft.edit, text } iferr { return }
+        draft.recall = k
+        draft.recall_version = draft.edit.version
+    }
+
+    // ---- Other model…
+
+    fn open_model_dialog { mut app: App, unit: u64, model: []u8 } {
+        begin_dialog_of{ &app, kind = DialogKind::agent_model }
+        app.dialog.unit = unit
+        fill_first{ d = &app.dialog, text = model }
+    }
+
+    // A model by its name, any the agent takes: a field, the status line (what is wrong with it,
+    // else a hint), Cancel and Set (an empty name is the program's own).
+    fn show_model_dialog { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::model_title{ lang }, open = &app.dialog.open, opts = ui::Opts{ id = "model dialog", box = get_dialog_box{ width = 440.0 }, .. } }
+        if d.open {
+            ui::add_text{ &ui, text = tr::model_text{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            let mut field = ui::TextBuf{ bytes = app.dialog.first[..SETTING_MOST], len = @min(app.dialog.first_len, SETTING_MOST) }
+            if app.dialog.focus {
+                ui::set_focus{ &ui, id = ui::make_id{ ui, name = "model name" } }
+                app.dialog.focus = false
+            }
+            let entered = ui::add_text_field{ &ui, label = "model name", text = &field, rules = ui::TextRules{ hint = tr::model_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.dialog.first_len = field.len
+            let name = trim{ text = app.dialog.first[..app.dialog.first_len] }
+            let good = is_setting_text{ text = name }
+            add_form_status{ &ui, id = "model status", text = if good { tr::model_hint{ lang } } else { tr::model_bad{ lang } }, tone = if good { Tone::hint } else { Tone::bad }, lines = 2 }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, enabled = true } { app.dialog.open = false }
+            let set = add_go_button{ &ui, label = tr::button_set{ lang }, id = "set model", enabled = good }
+            ui::end{ &ui, scope = buttons }
+            if (set or entered) and good {
+                let mut kept: [SETTING_MOST]u8
+                let n = name.len
+                for c at k in name { kept[k] = c }
+                app.dialog.open = false
+                set_agent_setting{ &fs, &app, lang, unit = app.dialog.unit, model = kept[..n], effort = null }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+}

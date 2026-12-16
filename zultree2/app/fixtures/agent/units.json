@@ -1,0 +1,7 @@
+{"version":3,"next_repo":2,"next_unit":4,
+ "repos":[
+  {"id":1,"name":"shop","path":"G:/Dev/zlang/ui/out/zultree2-m3/shop","done_rule":"","active":1765896400,"ready":0,"most":4}],
+ "units":[
+  {"id":1,"repo":1,"title":"Checkout: retry failed payments","description":"Retry a declined card once before saying it failed.","base_branch":"main","branch":"unit/checkout-retry","worktree":"G:/Dev/zlang/ui/out/zultree2-m3/shop.units/checkout-retry","used":1765850000,"done":false,"created":1765800000},
+  {"id":2,"repo":1,"title":"Search: typo tolerance","description":"Match product names with one letter wrong.","base_branch":"main","branch":"unit/search-typo","worktree":"G:/Dev/zlang/ui/out/zultree2-m3/shop.units/search-typo","done":false,"created":1765700000},
+  {"id":3,"repo":1,"title":"Gift cards","description":"Pay with a gift card's code.","base_branch":"main","done":false,"created":1765500000}]}

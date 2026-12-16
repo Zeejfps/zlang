@@ -73,6 +73,8 @@ namespace zultree2 {
             say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
             return false
         }
+        // Its units' agents (closed already, open_remove_repo) and their folders gone.
+        forget_unit_agents{ &fs, &app }
         app.changes = app.changes + 1
         return true
     }
@@ -128,6 +130,8 @@ namespace zultree2 {
             say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
             return false
         }
+        // The agents of the units gone, and their folders (logs and all).
+        forget_unit_agents{ &fs, &app }
         app.changes = app.changes + 1
         return true
     }

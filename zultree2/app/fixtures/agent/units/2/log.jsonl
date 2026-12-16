@@ -1,0 +1,6 @@
+{"time":1765890000000,"event":{"type":"mode","mode":"ask"}}
+{"time":1765890001000,"event":{"type":"user_text","text":"How does search match names now?"}}
+{"time":1765890002000,"event":{"type":"session","id":"c-1"}}
+{"time":1765890002000,"event":{"type":"turn_started","turn":1}}
+{"time":1765890009000,"event":{"type":"text","item":1,"text":"Exactly, by `name.includes(query)`: one wrong letter finds nothing."}}
+{"time":1765890009000,"event":{"type":"turn_ended","turn":1,"end":"done","usage":{"input_tokens":9000,"output_tokens":120}}}

@@ -1,0 +1,54 @@
+# Pictures of a unit's agent (zultree2/PLAN.md, milestone 3), on the fixture's store
+# (fixtures/agent, copied to a scratch folder first: the app writes to the store it opens) and
+# fakeagent (zultree/fakeagent) as Claude, replaying fixtures/agent/claude.jsonl, from the
+# repository's root at G:/Dev/zlang, where the fixture's paths are:
+#
+#   R=ui/out/zultree2-m3; rm -rf $R; mkdir -p $R/shop/src
+#   git -C $R/shop init -q -b main
+#   printf 'export function pay(card, amount) {\n\treturn card.charge(amount);\n}\n' > $R/shop/src/cart.js
+#   git -C $R/shop add -A
+#   git -C $R/shop -c user.name=t -c user.email=t@t commit -q -m first
+#   git -C $R/shop worktree add -q -b unit/checkout-retry $PWD/$R/shop.units/checkout-retry main
+#   git -C $R/shop worktree add -q -b unit/search-typo $PWD/$R/shop.units/search-typo main
+#   cp -r zultree2/app/fixtures/agent $R/data
+#   kotor/tools/ctxc exe zultree/fakeagent -o $R/fakeagent.exe
+#   kotor/tools/ctxc run zultree2/app -- --app-data $R/data --now 1765900000 --headless --claude $PWD/$R/fakeagent.exe --claude-arg $PWD/$R/data/claude.jsonl --script zultree2/app/agent.txt
+#
+# agent-light.txt takes them in the light palette, on a fresh copy. "Checkout: retry failed
+# payments" has a Claude agent whose first turn is in its log (read back as the app starts);
+# "Search: typo tolerance" a Codex agent, idle; "Gift cards" none. The pictures:
+#
+#   ui/out/zultree2-m3-agent.png     Checkout's tab: its first turn (a foldout of its steps, its
+#                                    answer as markdown), your second message sent, the agent
+#                                    working on it, its command waiting on the approval card;
+#                                    Needs you on the right lists it; Checkout's row and tab amber
+#   ui/out/zultree2-m3-steps.png     the same, the second turn's steps opened
+#   ui/out/zultree2-m3-start.png     Gift cards' tab: Start agent
+
+frames 6
+click "Checkout: retry failed payments"
+frames 6
+move 630 795
+down
+up
+frames 2
+type "Add the retry and run the cart's tests."
+key enter
+frames 10
+wait 2
+frames 10
+move 0 0
+frames 2
+shot ui/out/zultree2-m3-agent.png
+move 540 451
+down
+up
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m3-steps.png
+click "Gift cards"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m3-start.png

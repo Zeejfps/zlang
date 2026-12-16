@@ -1,0 +1,751 @@
+// Each unit's agent, the app's side (zultree2/PLAN.md, milestone 3, steps 3 to 7; Decision 6: one
+// agent a unit, Claude or Codex, picked when it is started). agent_host.ctx runs them; this keeps
+// what the window shows of them and what it asks of them, with no task of its own, so the tests
+// check it without a window:
+//
+//  - A unit's agent is its folder in the store's folder, `units/<id>/`: `agent.json` (which program,
+//    and its model and effort, "" for the program's own), `log.jsonl` (its events, agents::Record
+//    lines, appended as they come), `agent/` (its own folder: raw.jsonl, stderr.log) and
+//    `draft.md` (the composer's draft, drafts.ctx). A unit has an agent while it has agent.json.
+//  - At the start every unit's log is read back into its transcript (entries.ctx). What a run
+//    that ended with the app left open is settled in the log first, as the agent's run would: an
+//    approval waiting answered `cancelled` (process_ended), a turn running ended `interrupted`,
+//    and your messages that never started a turn said not to have run, in an `error`. No process
+//    runs until a message is sent; then the agent's task replays the log, so it resumes the
+//    agent's session.
+//  - Start agent writes agent.json and the agent's mode as the log's first event. A unit with no
+//    worktree gets one first (pool.ctx, LaunchKind::agent); a message sent with none asks for one.
+//  - The window's asks (your message, Stop, an answer, a mode, Close agent) are orders for the
+//    agent's task (agent_host.ctx), handed over by main.ctx after the frame: `starts` (units
+//    whose task is to start, the Spec made then) and `asks`. A mode set while no task runs is
+//    a `mode` event appended to the log, as the agent's own would be. A model or an effort
+//    changed is agent.json's: it applies from the agent's next process, and an agent with a
+//    process and no turn is closed for it, so its next message starts it so.
+//  - Each tick takes each running agent's events from the hub into its transcript, how it stands
+//    and the models it named; a task that ended leaves the agent without one (Close agent ends it;
+//    the log stays, and the next message starts it again), its messages a closed link refused
+//    sent again.
+//  - Park, Mark done and Delete of a unit with an agent (guard_agents): refused while a turn of
+//    it (or, for Delete, of a unit under it) runs, the dialog offering Stop; else each agent with
+//    a task closed first, and the action goes on once their tasks have ended (`after`).
+
+use std::{Fs, alloc, arena, fs, heap, json, list, slice}
+
+namespace zultree2 {
+    // What a scripted or tested run gives as the agents' programs: each a program and the arguments
+    // before the run's (main.ctx's --claude, --codex and their --claude-arg, --codex-arg).
+    // Empty: the program on the PATH, `claude` or `codex`.
+    struct Programs { claude: [][]u8 = slice::empty([]u8){}, codex: [][]u8 = slice::empty([]u8){} }
+
+    // The scratch memory one log line is read into.
+    const LINE_SCRATCH: usize = 16777216
+
+    // agent.json.
+    #json_gen::codec
+    struct SavedAgent { kind: agents::Kind, model: []u8 = "", effort: []u8 = "", mode: agents::Mode = agents::Mode::unknown }
+
+    // A unit's agent: its program, model and effort (agent.json's), its transcript, its mode (as
+    // the log last said it), whether a task runs it (`live`) and how it stands then, the models it
+    // named (agents::Models' JSON, by `models_version`) and Claude's own (`default_model`).
+    struct UnitAgent {
+        unit: u64,
+        kind: agents::Kind,
+        model: list::List(u8, heap::Heap),
+        effort: list::List(u8, heap::Heap),
+        tr: talk::Transcript,
+        mode: agents::Mode = agents::Mode::auto_edit,
+        live: bool = false,
+        status: agents::Status = agents::Status::idle,
+        models: list::List(u8, heap::Heap),
+        models_version: u64 = 0,
+        default_model: list::List(u8, heap::Heap),
+        // Its log: why it can't be read (nothing runs the agent while it can't), the app's own
+        // events not yet written to it (written before anything else, add_log_event), whether a
+        // write to it failed (the agent's task's or the app's), and whether its mode is to be
+        // written to agent.json (it changed in its events).
+        log_error: list::List(u8, heap::Heap),
+        unwritten: list::List(u8, heap::Heap),
+        log_failed: bool = false,
+        mode_dirty: bool = false,
+    }
+
+    // An order of the window's for `unit`'s agent, its text the app's until it is handed over.
+    struct AgentAsk { unit: u64, order: Order }
+
+    // What waits for agents to close before it goes on (guard_agents): the unit, and what.
+    // What waits for agents to close before it goes on (guard_agents): Mark done, Park or Delete
+    // of `unit`, Remove repo of `repo`, or a Get worktree of `unit` that parks another unit for its
+    // slot (`get_park`, its `launch` after). The agents it waits on are AgentsState's `after_units`.
+    enum AgentThen: u8 { none, done, park, delete, remove_repo, get_park }
+    struct AfterClose { unit: u64 = 0, repo: u64 = 0, then: AgentThen = AgentThen::none, launch: LaunchKind = LaunchKind::none }
+
+    struct AgentsState {
+        all: list::List(UnitAgent, heap::Heap),
+        asks: list::List(AgentAsk, heap::Heap),
+        starts: list::List(u64, heap::Heap),
+        after: AfterClose = AfterClose{ .. },
+        after_units: list::List(u64, heap::Heap),
+        programs: Programs = Programs{ .. },
+        // What the hub gave at a tick, before it is read (take_agent_results), and the memory a line
+        // is read into.
+        taken: list::List(u8, heap::Heap),
+        failure: list::List(u8, heap::Heap),
+        bounced: list::List([]mut u8, heap::Heap),
+        scratch: []mut u8 = slice::empty(u8){},
+        // The unit whose agent's turn runs and that Park, Mark done or Delete was refused for.
+        busy_unit: u64 = 0,
+        // The app is quitting: no agent's task starts (close_all_agents).
+        quitting: bool = false,
+    }
+
+    fn make_agents_state { heap: *mut heap::Heap } -> AgentsState {
+        return AgentsState{
+            all = list::new(UnitAgent){ realloc = heap::alloc, heap }, asks = list::new(AgentAsk){ realloc = heap::alloc, heap },
+            starts = list::new(u64){ realloc = heap::alloc, heap }, taken = list::new(u8){ realloc = heap::alloc, heap },
+            failure = list::new(u8){ realloc = heap::alloc, heap }, bounced = list::new([]mut u8){ realloc = heap::alloc, heap },
+            after_units = list::new(u64){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    // ---- paths
+
+    // `<store>/units/<unit>/<name>` (name "": the unit's folder), into `into`.
+    fn write_unit_path { app: *App, unit: u64, name: []u8, into: []mut u8 } -> []u8 from into {
+        let dir = trim_path_end{ path = app.store.dir }
+        if name.len == 0 { return write_text{ into, text = @fmt("{}/units/{}", dir, unit) } }
+        return write_text{ into, text = @fmt("{}/units/{}/{}", dir, unit, name) }
+    }
+
+    // ---- finding
+
+    fn find_unit_agent { app: *App, unit: u64 } -> ?*mut UnitAgent from app {
+        for &a in list::items{ list = app.agents.all } { if a.unit == unit { return &a } }
+        return null
+    }
+
+    // Whether a task runs `unit`'s agent.
+    fn is_agent_live { app: App, unit: u64 } -> bool {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return false }
+        return a.live
+    }
+
+    fn has_agent { app: App, unit: u64 } -> bool { return find_unit_agent{ app = &app, unit } != null }
+
+    // How `unit`'s agent stands, as its row and tab show it.
+    fn get_agent_state { app: App, unit: u64 } -> talk::State {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return talk::State::none }
+        let state = talk::get_state{ tr = a.tr }
+        if state == talk::State::needs_you { return state }
+        if a.live and (a.status == agents::Status::working or a.status == agents::Status::needs_you) { return talk::State::working }
+        if state == talk::State::none { return talk::State::idle }
+        return state
+    }
+
+    // Whether a turn of `unit`'s agent runs (or a message of yours waits for one).
+    fn is_agent_working { app: App, unit: u64 } -> bool {
+        let s = get_agent_state{ app, unit }
+        return s == talk::State::working or s == talk::State::needs_you
+    }
+
+    // How many approvals wait, across every unit.
+    fn count_needs_you { app: App } -> u32 {
+        let mut n: u32 = 0
+        for a in list::items{ list = app.agents.all } { n = n + talk::count_waiting{ tr = a.tr } }
+        return n
+    }
+
+    // ---- loading
+
+    fn make_unit_agent { app: *App, unit: u64, kind: agents::Kind } -> UnitAgent {
+        let heap = app.heap
+        return UnitAgent{
+            unit, kind, model = list::new(u8){ realloc = heap::alloc, heap }, effort = list::new(u8){ realloc = heap::alloc, heap },
+            tr = talk::make_transcript{ heap }, models = list::new(u8){ realloc = heap::alloc, heap }, default_model = list::new(u8){ realloc = heap::alloc, heap },
+            log_error = list::new(u8){ realloc = heap::alloc, heap }, unwritten = list::new(u8){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    fn free_unit_agent { mut a: UnitAgent } {
+        list::free{ list = &a.model }
+        list::free{ list = &a.effort }
+        list::free{ list = &a.models }
+        list::free{ list = &a.default_model }
+        list::free{ list = &a.log_error }
+        list::free{ list = &a.unwritten }
+        talk::free_transcript{ tr = &a.tr }
+    }
+
+    // The scratch a log line is read into, made the first time.
+    fn get_line_scratch { mut app: App } -> ?[]mut u8 {
+        if app.agents.scratch.len == 0 {
+            app.agents.scratch = alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = app.heap, count = LINE_SCRATCH } iferr { return null }
+        }
+        return app.agents.scratch
+    }
+
+    // Every unit's agent read back (the header): its agent.json, and its log into its transcript,
+    // settled first.
+    fn load_unit_agents { mut fs: Fs, mut app: App } {
+        for u in list::items{ list = app.store.units } {
+            if u.gone { continue }
+            load_unit_agent{ &fs, &app, unit = u.id } iferr {}
+        }
+    }
+
+    fn load_unit_agent { mut fs: Fs, mut app: App, unit: u64 } -> ! {
+        let mut pb: [PATH_MOST]u8
+        let path = write_unit_path{ app = &app, unit, name = "agent.json", into = pb[..] }
+        let text = fs::read_all{ &fs, heap = app.heap, realloc = heap::alloc, path } iferr { return }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = app.heap, mem = text, count = 0 } iferr {}
+        let buf = get_line_scratch{ &app } ifnull { return alloc::out_of_memory }
+        let mut scratch = arena::new{ buf }
+        let mut reader = json::Reader{ input = text, .. }
+        let saved = try read_saved_agent{ &reader, heap = &scratch, realloc = arena::alloc }
+        let mut a = make_unit_agent{ app = &app, unit, kind = saved.kind }
+        _ = talk::add_text{ text = &a.model, bytes = saved.model } iferr {}
+        _ = talk::add_text{ text = &a.effort, bytes = saved.effort } iferr {}
+        list::push{ list = &app.agents.all, item = a } iferr {
+            free_unit_agent{ &a }
+            return alloc::out_of_memory
+        }
+        let mut lb: [PATH_MOST]u8
+        let log = write_unit_path{ app = &app, unit, name = "log.jsonl", into = lb[..] }
+        // A log that is there but can't be read stops the agent (never taken as no history).
+        let lines = fs::read_all{ &fs, heap = app.heap, realloc = heap::alloc, path = log } iferr err{ error } {
+            if error is fs::not_found { return }
+            if let at = find_unit_agent{ app = &app, unit } {
+                let mut wb: [PATH_MOST + 200]u8
+                _ = talk::add_text{ text = &at.log_error, bytes = write_text{ into = wb[..], text = @fmt("can't read the agent's log {}: {}", log, error) } } iferr {}
+            }
+            return
+        }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = app.heap, mem = lines, count = 0 } iferr {}
+        let at = find_unit_agent{ app = &app, unit } ifnull { return }
+        // A last line cut short (an app that ended while writing it) is left as it is, ended
+        // with a line break so the next line isn't joined to it.
+        if lines.len > 0 and lines[lines.len - 1] != '\n' {
+            if not append_log{ &fs, path = log, bytes = "\n" } {
+                let mut wb: [PATH_MOST + 200]u8
+                _ = talk::add_text{ text = &at.log_error, bytes = write_text{ into = wb[..], text = @fmt("can't write the agent's log {}", log) } } iferr {}
+                return
+            }
+        }
+        let mut lines_scratch = arena::new{ buf }
+        try talk::take_lines{ tr = &at.tr, text = lines, scratch = &lines_scratch }
+        at.mode = find_log_mode{ tr = at.tr } ifnull at.mode
+        // The mode chosen last is agent.json's, over the log's (one chosen while the agent closed).
+        if saved.mode != agents::Mode::unknown { at.mode = saved.mode }
+        settle_log{ &fs, &app, unit }
+    }
+
+    // The mode the transcript last said.
+    fn find_log_mode { tr: talk::Transcript } -> ?agents::Mode {
+        let items = list::items{ list = tr.entries }
+        let mut i = items.len
+        while i > 0 {
+            i = i - 1
+            if items[i].kind == talk::Kind::mode { return items[i].mode }
+            if items[i].kind == talk::Kind::approval {
+                if let ap = items[i].approval { if let m = ap.mode { return m } }
+            }
+        }
+        return null
+    }
+
+    // What a run that ended with the app left open, settled in the log and the transcript (the
+    // header).
+    fn settle_log { mut fs: Fs, mut app: App, unit: u64 } {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        let time = app.now * 1000
+        let mut waiting = list::new(u32){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &waiting }
+        let mut messages: u32 = 0
+        for e in list::items{ list = a.tr.entries } {
+            if e.kind == talk::Kind::approval {
+                if let ap = e.approval { if ap.answer == agents::Answer::unknown { _ = list::push{ list = &waiting, item = e.item } iferr {} } }
+            }
+            if e.kind == talk::Kind::you and e.waiting { messages = messages + 1 }
+        }
+        for id in list::items{ list = waiting } {
+            add_log_event{ &fs, &app, unit, time, event = agents::Event::approval_answered{ approval = id, answer = agents::Answer::cancelled, message = null, told = false, mode = null, cancel = agents::Cancel::process_ended } }
+        }
+        let a2 = find_unit_agent{ app = &app, unit } ifnull { return }
+        let turn = talk::find_running_turn{ entries = a2.tr.entries }
+        if turn != 0 {
+            add_log_event{ &fs, &app, unit, time, event = agents::Event::turn_ended{ turn, end = agents::TurnEnd::interrupted, usage = agents::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
+        }
+        if messages > 0 {
+            let mut wb: [256]u8
+            let text = write_text{ into = wb[..], text = @fmt("{} of your messages didn't run: the app ended before the agent took them", messages) }
+            add_log_event{ &fs, &app, unit, time, event = agents::Event::error{ text } }
+        }
+    }
+
+    // An event of the app's own appended to `unit`'s log (no task runs the agent) and taken into
+    // its transcript. A write that fails keeps the line (`unwritten`), written before the next, and
+    // says so; the agent's task isn't started while one waits (make_agent_spec).
+    fn add_log_event { mut fs: Fs, mut app: App, unit: u64, time: u64, event: agents::Event } {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = app.heap }
+        defer json::free{ &writer }
+        agents::write_record{ &writer, value = agents::Record{ time, event } } iferr { return }
+        json::end_line{ &writer } iferr { return }
+        _ = talk::add_text{ text = &a.unwritten, bytes = json::view{ writer } } iferr {}
+        _ = flush_unwritten{ &fs, app = &app, a }
+        talk::apply_event{ tr = &a.tr, time, event } iferr {}
+        app.changes = app.changes + 1
+    }
+
+    // `a`'s lines not yet written, appended to its log. Whether none waits.
+    fn flush_unwritten { mut fs: Fs, mut app: App, mut a: UnitAgent } -> bool {
+        if a.unwritten.len == 0 { return true }
+        let mut lb: [PATH_MOST]u8
+        let log = write_unit_path{ app = &app, unit = a.unit, name = "log.jsonl", into = lb[..] }
+        if not append_log{ &fs, path = log, bytes = list::items{ list = a.unwritten } } {
+            a.log_failed = true
+            return false
+        }
+        list::clear{ list = &a.unwritten }
+        a.log_failed = false
+        return true
+    }
+
+    // agent.json of `a`, written whole.
+    fn save_agent_json { mut fs: Fs, app: *App, a: *UnitAgent } -> ! {
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = app.heap }
+        defer json::free{ &writer }
+        try write_saved_agent{ &writer, value = SavedAgent{ kind = a.kind, model = list::items{ list = a.model }, effort = list::items{ list = a.effort }, mode = a.mode } }
+        let mut db: [PATH_MOST]u8
+        try make_folders{ &fs, dir = write_unit_path{ app, unit = a.unit, name = "", into = db[..] } }
+        let mut pb: [PATH_MOST]u8
+        _ = try fs::write_all{ &fs, path = write_unit_path{ app, unit = a.unit, name = "agent.json", into = pb[..] }, bytes = json::view{ writer } }
+    }
+
+    // ---- Start agent
+
+    // `unit`'s agent made (the header): agent.json, its mode the log's first event; a unit with no
+    // worktree gets one (the Get worktree dialog). Nothing runs until a message is sent.
+    fn start_unit_agent { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, kind: agents::Kind, model: []u8, effort: []u8, mode: agents::Mode } {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        if has_agent{ app, unit } { return }
+        let mut a = make_unit_agent{ app = &app, unit, kind }
+        _ = talk::add_text{ text = &a.model, bytes = model } iferr {}
+        _ = talk::add_text{ text = &a.effort, bytes = effort } iferr {}
+        a.mode = mode
+        save_agent_json{ &fs, app = &app, a = &a } iferr err{ error } {
+            free_unit_agent{ &a }
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_agent{ lang }, error) }
+            return
+        }
+        list::push{ list = &app.agents.all, item = a } iferr {
+            free_unit_agent{ &a }
+            return
+        }
+        add_log_event{ &fs, &app, unit, time = app.now * 1000, event = agents::Event::mode{ mode } }
+        app.changes = app.changes + 1
+        if get_unit_folder{ app = &app, u }.len == 0 and not u.done { open_get_worktree{ &fs, &app, lang, unit, launch = LaunchKind::agent } }
+    }
+
+    // ---- what the window asks
+
+    fn push_ask { mut app: App, unit: u64, order: Order } {
+        list::push{ list = &app.agents.asks, item = AgentAsk{ unit, order } } iferr { free_order{ heap = app.heap, order } }
+        app.changes = app.changes + 1
+    }
+
+    // Your message to `unit`'s agent: its task started where none runs. False where it can't go:
+    // the unit has no worktree (the Get worktree dialog is opened, the draft stays) or no memory.
+    fn send_to_agent { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, text: []u8 } -> bool {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return false }
+        let a = find_unit_agent{ app = &app, unit } ifnull { return false }
+        // A Park, Mark done, Delete or Remove repo that takes the unit is pending: no message.
+        if is_release_pending{ app, unit } {
+            set_problem{ problem = &app.problem, text = @fmt("{}", tr::problem_agent_releasing{ lang }) }
+            app.changes = app.changes + 1
+            return false
+        }
+        // Its log couldn't be read: nothing runs it.
+        if a.log_error.len > 0 {
+            set_problem{ problem = &app.problem, text = @fmt("{}", get_log_error{ a }) }
+            app.changes = app.changes + 1
+            return false
+        }
+        if get_unit_folder{ app = &app, u }.len == 0 {
+            open_get_worktree{ &fs, &app, lang, unit, launch = LaunchKind::agent }
+            return false
+        }
+        // The agent's own folder and where process groups are recorded, made where they aren't.
+        let mut db: [PATH_MOST]u8
+        make_folders{ &fs, dir = write_unit_path{ app = &app, unit, name = "agent", into = db[..] } } iferr {}
+        let mut gb: [PATH_MOST]u8
+        make_folders{ &fs, dir = write_text{ into = gb[..], text = @fmt("{}/groups", trim_path_end{ path = app.store.dir }) } } iferr {}
+        let copy = copy_text{ heap = app.heap, text } iferr { return false }
+        if not a.live { want_agent_task{ &app, unit } }
+        push_ask{ &app, unit, order = Order{ kind = OrderKind::send, text = copy, .. } }
+        store::set_used{ &fs, store = &app.store, unit, now = app.now } iferr {}
+        return true
+    }
+
+    // `unit`'s agent's task asked to start (main.ctx makes its Spec).
+    fn want_agent_task { mut app: App, unit: u64 } {
+        for s in list::items{ list = app.agents.starts } { if s == unit { return } }
+        _ = list::push{ list = &app.agents.starts, item = unit } iferr { return }
+        if let a = find_unit_agent{ app = &app, unit } {
+            a.live = true
+            a.status = agents::Status::working
+        }
+    }
+
+    fn stop_agent { mut app: App, unit: u64 } {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        if not a.live { return }
+        push_ask{ &app, unit, order = Order{ kind = OrderKind::stop, .. } }
+    }
+
+    // Close agent: its process ends (its turn stopped first); the log stays.
+    fn close_agent { mut app: App, unit: u64 } {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        if not a.live { return }
+        push_ask{ &app, unit, order = Order{ kind = OrderKind::close, .. } }
+    }
+
+    // Your answer to approval `approval` of `unit`'s agent (`message`: a deny's, "" for none).
+    fn answer_approval { mut app: App, unit: u64, approval: u32, answer: agents::Answer, message: []u8, mode: ?agents::Mode } {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        let e = talk::find_approval{ entries = a.tr.entries, approval } ifnull { return }
+        let ap = e.approval ifnull { return }
+        if ap.answer != agents::Answer::unknown or ap.sent or not a.live { return }
+        let text = copy_text{ heap = app.heap, text = message } iferr { return }
+        ap.sent = true
+        e.version = e.version +% 1
+        a.tr.changes = a.tr.changes +% 1
+        push_ask{ &app, unit, order = Order{ kind = OrderKind::answer, text, has_text = message.len > 0, approval, answer, mode = mode ifnull agents::Mode::unknown, has_mode = mode != null } }
+    }
+
+    // The agent's mode: agent.json's (what a new link starts with, over its log's), and its task's
+    // link's, else a `mode` event in the log.
+    fn set_agent_mode { mut fs: Fs, mut app: App, unit: u64, mode: agents::Mode } {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        if a.mode == mode { return }
+        a.mode = mode
+        save_agent_json{ &fs, app = &app, a } iferr { a.mode_dirty = true }
+        if a.live {
+            push_ask{ &app, unit, order = Order{ kind = OrderKind::set_mode, mode, .. } }
+            return
+        }
+        add_log_event{ &fs, &app, unit, time = app.now * 1000, event = agents::Event::mode{ mode } }
+    }
+
+    // The agent's model or effort (the header): agent.json's; an agent with a task and no turn
+    // running is closed, so its next message starts it with them.
+    fn set_agent_setting { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, model: ?[]u8, effort: ?[]u8 } {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        if let m = model {
+            list::clear{ list = &a.model }
+            _ = talk::add_text{ text = &a.model, bytes = m } iferr {}
+        }
+        if let e = effort {
+            list::clear{ list = &a.effort }
+            _ = talk::add_text{ text = &a.effort, bytes = e } iferr {}
+        }
+        save_agent_json{ &fs, app = &app, a } iferr err{ error } { say_store_error{ &app, text = @fmt("{}: {}", tr::problem_agent{ lang }, error) } }
+        app.changes = app.changes + 1
+        if a.live and not is_agent_working{ app, unit } { close_agent{ &app, unit } }
+    }
+
+    // ---- each tick
+
+    // Each running agent's events and state, as the hub's box gave them (take_box), taken in.
+    fn take_agent_box { mut app: App, unit: u64, got: BoxTaken } {
+        let a = find_unit_agent{ app = &app, unit } ifnull { return }
+        let events = list::items{ list = app.agents.taken }
+        if events.len > 0 {
+            if let buf = get_line_scratch{ &app } {
+                let mut scratch = arena::new{ buf }
+                let at = find_unit_agent{ app = &app, unit } ifnull { return }
+                let before = at.tr.entries.len
+                talk::take_lines{ tr = &at.tr, text = events, &scratch } iferr {}
+                // A mode the agent's events set (a plan approved into one): agent.json's too.
+                let items = list::items{ list = at.tr.entries }
+                for k in before..items.len {
+                    let m: ?agents::Mode = if items[k].kind == talk::Kind::mode { items[k].mode } else if let ap = items[k].approval { ap.mode } else { null }
+                    if let x = m {
+                        if x != at.mode {
+                            at.mode = x
+                            at.mode_dirty = true
+                        }
+                    }
+                }
+            }
+            app.changes = app.changes + 1
+        }
+        list::clear{ list = &app.agents.taken }
+        let b = find_unit_agent{ app = &app, unit } ifnull { return }
+        // A write to its log that failed: said in its composer (composer.ctx) until one works.
+        if got.had { b.log_failed = got.log_failed or b.unwritten.len > 0 }
+        if got.had {
+            if b.status != got.status { app.changes = app.changes + 1 }
+            b.status = got.status
+            b.models_version = got.models_version
+        }
+        if got.ended or not got.had {
+            b.live = false
+            b.status = agents::Status::idle
+            // Your messages it never took won't run.
+            _ = talk::drop_waiting{ tr = &b.tr }
+            if app.agents.failure.len > 0 {
+                set_problem{ problem = &app.problem, text = @fmt("{}", get_failure_text{ app = &app }) }
+                list::clear{ list = &app.agents.failure }
+            }
+            app.changes = app.changes + 1
+            // Messages a closed link refused: sent again, to a new task.
+            let bounced = list::items{ list = app.agents.bounced }
+            if bounced.len > 0 and app.agents.quitting {
+                for t in bounced { free_text{ heap = app.heap, text = t } }
+                list::clear{ list = &app.agents.bounced }
+            }
+            if bounced.len > 0 and not app.agents.quitting {
+                want_agent_task{ &app, unit }
+                for t in bounced { push_ask{ &app, unit, order = Order{ kind = OrderKind::send, text = t, .. } } }
+                list::clear{ list = &app.agents.bounced }
+            }
+        }
+    }
+
+    fn get_failure_text { app: *App } -> []u8 from app { return list::items{ list = app.agents.failure } }
+
+    // Whether any agent waits for its task to be handed its start or an order.
+    fn has_agent_work { app: App } -> bool { return app.agents.starts.len > 0 or app.agents.asks.len > 0 }
+
+    // `unit`'s agent's Spec, its texts the hub's (copied onto the app's heap, which the hub shares).
+    fn make_agent_spec { app: *App, unit: u64 } -> ?Spec {
+        let a = find_unit_agent{ app, unit } ifnull { return null }
+        // Lines of the app's own not yet in the log, or a log that can't be read: no task.
+        if a.unwritten.len > 0 or a.log_error.len > 0 { return null }
+        let u = store::find_unit{ store = app.store, unit } ifnull { return null }
+        let heap = app.heap
+        let own: [1][]u8 = [if a.kind == agents::Kind::codex { "codex" } else { "claude" }]
+        let given: [][]u8 = if a.kind == agents::Kind::codex { app.agents.programs.codex } else { app.agents.programs.claude }
+        let program: [][]u8 = if given.len > 0 { given } else { own[..] }
+        let mut spec = Spec{
+            kind = a.kind, mode = a.mode, program = list::new([]mut u8){ realloc = heap::alloc, heap },
+            id = slice::empty(u8){}, cwd = slice::empty(u8){}, model = slice::empty(u8){}, effort = slice::empty(u8){}, dir = slice::empty(u8){}, log = slice::empty(u8){}, groups = slice::empty(u8){},
+        }
+        let mut ib: [32]u8
+        let mut db: [PATH_MOST]u8
+        let mut lb: [PATH_MOST]u8
+        let mut gb: [PATH_MOST]u8
+        let filled = fill_spec{ &spec, heap, program, id = write_text{ into = ib[..], text = @fmt("unit-{}", unit) }, cwd = get_unit_folder{ app, u },
+            model = list::items{ list = a.model }, effort = list::items{ list = a.effort }, dir = write_unit_path{ app, unit, name = "agent", into = db[..] },
+            log = write_unit_path{ app, unit, name = "log.jsonl", into = lb[..] }, groups = write_text{ into = gb[..], text = @fmt("{}/groups", trim_path_end{ path = app.store.dir }) } }
+        if filled is err {
+            free_spec{ heap, &spec }
+            return null
+        }
+        return spec
+    }
+
+    fn fill_spec { mut spec: Spec, heap: *mut heap::Heap, program: [][]u8, id: []u8, cwd: []u8, model: []u8, effort: []u8, dir: []u8, log: []u8, groups: []u8 } -> ! {
+        for p in program { try list::push{ list = &spec.program, item = try copy_text{ heap, text = p } } }
+        spec.id = try copy_text{ heap, text = id }
+        spec.cwd = try copy_text{ heap, text = cwd }
+        spec.model = try copy_text{ heap, text = model }
+        spec.effort = try copy_text{ heap, text = effort }
+        spec.dir = try copy_text{ heap, text = dir }
+        spec.log = try copy_text{ heap, text = log }
+        spec.groups = try copy_text{ heap, text = groups }
+    }
+
+    // ---- Park, Mark done, Delete and Remove repo with an agent
+
+    // Whether `then` of `unit` may go on now (the header): false where a turn runs (the dialog
+    // offers Stop) or agents are being closed first (it goes on once they are, finish_after). The
+    // agents: `unit`'s, and for Delete those of every unit under it.
+    fn guard_agents { mut app: App, unit: u64, then: AgentThen } -> bool {
+        let mut units = list::new(u64){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &units }
+        if then == AgentThen::delete {
+            list_units_under{ app, unit, into = &units } iferr { return false }
+        } else {
+            list::push{ list = &units, item = unit } iferr { return false }
+        }
+        return guard_units{ &app, units = list::items{ list = units }, after = AfterClose{ unit, then, .. }, dialog = true }
+    }
+
+    // Remove repo of `repo`, as guard_agents: the agents of every unit of the repo.
+    fn guard_repo { mut app: App, repo: u64 } -> bool {
+        let mut units = list::new(u64){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &units }
+        for u in list::items{ list = app.store.units } {
+            if u.gone or u.repo != repo { continue }
+            list::push{ list = &units, item = u.id } iferr { return false }
+        }
+        return guard_units{ &app, units = list::items{ list = units }, after = AfterClose{ repo, then = AgentThen::remove_repo, .. }, dialog = true }
+    }
+
+    // A Get worktree of `unit` that parks `other` for its slot, as guard_agents for `other`'s
+    // agent: a turn of it running fails the get, saying so in its dialog.
+    fn guard_get_park { mut app: App, unit: u64, other: u64, launch: LaunchKind } -> bool {
+        let one: [1]u64 = [other]
+        return guard_units{ &app, units = one[..], after = AfterClose{ unit, then = AgentThen::get_park, launch, .. }, dialog = false }
+    }
+
+    // The agents of `units`: refused while a turn of one runs (the busy dialog where `dialog`, else
+    // false alone, the caller saying why), else each with a task closed and `after` noted to go on
+    // once they all ended. Whether the action may go on now.
+    fn guard_units { mut app: App, units: []u64, after: AfterClose, dialog: bool } -> bool {
+        for u in units {
+            if is_agent_working{ app, unit = u } {
+                app.agents.busy_unit = u
+                if dialog {
+                    begin_dialog_of{ &app, kind = DialogKind::agent_busy }
+                    app.dialog.unit = after.unit
+                }
+                return false
+            }
+        }
+        list::clear{ list = &app.agents.after_units }
+        for u in units {
+            let a = find_unit_agent{ app = &app, unit = u } ifnull { continue }
+            if not a.live { continue }
+            close_agent{ &app, unit = u }
+            _ = list::push{ list = &app.agents.after_units, item = u } iferr {}
+        }
+        if app.agents.after_units.len == 0 { return true }
+        app.agents.after = after
+        return false
+    }
+
+    // `unit` and every unit under it (what Delete deletes), into `into`.
+    fn list_units_under { app: App, unit: u64, mut into: list::List(u64, heap::Heap) } -> ! {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        let mut rows = list::new(store::Row){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &rows }
+        try store::list_tree{ store = app.store, repo = u.repo, &rows }
+        let mut inside = false
+        let mut depth: u32 = 0
+        for r in list::items{ list = rows } {
+            if inside and r.depth <= depth { break }
+            if r.unit == unit {
+                inside = true
+                depth = r.depth
+            }
+            if inside { try list::push{ list = &into, item = r.unit } }
+        }
+    }
+
+    // Whether `unit` is `top` or under it.
+    fn is_unit_under { store: store::Store, unit: u64, top: u64 } -> bool {
+        let mut at: ?u64 = unit
+        let mut steps: u32 = 0
+        while steps < 100000 {
+            let k = at ifnull { return false }
+            if k == top { return true }
+            let u = store::find_unit{ store, unit = k } ifnull { return false }
+            at = u.parent
+            steps = steps + 1
+        }
+        return false
+    }
+
+    // Whether a Park, Mark done, Delete or Remove repo that takes `unit` is pending or running:
+    // its agents being closed for it, its confirmation up, or its worktrees being given back. Its
+    // agent takes no message then (send_to_agent).
+    fn is_release_pending { app: App, unit: u64 } -> bool {
+        if app.agents.after.then != AgentThen::none and app.agents.after.then != AgentThen::get_park {
+            for u in list::items{ list = app.agents.after_units } { if u == unit { return true } }
+        }
+        let u = store::find_unit{ store = app.store, unit } ifnull { return false }
+        if app.dialog.open {
+            if app.dialog.kind == DialogKind::delete_unit and is_unit_under{ store = app.store, unit, top = app.dialog.unit } { return true }
+            if app.dialog.kind == DialogKind::remove_repo and u.repo == app.dialog.repo { return true }
+        }
+        if app.work.op == Op::release {
+            if app.work.then == Then::delete { return is_unit_under{ store = app.store, unit, top = app.work.unit } }
+            return app.work.unit == unit
+        }
+        return false
+    }
+
+    // An action waiting for agents to close: once none of them has a task, it goes on.
+    fn finish_after { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        let after = app.agents.after
+        if after.then == AgentThen::none { return }
+        for u in list::items{ list = app.agents.after_units } {
+            if let a = find_unit_agent{ app = &app, unit = u } { if a.live { return } }
+        }
+        app.agents.after = AfterClose{ .. }
+        list::clear{ list = &app.agents.after_units }
+        match after.then {
+            done => { ask_set_done{ &fs, &app, lang, unit = after.unit, done = true } }
+            park => { ask_park{ &fs, &app, lang, unit = after.unit } }
+            delete => { open_delete_unit{ &app, unit = after.unit } }
+            remove_repo => { open_remove_repo{ &app, repo = after.repo } }
+            get_park => { start_get{ &fs, &app, lang, unit = after.unit, launch = after.launch, choice = GetChoice::park } }
+            none => {}
+        }
+        app.changes = app.changes + 1
+    }
+
+    fn get_log_error { a: *UnitAgent } -> []u8 from a { return list::items{ list = a.log_error } }
+
+    // A unit deleted, or its repo removed: its agents' records and folders gone, those under it too.
+    fn forget_unit_agents { mut fs: Fs, mut app: App } {
+        let mut i: usize = 0
+        while i < app.agents.all.len {
+            let a = list::items{ list = app.agents.all }[i]
+            if store::find_unit{ store = app.store, unit = a.unit } != null {
+                i = i + 1
+                continue
+            }
+            let mut db: [PATH_MOST]u8
+            let dir = write_unit_path{ app = &app, unit = a.unit, name = "", into = db[..] }
+            remove_tree{ &fs, heap = app.heap, dir }
+            let items = list::items{ list = app.agents.all }
+            let mut gone = items[i]
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &app.agents.all }
+            free_unit_agent{ a = &gone }
+        }
+    }
+
+    // The folder `dir` and what is in it removed, a link as a link (never followed).
+    fn remove_tree { mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } {
+        let found = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries = found }
+        for e in found {
+            let mut pb: [PATH_MOST]u8
+            let path = write_text{ into = pb[..], text = @fmt("{}/{}", dir, e.name) }
+            match e.kind {
+                directory => { remove_tree{ &fs, heap, dir = path } }
+                link => { fs::remove_dir{ &fs, path } iferr { _ = fs::remove{ &fs, path } iferr {} } }
+                else => { _ = fs::remove{ &fs, path } iferr {} }
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    // At the main window's frame: the app's own lines not yet in their logs written, and the modes
+    // the agents' events changed written to agent.json.
+    fn sweep_agents { mut fs: Fs, mut app: App } {
+        for &a in list::items{ list = app.agents.all } {
+            if a.unwritten.len > 0 and not a.live { _ = flush_unwritten{ &fs, &app, a = &a } }
+            if a.mode_dirty {
+                a.mode_dirty = false
+                save_agent_json{ &fs, app = &app, a = &a } iferr { a.mode_dirty = true }
+            }
+        }
+    }
+
+    // Every agent with a task closed: the app is quitting (main.ctx drains their last events).
+    fn close_all_agents { mut app: App } {
+        app.agents.quitting = true
+        for a in list::items{ list = app.agents.all } { if a.live { close_agent{ &app, unit = a.unit } } }
+    }
+
+    // Whether a task runs any agent.
+    fn has_live_agent { app: App } -> bool {
+        for a in list::items{ list = app.agents.all } { if a.live { return true } }
+        return false
+    }
+}

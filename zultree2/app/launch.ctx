@@ -13,7 +13,9 @@
 use std::{Proc, proc, slice}
 
 namespace zultree2 {
-    enum LaunchKind: u8 { none, folder, terminal }
+    // What follows a Get worktree: nothing, the folder opened, a terminal in it, or the unit's
+    // agent started there (agents.ctx).
+    enum LaunchKind: u8 { none, folder, terminal, agent }
 
     // What the frame asked to open, and the folder.
     struct Launch { kind: LaunchKind = LaunchKind::none, path: [PATH_MOST]u8 = [0; PATH_MOST], len: usize = 0 }

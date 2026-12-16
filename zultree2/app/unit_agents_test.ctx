@@ -1,0 +1,476 @@
+// Each unit's agent, the app's side (unit_agents.ctx, talk.ctx, agent_host.ctx, needs_you.ctx),
+// without a window: a log read back and settled (an approval and a turn a run left open, a message
+// it never took) and appended to; a link replaying the log resumes its session; the state a row
+// shows, as the events say it; the Needs you list and an answer from it; Park, Mark done and
+// Delete refused while a turn runs, else going on once the agent is closed; the layout gaining
+// Needs you above Changes; and one agent through the app's own path: fakeagent
+// (zultree/fakeagent) started by the agents' keeper, a message sent, its events in the unit's log
+// and transcript. Each test's store is a folder beside this file, made and removed by it.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, json, list, slice, sync, task, test, thread, utf8}
+
+namespace unit_agents_tests {
+    const SECOND: u64 = 1000000000
+
+    error no_such
+
+    fn get_lang {} -> l10n::Lang { return l10n::pick_tag{ tag = "en" } }
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    // A test's folder beside this file, fresh.
+    fn make_dir { mut t: Test, mut fs: Fs, mut heap: heap::Heap, name: []u8 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        let dir = utf8::view{ b }.bytes
+        zultree2::remove_tree{ &fs, heap = &heap, dir }
+        try fs::make_dir{ &fs, path = dir }
+        return dir
+    }
+
+    // An app over a store in `dir` with one repo and one unit, whose own worktree is `dir`.
+    fn make_scene { mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, dir: []u8 } -> !zultree2::App {
+        let mut s = try store::load{ &fs, &mem, heap, dir }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = dir, now = 1 }
+        _ = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Checkout", base_branch = "main", branch = "unit/checkout", worktree = dir, now = 1 }
+        let mut app = zultree2::make_app{ heap, store = s }
+        app.now = 1765900000
+        return app
+    }
+
+    // `text` as the unit's agent.json and log.
+    fn write_agent { mut fs: Fs, app: *zultree2::App, unit: u64, saved: []u8, log: []u8 } -> ! {
+        let mut db: [4096]u8
+        try zultree2::make_folders{ &fs, dir = zultree2::write_unit_path{ app, unit, name = "", into = db[..] } }
+        let mut ab: [4096]u8
+        _ = try fs::write_all{ &fs, path = zultree2::write_unit_path{ app, unit, name = "agent.json", into = ab[..] }, bytes = saved }
+        let mut lb: [4096]u8
+        _ = try fs::write_all{ &fs, path = zultree2::write_unit_path{ app, unit, name = "log.jsonl", into = lb[..] }, bytes = log }
+    }
+
+    fn read_log { mut fs: Fs, app: *zultree2::App, unit: u64, heap: *mut heap::Heap } -> ![]u8 {
+        let mut lb: [4096]u8
+        return try fs::read_all{ &fs, heap, realloc = heap::alloc, path = zultree2::write_unit_path{ app, unit, name = "log.jsonl", into = lb[..] } }
+    }
+
+    // A run that ended with the app: a message taken, a turn started, an approval waiting; then a
+    // message it never took.
+    const OPEN_LOG: []u8 =
+        \\{"time":1000,"event":{"type":"mode","mode":"auto_edit"}}
+        \\{"time":1001,"event":{"type":"user_text","text":"Run the tests"}}
+        \\{"time":1002,"event":{"type":"session","id":"s-1"}}
+        \\{"time":1003,"event":{"type":"turn_started","turn":1}}
+        \\{"time":1004,"event":{"type":"text","item":1,"text":"I'll run them."}}
+        \\{"time":1005,"event":{"type":"tool_started","item":2,"id":"t1","name":"Bash","kind":"command","input":{"command":"npm test"}}}
+        \\{"time":1006,"event":{"type":"approval","approval":1,"kind":"command","tool":"Bash","summary":"npm test","input":{"command":"npm test"},"patterns":["npm test"],"call":"t1"}}
+        \\{"time":1007,"event":{"type":"user_text","text":"and lint"}}
+        \\
+
+    // The log read back: its transcript; what was left open settled in the log and the transcript
+    // (the approval cancelled, the turn interrupted, the message not taken said not to have run);
+    // the agent idle; read again, nothing more is settled.
+    #test
+    fn reads_a_log_back_and_settles_it { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_settle" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        try write_agent{ &fs, app = &app, unit = 1, saved = "{\"kind\":\"claude\",\"model\":\"opus\",\"effort\":\"\"}", log = OPEN_LOG }
+        zultree2::load_unit_agents{ &fs, &app }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        let model: []u8 = list::items{ list = a.model }
+        @expect(&t, a.kind == agents::Kind::claude and model == "opus")
+        @expect(&t, a.mode == agents::Mode::auto_edit)
+        @expect(&t, zultree2::get_agent_state{ app, unit = 1 } == talk::State::idle)
+        @expect(&t, zultree2::count_needs_you{ app } == 0)
+        let log = try read_log{ &fs, app = &app, unit = 1, heap = &h }
+        @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":false,\"cancel\":\"process_ended\"" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
+        @expect(&t, contains{ text = log, part = "1 of your messages didn't run" })
+        let mut tool_denied = false
+        for e in list::items{ list = a.tr.entries } {
+            if e.kind == talk::Kind::tool { if let call = e.tool { tool_denied = call.state == talk::ToolState::interrupted } }
+            if e.kind == talk::Kind::you { @expect(&t, not e.waiting) }
+        }
+        @expect(&t, tool_denied)
+        // Read again: nothing left open, nothing more appended.
+        let mut again = zultree2::make_app{ heap = &h, store = try store::load{ &fs, &mem, heap = &h, dir } }
+        zultree2::load_unit_agents{ &fs, app = &again }
+        let log2 = try read_log{ &fs, app = &again, unit = 1, heap = &h }
+        @expect(&t, log2.len == log.len)
+    }
+
+    // A link replaying the unit's log has its session, so its next process resumes it.
+    #test
+    fn a_replayed_link_resumes_the_session { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let program: [1][]u8 = ["claude"]
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agents::Start{ kind = agents::Kind::claude, id = "unit-1", program = program[..], cwd = ".", mode = agents::Mode::auto_edit, .. } } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        try sync::with{ guarded = &shared, run = zultree2::replay_log{ &mem, log = OPEN_LOG, _ } }
+        let seen = sync::with{ guarded = &shared, run = read_session{ _ } }
+        @expect(&t, seen.session)
+        @expect(&t, seen.turn == 1 and seen.item == 2)
+    }
+
+    struct Seen { session: bool, turn: u32, item: u32 }
+
+    fn read_session { value: agents::Link } -> Seen {
+        let session: []u8 = list::items{ list = value.session }
+        return Seen{ session = session == "s-1", turn = value.turn, item = value.item }
+    }
+
+    // The state a row shows, as the events say it: none, working while a message waits and a turn
+    // runs, needs you while an approval waits, idle once the turn ended.
+    #test
+    fn the_state_follows_the_events { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tr = talk::make_transcript{ heap = &h }
+        defer talk::free_transcript{ &tr }
+        @expect(&t, talk::get_state{ tr } == talk::State::none)
+        try talk::apply_event{ &tr, time = 1, event = agents::Event::user_text{ text = "go" } }
+        @expect(&t, talk::get_state{ tr } == talk::State::working)
+        try talk::apply_event{ &tr, time = 2, event = agents::Event::turn_started{ turn = 1 } }
+        @expect(&t, talk::get_state{ tr } == talk::State::working)
+        try talk::apply_event{ &tr, time = 3, event = agents::Event::approval{ approval = 1, kind = agents::ApprovalKind::command, tool = "Bash", summary = "ls", input = json::Raw{ text = "{\"command\":\"ls\"}" }, patterns = slice::empty([]u8){}, call = null, why = null, sub_agent = null, root = null } }
+        @expect(&t, talk::get_state{ tr } == talk::State::needs_you)
+        @expect(&t, talk::count_waiting{ tr } == 1)
+        try talk::apply_event{ &tr, time = 4, event = agents::Event::approval_answered{ approval = 1, answer = agents::Answer::once, message = null, told = true, mode = null, cancel = null } }
+        @expect(&t, talk::get_state{ tr } == talk::State::working)
+        try talk::apply_event{ &tr, time = 5, event = agents::Event::turn_ended{ turn = 1, end = agents::TurnEnd::done, usage = agents::Usage{ input_tokens = 10, output_tokens = 5, cost_usd = null } } }
+        @expect(&t, talk::get_state{ tr } == talk::State::idle)
+    }
+
+    // A live agent's waiting approval is in Needs you; answering it gives the agent's task the
+    // answer and marks it on its way; an agent with no task gets none.
+    #test
+    fn needs_you_lists_and_answers { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_needs" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        zultree2::start_unit_agent{ &fs, &app, lang = get_lang{}, unit = 1, kind = agents::Kind::codex, model = "", effort = "high", mode = agents::Mode::ask }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        @expect(&t, a.mode == agents::Mode::ask)
+        try talk::apply_event{ tr = &a.tr, time = 3, event = agents::Event::approval{ approval = 4, kind = agents::ApprovalKind::command, tool = "Bash", summary = "rm -rf build", input = json::Raw{ text = "{}" }, patterns = slice::empty([]u8){}, call = null, why = null, sub_agent = null, root = null } }
+        let mut waiting = list::new(zultree2::Waiting1){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &waiting }
+        try zultree2::list_needs_you{ app, into = &waiting }
+        @expect(&t, waiting.len == 1 and list::items{ list = waiting }[0].unit == 1)
+        @expect(&t, zultree2::get_agent_state{ app, unit = 1 } == talk::State::needs_you)
+        // No task runs it: nothing is asked.
+        zultree2::answer_approval{ &app, unit = 1, approval = 4, answer = agents::Answer::once, message = "", mode = null }
+        @expect(&t, app.agents.asks.len == 0)
+        a.live = true
+        zultree2::answer_approval{ &app, unit = 1, approval = 4, answer = agents::Answer::deny, message = "not that", mode = null }
+        @require(&t, app.agents.asks.len == 1)
+        let ask = list::items{ list = app.agents.asks }[0]
+        let message: []u8 = ask.order.text
+        @expect(&t, ask.order.kind == zultree2::OrderKind::answer and ask.order.approval == 4 and ask.order.answer == agents::Answer::deny and message == "not that")
+        // On its way: not asked twice.
+        zultree2::answer_approval{ &app, unit = 1, approval = 4, answer = agents::Answer::once, message = "", mode = null }
+        @expect(&t, app.agents.asks.len == 1)
+    }
+
+    // Park, Mark done and Delete while the agent's turn runs: refused, the dialog offering Stop.
+    // With the agent idle and its task running: it is closed first, and the action goes on once
+    // its task has ended.
+    #test
+    fn refuses_while_a_turn_runs { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_refuse" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        a.live = true
+        try talk::apply_event{ tr = &a.tr, time = 1, event = agents::Event::user_text{ text = "go" } }
+        try talk::apply_event{ tr = &a.tr, time = 2, event = agents::Event::turn_started{ turn = 1 } }
+        zultree2::open_delete_unit{ &app, unit = 1 }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::agent_busy and app.agents.busy_unit == 1)
+        app.dialog.open = false
+        zultree2::ask_set_done{ &fs, &app, lang, unit = 1, done = true }
+        @expect(&t, app.dialog.kind == zultree2::DialogKind::agent_busy)
+        @expect(&t, not (store::find_unit{ store = app.store, unit = 1 } ifnull { return no_such }).done)
+        app.dialog.open = false
+        // The turn ends: the agent idle with its task, so Delete closes it first.
+        try talk::apply_event{ tr = &a.tr, time = 3, event = agents::Event::turn_ended{ turn = 1, end = agents::TurnEnd::done, usage = agents::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
+        a.status = agents::Status::idle
+        zultree2::open_delete_unit{ &app, unit = 1 }
+        @expect(&t, not app.dialog.open)
+        @require(&t, app.agents.asks.len == 1)
+        @expect(&t, list::items{ list = app.agents.asks }[0].order.kind == zultree2::OrderKind::close)
+        zultree2::finish_after{ &fs, &app, lang }
+        @expect(&t, not app.dialog.open)
+        // Its task ended: Delete goes on (its dialog).
+        a.live = false
+        zultree2::finish_after{ &fs, &app, lang }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::delete_unit)
+    }
+
+    // The default layout has Needs you above Changes; a layout written before Needs you gains it
+    // there.
+    #test
+    fn needs_you_goes_above_changes { mut t: Test } -> ! {
+        let layout = zultree2::make_default_layout{}
+        let needs = ui::find_dock_group{ layout, tab = zultree2::TAB_NEEDS } ifnull { return no_such }
+        let changes = ui::find_dock_group{ layout, tab = zultree2::TAB_CHANGES } ifnull { return no_such }
+        @expect(&t, needs != changes and ui::find_dock_root{ layout, node = needs } == 0)
+        @expect(&t, ui::find_dock_fault{ layout } == ui::DockFault::none)
+        let mut old = layout
+        _ = ui::close_dock_tab{ layout = &old, tab = zultree2::TAB_NEEDS }
+        @expect(&t, ui::find_dock_group{ layout = old, tab = zultree2::TAB_NEEDS } == null)
+        let mended = zultree2::mend_layout{ layout = old, keep = keeps_all }
+        let again = ui::find_dock_group{ layout = mended, tab = zultree2::TAB_NEEDS } ifnull { return no_such }
+        @expect(&t, again != (ui::find_dock_group{ layout = mended, tab = zultree2::TAB_CHANGES } ifnull 255))
+        @expect(&t, ui::find_dock_fault{ layout = mended } == ui::DockFault::none)
+    }
+
+    fn keeps_all { tab: u64 } -> bool { return true }
+
+    // ---- an agent through the app's own path
+
+    // Claude, one turn: a text, then the result.
+    const ONE_TURN: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-9\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"All the tests pass.\"}]}}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}"}
+        \\
+
+    fn no_wake {} {}
+
+    // A unit's agent started with fakeagent as Claude, a message sent: the keeper runs its task,
+    // whose events come into the transcript and the unit's log, ending with the turn.
+    #test
+    fn runs_an_agent_through_the_app { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_run" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &rb, text = @fmt("{}/one_turn.jsonl", dir) }
+        let recording = utf8::view{ b = rb }.bytes
+        _ = try fs::write_all{ &fs, path = recording, bytes = ONE_TURN }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let command: [2][]u8 = [program, recording]
+        app.agents.programs = zultree2::Programs{ claude = command[..], codex = slice::empty([]u8){} }
+        let lang = get_lang{}
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        @require(&t, zultree2::send_to_agent{ &fs, &app, lang, unit = 1, text = "Run the tests" })
+        @expect(&t, zultree2::get_agent_state{ app, unit = 1 } == talk::State::working)
+        let mut hub = sync::make(zultree2::AgentHub){ &threads, value = zultree2::make_agent_hub{ heap = &h } }
+        let mut keeper = task::Group{ .. }
+        defer task::cancel_all{ &threads, group = &keeper }
+        try task::start_concurrent_in{ &threads, group = &keeper, run = zultree2::run_agents{ &threads, &proc, &fs, &mem, &clock, &hub, wake = no_wake{ _ }, _ } }
+        zultree2::give_agent_work{ &app, &hub }
+        // Its events taken as the window's ticks would, until the turn has ended (30 s at most).
+        let mut rounds: u32 = 0
+        while rounds < 600 {
+            _ = zultree2::take_agent_results{ &app, &hub }
+            let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+            if talk::find_running_turn{ entries = a.tr.entries } == 0 and a.tr.entries.len > 3 and zultree2::get_agent_state{ app, unit = 1 } == talk::State::idle { break }
+            thread::sleep{ &threads, nanoseconds = SECOND / 20 }
+            rounds = rounds + 1
+        }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        let mut said = false
+        let mut ended = false
+        for e in list::items{ list = a.tr.entries } {
+            let text: []u8 = list::items{ list = e.text }
+            if e.kind == talk::Kind::agent and text == "All the tests pass." { said = true }
+            if e.kind == talk::Kind::turn { if let x = e.ended { ended = x.end == agents::TurnEnd::done } }
+        }
+        @expect(&t, said and ended)
+        let log = try read_log{ &fs, app = &app, unit = 1, heap = &h }
+        @expect(&t, contains{ text = log, part = "\"type\":\"user_text\",\"text\":\"Run the tests\"" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"session\",\"id\":\"s-9\"" })
+        @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        // Close agent: its task ends, the log stays.
+        zultree2::close_agent{ &app, unit = 1 }
+        zultree2::give_agent_work{ &app, &hub }
+        rounds = 0
+        while rounds < 600 and zultree2::is_agent_live{ app, unit = 1 } {
+            _ = zultree2::take_agent_results{ &app, &hub }
+            thread::sleep{ &threads, nanoseconds = SECOND / 20 }
+            rounds = rounds + 1
+        }
+        @expect(&t, not zultree2::is_agent_live{ app, unit = 1 })
+    }
+
+    // ---- what Codex's review found
+
+    // Delete checks the agents of every unit under it, however many (no limit of 64).
+    #test
+    fn delete_closes_every_agent_under_it { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_many" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        for k in 0..70 {
+            let c = try store::add_unit{ &fs, store = &app.store, repo = 1, parent = 1, title = "child", base_branch = "main", branch = "", worktree = "", now = 1 }
+            zultree2::start_unit_agent{ &fs, &app, lang, unit = c, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+            if let a = zultree2::find_unit_agent{ app = &app, unit = c } { a.live = true }
+        }
+        app.dialog.open = false
+        zultree2::open_delete_unit{ &app, unit = 1 }
+        @expect(&t, app.agents.asks.len == 70 and app.agents.after_units.len == 70)
+        @expect(&t, app.agents.after.then == zultree2::AgentThen::delete)
+    }
+
+    // While Delete's confirmation is up, its unit's agent takes no message (nor one under it).
+    #test
+    fn refuses_messages_while_a_release_is_pending { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_pending" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        zultree2::open_delete_unit{ &app, unit = 1 }
+        @require(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::delete_unit)
+        @expect(&t, not zultree2::send_to_agent{ &fs, &app, lang, unit = 1, text = "go" })
+        @expect(&t, app.agents.starts.len == 0 and app.agents.asks.len == 0 and app.problem.len > 0)
+        app.dialog.open = false
+        @expect(&t, zultree2::send_to_agent{ &fs, &app, lang, unit = 1, text = "go" })
+    }
+
+    // Remove repo: refused while a turn of one of its units' agents runs; else closed first, and
+    // once removed the agents' records go.
+    #test
+    fn remove_repo_closes_its_agents { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_repo" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        a.live = true
+        try talk::apply_event{ tr = &a.tr, time = 1, event = agents::Event::user_text{ text = "go" } }
+        zultree2::open_remove_repo{ &app, repo = 1 }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::agent_busy)
+        app.dialog.open = false
+        _ = talk::drop_waiting{ tr = &a.tr }
+        a.status = agents::Status::idle
+        zultree2::open_remove_repo{ &app, repo = 1 }
+        @expect(&t, not app.dialog.open and app.agents.after.then == zultree2::AgentThen::remove_repo)
+        a.live = false
+        zultree2::finish_after{ &fs, &app, lang }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::remove_repo)
+        @expect(&t, zultree2::do_remove_repo{ &fs, &app, lang, repo = 1 })
+        @expect(&t, app.agents.all.len == 0)
+    }
+
+    // A full pool's Park it: the other unit's agent's turn running fails the get; idle with a
+    // task, it is closed first and the get goes on after.
+    #test
+    fn a_park_for_a_slot_minds_the_agent { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_getpark" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        a.live = true
+        try talk::apply_event{ tr = &a.tr, time = 1, event = agents::Event::user_text{ text = "go" } }
+        @expect(&t, not zultree2::guard_get_park{ &app, unit = 2, other = 1, launch = zultree2::LaunchKind::none })
+        @expect(&t, app.agents.after.then == zultree2::AgentThen::none and app.agents.asks.len == 0)
+        _ = talk::drop_waiting{ tr = &a.tr }
+        a.status = agents::Status::idle
+        @expect(&t, not zultree2::guard_get_park{ &app, unit = 2, other = 1, launch = zultree2::LaunchKind::none })
+        @expect(&t, app.agents.after.then == zultree2::AgentThen::get_park and app.agents.asks.len == 1)
+    }
+
+    // A message given after the task's last look at its orders is kept (bounced), not freed.
+    #test
+    fn keeps_a_message_that_came_as_the_task_ended { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let hp: *mut heap::Heap = &h
+        let mut hub = zultree2::make_agent_hub{ heap = hp }
+        let spec = zultree2::Spec{ kind = agents::Kind::claude, mode = agents::Mode::ask, program = list::new([]mut u8){ realloc = heap::alloc, heap = hp },
+            id = slice::empty(u8){}, cwd = slice::empty(u8){}, model = slice::empty(u8){}, effort = slice::empty(u8){}, dir = slice::empty(u8){}, log = slice::empty(u8){}, groups = slice::empty(u8){} }
+        @require(&t, zultree2::add_box{ value = &hub, unit = 5, spec })
+        @expect(&t, zultree2::add_order{ value = &hub, unit = 5, order = zultree2::Order{ kind = zultree2::OrderKind::send, text = try zultree2::copy_text{ heap = hp, text = "late" }, .. } })
+        zultree2::end_box{ value = &hub, unit = 5 }
+        let mut events = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut models = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut dm = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut failure = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let mut bounced = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
+        let got = zultree2::take_box{ value = &hub, unit = 5, models_version = 0, &events, &models, default_model = &dm, &failure, &bounced }
+        @expect(&t, got.ended and bounced.len == 1)
+        let text: []u8 = list::items{ list = bounced }[0]
+        @expect(&t, text == "late")
+        @expect(&t, hub.boxes.len == 0)
+    }
+
+    // The mode chosen while the agent's task ran (its order maybe never given) is agent.json's,
+    // and the agent read back has it over its log's.
+    #test
+    fn keeps_the_mode_chosen { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_mode" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        a.live = true
+        zultree2::set_agent_mode{ &fs, &app, unit = 1, mode = agents::Mode::full }
+        let mut again = zultree2::make_app{ heap = &h, store = try store::load{ &fs, &mem, heap = &h, dir } }
+        zultree2::load_unit_agents{ &fs, app = &again }
+        let b = zultree2::find_unit_agent{ app = &again, unit = 1 } ifnull { return no_such }
+        @expect(&t, b.mode == agents::Mode::full)
+        let spec = zultree2::make_agent_spec{ app = &again, unit = 1 } ifnull { return no_such }
+        @expect(&t, spec.mode == agents::Mode::full)
+    }
+
+    // A last line cut short is ended with a line break before anything more is appended, so the
+    // next line reads.
+    #test
+    fn ends_a_line_cut_short { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_cut" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        try write_agent{ &fs, app = &app, unit = 1, saved = "{\"kind\":\"claude\"}", log = "{\"time\":1,\"event\":{\"type\":\"mode\",\"mode\":\"ask\"}}\n{\"time\":2,\"event\":{\"type\":\"user_te" }
+        zultree2::load_unit_agents{ &fs, &app }
+        zultree2::set_agent_mode{ &fs, &app, unit = 1, mode = agents::Mode::plan }
+        let log = try read_log{ &fs, app = &app, unit = 1, heap = &h }
+        @expect(&t, contains{ text = log, part = "\"user_te\n{\"time\"" })
+        let mut again = zultree2::make_app{ heap = &h, store = try store::load{ &fs, &mem, heap = &h, dir } }
+        zultree2::load_unit_agents{ &fs, app = &again }
+        let b = zultree2::find_unit_agent{ app = &again, unit = 1 } ifnull { return no_such }
+        @expect(&t, zultree2::find_log_mode{ tr = b.tr } == agents::Mode::plan)
+    }
+
+    // A log that is there but can't be read stops the agent: no message goes, and nothing is
+    // taken as its history.
+    #test
+    fn an_unreadable_log_stops_the_agent { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_unreadable" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let mut db: [4096]u8
+        try zultree2::make_folders{ &fs, dir = zultree2::write_unit_path{ app = &app, unit = 1, name = "log.jsonl", into = db[..] } }
+        let mut ab: [4096]u8
+        _ = try fs::write_all{ &fs, path = zultree2::write_unit_path{ app = &app, unit = 1, name = "agent.json", into = ab[..] }, bytes = "{\"kind\":\"claude\"}" }
+        zultree2::load_unit_agents{ &fs, &app }
+        let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
+        @expect(&t, a.log_error.len > 0)
+        @expect(&t, not zultree2::send_to_agent{ &fs, &app, lang = get_lang{}, unit = 1, text = "go" })
+        @expect(&t, app.agents.starts.len == 0 and zultree2::make_agent_spec{ app = &app, unit = 1 } == null)
+    }
+}

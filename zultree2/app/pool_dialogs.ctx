@@ -34,7 +34,7 @@ namespace zultree2 {
         app.dialog.unit = unit
         app.dialog.launch = launch
         app.dialog.focus = false
-        if launch == LaunchKind::none { start_get{ &fs, &app, lang, unit, launch, choice = GetChoice::none } }
+        if launch == LaunchKind::none or launch == LaunchKind::agent { start_get{ &fs, &app, lang, unit, launch, choice = GetChoice::none } }
     }
 
     fn show_get_worktree { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
@@ -49,7 +49,7 @@ namespace zultree2 {
             return
         }
         let title = get_unit_title{ u, lang }
-        if app.dialog.launch != LaunchKind::none {
+        if app.dialog.launch == LaunchKind::folder or app.dialog.launch == LaunchKind::terminal {
             ui::write_fmt{ &ui, text = tr::get_open_text{ lang, title, repo = r.name, _ } }
         } else {
             ui::write_fmt{ &ui, text = tr::get_text{ lang, title, repo = r.name, _ } }

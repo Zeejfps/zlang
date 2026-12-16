@@ -1,0 +1,89 @@
+// Each unit's draft (zultree/DESIGN.md §6.3, as zultree keeps a thread's): the text being written
+// in its composer, kept per unit while the app runs, and on disk so a restarted app has it back:
+// `units/<id>/draft.md` in the store's folder (unit_agents.ctx), the text as it is. A draft is
+// read the first time its composer shows; it is written when it changed and its composer lost
+// the keys, at most once a second while it changes (sweep_drafts, at the main window's frame),
+// and as the app quits; an empty one removes its file. A file that can't be written leaves the
+// draft as it is, and is tried again at its next change.
+
+use std::{Fs, alloc, fs, heap, list}
+
+namespace zultree2 {
+    // How long after a change a draft waits before it is written, in seconds.
+    const DRAFT_WAIT: u64 = 1
+
+    // A unit's draft: its editor, and for Up's recall the prompt shown (`recall`: the k-th of yours,
+    // newest first; 0: the draft itself), the draft as it was before the first recall (`kept`) and
+    // the editor's version the recall set (`recall_version`); whether it changed since it was
+    // written (`dirty`) and when it changed last (app seconds).
+    struct Draft {
+        unit: u64, edit: ui::TextEdit,
+        recall: usize = 0, kept: list::List(u8, heap::Heap), recall_version: u32 = 0,
+        dirty: bool = false, changed: u64 = 0,
+    }
+
+    // `unit`'s draft, read from its file the first time (none there: empty); null without memory.
+    fn find_draft { mut fs: Fs, mut app: App, unit: u64 } -> ?*mut Draft from app {
+        for &d in list::items{ list = app.drafts } { if d.unit == unit { return &d } }
+        let mut d = Draft{ unit, edit = ui::make_text_edit{ heap = app.heap }, kept = list::new(u8){ realloc = heap::alloc, heap = app.heap }, .. }
+        let mut pb: [PATH_MOST]u8
+        let path = write_unit_path{ app = &app, unit, name = "draft.md", into = pb[..] }
+        if let text = fs::read_all{ &fs, heap = app.heap, realloc = heap::alloc, path } iferr null {
+            ui::set_edit_text{ edit = &d.edit, text } iferr {}
+            ui::clear_edit_history{ edit = &d.edit }
+            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = app.heap, mem = text, count = 0 } iferr {}
+        }
+        list::push{ list = &app.drafts, item = d } iferr {
+            free_draft{ &d }
+            return null
+        }
+        let items = list::items{ list = app.drafts }
+        return &items[items.len - 1]
+    }
+
+    fn free_draft { mut d: Draft } {
+        ui::free_text_edit{ edit = &d.edit }
+        list::free{ list = &d.kept }
+    }
+
+    // Draft `d` written to its file (an empty one's file removed). Whether it was.
+    fn save_draft { mut fs: Fs, app: *App, mut d: Draft } -> bool {
+        let mut pb: [PATH_MOST]u8
+        let path = write_unit_path{ app, unit = d.unit, name = "draft.md", into = pb[..] }
+        let text = ui::get_edit_text{ edit = d.edit }
+        if text.len == 0 {
+            _ = fs::remove{ &fs, path } iferr {}
+            d.dirty = false
+            return true
+        }
+        let mut db: [PATH_MOST]u8
+        make_folders{ &fs, dir = write_unit_path{ app, unit = d.unit, name = "", into = db[..] } } iferr { return false }
+        _ = fs::write_all{ &fs, path, bytes = text } iferr { return false }
+        d.dirty = false
+        return true
+    }
+
+    // At the main window's frame: the drafts changed DRAFT_WAIT ago or more written; those of
+    // units gone dropped.
+    fn sweep_drafts { mut fs: Fs, mut app: App } {
+        let mut i: usize = 0
+        while i < app.drafts.len {
+            let d = &list::items{ list = app.drafts }[i]
+            if store::find_unit{ store = app.store, unit = d.unit } == null {
+                let items = list::items{ list = app.drafts }
+                let mut gone = items[i]
+                for k in i + 1..items.len { items[k - 1] = items[k] }
+                _ = list::pop{ list = &app.drafts }
+                free_draft{ d = &gone }
+                continue
+            }
+            if d.dirty and app.now >= d.changed + DRAFT_WAIT { _ = save_draft{ &fs, app = &app, d } }
+            i = i + 1
+        }
+    }
+
+    // Every draft that changed written: the app is quitting.
+    fn save_drafts { mut fs: Fs, mut app: App } {
+        for &d in list::items{ list = app.drafts } { if d.dirty { _ = save_draft{ &fs, app = &app, d = &d } } }
+    }
+}

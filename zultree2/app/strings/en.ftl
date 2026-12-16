@@ -353,3 +353,518 @@ changes-not-worktree = This folder isn't this unit's worktree (git lists none th
 # After a file's name, for a file git does not keep (yet); and in its diff's head.
 changes-untracked = untracked
 changes-untracked-note = A new file git does not keep yet.
+problem-agent = Couldn't keep the unit's agent
+
+# @arg actions: []u8
+approval-actions = Codex reads it as:
+    { $actions }
+approval-allow-always = Allow for this agent
+approval-allow-once = Allow once
+# Allow once where the answer also lets Codex write anywhere under a folder from then on.
+# @arg root: []u8
+approval-allow-once-root-tip = Allow this edit, and let Codex write anywhere under { $root } from now on, without asking
+approval-allow-once-tip = Allow it this one time
+# What allowing for this agent allows, exactly ($kind: command, command_exact, file_edit, or
+# tool), with the tool's name; its patterns follow, a line each.
+# @arg kind: []u8
+# @arg tool: []u8
+approval-always-head = { $kind ->
+    [command] From now on, this agent in this unit runs { $tool } commands that start with these words without asking, when they are plain words only (letters, digits, spaces and . _ / : @ + = -); any other command is asked about again:
+    [command_exact] From now on, this agent in this unit runs this exact { $tool } command without asking, written exactly so (it isn't plain words, so only itself):
+    [file_edit] From now on, this agent in this unit edits files like these without asking, with any edit tool, inside its slot:
+   *[tool] From now on, this agent in this unit uses this tool without asking, with any input:
+}
+# Why Allow for this agent can't be given ($why: plan, sub_agent, network, command_input, root,
+# or other): it is asked every time.
+# @arg why: []u8
+approval-always-never = { $why ->
+    [plan] A plan is approved one at a time.
+    [sub_agent] A sub-agent's request is asked about every time.
+    [network] Reaching a network host is asked about every time.
+    [command_input] Typing into a running command is asked about every time.
+    [root] Leave to write anywhere under a folder is asked about every time.
+   *[other] The app makes no rule of this request: it is asked about every time.
+}
+# How it was answered ($answer: once, always, deny, rule, cancelled).
+approval-answered = { $answer ->
+    [once] Allowed once
+    [always] Allowed for this agent
+    [deny] Denied
+    [rule] Allowed without asking: an earlier "Allow for this agent" covers it
+    [cancelled] Cancelled: the turn or the agent ended before an answer
+   *[other] Answered
+}
+# Who asks ($who: the agent, as entry-agent names it) and what for ($kind: command, file_edit,
+# mcp, plan, other, network, command_input), with the tool.
+# @arg who: []u8
+# @arg kind: []u8
+# @arg tool: []u8
+approval-asks = { $kind ->
+    [command] { $who } wants to run a command
+    [file_edit] { $who } wants to edit files
+    [mcp] { $who } wants to use { $tool }
+    [plan] { $who }'s plan is ready
+    [network] { $who } wants to reach a network host
+    [command_input] { $who } wants to type into a running command
+   *[other] { $who } wants to use { $tool }
+}
+# The bar over the composer while an approval waits and its card is out of view: what the oldest
+# asks for, how many more wait, and the button that brings it into view with the keys.
+# @arg what: []u8
+# @arg more: i64
+approval-bar-more = { $what } · { $more } more waiting
+approval-bar-show = Show
+approval-bar-show-tip = Scroll to the waiting approval and give it the keys
+# Allowed by the agent's run because the agent's mode ($name) doesn't ask for it.
+# @arg name: []u8
+approval-by-mode = Allowed without asking: the agent's mode, { $name }, doesn't ask for this
+# Why it was cancelled ($cancel: stop, turn_ended, process_ended, closed, withdrawn, or
+# other).
+# @arg cancel: []u8
+approval-cancelled = { $cancel ->
+    [stop] Cancelled: the turn was stopped
+    [turn_ended] Cancelled: the agent's turn ended before an answer
+    [process_ended] Cancelled: the agent's process ended before an answer
+    [closed] Cancelled: the agent was closed before an answer
+    [withdrawn] Withdrawn: the agent took its request back
+   *[other] Cancelled: the turn or the agent ended before an answer
+}
+approval-close = Cancel
+# What Allow for this agent would allow from then on, said on a waiting card over its buttons
+# ($kind as approval-always-head's); the patterns follow, a line each.
+# @arg kind: []u8
+# @arg tool: []u8
+approval-covers = { $kind ->
+    [command] Allow for this agent would also cover { $tool } commands that start with these words and are plain words only (letters, digits, spaces and . _ / : @ + = -); one with quotes, a pipe or anything else is asked about again:
+    [command_exact] Allow for this agent would cover this exact command only, written exactly so (it isn't plain words):
+    [file_edit] Allow for this agent would also cover edits of files like these, inside the slot:
+   *[tool] Allow for this agent would cover this tool with any input:
+}
+# Where a Codex command runs, and how Codex itself reads it (a command a line).
+# @arg cwd: []u8
+approval-cwd = In { $cwd }
+# @arg message: []u8
+approval-denied-with = Denied: { $message }
+approval-deny = Deny…
+approval-deny-hint = Why, for the agent (optional)
+approval-deny-hint-codex = Codex isn't told why: it takes no message with a refusal
+# Codex's deny field: what is typed is kept in the unit's log, not sent.
+approval-deny-hint-log = A note for the unit's log (optional)
+approval-deny-send = Deny
+approval-deny-tip = Deny, with a message for the agent if you like
+# A button's key, on a line of its own in its tooltip.
+# @arg keys: []u8
+approval-keys = Key: { $keys }
+approval-not-told = (Codex takes no message with a refusal: it wasn't told why.)
+# A plan's card: approved, the agent goes on in the mode picked from the menu; or not.
+approval-plan-approve = Approve…
+approval-plan-approve-tip = Approve the plan; the agent goes on in the mode you pick
+# @arg name: []u8
+approval-plan-approved = Approved; the agent goes on in { $name }
+# @arg name: []u8
+approval-plan-in = Approve, then { $name }
+approval-plan-keep = Keep planning…
+approval-plan-keep-send = Keep planning
+approval-plan-keep-tip = Keep the agent planning, with what to change if you like
+approval-plan-kept = Kept planning
+# @arg message: []u8
+approval-plan-kept-with = Kept planning: { $message }
+# What allowing a request with a folder (Codex's grantRoot) also does, always shown on its card.
+# @arg root: []u8
+approval-root = Allowing this also lets Codex write anywhere under { $root } from now on, without asking.
+# How it was answered in a few words, on an answered card's line ($answer: once, always, rule,
+# mode and plan_approved with the mode's $name, deny, plan_kept, stop, turn_ended, process_ended,
+# closed, withdrawn, cancelled).
+# @arg answer: []u8
+# @arg name: []u8
+approval-short = { $answer ->
+    [once] Allowed once
+    [always] Allowed for this agent
+    [rule] Allowed by an earlier allow
+    [mode] Allowed by { $name } mode
+    [deny] Denied
+    [plan_approved] Approved, then { $name }
+    [plan_kept] Kept planning
+    [stop] Cancelled by a Stop
+    [turn_ended] Cancelled: the turn ended
+    [process_ended] Cancelled: the agent's process ended
+    [closed] Cancelled: the agent was closed
+    [withdrawn] Withdrawn
+   *[cancelled] Cancelled
+}
+# The link from a card to the tool call it asks about, and its tooltip.
+approval-show-call = Show the call
+approval-show-call-tip = Open the tool call this approval is for
+# A sub-agent of the agent asks, not the agent itself.
+# @arg who: []u8
+approval-sub-agent = { $who }'s sub-agent
+# Why the agent asks, in its own words.
+# @arg why: []u8
+approval-why = It says: { $why }
+# @arg hours: i64
+# @arg minutes: []u8
+duration-hours = { $hours }h { $minutes }m
+# @arg minutes: i64
+# @arg seconds: []u8
+duration-minutes = { $minutes }m { $seconds }s
+# How long a turn took, short ($seconds and $minutes after the first unit: two digits).
+# @arg seconds: i64
+duration-seconds = { $seconds }s
+# An agent's text: the unit's agent ($agent: claude or codex).
+entry-agent = { $agent ->
+    [codex] Codex
+   *[claude] Claude
+}
+# An agent's mode in a unit of several: what it is, and whose ($who: the agent, as entry-agent or
+# entry-agent-number names it, or its name).
+# @arg what: []u8
+# @arg who: []u8
+entry-by = { $what } · { $who }
+# A transcript's line where the agent's mode is set: as the agent starts, and when it changes.
+# @arg name: []u8
+# @arg tip: []u8
+entry-mode-text = Mode: { $name }. { $tip }.
+# A thinking's row: its words once whole, and while they come.
+entry-reasoning = Reasoning summary
+entry-reasoning-running = Thinking…
+# Your message, under it: while it waits for the agent's turn, with the button that takes it
+# out; and once it was taken out (or dropped) without running.
+entry-waiting = Waiting for the agent
+entry-you = You
+# How the turn stands, right of the heading ($state: running, interrupted, failed).
+group-state = { $state ->
+    [running] Running
+    [interrupted] Interrupted
+   *[failed] Failed
+}
+# A mode's name ($mode: ask, auto_edit, full, plan).
+mode-name = { $mode ->
+    [ask] Ask
+    [auto_edit] Auto-edit
+    [full] Full
+    [plan] Plan
+   *[other] Unknown
+}
+# What a mode asks before.
+mode-tip = { $mode ->
+    [ask] Asks before every edit and command
+    [auto_edit] Asks before commands only
+    [full] Asks before nothing
+    [plan] Only reads, and writes a plan to approve
+   *[other] A mode this app doesn't know
+}
+# @arg count: i64
+steps-agents = { $count ->
+    [one] ran { $count } sub-agent
+   *[other] ran { $count } sub-agents
+}
+# @arg count: i64
+steps-agents-first = { $count ->
+    [one] Ran { $count } sub-agent
+   *[other] Ran { $count } sub-agents
+}
+# @arg count: i64
+steps-answers = { $count ->
+    [one] answered { $count } approval
+   *[other] answered { $count } approvals
+}
+# @arg count: i64
+steps-answers-first = { $count ->
+    [one] Answered { $count } approval
+   *[other] Answered { $count } approvals
+}
+# @arg count: i64
+steps-commands = { $count ->
+    [one] ran { $count } command
+   *[other] ran { $count } commands
+}
+# @arg count: i64
+steps-commands-first = { $count ->
+    [one] Ran { $count } command
+   *[other] Ran { $count } commands
+}
+# @arg count: i64
+steps-denied = { $count } denied
+# @arg count: i64
+steps-edits = { $count ->
+    [one] edited { $count } file
+   *[other] edited { $count } files
+}
+# @arg count: i64
+steps-edits-first = { $count ->
+    [one] Edited { $count } file
+   *[other] Edited { $count } files
+}
+# How many steps failed, and how many were denied, after the line, in their colours.
+# @arg count: i64
+steps-failed = { $count } failed
+# Two phrases joined.
+# @arg said: []u8
+# @arg more: []u8
+steps-join = { $said }, { $more }
+# @arg count: i64
+steps-reads = { $count ->
+    [one] read { $count } file
+   *[other] read { $count } files
+}
+# @arg count: i64
+steps-reads-first = { $count ->
+    [one] Read { $count } file
+   *[other] Read { $count } files
+}
+# The step in progress while the turn runs, in place of the line: what it does and what to
+# ($kind: command, file_read, file_edit, search, web, sub_agent, thinking, asking; any other tool
+# by its $title).
+# @arg kind: []u8
+# @arg title: []u8
+# @arg summary: []u8
+steps-running = { $kind ->
+    [command] Running { $summary }…
+    [file_read] Reading { $summary }…
+    [file_edit] Editing { $summary }…
+    [search] Searching { $summary }…
+    [web] Fetching { $summary }…
+    [sub_agent] Running a sub-agent: { $summary }…
+    [thinking] Thinking…
+    [asking] Waiting for your approval: { $summary }
+   *[other] Using { $title }…
+}
+# @arg count: i64
+steps-searches = { $count ->
+    [one] searched once
+   *[other] searched { $count } times
+}
+# @arg count: i64
+steps-searches-first = { $count ->
+    [one] Searched once
+   *[other] Searched { $count } times
+}
+steps-thought-first = Thought
+# The foldout's tooltip.
+steps-tip = Show or hide each step
+# @arg count: i64
+steps-tools = { $count ->
+    [one] used { $count } tool
+   *[other] used { $count } tools
+}
+# @arg count: i64
+steps-tools-first = { $count ->
+    [one] Used { $count } tool
+   *[other] Used { $count } tools
+}
+# @arg count: i64
+steps-web = { $count ->
+    [one] fetched { $count } page
+   *[other] fetched { $count } pages
+}
+# @arg count: i64
+steps-web-first = { $count ->
+    [one] Fetched { $count } page
+   *[other] Fetched { $count } pages
+}
+# A long output cut short: how many of its lines show.
+# @arg shown: i64
+# @arg lines: i64
+tool-clipped = Showing { $shown } of { $lines } lines
+# A long output cut inside a line: how many of its bytes show.
+# @arg shown: i64
+# @arg bytes: i64
+tool-clipped-bytes = Showing { $shown } of { $bytes } bytes
+# A command that failed, with its exit code.
+# @arg code: i64
+tool-exit = Failed, exit code { $code }
+# The heading as one line, for a copy and for the accessibility tree.
+# @arg title: []u8
+# @arg summary: []u8
+# @arg state: []u8
+tool-head = { $title } { $summary } ({ $state })
+tool-input = Input
+# $kind: command, file_edit, file_read, search, web, sub_agent; any other is named by its tool.
+tool-kind = { $kind ->
+    [command] Command
+    [file_edit] Edit
+    [file_read] Read
+    [search] Search
+    [web] Web
+    [sub_agent] Sub-agent
+   *[other] Tool
+}
+tool-no-output = No output.
+tool-no-output-yet = No output yet.
+# How a tool call came out, on the right of its row ($state: as tool-state's).
+tool-outcome = { $state ->
+    [running] running
+    [done] done
+    [failed] failed
+    [denied] denied
+    [interrupted] interrupted
+    [asking] waiting for you
+   *[other] ended
+}
+# A command's exit code.
+# @arg code: i64
+tool-outcome-exit = exit { $code }
+# How many lines a search found.
+# @arg hits: i64
+tool-outcome-hits = { $hits ->
+    [one] { $hits } hit
+   *[other] { $hits } hits
+}
+# How many lines a read gave back.
+# @arg lines: i64
+tool-outcome-lines = { $lines ->
+    [one] { $lines } line
+   *[other] { $lines } lines
+}
+tool-output = Output
+tool-show-all = Show all
+tool-show-less = Show less
+# How it stands ($state: running, done, failed, denied, interrupted: its turn ended first).
+tool-state = { $state ->
+    [running] Running
+    [done] Done
+    [failed] Failed
+    [denied] Denied
+    [interrupted] Interrupted
+    [asking] Waiting for your approval
+   *[other] Ended
+}
+# The tool's name as the agent gave it, in the heading's tooltip.
+# @arg name: []u8
+tool-tip = { $name }: show its input and output
+transcript-empty = Nothing yet.
+# The button over the transcript's bottom while it is scrolled up.
+transcript-latest = Latest
+transcript-latest-tip = Go to the end of the transcript and follow it again
+# An interrupted turn's button: a message to its agent ($who) that it goes on.
+# @arg who: []u8
+turn-continue = Continue with { $who }
+# The message Continue sends.
+turn-continue-message = Continue where you stopped.
+turn-continue-tip = Send the agent a message to go on where it stopped
+# What a turn cost, in US dollars.
+# @arg cost: f64
+turn-cost = ${ NUMBER($cost, minimumFractionDigits: 2, maximumFractionDigits: 2) }
+# When a turn started, on another day than today: its month ($month: jan to dec), its day and its
+# time ($time: "10:42").
+# @arg day: i64
+# @arg time: []u8
+turn-date = { $month ->
+    [jan] Jan
+    [feb] Feb
+    [mar] Mar
+    [apr] Apr
+    [may] May
+    [jun] Jun
+    [jul] Jul
+    [aug] Aug
+    [sep] Sep
+    [oct] Oct
+    [nov] Nov
+   *[dec] Dec
+} { $day }, { $time }
+# A turn's start: its number, small, over your message.
+# @arg turn: i64
+turn-label = Turn { $turn }
+# A turn's divider before its checkpoint is in: its number and how it ended.
+# @arg turn: i64
+turn-line = Turn { $turn }{ $end ->
+    [done] {""}
+    [interrupted] {" "}interrupted
+    [failed] {" "}failed
+   *[other] {" "}ended
+}
+turn-pick-model = Pick a model
+turn-pick-model-tip = Open the agent's model menu in the composer
+turn-reuse = Reuse the message
+turn-reuse-tip = Put the message that started this turn back in the composer
+# A turn's tokens, short ("72k", "1.2k").
+# @arg input: []u8
+# @arg output: []u8
+turn-tokens = { $input } in, { $output } out
+composer-close-tip = Close agent: its process ends (its turn stopped first). Its transcript stays, and your next message starts it again, in the same session.
+composer-resume-hint = No process runs: your next message starts one, in the agent's session
+composer-setting-running = Changes once the turn has ended
+
+button-set = Set
+composer-effort-own = Default effort
+composer-effort-tooltip = How hard the agent thinks. A change applies from its next turn.
+# The composer's hint: the agent the message goes to, as the transcript names it.
+# @arg who: []u8
+composer-hint = Message { $who }
+# The agent's mode (DESIGN.md §4.9): the composer's picker, and its menu.
+composer-mode-tooltip = What the agent asks before it does something. A change applies at once, to approvals waiting too; Codex made stricter takes it from its next turn.
+composer-model-own = Default model
+# The agent's model and effort: their pickers and menus.
+composer-model-tooltip = The agent's model. A change applies from its next turn.
+# Send while the agent picked works: the message waits for its next turn.
+composer-queue = Queue
+composer-queue-hint = Enter queues for the next turn
+# @arg who: []u8
+composer-queue-tooltip = { $who } is working: the message waits for its next turn
+# @arg turn: i64
+composer-running = { $turn ->
+    [0] running
+    [one] running turn { $turn }
+   *[other] running turn { $turn }
+}
+composer-send = Send
+composer-stop = Stop
+# @arg who: []u8
+composer-stop-tip = Stop { $who }'s turn
+composer-tooltip = Enter sends it, Shift+Enter starts a new line, Up recalls an earlier message, @ completes a file's path
+# A session the agent couldn't resume (the session gone, or the agent changed), and why.
+# @arg why: []u8
+entry-session-lost-text = The agent's earlier session couldn't be resumed ({ $why }). It started a new one, and your next message to it says so, with what happened in this unit so far.
+model-back = Back to the list of models
+model-bad = A model is at most 100 letters, digits and . _ : / [ ] -
+model-default = Default
+# @arg model: []u8
+model-default-is = Default · { $model }
+model-hint = opus, gpt-6.2-sol…
+# @arg name: []u8
+# @arg id: []u8
+model-named = { $name } ({ $id })
+model-other = Other…
+model-text = The model's name as its program takes it: letters, digits and . _ : / [ ] -, at most 100 of them. Empty is the program's own.
+model-title = Model
+
+## Start agent, in the tab of a unit with no agent.
+start-title = Start an agent on this unit
+start-text = The agent works in the unit's worktree. Nothing runs until you send it a message.
+start-text-worktree = The unit has no worktree: Start agent gets it one first. Nothing runs until you send the agent a message.
+start-program = Agent
+start-model = Model
+start-model-tip = The model the agent runs; Default is the program's own
+start-effort = Effort
+start-mode = Mode
+start-default = Default
+start-go = Start agent
+
+## Park, Mark done or Delete while an agent's turn runs.
+busy-title = The agent is working
+# @arg title: []u8
+busy-text = The agent of “{ $title }” is in the middle of a turn. Stop it, or wait for it to end, then try again.
+# @arg title: []u8
+busy-stopped = The agent of “{ $title }” isn't working any more: try again.
+busy-stop = Stop the turn
+
+## The Needs you tab: every approval and question an agent waits on.
+tab-needs = Needs you
+needs-none = Nothing needs you
+needs-open = Open
+needs-open-tip = The unit's tab, its card in view
+needs-approve = Approve
+needs-approve-tip = Approve the plan: the agent goes on in Auto-edit
+needs-deny = Deny
+# How many approvals wait, in the menu bar.
+# @arg count: i64
+needs-count = { $count ->
+    [one] { $count } needs you
+   *[other] { $count } need you
+}
+needs-count-tip = The Needs you tab
+problem-agent-releasing = The unit is being parked, marked done, deleted or removed: its agent takes no message until that is done or cancelled
+get-other-busy = The agent of the unit to park is in the middle of a turn: stop it, or wait for it to end, then try again
+composer-log-failed = Couldn't write the agent's log
+composer-log-failed-tip = The agent's events show here but aren't in its log yet: they are written again with the next ones

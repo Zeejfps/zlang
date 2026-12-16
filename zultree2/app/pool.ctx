@@ -381,6 +381,14 @@ namespace zultree2 {
         if app.work.choice == GetChoice::park {
             if let other = find_park_choice{ store = app.store, repo = r.id, unit = u.id } {
                 let o = store::find_unit{ store = app.store, unit = other } ifnull { return }
+                // The other unit's agent first (unit_agents.ctx): its turn running fails the get;
+                // its task closed, the get goes on once it has ended (finish_after).
+                if not guard_get_park{ &app, unit = u.id, other, launch = app.work.launch } {
+                    app.work.op = Op::none
+                    if app.agents.after.then != AgentThen::get_park { fail_work{ &app, text = @fmt("{}", tr::get_other_busy{ lang }) } }
+                    app.changes = app.changes + 1
+                    return
+                }
                 app.work.get = GetStep::park_other
                 app.work.other = other
                 app.work.slot = o.slot
@@ -507,7 +515,7 @@ namespace zultree2 {
     fn finish_get { mut fs: Fs, mut app: App, lang: l10n::Lang } {
         app.work.op = Op::none
         let u = store::find_unit{ store = app.store, unit = app.work.unit } ifnull { return }
-        if app.work.launch != LaunchKind::none {
+        if app.work.launch == LaunchKind::folder or app.work.launch == LaunchKind::terminal {
             let folder = get_unit_folder{ app = &app, u }
             ask_launch{ &app, kind = app.work.launch, path = folder }
         }

@@ -495,9 +495,12 @@ namespace zultree2 {
     }
 
     // Mark done, or open, as the user asks it: a unit with a worktree marked done through its
-    // dialog (dialogs.ctx), which gives the worktree back first, unless git is busy.
+    // dialog (dialogs.ctx), which gives the worktree back first, unless git is busy; a unit with an
+    // agent only once the agent is closed (guard_agents).
     fn ask_set_done { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, done: bool } {
         let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        // Its agent first (unit_agents.ctx): refused while its turn runs, else closed.
+        if done and not guard_agents{ &app, unit, then = AgentThen::done } { return }
         if done and find_target{ u } != null {
             if refuse_if_busy{ &app, lang } { return }
             open_release{ &fs, &app, lang, unit, then = Then::done }
@@ -510,6 +513,7 @@ namespace zultree2 {
     fn ask_park { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64 } {
         let u = store::find_unit{ store = app.store, unit } ifnull { return }
         if find_target{ u } == null { return }
+        if not guard_agents{ &app, unit, then = AgentThen::park } { return }
         if refuse_if_busy{ &app, lang } { return }
         open_release{ &fs, &app, lang, unit, then = Then::park }
     }

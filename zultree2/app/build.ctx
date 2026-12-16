@@ -16,11 +16,14 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../store" }
     build::add_sources{ &b, exe, dir = "../git" }
     build::add_sources{ &b, exe, dir = "../slot" }
+    build::add_sources{ &b, exe, dir = "../agents" }
     build::add_sources{ &b, exe, dir = "../../zultree/diffview" }
     build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
     build::add_sources{ &b, exe, dir = "../../ui/core" }
     build::add_sources{ &b, exe, dir = "../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../ui/widgets" }
+    build::add_sources{ &b, exe, dir = "../../ui/markdown" }
+    build::add_sources{ &b, exe, dir = "../../md/core" }
     build::add_sources{ &b, exe, dir = "../../ui/code" }
     build::add_sources{ &b, exe, dir = "../../syntax/core" }
     build::add_sources{ &b, exe, dir = "../../ui/stage" }
@@ -46,5 +49,8 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::hide_console{ &b, exe, on = true }
     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
     if not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
+    // The tests run fakeagent (zultree/fakeagent) in place of Claude Code and Codex.
+    let fake = build::exe{ &b, name = "fakeagent", root = "../../zultree/fakeagent" }
+    build::tests_need{ &b, exe, program = fake }
     return 0
 }

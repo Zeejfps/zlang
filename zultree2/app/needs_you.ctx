@@ -1,0 +1,144 @@
+// The Needs you tab (zultree2/PLAN.md, milestone 3, step 6): every approval and question an agent
+// waits on, across repos, oldest unit first and each unit's in the order they came. Each is a card
+// in the warning surface's warm frame: its unit and repo, who asks for what, what it would do (its
+// first lines, in the monospace face), and its buttons inline: Allow once, Allow for this agent
+// (where it can be given) and Deny (no message: one with a message is written in the unit's
+// transcript); a plan's Approve (in Auto-edit) and Keep planning; and Open, which brings the unit's
+// tab to the front and its card into view with the keys. An answer on its way disables the card's
+// buttons until its event comes. With none, "Nothing needs you". The menu bar says how many wait
+// (app.ctx).
+
+use std::{list}
+
+namespace zultree2 {
+    // How many lines of what an approval would do its card shows.
+    const NEEDS_LINES: usize = 4
+
+    // An approval waiting: its unit and the approval's entry there.
+    struct Waiting1 { unit: u64, at: usize }
+
+    // Every approval waiting, across units (above), into `into`.
+    fn list_needs_you { app: App, mut into: list::List(Waiting1, std::heap::Heap) } -> ! {
+        for a in list::items{ list = app.agents.all } {
+            if store::find_unit{ store = app.store, unit = a.unit } == null { continue }
+            for e at k in list::items{ list = a.tr.entries } {
+                if e.kind != talk::Kind::approval { continue }
+                let ap = e.approval ifnull { continue }
+                if ap.answer == agents::Answer::unknown { try list::push{ list = &into, item = Waiting1{ unit = a.unit, at = k } } }
+            }
+        }
+    }
+
+    // Open: the unit's tab in front, its oldest waiting card brought into view with the keys.
+    fn open_needs_you { mut app: App, unit: u64 } {
+        show_unit{ &app, unit }
+        if let v = find_view{ &app, unit } { v.jump = true }
+    }
+
+    fn show_needs_you { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let mut waiting = list::new(Waiting1){ realloc = std::heap::alloc, heap = app.heap }
+        defer list::free{ list = &waiting }
+        list_needs_you{ app, into = &waiting } iferr {}
+        let scroll = ui::begin_scroll{ &ui, id = "needs you", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, tab_stop = false, .. } }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 10.0 }, gap = 10.0, .. }, .. } }
+        if waiting.len == 0 {
+            let empty = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ top = 24.0, .. }, gap = 6.0, align_x = ui::Align::center, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::circle_check, size = t.font_size * 1.6, color = t.text_disabled }
+            ui::add_text{ &ui, text = tr::needs_none{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = empty }
+        }
+        for w in list::items{ list = waiting } { show_needs_card{ &ui, &app, w } }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = scroll }
+    }
+
+    // One approval's card (above).
+    fn show_needs_card { mut ui: ui::Ui, mut app: App, w: Waiting1 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let u = store::find_unit{ store = app.store, unit = w.unit } ifnull { return }
+        let a = find_unit_agent{ app = &app, unit = w.unit } ifnull { return }
+        let items = list::items{ list = a.tr.entries }
+        if w.at >= items.len { return }
+        let e = items[w.at]
+        let ap = e.approval ifnull { return }
+        let plan = ap.kind == agents::ApprovalKind::plan
+        let live = a.live
+        let kind = a.kind
+        let enabled = live and not ap.sent
+        let may = ap.patterns.len > 0 and not plan
+        let item = e.item
+        let what: []u8 = list::items{ list = e.text }
+        let scope = ui::push_key{ &ui, key = (w.unit << 20) ^ @as(u64, item) }
+        let surface = ui::get_warning_surface{ theme = t }
+        let card = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+            width = ui::GROW, padding = ui::inset{ by = 10.0 }, gap = 6.0, fill = surface,
+            border = ui::color_sides{ color = ui::mix_color{ a = t.warning, b = surface, amount = CARD_EDGE } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 8.0 }, ..
+        }, .. } }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size * 0.85, color = t.marks[2].color }
+            let repo = if let r = store::find_repo{ store = app.store, repo = u.repo } { r.name } else { "" }
+            ui::write_fmt{ &ui, text = @fmt("{} · {}", repo, get_unit_title{ u, lang }) }
+            let place = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = place, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if ui::add_button{ &ui, label = tr::needs_open{ lang }, opts = ui::Opts{ id = "open", icon = ui::lucide::arrow_up_right, tip = tr::needs_open_tip{ lang }, .. } } { open_needs_you{ &app, unit = w.unit } }
+            ui::end{ &ui, scope = row }
+        }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_icon{ &ui, icon = get_approval_icon{ kind = ap.kind }, size = t.font_size, color = t.warning }
+            let who = write_agent_label{ &ui, kind }
+            let head = get_entry_head{ &ui, e, who, several = false }
+            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+            ui::add_text{ &ui, text = head, style = ui::TextStyle{ font = bold, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = row }
+        }
+        if what.len > 0 {
+            let inset = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{
+                width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 8.0, top = 5.0, bottom = 5.0 }, fill = t.field,
+                border = ui::color_sides{ color = ui::mix_color{ a = t.warning, b = surface, amount = INSET_EDGE } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 6.0 }, ..
+            }, .. } }
+            let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+            ui::add_text{ &ui, text = get_first_lines{ text = what, count = NEEDS_LINES }, style = ui::TextStyle{ font = mono, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = inset }
+        }
+        {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            if plan {
+                if ui::add_primary_button{ &ui, label = tr::needs_approve{ lang }, opts = ui::Opts{ id = "approve", icon = ui::lucide::check, tip = tr::needs_approve_tip{ lang }, enabled, .. } } {
+                    answer_approval{ &app, unit = w.unit, approval = item, answer = agents::Answer::once, message = "", mode = agents::Mode::auto_edit }
+                }
+                if ui::add_button{ &ui, label = tr::approval_plan_keep{ lang }, opts = ui::Opts{ id = "keep planning", icon = ui::lucide::pencil, enabled, .. } } {
+                    answer_approval{ &app, unit = w.unit, approval = item, answer = agents::Answer::deny, message = "", mode = null }
+                }
+            } else {
+                if ui::add_primary_button{ &ui, label = tr::approval_allow_once{ lang }, opts = ui::Opts{ id = "allow once", icon = ui::lucide::check, enabled, .. } } {
+                    answer_approval{ &app, unit = w.unit, approval = item, answer = agents::Answer::once, message = "", mode = null }
+                }
+                if ui::add_button{ &ui, label = tr::approval_allow_always{ lang }, opts = ui::Opts{ id = "allow always", icon = ui::lucide::shield_check, enabled = enabled and may, tip = list::items{ list = ap.patterns }, .. } } {
+                    answer_approval{ &app, unit = w.unit, approval = item, answer = agents::Answer::always, message = "", mode = null }
+                }
+                if ui::add_button{ &ui, label = tr::needs_deny{ lang }, opts = ui::Opts{ id = "deny", icon = ui::lucide::ban, enabled, .. } } {
+                    answer_approval{ &app, unit = w.unit, approval = item, answer = agents::Answer::deny, message = "", mode = null }
+                }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = card }
+        ui::end{ &ui, scope }
+    }
+
+    // `text`'s first `count` lines.
+    fn get_first_lines { text: []u8, count: usize } -> []u8 from text {
+        let mut n: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            n = n + 1
+            if n == count { return text[..i] }
+        }
+        return text
+    }
+}

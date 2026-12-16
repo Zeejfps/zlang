@@ -294,8 +294,9 @@ namespace zultree2 {
 
     // A unit's row, two lines on its guide lines: its chevron when it has children shown, its
     // mark (an open circle, a tick in the success colour when done), its title (cut with dots;
-    // whole in a tooltip), and for a parent its children done ("2/4", in the success colour when
-    // all are); then its branch (its base branch when it has none), small and muted, where its work
+    // whole in a tooltip), for a parent its children done ("2/4", in the success colour when all
+    // are), and its agent's state (a blue dot while it works, an amber one while it needs you, a
+    // grey ring while it is idle; nothing without an agent: a parent's isn't its children's); then its branch (its base branch when it has none), small and muted, where its work
     // is ("· pool/2", "· own worktree", "· Parked" or "· No worktree"), and the files its worktree
     // changed ("· 3 files", changes.ctx) when Changes listed some. The first
     // line is UNIT_LINE high, and the guides turn at its middle; the second line's guides go on
@@ -368,6 +369,7 @@ namespace zultree2 {
                 let counted = ui::take_text{ &ui }
                 ui::add_text{ &ui, text = counted, style = ui::TextStyle{ color = if r.done == r.children { t.success } else { t.text_muted }, size = small, .. }, box = ui::Box{ .. } }
             }
+            add_state_dot{ &ui, state = get_agent_state{ app, unit = u.id } }
             ui::end{ &ui, scope = first }
         }
         {
@@ -420,5 +422,18 @@ namespace zultree2 {
             show_unit{ &app, unit = r.unit }
         }
         follow_row_touch{ &app, index, touch, folds = false }
+    }
+
+    // An agent's state as a row shows it (show_unit_row): a dot, a ring while idle, nothing for none.
+    fn add_state_dot { mut ui: ui::Ui, state: talk::State } {
+        let t = ui.theme
+        if state == talk::State::none { return }
+        let idle = state == talk::State::idle
+        let color = get_state_color{ theme = t, state } ifnull t.text_disabled
+        let dot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = 8.0 }, height = ui::fix{ size = 8.0 }, fill = if idle { null } else { color },
+            border = ui::color_sides{ color }, border_width = ui::inset{ by = if idle { 1.5 } else { 0.0 } }, radius = ui::round{ radius = 4.0 }, ..
+        } }
+        ui::end{ &ui, scope = dot }
     }
 }

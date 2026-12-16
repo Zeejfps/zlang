@@ -18,8 +18,9 @@
 // written before the switches hold); an id that is no number that fits is left out, and so is a
 // `changes_view` that is neither; a layout that does not read, or can't be mended, is the default
 // one. Mended (mend_layout): the tabs of units no longer in the store and of tabs it does not know
-// are dropped, Units and Changes are put back at their default places when they are missing (so a
-// file written before Changes was gains it, where there is room for it), and a layout with no unit group in the main window is
+// are dropped, Units, Changes and Needs you are put back at their default places when they are
+// missing (so a file written before Changes or Needs you was gains it, where there is room for it:
+// Needs you above Changes), and a layout with no unit group in the main window is
 // the default one. Only JSON
 // that is not JSON refuses the whole file (the app then starts from its defaults and writes over
 // it at the next change), and a later version's file, which the app uses nothing of and never
@@ -253,6 +254,8 @@ namespace zultree2 {
         if ui::find_dock_tab_at{ layout = out, tab = TAB_CHANGES } == null {
             _ = ui::add_dock_tab{ layout = &out, tab = TAB_CHANGES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = CHANGES_WIDTH } }
         }
+        // Needs you above Changes where it fits, as Changes is mended.
+        if ui::find_dock_tab_at{ layout = out, tab = TAB_NEEDS } == null { _ = add_needs_tab{ layout = &out } }
         settle_unit_groups{ layout = &out }
         if ui::find_dock_fault{ layout = out } != ui::DockFault::none { return make_default_layout{} }
         return out

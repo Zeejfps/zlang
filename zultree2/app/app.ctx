@@ -3,15 +3,18 @@
 // fonts, the store's folder.
 //
 // Every panel is a tab of a dock (ui/widgets/dock.ctx), whose layout is `app.layout` (layouts.ctx
-// has the rules): Units, Changes, and a tab for each open unit. The main window is the menu bar and
-// the dock's root 0; each floating window is a root of the same layout (ui_desk's docks open and
-// close them). units.ctx draws Units, changes.ctx Changes, unit_tab.ctx a unit's tab.
+// has the rules): Units, Changes, Needs you, and a tab for each open unit, whose dot says how its
+// agent stands (working blue, needs you amber, idle grey; none without an agent). The main window
+// is the menu bar and the dock's root 0; each floating window is a root of the same layout
+// (ui_desk's docks open and close them). units.ctx draws Units, changes.ctx Changes, needs_you.ctx
+// Needs you, unit_tab.ctx a unit's tab. The menu bar says on its right how many approvals wait,
+// a button that shows Needs you.
 //
 // The main window also holds the dialog up (dialogs.ctx) and, under the menu bar, the bar that says
 // what went wrong (a change the store could not write, settings that could not be saved) until it
 // is dismissed.
 //
-// Keys: each command's is in COMMAND_KEYS (Ctrl+1 Units, Ctrl+2 Changes, Ctrl+Q quit): the main window's menu
+// Keys: each command's is in COMMAND_KEYS (Ctrl+1 Units, Ctrl+2 Changes, Ctrl+3 Needs you, Ctrl+Q quit): the main window's menu
 // items carry them, and a floating window, which has no menu bar, takes the same strokes itself;
 // the dock takes Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W in the window that has the keyboard.
 
@@ -45,13 +48,25 @@ namespace zultree2 {
         launch: Launch = Launch{ .. },
         problem: Problem = Problem{ .. },
         changes_tab: ChangesTab,
+        agents: AgentsState,
+        views: list::List(TranscriptView, heap::Heap),
+        drafts: list::List(Draft, heap::Heap),
+        entry_act: ?EntryAct = null,
+        deny: DenyDraft = DenyDraft{ .. },
+        model_menu: u64 = 0,
+        composer_focus: u64 = 0,
+        opened: list::List(u8, heap::Heap),
+        utc_offset: i32 = 0,
+        start: StartFields = StartFields{ .. },
+        unit_folds: list::List(UnitFolds, heap::Heap),
         changes: u64 = 0,
         quit: bool = false,
     }
 
     fn make_app { heap: *mut heap::Heap, store: store::Store } -> App {
         return App{ heap, store, layout = make_default_layout{}, units = make_units_panel{ heap }, edits = list::new(DescEdit){ realloc = heap::alloc, heap },
-            names = list::new(u8){ realloc = heap::alloc, heap }, targets = list::new(Target){ realloc = heap::alloc, heap }, changes_tab = make_changes_tab{ heap }, .. }
+            names = list::new(u8){ realloc = heap::alloc, heap }, targets = list::new(Target){ realloc = heap::alloc, heap }, changes_tab = make_changes_tab{ heap }, agents = make_agents_state{ heap },
+            views = list::new(TranscriptView){ realloc = heap::alloc, heap }, drafts = list::new(Draft){ realloc = heap::alloc, heap }, opened = list::new(u8){ realloc = heap::alloc, heap }, unit_folds = list::new(UnitFolds){ realloc = heap::alloc, heap }, .. }
     }
 
     // What a window's frame may change that the other windows draw again for, as it was before it.
@@ -103,14 +118,15 @@ namespace zultree2 {
 
     // ---- commands
 
-    enum Command: u8 { quit, units, changes, add_repo }
+    enum Command: u8 { quit, units, changes, needs, add_repo }
 
     struct CommandKey { command: Command, shortcut: ui::Shortcut }
 
-    const COMMAND_KEYS: [4]CommandKey = [
+    const COMMAND_KEYS: [5]CommandKey = [
         CommandKey{ command = Command::quit, shortcut = ui::Shortcut{ key = ui::Key::q, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::units, shortcut = ui::Shortcut{ key = ui::Key::digit_1, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::changes, shortcut = ui::Shortcut{ key = ui::Key::digit_2, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::needs, shortcut = ui::Shortcut{ key = ui::Key::digit_3, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::add_repo, shortcut = ui::Shortcut{ key = ui::Key::o, mods = ui::MOD_CTRL } },
     ]
 
@@ -124,6 +140,7 @@ namespace zultree2 {
             quit => { app.quit = true }
             units => { focus_panel{ &app, tab = TAB_UNITS } }
             changes => { focus_panel{ &app, tab = TAB_CHANGES } }
+            needs => { focus_panel{ &app, tab = TAB_NEEDS } }
             add_repo => { open_add_repo{ &app } }
         }
     }
@@ -139,6 +156,9 @@ namespace zultree2 {
         if root == 0 {
             _ = close_gone_units{ &app }
             sweep_descriptions{ &fs, &app, lang }
+            sweep_drafts{ &fs, &app }
+            finish_after{ &fs, &app, lang }
+            sweep_agents{ &fs, &app }
             note_changes_in_view{ &app }
         }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
@@ -199,9 +219,9 @@ namespace zultree2 {
                 tab{ id } => {
                     if let unit = get_tab_unit{ tab = id } {
                         let label = if let u = store::find_unit{ store = app.store, unit } { get_unit_title{ u, lang } } else { tr::unit_gone{ lang } }
-                        ui::set_dock_tab{ &ui, &dock, label, dot = t.text_disabled, closable = true }
+                        ui::set_dock_tab{ &ui, &dock, label, dot = get_state_color{ theme = t, state = get_agent_state{ app, unit } }, closable = true }
                     } else {
-                        let label = if id == TAB_CHANGES { tr::tab_changes{ lang } } else { tr::tab_units{ lang } }
+                        let label = if id == TAB_CHANGES { tr::tab_changes{ lang } } else if id == TAB_NEEDS { tr::tab_needs{ lang } } else { tr::tab_units{ lang } }
                         ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
                         ui::keep_dock_tab_hidden{ &dock }
                     }
@@ -211,6 +231,8 @@ namespace zultree2 {
                         show_unit_tab{ &ui, &fs, &app, unit }
                     } else if id == TAB_CHANGES {
                         show_changes_tab{ &ui, &app, followed }
+                    } else if id == TAB_NEEDS {
+                        show_needs_you{ &ui, &app }
                     } else {
                         show_units_panel{ &ui, &fs, &app, followed }
                     }
@@ -232,6 +254,12 @@ namespace zultree2 {
     fn pick_focused_group { pressed: u8, keyed: u8, active: bool } -> u8 {
         if pressed != ui::DOCK_NONE { return pressed }
         return if active { keyed } else { ui::DOCK_NONE }
+    }
+
+    // The colour of an agent's state, as a dot shows it: working blue, needs you amber, idle grey;
+    // none without an agent.
+    fn get_state_color { theme: ui::Theme, state: talk::State } -> ?ui::Color {
+        return match state { working => theme.info, needs_you => theme.warning, idle => theme.text_disabled, none => null }
     }
 
     // A unit's title, or "Untitled" for none.
@@ -276,8 +304,31 @@ namespace zultree2 {
                 if ui::add_menu_check{ &ui, label = tr::tab_units{ lang }, value = &shown, opts = ui::Opts{ shortcut = get_command_key{ command = Command::units }, .. } } { do_command{ &app, command = Command::units } }
                 let mut changes = has_panel{ layout = app.layout, tab = TAB_CHANGES }
                 if ui::add_menu_check{ &ui, label = tr::tab_changes{ lang }, value = &changes, opts = ui::Opts{ shortcut = get_command_key{ command = Command::changes }, .. } } { do_command{ &app, command = Command::changes } }
+                let mut needs = has_panel{ layout = app.layout, tab = TAB_NEEDS }
+                if ui::add_menu_check{ &ui, label = tr::tab_needs{ lang }, value = &needs, opts = ui::Opts{ shortcut = get_command_key{ command = Command::needs }, .. } } { do_command{ &app, command = Command::needs } }
             }
             ui::end{ &ui, scope = view }
+        }
+        // How many approvals wait: a button that shows Needs you.
+        let count = count_needs_you{ app }
+        if count > 0 {
+            ui::add_spacer{ &ui }
+            let t = ui.theme
+            ui::write_fmt{ &ui, text = tr::needs_count{ lang, count = @as(i64, count), _ } }
+            let said = ui::take_text{ &ui }
+            let id = ui::make_id{ ui, name = "needs count" }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+            let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+                padding = ui::Insets{ left = 8.0, right = 10.0, top = 2.0, bottom = 2.0 }, gap = 6.0, align_y = ui::Align::center,
+                fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { ui::get_warning_surface{ theme = t } }, radius = ui::round{ radius = t.radius }, ..
+            } }
+            add_dot{ &ui, color = t.warning }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.warning, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+            if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+            ui::end{ &ui, scope = b }
+            ui::describe{ &ui, id, role = ui::Role::button, label = said, value = 0.0, flags = 0 }
+            ui::add_tooltip{ &ui, anchor = id, text = tr::needs_count_tip{ lang } }
+            if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { do_command{ &app, command = Command::needs } }
         }
         ui::end{ &ui, scope = bar }
     }
@@ -285,7 +336,7 @@ namespace zultree2 {
     // A floating window's keys: every command's (COMMAND_KEYS), which the main window's menus take
     // there.
     fn take_keys { mut ui: ui::Ui, mut app: App } {
-        let mut keys: [4]ui::Shortcut
+        let mut keys: [5]ui::Shortcut
         for k at i in COMMAND_KEYS { keys[i] = k.shortcut }
         while true {
             let which = ui::take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }

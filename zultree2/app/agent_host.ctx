@@ -1,0 +1,595 @@
+// The units' agents off the window's thread (zultree2/PLAN.md, milestone 3, step 3): each agent
+// runs as zultree2/agents runs one (agents::run, on a link of its own), and the app never touches
+// a link. Between them is the hub (AgentHub, under a lock), one box a unit whose agent runs:
+//
+//  - The app (agents.ctx) asks for an agent's task to start (a box with its Spec, the unit in
+//    `wanted`) and gives it orders (Order: your message, a Stop, an approval's answer, a mode, a
+//    close, a kill), which main.ctx hands over after the frame or the tick that made them.
+//  - One task, the agents' keeper (run_agents, started with the app as the git worker is), starts
+//    a task for each unit wanted (host_agent), in a group of its own, which it cancels as it ends.
+//  - An agent's task makes its link from the Spec, replays the unit's log into it (so the next
+//    message resumes the agent's session), starts agents::run, and then, each time the run woke
+//    it (poke) or an order came: the orders given to the link, the events the link recorded taken,
+//    appended to the unit's log (log.jsonl, a line of JSON each) as they come, and put in the box
+//    with how the agent stands, and the window woken (ui_sdl's wake), whose next tick takes them.
+//    Once the run has ended (the agent closed or killed), its task takes what is left and ends;
+//    the box says so. A message a closed link refused (agents::agent_closed) waits in the box
+//    (`bounced`), and the app starts the agent again for it.
+//
+// Cancelling the keeper (the app quitting) cancels every agent's task, which cancels its run and
+// so kills its process; a turn or an approval it left open in the log is settled when the app
+// reads the log again (agents.ctx).
+
+use std::{Clock, Fs, Mem, Proc, Threads, alloc, arena, fs, heap, json, list, mem, slice, sync, task}
+
+namespace zultree2 {
+    // What the app asks of an agent: your message (`text`), a Stop of its turn, an answer to
+    // approval `approval` (`answer`, a deny's `text` where `has_text`, a plan's `mode` where
+    // `has_mode`), a mode (`mode`), closing it, killing it.
+    enum OrderKind: u8 { send, stop, answer, set_mode, close, kill }
+
+    struct Order {
+        kind: OrderKind,
+        text: []mut u8 = slice::empty(u8){},
+        has_text: bool = false,
+        approval: u32 = 0,
+        answer: agents::Answer = agents::Answer::unknown,
+        mode: agents::Mode = agents::Mode::unknown,
+        has_mode: bool = false,
+    }
+
+    // What an agent's task starts it with (agents::Start's): its program and the arguments before
+    // the run's, the folder it works in, its mode, model and effort ("": the program's own), its own
+    // folder (raw.jsonl, stderr.log), the unit's log, and where process groups are recorded.
+    struct Spec {
+        kind: agents::Kind, mode: agents::Mode,
+        program: list::List([]mut u8, heap::Heap),
+        id: []mut u8, cwd: []mut u8, model: []mut u8, effort: []mut u8, dir: []mut u8, log: []mut u8, groups: []mut u8,
+    }
+
+    // A unit's agent as the app and its task share it: its Spec; the orders not yet taken; the
+    // events taken from the link and logged, JSON lines the app hasn't taken; how the agent stands;
+    // the models it named (agents::Models' JSON, `models_version` counting them); whether the run
+    // woke the task (`pending`); whether the task started and has ended; why it couldn't start
+    // (`failure`); your messages a closed link refused (`bounced`).
+    struct AgentBox {
+        unit: u64,
+        spec: Spec,
+        orders: list::List(Order, heap::Heap),
+        events: list::List(u8, heap::Heap),
+        status: agents::Status = agents::Status::idle,
+        models: list::List(u8, heap::Heap),
+        models_version: u64 = 0,
+        default_model: list::List(u8, heap::Heap),
+        pending: bool = false,
+        started: bool = false,
+        ended: bool = false,
+        failure: list::List(u8, heap::Heap),
+        bounced: list::List([]mut u8, heap::Heap),
+        log_failed: bool = false,
+    }
+
+    struct AgentHub { heap: *mut heap::Heap, boxes: list::List(AgentBox, heap::Heap), wanted: list::List(u64, heap::Heap) }
+
+    fn make_agent_hub { heap: *mut heap::Heap } -> AgentHub {
+        return AgentHub{ heap, boxes = list::new(AgentBox){ realloc = heap::alloc, heap }, wanted = list::new(u64){ realloc = heap::alloc, heap } }
+    }
+
+    fn copy_text { heap: *mut heap::Heap, text: []u8 } -> ![]mut u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    fn free_text { heap: *mut heap::Heap, text: []mut u8 } {
+        if text.len == 0 { return }
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = text, count = 0 } iferr {}
+    }
+
+    fn free_order { heap: *mut heap::Heap, order: Order } { free_text{ heap, text = order.text } }
+
+    fn free_spec { heap: *mut heap::Heap, mut spec: Spec } {
+        for a in list::items{ list = spec.program } { free_text{ heap, text = a } }
+        list::free{ list = &spec.program }
+        let texts: [7][]mut u8 = [spec.id, spec.cwd, spec.model, spec.effort, spec.dir, spec.log, spec.groups]
+        for t in texts { free_text{ heap, text = t } }
+    }
+
+    fn free_box { heap: *mut heap::Heap, mut b: AgentBox } {
+        free_spec{ heap, spec = &b.spec }
+        for o in list::items{ list = b.orders } { free_order{ heap, order = o } }
+        for t in list::items{ list = b.bounced } { free_text{ heap, text = t } }
+        list::free{ list = &b.orders }
+        list::free{ list = &b.events }
+        list::free{ list = &b.models }
+        list::free{ list = &b.default_model }
+        list::free{ list = &b.failure }
+        list::free{ list = &b.bounced }
+    }
+
+    fn find_box { value: *mut AgentHub, unit: u64 } -> ?*mut AgentBox from value {
+        for &b in list::items{ list = value.boxes } { if b.unit == unit { return &b } }
+        return null
+    }
+
+    // ---- the app's side, under the hub's lock
+
+    // A box for `unit` with `spec` (the hub's from then on), and its task wanted. False where the
+    // unit has one already (its spec freed) or there is no memory.
+    fn add_box { mut value: AgentHub, unit: u64, spec: Spec } -> bool {
+        let heap = value.heap
+        let mut s = spec
+        if find_box{ value = &value, unit } != null or list::reserve{ list = &value.wanted, extra = 1 } is err {
+            free_spec{ heap, spec = &s }
+            return false
+        }
+        let b = AgentBox{
+            unit, spec = s, orders = list::new(Order){ realloc = heap::alloc, heap }, events = list::new(u8){ realloc = heap::alloc, heap },
+            models = list::new(u8){ realloc = heap::alloc, heap }, default_model = list::new(u8){ realloc = heap::alloc, heap },
+            failure = list::new(u8){ realloc = heap::alloc, heap }, bounced = list::new([]mut u8){ realloc = heap::alloc, heap }, ..
+        }
+        list::push{ list = &value.boxes, item = b } iferr {
+            free_spec{ heap, spec = &s }
+            return false
+        }
+        _ = list::push{ list = &value.wanted, item = unit } iferr {}
+        return true
+    }
+
+    // Order `order` (its text the hub's from then on) for `unit`'s agent; false (its text freed)
+    // where the unit has no box, or its task has ended (but your message, kept as one refused).
+    fn add_order { mut value: AgentHub, unit: u64, order: Order } -> bool {
+        let b = find_box{ value = &value, unit } ifnull {
+            free_order{ heap = value.heap, order }
+            return false
+        }
+        if b.ended {
+            // Its task has ended: your message waits with those a closed link refused, and the app
+            // starts the agent again for it.
+            if order.kind == OrderKind::send {
+                list::push{ list = &b.bounced, item = order.text } iferr { free_order{ heap = value.heap, order } }
+                return true
+            }
+            free_order{ heap = value.heap, order }
+            return false
+        }
+        list::push{ list = &b.orders, item = order } iferr {
+            free_order{ heap = value.heap, order }
+            return false
+        }
+        return true
+    }
+
+    // What the app takes of a box at a tick (take_box): the events (added to `events`), how the
+    // agent stands, its models (where they changed since `models_version`), whether its task has
+    // ended (the box is gone then, its bounced messages in `bounced`), and why it couldn't start.
+    struct BoxTaken { had: bool = false, status: agents::Status = agents::Status::idle, ended: bool = false, models_version: u64 = 0, log_failed: bool = false }
+
+    fn take_box {
+        mut value: AgentHub, unit: u64, models_version: u64, mut events: list::List(u8, heap::Heap), mut models: list::List(u8, heap::Heap),
+        mut default_model: list::List(u8, heap::Heap), mut failure: list::List(u8, heap::Heap), mut bounced: list::List([]mut u8, heap::Heap),
+    } -> BoxTaken {
+        let items = list::items{ list = value.boxes }
+        for i in 0..items.len {
+            let b = &items[i]
+            if b.unit != unit { continue }
+            let mut out = BoxTaken{ had = true, status = b.status, ended = b.ended, models_version = b.models_version, log_failed = b.log_failed }
+            if append_bytes{ list = &events, bytes = list::items{ list = b.events } } { list::clear{ list = &b.events } }
+            if b.models_version != models_version {
+                list::clear{ list = &models }
+                list::clear{ list = &default_model }
+                _ = append_bytes{ list = &models, bytes = list::items{ list = b.models } }
+                _ = append_bytes{ list = &default_model, bytes = list::items{ list = b.default_model } }
+            }
+            if b.ended {
+                // Its bounced messages copied out whole, or none and the box kept (taken again at
+                // the next tick): no message is owned twice, or lost.
+                if not copy_texts_out{ from = list::items{ list = b.bounced }, into = &bounced } {
+                    out.ended = false
+                    return out
+                }
+                _ = append_bytes{ list = &failure, bytes = list::items{ list = b.failure } }
+                let mut gone = items[i]
+                for k in i + 1..items.len { items[k - 1] = items[k] }
+                _ = list::pop{ list = &value.boxes }
+                free_box{ heap = value.heap, b = &gone }
+            }
+            return out
+        }
+        return BoxTaken{ .. }
+    }
+
+    // Copies of `from`'s texts pushed onto `into` (its heap's), all of them or none. Whether they were.
+    fn copy_texts_out { from: [][]mut u8, mut into: list::List([]mut u8, heap::Heap) } -> bool {
+        list::reserve{ list = &into, extra = from.len } iferr { return false }
+        let base = into.len
+        for t in from {
+            let copy = copy_text{ heap = into.heap, text = t } iferr {
+                while into.len > base { if let x = list::pop{ list = &into } { free_text{ heap = into.heap, text = x } } }
+                return false
+            }
+            list::push{ list = &into, item = copy } iferr {
+                free_text{ heap = into.heap, text = copy }
+                while into.len > base { if let x = list::pop{ list = &into } { free_text{ heap = into.heap, text = x } } }
+                return false
+            }
+        }
+        return true
+    }
+
+    fn append_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> bool {
+        list::reserve{ &list, extra = bytes.len } iferr { return false }
+        for c in bytes { list::push{ &list, item = c } iferr { return false } }
+        return true
+    }
+
+    // ---- the keeper
+
+    // Starts a task for each unit wanted (the header), until it is cancelled, which cancels them.
+    fn run_agents { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(AgentHub), wake: &thread fn{} } -> ! {
+        let mut hosts = task::Group{ failures = task::Failures::keep, .. }
+        defer task::cancel_all{ &threads, group = &hosts }
+        while true {
+            let unit = try sync::when{ &threads, guarded = &hub, ready = has_wanted{ _ }, run = take_wanted{ _ } }
+            task::start_concurrent_in{ &threads, group = &hosts, run = host_agent{ &threads, &proc, &fs, &mem, &clock, &hub, unit, wake, _ } } iferr {
+                sync::with{ guarded = &hub, run = fail_box{ unit, why = "no thread for the agent's task", _ } }
+                wake{}
+            }
+        }
+    }
+
+    fn has_wanted { value: AgentHub } -> bool { return value.wanted.len > 0 }
+
+    fn take_wanted { mut value: AgentHub } -> !u64 {
+        let items = list::items{ list = value.wanted }
+        let unit = items[0]
+        for k in 1..items.len { items[k - 1] = items[k] }
+        _ = list::pop{ list = &value.wanted }
+        return unit
+    }
+
+    // The box's task couldn't run: why, and it has ended.
+    fn fail_box { mut value: AgentHub, unit: u64, why: []u8 } {
+        let b = find_box{ value = &value, unit } ifnull { return }
+        list::clear{ list = &b.failure }
+        _ = append_bytes{ list = &b.failure, bytes = why }
+        b.ended = true
+    }
+
+    // ---- an agent's task
+
+    // The run of `unit`'s agent woke its task.
+    fn poke { mut hub: sync::Guarded(AgentHub), unit: u64 } {
+        sync::with{ guarded = &hub, run = mark_pending{ unit, _ } }
+    }
+
+    fn mark_pending { mut value: AgentHub, unit: u64 } {
+        if let b = find_box{ value = &value, unit } { b.pending = true }
+    }
+
+    fn has_host_work { value: AgentHub, unit: u64 } -> bool {
+        for b in list::items{ list = value.boxes } { if b.unit == unit { return b.pending or b.orders.len > 0 } }
+        return true
+    }
+
+    // The box's orders, moved into `into` (their texts the task's to free), and its wake noted.
+    fn take_orders { mut value: AgentHub, unit: u64, mut into: list::List(Order, heap::Heap) } -> ! {
+        let b = find_box{ value = &value, unit } ifnull { return }
+        b.pending = false
+        try list::reserve{ list = &into, extra = b.orders.len }
+        for o in list::items{ list = b.orders } {
+            let mine = Order{ kind = o.kind, text = try copy_text{ heap = into.heap, text = o.text }, has_text = o.has_text, approval = o.approval, answer = o.answer, mode = o.mode, has_mode = o.has_mode }
+            list::push{ list = &into, item = mine } iferr {
+                free_text{ heap = into.heap, text = mine.text }
+                return alloc::out_of_memory
+            }
+        }
+        for o in list::items{ list = b.orders } { free_order{ heap = value.heap, order = o } }
+        list::clear{ list = &b.orders }
+    }
+
+    // How the link stands, as the task takes it.
+    struct LinkSeen { status: agents::Status, ended: bool, models_version: u64 }
+
+    // `unit`'s agent's task (the header).
+    fn host_agent { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(AgentHub), unit: u64, wake: &thread fn{} } -> ! {
+        let mut h = heap::new{ &mem }
+        defer {
+            sync::with{ guarded = &hub, run = end_box{ unit, _ } }
+            wake{}
+        }
+        let sb = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = SPEC_MOST }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = sb, count = 0 } iferr {}
+        let made = make_spec_link{ heap = &h, buf = sb, view = sync::with{ guarded = &hub, run = copy_spec{ unit, into = sb, _ } } } iferr err{ error } {
+            let mut wb: [512]u8
+            let why = write_text{ into = wb[..], text = @fmt("{}", error) }
+            sync::with{ guarded = &hub, run = fail_box{ unit, why, _ } }
+            return
+        }
+        let mut shared = sync::make(agents::Link){ &threads, value = made }
+        let mut lb: [4096]u8
+        let log_len = sync::with{ guarded = &hub, run = copy_log_path{ unit, into = lb[..], _ } }
+        let log = lb[..log_len]
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        // The log replayed: its numbers, session, mode and rules. None there is no history; one
+        // that can't be read stops the agent, never taken as none.
+        let text = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = log } iferr err{ error } {
+            if not (error is fs::not_found) {
+                let mut wb: [4096 + 200]u8
+                let why = write_text{ into = wb[..], text = @fmt("can't read the agent's log {}: {}", log, error) }
+                sync::with{ guarded = &hub, run = fail_box{ unit, why, _ } }
+                return
+            }
+            alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 0 } iferr { return alloc::out_of_memory }
+        }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = text, count = 0 } iferr {}
+        // A last line cut short is ended with a line break before anything is appended.
+        if text.len > 0 and text[text.len - 1] != '\n' {
+            if not append_log{ &fs, path = log, bytes = "\n" } {
+                sync::with{ guarded = &hub, run = fail_box{ unit, why = "can't write the agent's log", _ } }
+                return
+            }
+        }
+        try sync::with{ guarded = &shared, run = replay_log{ &mem, log = text, _ } }
+        // The mode chosen for it (agent.json's), over the log's.
+        let mode = sync::with{ guarded = &hub, run = get_spec_mode{ unit, _ } }
+        sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode, time = agents::read_time{ &clock }, _ } } iferr {}
+        let mut orders = list::new(Order){ realloc = heap::alloc, heap = &h }
+        defer {
+            for o in list::items{ list = orders } { free_order{ heap = &h, order = o } }
+            list::free{ list = &orders }
+        }
+        let mut events = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &events }
+        let mut models = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &models }
+        let mut default_model = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &default_model }
+        let mut bounced = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
+        defer {
+            for t in list::items{ list = bounced } { free_text{ heap = &h, text = t } }
+            list::free{ list = &bounced }
+        }
+        // Lines taken from the link whose write to the log failed, written before the next.
+        let mut unwritten = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &unwritten }
+        let mut runner: task::Task(!)
+        try task::start_concurrent{ &threads, task = &runner, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = poke{ &hub, unit, _ }, _ } }
+        let mut waited = false
+        defer if not waited { _ = task::cancel{ &threads, task = &runner } iferr {} }
+        sync::with{ guarded = &hub, run = mark_started{ unit, _ } }
+        let mut models_version: u64 = 0
+        while true {
+            try sync::when{ &threads, guarded = &hub, ready = has_host_work{ unit, _ }, run = take_orders{ unit, into = &orders, _ } }
+            let time = agents::read_time{ &clock }
+            for o in list::items{ list = orders } {
+                let gave = sync::with{ guarded = &shared, run = give_order{ &fs, &mem, order = o, time, _ } }
+                // A message a closed link refused: its text is `bounced`'s from then on.
+                if gave is err{ error } {
+                    if error is agents::agent_closed and o.kind == OrderKind::send {
+                        list::push{ list = &bounced, item = o.text } iferr { free_order{ heap = &h, order = o } }
+                        continue
+                    }
+                }
+                free_order{ heap = &h, order = o }
+            }
+            list::clear{ list = &orders }
+            let seen = try sync::with{ guarded = &shared, run = take_link{ models_version, &events, &models, &default_model, _ } }
+            models_version = seen.models_version
+            let failed = not write_events{ &fs, path = log, events = list::items{ list = events }, &unwritten }
+            try sync::with{ guarded = &hub, run = put_link{ unit, seen, events = list::items{ list = events }, models = list::items{ list = models }, default_model = list::items{ list = default_model }, bounced = &bounced, failed, _ } }
+            list::clear{ list = &events }
+            wake{}
+            if seen.ended { break }
+        }
+        waited = true
+        task::wait{ &threads, task = &runner } iferr {}
+        // What the run recorded as it ended.
+        let last = try sync::with{ guarded = &shared, run = take_link{ models_version, &events, &models, &default_model, _ } }
+        let failed = not write_events{ &fs, path = log, events = list::items{ list = events }, &unwritten }
+        try sync::with{ guarded = &hub, run = put_link{ unit, seen = last, events = list::items{ list = events }, models = list::items{ list = models }, default_model = list::items{ list = default_model }, bounced = &bounced, failed, _ } }
+    }
+
+    fn copy_log_path { value: AgentHub, unit: u64, into: []mut u8 } -> usize {
+        for b in list::items{ list = value.boxes } {
+            if b.unit != unit { continue }
+            let n = @min(b.spec.log.len, into.len)
+            slice::copy(u8){ dst = into[..n], src = b.spec.log[..n] }
+            return n
+        }
+        return 0
+    }
+
+    fn mark_started { mut value: AgentHub, unit: u64 } {
+        if let b = find_box{ value = &value, unit } { b.started = true }
+    }
+
+    // The box's task has ended: under the one lock, it says so, and the orders it never took
+    // are settled: your messages kept with those a closed link refused (the app starts the agent
+    // again for them), the rest (a Stop, a mode: agent.json's, an answer) let go.
+    fn end_box { mut value: AgentHub, unit: u64 } {
+        let b = find_box{ value = &value, unit } ifnull { return }
+        b.ended = true
+        b.status = agents::Status::ended
+        for o in list::items{ list = b.orders } {
+            if o.kind == OrderKind::send {
+                list::push{ list = &b.bounced, item = o.text } iferr { free_order{ heap = value.heap, order = o } }
+                continue
+            }
+            free_order{ heap = value.heap, order = o }
+        }
+        list::clear{ list = &b.orders }
+    }
+
+    fn get_spec_mode { mut value: AgentHub, unit: u64 } -> agents::Mode {
+        let b = find_box{ value = &value, unit } ifnull { return agents::Mode::unknown }
+        return b.spec.mode
+    }
+
+    // `events` written to the log after the lines whose write failed before (`unwritten`); what
+    // fails stays there for the next. Whether all is written.
+    fn write_events { mut fs: Fs, path: []u8, events: []u8, mut unwritten: list::List(u8, heap::Heap) } -> bool {
+        if events.len == 0 and unwritten.len == 0 { return true }
+        if not append_bytes{ list = &unwritten, bytes = events } { return false }
+        if not append_log{ &fs, path, bytes = list::items{ list = unwritten } } { return false }
+        list::clear{ list = &unwritten }
+        return true
+    }
+
+    // The most bytes of a Spec's texts, copied out of the hub (copy_spec).
+    const SPEC_MOST: usize = 65536
+    const SPEC_TEXTS: usize = 40
+
+    // A Spec's texts as copy_spec laid them out in a buffer of the task's: where each ends (its id,
+    // folder, model, effort, own folder, log, groups' folder, then its program's words), how many.
+    struct SpecView { kind: agents::Kind = agents::Kind::unknown, mode: agents::Mode = agents::Mode::unknown, ends: [SPEC_TEXTS]usize = [0; SPEC_TEXTS], count: usize = 0 }
+
+    error spec_too_long
+
+    // `unit`'s box's Spec, its texts one after another in `into`.
+    fn copy_spec { mut value: AgentHub, unit: u64, into: []mut u8 } -> !SpecView {
+        let b = find_box{ value = &value, unit } ifnull { return agents::no_program }
+        let s = b.spec
+        let mut view = SpecView{ kind = s.kind, mode = s.mode, .. }
+        let mut at: usize = 0
+        let fixed: [7][]u8 = [s.id, s.cwd, s.model, s.effort, s.dir, s.log, s.groups]
+        for t in fixed { at = try put_spec_text{ &view, into, at, text = t } }
+        for a in list::items{ list = s.program } { at = try put_spec_text{ &view, into, at, text = a } }
+        return view
+    }
+
+    fn put_spec_text { mut view: SpecView, into: []mut u8, at: usize, text: []u8 } -> !usize {
+        if view.count >= SPEC_TEXTS or at + text.len > into.len { return spec_too_long }
+        slice::copy(u8){ dst = into[at..at + text.len], src = text }
+        view.ends[view.count] = at + text.len
+        view.count = view.count + 1
+        return at + text.len
+    }
+
+    fn get_spec_text { view: SpecView, buf: []u8, k: usize } -> []u8 from buf {
+        let from = if k == 0 { 0 } else { view.ends[k - 1] }
+        return buf[from..view.ends[k]]
+    }
+
+    // The link of a Spec copied out (copy_spec; agents::make_link copies it all onto `heap`).
+    fn make_spec_link { heap: *mut heap::Heap, buf: []u8, view: !SpecView } -> !agents::Link {
+        let v = try view
+        if v.count < 7 { return agents::no_program }
+        let mut program = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &program }
+        for k in 7..v.count { try list::push{ list = &program, item = get_spec_text{ view = v, buf, k } } }
+        let start = agents::Start{
+            kind = v.kind, id = get_spec_text{ view = v, buf, k = 0 }, program = list::items{ list = program }, cwd = get_spec_text{ view = v, buf, k = 1 }, mode = v.mode,
+            model = get_spec_text{ view = v, buf, k = 2 }, effort = get_spec_text{ view = v, buf, k = 3 }, dir = get_spec_text{ view = v, buf, k = 4 }, group_dir = get_spec_text{ view = v, buf, k = 6 }, ..
+        }
+        return try agents::make_link{ heap, start }
+    }
+
+    // Each line of `log` replayed into the link.
+    fn replay_log { mut value: agents::Link, mut mem: Mem, log: []u8 } -> ! {
+        let pages = mem::pages{ &mem, size = 4 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut start: usize = 0
+        for c at i in log {
+            if c != '\n' { continue }
+            arena::reset{ heap = &scratch }
+            let mut reader = json::Reader{ input = log[start..i], .. }
+            start = i + 1
+            let record = agents::read_record{ &reader, heap = &scratch, realloc = arena::alloc } iferr { continue }
+            try agents::replay{ &value, event = record.event }
+        }
+    }
+
+    // An order given to the link.
+    fn give_order { mut value: agents::Link, mut fs: Fs, mut mem: Mem, order: Order, time: u64 } -> ! {
+        match order.kind {
+            send => { try agents::send{ &value, text = order.text, time } }
+            stop => { try agents::stop{ &value, &fs, &mem, time } }
+            answer => { try agents::answer{ &value, &fs, &mem, approval = order.approval, answer = order.answer, message = if order.has_text { order.text } else { null }, mode = if order.has_mode { order.mode } else { null }, time } }
+            set_mode => { try agents::set_mode{ &value, &fs, &mem, mode = order.mode, time } }
+            close => { try agents::close{ &value, &fs, &mem, time } }
+            kill => { agents::kill{ &value } }
+        }
+    }
+
+    // The link's events taken into `events`, its models (where they changed since
+    // `models_version`), and how it stands.
+    fn take_link { mut value: agents::Link, models_version: u64, mut events: list::List(u8, heap::Heap), mut models: list::List(u8, heap::Heap), mut default_model: list::List(u8, heap::Heap) } -> !LinkSeen {
+        try agents::take_events{ &value, into = &events }
+        if value.models_version != models_version or default_model.len != value.default_model.len {
+            list::clear{ list = &models }
+            list::clear{ list = &default_model }
+            _ = append_bytes{ list = &models, bytes = list::items{ list = value.models } }
+            _ = append_bytes{ list = &default_model, bytes = list::items{ list = value.default_model } }
+        }
+        return LinkSeen{ status = agents::get_status{ value }, ended = value.ended, models_version = value.models_version +% @as(u64, value.default_model.len) }
+    }
+
+    // What the task took of the link, into the box.
+    fn put_link { mut value: AgentHub, unit: u64, seen: LinkSeen, events: []u8, models: []u8, default_model: []u8, mut bounced: list::List([]mut u8, heap::Heap), failed: bool } -> ! {
+        let b = find_box{ value = &value, unit } ifnull { return }
+        b.log_failed = failed
+        try list::reserve{ list = &b.events, extra = events.len }
+        for c in events { try list::push{ list = &b.events, item = c } }
+        b.status = seen.status
+        if b.models_version != seen.models_version {
+            b.models_version = seen.models_version
+            list::clear{ list = &b.models }
+            list::clear{ list = &b.default_model }
+            _ = append_bytes{ list = &b.models, bytes = models }
+            _ = append_bytes{ list = &b.default_model, bytes = default_model }
+        }
+        // Copied whole into the box, then let go here; or none copied and all kept here, for the
+        // next time: no message owned twice.
+        if not copy_texts_out{ from = list::items{ list = bounced }, into = &b.bounced } { return alloc::out_of_memory }
+        for t in list::items{ list = bounced } { free_text{ heap = bounced.heap, text = t } }
+        list::clear{ list = &bounced }
+    }
+
+    // `bytes` appended to the file at `path` (made where it isn't there). Whether all were: a
+    // caller keeps what failed to write it again (write_events, unit_agents.ctx's unwritten).
+    fn append_log { mut fs: Fs, path: []u8, bytes: []u8 } -> bool {
+        let file = fs::open{ &fs, path, mode = fs::Mode::append } iferr { return false }
+        let wrote = fs::write{ &fs, file, bytes } iferr { 0 }
+        let closed = fs::close{ &fs, file } is ok
+        return wrote == bytes.len and closed
+    }
+
+    // ---- the app's turns (main.ctx)
+
+    // The agents' starts and orders the app made (unit_agents.ctx), handed to the hub: each
+    // start's Spec made now (its unit's folder as it is), then the orders, in the order they were
+    // made.
+    fn give_agent_work { mut app: App, mut hub: sync::Guarded(AgentHub) } {
+        if not has_agent_work{ app } { return }
+        for unit in list::items{ list = app.agents.starts } {
+            let spec = make_agent_spec{ app = &app, unit } ifnull { continue }
+            _ = sync::with{ guarded = &hub, run = add_box{ unit, spec, _ } }
+        }
+        list::clear{ list = &app.agents.starts }
+        for ask in list::items{ list = app.agents.asks } {
+            _ = sync::with{ guarded = &hub, run = add_order{ unit = ask.unit, order = ask.order, _ } }
+        }
+        list::clear{ list = &app.agents.asks }
+    }
+
+    // Each running agent's events and state taken from the hub. Whether anything changed.
+    fn take_agent_results { mut app: App, mut hub: sync::Guarded(AgentHub) } -> bool {
+        let before = app.changes
+        let mut k: usize = 0
+        while k < app.agents.all.len {
+            let a = &list::items{ list = app.agents.all }[k]
+            k = k + 1
+            if not a.live { continue }
+            let unit = a.unit
+            // Its task asked for and not handed over yet: nothing of it is in the hub.
+            let mut asked = false
+            for s in list::items{ list = app.agents.starts } { if s == unit { asked = true } }
+            if asked { continue }
+            let got = sync::with{ guarded = &hub, run = take_box{ unit, models_version = a.models_version, events = &app.agents.taken, models = &a.models, default_model = &a.default_model, failure = &app.agents.failure, bounced = &app.agents.bounced, _ } }
+            take_agent_box{ &app, unit, got }
+        }
+        return app.changes != before
+    }
+}

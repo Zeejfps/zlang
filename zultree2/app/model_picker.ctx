@@ -1,0 +1,227 @@
+// The model picker (zultree/DESIGN.md §6.1, §6.3, copied from zultree/desktop/model_picker.ctx):
+// one list of a program's models wherever a model is chosen, Start agent's fields (start_agent.ctx)
+// and the composer's model menu (composer.ctx).
+//
+// Its items, in order: Default, which runs the program's own model, with what that is where an
+// agent of the program said it ("Default · gpt-6.2-sol"); the program's models as its agents last
+// named them (agents::Models, which a Codex process lists and a Claude session gives), Claude's
+// known ones (claude::MODELS) before any Claude agent has said; a model set that isn't listed, as
+// itself. The model chosen is checked. Then, in the form, Other…, which turns the combo, in place
+// and at its size, into a text field for a model by its name, with a button back to the list; in
+// the composer's menu, Other… is a dialog (composer.ctx).
+//
+// The efforts a model takes are those listed for it, else EFFORTS.
+
+use std::{arena, heap, json, list, slice}
+
+namespace zultree2 {
+    // The efforts the pickers offer a model none are listed for.
+    const EFFORTS: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
+    // The most bytes of a model's or an effort's name (agents take no longer).
+    const SETTING_MOST: usize = 100
+
+    // The items the picker offers before Other… (list_model_items): each its id (what is asked
+    // for; "" for Default, the program's own) and its words, copied here (`text`; item i's id ends
+    // at `ends[2i]`, its words at `ends[2i + 1]`), so none points into the frame.
+    struct ModelItems { text: list::List(u8, heap::Heap), ends: list::List(usize, heap::Heap) }
+
+    fn make_model_items { heap: *mut heap::Heap } -> ModelItems {
+        return ModelItems{ text = list::new(u8){ realloc = heap::alloc, heap }, ends = list::new(usize){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_model_items { mut items: ModelItems } {
+        list::free{ list = &items.text }
+        list::free{ list = &items.ends }
+    }
+
+    fn push_model_item { mut items: ModelItems, id: []u8, label: []u8 } -> ! {
+        try list::reserve{ list = &items.text, extra = id.len + label.len }
+        for c in id { try list::push{ list = &items.text, item = c } }
+        try list::push{ list = &items.ends, item = items.text.len }
+        for c in label { try list::push{ list = &items.text, item = c } }
+        try list::push{ list = &items.ends, item = items.text.len }
+    }
+
+    fn count_model_items { items: ModelItems } -> usize { return items.ends.len / 2 }
+
+    fn get_model_piece { items: ModelItems, k: usize } -> []u8 from items {
+        let ends = list::items{ list = items.ends }
+        let from = if k == 0 { 0 } else { ends[k - 1] }
+        return list::items{ list = items.text }[from..ends[k]]
+    }
+
+    fn get_model_id { items: ModelItems, i: usize } -> []u8 from items { return get_model_piece{ items, k = 2 * i } }
+    fn get_model_label { items: ModelItems, i: usize } -> []u8 from items { return get_model_piece{ items, k = 2 * i + 1 } }
+
+    // The models an agent of `kind` last named (agents::Models' JSON; empty: none yet), and the
+    // model it runs unless told ("" not known).
+    struct KnownModels { json: []u8, default: []u8 }
+
+    fn find_known_models { app: *App, kind: agents::Kind } -> KnownModels from app {
+        let mut found = KnownModels{ json = "", default = "" }
+        for &a in list::items{ list = app.agents.all } {
+            if a.kind != kind { continue }
+            if a.models.len > 0 { found.json = list::items{ list = a.models } }
+            if a.default_model.len > 0 { found.default = list::items{ list = a.default_model } }
+        }
+        return found
+    }
+
+    // The picker's items for `kind` (above), `model` the one set ("": Default), before Other….
+    fn list_model_items { mut ui: ui::Ui, app: *App, kind: agents::Kind, model: []u8, mut into: ModelItems } -> ! {
+        let lang = ui.lang
+        let known = find_known_models{ app, kind }
+        let mut default = known.default
+        let mut buf: [65536]u8
+        let mut scratch = arena::new{ buf = buf[..] }
+        let mut models: []agents::Model = slice::empty(agents::Model){}
+        if known.json.len > 0 {
+            let mut reader = json::Reader{ input = known.json, .. }
+            if let m = agents::read_models{ &reader, heap = &scratch, realloc = arena::alloc } iferr null {
+                models = m.models
+                if default.len == 0 { default = m.default }
+            }
+        }
+        if default.len > 0 {
+            ui::write_fmt{ &ui, text = tr::model_default_is{ lang, model = default, _ } }
+            try push_model_item{ items = &into, id = "", label = ui::take_text{ &ui } }
+        } else {
+            try push_model_item{ items = &into, id = "", label = tr::model_default{ lang } }
+        }
+        let mut listed = model.len == 0
+        if models.len > 0 {
+            for m in models {
+                if m.id.len == 0 or m.id.len > SETTING_MOST { continue }
+                if m.id == model { listed = true }
+                try push_model_item{ items = &into, id = m.id, label = write_model_label{ &ui, id = m.id, name = m.name } }
+            }
+        } else if kind == agents::Kind::claude {
+            for m in claude::MODELS {
+                if m == model { listed = true }
+                try push_model_item{ items = &into, id = m, label = m }
+            }
+        }
+        if not listed { try push_model_item{ items = &into, id = model, label = model } }
+    }
+
+    // The efforts `kind`'s `model` takes ("": the program's own's), as its agents listed them, else
+    // EFFORTS, into `into`: slices of EFFORTS or of `keep`, which holds the listed ones' names.
+    fn list_efforts { app: *App, kind: agents::Kind, model: []u8, mut into: list::List([]u8, heap::Heap), mut keep: list::List(u8, heap::Heap) } -> ! {
+        let known = find_known_models{ app, kind }
+        if known.json.len > 0 {
+            let mut buf: [65536]u8
+            let mut scratch = arena::new{ buf = buf[..] }
+            let mut reader = json::Reader{ input = known.json, .. }
+            if let m = agents::read_models{ &reader, heap = &scratch, realloc = arena::alloc } iferr null {
+                let wanted = if model.len > 0 { model } else { if known.default.len > 0 { known.default } else { m.default } }
+                for x in m.models {
+                    if not (x.id == wanted or (model.len == 0 and wanted.len == 0 and x.default)) or x.efforts.len == 0 { continue }
+                    // Their names kept in `keep`, one after another, `into` slices of it.
+                    let mut ends: [32]usize
+                    let mut n: usize = 0
+                    for e in x.efforts {
+                        if n >= ends.len { break }
+                        for c in e { try list::push{ list = &keep, item = c } }
+                        ends[n] = keep.len
+                        n = n + 1
+                    }
+                    let all: []u8 = list::items{ list = keep }
+                    let mut from: usize = 0
+                    for k in 0..n {
+                        try list::push{ list = &into, item = all[from..ends[k]] }
+                        from = ends[k]
+                    }
+                    return
+                }
+            }
+        }
+        for e in EFFORTS { try list::push{ list = &into, item = e } }
+    }
+
+    // A listed model's words: its name, and its id after it where the two differ (not only in
+    // their letters' case).
+    fn write_model_label { mut ui: ui::Ui, id: []u8, name: []u8 } -> []u8 {
+        if name.len == 0 or is_same_letters{ a = name, b = id } { return if name.len > 0 { name } else { id } }
+        ui::write_fmt{ &ui, text = tr::model_named{ lang = ui.lang, name, id, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // Whether `a` and `b` are the same but for the case of their ASCII letters.
+    fn is_same_letters { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        for c at i in a {
+            let x = if c >= 'A' and c <= 'Z' { c + 32 } else { c }
+            let d = b[i]
+            let y = if d >= 'A' and d <= 'Z' { d + 32 } else { d }
+            if x != y { return false }
+        }
+        return true
+    }
+
+    // The place of the item `model` is in `items` (list_model_items': there is always one).
+    fn find_model_item { items: ModelItems, model: []u8 } -> i32 {
+        for i in 0..count_model_items{ items } { if get_model_id{ items, i } == model { return @as(i32, i) } }
+        return 0
+    }
+
+    // Whether agents take `text` as a model or an effort: at most SETTING_MOST letters, digits and
+    // `. _ : / [ ] -`.
+    fn is_setting_text { text: []u8 } -> bool {
+        if text.len > SETTING_MOST { return false }
+        for c in text {
+            let ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '.' or c == '_' or c == ':' or c == '/' or c == '[' or c == ']' or c == '-'
+            if not ok { return false }
+        }
+        return true
+    }
+
+    // A form's model picker, named `name` (its combo; its text field `NAME name`, the button back
+    // `NAME list`), as wide as its column: the model in `text`, of `kind`; typed by its name while
+    // `typing` (Other…). True on the frame Enter is pressed in its text field.
+    fn add_model_picker { mut ui: ui::Ui, app: *App, name: []u8, kind: agents::Kind, mut text: ui::TextBuf, mut typing: bool, enabled: bool, tip: []u8 } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = @fmt("{} name", name) }
+        let field_name = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = @fmt("{} list", name) }
+        let back_name = ui::take_text{ &ui }
+        if typing {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 4.0, align_y = ui::Align::center, .. }, .. } }
+            let entered = ui::add_text_field{ &ui, label = field_name, text = &text, rules = ui::TextRules{ hint = tr::model_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, tip, .. } }
+            let back = ui::add_button{ &ui, label = "", opts = ui::Opts{ id = back_name, icon = ui::lucide::list, tip = tr::model_back{ lang }, enabled, box = ui::Box{ width = ui::fix{ size = t.control_height }, padding = ui::inset{ by = 0.0 }, .. }, .. } }
+            ui::end{ &ui, scope = row }
+            if back {
+                typing = false
+                ui::set_focus{ &ui, id = ui::make_id{ ui, name } }
+            }
+            return entered
+        }
+        let model = trim{ text = text.bytes[..text.len] }
+        let mut items = make_model_items{ heap = app.heap }
+        defer free_model_items{ &items }
+        list_model_items{ &ui, app, kind, model, into = &items } iferr {}
+        let count = count_model_items{ items }
+        let mut labels = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &labels }
+        for i in 0..count { list::push{ list = &labels, item = get_model_label{ items, i } } iferr {} }
+        list::push{ list = &labels, item = tr::model_other{ lang } } iferr {}
+        let other = @as(i32, count)
+        let mut value = find_model_item{ items, model }
+        let before = value
+        _ = ui::add_combo{ &ui, label = name, value = &value, items = list::items{ list = labels }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, tip, .. } }
+        if value == before { return false }
+        if value >= other {
+            // Other…: the model by its name, from what was set.
+            typing = true
+            ui::set_focus{ &ui, id = ui::make_id{ ui, name = field_name } }
+            return false
+        }
+        let id = get_model_id{ items, i = @as(usize, value) }
+        if id.len > text.bytes.len { return false }
+        let mut buf: [SETTING_MOST]u8
+        slice::copy(u8){ dst = buf[..id.len], src = id }
+        slice::copy(u8){ dst = text.bytes[..id.len], src = buf[..id.len] }
+        text.len = id.len
+        return false
+    }
+}

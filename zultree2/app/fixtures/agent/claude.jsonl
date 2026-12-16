@@ -1,0 +1,8 @@
+{"dir": "in", "line": "{\"type\": \"user\"}"}
+{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+{"dir": "out", "line": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"I'll add the retry, then run the cart's tests.\"}]}}"}
+{"dir": "out", "line": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t3\",\"name\":\"Read\",\"input\":{\"file_path\":\"src/payments/retry.js\"}}]}}"}
+{"dir": "out", "line": "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t3\",\"content\":\"export function retry(run, times) {\\n\\tfor (let k = 0; k < times; k++) {\\n\\t\\tconst r = run();\\n\\t\\tif (r.ok) return r;\\n\\t}\\n\\treturn run();\\n}\\n\"}]}}"}
+{"dir": "out", "line": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t4\",\"name\":\"Bash\",\"input\":{\"command\":\"npm test -- cart\",\"description\":\"Run the cart's tests\"}}]}}"}
+{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"npm test -- cart\",\"description\":\"Run the cart's tests\"},\"tool_use_id\":\"t4\"}}"}
+{"dir": "in", "line": "{\"type\": \"control_response\"}"}

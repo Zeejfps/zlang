@@ -11,7 +11,13 @@
 // store says what git did, taking each mutating result as it comes and dropping reads); a window that gains
 // the focus has Changes list its unit again (changes.ctx); Open folder
 // and Open terminal (launch.ctx), done after the frame that asked; and, as it quits, the
-// descriptions edited written (unit_tab.ctx).
+// descriptions edited written (unit_tab.ctx). The units' agents (zultree2/PLAN.md, milestone 3):
+// each unit's log read back at the start (unit_agents.ctx); the agents' keeper (agent_host.ctx), a
+// task started with the git worker, that runs each agent's task and wakes the loop when its events
+// came; the agents' starts and orders handed to it after the frame or the tick that made them, and
+// their events taken at each tick; a link an agent wrote, opened by the OS after the frame that
+// asked; as it quits, the drafts written (drafts.ctx) and the agents' tasks cancelled, which ends
+// their processes.
 //
 //   kotor/tools/ctxc run zultree2/app                       a window; close it to quit
 //   kotor/tools/ctxc run zultree2/app -- --headless --wait 2 --shot ui/out/zultree2.png
@@ -27,6 +33,10 @@
 //                        picture of it makes no worktree beside them
 //   --now SECONDS        the time the app takes as now, unix seconds (default: the clock's), so a
 //                        picture of a fixed store shows the same Recent
+//   --claude PATH, --codex PATH   the program an agent runs as (default `claude` and `codex`, found
+//                        on the PATH); a test's or a script's is zultree/fakeagent
+//   --claude-arg ARG, --codex-arg ARG   an argument given the program before the run's own, each
+//                        once per option, in order (fakeagent's recording)
 //   --font PATH          the font (default: the platform's, C:/Windows/Fonts/segoeui.ttf on Windows)
 //   --icons PATH         the icon font (default: Lucide's, ui/icons/lucide/lucide.ttf from the
 //                        repository's root; without one the marks are drawn as lines)
@@ -51,7 +61,7 @@
 // It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
 // otherwise, saying why.
 
-use std::{Args, Clock, Fs, Io, Mem, Proc, Threads, arena, clock, heap, io, json, list, mem, slice, sync, task, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Proc, Threads, arena, clock, heap, io, json, list, mem, slice, sync, task, thread, utf8}
 
 // How long after a failed write of the settings the next is tried, in seconds.
 const RETRY_SECONDS: u64 = 5
@@ -59,12 +69,16 @@ const RETRY_SECONDS: u64 = 5
 const PROGRAM: []u8 = "zultree2"
 // The Uis made: the main window, the drag's preview, seven floating windows and a spare slot.
 const DOCK_UIS: usize = 10
+// The most arguments --claude-arg and --codex-arg give, each.
+const AGENT_ARGS: usize = 16
 
 struct Options {
     host: ui_desk::Options,
     app_data: ?[]u8, shots: ?[]u8,
     now: u64,                       // --now's seconds; 0: the clock's
     wait: f32,                      // headless: seconds to draw for; 0: two frames
+    claude: [AGENT_ARGS][]u8, claude_len: usize,   // --claude and its --claude-arg, the program first (none: on the PATH)
+    codex: [AGENT_ARGS][]u8, codex_len: usize,
 }
 
 fn main {
@@ -72,7 +86,7 @@ fn main {
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree2 [--app-data DIR] [--now SECONDS] [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree2 [--app-data DIR] [--now SECONDS] [--claude PATH] [--claude-arg ARG]... [--codex PATH] [--codex-arg ARG]... [--shots DIR] [--font PATH] [--icons PATH] [--lang TAG] [--theme dark|light|system] [--scale S] [--size WxH] [--headless] [--wait S] [--shot PATH] [--script PATH] [--frames N]" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -123,6 +137,10 @@ fn main {
 
     let mut app = zultree2::make_app{ heap = &h, store }
     app.now = if opts.now > 0 { opts.now } else { read_now{ &clock } }
+    app.utc_offset = ui_sdl::read_utc_offset{ &sdl, unix_ms = app.now * 1000 }
+    app.agents.programs = zultree2::Programs{ claude = opts.claude[..opts.claude_len], codex = opts.codex[..opts.codex_len] }
+    // Each unit's agent read back, its log settled.
+    zultree2::load_unit_agents{ &fs, &app }
     // The settings: the layout with its unit tabs (those of units gone dropped), the folds, the
     // switches that hide done units. A later version's are used for nothing and never written over.
     let mut frozen = false
@@ -147,8 +165,15 @@ fn main {
         io::eprintln{ &io, s = utf8::from_literal{ "zultree2: can't start the git worker's task" } }
         return 1
     }
+    // The agents' keeper (agent_host.ctx), which wakes the window as the git worker does.
+    let mut hub = sync::make(zultree2::AgentHub){ &threads, value = zultree2::make_agent_hub{ heap = &h } }
+    task::start_concurrent_in{ &threads, group = &workers, run = zultree2::run_agents{ &threads, &proc, &fs, &mem, &clock, &hub, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree2: can't start the agents' task" } }
+        task::cancel_all{ &threads, group = &workers }
+        return 1
+    }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &mailbox, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, folder, frozen, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &mailbox, &hub, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, folder, frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         task::cancel_all{ &threads, group = &workers }
         return 1
@@ -170,6 +195,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{
         host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system },
         app_data = null, shots = null, now = 0, wait = 0.0,
+        claude = [""; AGENT_ARGS], claude_len = 0, codex = [""; AGENT_ARGS], codex_len = 0,
     }
     let mut i: usize = 0
     while i < args.len {
@@ -192,6 +218,29 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             let n = json::decode_u64{ text = v } iferr { return null }
             if n < 1 { return null }
             o.now = n
+        } else if slice::eq_bytes{ a, b = "--claude" } or slice::eq_bytes{ a, b = "--codex" } {
+            let codex = slice::eq_bytes{ a, b = "--codex" }
+            let held = if codex { o.codex_len } else { o.claude_len }
+            if held > 0 { return null }
+            if codex {
+                o.codex[0] = v
+                o.codex_len = 1
+            } else {
+                o.claude[0] = v
+                o.claude_len = 1
+            }
+        } else if slice::eq_bytes{ a, b = "--claude-arg" } or slice::eq_bytes{ a, b = "--codex-arg" } {
+            // An argument after its program, which comes first.
+            let codex = slice::eq_bytes{ a, b = "--codex-arg" }
+            let held = if codex { o.codex_len } else { o.claude_len }
+            if held == 0 or held >= AGENT_ARGS { return null }
+            if codex {
+                o.codex[held] = v
+                o.codex_len = held + 1
+            } else {
+                o.claude[held] = v
+                o.claude_len = held + 1
+            }
         } else if slice::eq_bytes{ a, b = "--wait" } {
             let s = ui_test::parse_decimal{ s = v } ifnull { return null }
             if not (s > 0.0) or s > 600.0 { return null }
@@ -227,7 +276,7 @@ struct Shell {
 
 fn run {
     mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox),
-    face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: zultree2::App, opts: Options,
+    mut hub: sync::Guarded(zultree2::AgentHub), face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: zultree2::App, opts: Options,
     lang: l10n::Lang, folder: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree2", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
@@ -248,11 +297,13 @@ fn run {
         read_out = zultree2::make_read_out{ heap = clip_heap },
     }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layout, main = uis[0] }
-    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &clock, &proc, &threads, &mailbox, _ } }
+    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &clock, &proc, &threads, &mailbox, &hub, _ } }
     // Quitting: git's work for the app finished and taken, so the store says what git did; then
     // the descriptions edited, and the settings, written.
     finish_git_work{ &shell, &threads, &mailbox, &fs }
+    finish_agents{ &shell, &threads, &hub }
     zultree2::save_descriptions{ &fs, app = &shell.app, lang }
+    zultree2::save_drafts{ &fs, app = &shell.app }
     shell.retry_at = 0
     save_settings_if_changed{ &shell, desk = &d, &sdl, &io, &fs }
     if let dir = opts.shots {
@@ -271,7 +322,7 @@ fn run {
 // which the palette follows if the theme is system; a floating window closed or moved.
 fn take_turn {
     mut shell: Shell, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut mailbox: sync::Guarded(zultree2::GitBox),
-    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
+    mut hub: sync::Guarded(zultree2::AgentHub), mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
 } -> ui_desk::Reply {
     match turn {
         tick => {
@@ -280,6 +331,8 @@ fn take_turn {
             let mut changed = take_git_result{ &shell, &mailbox, &fs }
             if take_read_result{ &shell, &mailbox } { changed = true }
             give_git_job{ &shell, &mailbox, &fs }
+            if take_agent_results{ &shell, &hub } { changed = true }
+            give_agent_work{ &shell, &hub }
             if ui_desk::follow_docks{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layout, main = ui } {
                 zultree2::settle_unit_groups{ layout = &shell.app.layout }
                 changed = true
@@ -309,7 +362,13 @@ fn take_turn {
                 ask_browse_folder{ &shell, &desk, &sdl, &fs, window, lang = shell.lang }
             }
             give_git_job{ &shell, &mailbox, &fs }
+            give_agent_work{ &shell, &hub }
             take_launch{ &shell, &sdl, &proc }
+            // A link an agent wrote, clicked (transcript.ctx: web and mail addresses only).
+            if shell.app.opened.len > 0 {
+                _ = ui_sdl::open_url{ &sdl, url = list::items{ list = shell.app.opened } }
+                shell.app.opened.len = 0
+            }
             save_settings_if_changed{ &shell, &desk, &sdl, &io, &fs }
             return ui_desk::Reply{ changed = zultree2::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
         }
@@ -334,6 +393,35 @@ fn take_turn {
         else => {}
     }
     return ui_desk::Reply{ .. }
+}
+
+// The app quits: every agent with a task closed (a turn running stopped), and their last events
+// taken into their logs and transcripts as their tasks end, AGENTS_QUIT_ROUNDS waits at most; a
+// task still running then is cancelled with the keeper (its process killed).
+const AGENTS_QUIT_ROUNDS: u32 = 140
+const AGENTS_QUIT_NS: u64 = 50000000
+
+fn finish_agents { mut shell: Shell, mut threads: Threads, mut hub: sync::Guarded(zultree2::AgentHub) } {
+    zultree2::close_all_agents{ app = &shell.app }
+    let mut rounds: u32 = 0
+    while rounds < AGENTS_QUIT_ROUNDS {
+        give_agent_work{ &shell, &hub }
+        _ = take_agent_results{ &shell, &hub }
+        if not zultree2::has_live_agent{ app = shell.app } { return }
+        thread::sleep{ &threads, nanoseconds = AGENTS_QUIT_NS }
+        rounds = rounds + 1
+    }
+}
+
+// The agents' starts and orders the app made, handed to the hub (agent_host.ctx): each start's
+// Spec made now (its unit's folder as it is), then the orders, in the order they were made.
+fn give_agent_work { mut shell: Shell, mut hub: sync::Guarded(zultree2::AgentHub) } {
+    zultree2::give_agent_work{ app = &shell.app, &hub }
+}
+
+// Each running agent's events and state taken from the hub (unit_agents.ctx). Whether any came.
+fn take_agent_results { mut shell: Shell, mut hub: sync::Guarded(zultree2::AgentHub) } -> bool {
+    return zultree2::take_agent_results{ app = &shell.app, &hub }
 }
 
 // The git job the app wants handed to the worker, when none is out; else the pool's, when it
@@ -448,7 +536,7 @@ fn take_launch { mut shell: Shell, mut sdl: ui_sdl::Sdl, mut proc: Proc } {
                 shell.app.changes = shell.app.changes + 1
             }
         }
-        none => {}
+        else => {}
     }
 }
 

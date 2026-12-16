@@ -1,0 +1,149 @@
+// Starting a unit's agent, and the dialog of Park, Mark done and Delete while it works
+// (zultree2/PLAN.md, milestone 3, steps 3 and 7).
+//
+//  - Start agent, in the tab of a unit with none (as zultree's Add agent and new-thread tab pick
+//    an agent: zultree/desktop/add_agent.ctx): its program (Claude or Codex), its model (the model
+//    picker, model_picker.ctx), its effort and its mode in a row, then Start agent. Defaults:
+//    Claude, its own model and effort, Auto-edit. A unit with no worktree gets one first (the Get
+//    worktree dialog, pool.ctx); the agent runs in it once a message is sent (unit_agents.ctx). A
+//    unit that is done starts none.
+//  - The agent works: Park, Mark done or Delete of a unit whose agent's turn runs (or for Delete,
+//    a unit under it) is refused, saying which, with Stop (the turn's) and Cancel; the dialog keeps
+//    its size whatever it says.
+
+use std::{Fs, heap, list, slice}
+
+namespace zultree2 {
+    // The modes Start agent offers, in its combo's order.
+    const START_MODES: [4]agents::Mode = [agents::Mode::auto_edit, agents::Mode::ask, agents::Mode::full, agents::Mode::plan]
+
+    // Start agent's fields (the header): the program (0 Claude, 1 Codex), the model (empty:
+    // Default) and whether it is typed by its name (`typing`: the picker's Other…), the effort
+    // (its place in the combo, 0 Default), the mode (its place in START_MODES).
+    struct StartFields { unit: u64 = 0, program: i32 = 0, model: [100]u8 = [0; 100], model_len: usize = 0, typing: bool = false, effort: i32 = 0, mode: i32 = 0 }
+
+    // Start agent's area in `unit`'s tab (above).
+    fn show_start_agent { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        if app.start.unit != unit { app.start = StartFields{ unit, .. } }
+        let f = &app.start
+        let kind = if f.program == 1 { agents::Kind::codex } else { agents::Kind::claude }
+        let outer = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 20.0 }, align_x = ui::Align::center, .. } }
+        let card = ui::begin_column{ &ui, opts = ui::Opts{ id = "start agent", box = ui::Box{
+            width = ui::Size{ kind = ui::SizeKind::grow, max = 640.0, .. }, padding = ui::inset{ by = 16.0 }, gap = 12.0, fill = t.surface,
+            border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 8.0 }, ..
+        }, .. } }
+        {
+            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::bot, size = t.font_size + 2.0, color = get_agent_mark{ theme = t, number = 1 }.color }
+            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+            ui::add_text{ &ui, text = tr::start_title{ lang }, style = ui::TextStyle{ font = bold, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = head }
+        }
+        ui::add_text{ &ui, text = if get_unit_folder{ app = &app, u }.len > 0 { tr::start_text{ lang } } else { tr::start_text_worktree{ lang } }, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let mut go = false
+        let enabled = not u.done
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::start, .. }, .. } }
+        {
+            let field = begin_field_part{ &ui, label = tr::start_program{ lang }, part = 0.22 }
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "claude", _ } }
+            let claude = ui::take_text{ &ui }
+            ui::write_fmt{ &ui, text = tr::entry_agent{ lang, agent = "codex", _ } }
+            let codex = ui::take_text{ &ui }
+            let programs: [2][]u8 = [claude, codex]
+            let before = f.program
+            _ = ui::add_combo{ &ui, label = "program", value = &f.program, items = programs[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+            // Another program: its own model and effort.
+            if f.program != before {
+                f.model_len = 0
+                f.typing = false
+                f.effort = 0
+            }
+            ui::end{ &ui, scope = field }
+        }
+        let program = if f.program == 1 { agents::Kind::codex } else { agents::Kind::claude }
+        {
+            let field = begin_field_part{ &ui, label = tr::start_model{ lang }, part = 0.34 }
+            let mut model = ui::TextBuf{ bytes = f.model[..], len = f.model_len }
+            if add_model_picker{ &ui, app = &app, name = "agent model", kind = program, text = &model, typing = &f.typing, enabled, tip = tr::start_model_tip{ lang } } { go = true }
+            f.model_len = model.len
+            ui::end{ &ui, scope = field }
+        }
+        let mut efforts = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &efforts }
+        let mut keep = list::new(u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &keep }
+        {
+            let field = begin_field_part{ &ui, label = tr::start_effort{ lang }, part = 0.22 }
+            list::push{ list = &efforts, item = tr::start_default{ lang } } iferr {}
+            list_efforts{ app = &app, kind = program, model = trim{ text = f.model[..f.model_len] }, into = &efforts, &keep } iferr {}
+            if f.effort >= @as(i32, efforts.len) { f.effort = 0 }
+            _ = ui::add_combo{ &ui, label = "agent effort", value = &f.effort, items = list::items{ list = efforts }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, .. } }
+            ui::end{ &ui, scope = field }
+        }
+        {
+            let field = begin_field_part{ &ui, label = tr::start_mode{ lang }, part = 0.0 }
+            let mut modes: [4][]u8
+            for m at i in START_MODES { modes[i] = get_mode_name{ &ui, mode = m } }
+            _ = ui::add_combo{ &ui, label = "agent mode", value = &f.mode, items = modes[..], opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, enabled, tip = get_mode_tip{ &ui, mode = START_MODES[@as(usize, f.mode) % 4] }, .. } }
+            ui::end{ &ui, scope = field }
+        }
+        ui::end{ &ui, scope = row }
+        {
+            let buttons = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_spacer{ &ui }
+            if ui::add_primary_button{ &ui, label = tr::start_go{ lang }, opts = ui::Opts{ id = "start agent go", icon = ui::lucide::play, enabled, .. } } { go = true }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = card }
+        ui::end{ &ui, scope = outer }
+        if go and enabled {
+            let model = trim{ text = f.model[..f.model_len] }
+            if not is_setting_text{ text = model } { return }
+            let effort: []u8 = if f.effort > 0 and @as(usize, f.effort) < efforts.len { list::items{ list = efforts }[@as(usize, f.effort)] } else { "" }
+            let mut mb: [100]u8
+            let mut eb: [100]u8
+            let m = mb[..model.len]
+            slice::copy(u8){ dst = m, src = model }
+            let en = @min(effort.len, eb.len)
+            slice::copy(u8){ dst = eb[..en], src = effort[..en] }
+            start_unit_agent{ &fs, &app, lang, unit, kind, model = m, effort = eb[..en], mode = START_MODES[@as(usize, f.mode) % 4] }
+            app.composer_focus = unit
+        }
+    }
+
+    // A field's column `part` of its row wide (0: the room the others leave), its label above.
+    fn begin_field_part { mut ui: ui::Ui, label: []u8, part: f32 } -> ui::Scope {
+        let t = ui.theme
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = if part > 0.0 { ui::take{ part } } else { ui::GROW }, gap = 4.0, .. }, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        return col
+    }
+
+    // ---- the agent works
+
+    // Park, Mark done or Delete refused while an agent's turn runs (above).
+    fn show_agent_busy { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        let busy = app.agents.busy_unit
+        let title = if let b = store::find_unit{ store = app.store, unit = busy } { get_unit_title{ u = b, lang } } else { tr::unit_gone{ lang } }
+        let d = ui::begin_dialog{ &ui, title = tr::busy_title{ lang }, open = &app.dialog.open, opts = ui::Opts{ id = "agent busy", box = get_dialog_box{ width = 480.0 }, .. } }
+        if d.open {
+            let working = is_agent_working{ app, unit = busy }
+            if working {
+                ui::write_fmt{ &ui, text = tr::busy_text{ lang, title, _ } }
+            } else {
+                ui::write_fmt{ &ui, text = tr::busy_stopped{ lang, title, _ } }
+            }
+            let said = ui::take_text{ &ui }
+            add_form_status{ &ui, id = "busy status", text = said, tone = if working { Tone::ask } else { Tone::hint }, lines = 3 }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui, enabled = true } { app.dialog.open = false }
+            if add_go_button{ &ui, label = tr::busy_stop{ lang }, id = "busy stop", enabled = working and is_agent_live{ app, unit = busy } } { stop_agent{ &app, unit = busy } }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
+    }
+}

@@ -1,0 +1,27 @@
+# agent.txt's first and last pictures in the light palette, on a fresh copy of the fixture's store
+# (agent.txt's header says how to make it):
+#
+#   kotor/tools/ctxc run zultree2/app -- --app-data $R/data --now 1765900000 --headless --theme light --claude $PWD/$R/fakeagent.exe --claude-arg $PWD/$R/data/claude.jsonl --script zultree2/app/agent-light.txt
+#
+# ui/out/zultree2-m3-agent-light.png and ui/out/zultree2-m3-start-light.png.
+
+frames 6
+click "Checkout: retry failed payments"
+frames 6
+move 630 795
+down
+up
+frames 2
+type "Add the retry and run the cart's tests."
+key enter
+frames 10
+wait 2
+frames 10
+move 0 0
+frames 2
+shot ui/out/zultree2-m3-agent-light.png
+click "Gift cards"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-m3-start-light.png
