@@ -1,0 +1,43 @@
+// The groups an earlier app recorded (groups.ctx), ended at a start: each tried, one that can't
+// be ended keeping its file for the next start and stopping none of the others, a file that names
+// no group removed. With a stand-in for proc::end_group, in a folder of the test's. Copied from
+// zultree's server.
+
+use std::{Fs, Mem, Test, fs, heap, proc, test, utf8}
+
+namespace groups_tests {
+    error refused
+
+    // Group 1 runs, and is ended; 4 can't be ended; 7 has ended already.
+    fn fake_end { mark: proc::GroupMark } -> !bool {
+        if mark.group == 4 { return refused }
+        return mark.group == 1
+    }
+
+    #test
+    fn a_group_that_cant_be_ended_stops_none_of_the_others { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &db, text = @fmt("{}/groups_data", test::dir{ &t }) }
+        let data = utf8::view{ b = db }.bytes
+        agent_tests::remove_tree{ &fs, &mem, dir = data }
+        defer agent_tests::remove_tree{ &fs, &mem, dir = data }
+        let mut gb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &gb, text = @fmt("{}/groups", data) }
+        let dir = utf8::view{ b = gb }.bytes
+        try groups::make_dirs{ &fs, dir }
+        for name in ["1-2-3", "4-5-6", "7-8-9", "not-a-mark"] {
+            let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            try utf8::push_fmt{ b = &fb, text = @fmt("{}/{}", dir, name) }
+            _ = try fs::write_all{ &fs, path = utf8::view{ b = fb }.bytes, bytes = "" }
+        }
+        let left = try groups::end_listed{ &fs, &mem, dir, end = fake_end{ _ } }
+        @expect(&t, left.ended == 1)
+        @expect(&t, left.failed == 1)
+        let names = try fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir }
+        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
+        @require(&t, names.len == 1)
+        let kept: []u8 = names[0]
+        @expect(&t, kept == "4-5-6")
+    }
+}

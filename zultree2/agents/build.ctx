@@ -1,0 +1,18 @@
+use std::{Fs, Mem}
+use build::Build
+
+// agents' tests: `kotor/tools/ctxc test zultree2/agents` from the repository's root. They start
+// fakeagent (zultree/fakeagent), which this builds too, in place of Claude Code and Codex. A
+// program that uses agents adds this directory and json_gen/codec, and runs json_gen::generate,
+// the same.
+#build::sources{ dir = "../../json_gen" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "agents", root = "." }
+    build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
+    build::deny_unchecked{ &b, exe, except = [] }
+    if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
+    let fake = build::exe{ &b, name = "fakeagent", root = "../../zultree/fakeagent" }
+    build::deny_unchecked{ &b, exe = fake, except = [] }
+    build::tests_need{ &b, exe, program = fake }
+    return 0
+}

@@ -1,0 +1,770 @@
+// Approvals and modes (approval.ctx): what allowing for this agent allows, each mode as Claude's
+// and Codex's settings, what each mode doesn't ask for, the link's side of asking and answering,
+// and approvals through real processes, fakeagent replaying recordings (zultree/fixtures, and
+// short ones here) that ask: Claude's tool allowed once, denied with a message and allowed for
+// this agent, a repeat the run answers itself, a plan approved into another mode, Codex's command,
+// file change and MCP tool; a Stop cancelling what waits; a mode changed between turns, which the
+// next turn takes; and a mode changed while a turn runs. Each recording that checks what was
+// written to the agent starts with fakeagent's `echo`. Copied from zultree's server.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, alloc, arena, fs, heap, json, list, mem, proc, slice, sync, task, test, utf8}
+
+namespace approval_tests {
+    const SECOND: u64 = 1000000000
+
+    fn new_ask { kind: agents::ApprovalKind, tool: []u8, summary: []u8, paths: [][]u8 } -> approval::Ask from tool and summary and paths {
+        return approval::Ask{ kind, tool, summary, input = json::Raw{ text = "{}" }, paths, request = "r", reply = approval::Reply::claude_tool, rule = true, call = "", .. }
+    }
+
+    // A command's start, and what a command rule allows; a file's pattern; and whether earlier
+    // allows for this agent allow an ask.
+    #test
+    fn allowing_for_this_agent_allows_the_same_start_folder_and_tool { mut t: Test, mut mem: Mem } -> ! {
+        @expect(&t, approval::get_command_start{ command = "git status --short" } == "git status")
+        @expect(&t, approval::get_command_start{ command = "  ls\t-la  x" } == "ls\t-la")
+        @expect(&t, approval::get_command_start{ command = "make" } == "make")
+        @expect(&t, approval::get_command_start{ command = "cd x && make" } == "cd x && make")
+        @expect(&t, approval::get_command_start{ command = "" } == "")
+        @expect(&t, approval::matches_command{ pattern = "git status", command = "git status" })
+        @expect(&t, approval::matches_command{ pattern = "git status", command = "git  status -s" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git push" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git statuses" })
+        // A command that isn't plain only by itself: never by its start.
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status && rm -rf x" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status; rm x" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status $(rm x)" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status\nrm x" })
+        @expect(&t, approval::matches_command{ pattern = "cd x && make", command = "cd x && make" })
+        @expect(&t, not approval::matches_command{ pattern = "cd x && make", command = "cd x && make clean" })
+        @expect(&t, not approval::matches_command{ pattern = "", command = "ls" })
+
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        @expect(&t, try approval::write_path_pattern{ &b, path = "C:\\w\\notes.txt", cwd = "C:/w", windows = true })
+        @expect(&t, utf8::view{ b }.bytes == "C:/w/*.txt")
+        utf8::clear{ &b }
+        @expect(&t, try approval::write_path_pattern{ &b, path = "/home/me/w/Makefile", cwd = "/home/me/w/", windows = false })
+        @expect(&t, utf8::view{ b }.bytes == "/home/me/w/*")
+        utf8::clear{ &b }
+        @expect(&t, try approval::write_path_pattern{ &b, path = "c:/W/src/.gitignore", cwd = "C:\\w", windows = true })
+        @expect(&t, utf8::view{ b }.bytes == "c:/W/src/*")
+        utf8::clear{ &b }
+        @expect(&t, try approval::write_path_pattern{ &b, path = "/w/a.tar.gz", cwd = "/w", windows = false })
+        @expect(&t, utf8::view{ b }.bytes == "/w/*.gz")
+        // Not taken: outside the folder, `..`, `.`, an empty part, a stream's `:`, `\` on POSIX.
+        for path in ["C:/other/a.txt", "C:/w/../x/a.txt", "C:/w/./a.txt", "C:/w//a.txt", "C:/w/a.txt:s", "C:/wx/a.txt", "C:/w"] {
+            utf8::clear{ &b }
+            @expect(&t, not try approval::write_path_pattern{ &b, path, cwd = "C:/w", windows = true })
+        }
+        utf8::clear{ &b }
+        @expect(&t, not try approval::write_path_pattern{ &b, path = "/w/a\\b.txt", cwd = "/w", windows = false })
+        utf8::clear{ &b }
+        @expect(&t, not try approval::write_path_pattern{ &b, path = "/W/a.txt", cwd = "/w", windows = false })
+
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let two: [2][]u8 = ["C:\\w\\a.txt", "c:/w/b.TXT"]
+        let edit = new_ask{ kind = agents::ApprovalKind::file_edit, tool = "fileChange", summary = "", paths = two[..] }
+        let patterns = try approval::make_patterns{ ask = edit, cwd = "C:/w", windows = true, &scratch }
+        @require(&t, patterns.len == 1)
+        @expect(&t, patterns[0] == "C:/w/*.txt")
+        // One file not taken: no pattern at all, asked every time.
+        let out: [2][]u8 = ["C:/w/a.txt", "C:/x/b.txt"]
+        @expect(&t, (try approval::make_patterns{ ask = new_ask{ kind = agents::ApprovalKind::file_edit, tool = "Edit", summary = "", paths = out[..] }, cwd = "C:/w", windows = true, &scratch }).len == 0)
+        let none = slice::empty([]u8){}
+        @expect(&t, (try approval::make_patterns{ ask = new_ask{ kind = agents::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", paths = none }, cwd = "C:/w", windows = true, &scratch }).len == 0)
+        let mcp = try approval::make_patterns{ ask = new_ask{ kind = agents::ApprovalKind::mcp, tool = "mcp__s__t", summary = "Allow?", paths = none }, cwd = "C:/w", windows = true, &scratch }
+        @expect(&t, mcp.len == 1 and mcp[0] == "mcp__s__t")
+        // An ask that may make no rule has no pattern, and no rule takes it.
+        let mut once = new_ask{ kind = agents::ApprovalKind::mcp, tool = "mcp__s__t", summary = "Allow?", paths = none }
+        once.rule = false
+        @expect(&t, (try approval::make_patterns{ ask = once, cwd = "C:/w", windows = true, &scratch }).len == 0)
+
+        // Rules as allows for this agent made them.
+        let mut rules = list::new(approval::Rule){ realloc = heap::alloc, heap = &h }
+        try add_rule{ &rules, heap = &h, kind = agents::ApprovalKind::command, tool = "Bash", pattern = "git status" }
+        try add_rule{ &rules, heap = &h, kind = agents::ApprovalKind::file_edit, tool = "Write", pattern = "c:/W/*.txt" }
+        try add_rule{ &rules, heap = &h, kind = agents::ApprovalKind::mcp, tool = "mcp__s__t", pattern = "mcp__s__t" }
+        let rs = list::items{ list = rules }
+        let status = new_ask{ kind = agents::ApprovalKind::command, tool = "Bash", summary = "git status -s", paths = none }
+        @expect(&t, approval::is_allowed{ rules = rs, ask = status, patterns = none, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, ask = new_ask{ kind = agents::ApprovalKind::command, tool = "PowerShell", summary = "git status", paths = none }, patterns = none, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, ask = new_ask{ kind = agents::ApprovalKind::command, tool = "Bash", summary = "git push", paths = none }, patterns = none, windows = true })
+        // Any edit tool, every file in a folder and extension allowed.
+        @expect(&t, approval::is_allowed{ rules = rs, ask = edit, patterns, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, ask = edit, patterns, windows = false })
+        @expect(&t, not approval::is_allowed{ rules = rs, ask = once, patterns = none, windows = true })
+        let other: [2][]u8 = ["C:/w/a.txt", "C:/w/sub/c.txt"]
+        let wider = new_ask{ kind = agents::ApprovalKind::file_edit, tool = "Edit", summary = "", paths = other[..] }
+        @expect(&t, not approval::is_allowed{ rules = rs, ask = wider, patterns = try approval::make_patterns{ ask = wider, cwd = "C:/w", windows = true, &scratch }, windows = true })
+        @expect(&t, approval::is_allowed{ rules = rs, ask = new_ask{ kind = agents::ApprovalKind::mcp, tool = "mcp__s__t", summary = "", paths = none }, patterns = none, windows = true })
+        @expect(&t, not approval::is_allowed{ rules = rs, ask = new_ask{ kind = agents::ApprovalKind::plan, tool = "ExitPlanMode", summary = "", paths = none }, patterns = none, windows = true })
+        for &r in list::items{ list = rules } { approval::free_rule{ r = &r } }
+        list::free{ list = &rules }
+    }
+
+    fn add_rule { mut rules: list::List(approval::Rule, heap::Heap), heap: *mut heap::Heap, kind: agents::ApprovalKind, tool: []u8, pattern: []u8 } -> ! {
+        try list::push{ list = &rules, item = approval::Rule{ kind, tool = try approval::copy_list{ heap, bytes = tool }, pattern = try approval::copy_list{ heap, bytes = pattern } } }
+    }
+
+    // A rule's command start covers only a command whose words the run can tell apart: an
+    // environment assignment, quotes, a PowerShell comma or a backslash make it exact-only.
+    #test
+    fn a_command_start_is_only_plain_words { mut t: Test } -> ! {
+        @expect(&t, approval::get_command_start{ command = "FOO=1 git status" } == "FOO=1 git status")
+        @expect(&t, not approval::matches_command{ pattern = "FOO=1 git", command = "FOO=1 git push" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status, rm x" })
+        @expect(&t, not approval::matches_command{ pattern = "\"C:\\Program", command = "\"C:\\Program Files\\x.exe\" a" })
+        @expect(&t, approval::get_command_start{ command = "\"C:\\Program Files\\x.exe\" a" } == "\"C:\\Program Files\\x.exe\" a")
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status %PATH%" })
+        @expect(&t, not approval::matches_command{ pattern = "git status", command = "git status {x}" })
+        @expect(&t, approval::matches_command{ pattern = "git status", command = "git status --short" })
+    }
+
+    // Each mode as Claude's permission mode and Codex's approval policy and sandbox, and Claude's
+    // command line, which asks for approvals on its standard output.
+    #test
+    fn modes_are_each_agents_settings { mut t: Test, mut mem: Mem } -> ! {
+        @expect(&t, claude::mode_name{ mode = agents::Mode::ask } == "manual")
+        @expect(&t, claude::mode_name{ mode = agents::Mode::auto_edit } == "acceptEdits")
+        @expect(&t, claude::mode_name{ mode = agents::Mode::full } == "bypassPermissions")
+        @expect(&t, claude::mode_name{ mode = agents::Mode::plan } == "plan")
+        @expect(&t, codex::approval_policy{ mode = agents::Mode::ask } == "untrusted" and codex::sandbox{ mode = agents::Mode::ask } == "workspace-write")
+        @expect(&t, codex::approval_policy{ mode = agents::Mode::auto_edit } == "on-request" and codex::sandbox{ mode = agents::Mode::auto_edit } == "workspace-write")
+        @expect(&t, codex::approval_policy{ mode = agents::Mode::full } == "never" and codex::sandbox{ mode = agents::Mode::full } == "danger-full-access")
+        @expect(&t, codex::approval_policy{ mode = agents::Mode::plan } == "never" and codex::sandbox{ mode = agents::Mode::plan } == "read-only")
+        @expect(&t, codex::get_sandbox_policy{ mode = agents::Mode::ask } == codex::SandboxPolicy::workspaceWrite)
+        @expect(&t, codex::get_sandbox_policy{ mode = agents::Mode::full } == codex::SandboxPolicy::dangerFullAccess)
+        @expect(&t, codex::get_sandbox_policy{ mode = agents::Mode::plan } == codex::SandboxPolicy::readOnly)
+
+        let mut h = heap::new{ &mem }
+        let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &argv }
+        try claude::push_args{ &argv, mode = agents::Mode::plan, model = "", effort = "", session = "", mcp = "", brief = "" }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        for a in list::items{ list = argv } { try utf8::push_fmt{ &b, text = @fmt("{} ", a) } }
+        @expect(&t, utf8::view{ b }.bytes == "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --allow-dangerously-skip-permissions --permission-mode plan ")
+        list::clear{ list = &argv }
+        try claude::push_args{ &argv, mode = agents::Mode::ask, model = "opus", effort = "max", session = "s-1", mcp = "", brief = "" }
+        utf8::clear{ &b }
+        for a in list::items{ list = argv } { try utf8::push_fmt{ &b, text = @fmt("{} ", a) } }
+        @expect(&t, agent_tests::contains{ text = utf8::view{ b }.bytes, part = "--permission-mode manual --model opus --effort max --resume s-1 " })
+    }
+
+    // ---- what each mode doesn't ask for
+
+    // Whether `mode` allows an approval of `kind` with `paths` (and `root`) in the folder `cwd`,
+    // as allow_by_mode and take_ask decide.
+    fn allows { mut fs: Fs, mut mem: Mem, mode: agents::Mode, kind: agents::ApprovalKind, paths: [][]u8, root: []u8, hold: bool, hold_auto: bool, cwd: []u8, windows: bool } -> !bool {
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        return try approval::is_mode_allowing{ &fs, &mem, mode, kind, paths, root, hold, hold_auto, cwd, windows, &scratch }
+    }
+
+    fn allows_edit { mut fs: Fs, mut mem: Mem, mode: agents::Mode, paths: [][]u8, cwd: []u8, windows: bool } -> !bool {
+        return try allows{ &fs, &mem, mode, kind = agents::ApprovalKind::file_edit, paths, root = "", hold = false, hold_auto = false, cwd, windows }
+    }
+
+    // `path` with `\\` for each `/`, for cmd's commands, from the heap.
+    fn backslashed { mut heap: heap::Heap, path: []u8 } -> ![]u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = path.len }
+        for c at i in path { out[i] = if c == '/' { '\\' } else { c } }
+        return out
+    }
+
+    // a, `/`, b, from the heap.
+    fn join { mut heap: heap::Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut out = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &out, text = @fmt("{}/{}", a, b) }
+        return list::take{ list = &out.bytes }
+    }
+
+    // A link at `link` to the folder `target`: a junction on Windows, a symbolic link elsewhere.
+    fn make_link { mut proc: Proc, mut heap: heap::Heap, link: []u8, target: []u8, windows: bool } -> !bool {
+        if windows { return try proc::run{ &proc, argv = ["cmd", "/c", "mklink", "/J", try backslashed{ &heap, path = link }, try backslashed{ &heap, path = target }], env = [] } == 0 }
+        return try proc::run{ &proc, argv = ["ln", "-s", target, link], env = [] } == 0
+    }
+
+    // What each mode doesn't ask for (approval.ctx's header), in a folder made beside the test:
+    // Full anything but an ask that names a root or an edit of the programs' own settings or
+    // git's; Auto-edit an edit whose every file is inside the folder (a rename's both), as written
+    // and as it really is, through no link out of it, a dangling one neither, no part ending in
+    // `.` or a space, and none of the programs' own; Ask and Plan nothing; and nothing held.
+    #test
+    fn each_mode_allows_what_it_does_not_ask_for { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let mut h = heap::new{ &mem }
+        let mut bb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &bb, text = @fmt("{}/mode_allow_test", test::dir{ &t }) }
+        let base = utf8::view{ b = bb }.bytes
+        agent_tests::remove_tree{ &fs, &mem, dir = base }
+        defer agent_tests::remove_tree{ &fs, &mem, dir = base }
+        let slot = try join{ heap = &h, a = base, b = "slot" }
+        let outside = try join{ heap = &h, a = base, b = "outside" }
+        try fs::make_dir{ &fs, path = base }
+        try fs::make_dir{ &fs, path = slot }
+        try fs::make_dir{ &fs, path = outside }
+        let a = try join{ heap = &h, a = slot, b = "a.txt" }
+        let fresh = try join{ heap = &h, a = slot, b = "sub/new.txt" }
+        let out = try join{ heap = &h, a = outside, b = "b.txt" }
+        let kinds: [_]agents::ApprovalKind = [agents::ApprovalKind::command, agents::ApprovalKind::file_edit, agents::ApprovalKind::mcp, agents::ApprovalKind::plan, agents::ApprovalKind::other, agents::ApprovalKind::network, agents::ApprovalKind::command_input]
+        let one: [1][]u8 = [a]
+        for kind in kinds {
+            @expect(&t, try allows{ &fs, &mem, mode = agents::Mode::full, kind, paths = one[..], root = "", hold = false, hold_auto = false, cwd = slot, windows })
+            @expect(&t, not try allows{ &fs, &mem, mode = agents::Mode::ask, kind, paths = one[..], root = "", hold = false, hold_auto = false, cwd = slot, windows })
+            @expect(&t, not try allows{ &fs, &mem, mode = agents::Mode::plan, kind, paths = one[..], root = "", hold = false, hold_auto = false, cwd = slot, windows })
+            @expect(&t, try allows{ &fs, &mem, mode = agents::Mode::auto_edit, kind, paths = one[..], root = "", hold = false, hold_auto = false, cwd = slot, windows } == (kind == agents::ApprovalKind::file_edit))
+            // Held: by no mode.
+            @expect(&t, not try allows{ &fs, &mem, mode = agents::Mode::full, kind, paths = one[..], root = "", hold = true, hold_auto = false, cwd = slot, windows })
+            // A root asked for, which outlives the mode: by no mode.
+            @expect(&t, not try allows{ &fs, &mem, mode = agents::Mode::full, kind, paths = one[..], root = slot, hold = false, hold_auto = false, cwd = slot, windows })
+        }
+        // Held from Auto-edit only.
+        @expect(&t, not try allows{ &fs, &mem, mode = agents::Mode::auto_edit, kind = agents::ApprovalKind::file_edit, paths = one[..], root = "", hold = false, hold_auto = true, cwd = slot, windows })
+        @expect(&t, try allows{ &fs, &mem, mode = agents::Mode::full, kind = agents::ApprovalKind::file_edit, paths = one[..], root = "", hold = false, hold_auto = true, cwd = slot, windows })
+        // Auto-edit: a file not made yet; several files, one outside (a rename's destination too).
+        let two: [2][]u8 = [a, fresh]
+        @expect(&t, try allows_edit{ &fs, &mem, mode = agents::Mode::auto_edit, paths = two[..], cwd = slot, windows })
+        let mixed: [3][]u8 = [a, out, fresh]
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = agents::Mode::auto_edit, paths = mixed[..], cwd = slot, windows })
+        let renamed: [2][]u8 = [a, try join{ heap = &h, a = slot, b = "../outside/a.txt" }]
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = agents::Mode::auto_edit, paths = renamed[..], cwd = slot, windows })
+        let none = slice::empty([]u8){}
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = agents::Mode::auto_edit, paths = none, cwd = slot, windows })
+        @expect(&t, try allows_edit{ &fs, &mem, mode = agents::Mode::full, paths = mixed[..], cwd = slot, windows })
+        // The programs' own settings and git's, by no mode: any case, trailing dots and spaces aside.
+        for own in [".claude/settings.local.json", ".CLAUDE/settings.json", ".git/config", ".codex/config.toml", "sub/.mcp.json", ".Mcp.Json", ".claude./x.json", ".git /hooks/pre-commit"] {
+            let paths: [1][]u8 = [try join{ heap = &h, a = slot, b = own }]
+            @expect(&t, not try allows_edit{ &fs, &mem, mode = agents::Mode::auto_edit, paths = paths[..], cwd = slot, windows })
+            @expect(&t, not try allows_edit{ &fs, &mem, mode = agents::Mode::full, paths = paths[..], cwd = slot, windows })
+        }
+        @expect(&t, approval::is_own_config{ name = ".Claude.. " } and not approval::is_own_config{ name = ".claudex" } and not approval::is_own_config{ name = "git" })
+        // A part ending in `.` or a space: not by Auto-edit.
+        for odd in ["sub./x.txt", "sub /x.txt", "x.txt.", "x.txt "] {
+            let paths: [1][]u8 = [try join{ heap = &h, a = slot, b = odd }]
+            @expect(&t, not try allows_edit{ &fs, &mem, mode = agents::Mode::auto_edit, paths = paths[..], cwd = slot, windows })
+        }
+        // Through a link out of the folder, and through one whose target is gone (a dangling
+        // link, which resolves as not there, though the folder lists it): not by Auto-edit.
+        let link = try join{ heap = &h, a = slot, b = "out" }
+        let gone = try join{ heap = &h, a = base, b = "gone" }
+        let dangling = try join{ heap = &h, a = slot, b = "dangling" }
+        try fs::make_dir{ &fs, path = gone }
+        @require(&t, try make_link{ &proc, heap = &h, link, target = outside, windows })
+        @require(&t, try make_link{ &proc, heap = &h, link = dangling, target = gone, windows })
+        try fs::remove_dir{ &fs, path = gone }
+        let through: [1][]u8 = [try join{ heap = &h, a = link, b = "c.txt" }]
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = agents::Mode::auto_edit, paths = through[..], cwd = slot, windows })
+        let hanging: [1][]u8 = [try join{ heap = &h, a = dangling, b = "c.txt" }]
+        @expect(&t, not try allows_edit{ &fs, &mem, mode = agents::Mode::auto_edit, paths = hanging[..], cwd = slot, windows })
+        @expect(&t, approval::is_unlisted{ &fs, heap = &h, dir = slot, name = "nothing", windows } and not approval::is_unlisted{ &fs, heap = &h, dir = slot, name = "dangling", windows })
+        // A file inside as it really is, and one through the link not.
+        let inside: [2][]u8 = [a, try join{ heap = &h, a = slot, b = "sub/new.txt" }]
+        @expect(&t, approval::are_really_inside{ &fs, &mem, paths = inside[..], cwd = slot, windows, own = false })
+        @expect(&t, not approval::are_really_inside{ &fs, &mem, paths = through[..], cwd = slot, windows, own = false })
+    }
+
+    // ---- the link's side, no process
+
+    fn new_command { request: []u8, command: []u8 } -> approval::Ask from request and command {
+        return approval::Ask{ kind = agents::ApprovalKind::command, tool = "Bash", summary = command, input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request, reply = approval::Reply::claude_tool, rule = true, call = "", .. }
+    }
+
+    // The link's outbox (lines for its agent), joined, and emptied.
+    fn take_outbox { mut value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+        while value.outbox.len > 0 {
+            let line = agents::take_first{ list = &value.outbox }
+            for c in line { try list::push{ list = &out, item = c } }
+            agents::free_bytes{ heap = value.heap, bytes = line }
+        }
+        return try list::take{ list = &out }
+    }
+
+    fn count_rules { value: agents::Link } -> usize { return value.rules.len }
+
+    // A running turn, as the run would have it, so a Stop can be asked.
+    fn make_running { mut value: agents::Link } {
+        value.busy = true
+        value.process = true
+        value.turn = 1
+    }
+
+    // The link's side of what the review of zultree's approvals found: an approval that comes
+    // while a Stop waits is refused, never allowed by a rule; a request id used again withdraws
+    // the approval waiting for it, and so does the agent taking it back; past the last number the
+    // agent is refused; a plan is approved only into a mode it names, Ask, Auto-edit or Full; a
+    // stricter mode drops the rules, also as a log is replayed; and an approval a replayed log
+    // left waiting is cancelled as the run starts.
+    #test
+    fn the_link_never_allows_what_it_shouldnt { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let program: [1][]u8 = ["unused"]
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agents::Start{ kind = agents::Kind::claude, program = program[..], cwd = "/w", mode = agents::Mode::ask, .. } } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let patterns: [1][]u8 = ["git status"]
+        let events: [_]agents::Event = [
+            agents::Event::mode{ mode = agents::Mode::auto_edit },
+            agents::Event::approval{ approval = 1, kind = agents::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null, why = null, sub_agent = null, root = null },
+            agents::Event::approval_answered{ approval = 1, answer = agents::Answer::always, message = null, told = true, mode = null, cancel = null },
+            agents::Event::approval{ approval = 2, kind = agents::ApprovalKind::command, tool = "Bash", summary = "make", input = json::Raw{ text = "{}" }, patterns = patterns[..0], call = null, why = null, sub_agent = null, root = null },
+        ]
+        for e in events { try sync::with{ guarded = &shared, run = agents::replay{ event = e, _ } } }
+        @expect(&t, sync::with{ guarded = &shared, run = count_rules{ _ } } == 1)
+        // Replayed, approval 2 waits for no process: it can't be answered, and is cancelled as
+        // the run starts.
+        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 2, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        try sync::with{ guarded = &shared, run = agents::cancel_replayed{ &fs, &mem, time = 0, _ } }
+        // A looser mode keeps the rule; a stricter one drops it.
+        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::full, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = &shared, run = count_rules{ _ } } == 1)
+        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::auto_edit, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = &shared, run = count_rules{ _ } } == 0)
+        @expect(&t, sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::unknown, time = 0, _ } } is agents::bad_mode)
+        // The rule again, then a Stop, then a request the rule allows: refused.
+        let again: [_]agents::Event = [
+            agents::Event::approval{ approval = 3, kind = agents::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null, why = null, sub_agent = null, root = null },
+            agents::Event::approval_answered{ approval = 3, answer = agents::Answer::always, message = null, told = true, mode = null, cancel = null },
+        ]
+        for e in again { try sync::with{ guarded = &shared, run = agents::replay{ event = e, _ } } }
+        sync::with{ guarded = &shared, run = make_running{ _ } }
+        try sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
+        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r1", command = "git status -s" }, &scratch, _ } }
+        let refused: []u8 = try sync::with{ guarded = &shared, run = take_outbox{ &mem, _ } }
+        @expect(&t, agent_tests::contains{ text = refused, part = "\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"" })
+        @expect(&t, not agent_tests::contains{ text = refused, part = "\"behavior\":\"allow\"" })
+        // The stopped turn ends.
+        try sync::with{ guarded = &shared, run = agents::record{ time = 0, event = agents::Event::turn_ended{ turn = 1, end = agents::TurnEnd::interrupted, usage = agents::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
+        // A rule's answer, the run's own.
+        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r9", command = "git status -s" }, &scratch, _ } }
+        let ruled: []u8 = try sync::with{ guarded = &shared, run = take_outbox{ &mem, _ } }
+        @expect(&t, agent_tests::contains{ text = ruled, part = "\"request_id\":\"r9\",\"response\":{\"behavior\":\"allow\"" })
+        // A request id used again, then the agent taking it back.
+        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r2", command = "make" }, &scratch, _ } }
+        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r2", command = "make all" }, &scratch, _ } }
+        @expect(&t, not sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 6, _ } })
+        @expect(&t, sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 7, _ } })
+        try sync::with{ guarded = &shared, run = approval::withdraw{ &fs, &mem, time = 0, request = "r2", _ } }
+        @expect(&t, not sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 7, _ } })
+        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 7, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered)
+        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 99, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::no_approval)
+        _ = try sync::with{ guarded = &shared, run = take_outbox{ &mem, _ } }
+
+        // A plan: approved only into Ask, Auto-edit or Full, named.
+        let plan = approval::Ask{ kind = agents::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request = "r4", reply = approval::Reply::claude_plan, rule = false, call = "", .. }
+        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = plan, &scratch, _ } }
+        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::always, message = null, mode = agents::Mode::full, time = 0, _ } } is approval::bad_answer)
+        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::bad_answer)
+        @expect(&t, sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = agents::Mode::plan, time = 0, _ } } is approval::bad_answer)
+        try sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 8, answer = agents::Answer::once, message = null, mode = agents::Mode::full, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = &shared, run = get_mode{ _ } } == agents::Mode::full)
+
+        // Past the last number.
+        sync::with{ guarded = &shared, run = set_last_approval{ n = 4294967295, _ } }
+        try sync::with{ guarded = &shared, run = approval::take_ask{ &fs, &mem, time = 0, ask = new_command{ request = "r5", command = "ls" }, &scratch, _ } }
+        let last: []u8 = try sync::with{ guarded = &shared, run = take_outbox{ &mem, _ } }
+        @expect(&t, agent_tests::contains{ text = last, part = "\"request_id\":\"r5\",\"response\":{\"behavior\":\"deny\"" })
+
+        let log: []u8 = try sync::with{ guarded = &shared, run = agent_tests::read_events{ &mem, _ } }
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"process_ended\"}" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":4,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"rule\",\"told\":true}" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":6,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":7,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":8,\"answer\":\"once\",\"told\":true,\"mode\":\"full\"}" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"error\",\"text\":\"this agent has had 4294967295 approvals" })
+    }
+
+    fn get_mode { value: agents::Link } -> agents::Mode { return value.mode }
+
+    fn set_last_approval { mut value: agents::Link, n: u32 } { value.last_approval = n }
+
+    // ---- through fakeagent
+
+    fn get_rules { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        for r in list::items{ list = value.rules } { try utf8::push_fmt{ &b, text = @fmt("{:?} {} {};", r.kind, list::items{ list = r.tool }, list::items{ list = r.pattern }) } }
+        return try list::take{ list = &b.bytes }
+    }
+
+    fn proc_mode_is { value: agents::Link, mode: agents::Mode } -> bool { return value.proc_mode == mode and value.mode_request.len == 0 }
+
+    // Waits until Claude has taken the mode `mode`.
+    fn wait_proc_mode { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mode: agents::Mode } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_proc_mode_now{ &threads, &shared, mode, _ } }
+    }
+
+    fn wait_proc_mode_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mode: agents::Mode } -> ! {
+        try sync::when{ &threads, guarded = &shared, ready = proc_mode_is{ mode, _ }, run = agent_tests::nothing{ _ } }
+    }
+
+    // What a run of fakeagent gives: its events, what was written to it, and its rules.
+    struct Ran { log: []u8, written: []u8, rules: []u8 }
+
+    // The steps a test takes while its agent runs.
+    type Steps = &fn{ mut threads: Threads, mut shared: sync::Guarded(agents::Link) &into shared, mut fs: Fs, mut mem: Mem } -> !
+
+    // Runs an agent of `kind` in `mode`, fakeagent replaying `recording` (or fixtures/`fixture`)
+    // after its echo, through `steps`; then closes it.
+    fn run_fake { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, name: []u8, kind: agents::Kind, mode: agents::Mode, recording: []u8, fixture: []u8, steps: Steps } -> !?Ran {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return null
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try agent_tests::make_fake{ &t, &fs, &mem, &db, &fb, name, recording, fixture, echo = true }
+        defer agent_tests::end_fake{ &fs, &mem, fake }
+        let command: [2][]u8 = [program, fake.file]
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agent_tests::make_start{ kind, command = command[..], dir = fake.dir, mode } } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = agent_tests::no_wake{ _ }, _ } }
+        let r = steps{ &threads, &shared, &fs, &mem }
+        agent_tests::finish{ &threads, &shared, &fs, &mem, &run }
+        if r is err{ error } { return error }
+        let log = try sync::with{ guarded = &shared, run = agent_tests::read_events{ &mem, _ } }
+        let written = try agent_tests::read_written{ &fs, &mem, dir = fake.dir }
+        let rules = try sync::with{ guarded = &shared, run = get_rules{ &mem, _ } }
+        return Ran{ log, written, rules }
+    }
+
+    fn approve_once { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ &shared, text = "Create notes.txt" }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
+        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+        // It waits no more.
+        if sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 1, _ } } { return approval::bad_answer }
+    }
+
+    // fixtures/claude_approve.jsonl's first turn: Write asks, and is allowed once, its input given
+    // back as it was, Claude's suggestion (setMode) never sent.
+    #test
+    fn claude_asks_and_is_allowed_once { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = "approve_claude", kind = agents::Kind::claude, mode = agents::Mode::ask, recording = "", fixture = "claude_approve.jsonl", steps = approve_once{ _ } } ifnull { return }
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"file_edit\",\"tool\":\"Write\",\"summary\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"input\":{\"file_path\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"content\":\"one\\n\"},\"patterns\":[]" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true}" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, agent_tests::contains{ text = ran.written, part = "< {\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"415267c0-918e-4a0f-90eb-993d253ca0f0\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"file_path\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"content\":\"one\\n\"}}}}" })
+        @expect(&t, not agent_tests::contains{ text = ran.written, part = "updatedPermissions" })
+        @expect(&t, not agent_tests::contains{ text = ran.written, part = "setMode" })
+    }
+
+    fn deny_then_always { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ &shared, text = "Run git add notes.txt" }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::deny, message = "Do not stage files in this test.", mode = null }
+        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+        try agent_tests::send{ &shared, text = "Make art" }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 2, answer = agents::Answer::always, message = null, mode = null }
+        try agent_tests::wait_turns{ &threads, &shared, n = 2 }
+    }
+
+    // fixtures/claude_deny.jsonl: a command denied with a message, which Claude is given; then one
+    // allowed for this agent, which makes the agent's rule, and sends none of Claude's suggested
+    // rules (they would write settings.local.json).
+    #test
+    fn claude_is_denied_with_a_message_then_allowed_for_this_agent { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = "deny_claude", kind = agents::Kind::claude, mode = agents::Mode::ask, recording = "", fixture = "claude_deny.jsonl", steps = deny_then_always{ _ } } ifnull { return }
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git add notes.txt\"" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"patterns\":[\"git add\"]" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"Do not stage files in this test.\",\"told\":true}" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"always\",\"told\":true" })
+        @expect(&t, ran.rules == "agents::ApprovalKind::command Bash mkdir art;")
+        @expect(&t, agent_tests::contains{ text = ran.written, part = "\"response\":{\"behavior\":\"deny\",\"message\":\"Do not stage files in this test.\"}" })
+        @expect(&t, agent_tests::contains{ text = ran.written, part = "\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"command\":\"mkdir art\",\"description\":\"Create art directory\"}}" })
+        @expect(&t, not agent_tests::contains{ text = ran.written, part = "updatedPermissions" })
+        @expect(&t, not agent_tests::contains{ text = ran.written, part = "addRules" })
+    }
+
+    // Claude asks for `git status --short`, then `git status -s`, `git push`, then writes two
+    // files of one folder and one in another.
+    const REPEATS: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"git status --short\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"git status -s\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r3\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"git status && git push\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r4\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Write\",\"input\":{\"file_path\":\"@DIR@/a.txt\",\"content\":\"a\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r5\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Edit\",\"input\":{\"file_path\":\"@DIR@/b.txt\",\"old_string\":\"x\",\"new_string\":\"y\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r6\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Write\",\"input\":{\"file_path\":\"@DIR@/sub/c.txt\",\"content\":\"c\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    fn answer_repeats { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ &shared, text = "go" }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::always, message = null, mode = null }
+        // 2 is answered by the run; 3 waits.
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = null, mode = null }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 4, answer = agents::Answer::always, message = null, mode = null }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 6, answer = agents::Answer::once, message = null, mode = null }
+        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+    }
+
+    // An allow for this agent answers what it allows when it comes again, the run itself: the
+    // command of the same start, the edit in the same folder; not a command that isn't simple,
+    // nor a file in another folder.
+    #test
+    fn the_run_answers_what_an_allow_for_this_agent_allows { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = "repeat_claude", kind = agents::Kind::claude, mode = agents::Mode::ask, recording = REPEATS, fixture = "", steps = answer_repeats{ _ } } ifnull { return }
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"rule\",\"told\":true" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"deny\",\"told\":true" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"rule\",\"told\":true" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval_answered\",\"approval\":6,\"answer\":\"once\",\"told\":true" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"summary\":\"git status && git push\",\"input\":{\"command\":\"git status && git push\"},\"patterns\":[\"git status && git push\"]" })
+        @expect(&t, agent_tests::contains{ text = ran.written, part = "\"request_id\":\"r2\",\"response\":{\"behavior\":\"allow\"" })
+        @expect(&t, agent_tests::contains{ text = ran.written, part = "\"request_id\":\"r3\",\"response\":{\"behavior\":\"deny\",\"message\":\"The user denied this.\"}" })
+        @expect(&t, agent_tests::contains{ text = ran.written, part = "\"request_id\":\"r5\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"file_path\":" })
+    }
+
+    fn approve_plan { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ &shared, text = "Plan hello.txt" }
+        try agent_tests::wait_asked{ &threads, &shared, number = 1 }
+        if not (sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 1, answer = agents::Answer::always, message = null, mode = null, time = 0, _ } } is approval::bad_answer) { return approval::bad_answer }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = agents::Mode::auto_edit }
+        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+    }
+
+    // fixtures/claude_plan.jsonl, in Plan mode: ExitPlanMode's plan, which isn't allowed for this
+    // agent, is approved into Auto-edit: Claude is allowed and its mode set at once, and the
+    // agent's mode is Auto-edit.
+    #test
+    fn a_plan_approved_goes_on_in_the_mode_picked { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = "plan_claude", kind = agents::Kind::claude, mode = agents::Mode::plan, recording = "", fixture = "claude_plan.jsonl", steps = approve_plan{ _ } } ifnull { return }
+        let log: []u8 = ran.log
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"plan\",\"tool\":\"ExitPlanMode\",\"summary\":\"# Plan: create hello.txt" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"patterns\":[]" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"" })
+        @expect(&t, agent_tests::find{ text = log, part = "\"type\":\"mode\",\"mode\":\"auto_edit\"" } > agent_tests::find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, not agent_tests::contains{ text = log, part = "\"type\":\"error\"" })
+        let written: []u8 = ran.written
+        let allowed = agent_tests::find{ text = written, part = "\"behavior\":\"allow\",\"updatedInput\":{\"plan\":" }
+        let moded = agent_tests::find{ text = written, part = "{\"type\":\"control_request\",\"request_id\":\"mode-2\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"acceptEdits\"}}" }
+        @expect(&t, allowed < written.len and moded < written.len and allowed < moded)
+    }
+
+    fn codex_asks { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        let messages: [_][]u8 = ["What is your codename?", "Create a file c.txt.", "Run git add c.txt."]
+        for m in messages { try agent_tests::send{ &shared, text = m } }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 2, answer = agents::Answer::always, message = null, mode = null }
+        try agent_tests::answer_when{ &threads, &shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = "no staging", mode = null }
+        try agent_tests::wait_turns{ &threads, &shared, n = 3 }
+    }
+
+    // fixtures/codex_main.jsonl's first three turns: its MCP tool's form allowed once, its file
+    // change allowed for this agent, its command denied with a message, which Codex can't be
+    // given (the event says so). Codex is never answered "for session".
+    #test
+    fn codex_asks_for_its_tool_file_change_and_command { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = "approve_codex", kind = agents::Kind::codex, mode = agents::Mode::ask, recording = "", fixture = "codex_main.jsonl", steps = codex_asks{ _ } } ifnull { return }
+        let log: []u8 = ran.log
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"mcp\",\"tool\":\"mcp__zultree__todo_add\",\"summary\":\"Allow the zultree MCP server to run tool \\\"todo_add\\\"?\",\"input\":{\"text\":\"paint the boat\"},\"patterns\":[\"mcp__zultree__todo_add\"]" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval\",\"approval\":2,\"kind\":\"file_edit\",\"tool\":\"fileChange\",\"summary\":\"C:\\\\work\\\\proj-pool\\\\1\\\\c.txt\",\"input\":[{\"path\":\"C:\\\\work\\\\proj-pool\\\\1\\\\c.txt\",\"kind\":{\"type\":\"add\"},\"diff\":\"x\\n\"}],\"patterns\":[]" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval\",\"approval\":3,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"\\\"C:" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"actions\":[\"git add c.txt\"]" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"deny\",\"message\":\"no staging\",\"told\":false" })
+        @expect(&t, agent_tests::contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":3,\"end\":\"done\"" })
+        let written: []u8 = ran.written
+        @expect(&t, agent_tests::contains{ text = written, part = "< {\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"action\":\"accept\",\"content\":{}}}" })
+        @expect(&t, agent_tests::contains{ text = written, part = "< {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"decision\":\"accept\"}}" })
+        @expect(&t, agent_tests::contains{ text = written, part = "< {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"decision\":\"decline\"}}" })
+        @expect(&t, not agent_tests::contains{ text = written, part = "ForSession" })
+        // Each turn in the agent's mode: Ask's policy and sandbox.
+        @expect(&t, agent_tests::contains{ text = written, part = "\"approvalPolicy\":\"untrusted\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\"}" })
+    }
+
+    // Claude asks, and is stopped while the approval waits.
+    const ASKED_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"rm -rf build\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"terminal_reason\":\"aborted_streaming\",\"is_error\":false}"}
+        \\
+
+    fn stop_while_asked { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ &shared, text = "clean" }
+        try agent_tests::wait_asked{ &threads, &shared, number = 1 }
+        try sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
+        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+        if not (sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = 1, answer = agents::Answer::once, message = null, mode = null, time = 0, _ } } is approval::already_answered) { return approval::bad_answer }
+    }
+
+    // A Stop while an approval waits cancels it: the agent is told no, then stopped, and the turn
+    // ends interrupted.
+    #test
+    fn a_stop_cancels_a_waiting_approval { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = "stopped_ask", kind = agents::Kind::claude, mode = agents::Mode::ask, recording = ASKED_CLAUDE, fixture = "", steps = stop_while_asked{ _ } } ifnull { return }
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
+        let written: []u8 = ran.written
+        let denied = agent_tests::find{ text = written, part = "\"request_id\":\"r1\",\"response\":{\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"}" }
+        let stopped = agent_tests::find{ text = written, part = "\"subtype\":\"interrupt\"" }
+        @expect(&t, denied < written.len and stopped < written.len and denied < stopped)
+    }
+
+    // Claude: two turns, the agent's mode changed between them.
+    const TWO_TURNS_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mode-2\",\"response\":{\"mode\":\"plan\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    // Codex: two turns.
+    const TWO_TURNS_CODEX: []u8 =
+        \\{"dir": "in", "line": "{\"id\": 1, \"method\": \"initialize\"}"}
+        \\{"dir": "out", "line": "{\"id\":1,\"result\":{}}"}
+        \\{"dir": "in", "line": "{\"method\": \"initialized\"}"}
+        \\{"dir": "in", "line": "{\"id\": 2, \"method\": \"thread/start\"}"}
+        \\{"dir": "out", "line": "{\"id\":2,\"result\":{\"thread\":{\"id\":\"t-1\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 3, \"method\": \"turn/start\"}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"u-1\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"u-1\",\"status\":\"completed\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 4, \"method\": \"turn/start\"}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"u-2\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"u-2\",\"status\":\"completed\"}}}"}
+        \\
+
+    fn two_turns_claude { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try two_turns{ &threads, &shared, &fs, &mem, claude = true }
+    }
+
+    fn two_turns_codex { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try two_turns{ &threads, &shared, &fs, &mem, claude = false }
+    }
+
+    fn two_turns { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, claude: bool } -> ! {
+        try agent_tests::send{ &shared, text = "one" }
+        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::plan, time = 0, _ } }
+        // Claude, idle, takes the mode at once: before any message asks for it.
+        if claude { try wait_proc_mode{ &threads, &shared, mode = agents::Mode::plan } }
+        try agent_tests::send{ &shared, text = "two" }
+        try agent_tests::wait_turns{ &threads, &shared, n = 2 }
+    }
+
+    // A mode changed between turns: Claude's is set at once (the process goes on), before your
+    // next message; Codex's next turn/start says the new policy and sandbox.
+    #test
+    fn a_mode_change_applies_from_the_next_turn { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        for kind in [agents::Kind::claude, agents::Kind::codex] {
+            let claude = kind == agents::Kind::claude
+            let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = if claude { "mode_claude" } else { "mode_codex" }, kind, mode = agents::Mode::ask,
+                recording = if claude { TWO_TURNS_CLAUDE } else { TWO_TURNS_CODEX }, fixture = "", steps = if claude { two_turns_claude{ _ } } else { two_turns_codex{ _ } } } ifnull { return }
+            @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"mode\",\"mode\":\"plan\"" })
+            @expect(&t, not agent_tests::contains{ text = ran.log, part = "\"type\":\"error\"" })
+            let written: []u8 = ran.written
+            if claude {
+                let first = agent_tests::find{ text = written, part = "\"text\":\"one\"" }
+                let change = agent_tests::find{ text = written, part = "{\"type\":\"control_request\",\"request_id\":\"mode-2\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"plan\"}}" }
+                let second = agent_tests::find{ text = written, part = "\"text\":\"two\"" }
+                @expect(&t, first < change and change < second and second < written.len)
+            } else {
+                let first = agent_tests::find{ text = written, part = "\"text\":\"one\"}],\"approvalPolicy\":\"untrusted\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\"}" }
+                let second = agent_tests::find{ text = written, part = "\"text\":\"two\"}],\"approvalPolicy\":\"never\",\"sandboxPolicy\":{\"type\":\"readOnly\"}" }
+                @expect(&t, first < second and second < written.len)
+                @expect(&t, agent_tests::contains{ text = written, part = "\"approvalPolicy\":\"untrusted\",\"sandbox\":\"workspace-write\"" })
+            }
+        }
+    }
+
+    // Claude asks for a command; then, in Full, takes the mode at once in the turn, and asks for
+    // another, which the run allows.
+    const FULL_MID_TURN_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"rm -rf build\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"mode-2\",\"response\":{\"mode\":\"bypassPermissions\"}}}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"make\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_response\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    fn full_mid_turn { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ &shared, text = "clean and build" }
+        try agent_tests::wait_asked{ &threads, &shared, number = 1 }
+        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::full, time = 0, _ } }
+        // Answered under the change's own lock: nothing waits.
+        if sync::with{ guarded = &shared, run = agent_tests::is_waiting{ number = 1, _ } } { return approval::bad_answer }
+        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+    }
+
+    // Claude, in Ask, waits on an approval and is switched to Full while its turn runs: the
+    // waiting approval is allowed by the mode, Claude is asked for bypassPermissions at once (in
+    // the turn), and a later approval of the same turn is allowed by the mode too.
+    #test
+    fn claude_switched_to_full_mid_turn_is_allowed_at_once { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = "full_mid_turn_claude", kind = agents::Kind::claude, mode = agents::Mode::ask, recording = FULL_MID_TURN_CLAUDE, fixture = "", steps = full_mid_turn{ _ } } ifnull { return }
+        let log: []u8 = ran.log
+        let moded = agent_tests::find{ text = log, part = "\"type\":\"mode\",\"mode\":\"full\"" }
+        let first = agent_tests::find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"mode\",\"told\":true,\"mode\":\"full\"}" }
+        let second = agent_tests::find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"mode\",\"told\":true,\"mode\":\"full\"}" }
+        let ended = agent_tests::find{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" }
+        @expect(&t, moded < first and first < second and second < ended and ended < log.len)
+        @expect(&t, not agent_tests::contains{ text = log, part = "\"type\":\"error\"" })
+        let written: []u8 = ran.written
+        let allowed = agent_tests::find{ text = written, part = "\"request_id\":\"r1\",\"response\":{\"behavior\":\"allow\"" }
+        let asked = agent_tests::find{ text = written, part = "{\"type\":\"control_request\",\"request_id\":\"mode-2\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"bypassPermissions\"}}" }
+        let later = agent_tests::find{ text = written, part = "\"request_id\":\"r2\",\"response\":{\"behavior\":\"allow\"" }
+        @expect(&t, allowed < asked and asked < later and later < written.len)
+    }
+
+    // Claude refuses the mode the agent is now in (Full to Ask, here as recorded): the message
+    // that was to follow never goes to that process, which ends; Claude starts again in the
+    // agent's mode, and the message runs there.
+    const REFUSING_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"mode-2\",\"error\":\"no\"}}"}
+        \\{"dir": "meta", "line": "{\"pause\": 1}"}
+        \\
+
+    fn refused_mode { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem } -> ! {
+        try agent_tests::send{ &shared, text = "one" }
+        try agent_tests::wait_turns{ &threads, &shared, n = 1 }
+        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::ask, time = 0, _ } }
+        try agent_tests::send{ &shared, text = "two" }
+        try agent_tests::wait_turns{ &threads, &shared, n = 2 }
+    }
+
+    #test
+    fn a_refused_mode_holds_the_message { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let ran = try run_fake{ &t, &threads, &proc, &fs, &mem, &clock, name = "refusing_claude", kind = agents::Kind::claude, mode = agents::Mode::full, recording = REFUSING_CLAUDE, fixture = "", steps = refused_mode{ _ } } ifnull { return }
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"error\",\"text\":\"Claude refused to change its mode (no): it starts again in it\"" })
+        @expect(&t, agent_tests::contains{ text = ran.log, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
+        let written: []u8 = ran.written
+        // "two" went once, to the process started again, never after the refused request.
+        let asked = agent_tests::find{ text = written, part = "\"subtype\":\"set_permission_mode\"" }
+        let two = agent_tests::find{ text = written, part = "\"text\":\"two\"" }
+        @expect(&t, asked < two and two < written.len)
+        @expect(&t, agent_tests::count{ text = written, part = "\"text\":\"two\"" } == 1)
+        @expect(&t, not agent_tests::contains{ text = written, part = "after the recording's end" })
+    }
+}

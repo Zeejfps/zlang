@@ -1,0 +1,716 @@
+// Approvals (zultree/DESIGN.md §4.9): what an agent asks before it runs a tool, held until you
+// answer. Copied from zultree's server, for one agent.
+//
+// A conversion (claude.ctx, codex.ctx) tells an agent's request as an Ask (agents::Said's
+// `approval`): Claude's control request can_use_tool, Codex's item/commandExecution/
+// requestApproval, item/fileChange/requestApproval and an MCP server's form that asks for nothing
+// (mcpServer/elicitation/request). `take_ask` records it as the agent's `approval` event, with
+// what allowing it for this agent allows (`patterns`), and keeps it waiting (agents::Link's
+// `approvals`), with what its answer is written with; unless an earlier allow for this agent
+// takes it, when the run answers it at once (`rule`), or the agent's mode doesn't ask for it,
+// when the run allows it at once (`mode`).
+//
+// What a mode doesn't ask for (`is_mode_allowing`), decided as it is answered, the files as they
+// are then: Full, any approval; Auto-edit, a file edit whose every file is inside the agent's
+// folder (as a rule's files are taken, below); Ask and Plan, none. Never by a mode: an ask that
+// names a root (Codex's grantRoot, which outlives the mode), an edit of a file of the programs'
+// own settings or git's (a part `.git`, `.claude`, `.codex` or `.mcp.json`, as written or as the
+// part of the path that is there really is: is_own_config), a Claude edit that names two files
+// (`by_mode`), and, by Auto-edit, a Claude edit asked while Claude runs `acceptEdits` (its own
+// rules asked for it: `hold_auto`). A change of the agent's mode (agents::set_mode, a plan
+// approved) allows at once its approvals waiting that the new mode doesn't ask for
+// (`allow_by_mode`), and any that comes after is allowed as it comes: Codex keeps the policy its
+// turn started with, so it may still ask in that turn.
+//
+// What "allow for this agent" allows, from then on, until a stricter mode is set (Plan, then
+// Ask, then Auto-edit, then Full: setting one earlier in that order drops every rule, set_mode):
+// - A command (Claude's Bash or PowerShell, Codex's commandExecution): the same tool, and a
+//   command that starts with the same words as the approved one's first two (`git status --short`
+//   allows `git status` and `git status -s`, not `git push`). Words are split at spaces and tabs.
+//   Only a plain command matches so: one of letters, digits, spaces and `. _ / : @ + = -`, whose
+//   first word is no variable's assignment (`FOO=1`) nor an option. Allowing any other (quotes,
+//   backslashes, `$`, `%`, commas, brackets, operators) allows that very command again, nothing
+//   else. Codex's is the command it runs (its shell's line), not its reading of it.
+// - An edit of files (Claude's Write, Edit, MultiEdit, NotebookEdit; Codex's fileChange, a
+//   rename's both paths): any edit, by any of those tools, whose every file is in the same folder
+//   as an approved file and has the same extension: `C:\work\a\notes.txt` gives
+//   `C:/work/a/*.txt`; a file without an extension gives `DIR/*`. Only files the run can place
+//   are taken: inside the agent's folder, named with no `.`, `..` or empty part, no part ending
+//   in `.` or a space and no `:` past it, of any length, `\` read as `/` on Windows only
+//   (elsewhere a path with `\` isn't taken), the folder compared without case on Windows. A
+//   start of the path counts as not there yet only where nothing is at it, not even a link whose
+//   target is gone, as a look that follows no link finds (resolve_there). Nor is one that a link
+//   leads out of the folder: the part of its path that is there, and the folder, are taken as
+//   they really are, every link on the way followed (fs::resolve), so a file in a folder that is
+//   a link made in the agent's folder to one outside it, or a file that is itself a link, is
+//   outside where it leads. An edit with any other file is asked every time.
+// - An MCP server's tool, or another tool: the same tool, whatever its input.
+// - Asked once only, never by a rule: a plan (Claude's ExitPlanMode), a request of a sub-agent
+//   (Claude's `agent_id`; Codex's of another thread or turn), an MCP form that names no tool,
+//   Codex's input to a running command, its checkpoint for a person (`humanCommand`), a network
+//   host's access, and a file change that asks for a root to write under.
+// The rules come from the log's `approval` and `approval_answered` events (agents::note), so
+// they last through a restart; they are the agent's, never written to Claude's or Codex's own
+// settings. The run never sends Claude's suggested permission rules (`permission_suggestions`)
+// nor answers Codex "for session" (acceptForSession or an execpolicy amendment).
+//
+// `answer` takes your answer: once answered, cancelled or withdrawn, an approval is answered no
+// more (already_answered). Its `approval_answered` event is written before its answer goes to the
+// agent. A deny's message goes to Claude with its deny; Codex takes none with a refusal
+// (`decline`), so the event says it wasn't told. A plan approved is allowed, into the mode picked
+// (Ask, Auto-edit or Full, which the answer must name), and Claude's mode is set at once
+// (set_permission_mode, which it takes in a turn); the agent takes no message until Claude says
+// it took it (agent.ctx). A plan denied keeps the agent planning.
+//
+// `cancel_all` cancels what waits: on Stop and on close (the agent is answered no, then stopped;
+// an approval that comes while a Stop waits is refused at once), and with no answer written when
+// the turn or the agent's process ends. An agent that takes back its request (Codex's
+// serverRequest/resolved, Claude's control_cancel_request) withdraws it (`withdraw`), as does a
+// new request with the same id. Each is an `approval_answered` event that says why (`cancel`:
+// stop, turn_ended, process_ended, closed, withdrawn). An agent's approvals are numbered to
+// 4294967295; past it, the agent is refused and an `error` says so.
+
+use std::{Fs, Mem, alloc, arena, fs, heap, json, list, mem, utf8}
+
+namespace approval {
+    // How an approval's answer is written to its agent: Claude's control response to can_use_tool
+    // (a tool, or ExitPlanMode's plan), Codex's decision, or Codex's answer to an MCP server's form.
+    #json_gen::codec
+    enum Reply: u8 { claude_tool, claude_plan, codex_decision, codex_form, unknown }
+
+    // An agent's request for approval, as its conversion tells it: what it is for, the tool, its
+    // summary and input (agents::Event's `approval`), the files an edit writes, the agent's id of
+    // the request (Claude's request_id; Codex's JSON-RPC id as it was written), how it is
+    // answered, whether allowing it for this agent may make a rule, or a rule allow it (`rule`;
+    // the header says which can't), and the agent's id of the tool call it asks for (`call`:
+    // Claude's tool_use_id, Codex's item id; empty where it names none), which its event carries.
+    // `why`: why the agent asks, in its words (empty: it says nothing); `sub_agent`: a sub-agent
+    // of the agent asks (Claude's `agent_id`, another Codex thread), not the agent itself; `root`:
+    // a folder allowing it lets the agent write anywhere under from then on (Codex's grantRoot;
+    // empty: none). `by_mode`: whether a mode may allow it (not a Claude edit that names two
+    // files: the header).
+    #json_gen::codec
+    struct Ask { kind: agents::ApprovalKind, tool: []u8, summary: []u8, input: json::Raw, paths: [][]u8, request: []u8, reply: Reply, rule: bool, call: []u8 = "", why: []u8 = "", sub_agent: bool = false, root: []u8 = "", by_mode: bool = true }
+
+    // What allowing an approval for this agent allows (the header): its kind and tool, and its
+    // pattern, a command's start or a files' pattern (none for another tool's: its name is the
+    // tool).
+    struct Rule { kind: agents::ApprovalKind, tool: list::List(u8, heap::Heap), pattern: list::List(u8, heap::Heap) }
+
+    // An approval waiting for its answer: its number, what it is for, the rules allowing it for
+    // this agent makes, and what its answer is written with: the agent's id of the request (empty
+    // for one a log replayed has: no process waits for it), how, and the tool's input (Claude's
+    // allow gives it back).
+    // What a mode's allowing it is decided by (is_mode_allowing): its files (`paths`, each ending
+    // with a line feed) and its root (empty: none) as asked, `hold`: no mode allows it, and
+    // `hold_auto`: Auto-edit doesn't (the header).
+    struct Pending { id: u32, kind: agents::ApprovalKind, rules: list::List(Rule, heap::Heap), request: list::List(u8, heap::Heap), reply: Reply, input: list::List(u8, heap::Heap), paths: list::List(u8, heap::Heap), root: list::List(u8, heap::Heap), hold: bool = false, hold_auto: bool = false }
+
+    error no_approval{ approval: u32 }          // no approval of the agent has that number
+    error already_answered{ approval: u32 }     // answered, or cancelled, before
+    error bad_answer                            // not once, always or deny; a plan allowed always
+
+    // What Claude is told with a deny that has no message, and with a plan denied without one.
+    const DENIED: []u8 = "The user denied this."
+    const KEEP_PLANNING: []u8 = "The user wants you to keep planning."
+    // What Claude is told when its approval is cancelled by a Stop.
+    const STOPPED: []u8 = "The user stopped the turn."
+    // What an agent is told, and its `error`, when its approvals' numbers have run out.
+    const NO_NUMBERS: []u8 = "this agent has had 4294967295 approvals, which is all zultree numbers: the agent's request was refused"
+
+    // ---- what allowing for this agent allows
+
+    // Whether the run can tell a command's words apart (the header): plain bytes only, its
+    // first word no assignment and no option.
+    fn is_plain { command: []u8 } -> bool {
+        for c in command {
+            let ok = c is 'a'..='z' or c is 'A'..='Z' or c is '0'..='9' or c == ' ' or c == '\t'
+                or c == '.' or c == '_' or c == '/' or c == ':' or c == '@' or c == '+' or c == '=' or c == '-'
+            if not ok { return false }
+        }
+        let first = find_word{ text = command, from = 0 }
+        if first.from == first.to or command[first.from] == '-' { return false }
+        for c in command[first.from..first.to] { if c == '=' { return false } }
+        return true
+    }
+
+    // Where a word is in a text: its first byte and the one after it (both text.len for none).
+    struct Span { from: usize, to: usize }
+
+    // The first word of `text` at or after `from`: spaces and tabs part words.
+    fn find_word { text: []u8, from: usize } -> Span {
+        let mut i = from
+        while i < text.len and (text[i] == ' ' or text[i] == '\t') { i = i + 1 }
+        let start = i
+        while i < text.len and text[i] != ' ' and text[i] != '\t' { i = i + 1 }
+        return Span{ from = start, to = i }
+    }
+
+    // What allowing `command` for this agent allows: a plain command's first two words (as
+    // written, from its first word to its second's end); the whole of any other.
+    fn get_command_start { command: []u8 } -> []u8 from command {
+        if not is_plain{ command } { return command }
+        let first = find_word{ text = command, from = 0 }
+        let second = find_word{ text = command, from = first.to }
+        let end = if second.from == second.to { first.to } else { second.to }
+        return command[first.from..end]
+    }
+
+    // Whether `command` is allowed by a command rule's `pattern`: a plain command whose first
+    // words are the pattern's; any other only by a pattern that is the very command.
+    fn matches_command { pattern: []u8, command: []u8 } -> bool {
+        if pattern.len == 0 { return false }
+        if not is_plain{ command } { return pattern == command }
+        let mut p: usize = 0
+        let mut c: usize = 0
+        let mut any = false
+        while true {
+            let pw = find_word{ text = pattern, from = p }
+            if pw.from == pw.to { return any }
+            let cw = find_word{ text = command, from = c }
+            if pattern[pw.from..pw.to] != command[cw.from..cw.to] { return false }
+            any = true
+            p = pw.to
+            c = cw.to
+        }
+        return false
+    }
+
+    // Whether the run can tell where `path` is: no part of it ends in `.` or a space (Windows
+    // drops them, and resolving such a path fails as if it weren't there), `.` and `..` aside,
+    // which write_path_pattern refuses. Any length: std hands Windows a path past MAX_PATH as the
+    // verbatim path of what Win32 makes of it (GetFullPathNameW), and resolves it to a plain one,
+    // so the run places a long path where Win32, and the agents' runtimes, which make it
+    // verbatim the same way, write it.
+    fn is_plain_path { path: []u8, windows: bool } -> bool {
+        let mut from: usize = 0
+        for i in 0..path.len + 1 {
+            if i < path.len and path[i] != '/' and not (windows and path[i] == '\\') { continue }
+            let part = path[from..i]
+            from = i + 1
+            if part.len == 0 or part == "." or part == ".." { continue }
+            let last = part[part.len - 1]
+            if last == '.' or last == ' ' { return false }
+        }
+        return true
+    }
+
+    // Whether `name`, a part of a path, is one of the programs' own settings or git's: `.git`,
+    // `.claude`, `.codex` or `.mcp.json`, letters of either case, trailing dots and spaces aside.
+    fn is_own_config { name: []u8 } -> bool {
+        let mut end = name.len
+        while end > 0 and (name[end - 1] == '.' or name[end - 1] == ' ') { end = end - 1 }
+        let n = name[..end]
+        for own in [".git", ".claude", ".codex", ".mcp.json"] {
+            if n.len != own.len { continue }
+            let mut same = true
+            for c at i in n { if std::ascii::to_lower{ c } != own[i] { same = false } }
+            if same { return true }
+        }
+        return false
+    }
+
+    // Whether a part of `path` past its first `from` bytes is one (is_own_config); `\` parts it on
+    // Windows.
+    fn has_own_config { path: []u8, from: usize, windows: bool } -> bool {
+        let mut start = from
+        for i in from..path.len + 1 {
+            if i < path.len and path[i] != '/' and not (windows and path[i] == '\\') { continue }
+            if is_own_config{ name = path[start..i] } { return true }
+            start = i + 1
+        }
+        return false
+    }
+
+    // The pattern of the files like `path` (the header), if the run takes it: inside `cwd`,
+    // no `.`, `..` or empty part, no `:` past `cwd`, `\` a separator only on Windows (`windows`,
+    // where case doesn't tell folders apart: is_same_pattern). Its folder, `/` between parts, then
+    // `*` and its extension, if its name has one past its first byte. False where it isn't taken.
+    fn write_path_pattern(S) { mut b: utf8::Builder(S), path: []u8, cwd: []u8, windows: bool } -> !bool {
+        let mut base = cwd.len
+        while base > 0 and (cwd[base - 1] == '/' or (windows and cwd[base - 1] == '\\')) { base = base - 1 }
+        if base == 0 or path.len <= base + 1 or not is_plain_path{ path, windows } { return false }
+        for c at i in path {
+            if c == '\\' and not windows { return false }
+            let p = if c == '\\' { '/' } else if windows { std::ascii::to_lower{ c } } else { c }
+            if i < base {
+                let d = cwd[i]
+                let q = if d == '\\' { '/' } else if windows { std::ascii::to_lower{ c = d } } else { d }
+                if p != q { return false }
+            } else if i == base {
+                if p != '/' { return false }
+            } else if c == ':' {
+                return false
+            }
+        }
+        // The parts past `cwd`: none empty, `.` or `..`.
+        let mut from = base + 1
+        for i in base + 1..path.len + 1 {
+            if i < path.len and path[i] != '/' and path[i] != '\\' { continue }
+            let part = path[from..i]
+            if part.len == 0 or part == "." or part == ".." { return false }
+            from = i + 1
+        }
+        let mut name: usize = 0
+        for c at i in path { if c == '/' or c == '\\' { name = i + 1 } }
+        let mut dot: usize = path.len
+        for c at i in path[name..] { if c == '.' and i > 0 { dot = name + i } }
+        for c in path[..name] { try list::push{ list = &b.bytes, item = if c == '\\' { '/' } else { c } } }
+        try list::push{ list = &b.bytes, item = '*' }
+        for c in path[dot..] { try list::push{ list = &b.bytes, item = c } }
+        return true
+    }
+
+    // Whether every file of `paths` is inside `cwd` as the two really are (the header): for each,
+    // the part of its path that is there, with every link on the way followed (fs::resolve), is
+    // in the folder `cwd` really is. The paths are inside `cwd` as written (write_path_pattern).
+    // `own`: and no part of that past the folder is the programs' own settings or git's
+    // (is_own_config).
+    fn are_really_inside { mut fs: Fs, mut mem: Mem, paths: [][]u8, cwd: []u8, windows: bool, own: bool } -> bool {
+        let mut h = heap::new{ &mem }
+        let root = fs::resolve{ &fs, heap = &h, realloc = heap::alloc, path = cwd } iferr { return false }
+        defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = root, count = 0 }
+        for path in paths {
+            let real = resolve_there{ &fs, heap = &h, path, windows } ifnull { return false }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = real, count = 0 }
+            if not is_within{ real, root, windows } { return false }
+            if own and has_own_config{ path = real, from = root.len, windows } { return false }
+        }
+        return true
+    }
+
+    // Whether no file of `paths` is the programs' own settings or git's, as the part of its path
+    // that is there really is (resolve_there).
+    fn are_none_own_config { mut fs: Fs, mut mem: Mem, paths: [][]u8, windows: bool } -> bool {
+        let mut h = heap::new{ &mem }
+        for path in paths {
+            let real = resolve_there{ &fs, heap = &h, path, windows } ifnull { return false }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = real, count = 0 }
+            if has_own_config{ path = real, from = 0, windows } { return false }
+        }
+        return true
+    }
+
+    // The longest start of `path` that is there, resolved (fs::resolve: every link followed), from
+    // `heap`: a file that isn't there yet is in the folder it is to be in. A start counts as not
+    // there only where nothing is at it (is_unlisted: a link whose target is gone resolves as not
+    // found, but is there); null where it can't be told.
+    fn resolve_there { mut fs: Fs, mut heap: heap::Heap, path: []u8, windows: bool } -> ?[]mut u8 {
+        let mut end = path.len
+        while end > 0 {
+            let real = fs::resolve{ &fs, &heap, realloc = heap::alloc, path = path[..end] } iferr err{ error } {
+                if not (error is fs::not_found | fs::not_directory) { return null }
+                // Not there: nothing, not even a link, may be at it.
+                let mut name = end
+                while name > 0 and path[name - 1] != '/' and not (windows and path[name - 1] == '\\') { name = name - 1 }
+                let mut parent = name
+                while parent > 0 and (path[parent - 1] == '/' or (windows and path[parent - 1] == '\\')) { parent = parent - 1 }
+                if parent == 0 or not is_unlisted{ &fs, &heap, dir = path[..parent], name = path[name..end], windows } { return null }
+                end = parent
+                continue
+            }
+            return real
+        }
+        return null
+    }
+
+    // Whether nothing is at `name` in folder `dir`, nor `dir` itself: fs::get_kind of the path, which
+    // doesn't follow a link, finds nothing (not_found, or not_directory where a part of it is no
+    // folder). Anything else is there: a link whose target is gone, and what get_kind can't tell.
+    // The system finds the name as it finds any file, so a name of another case (`Älink` for
+    // `älink`, in any script) or a short 8.3 name (`AVERYV~1`) finds what is there, as comparing
+    // names against the folder's listing wouldn't.
+    fn is_unlisted { mut fs: Fs, mut heap: heap::Heap, dir: []u8, name: []u8, windows: bool } -> bool {
+        let mut b = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ &b }
+        utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, name) } iferr { return false }
+        return match fs::get_kind{ &fs, path = utf8::view{ b }.bytes } {
+            ok => { false }
+            fs::not_found => { true }
+            fs::not_directory => { true }
+            else => { false }
+        }
+    }
+
+    // Whether the resolved path `real` is the folder `root` or in it: `/` between their parts, as
+    // fs::resolve gives them, without case on Windows.
+    fn is_within { real: []u8, root: []u8, windows: bool } -> bool {
+        if real.len < root.len { return false }
+        for c at i in root {
+            let d = real[i]
+            if c != d and not (windows and std::ascii::to_lower{ c } == std::ascii::to_lower{ c = d }) { return false }
+        }
+        return real.len == root.len or root[root.len - 1] == '/' or real[root.len] == '/'
+    }
+
+    // Whether two files' patterns are one: byte for byte, but letters of either case alike on
+    // Windows.
+    fn is_same_pattern { a: []u8, b: []u8, windows: bool } -> bool {
+        if not windows { return a == b }
+        if a.len != b.len { return false }
+        for c at i in a { if std::ascii::to_lower{ c } != std::ascii::to_lower{ c = b[i] } { return false } }
+        return true
+    }
+
+    // What allowing `ask` for this agent allows, in `scratch` (the header), its files in `cwd`: a
+    // command's start, its files' patterns (each once; none if any file isn't taken), or the
+    // tool's name; none for a plan, a command without one, or an ask that may make no rule.
+    fn make_patterns { ask: Ask, cwd: []u8, windows: bool, mut scratch: arena::Arena } -> ![][]u8 from scratch and ask {
+        let mut out = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
+        if not ask.rule { return try list::take{ list = &out } }
+        match ask.kind {
+            command => {
+                let start = get_command_start{ command = ask.summary }
+                if start.len > 0 { try list::push{ list = &out, item = start } }
+            }
+            file_edit => {
+                for path in ask.paths {
+                    let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+                    if not try write_path_pattern{ &b, path, cwd, windows } {
+                        list::clear{ list = &out }
+                        return try list::take{ list = &out }
+                    }
+                    let pattern = utf8::view{ b }.bytes
+                    let mut seen = false
+                    for p in list::items{ list = out } { if is_same_pattern{ a = p, b = pattern, windows } { seen = true } }
+                    if not seen { try list::push{ list = &out, item = pattern } }
+                }
+            }
+            mcp | other => { try list::push{ list = &out, item = ask.tool } }
+            else => {}
+        }
+        return try list::take{ list = &out }
+    }
+
+    // Whether the edit of `paths` is inside `cwd` (the header): it names its files, each inside
+    // `cwd` as written (write_path_pattern) and as it really is (are_really_inside), none of them
+    // the programs' own settings or git's.
+    fn is_inside_edit { mut fs: Fs, mut mem: Mem, paths: [][]u8, cwd: []u8, windows: bool, mut scratch: arena::Arena } -> !bool {
+        if paths.len == 0 { return false }
+        for path in paths {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+            if not try write_path_pattern{ &b, path, cwd, windows } { return false }
+            if has_own_config{ path, from = cwd.len, windows } { return false }
+        }
+        return are_really_inside{ &fs, &mem, paths, cwd, windows, own = true }
+    }
+
+    // Whether `mode` doesn't ask for an approval of `kind` with `paths` and `root` (the header),
+    // the files as they are now: never one that names a root or is held (`hold`); Full any other
+    // but an edit of the programs' own settings or git's; Auto-edit a file edit inside `cwd`
+    // (is_inside_edit), unless held from it (`hold_auto`); Ask and Plan none.
+    fn is_mode_allowing { mut fs: Fs, mut mem: Mem, mode: agents::Mode, kind: agents::ApprovalKind, paths: [][]u8, root: []u8, hold: bool, hold_auto: bool, cwd: []u8, windows: bool, mut scratch: arena::Arena } -> !bool {
+        if hold or root.len > 0 { return false }
+        match mode {
+            full => {
+                if kind != agents::ApprovalKind::file_edit { return true }
+                if paths.len == 0 { return false }
+                for path in paths { if not is_plain_path{ path, windows } or has_own_config{ path, from = 0, windows } { return false } }
+                return are_none_own_config{ &fs, &mem, paths, windows }
+            }
+            auto_edit => {
+                if kind != agents::ApprovalKind::file_edit or hold_auto { return false }
+                return try is_inside_edit{ &fs, &mem, paths, cwd, windows, &scratch }
+            }
+            else => { return false }
+        }
+    }
+
+    // Whether an earlier allow for this agent (`rules`) allows `ask`, whose patterns are
+    // `patterns` (none for an ask that may make no rule, or whose files aren't all taken).
+    fn is_allowed { rules: []Rule, ask: Ask, patterns: [][]u8, windows: bool } -> bool {
+        if not ask.rule { return false }
+        match ask.kind {
+            command => {
+                for r in rules {
+                    if r.kind == ask.kind and list::items{ list = r.tool } == ask.tool and matches_command{ pattern = list::items{ list = r.pattern }, command = ask.summary } { return true }
+                }
+                return false
+            }
+            file_edit => {
+                if patterns.len == 0 { return false }
+                for p in patterns {
+                    let mut found = false
+                    for r in rules { if r.kind == ask.kind and is_same_pattern{ a = list::items{ list = r.pattern }, b = p, windows } { found = true } }
+                    if not found { return false }
+                }
+                return true
+            }
+            mcp | other => {
+                for r in rules { if r.kind == ask.kind and list::items{ list = r.tool } == ask.tool { return true } }
+                return false
+            }
+            else => { return false }
+        }
+    }
+
+
+    // ---- the agent's approvals, as its log says (agents::note)
+
+    fn copy_list { heap: *mut heap::Heap, bytes: []u8 } -> !list::List(u8, heap::Heap) {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        try list::reserve{ list = &out, extra = bytes.len }
+        for c in bytes { try list::push{ list = &out, item = c } }
+        return out
+    }
+
+    // An `approval` event: the approval waits, with the rules allowing it for this agent would
+    // make.
+    fn add_pending { mut value: agents::Link, approval: u32, kind: agents::ApprovalKind, tool: []u8, patterns: [][]u8 } -> ! {
+        value.last_approval = @max(value.last_approval, approval)
+        let heap = value.heap
+        let mut p = Pending{
+            id = approval, kind, rules = list::new(Rule){ realloc = heap::alloc, heap },
+            request = list::new(u8){ realloc = heap::alloc, heap }, reply = Reply::unknown, input = list::new(u8){ realloc = heap::alloc, heap },
+            paths = list::new(u8){ realloc = heap::alloc, heap }, root = list::new(u8){ realloc = heap::alloc, heap }, hold = true, ..
+        }
+        for pattern in patterns {
+            try list::push{ list = &p.rules, item = Rule{ kind, tool = try copy_list{ heap, bytes = tool }, pattern = try copy_list{ heap, bytes = pattern } } }
+        }
+        try list::push{ list = &value.approvals, item = p }
+    }
+
+    // An `approval_answered` event: the approval waits no more; allowed for this agent, its rules
+    // are the agent's.
+    fn settle_pending { mut value: agents::Link, approval: u32, answer: agents::Answer } -> ! {
+        let items = list::items{ list = value.approvals }
+        for p at i in items {
+            if p.id != approval { continue }
+            let mut gone = p
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &value.approvals }
+            if answer == agents::Answer::always {
+                for r in list::items{ list = gone.rules } { try list::push{ list = &value.rules, item = r } }
+                list::clear{ list = &gone.rules }
+            }
+            free_pending{ p = &gone }
+            return
+        }
+    }
+
+    // How permissive a mode is: Plan, Ask, Auto-edit, Full.
+    fn rank_mode { mode: agents::Mode } -> u32 {
+        return match mode { plan => 0, ask => 1, auto_edit => 2, full => 3, unknown => 0 }
+    }
+
+    // The agent's mode is `mode` (a `mode` event, a plan approved): a stricter one than it was
+    // drops every rule (the header).
+    fn set_mode { mut value: agents::Link, mode: agents::Mode } {
+        if rank_mode{ mode } < rank_mode{ mode = value.mode } {
+            for &r in list::items{ list = value.rules } { free_rule{ &r } }
+            list::clear{ list = &value.rules }
+        }
+        value.mode = mode
+    }
+
+    fn free_pending { mut p: Pending } {
+        for &r in list::items{ list = p.rules } { free_rule{ r = &r } }
+        list::free{ list = &p.rules }
+        list::free{ list = &p.request }
+        list::free{ list = &p.input }
+        list::free{ list = &p.paths }
+        list::free{ list = &p.root }
+    }
+
+    fn free_rule { mut r: Rule } {
+        list::free{ list = &r.tool }
+        list::free{ list = &r.pattern }
+    }
+
+    fn find_pending { value: *mut agents::Link, approval: u32 } -> ?*mut Pending from value {
+        for &p in list::items{ list = value.approvals } { if p.id == approval { return &p } }
+        return null
+    }
+
+    // The waiting approval whose request is `request`; 0 for none.
+    fn find_request { value: agents::Link, request: []u8 } -> u32 {
+        for p in list::items{ list = value.approvals } { if p.request.len > 0 and list::items{ list = p.request } == request { return p.id } }
+        return 0
+    }
+
+    // ---- asking, answering, cancelling
+
+    // The agent's request for approval, under the link's lock: its `approval` event; then it
+    // waits, unless an allow for this agent takes it, and the run answers it. One that comes
+    // while a Stop waits is refused at once; an approval still waiting with the same request id
+    // is withdrawn first (the agent can't be waiting for it).
+    fn take_ask { mut value: agents::Link, mut fs: Fs, mut mem: Mem, time: u64, ask: Ask, mut scratch: arena::Arena } -> ! {
+        try withdraw{ &value, &fs, &mem, time, request = ask.request }
+        if value.last_approval == 4294967295 {
+            let mut h = heap::new{ &mem }
+            let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+            defer json::free{ &writer }
+            _ = try write_answer_line{ &writer, reply = ask.reply, request = ask.request, input = ask.input.text, allow = false, message = NO_NUMBERS }
+            try agents::push_line{ &value, line = json::view{ writer } }
+            try agents::record{ &value, time, event = agents::Event::error{ text = NO_NUMBERS } }
+            return
+        }
+        let cwd: []u8 = value.cwd
+        let windows = value.windows
+        let mut patterns = try make_patterns{ ask, cwd, windows, &scratch }
+        if ask.kind == agents::ApprovalKind::file_edit and patterns.len > 0 and not are_really_inside{ &fs, &mem, paths = ask.paths, cwd, windows, own = false } { patterns = patterns[..0] }
+        let ruled = is_allowed{ rules = list::items{ list = value.rules }, ask, patterns, windows }
+        // Claude asks for an edit while it runs acceptEdits (or is being set to it) only where its
+        // own rules ask: Auto-edit doesn't allow it (the header).
+        let hold_auto = value.kind == agents::Kind::claude and ask.kind == agents::ApprovalKind::file_edit
+            and (value.proc_mode == agents::Mode::auto_edit or (value.mode_request.len > 0 and value.mode_wanted == agents::Mode::auto_edit))
+        let hold = not ask.by_mode
+        let mode = value.mode
+        let moded = try is_mode_allowing{ &fs, &mem, mode, kind = ask.kind, paths = ask.paths, root = ask.root, hold, hold_auto, cwd, windows, &scratch }
+        let stopping = value.stop != agents::Stop::none
+        let id = value.last_approval + 1
+        try agents::record{ &value, time, event = agents::Event::approval{
+            approval = id, kind = ask.kind, tool = ask.tool, summary = ask.summary, input = ask.input, patterns, call = if ask.call.len > 0 { ask.call } else { null },
+            why = if ask.why.len > 0 { ask.why } else { null }, sub_agent = if ask.sub_agent { true } else { null }, root = if ask.root.len > 0 { ask.root } else { null },
+        } }
+        let p = find_pending{ value = &value, approval = id } ifnull { return }
+        for c in ask.request { try list::push{ list = &p.request, item = c } }
+        for c in ask.input.text { try list::push{ list = &p.input, item = c } }
+        p.reply = ask.reply
+        p.hold = hold
+        p.hold_auto = hold_auto
+        for path in ask.paths {
+            for c in path { try list::push{ list = &p.paths, item = c } }
+            try list::push{ list = &p.paths, item = '\n' }
+        }
+        for c in ask.root { try list::push{ list = &p.root, item = c } }
+        if stopping {
+            // The Stop is the agent's close, or yours.
+            let cause = if value.ending { agents::Cancel::closed } else { agents::Cancel::stop }
+            try answer_pending{ &value, &fs, &mem, approval = id, answer = agents::Answer::cancelled, message = STOPPED, mode = null, time, write = true, cancel = cause }
+        } else if ruled {
+            try answer_pending{ &value, &fs, &mem, approval = id, answer = agents::Answer::rule, message = "", mode = null, time, write = true, cancel = null }
+        } else if moded {
+            try answer_pending{ &value, &fs, &mem, approval = id, answer = agents::Answer::mode, message = "", mode, time, write = true, cancel = null }
+        }
+    }
+
+    // The agent's mode changed: its approvals waiting that its mode now doesn't ask for, as their
+    // files are now (is_mode_allowing), are allowed by the run (`mode`; the header). None while a
+    // Stop of its turn waits, which cancels them.
+    fn allow_by_mode { mut value: agents::Link, mut fs: Fs, mut mem: Mem, time: u64 } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut ids = list::new(u32){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &ids }
+        for p in list::items{ list = value.approvals } { if p.request.len > 0 { try list::push{ list = &ids, item = p.id } } }
+        if ids.len == 0 { return }
+        let pages = mem::reserve{ &mem, size = MODE_SCRATCH } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        for id in list::items{ list = ids } {
+            arena::reset{ heap = &scratch }
+            if value.stop != agents::Stop::none { return }
+            let mode = value.mode
+            let p = find_pending{ value = &value, approval = id } ifnull { continue }
+            let paths = try split_lines{ text = list::items{ list = p.paths }, &scratch }
+            if not try is_mode_allowing{ &fs, &mem, mode, kind = p.kind, paths, root = list::items{ list = p.root }, hold = p.hold, hold_auto = p.hold_auto, cwd = value.cwd, windows = value.windows, &scratch } { continue }
+            try answer_pending{ &value, &fs, &mem, approval = id, answer = agents::Answer::mode, message = "", mode, time, write = true, cancel = null }
+        }
+    }
+
+    // The scratch memory allow_by_mode decides in.
+    const MODE_SCRATCH: usize = 16777216
+
+    // The lines of `text`, each ending with a line feed, without it, in `scratch`.
+    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 from text and scratch {
+        let mut count: usize = 0
+        for c in text { if c == '\n' { count = count + 1 } }
+        let out = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count }
+        let mut k: usize = 0
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            out[k] = text[from..i]
+            k = k + 1
+            from = i + 1
+        }
+        return out
+    }
+
+    // The agent took back its request `request` (or made another with its id): the approval
+    // waiting for it, if one is, is cancelled, with nothing written to the agent.
+    fn withdraw { mut value: agents::Link, mut fs: Fs, mut mem: Mem, time: u64, request: []u8 } -> ! {
+        let id = find_request{ value, request }
+        if id == 0 { return }
+        try answer_pending{ &value, &fs, &mem, approval = id, answer = agents::Answer::cancelled, message = "", mode = null, time, write = false, cancel = agents::Cancel::withdrawn }
+    }
+
+    // Your answer to the agent's approval `approval`, under the link's lock (the header). `mode`:
+    // a plan's approve's mode, which it must name: Ask, Auto-edit or Full.
+    fn answer { mut value: agents::Link, mut fs: Fs, mut mem: Mem, approval: u32, answer: agents::Answer, message: ?[]u8, mode: ?agents::Mode, time: u64 } -> ! {
+        if answer != agents::Answer::once and answer != agents::Answer::always and answer != agents::Answer::deny { return bad_answer }
+        if approval == 0 or approval > value.last_approval { return no_approval{ approval } }
+        let p = find_pending{ value = &value, approval } ifnull { return already_answered{ approval } }
+        if p.kind == agents::ApprovalKind::plan and answer != agents::Answer::deny {
+            if answer == agents::Answer::always { return bad_answer }
+            let m = mode ifnull { return bad_answer }
+            if m != agents::Mode::ask and m != agents::Mode::auto_edit and m != agents::Mode::full { return bad_answer }
+        }
+        // One a replayed log has, which no process waits for, is answered no more.
+        if p.request.len == 0 { return already_answered{ approval } }
+        try answer_pending{ &value, &fs, &mem, approval, answer, message = message ifnull "", mode, time, write = true, cancel = null }
+    }
+
+    // Answers waiting approval `approval` (`write`: to the agent too, ahead of your messages): its
+    // line made and room for it kept, then its `approval_answered` event (with a plan approved,
+    // the mode it goes on in, then the `mode` event), then the line in the outbox. A plan
+    // approved has Claude asked for the mode after it, as any change is (agents::Link's
+    // `mode_moved`), and allows what the new mode doesn't ask for (allow_by_mode). Allowed by the
+    // mode (`mode`), `mode` is the agent's, which its event names (a plan's, the mode it goes on
+    // in). `cancel`: why it was cancelled.
+    fn answer_pending { mut value: agents::Link, mut fs: Fs, mut mem: Mem, approval: u32, answer: agents::Answer, message: []u8, mode: ?agents::Mode, time: u64, write: bool, cancel: ?agents::Cancel } -> ! {
+        let p = find_pending{ value = &value, approval } ifnull { return }
+        let allow = answer == agents::Answer::once or answer == agents::Answer::always or answer == agents::Answer::rule or answer == agents::Answer::mode
+        let plan = p.kind == agents::ApprovalKind::plan and allow
+        let now = if plan { mode ifnull agents::Mode::ask } else { value.mode }
+        let changed = plan and now != value.mode
+        let send = write and p.request.len > 0
+        let mut h = heap::new{ &mem }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        let told = try write_answer_line{ &writer, reply = p.reply, request = list::items{ list = p.request }, input = list::items{ list = p.input }, allow, message }
+        try list::reserve{ list = &value.outbox, extra = 1 }
+        let said: ?[]u8 = if answer == agents::Answer::deny and message.len > 0 { message } else { null }
+        try agents::record{ &value, time, event = agents::Event::approval_answered{ approval, answer, message = said, told = told or not send or answer != agents::Answer::deny, mode = if plan or answer == agents::Answer::mode { now } else { null }, cancel } }
+        if send { try agents::push_line{ &value, line = json::view{ writer } } }
+        if plan {
+            // Claude may have left plan mode itself: it is asked for the agent's after this answer,
+            // once an answer to a mode it was asked for has come (agent.ctx's needs_mode).
+            value.mode_moved = true
+            if changed {
+                try agents::record{ &value, time, event = agents::Event::mode{ mode = now } }
+                try allow_by_mode{ &value, &fs, &mem, time }
+            }
+        }
+    }
+
+    // An approval's answer, as its agent reads it (`reply`, its `request` and Claude's tool's
+    // `input`): whether the agent is told `message` (a deny's; Codex takes none).
+    fn write_answer_line(S) { mut writer: json::Writer(S), reply: Reply, request: []u8, input: []u8, allow: bool, message: []u8 } -> !bool {
+        match reply {
+            codex_decision => {
+                try codex::write_decision{ &writer, id = json::Raw{ text = request }, decision = if allow { "accept" } else { "decline" } }
+                return allow or message.len == 0
+            }
+            codex_form => {
+                try codex::write_form{ &writer, id = json::Raw{ text = request }, accept = allow }
+                return allow or message.len == 0
+            }
+            else => {
+                let why = if message.len > 0 { message } else if reply == Reply::claude_plan { KEEP_PLANNING } else { DENIED }
+                try claude::write_permission_answer{ &writer, request, allow, input = json::Raw{ text = input }, message = why }
+                return true
+            }
+        }
+    }
+
+    // Cancels the agent's waiting approvals, each with an `approval_answered` event that says why
+    // (`cancel`); `write`: the agent is answered no first (a Stop's), else its process or its
+    // turn has ended.
+    fn cancel_all { mut value: agents::Link, mut fs: Fs, mut mem: Mem, time: u64, write: bool, cancel: agents::Cancel } -> ! {
+        while value.approvals.len > 0 {
+            let id = list::items{ list = value.approvals }[0].id
+            try answer_pending{ &value, &fs, &mem, approval = id, answer = agents::Answer::cancelled, message = STOPPED, mode = null, time, write, cancel }
+        }
+    }
+}

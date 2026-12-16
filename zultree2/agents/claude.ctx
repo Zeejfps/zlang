@@ -1,0 +1,669 @@
+// Claude Code (zultree/DESIGN.md §4.1, §10), for agent.ctx: its command line (`push_args`), your
+// message, its stop, a change of its mode and the answer to its approval as it reads them on its
+// standard input (`write_user_text`, `write_stop`, `write_mode`, `write_permission_answer`), and
+// its output turned into events (events.ctx). Claude Code writes one JSON message a line on its
+// standard output (`--output-format stream-json --verbose --include-partial-messages`);
+// `convert` reads one line and gives the events it stands for, in order, through `emit`. What it
+// needs to remember between lines (the open item, the tools still running, the session) is a
+// State.
+//
+// What becomes what:
+// - system/init, at the start of every turn: `session` if the session is new or changed, then
+//   `turn_started`. In a process started without a model, the model it names is Claude's own,
+//   told (agents::Said's `default_model`). system/status and system/thinking_tokens: nothing.
+// - stream_event content_block_start: a new item. content_block_delta: `text_delta` or
+//   `reasoning_delta` for that item (empty pieces skipped). Other stream events: nothing.
+// - assistant, a whole block: `text`, `reasoning` (when not empty) or `tool_started`, for the
+//   item its pieces went to, or a new item without pieces. A made-up message (model
+//   `<synthetic>`, an API error's) is left out: the turn's `error` says the same.
+// - user, a tool's result: `tool_ended` for the tool's item. Its text (`[Request interrupted
+//   by user]`) is Claude's own echo: nothing.
+// - result, at the end of every turn: `error` when the turn failed, then `turn_ended`, with
+//   `turn_started` first if no turn was open. A result that failed before any system/init of a
+//   process that resumes a session is the resume that failed (an unknown session gives
+//   `error_during_execution`, `No conversation found with session ID: ...`), and no turn: told
+//   (agents::Said's `lost`, with Claude's first error as why), which agent.ctx makes the
+//   `session_lost` event. A turn is interrupted when Claude says `aborted_streaming`, failed when
+//   it says it is an error, and done otherwise. Its input tokens are what the model read, cached
+//   or not; its cost is model_usage_since_last_result's, since total_cost_usd counts the whole
+//   session.
+// - control_request can_use_tool, Claude asking before a tool runs: an approval, told
+//   (agents::Said's `approval`, approval.ctx; a command's `description` is why it asks, and a
+//   sub-agent's is said to be one): ExitPlanMode's a plan, Bash's and PowerShell's a
+//   command, an edit tool's a file edit, an MCP tool's an MCP tool, any other tool's other; a
+//   sub-agent's (`agent_id`) never by a rule. Other control requests: `other`.
+// - control_cancel_request: the request it names is withdrawn, told.
+// - control_response, an answer to the run's own requests (a stop, a mode): told, with why
+//   where Claude refused it (agent.ctx). Anything else, rate_limit_event among them: `other`,
+//   with the line.
+// - A line that isn't JSON: `error`. raw.jsonl keeps every line as it came.
+
+use std::{alloc, arena, heap, json, list, slice, utf8}
+
+namespace claude {
+    // Claude's models as the app offers them: its aliases (zultree/DESIGN.md §10), each with these
+    // efforts. What it runs unless told is learned from a session (State's `own_model`).
+    const MODELS: [4][]u8 = ["opus", "fable", "sonnet", "haiku"]
+    const EFFORTS: [5][]u8 = ["low", "medium", "high", "xhigh", "max"]
+
+    // Whether Claude's command line `args` names a model (`--model NAME` or `--model=NAME`),
+    // extra arguments for it among them.
+    fn names_model { args: [][]u8 } -> bool {
+        for a in args { if a == "--model" or (a.len >= 8 and a[..8] == "--model=") { return true } }
+        return false
+    }
+
+    // Claude's models as JSON (agents::Models), `default` the model it runs unless told ("": not
+    // known).
+    fn write_models(S) { mut writer: json::Writer(S), default: []u8 } -> ! {
+        let mut models: [4]agents::Model
+        for m at i in MODELS { models[i] = agents::Model{ id = m, name = m, efforts = EFFORTS[..], effort = "", default = false } }
+        try agents::write_models{ &writer, value = agents::Models{ kind = agents::Kind::claude, models = models[..], default } }
+    }
+
+    // ---- Claude's messages: the fields the conversion reads. json_gen skips the rest.
+
+    #json_gen::codec
+    union Line {
+        system{ subtype: []u8, session_id: ?[]u8, model: ?[]u8 },
+        stream_event{ event: StreamEvent },
+        assistant{ message: Message },
+        user{ message: UserMessage },
+        result{
+            subtype: []u8,
+            is_error: ?bool,
+            terminal_reason: ?[]u8,
+            errors: ?[][]u8,
+            result: ?[]u8,
+            usage: ?Usage,
+            model_usage_since_last_result: ?json::Raw,
+        },
+        control_request{ request_id: []u8, request: ControlIn },
+        control_response{ response: ?ControlOut },
+        control_cancel_request{ request_id: []u8 },
+        unknown,
+    }
+
+    // A control request of Claude's: can_use_tool's tool, its input, what it is about, and the
+    // tool call it asks for.
+    #json_gen::codec
+    struct ControlIn { subtype: []u8, tool_name: ?[]u8, input: ?json::Raw, description: ?[]u8, agent_id: ?[]u8, tool_use_id: ?[]u8 }
+
+    // Claude's answer to a control request of the run's: an error says why it was refused.
+    #json_gen::codec
+    struct ControlOut { subtype: []u8, request_id: ?[]u8, error: ?[]u8 }
+
+    // The fields of a tool's input that say what it does: a command, a file, a plan.
+    #json_gen::codec
+    struct ToolInput { command: ?[]u8, file_path: ?[]u8, notebook_path: ?[]u8, plan: ?[]u8 }
+
+    #json_gen::codec
+    union StreamEvent {
+        content_block_start{ index: u32, content_block: Block },
+        content_block_delta{ index: u32, delta: Delta },
+        unknown,
+    }
+
+    #json_gen::codec
+    union Delta {
+        text_delta{ text: []u8 },
+        thinking_delta{ thinking: []u8 },
+        unknown,
+    }
+
+    #json_gen::codec
+    struct Message { model: ?[]u8, content: []Block }
+
+    #json_gen::codec
+    union Block {
+        text{ text: []u8 },
+        thinking{ thinking: []u8 },
+        tool_use{ id: []u8, name: []u8, input: json::Raw },
+        unknown,
+    }
+
+    // A user message's content is a string or an array of blocks: kept raw, and read as blocks
+    // when it is an array.
+    #json_gen::codec
+    struct UserMessage { content: json::Raw }
+
+    #json_gen::codec
+    union UserBlock {
+        tool_result{ tool_use_id: []u8, content: ?json::Raw, is_error: ?bool },
+        unknown,
+    }
+
+    #json_gen::codec
+    struct Usage {
+        input_tokens: u64 = 0,
+        output_tokens: u64 = 0,
+        cache_creation_input_tokens: u64 = 0,
+        cache_read_input_tokens: u64 = 0,
+    }
+
+    // What Claude reads on its standard input (`--input-format stream-json`): your messages,
+    // requests such as a stop (`interrupt`) and a mode (`set_permission_mode`), and the answers to
+    // its can_use_tool: allowed, with its input as it was, or denied, with a message.
+    #json_gen::codec
+    union Input { user{ message: InputMessage }, control_request{ request_id: []u8, request: ControlRequest }, control_response{ response: ControlAnswer }, unknown }
+
+    #json_gen::codec
+    struct ControlRequest { subtype: []u8, mode: ?[]u8 }
+
+    #json_gen::codec
+    struct ControlAnswer { subtype: []u8, request_id: []u8, response: Permission }
+
+    #json_gen::codec
+    struct Permission { behavior: []u8, updatedInput: ?json::Raw, message: ?[]u8 }
+
+    #json_gen::codec
+    struct InputMessage { role: []u8, content: []InputBlock }
+
+    // A block of your message: its text.
+    #json_gen::codec
+    union InputBlock { text{ text: []u8 }, unknown }
+
+    // ---- the command line and the input
+
+    // Claude Code's settings for a mode (zultree/DESIGN.md §4.9); Claude reads `manual` as `default`.
+    fn mode_name { mode: agents::Mode } -> []u8 {
+        return match mode { ask => "manual", auto_edit => "acceptEdits", full => "bypassPermissions", plan => "plan", unknown => "manual" }
+    }
+
+    // The arguments after Claude's program: stream-json in and out, its approvals asked on its
+    // standard output (`--permission-prompt-tool stdio`), the mode, the zultree tools where it has
+    // them (`mcp`, write_mcp_config's text: `--mcp-config` and `--allowedTools mcp__zultree`, so
+    // they never ask), the model and effort where they are given, the brief where it has one
+    // (`brief`: the path of the file that holds it, empty for none; never the brief itself, which
+    // may be long and hold any character), and the session it resumes, if it has one. They point
+    // into the arguments. `--mcp-config` and `--allowedTools` take several values, so each is
+    // followed by another option, never by a value of its own.
+    // `--allow-dangerously-skip-permissions` lets the mode be changed to bypassPermissions (Full)
+    // while it runs; without it Claude refuses that change (bypass_not_launched). It starts in no
+    // mode but the one given.
+    fn push_args { mut argv: list::List([]u8, heap::Heap), mode: agents::Mode, model: []u8, effort: []u8, session: []u8, mcp: []u8, brief: []u8 } -> ! {
+        let fixed: [_][]u8 = [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "--permission-prompt-tool", "stdio", "--allow-dangerously-skip-permissions", "--permission-mode",
+        ]
+        for a in fixed { try list::push{ list = &argv, item = a } }
+        try list::push{ list = &argv, item = mode_name{ mode } }
+        if mcp.len > 0 {
+            try list::push{ list = &argv, item = "--mcp-config" }
+            try list::push{ list = &argv, item = mcp }
+            try list::push{ list = &argv, item = "--allowedTools" }
+            try list::push{ list = &argv, item = "mcp__zultree" }
+        }
+        if model.len > 0 {
+            try list::push{ list = &argv, item = "--model" }
+            try list::push{ list = &argv, item = model }
+        }
+        if effort.len > 0 {
+            try list::push{ list = &argv, item = "--effort" }
+            try list::push{ list = &argv, item = effort }
+        }
+        if brief.len > 0 {
+            try list::push{ list = &argv, item = "--append-system-prompt-file" }
+            try list::push{ list = &argv, item = brief }
+        }
+        if session.len > 0 {
+            try list::push{ list = &argv, item = "--resume" }
+            try list::push{ list = &argv, item = session }
+        }
+    }
+
+    // The environment variable Claude's process gets its token for the zultree tools in, which
+    // `--mcp-config` names: Claude puts a variable's value in place of `${NAME}` there.
+    const TOKEN_VAR: []u8 = "ZULTREE_TOOLS_TOKEN"
+
+    // The zultree tools as `--mcp-config` takes them, on the command line rather than in a file
+    // the agent's folder could hold, and without the token, which is the process's TOKEN_VAR
+    // (agent.ctx): `{"mcpServers":{"zultree":{"type":"http","url":URL,
+    // "headers":{"Authorization":"Bearer ${ZULTREE_TOOLS_TOKEN}"}}}}`.
+    fn write_mcp_config(S) { mut writer: json::Writer(S), mcp: agents::Mcp } -> ! {
+        let mut buf: [256]u8
+        let auth = try agents::write_fmt{ into = buf[..], text = @fmt("Bearer ${{{}}}", TOKEN_VAR) }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "mcpServers" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "zultree" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "type" }
+        try json::write_string{ &writer, s = "http" }
+        try json::write_key{ &writer, key = "url" }
+        try json::write_string{ &writer, s = mcp.url }
+        try json::write_key{ &writer, key = "headers" }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "Authorization" }
+        try json::write_string{ &writer, s = auth }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+        try json::end_object{ &writer }
+    }
+
+    // Your message, as a line of Claude's input.
+    fn write_user_text(S) { mut writer: json::Writer(S), text: []u8 } -> ! {
+        let content: [1]InputBlock = [InputBlock::text{ text }]
+        try write_input{ &writer, value = Input::user{ message = InputMessage{ role = "user", content = content[..] } } }
+        try json::end_line{ &writer }
+    }
+
+    // A stop of the running turn, as a line of Claude's input: request `stop-N`.
+    fn write_stop(S) { mut writer: json::Writer(S), n: u32 } -> ! {
+        let mut buf: [32]u8
+        let mut fixed = std::fixed::new{ buf = buf[..] }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+        try utf8::push_fmt{ &b, text = @fmt("stop-{}", n) }
+        try write_input{ &writer, value = Input::control_request{ request_id = utf8::view{ b }.bytes, request = ControlRequest{ subtype = "interrupt", mode = null } } }
+        try json::end_line{ &writer }
+    }
+
+    // `PREFIX` and `n`, a request's id, written into `into`.
+    fn write_request_id { into: []mut u8, prefix: []u8, n: u32 } -> ![]u8 {
+        let mut fixed = std::fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = std::fixed::alloc, heap = &fixed }
+        try utf8::push_fmt{ &b, text = @fmt("{}{}", prefix, n) }
+        return utf8::view{ b }.bytes
+    }
+
+    // A change of Claude's mode, request `id`, as a line of its input: it takes it at once, in a
+    // turn too.
+    fn write_mode(S) { mut writer: json::Writer(S), mode: agents::Mode, id: []u8 } -> ! {
+        try write_input{ &writer, value = Input::control_request{ request_id = id, request = ControlRequest{ subtype = "set_permission_mode", mode = mode_name{ mode } } } }
+        try json::end_line{ &writer }
+    }
+
+    // The answer to Claude's can_use_tool `request`, as a line of its input: allowed, with the
+    // tool's input as it was; or denied, with `message`.
+    fn write_permission_answer(S) { mut writer: json::Writer(S), request: []u8, allow: bool, input: json::Raw, message: []u8 } -> ! {
+        let permission = if allow { Permission{ behavior = "allow", updatedInput = input, message = null } } else { Permission{ behavior = "deny", updatedInput = null, message } }
+        try write_input{ &writer, value = Input::control_response{ response = ControlAnswer{ subtype = "success", request_id = request, response = permission } } }
+        try json::end_line{ &writer }
+    }
+
+    // ---- the conversion
+
+    type Emit = agents::Emit
+
+    enum Kind: u8 { text, thinking, tool_use }
+
+    // The block whose pieces are streaming: its item, 0 until its first piece, and what kind of
+    // block it is. A block gets an item only when it gives an event, so an empty one takes no
+    // number. Its pieces so far are the State's `text`.
+    struct Open { item: u32, kind: Kind }
+
+    // A tool that has started and not ended: Claude's id for the call, and its item. An id past
+    // ID_MOST bytes isn't kept, and its result gets an item of its own.
+    const ID_MOST: usize = 64
+    struct Tool { id: [64]u8, len: usize, item: u32 }
+
+    // What the conversion remembers between lines. `item` and `turn` are the agent's last item
+    // and turn numbers, which a new agent starts at 0 and one started again takes from its log.
+    // `resumed`: the process was started with --resume of the session (set_session), which no
+    // turn has shown yet that it has (`began`: a system/init came). `own_model`: the process was
+    // started without a model, so the one it names is Claude's own.
+    struct State {
+        item: u32,
+        turn: u32,
+        in_turn: bool,
+        resumed: bool,
+        began: bool,
+        own_model: bool = false,
+        open: ?Open,
+        tools: list::List(Tool, heap::Heap),
+        session: list::List(u8, heap::Heap),
+        text: list::List(u8, heap::Heap),       // the open block's pieces so far
+    }
+
+    fn new_state { heap: *mut heap::Heap, item: u32, turn: u32 } -> State {
+        return State{
+            item, turn, in_turn = false, resumed = false, began = false, own_model = false, open = null,
+            tools = list::new(Tool){ realloc = heap::alloc, heap },
+            session = list::new(u8){ realloc = heap::alloc, heap },
+            text = list::new(u8){ realloc = heap::alloc, heap },
+        }
+    }
+
+    fn free_state { mut state: State } {
+        list::free{ list = &state.tools }
+        list::free{ list = &state.session }
+        list::free{ list = &state.text }
+    }
+
+    // The session Claude said it is in, empty before its first turn: what `--resume` takes.
+    fn get_session { state: State } -> []u8 from state {
+        return list::items{ list = state.session }
+    }
+
+    // Sets the session, as the agent's log last said it: the one the process resumes.
+    fn set_session { mut state: State, id: []u8 } -> ! {
+        list::clear{ list = &state.session }
+        for c in id { try list::push{ list = &state.session, item = c } }
+        state.resumed = id.len > 0
+    }
+
+    // Turns one line of Claude's output, without its line feed, into events. What it reads is
+    // decoded into `scratch`, which the events point into, as they point into `line`: emit
+    // copies what it keeps.
+    fn convert { mut state: State, line: []u8, mut scratch: arena::Arena, emit: Emit, tell: agents::Tell } -> ! {
+        // The whole line is checked, so that `other` keeps only JSON.
+        _ = json::from{ text = line } iferr {
+            return emit{ event = agents::Event::error{ text = "claude wrote a line that isn't JSON" } }
+        }
+        let mut reader = json::Reader{ input = line, .. }
+        let read = read_line{ &reader, heap = &scratch, realloc = arena::alloc } iferr {
+            return emit{ event = agents::Event::other{ raw = json::Raw{ text = line } } }
+        }
+        match read {
+            system{ subtype, session_id, model } => {
+                if subtype == "init" {
+                    let id = session_id ifnull ""
+                    if id.len > 0 and not slice::eq_bytes{ a = id, b = get_session{ state } } {
+                        try set_session{ &state, id }
+                        try emit{ event = agents::Event::session{ id } }
+                    }
+                    let named = model ifnull ""
+                    if state.own_model and named.len > 0 { try tell{ said = agents::Said::default_model{ model = named } } }
+                    try start_turn{ &state, emit }
+                } else if subtype != "status" and subtype != "thinking_tokens" {
+                    try emit{ event = agents::Event::other{ raw = json::Raw{ text = line } } }
+                }
+            }
+            stream_event{ event } => { try convert_stream{ &state, event, emit } }
+            assistant{ message } => {
+                if (message.model ifnull "") == "<synthetic>" { return }
+                for block in message.content { try convert_block{ &state, block, emit } }
+            }
+            user{ message } => { try convert_results{ &state, content = message.content, &scratch, emit } }
+            result{ subtype, is_error, terminal_reason, errors, result, usage, model_usage_since_last_result } => {
+                let failed = (is_error ifnull false) or subtype != "success"
+                if not state.in_turn and state.resumed and not state.began and failed {
+                    let mut why: []u8 = subtype
+                    if let r = result { why = r }
+                    if let es = errors { if es.len > 0 { why = es[0] } }
+                    try tell{ said = agents::Said::lost{ session = get_session{ state }, why } }
+                    list::clear{ list = &state.session }
+                    state.resumed = false
+                    return
+                }
+                if not state.in_turn { try start_turn{ &state, emit } }
+                let reason = terminal_reason ifnull ""
+                let end = if reason == "aborted_streaming" {
+                    agents::TurnEnd::interrupted
+                } else if failed {
+                    agents::TurnEnd::failed
+                } else {
+                    agents::TurnEnd::done
+                }
+                if end == agents::TurnEnd::failed {
+                    let mut text: []u8 = subtype
+                    if let r = result { text = r }
+                    if let es = errors { if es.len > 0 { text = es[0] } }
+                    try emit{ event = agents::Event::error{ text } }
+                }
+                let u = usage ifnull Usage{ .. }
+                let mut cost: ?f64 = null
+                if let raw = model_usage_since_last_result { cost = sum_cost{ raw } iferr { null } }
+                state.in_turn = false
+                try open_block{ &state, open = null }
+                try emit{ event = agents::Event::turn_ended{
+                    turn = state.turn,
+                    end,
+                    usage = agents::Usage{
+                        input_tokens = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens,
+                        output_tokens = u.output_tokens,
+                        cost_usd = cost,
+                    },
+                } }
+            }
+            control_request{ request_id, request } => {
+                if request.subtype != "can_use_tool" { return emit{ event = agents::Event::other{ raw = json::Raw{ text = line } } } }
+                try tell{ said = agents::Said::approval{ ask = try make_ask{ request_id, request, &scratch } } }
+            }
+            control_response{ response } => {
+                let r = response ifnull { return }
+                let error: ?[]u8 = if r.subtype == "error" { r.error ifnull "no reason given" } else { null }
+                try tell{ said = agents::Said::control{ id = r.request_id ifnull "", error } }
+            }
+            control_cancel_request{ request_id } => { try tell{ said = agents::Said::withdrawn{ request = request_id } } }
+            unknown => { try emit{ event = agents::Event::other{ raw = json::Raw{ text = line } } } }
+        }
+    }
+
+    // can_use_tool's request as an approval (the header): what it is for, and its summary, the
+    // command, the file, the plan, or else what Claude says it is about.
+    fn make_ask { request_id: []u8, request: ControlIn, mut scratch: arena::Arena } -> !approval::Ask from request_id and request and scratch {
+        let tool = request.tool_name ifnull ""
+        let input = request.input ifnull json::Raw{ text = "{}" }
+        let mut reader = json::Reader{ input = input.text, .. }
+        let fields = read_tool_input{ &reader, heap = &scratch, realloc = arena::alloc } iferr ToolInput{ command = null, file_path = null, notebook_path = null, plan = null }
+        let about = request.description ifnull tool
+        let tool_kind = kind_of{ name = tool }
+        // A sub-agent's request is its own, not the agent's: never by a rule.
+        let own = request.agent_id == null
+        let sub_agent = not own
+        let call = request.tool_use_id ifnull ""
+        if tool == "ExitPlanMode" {
+            return approval::Ask{ kind = agents::ApprovalKind::plan, tool, summary = fields.plan ifnull "", input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_plan, rule = false, call, sub_agent, .. }
+        }
+        if tool_kind == agents::ToolKind::command {
+            // What Claude says the command is for, where it says more than the command.
+            let command = fields.command ifnull about
+            let why = if let d = request.description { if d != command { d } else { "" } } else { "" }
+            return approval::Ask{ kind = agents::ApprovalKind::command, tool, summary = command, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call, why, sub_agent, .. }
+        }
+        if tool_kind == agents::ToolKind::file_edit {
+            // The file is the tool's own key's: NotebookEdit's notebook_path, the others' file_path.
+            // One that names both is never allowed by a rule or a mode: which it writes isn't sure.
+            let notebook = tool == "NotebookEdit"
+            let path = (if notebook { fields.notebook_path } else { fields.file_path }) ifnull ""
+            let both = fields.file_path != null and fields.notebook_path != null
+            let paths = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = if path.len > 0 { 1 } else { 0 } }
+            if path.len > 0 { paths[0] = path }
+            return approval::Ask{ kind = agents::ApprovalKind::file_edit, tool, summary = if path.len > 0 { path } else { about }, input, paths, request = request_id, reply = approval::Reply::claude_tool, rule = own and not both, call, sub_agent, by_mode = not both, .. }
+        }
+        let kind = if tool_kind == agents::ToolKind::mcp or tool_kind == agents::ToolKind::zultree { agents::ApprovalKind::mcp } else { agents::ApprovalKind::other }
+        return approval::Ask{ kind, tool, summary = about, input, paths = slice::empty([]u8){}, request = request_id, reply = approval::Reply::claude_tool, rule = own, call, sub_agent, .. }
+    }
+
+    fn start_turn { mut state: State, emit: Emit } -> ! {
+        state.turn = agents::next_number{ n = state.turn }
+        state.in_turn = true
+        state.began = true
+        try open_block{ &state, open = null }
+        try emit{ event = agents::Event::turn_started{ turn = state.turn } }
+    }
+
+    fn new_item { mut state: State } -> u32 {
+        state.item = agents::next_number{ n = state.item }
+        return state.item
+    }
+
+    // The open block is now `open`: its pieces so far are none.
+    fn open_block { mut state: State, open: ?Open } -> ! {
+        state.open = open
+        list::clear{ list = &state.text }
+    }
+
+    // As Claude's output ends: a turn still open ends as `end`, after the open block's pieces as
+    // its whole, every running tool ended failed, and an `error` saying `why` if there is one.
+    // No tokens: Claude says them only at a turn's end.
+    fn finish { mut state: State, end: agents::TurnEnd, why: ?[]u8, emit: Emit } -> ! {
+        if not state.in_turn { return }
+        if let open = state.open {
+            let text = list::items{ list = state.text }
+            if open.item != 0 and open.kind == Kind::text { try emit{ event = agents::Event::text{ item = open.item, text } } }
+            if open.item != 0 and open.kind == Kind::thinking { try emit{ event = agents::Event::reasoning{ item = open.item, text } } }
+        }
+        for tool in list::items{ list = state.tools } {
+            try emit{ event = agents::Event::tool_ended{ item = tool.item, output = json::Raw{ text = "null" }, failed = true, exit_code = null } }
+        }
+        list::clear{ list = &state.tools }
+        if let text = why { try emit{ event = agents::Event::error{ text } } }
+        state.in_turn = false
+        try open_block{ &state, open = null }
+        try emit{ event = agents::Event::turn_ended{ turn = state.turn, end, usage = agents::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
+    }
+
+    fn convert_stream { mut state: State, event: StreamEvent, emit: Emit } -> ! {
+        match event {
+            content_block_start{ content_block } => {
+                let kind = match content_block {
+                    text => Kind::text,
+                    thinking => Kind::thinking,
+                    tool_use => Kind::tool_use,
+                    unknown => { return }
+                }
+                try open_block{ &state, open = Open{ item = 0, kind } }
+            }
+            content_block_delta{ delta } => {
+                let open = state.open ifnull { return }
+                match delta {
+                    text_delta{ text } => {
+                        if open.kind == Kind::text and text.len > 0 {
+                            let item = take_open_item{ &state }
+                            try add_piece{ &state, text }
+                            try emit{ event = agents::Event::text_delta{ item, text } }
+                        }
+                    }
+                    thinking_delta{ thinking } => {
+                        if open.kind == Kind::thinking and thinking.len > 0 {
+                            let item = take_open_item{ &state }
+                            try add_piece{ &state, text = thinking }
+                            try emit{ event = agents::Event::reasoning_delta{ item, text = thinking } }
+                        }
+                    }
+                    unknown => {}
+                }
+            }
+            unknown => {}
+        }
+    }
+
+    fn add_piece { mut state: State, text: []u8 } -> ! {
+        try list::reserve{ list = &state.text, extra = text.len }
+        for c in text { try list::push{ list = &state.text, item = c } }
+    }
+
+    // The open block's item, numbered at its first piece. There is an open block.
+    fn take_open_item { mut state: State } -> u32 {
+        let open = state.open ifnull { @panic("claude::take_open_item: no open block") }
+        if open.item != 0 { return open.item }
+        let item = new_item{ &state }
+        state.open = Open{ item, kind = open.kind }
+        return item
+    }
+
+    // The item for a whole block of `kind`, which closes the open block: the open block's, if it
+    // is of that kind and its pieces had an item, or a new one.
+    fn take_item { mut state: State, kind: Kind } -> u32 {
+        let open = state.open ifnull { return new_item{ &state } }
+        state.open = null
+        list::clear{ list = &state.text }
+        if open.kind != kind or open.item == 0 { return new_item{ &state } }
+        return open.item
+    }
+
+    fn convert_block { mut state: State, block: Block, emit: Emit } -> ! {
+        match block {
+            text{ text } => {
+                let item = take_item{ &state, kind = Kind::text }
+                try emit{ event = agents::Event::text{ item, text } }
+            }
+            thinking{ thinking } => {
+                if thinking.len == 0 {
+                    try open_block{ &state, open = null }
+                    return
+                }
+                let item = take_item{ &state, kind = Kind::thinking }
+                try emit{ event = agents::Event::reasoning{ item, text = thinking } }
+            }
+            tool_use{ id, name, input } => {
+                let item = take_item{ &state, kind = Kind::tool_use }
+                if id.len <= ID_MOST {
+                    let mut tool = Tool{ id = [0; 64], len = id.len, item }
+                    slice::copy(u8){ dst = tool.id[..id.len], src = id }
+                    try list::push{ list = &state.tools, item = tool }
+                }
+                try emit{ event = agents::Event::tool_started{ item, id, name, kind = kind_of{ name }, input } }
+            }
+            unknown => {}
+        }
+    }
+
+    // The tools' results in a user message's content, each the end of its tool.
+    fn convert_results { mut state: State, content: json::Raw, mut scratch: arena::Arena, emit: Emit } -> ! {
+        let mut reader = json::Reader{ input = content.text, .. }
+        if not (try json::read_token{ &reader } is begin_array) { return }
+        while not (try json::peek_token{ reader } is end_array) {
+            let block = try read_user_block{ &reader, heap = &scratch, realloc = arena::alloc }
+            let tool_result{ tool_use_id, content, is_error } = block else { continue }
+            let item = end_tool{ &state, id = tool_use_id } ifnull new_item{ &state }
+            let output = content ifnull json::Raw{ text = "null" }
+            try emit{ event = agents::Event::tool_ended{ item, output, failed = is_error ifnull false, exit_code = null } }
+        }
+    }
+
+    // The item of the running tool `id`, which ends: null if none has that id.
+    fn end_tool { mut state: State, id: []u8 } -> ?u32 {
+        let tools = list::items{ list = state.tools }
+        for tool at i in tools {
+            if tool.id[..tool.len] == id {
+                let item = tool.item
+                tools[i] = tools[tools.len - 1]
+                _ = list::pop{ list = &state.tools }
+                return item
+            }
+        }
+        return null
+    }
+
+    // The sum of the costUSD of each model in model_usage_since_last_result, an object of
+    // objects by the model's name; null if none has one.
+    fn sum_cost { raw: json::Raw } -> !?f64 {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        if not (try json::read_token{ &reader } is begin_object) { return null }
+        let mut sum: f64 = 0.0
+        let mut found = false
+        while try json::read_token{ &reader } is key {
+            if not (try json::read_token{ &reader } is begin_object) { return null }
+            while true {
+                let k = try json::read_token{ &reader }
+                if k is end_object { break }
+                if k is key{ text } and json::match_string{ text, s = "costUSD" } {
+                    let cost = try read_number{ &reader } ifnull { return null }
+                    sum = sum + cost
+                    found = true
+                } else {
+                    try json::skip_value{ &reader }
+                }
+            }
+        }
+        if not found { return null }
+        return sum
+    }
+
+    // The number the reader is at; null for another value, which it reads.
+    fn read_number { mut reader: json::Reader } -> !?f64 {
+        let number{ text } = try json::read_token{ &reader } else { return null }
+        return try json::decode_f64{ text }
+    }
+
+    // What kind of tool Claude Code's tool `name` is.
+    fn kind_of { name: []u8 } -> agents::ToolKind {
+        if starts_with{ s = name, prefix = "mcp__zultree__" } { return agents::ToolKind::zultree }
+        if starts_with{ s = name, prefix = "mcp__" } { return agents::ToolKind::mcp }
+        if name == "Bash" or name == "PowerShell" or name == "BashOutput" or name == "KillShell" or name == "Monitor" { return agents::ToolKind::command }
+        if name == "Edit" or name == "Write" or name == "MultiEdit" or name == "NotebookEdit" { return agents::ToolKind::file_edit }
+        if name == "Read" { return agents::ToolKind::file_read }
+        if name == "Grep" or name == "Glob" or name == "LS" { return agents::ToolKind::search }
+        if name == "WebFetch" or name == "WebSearch" { return agents::ToolKind::web }
+        if name == "Task" or name == "Agent" { return agents::ToolKind::sub_agent }
+        return agents::ToolKind::other
+    }
+
+    fn starts_with { s: []u8, prefix: []u8 } -> bool {
+        return s.len >= prefix.len and s[..prefix.len] == prefix
+    }
+}

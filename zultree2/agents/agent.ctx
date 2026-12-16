@@ -1,0 +1,1457 @@
+// One agent (zultree/DESIGN.md §4.1): Claude Code (claude.ctx) or Codex (codex.ctx), run as a
+// process in a folder, its output turned into events (events.ctx). Copied from zultree's server
+// (its agent.ctx), for one agent of one unit, with nothing of the server's threads, store or
+// tools.
+//
+// The app makes an agent's Link (make_link, from a Start), keeps it in a sync::Guarded, and runs
+// `run` in a task of its own. Under the link's lock it then sends your messages (send), stops the
+// running turn (stop), answers approvals (answer, approval.ctx), changes the mode (set_mode),
+// closes the agent (close) or kills it (kill), and takes the events that came (take_events), each
+// a line of JSON (agents::Record). `run` calls `wake` when events came. A log written before can
+// be replayed into a new link (replay), which keeps its rules and numbers.
+//
+// `run` starts a process when a message waits, and runs it until it ends; then the next message
+// starts another, which resumes the agent's session (Claude's --resume, Codex's thread/resume).
+// It ends once the agent is closed (or killed) and no process runs, or when its task is cancelled,
+// which kills the process. Each process has three tasks:
+//
+// - run_process starts the process and watches it: it waits for the process to end, and kills
+//   it and everything it started (its process group) when a Stop's turn hasn't ended `stop_ns`
+//   after the Stop came, when its output ended `stop_ns` ago and it still runs, when it was
+//   closed `stop_ns` ago and still runs, when it is killed, or at once when it can't go on (Codex
+//   couldn't open its thread; its input can't be written). It closes a process that has had
+//   nothing to do for `idle_ns`, and one whose agent is closed once no turn of its runs or was
+//   asked: its input is closed, which ends Claude and Codex alike, once the writing task has
+//   ended.
+// - `feed` writes to its standard input, until the process is to end: what opens the agent
+//   (Codex's thread), then the lines its output asked for and the answers to its approvals
+//   (approval.ctx), the agent's stop, and your messages, one a line, when the agent takes them
+//   (`takes_message`): Claude at once (it runs them in order, a turn each), Codex when no turn
+//   runs or was asked. A message goes in the agent's mode (zultree/DESIGN.md §4.9): Codex's
+//   turn/start says it, with the model and effort; Claude's mode is set as soon as the agent's
+//   changes, in a turn too, and a message waits for Claude's answer. A message is kept (the
+//   link's `sent`) until its turn starts.
+// - read_output reads its standard output a line at a time, keeps each line in raw.jsonl (where
+//   the agent has a folder of its own, Start's `dir`), and records the events it stands for
+//   (claude::convert, codex::convert), telling the others what they need through the link
+//   (`Said`). When the output ends, a turn still open ends: what streamed is made whole, a tool
+//   still running ends failed, and the turn ends interrupted after a Stop, failed otherwise.
+//
+// Standard error goes to stderr.log in the agent's folder (nowhere without one). The process runs
+// in a group of its own that dies with the app where the system allows (proc's `die_with_parent`),
+// and is recorded in Start's `group_dir` while it runs (groups.ctx), so the next app ends what one
+// that died left; a process whose group can't be recorded is ended, and the start fails.
+//
+// The agent's brief (Start's `brief`) goes to Claude in a file of the agent's folder, brief.md,
+// written just before the process starts and named by `--append-system-prompt-file`, so the brief
+// never goes on its command line; to Codex as `developerInstructions` in its thread/start and
+// thread/resume. The zultree tools (Start's `mcp`) go to Claude in its environment (its command
+// line names the variable), to Codex in its thread/start, never in a file or an argument.
+//
+// After a process, messages it took that never started a turn get an `error` with its exit code,
+// as does an exit code other than 0 (not of a process the run closed or killed). A process that
+// ended before any turn started while messages wait is started again after `retry_ns`, then twice
+// that; after RETRIES such ends in a row the waiting messages are dropped with an `error`.
+//
+// A session that can't be resumed is a `session_lost` event (claude.ctx, codex.ctx): the agent
+// starts a new one, and the next message it is given starts with LOST_NOTE. Claude, which says so
+// only once it has your message, is killed, its messages go back to the inbox, and a new process
+// starts at once.
+
+use std::{Clock, Fs, Mem, Proc, Threads, alloc, arena, clock, fixed, fmt, fs, heap, json, list, mem, proc, slice, sync, task, thread, utf8}
+
+namespace agents {
+    // How much of an agent's output is read at once, and the scratch memory one line is decoded
+    // into.
+    const CHUNK: usize = 65536
+    const SCRATCH_MOST: usize = 1073741824
+    const SECOND: u64 = 1000000000
+    // How long a Stop waits for the turn to end before it kills the agent (and a closed process
+    // before it is killed).
+    const STOP_NS: u64 = 5 * SECOND
+    // How often the watching task looks at its process while it waits for it to end.
+    const WATCH_NS: u64 = SECOND / 5
+    // A failed start's first wait before the next, and how many failed starts in a row drop the
+    // waiting messages.
+    const RETRY_NS: u64 = SECOND
+    const RETRIES: u32 = 3
+    // How long a process with nothing to do stays.
+    const IDLE_NS: u64 = 600 * SECOND
+
+    // What your message starts with after the agent's session couldn't be resumed.
+    const LOST_NOTE: []u8 = "(zultree: your earlier session couldn't be resumed, so this is a new session.)\n\n"
+
+    // The `error` of a process that ended in a turn, not stopped.
+    const ENDED_IN_TURN: []u8 = "the agent's process ended during the turn"
+
+    error unknown_agent                     // the Start's kind is neither Claude nor Codex
+    error no_program                        // the Start names no program
+    error no_folder                         // a brief for Claude, without a folder of the agent's to keep it in
+    error not_running                       // no turn runs: nothing to stop
+    error bad_mode                          // a mode that is none of the four
+    error too_long                          // a text past the room it is written into
+
+    // The zultree tools an agent is given: the MCP server's address, and the token its process
+    // calls them with.
+    struct Mcp { url: []u8, token: []u8 }
+
+    // What an agent is run as. `program`: the command that runs it, its program and then any
+    // arguments that come before the run's (a test's fakeagent takes its recording so); `args`:
+    // arguments after the run's. `cwd`: where it works. `model` and `effort`: empty for the
+    // program's own. `session`: the session it resumes (empty for a new one). `item`, `turn` and
+    // `approval`: the last numbers its log has. `env`: variables for its process, each NAME=VALUE.
+    // `mcp`: the zultree tools (null: none). `brief`: what it is told besides your messages
+    // (empty: nothing). `dir`: a folder of the agent's own for stderr.log, raw.jsonl and Claude's
+    // brief.md (empty: none). `group_dir`: where its process groups are recorded (groups.ctx;
+    // empty: nowhere). And the waits: a Stop's (`stop_ns`), a failed start's (`retry_ns`), and how
+    // long a process with nothing to do stays (`idle_ns`).
+    struct Start {
+        kind: Kind,
+        program: [][]u8,
+        cwd: []u8,
+        mode: Mode,
+        model: []u8 = "",
+        effort: []u8 = "",
+        session: []u8 = "",
+        item: u32 = 0,
+        turn: u32 = 0,
+        approval: u32 = 0,
+        args: [][]u8 = slice::empty([]u8){},
+        env: [][]u8 = slice::empty([]u8){},
+        mcp: ?Mcp = null,
+        brief: []u8 = "",
+        dir: []u8 = "",
+        group_dir: []u8 = "",
+        stop_ns: u64 = STOP_NS,
+        retry_ns: u64 = RETRY_NS,
+        idle_ns: u64 = IDLE_NS,
+    }
+
+    // Where a Stop of the agent's turn is: asked, then written to the agent, until the turn ends.
+    enum Stop: u8 { none, asked, sent }
+
+    // What the app shows of an agent: no process and nothing to do (`idle`), working (a turn runs,
+    // or a message waits or was written), waiting for you (an approval waits), or its run has
+    // ended (`ended`).
+    enum Status: u8 { idle, working, needs_you, ended }
+
+    // An agent, shared between the app and the run's tasks under a sync::Guarded, from `heap`.
+    //
+    // Set at the start and kept: what it runs as (Start, copied). The agent: its mode, its
+    // session (as its last `session` event said), its last item, turn and approval numbers, its
+    // approvals waiting and its rules (approval.ctx), your messages waiting for it (`inbox`,
+    // oldest first), whether its next message is told its session was lost (`lost_note`, until a
+    // turn starts), and what happened to it (`activity`: its events and its input written; an idle
+    // time starts again at each). The events not yet taken (`events`, JSON lines), the models the
+    // agent named (`models`, agents::Models' JSON; `models_version` counts them) and Claude's own
+    // model (`default_model`). Whether it is closed (`ending`) or to be killed (`kill`), and whether
+    // its run has ended (`ended`).
+    //
+    // Its process: whether one runs (`process`), whether its turn runs (`busy`, turn `turn`),
+    // failed starts in a row (`failures`); and what its tasks pass each other: lines for its input
+    // that go ahead of your messages (answers to its requests); the ids of the run's requests whose
+    // answers haven't come (Codex's, each as codex::id_key gives it); whether it takes your
+    // messages now (`open`); whether one was written whose turn hasn't started (`asked`); the
+    // agent's own id of the running turn and which turn it is (Codex's, which its stop names); the
+    // Stop and the turn it was asked for; whether the process is to end: it can't go on (`close`,
+    // killed at once), or its input can't be written (`broken`), or it is closed (`closing`: idle,
+    // or the agent closed; its input is closed once the writing task has ended, `fed`, and it is
+    // killed if it hasn't ended soon after); whether its output has ended (`exited`); the mode the
+    // process runs in (`proc_mode`: Claude's is changed as soon as the agent's has changed, even
+    // in a turn), with the id of Claude's request for a mode whose answer hasn't come
+    // (`mode_request`, empty for none; no message goes while one waits) and the mode it asks for;
+    // `mode_moved`: Claude may have changed its own mode (a plan allowed), so it is asked for the
+    // agent's again, as for a change, once no answer waits. `sent`: your messages written whose
+    // turns haven't started, oldest first; `lost`: the agent couldn't resume its session, and
+    // those went back to the inbox; `noted`: a message of this process carried LOST_NOTE;
+    // `writing`: a line taken for the agent's input is being written.
+    struct Link {
+        heap: *mut heap::Heap,
+        windows: bool = false,
+        kind: Kind,
+        program: list::List([]mut u8, heap::Heap),
+        args: list::List([]mut u8, heap::Heap),
+        env: list::List([]mut u8, heap::Heap),
+        cwd: []mut u8,
+        model: []mut u8,
+        effort: []mut u8,
+        mcp_url: []mut u8,
+        mcp_token: []mut u8,
+        has_mcp: bool,
+        brief: []mut u8,
+        dir: []mut u8,
+        group_dir: []mut u8,
+        stop_ns: u64,
+        retry_ns: u64,
+        idle_ns: u64,
+
+        mode: Mode,
+        session: list::List(u8, heap::Heap),
+        item: u32,
+        turn: u32,
+        last_approval: u32,
+        approvals: list::List(approval::Pending, heap::Heap),
+        rules: list::List(approval::Rule, heap::Heap),
+        inbox: list::List([]mut u8, heap::Heap),
+        lost_note: bool = false,
+        activity: u64 = 0,
+        events: list::List(u8, heap::Heap),
+        models: list::List(u8, heap::Heap),
+        models_version: u64 = 0,
+        default_model: list::List(u8, heap::Heap),
+        ending: bool = false,
+        kill: bool = false,
+        ended: bool = false,
+
+        process: bool = false,
+        busy: bool = false,
+        failures: u32 = 0,
+        outbox: list::List([]mut u8, heap::Heap),
+        requests: list::List([]mut u8, heap::Heap),
+        open: bool = false,
+        asked: bool = false,
+        codex_turn: list::List(u8, heap::Heap),
+        codex_turn_number: u32 = 0,
+        stop: Stop = Stop::none,
+        stop_turn: u32 = 0,
+        close: bool = false,
+        broken: bool = false,
+        closing: bool = false,
+        fed: bool = false,
+        exited: bool = false,
+        proc_mode: Mode,
+        mode_request: list::List(u8, heap::Heap),
+        mode_wanted: Mode,
+        mode_moved: bool = false,
+        sent: list::List([]mut u8, heap::Heap),
+        lost: bool = false,
+        noted: bool = false,
+        writing: bool = false,
+    }
+
+    // What a conversion tells the other tasks, besides the events.
+    union Said {
+        write{ line: []u8, request: ?[]u8 },    // a line for the agent's input, ahead of your messages; `request`: its id, if it is a request whose answer is awaited (codex::id_key)
+        open,                                   // the agent takes your messages now (Codex, once its thread is open)
+        close,                                  // the agent can't go on: its process is ended (Codex couldn't open its thread)
+        turn{ id: []u8, number: u32 },          // the agent's own id of turn `number` (Codex's, which its stop names)
+        answered{ id: []u8 },                   // a request of the run's was answered (codex::id_key)
+        models{ models: []Model },              // the models the agent offers (Codex)
+        default_model{ model: []u8 },           // the model Claude runs unless told, as a session started without one named it
+        approval{ ask: approval::Ask },         // the agent asks for an approval (approval.ctx)
+        control{ id: []u8, error: ?[]u8 },      // Claude answered a request of the run's (a stop, a mode): `error` where it refused
+        withdrawn{ request: []u8 },             // the agent took back its request for approval `request`
+        lost{ session: []u8, why: []u8 },       // the agent couldn't resume `session` (`why`), and won't run your messages: they go back, and the process is ended (Claude)
+    }
+
+    // What gets each event of a conversion, and what it tells.
+    type Emit = &fn{ event: Event } -> !
+    type Tell = &fn{ said: Said } -> error(alloc::out_of_memory, json::not_finite, json::too_deep)!
+
+    // ---- the link
+
+    // A new agent's link, from `heap`, everything of `start` copied.
+    fn make_link { heap: *mut heap::Heap, start: Start } -> !Link {
+        let mut value = Link{
+            heap, kind = start.kind,
+            program = list::new([]mut u8){ realloc = heap::alloc, heap },
+            args = list::new([]mut u8){ realloc = heap::alloc, heap },
+            env = list::new([]mut u8){ realloc = heap::alloc, heap },
+            cwd = try copy_bytes{ heap, bytes = start.cwd },
+            model = try copy_bytes{ heap, bytes = start.model },
+            effort = try copy_bytes{ heap, bytes = start.effort },
+            mcp_url = try copy_bytes{ heap, bytes = if let m = start.mcp { m.url } else { "" } },
+            mcp_token = try copy_bytes{ heap, bytes = if let m = start.mcp { m.token } else { "" } },
+            has_mcp = start.mcp != null,
+            brief = try copy_bytes{ heap, bytes = start.brief },
+            dir = try copy_bytes{ heap, bytes = start.dir },
+            group_dir = try copy_bytes{ heap, bytes = start.group_dir },
+            stop_ns = start.stop_ns, retry_ns = start.retry_ns, idle_ns = start.idle_ns,
+            mode = start.mode,
+            session = list::new(u8){ realloc = heap::alloc, heap },
+            item = start.item, turn = start.turn, last_approval = start.approval,
+            approvals = list::new(approval::Pending){ realloc = heap::alloc, heap },
+            rules = list::new(approval::Rule){ realloc = heap::alloc, heap },
+            inbox = list::new([]mut u8){ realloc = heap::alloc, heap },
+            events = list::new(u8){ realloc = heap::alloc, heap },
+            models = list::new(u8){ realloc = heap::alloc, heap },
+            default_model = list::new(u8){ realloc = heap::alloc, heap },
+            outbox = list::new([]mut u8){ realloc = heap::alloc, heap },
+            requests = list::new([]mut u8){ realloc = heap::alloc, heap },
+            codex_turn = list::new(u8){ realloc = heap::alloc, heap },
+            proc_mode = start.mode,
+            mode_request = list::new(u8){ realloc = heap::alloc, heap },
+            mode_wanted = start.mode,
+            sent = list::new([]mut u8){ realloc = heap::alloc, heap },
+            ..
+        }
+        for a in start.program { try list::push{ list = &value.program, item = try copy_bytes{ heap, bytes = a } } }
+        for a in start.args { try list::push{ list = &value.args, item = try copy_bytes{ heap, bytes = a } } }
+        for a in start.env { try list::push{ list = &value.env, item = try copy_bytes{ heap, bytes = a } } }
+        try set_bytes{ list = &value.session, bytes = start.session }
+        return value
+    }
+
+    // Frees a link whose run has ended (or never ran).
+    fn free_link { mut value: Link } {
+        let heap = value.heap
+        free_texts{ heap, list = &value.program }
+        free_texts{ heap, list = &value.args }
+        free_texts{ heap, list = &value.env }
+        free_texts{ heap, list = &value.inbox }
+        free_texts{ heap, list = &value.outbox }
+        free_texts{ heap, list = &value.requests }
+        free_texts{ heap, list = &value.sent }
+        list::free{ list = &value.program }
+        list::free{ list = &value.args }
+        list::free{ list = &value.env }
+        list::free{ list = &value.inbox }
+        list::free{ list = &value.outbox }
+        list::free{ list = &value.requests }
+        list::free{ list = &value.sent }
+        let owned: [8][]mut u8 = [value.cwd, value.model, value.effort, value.mcp_url, value.mcp_token, value.brief, value.dir, value.group_dir]
+        for b in owned { free_bytes{ heap, bytes = b } }
+        for &p in list::items{ list = value.approvals } { approval::free_pending{ &p } }
+        list::free{ list = &value.approvals }
+        for &r in list::items{ list = value.rules } { approval::free_rule{ &r } }
+        list::free{ list = &value.rules }
+        list::free{ list = &value.session }
+        list::free{ list = &value.events }
+        list::free{ list = &value.models }
+        list::free{ list = &value.default_model }
+        list::free{ list = &value.codex_turn }
+        list::free{ list = &value.mode_request }
+    }
+
+    fn copy_bytes { heap: *mut heap::Heap, bytes: []u8 } -> ![]mut u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = bytes.len }
+        slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+
+    fn free_bytes { heap: *mut heap::Heap, bytes: []mut u8 } {
+        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = bytes, count = 0 }
+    }
+
+    fn free_texts { heap: *mut heap::Heap, mut list: list::List([]mut u8, heap::Heap) } {
+        for b in list::items{ list } { free_bytes{ heap, bytes = b } }
+        list::clear{ &list }
+    }
+
+    fn set_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        list::clear{ &list }
+        try list::reserve{ &list, extra = bytes.len }
+        for c in bytes { try list::push{ &list, item = c } }
+    }
+
+    // Takes the first text out of `list`, the caller's to free.
+    fn take_first { mut list: list::List([]mut u8, heap::Heap) } -> []mut u8 {
+        let items = list::items{ list }
+        let first = items[0]
+        for i in 1..items.len { items[i - 1] = items[i] }
+        _ = list::pop{ &list }
+        return first
+    }
+
+    // A line for the agent's input, ahead of your messages.
+    fn push_line { mut value: Link, line: []u8 } -> ! {
+        try list::reserve{ list = &value.outbox, extra = 1 }
+        try list::push{ list = &value.outbox, item = try copy_bytes{ heap = value.heap, bytes = line } }
+    }
+
+    // `text`, written into `into`.
+    fn write_fmt { into: []mut u8, text: fmt::Writer(alloc::Error) } -> ![]u8 {
+        let mut f = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        utf8::push_fmt{ &b, text } iferr { return too_long }
+        return utf8::view{ b }.bytes
+    }
+
+    // ---- events
+
+    // Records an event: its line in `events`, for the app, and what the link keeps of it (note).
+    fn record { mut value: Link, time: u64, event: Event } -> ! {
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = value.heap }
+        defer json::free{ &writer }
+        try write_record{ &writer, value = Record{ time, event } }
+        try json::end_line{ &writer }
+        let line = json::view{ writer }
+        try list::reserve{ list = &value.events, extra = line.len }
+        for c in line { try list::push{ list = &value.events, item = c } }
+        try note{ &value, event, live = true }
+        value.activity = value.activity +% 1
+    }
+
+    // What the link keeps of an event: the session (cleared when it couldn't be resumed, which
+    // the next message is told of), the last item, turn and approval numbers, the mode, the
+    // approvals waiting and the rules allowing for this agent made (approval.ctx); and, of one
+    // this run made (`live`), whether a turn runs.
+    fn note { mut value: Link, event: Event, live: bool } -> ! {
+        match event {
+            session{ id } => { try set_bytes{ list = &value.session, bytes = id } }
+            session_lost => {
+                list::clear{ list = &value.session }
+                value.lost_note = true
+                value.noted = false
+            }
+            turn_started{ turn } => {
+                value.turn = @max(value.turn, turn)
+                if live {
+                    value.busy = true
+                    value.turn = turn
+                    value.asked = false
+                    value.lost_note = false
+                }
+            }
+            turn_ended{ turn } => {
+                value.turn = @max(value.turn, turn)
+                if live {
+                    value.busy = false
+                    value.asked = false
+                    value.stop = Stop::none
+                }
+            }
+            mode{ mode } => { approval::set_mode{ &value, mode } }
+            approval{ approval = id, kind, tool, patterns } => { try approval::add_pending{ &value, approval = id, kind, tool, patterns } }
+            approval_answered{ approval = id, answer, mode } => {
+                try approval::settle_pending{ &value, approval = id, answer }
+                if let m = mode { approval::set_mode{ &value, mode = m } }
+            }
+            text_delta{ item } => { value.item = @max(value.item, item) }
+            text{ item } => { value.item = @max(value.item, item) }
+            reasoning_delta{ item } => { value.item = @max(value.item, item) }
+            reasoning{ item } => { value.item = @max(value.item, item) }
+            tool_started{ item } => { value.item = @max(value.item, item) }
+            tool_output_delta{ item } => { value.item = @max(value.item, item) }
+            tool_ended{ item } => { value.item = @max(value.item, item) }
+            else => {}
+        }
+    }
+
+    // An event of the agent's log, from before this link: its numbers, session, mode and rules
+    // are kept as they were. Approvals it leaves waiting are cancelled as the run starts (no
+    // process waits for them).
+    fn replay { mut value: Link, event: Event } -> ! {
+        try note{ &value, event, live = false }
+    }
+
+    // The events that came since the last take, each a line of JSON (agents::Record), added to
+    // `into`.
+    fn take_events { mut value: Link, mut into: list::List(u8, heap::Heap) } -> ! {
+        let events = list::items{ list = value.events }
+        try list::reserve{ list = &into, extra = events.len }
+        for c in events { try list::push{ list = &into, item = c } }
+        list::clear{ list = &value.events }
+    }
+
+    fn get_status { value: Link } -> Status {
+        if value.ended { return Status::ended }
+        if value.approvals.len > 0 { return Status::needs_you }
+        if value.busy or value.asked or value.inbox.len > 0 or value.sent.len > 0 { return Status::working }
+        return Status::idle
+    }
+
+    // ---- what the app asks
+
+    // Your message: its `user_text` event, and it waits for the agent (a process starts for it,
+    // if none runs).
+    fn send { mut value: Link, text: []u8, time: u64 } -> ! {
+        try list::reserve{ list = &value.inbox, extra = 1 }
+        let copy = try copy_bytes{ heap = value.heap, bytes = text }
+        try record{ &value, time, event = Event::user_text{ text } }
+        try list::push{ list = &value.inbox, item = copy }
+    }
+
+    // Stops the running turn: its waiting approvals are answered no, then the agent is asked to
+    // stop (written once the turn runs, Codex's once its id is known); killed if the turn hasn't
+    // ended `stop_ns` after. Messages waiting stay, and none goes until the turn has ended.
+    fn stop { mut value: Link, mut fs: Fs, mut mem: Mem, time: u64 } -> ! {
+        if not value.busy or not value.process { return not_running }
+        if value.stop == Stop::none {
+            value.stop = Stop::asked
+            value.stop_turn = value.turn
+        }
+        try approval::cancel_all{ &value, &fs, &mem, time, write = true, cancel = Cancel::stop }
+    }
+
+    // Changes the agent's mode: its `mode` event, if it is another, and its approvals waiting
+    // that the mode doesn't ask for allowed (approval::allow_by_mode). Claude's process is asked
+    // for it at once; Codex's takes its policy from its next turn.
+    fn set_mode { mut value: Link, mut fs: Fs, mut mem: Mem, mode: Mode, time: u64 } -> ! {
+        if mode == Mode::unknown { return bad_mode }
+        if value.mode != mode { try record{ &value, time, event = Event::mode{ mode } } }
+        try approval::allow_by_mode{ &value, &fs, &mem, time }
+    }
+
+    // Your answer to approval `approval` (approval.ctx).
+    fn answer { mut value: Link, mut fs: Fs, mut mem: Mem, approval: u32, answer: Answer, message: ?[]u8, mode: ?Mode, time: u64 } -> ! {
+        try approval::answer{ &value, &fs, &mem, approval, answer, message, mode, time }
+    }
+
+    // Closes the agent: no process starts from now; a running turn is stopped (its approvals
+    // answered no), and the process is closed once no turn of its runs or was asked. Its run ends
+    // after.
+    fn close { mut value: Link, mut fs: Fs, mut mem: Mem, time: u64 } -> ! {
+        value.ending = true
+        if value.busy and value.process and value.stop == Stop::none {
+            value.stop = Stop::asked
+            value.stop_turn = value.turn
+        }
+        try approval::cancel_all{ &value, &fs, &mem, time, write = true, cancel = Cancel::closed }
+    }
+
+    // Kills the agent's process at once, with what it started, and closes the agent.
+    fn kill { mut value: Link } {
+        value.ending = true
+        value.kill = true
+    }
+
+    // ---- running
+
+    fn set_windows { mut value: Link, windows: bool } { value.windows = windows }
+
+    // Runs the agent until it is closed and no process runs, or the task is cancelled (the
+    // header). `wake` is called when events came.
+    fn run { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{} } -> ! {
+        let windows = proc::os{ &proc } == std::Os::windows
+        sync::with{ guarded = &shared, run = set_windows{ windows, _ } }
+        defer {
+            sync::with{ guarded = &shared, run = mark_ended{ _ } }
+            wake{}
+        }
+        // Approvals a replayed log left waiting: no process waits for them.
+        let begun = read_time{ &clock }
+        try sync::with{ guarded = &shared, run = cancel_replayed{ &fs, &mem, time = begun, _ } }
+        wake{}
+        while true {
+            let time = read_time{ &clock }
+            let go = try sync::when{ &threads, guarded = &shared, ready = has_work{ _ }, run = claim{ time, _ } }
+            wake{}
+            if not go { return }
+            let wait = try run_one{ &threads, &proc, &fs, &mem, &clock, &shared, wake }
+            wake{}
+            if wait > 0 { thread::sleep{ &threads, nanoseconds = wait } }
+        }
+    }
+
+    fn mark_ended { mut value: Link } {
+        value.ended = true
+        value.process = false
+    }
+
+    fn cancel_replayed { mut value: Link, mut fs: Fs, mut mem: Mem, time: u64 } -> ! {
+        try approval::cancel_all{ &value, &fs, &mem, time, write = false, cancel = Cancel::process_ended }
+    }
+
+    fn has_work { value: Link } -> bool {
+        return value.ending or value.inbox.len > 0
+    }
+
+    // A process is to start: its link as a new process has it. False where the agent is closed:
+    // your messages still waiting won't run, and an `error` says so.
+    fn claim { mut value: Link, time: u64 } -> !bool {
+        if value.ending {
+            if value.inbox.len > 0 {
+                let mut buf: [256]u8
+                let text = try write_fmt{ into = buf[..], text = @fmt("{} of your messages didn't run: the agent was closed", value.inbox.len) }
+                try record{ &value, time, event = Event::error{ text } }
+                free_texts{ heap = value.heap, list = &value.inbox }
+            }
+            return false
+        }
+        clear_link{ &value }
+        value.proc_mode = value.mode
+        value.mode_wanted = value.mode
+        // Claude takes messages as they come; Codex once its thread is open. Codex's opening
+        // requests wait for their answers.
+        value.open = value.kind != Kind::codex
+        if value.kind == Kind::codex {
+            let ids = codex::get_opening_ids{ resume = value.session.len > 0 }
+            for id in ids {
+                try list::push{ list = &value.requests, item = try copy_bytes{ heap = value.heap, bytes = id } }
+            }
+        }
+        return true
+    }
+
+    // A link as a process that hasn't started has it.
+    fn clear_link { mut value: Link } {
+        free_texts{ heap = value.heap, list = &value.outbox }
+        free_texts{ heap = value.heap, list = &value.requests }
+        free_texts{ heap = value.heap, list = &value.sent }
+        list::clear{ list = &value.codex_turn }
+        value.codex_turn_number = 0
+        value.open = false
+        value.asked = false
+        value.stop = Stop::none
+        value.stop_turn = 0
+        value.close = false
+        value.broken = false
+        value.closing = false
+        value.fed = false
+        value.exited = false
+        list::clear{ list = &value.mode_request }
+        value.mode_moved = false
+        value.lost = false
+        value.noted = false
+        value.writing = false
+        value.process = false
+    }
+
+    // What a process run came to: its exit code (null if it wasn't waited for), whether the run
+    // killed it, and the agent's last turn when it started.
+    struct Ran { code: ?i32 = null, killed: bool = false, start_turn: u32 = 0 }
+
+    // One process, until it ends: how long to wait before the next may start (0: no wait). A
+    // failure is an `error` event.
+    fn run_one { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{} } -> !u64 {
+        let mut ran = Ran{ .. }
+        let r = run_process{ &threads, &proc, &fs, &mem, &clock, &shared, wake, &ran }
+        if r is err{ error } and error is task::cancelled {
+            sync::with{ guarded = &shared, run = clear_link{ _ } }
+            return error
+        }
+        if r is err{ error } {
+            let mut buf: [1024]u8
+            let mut f = fixed::new{ buf = buf[..] }
+            let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+            utf8::push_fmt{ &b, text = @fmt("the agent failed: {}", error) } iferr {}
+            try emit_event{ &fs, &mem, &clock, &shared, event = Event::error{ text = utf8::view{ b }.bytes } }
+        }
+        let time = read_time{ &clock }
+        return try sync::with{ guarded = &shared, run = settle{ &fs, &mem, time, ran, failed = r is err, _ } }
+    }
+
+    // After a process (`ran`; `failed`: it failed to run), as the header says: a turn left open
+    // ends; messages it took that never started a turn, and an exit code other than 0, get an
+    // `error`; a run with no turn started while messages wait counts as a failed start. How long
+    // to wait before the next process: 0 for no wait. A process the run closed, or killed because
+    // its session was lost, isn't a failed start, and its exit code is its own.
+    fn settle { mut value: Link, mut fs: Fs, mut mem: Mem, time: u64, ran: Ran, failed: bool } -> !u64 {
+        // What waits for an answer goes with the process.
+        try approval::cancel_all{ &value, &fs, &mem, time, write = false, cancel = Cancel::process_ended }
+        let closed = value.closing or value.lost
+        let stopped = ran.killed or value.stop != Stop::none or value.ending
+        if value.busy {
+            if not stopped { try record{ &value, time, event = Event::error{ text = ENDED_IN_TURN } } }
+            let end = if stopped { TurnEnd::interrupted } else { TurnEnd::failed }
+            try record{ &value, time, event = Event::turn_ended{ turn = value.turn, end, usage = Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } } }
+        }
+        let lost = value.sent.len
+        let code = ran.code ifnull 0
+        let mut hb: [4200]u8
+        let hint: []u8 = if value.dir.len > 0 { write_fmt{ into = hb[..], text = @fmt("; see stderr.log in {}", value.dir) } iferr "" } else { "" }
+        if lost > 0 or (code != 0 and not ran.killed and not failed and not closed) {
+            let mut buf: [4600]u8
+            let text = if lost > 0 {
+                try write_fmt{ into = buf[..], text = @fmt("{} of your messages didn't run: the agent's process ended (exit code {}){}", lost, code, hint) }
+            } else {
+                try write_fmt{ into = buf[..], text = @fmt("the agent's process ended with exit code {}{}", code, hint) }
+            }
+            try record{ &value, time, event = Event::error{ text } }
+        }
+        if value.turn != ran.start_turn or closed {
+            value.failures = 0
+        } else if value.inbox.len > 0 or lost > 0 {
+            value.failures = value.failures + 1
+        }
+        let mut wait: u64 = 0
+        if value.inbox.len > 0 and value.failures >= RETRIES {
+            value.failures = 0
+            free_texts{ heap = value.heap, list = &value.inbox }
+            let mut buf: [4600]u8
+            let text = try write_fmt{ into = buf[..], text = @fmt("the agent ended before a turn started {} times in a row: your waiting messages are dropped{}", RETRIES, hint) }
+            try record{ &value, time, event = Event::error{ text } }
+        } else if value.inbox.len > 0 and value.failures > 0 {
+            wait = value.retry_ns << (value.failures - 1)
+        }
+        clear_link{ &value }
+        value.busy = false
+        if value.ending { return 0 }
+        return wait
+    }
+
+    // What a process starts from, copied out of the link into memory of its own, from std's heap
+    // (free_launch): the agent's program, its command line's arguments and its variables, where it
+    // works, its mode, model, effort, session and last numbers, its brief and folders, the zultree
+    // tools, and the agent's last turn when it started (`begun`). `closing` where it is to end
+    // before it starts.
+    struct Launch {
+        kind: Kind,
+        program: []mut []mut u8,
+        args: []mut []mut u8,
+        env: []mut []mut u8,
+        cwd: []mut u8,
+        model: []mut u8,
+        effort: []mut u8,
+        session: []mut u8,
+        mode: Mode,
+        item: u32,
+        turn: u32,
+        brief: []mut u8,
+        dir: []mut u8,
+        group_dir: []mut u8,
+        mcp_url: []mut u8,
+        mcp_token: []mut u8,
+        has_mcp: bool,
+        begun: u32,
+        closing: bool,
+    }
+
+    fn read_launch { mut value: Link, mut mem: Mem } -> !Launch {
+        let mut heap = heap::new{ &mem }
+        let program = try copy_texts{ &heap, texts = list::items{ list = value.program } }
+        let args = try copy_texts{ &heap, texts = list::items{ list = value.args } }
+        let env = try copy_texts{ &heap, texts = list::items{ list = value.env } }
+        let cwd = try copy_bytes{ heap = &heap, bytes = value.cwd }
+        let model = try copy_bytes{ heap = &heap, bytes = value.model }
+        let effort = try copy_bytes{ heap = &heap, bytes = value.effort }
+        let session = try copy_bytes{ heap = &heap, bytes = list::items{ list = value.session } }
+        let brief = try copy_bytes{ heap = &heap, bytes = value.brief }
+        let dir = try copy_bytes{ heap = &heap, bytes = value.dir }
+        let group_dir = try copy_bytes{ heap = &heap, bytes = value.group_dir }
+        let mcp_url = try copy_bytes{ heap = &heap, bytes = value.mcp_url }
+        let mcp_token = try copy_bytes{ heap = &heap, bytes = value.mcp_token }
+        let launch = Launch{
+            kind = value.kind, program, args, env, cwd, model, effort, session, mode = value.mode, item = value.item, turn = value.turn,
+            brief, dir, group_dir, mcp_url, mcp_token, has_mcp = value.has_mcp, begun = value.turn, closing = value.closing or value.ending,
+        }
+        // The process starts in the mode the launch says: what the link says it runs in is that
+        // one, taken under this lock, whatever changed since its claim.
+        value.proc_mode = value.mode
+        value.mode_wanted = value.mode
+        return launch
+    }
+
+    // Copies of `texts`, each and all from `heap`.
+    fn copy_texts { mut heap: heap::Heap, texts: [][]mut u8 } -> ![]mut []mut u8 {
+        let out = try alloc::make([]mut u8, heap::Heap){ realloc = heap::alloc, &heap, count = texts.len }
+        for t at i in texts { out[i] = try copy_bytes{ heap = &heap, bytes = t } }
+        return out
+    }
+
+    fn free_texts_of { heap: *mut heap::Heap, texts: []mut []mut u8 } {
+        for t in texts { free_bytes{ heap, bytes = t } }
+        _ = alloc::resize([]mut u8, heap::Heap){ realloc = heap::alloc, heap, mem = texts, count = 0 }
+    }
+
+    fn free_launch { heap: *mut heap::Heap, launch: Launch } {
+        free_texts_of{ heap, texts = launch.program }
+        free_texts_of{ heap, texts = launch.args }
+        free_texts_of{ heap, texts = launch.env }
+        let owned: [9][]mut u8 = [launch.cwd, launch.model, launch.effort, launch.session, launch.brief, launch.dir, launch.group_dir, launch.mcp_url, launch.mcp_token]
+        for b in owned { free_bytes{ heap, bytes = b } }
+    }
+
+    // codex::Opening of a launch: what Codex's thread is opened with.
+    fn get_opening { launch: Launch } -> codex::Opening from launch {
+        return codex::Opening{
+            cwd = launch.cwd, model = launch.model, mode = launch.mode, session = launch.session,
+            brief = if launch.brief.len > 0 { launch.brief } else { null },
+            mcp = if launch.has_mcp { Mcp{ url = launch.mcp_url, token = launch.mcp_token } } else { null },
+        }
+    }
+
+    // `dir`/`name`, written into `into`.
+    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 {
+        return try write_fmt{ into, text = @fmt("{}/{}", dir, name) }
+    }
+
+    // Opens dir/name to append.
+    fn open_in { mut fs: Fs, dir: []u8, name: []u8 } -> !fs::File {
+        let mut pb: [4200]u8
+        return try fs::open{ &fs, path = try join{ into = pb[..], dir, name }, mode = fs::Mode::append }
+    }
+
+    // Ends `child` at once, with its group, and waits for it: whether it was waited for. One whose
+    // kill fails and that hasn't ended, or whose wait fails (its task cancelled), is let go of
+    // (proc::release, which reaps it once it has ended), never waited for here: its group's record
+    // (groups.ctx) is then to be kept, for the next app to end.
+    fn end_child { mut proc: Proc, mut child: proc::Child } -> bool {
+        if proc::kill{ &proc, child } is err {
+            let ended = proc::wait_for{ &proc, &child, nanoseconds = 0 } iferr null
+            if ended != null { return true }
+            proc::release{ &proc, &child }
+            return false
+        }
+        if proc::wait{ &proc, &child } is err {
+            proc::release{ &proc, &child }
+            return false
+        }
+        return true
+    }
+
+    // What the watching task keeps: the Stop it times (its turn and when it kills), when it kills
+    // a process whose output has ended or that can't go on, or that was closed (0: no such time
+    // yet), since when the process has had nothing to do (0: it has work) and the agent's
+    // activity then (anything since starts the time again), whether its input is to be closed now
+    // (`close_input`, once) and whether it has killed the process.
+    struct Watch { stopping: bool = false, stop_turn: u32 = 0, kill_at: u64 = 0, end_at: u64 = 0, close_at: u64 = 0, idle_since: u64 = 0, activity: u64 = 0, close_input: bool = false, killed: bool = false }
+
+    // Starts the agent's process where it works and runs it, as the header says, until the
+    // process has ended and its output has been read. None starts where it is to end first.
+    fn run_process { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{}, mut ran: Ran } -> ! {
+        let mut h = heap::new{ &mem }
+        let launch = try sync::with{ guarded = &shared, run = read_launch{ &mem, _ } }
+        defer free_launch{ heap = &h, launch }
+        ran.start_turn = launch.begun
+        if launch.closing { return }
+        if launch.kind != Kind::claude and launch.kind != Kind::codex { return unknown_agent }
+        if launch.program.len == 0 { return no_program }
+        let dir: []u8 = launch.dir
+        let mut raw: ?fs::File = null
+        let mut err: ?fs::File = null
+        defer if let f = raw { _ = fs::close{ &fs, file = f } iferr {} }
+        defer if let f = err { _ = fs::close{ &fs, file = f } iferr {} }
+        if dir.len > 0 {
+            raw = try open_in{ &fs, dir, name = "raw.jsonl" }
+            err = try open_in{ &fs, dir, name = "stderr.log" }
+        }
+
+        // Claude's brief, in a file of the agent's folder its command line names (Codex's goes in
+        // its thread/start). A Claude without a brief has no such file: one an earlier process
+        // had goes.
+        let mut bb: [4200]u8
+        let mut brief_file: []u8 = ""
+        if launch.kind == Kind::claude {
+            if launch.brief.len > 0 {
+                if dir.len == 0 { return no_folder }
+                let path = try join{ into = bb[..], dir, name = "brief.md" }
+                _ = try fs::write_all{ &fs, path, bytes = launch.brief }
+                brief_file = path
+            } else if dir.len > 0 {
+                let path = try join{ into = bb[..], dir, name = "brief.md" }
+                fs::remove{ &fs, path } iferr err{ error } { if not (error is fs::not_found) { return error } }
+            }
+        }
+
+        let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &argv }
+        for a in launch.program { try list::push{ list = &argv, item = a } }
+        // Claude's zultree tools, on its command line (Codex's go in its thread/start).
+        let mut config = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ writer = &config }
+        if launch.kind == Kind::claude and launch.has_mcp { try claude::write_mcp_config{ writer = &config, mcp = Mcp{ url = launch.mcp_url, token = launch.mcp_token } } }
+        if launch.kind == Kind::codex {
+            try codex::push_args{ &argv }
+        } else {
+            try claude::push_args{ &argv, mode = launch.mode, model = launch.model, effort = launch.effort, session = launch.session, mcp = json::view{ writer = config }, brief = brief_file }
+        }
+        for a in launch.args { try list::push{ list = &argv, item = a } }
+        let mut env = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &env }
+        for v in launch.env { try list::push{ list = &env, item = v } }
+        // Claude's token for the zultree tools, in its environment, never on its command line
+        // (which other users can read on some systems): its --mcp-config names the variable.
+        let mut tb: [4200]u8
+        if launch.kind == Kind::claude and launch.has_mcp {
+            try list::push{ list = &env, item = try write_fmt{ into = tb[..], text = @fmt("{}={}", claude::TOKEN_VAR, launch.mcp_token) } }
+        }
+        let stderr = if let f = err { proc::Stdio::file{ file = f } } else { proc::Stdio::ignore }
+        let options = proc::Options{ env = list::items{ list = env }, dir = launch.cwd, stdin = proc::Stdio::pipe, stdout = proc::Stdio::pipe, stderr, group = true, die_with_parent = true, .. }
+        // Its group can be recorded, or it doesn't start.
+        try groups::check{ &fs, dir = launch.group_dir, name = "agent" }
+        let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options }
+        // Its group, in the groups' folder until it has been waited for (groups.ctx). One that
+        // can't be recorded now (the folder changed since its check) is ended at once, and the
+        // start fails.
+        let mut gb: [groups::PATH_MOST]u8
+        let recorded = groups::record{ &proc, &fs, dir = launch.group_dir, child, into = gb[..] } iferr err{ error } {
+            _ = end_child{ &proc, &child }
+            return error
+        }
+        // The record goes once the process has been waited for, and only then: one killed and
+        // not waited for (its task cancelled) is left to the next app.
+        let mut reaped = false
+        defer if reaped { groups::forget{ &fs, path = recorded } }
+        // The pipes are this task's, closed once the tasks that use them have ended (the tasks,
+        // declared after, end first): never by the wait that releases the child while they read.
+        let mut input = child.stdin
+        let mut output = child.stdout
+        child.stdin = null
+        child.stdout = null
+        defer proc::close{ &proc, pipe = &input }
+        defer proc::close{ &proc, pipe = &output }
+        let stdin = input ifnull { @panic("agents::run_process: no pipe to the agent's input") }
+        let stdout = output ifnull { @panic("agents::run_process: no pipe from the agent's output") }
+        sync::with{ guarded = &shared, run = mark_process{ _ } }
+
+        let mut reader: task::Task(!)
+        let mut writer: task::Task(!)
+        // Claude's model is its own only where nothing on its command line names one.
+        let own_model = not claude::names_model{ args = list::items{ list = argv } }
+        let opening = get_opening{ launch }
+        let started = task::start_concurrent{ &threads, task = &reader, run = read_output{ &proc, &fs, &mem, &clock, &shared, wake, stdout, raw, kind = launch.kind, opening, item = launch.item, turn = launch.turn, own_model, _ } }
+        let fed = task::start_concurrent{ &threads, task = &writer, run = feed{ &threads, &proc, &mem, &shared, kind = launch.kind, opening, stdin, _ } }
+        let mut watch = Watch{ .. }
+        if started is err or fed is err {
+            _ = proc::kill{ &proc, child } iferr {}
+            watch.killed = true
+        }
+        while true {
+            let code = proc::wait_for{ &proc, &child, nanoseconds = WATCH_NS } iferr err{ error } {
+                reaped = end_child{ &proc, &child }
+                return error
+            }
+            if let c = code {
+                ran.code = c
+                reaped = true
+                break
+            }
+            sync::with{ guarded = &shared, run = watch_process{ &proc, &clock, child, input_open = input != null, &watch, _ } }
+            // A closed process's input, once its writing task has ended: Claude and Codex end at
+            // its end.
+            if watch.close_input {
+                watch.close_input = false
+                proc::close{ &proc, pipe = &input }
+            }
+        }
+        ran.killed = watch.killed
+        // The process has ended, and what it started with it: its output ends; its input is
+        // written no more.
+        _ = task::cancel{ &threads, task = &writer }
+        let read = task::wait{ &threads, task = &reader }
+        if started is err{ error } { return error }
+        if fed is err{ error } { return error }
+        if read is err{ error } { return error }
+    }
+
+    fn mark_process { mut value: Link } { value.process = true }
+
+    // A look at the running process, as the header says: closes it when it has had nothing to do
+    // for `idle_ns` (anything that happened to the agent meanwhile starts the time again), or when
+    // the agent is closed and no turn of its runs or was asked (a running turn is asked to stop);
+    // and kills it when a Stop's turn is still running at its time, when it ought to end and
+    // hasn't, or when it is killed. Decided under the link's lock, the time read under it too, so
+    // a Stop's time starts no earlier than the Stop.
+    fn watch_process { mut value: Link, mut proc: Proc, mut clock: Clock, child: proc::Child, input_open: bool, mut watch: Watch } {
+        let now = clock::read_monotonic{ &clock }
+        let stop_ns = value.stop_ns
+        if value.ending and not value.closing {
+            if value.busy and value.stop == Stop::none {
+                value.stop = Stop::asked
+                value.stop_turn = value.turn
+            }
+            if not value.busy and not value.asked { value.closing = true }
+        }
+        let idle = is_idle{ value }
+        if value.closing or not idle or value.activity != watch.activity {
+            watch.idle_since = 0
+            watch.activity = value.activity
+        } else if watch.idle_since == 0 {
+            watch.idle_since = now
+        } else if now - watch.idle_since >= value.idle_ns {
+            value.closing = true
+        }
+        if value.closing and watch.close_at == 0 { watch.close_at = now + stop_ns }
+        if value.closing and value.fed and input_open { watch.close_input = true }
+        if not watch.stopping and value.stop != Stop::none and value.busy and value.turn == value.stop_turn {
+            watch.stopping = true
+            watch.stop_turn = value.turn
+            watch.kill_at = now + stop_ns
+        }
+        if watch.stopping and (not value.busy or value.turn != watch.stop_turn) { watch.stopping = false }
+        if watch.end_at == 0 and (value.exited or value.close or value.broken) {
+            watch.end_at = if value.exited { now + stop_ns } else { now }
+        }
+        let due = (watch.stopping and now >= watch.kill_at) or (watch.end_at != 0 and now >= watch.end_at) or (watch.close_at != 0 and now >= watch.close_at) or value.kill
+        if due and not watch.killed {
+            _ = proc::kill{ &proc, child } iferr {}
+            watch.killed = true
+        }
+    }
+
+    // Whether the process has nothing to do: no turn runs or was asked, no approval waits, nothing
+    // for its input, no stop, no message it took whose turn hasn't started, none waiting; and it
+    // took its opening (Codex's thread is open).
+    fn is_idle { value: Link } -> bool {
+        if value.busy or value.asked or value.writing or value.sent.len > 0 or value.approvals.len > 0 or value.inbox.len > 0 { return false }
+        if not value.open or value.stop != Stop::none { return false }
+        return value.outbox.len == 0 and value.requests.len == 0 and value.mode_request.len == 0 and not value.mode_moved
+    }
+
+    // ---- writing
+
+    // What the writing task does next: nothing yet, end (the agent's output has ended, or it is
+    // to end), write a line the agent's output asked for, write the agent's stop, ask Claude for
+    // the agent's mode (as soon as it changes), or write your message.
+    enum Next: u8 { nothing, quit, outbox, stop, mode, message }
+
+    // Writes what opens the agent, then its lines as `next_of` says, until its output ends or it
+    // is to end. If the input can't be written, the link says so, and the process is ended. Then
+    // the link says the input is no longer written (`fed`): a closed process's input can be
+    // closed.
+    fn feed { mut threads: Threads, mut proc: Proc, mut mem: Mem, mut shared: sync::Guarded(Link), kind: Kind, opening: codex::Opening, stdin: proc::Pipe } -> ! {
+        let r = write_input{ &threads, &proc, &mem, &shared, kind, opening, stdin }
+        if r is err{ error } {
+            if error is task::cancelled { return error }
+        }
+        sync::with{ guarded = &shared, run = mark_fed{ broken = r is err, _ } }
+    }
+
+    fn mark_fed { mut value: Link, broken: bool } {
+        if broken { value.broken = true }
+        value.fed = true
+    }
+
+    fn write_input { mut threads: Threads, mut proc: Proc, mut mem: Mem, mut shared: sync::Guarded(Link), kind: Kind, opening: codex::Opening, stdin: proc::Pipe } -> ! {
+        let mut h = heap::new{ &mem }
+        if kind == Kind::codex {
+            let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+            defer json::free{ &writer }
+            try codex::write_opening{ &writer, opening }
+            _ = try proc::write{ &proc, pipe = stdin, bytes = json::view{ writer } }
+        }
+        let mut count: u32 = 0
+        while true {
+            let taken = try sync::when{ &threads, guarded = &shared, ready = has_next{ _ }, run = take_next{ &mem, &count, _ } }
+            defer free_bytes{ heap = &h, bytes = taken.line }
+            if taken.next == Next::quit { return }
+            _ = try proc::write{ &proc, pipe = stdin, bytes = taken.line }
+            sync::with{ guarded = &shared, run = mark_written{ _ } }
+        }
+    }
+
+    // A line taken for the agent's input is written: it counts as work until then.
+    fn mark_written { mut value: Link } {
+        value.writing = false
+        value.activity = value.activity +% 1
+    }
+
+    // What the writing task does next. A stop is written once the turn it was asked for runs and,
+    // for Codex, Codex's id of that turn is known. Once the agent is closed, no message goes.
+    fn next_of { value: Link } -> Next {
+        if value.exited or value.close or value.broken or value.closing { return Next::quit }
+        if value.outbox.len > 0 { return Next::outbox }
+        if value.stop == Stop::asked and value.busy and value.turn == value.stop_turn {
+            if value.kind != Kind::codex or (value.codex_turn.len > 0 and value.codex_turn_number == value.turn) { return Next::stop }
+        }
+        if value.ending { return Next::nothing }
+        if needs_mode{ value } { return Next::mode }
+        if value.inbox.len > 0 and takes_message{ value } { return Next::message }
+        return Next::nothing
+    }
+
+    // Whether the agent takes your next message now (the header): never while a Stop of the
+    // running turn waits (the message stays the inbox's until that turn has ended, killed or
+    // not). Claude whenever it runs (it runs them in order, a turn each) but while its mode is to
+    // change (it is asked first); Codex once its thread is open and no turn runs or was asked.
+    fn takes_message { value: Link } -> bool {
+        if not value.open or value.stop != Stop::none { return false }
+        if value.kind != Kind::codex {
+            return value.proc_mode == value.mode and not value.mode_moved and value.mode_request.len == 0
+        }
+        return not value.busy and not value.asked
+    }
+
+    // Whether Claude is to be asked for the agent's mode now: its process's isn't the agent's, or
+    // Claude may have changed its own (`mode_moved`: a plan allowed), and none was asked whose
+    // answer waits; in a turn too, which goes on in it. Not while a Stop waits.
+    fn needs_mode { value: Link } -> bool {
+        if value.kind == Kind::codex or not value.open or value.stop != Stop::none { return false }
+        return (value.proc_mode != value.mode or value.mode_moved) and value.mode_request.len == 0
+    }
+
+    fn has_next { value: Link } -> bool {
+        return next_of{ value } != Next::nothing
+    }
+
+    // What the writing task writes next: its line, from `heap` (the caller frees it).
+    struct Taken { next: Next, line: []mut u8 }
+
+    // What next_of says, taken: its line written (it is `writing` until it is), `count` counting
+    // the requests to the agent, whose ids wait for their answers.
+    fn take_next { mut value: Link, mut mem: Mem, mut count: u32 } -> !Taken {
+        let mut h = heap::new{ &mem }
+        let heap = &h
+        let next = next_of{ value }
+        if next != Next::quit and next != Next::nothing {
+            value.writing = true
+            value.activity = value.activity +% 1
+        }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap }
+        defer json::free{ &writer }
+        let codex = value.kind == Kind::codex
+        let mut ib: [40]u8
+        match next {
+            outbox => {
+                let text = take_first{ list = &value.outbox }
+                let line = try copy_bytes{ heap, bytes = text }
+                free_bytes{ heap = value.heap, bytes = text }
+                return Taken{ next, line }
+            }
+            stop => {
+                count = count +% 1
+                if codex {
+                    let id = try codex::write_id{ into = ib[..], method = "turn/interrupt", n = count }
+                    try codex::write_stop{ &writer, thread = list::items{ list = value.session }, turn = list::items{ list = value.codex_turn }, id }
+                    try list::push{ list = &value.requests, item = try copy_bytes{ heap = value.heap, bytes = id } }
+                } else {
+                    try claude::write_stop{ &writer, n = count }
+                }
+                value.stop = Stop::sent
+            }
+            mode => {
+                // Your next message waits for Claude's answer (take_control).
+                count = count +% 1
+                let id = try claude::write_request_id{ into = ib[..], prefix = "mode-", n = count }
+                try claude::write_mode{ &writer, mode = value.mode, id }
+                try set_bytes{ list = &value.mode_request, bytes = id }
+                value.mode_wanted = value.mode
+                value.mode_moved = false
+            }
+            message => {
+                let first: []u8 = list::items{ list = value.inbox }[0]
+                // After a session that couldn't be resumed, the process's first message starts
+                // with a note of it, until a turn starts.
+                let lost: []u8 = if value.lost_note and not value.noted { LOST_NOTE } else { "" }
+                if lost.len > 0 { value.noted = true }
+                let mut said = list::new(u8){ realloc = heap::alloc, heap }
+                defer list::free{ list = &said }
+                try list::reserve{ list = &said, extra = lost.len + first.len }
+                for c in lost { try list::push{ list = &said, item = c } }
+                for c in first { try list::push{ list = &said, item = c } }
+                let text: []u8 = list::items{ list = said }
+                count = count +% 1
+                if codex {
+                    let id = try codex::write_id{ into = ib[..], method = "turn/start", n = count }
+                    try codex::write_user_text{ &writer, thread = list::items{ list = value.session }, text, id, mode = value.mode, model = value.model, effort = value.effort }
+                    try list::push{ list = &value.requests, item = try copy_bytes{ heap = value.heap, bytes = id } }
+                } else {
+                    try claude::write_user_text{ &writer, text }
+                }
+                value.asked = true
+                // Kept until its turn starts (record_event).
+                try list::reserve{ list = &value.sent, extra = 1 }
+                try list::push{ list = &value.sent, item = take_first{ list = &value.inbox } }
+            }
+            else => {}
+        }
+        return Taken{ next, line = try copy_bytes{ heap, bytes = json::view{ writer } } }
+    }
+
+    // ---- reading
+
+    // Reads the agent's output until it ends, a line at a time, then tells the other tasks.
+    fn read_output { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{}, stdout: proc::Pipe, raw: ?fs::File, kind: Kind, opening: codex::Opening, item: u32, turn: u32, own_model: bool } -> ! {
+        let r = read_all{ &proc, &fs, &mem, &clock, &shared, wake, stdout, raw, kind, opening, item, turn, own_model }
+        sync::with{ guarded = &shared, run = mark_exited{ _ } }
+        wake{}
+        return r
+    }
+
+    fn mark_exited { mut value: Link } { value.exited = true }
+
+    // Whether the agent's turn is being stopped: a Stop, or the agent closed.
+    fn is_stopping { value: Link } -> bool {
+        return value.stop != Stop::none or value.ending
+    }
+
+    // Reads the agent's output a line at a time until it ends, then ends what is still open.
+    // Both conversions' states are made; the one of the agent's program is used. `own_model`:
+    // Claude's command line names no model.
+    fn read_all { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{}, stdout: proc::Pipe, raw: ?fs::File, kind: Kind, opening: codex::Opening, item: u32, turn: u32, own_model: bool } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut claude = claude::new_state{ heap = &h, item, turn }
+        claude.own_model = own_model
+        defer claude::free_state{ state = &claude }
+        try claude::set_session{ state = &claude, id = opening.session }
+        let mut codex = try codex::new_state{ heap = &h, opening, item, turn }
+        defer codex::free_state{ state = &codex }
+        let mut telling = new_telling{ heap = &h }
+        defer free_telling{ &telling }
+        let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        let mut pending = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &pending }
+        let mut chunk: [CHUNK]u8
+        while true {
+            let got = try proc::read{ &proc, pipe = stdout, into = chunk[..] }
+            if got == 0 { break }
+            let mut from: usize = 0
+            for c at i in chunk[..got] {
+                if c != '\n' { continue }
+                for b in chunk[from..i] { try list::push{ list = &pending, item = b } }
+                try take_line{ &fs, &mem, &clock, &shared, raw, kind, &claude, &codex, &scratch, &telling, line = list::items{ list = pending } }
+                list::clear{ list = &pending }
+                from = i + 1
+            }
+            for b in chunk[from..got] { try list::push{ list = &pending, item = b } }
+            wake{}
+        }
+        if pending.len > 0 { try take_line{ &fs, &mem, &clock, &shared, raw, kind, &claude, &codex, &scratch, &telling, line = list::items{ list = pending } } }
+        // The output has ended, which the writing task learns before the turn still open ends
+        // (and a Stop with it): it gives the ended process no message. Then the turn ends.
+        sync::with{ guarded = &shared, run = mark_exited{ _ } }
+        let stopped = sync::with{ guarded = &shared, run = is_stopping{ _ } }
+        let end = if stopped { TurnEnd::interrupted } else { TurnEnd::failed }
+        let why: ?[]u8 = if stopped { null } else { ENDED_IN_TURN }
+        if kind == Kind::codex {
+            try codex::finish{ state = &codex, end, why, emit = emit_event{ &fs, &mem, &clock, &shared, _ } }
+        } else {
+            try claude::finish{ state = &claude, end, why, emit = emit_event{ &fs, &mem, &clock, &shared, _ } }
+        }
+    }
+
+    // The agent's last item and turn numbers.
+    struct Numbers { item: u32, turn: u32 }
+
+    fn read_numbers { value: Link } -> Numbers { return Numbers{ item = value.item, turn = value.turn } }
+
+    // One line of the agent's output, without its line feed: kept in raw.jsonl, then recorded as
+    // the events it stands for. The conversion numbers items and turns on from the agent's last.
+    // Codex's conversion is given the ids of the requests whose answers haven't come.
+    fn take_line { mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), raw: ?fs::File, kind: Kind, mut claude: claude::State, mut codex: codex::State, mut scratch: arena::Arena, mut telling: Telling, line: []u8 } -> ! {
+        let mut text = line
+        if text.len > 0 and text[text.len - 1] == '\r' { text = text[..text.len - 1] }
+        if text.len == 0 { return }
+        if let f = raw {
+            _ = try fs::write{ &fs, file = f, bytes = text }
+            _ = try fs::write{ &fs, file = f, bytes = "\n" }
+        }
+        arena::reset{ heap = &scratch }
+        list::clear{ list = &telling.told }
+        list::clear{ list = &telling.text }
+        let numbers = sync::with{ guarded = &shared, run = read_numbers{ _ } }
+        if kind == Kind::codex {
+            codex.item = @max(codex.item, numbers.item)
+            codex.turn = @max(codex.turn, numbers.turn)
+            let mut h = heap::new{ &mem }
+            let joined = try sync::with{ guarded = &shared, run = join_requests{ &mem, _ } }
+            defer free_bytes{ heap = &h, bytes = joined }
+            let requests = try split_lines{ text = joined, &scratch }
+            try codex::convert{ state = &codex, line = text, requests, &scratch, emit = emit_event{ &fs, &mem, &clock, &shared, _ }, tell = keep_said{ &telling, _ } }
+        } else {
+            claude.item = @max(claude.item, numbers.item)
+            claude.turn = @max(claude.turn, numbers.turn)
+            try claude::convert{ state = &claude, line = text, &scratch, emit = emit_event{ &fs, &mem, &clock, &shared, _ }, tell = keep_said{ &telling, _ } }
+        }
+        if telling.told.len > 0 {
+            let time = read_time{ &clock }
+            try sync::with{ guarded = &shared, run = apply_told{ &fs, &mem, &scratch, time, telling, _ } }
+        }
+    }
+
+    // The ids of the agent's requests whose answers haven't come, each ending with a line feed,
+    // from `heap`, which the caller frees.
+    fn join_requests { value: Link, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+        for m in list::items{ list = value.requests } {
+            for c in m { try list::push{ list = &out, item = c } }
+            try list::push{ list = &out, item = '\n' }
+        }
+        return try list::take{ list = &out }
+    }
+
+    // The lines of `text`, each ending with a line feed, without it.
+    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 from scratch and text {
+        let mut out = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            try list::push{ list = &out, item = text[from..i] }
+            from = i + 1
+        }
+        return try list::take{ list = &out }
+    }
+
+    // The wall clock's milliseconds since 1970; 0 for a clock set before it.
+    fn read_time { mut clock: Clock } -> u64 {
+        let ns = clock::read_wall{ &clock }
+        if ns < 0 { return 0 }
+        return @as(u64, ns / 1000000)
+    }
+
+    // Records an event from the agent, at the time it is recorded.
+    fn emit_event { mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), event: Event } -> ! {
+        let time = read_time{ &clock }
+        try sync::with{ guarded = &shared, run = record_event{ &fs, &mem, time, event, _ } }
+    }
+
+    // A turn that ends cancels the approvals still waiting first: nobody can answer them now. A
+    // turn that starts is your oldest message's that the agent has: it is let go of.
+    fn record_event { mut value: Link, mut fs: Fs, mut mem: Mem, time: u64, event: Event } -> ! {
+        if event is turn_ended { try approval::cancel_all{ &value, &fs, &mem, time, write = false, cancel = Cancel::turn_ended } }
+        try record{ &value, time, event }
+        if not (event is turn_started) { return }
+        if value.sent.len == 0 { return }
+        free_bytes{ heap = value.heap, bytes = take_first{ list = &value.sent } }
+    }
+
+    // What a line's conversion told, kept until it is put in the link (apply_told): each Said's
+    // kind, its bytes in `text` from `from` to `to` (a line, an id, the models' JSON, Claude's
+    // default model, or an approval as approval::Ask's JSON), a second piece from `key_from` to
+    // `key_to`, and a turn's number.
+    enum Saying: u8 { write, open, close, turn, answered, models, default_model, approval, control, withdrawn, lost }
+    struct Told { saying: Saying, from: usize, to: usize, key_from: usize = 0, key_to: usize = 0, number: u32 = 0 }
+    struct Telling { heap: *mut heap::Heap, told: list::List(Told, heap::Heap), text: list::List(u8, heap::Heap) }
+
+    fn new_telling { heap: *mut heap::Heap } -> Telling {
+        return Telling{ heap, told = list::new(Told){ realloc = heap::alloc, heap }, text = list::new(u8){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_telling { mut telling: Telling } {
+        list::free{ list = &telling.told }
+        list::free{ list = &telling.text }
+    }
+
+    fn keep_said { mut telling: Telling, said: Said } -> error(alloc::out_of_memory, json::not_finite, json::too_deep)! {
+        let from = telling.text.len
+        let mut told = Told{ saying = Saying::open, from, to = from, .. }
+        match said {
+            write{ line, request } => {
+                try add_bytes{ &telling, bytes = line }
+                let to = telling.text.len
+                told = Told{ saying = Saying::write, from, to, key_from = to, key_to = to, .. }
+                if let id = request {
+                    try add_bytes{ &telling, bytes = id }
+                    told.key_to = telling.text.len
+                }
+            }
+            open => {}
+            close => { told.saying = Saying::close }
+            lost{ session, why } => {
+                try add_bytes{ &telling, bytes = session }
+                let to = telling.text.len
+                try add_bytes{ &telling, bytes = why }
+                told = Told{ saying = Saying::lost, from, to, key_from = to, key_to = telling.text.len, .. }
+            }
+            turn{ id, number } => {
+                try add_bytes{ &telling, bytes = id }
+                told = Told{ saying = Saying::turn, from, to = telling.text.len, number, .. }
+            }
+            answered{ id } => {
+                try add_bytes{ &telling, bytes = id }
+                told = Told{ saying = Saying::answered, from, to = telling.text.len, .. }
+            }
+            models{ models } => {
+                let mut writer = json::new_writer{ realloc = heap::alloc, heap = telling.heap }
+                defer json::free{ &writer }
+                try codex::write_models{ &writer, models }
+                try add_bytes{ &telling, bytes = json::view{ writer } }
+                told = Told{ saying = Saying::models, from, to = telling.text.len, .. }
+            }
+            default_model{ model } => {
+                try add_bytes{ &telling, bytes = model }
+                told = Told{ saying = Saying::default_model, from, to = telling.text.len, .. }
+            }
+            approval{ ask } => {
+                let mut writer = json::new_writer{ realloc = heap::alloc, heap = telling.heap }
+                defer json::free{ &writer }
+                try approval::write_ask{ &writer, value = ask }
+                try add_bytes{ &telling, bytes = json::view{ writer } }
+                told = Told{ saying = Saying::approval, from, to = telling.text.len, .. }
+            }
+            control{ id, error } => {
+                try add_bytes{ &telling, bytes = id }
+                let to = telling.text.len
+                told = Told{ saying = Saying::control, from, to, key_from = to, key_to = to, .. }
+                if let e = error {
+                    try add_bytes{ &telling, bytes = e }
+                    told.key_to = telling.text.len
+                    told.number = 1
+                }
+            }
+            withdrawn{ request } => {
+                try add_bytes{ &telling, bytes = request }
+                told = Told{ saying = Saying::withdrawn, from, to = telling.text.len, .. }
+            }
+        }
+        try list::push{ list = &telling.told, item = told }
+    }
+
+    fn add_bytes { mut telling: Telling, bytes: []u8 } -> error(alloc::out_of_memory)! {
+        try list::reserve{ list = &telling.text, extra = bytes.len }
+        for c in bytes { try list::push{ list = &telling.text, item = c } }
+    }
+
+    // Claude's answer to the run's request `id`: the mode asked for, taken (the process's mode
+    // now) or refused (an `error`, and the process ends, to start again in the agent's mode); any
+    // other request refused, an `error` that says why.
+    fn take_control { mut value: Link, time: u64, id: []u8, refused: bool, why: []u8 } -> ! {
+        let asked = value.mode_request.len > 0 and list::items{ list = value.mode_request } == id
+        if asked {
+            list::clear{ list = &value.mode_request }
+            if not refused {
+                value.proc_mode = value.mode_wanted
+                return
+            }
+            value.close = true
+        }
+        if not refused { return }
+        let mut buf: [1024]u8
+        let mut f = fixed::new{ buf = buf[..] }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
+        if asked {
+            utf8::push_fmt{ &b, text = @fmt("Claude refused to change its mode ({}): it starts again in it", why) } iferr {}
+        } else {
+            utf8::push_fmt{ &b, text = @fmt("Claude refused a request of the run's: {}", why) } iferr {}
+        }
+        try record{ &value, time, event = Event::error{ text = utf8::view{ b }.bytes } }
+    }
+
+    // What a line's conversion told, in the link (an approval recorded at `time`, read back into
+    // `scratch`).
+    fn apply_told { mut value: Link, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, time: u64, telling: Telling } -> ! {
+        let text = list::items{ list = telling.text }
+        for told in list::items{ list = telling.told } {
+            let bytes = text[told.from..told.to]
+            match told.saying {
+                models => {
+                    try set_bytes{ list = &value.models, bytes }
+                    value.models_version = value.models_version + 1
+                }
+                default_model => { try set_bytes{ list = &value.default_model, bytes } }
+                write => {
+                    try push_line{ &value, line = bytes }
+                    if told.key_to > told.key_from {
+                        try list::push{ list = &value.requests, item = try copy_bytes{ heap = value.heap, bytes = text[told.key_from..told.key_to] } }
+                    }
+                }
+                open => { value.open = true }
+                close => { value.close = true }
+                lost => {
+                    // In one hold of the lock, so the writing task gives the process no message
+                    // meanwhile: the `session_lost` event, then your messages it has, oldest
+                    // first, go back before those waiting; the process ends, and the next starts
+                    // a new session.
+                    try record{ &value, time, event = Event::session_lost{ session = bytes, why = text[told.key_from..told.key_to] } }
+                    try list::reserve{ list = &value.sent, extra = value.inbox.len }
+                    for m in list::items{ list = value.inbox } { try list::push{ list = &value.sent, item = m } }
+                    list::clear{ list = &value.inbox }
+                    try list::reserve{ list = &value.inbox, extra = value.sent.len }
+                    for m in list::items{ list = value.sent } { try list::push{ list = &value.inbox, item = m } }
+                    list::clear{ list = &value.sent }
+                    value.asked = false
+                    value.lost = true
+                    value.close = true
+                }
+                turn => {
+                    try set_bytes{ list = &value.codex_turn, bytes }
+                    value.codex_turn_number = told.number
+                }
+                withdrawn => { try approval::withdraw{ &value, &fs, &mem, time, request = bytes } }
+                control => { try take_control{ &value, time, id = bytes, refused = told.number == 1, why = text[told.key_from..told.key_to] } }
+                approval => {
+                    let mut reader = json::Reader{ input = bytes, .. }
+                    // keep_said wrote it: only memory can run out.
+                    let ask = approval::read_ask{ &reader, heap = &scratch, realloc = arena::alloc } iferr { return alloc::out_of_memory }
+                    try approval::take_ask{ &value, &fs, &mem, time, ask, &scratch }
+                }
+                answered => {
+                    let items = list::items{ list = value.requests }
+                    for m at i in items {
+                        if m != bytes { continue }
+                        let gone = m
+                        for k in i + 1..items.len { items[k - 1] = items[k] }
+                        _ = list::pop{ list = &value.requests }
+                        free_bytes{ heap = value.heap, bytes = gone }
+                        break
+                    }
+                }
+            }
+        }
+    }
+}

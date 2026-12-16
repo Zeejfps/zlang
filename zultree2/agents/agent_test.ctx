@@ -1,0 +1,911 @@
+// Agents through real processes: fakeagent (zultree/fakeagent) replaying a recorded session
+// (zultree/fixtures, and short ones here) as Claude or Codex. Each agent works in a folder made
+// beside this file, which the test removes with what it wrote there. Copied from zultree's server,
+// for one agent: a turn, Claude's own model, a Codex session and its resume, a Stop and a kill,
+// failed starts, a lost session, an idle process closed and resumed, a close, and what the agent
+// is given (its brief and the zultree tools).
+
+use std::{Clock, Fs, Io, Mem, Proc, Test, Threads, alloc, clock, fs, heap, io, json, list, mem, slice, sync, task, test, thread, utf8}
+
+namespace agent_tests {
+    const SECOND: u64 = 1000000000
+
+    // fakeagent's `echo`: what the run wrote to the agent goes to its stderr.log.
+    const ECHO: []u8 = "{\"dir\": \"meta\", \"line\": \"{\\\"echo\\\": 1}\"}\n"
+
+    fn contains { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return true } }
+        return false
+    }
+
+    // Where `part` is in `text` first (text.len if it isn't).
+    fn find { text: []u8, part: []u8 } -> usize {
+        if part.len > text.len { return text.len }
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return i } }
+        return text.len
+    }
+
+    // How many times `part` is in `text`.
+    fn count { text: []u8, part: []u8 } -> usize {
+        if part.len > text.len or part.len == 0 { return 0 }
+        let mut n: usize = 0
+        for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { n = n + 1 } }
+        return n
+    }
+
+    // What follows `part`'s first place in `text`; empty if it isn't there.
+    fn text_after { text: []u8, part: []u8 } -> []u8 from text {
+        return text[@min(text.len, find{ text, part } + part.len)..]
+    }
+
+    fn path_in { mut t: Test, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        return utf8::view{ b }.bytes
+    }
+
+    // fixtures/NAME's path.
+    fn fixture { mut t: Test, mut b: utf8::Builder(heap::Heap), name: []u8 } -> ![]u8 {
+        try utf8::push_fmt{ &b, text = @fmt("{}/../../zultree/fixtures/{}", test::dir{ &t }, name) }
+        return utf8::view{ b }.bytes
+    }
+
+    // Removes the folder `dir` and what is in it, a link as a link.
+    fn remove_tree { mut fs: Fs, mut mem: Mem, dir: []u8 } {
+        let mut h = heap::new{ &mem }
+        let entries = fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::free_entries{ heap = &h, realloc = heap::alloc, entries }
+        for e in entries {
+            let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+            utf8::push_fmt{ &b, text = @fmt("{}/{}", dir, e.name) } iferr { continue }
+            let path = utf8::view{ b }.bytes
+            match e.kind {
+                directory => { remove_tree{ &fs, &mem, dir = path } }
+                link => { fs::remove_dir{ &fs, path } iferr { _ = fs::remove{ &fs, path } iferr {} } }
+                else => { _ = fs::remove{ &fs, path } iferr {} }
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    fn no_wake {} {}
+
+
+    fn nothing { mut value: agents::Link } -> ! {}
+
+    // A test's agent: the folder it works in (fresh, `NAME` beside this file), and its recording
+    // (`NAME.jsonl` beside it): `recording`, or fixtures/`fixture` where that is empty, after
+    // fakeagent's echo where `echo`. `@DIR@` in a recording is the folder, `/` between its parts.
+    struct Fake { dir: []u8, file: []u8 }
+
+    fn make_fake { mut t: Test, mut fs: Fs, mut mem: Mem, mut db: utf8::Builder(heap::Heap), mut fb: utf8::Builder(heap::Heap), name: []u8, recording: []u8, fixture: []u8, echo: bool } -> !Fake from db and fb {
+        let mut h = heap::new{ &mem }
+        let dir = try path_in{ &t, b = &db, name }
+        remove_tree{ &fs, &mem, dir }
+        try fs::make_dir{ &fs, path = dir }
+        let mut text = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ b = &text }
+        if echo { try utf8::push_fmt{ b = &text, text = @fmt("{}", ECHO) } }
+        if fixture.len > 0 {
+            let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            defer utf8::free{ b = &pb }
+            let recorded = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try agent_tests::fixture{ &t, b = &pb, name = fixture } }
+            defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = recorded, count = 0 }
+            try utf8::push_fmt{ b = &text, text = @fmt("{}", recorded) }
+        } else {
+            let mark: []u8 = "@DIR@"
+            let mut i: usize = 0
+            while i < recording.len {
+                if i + mark.len <= recording.len and recording[i..i + mark.len] == mark {
+                    for c in dir { try list::push{ list = &text.bytes, item = if c == '\\' { '/' } else { c } } }
+                    i = i + mark.len
+                    continue
+                }
+                try list::push{ list = &text.bytes, item = recording[i] }
+                i = i + 1
+            }
+        }
+        try utf8::push_fmt{ b = &fb, text = @fmt("{}/{}.jsonl", test::dir{ &t }, name) }
+        let file = utf8::view{ b = fb }.bytes
+        _ = try fs::write_all{ &fs, path = file, bytes = utf8::view{ b = text }.bytes }
+        return Fake{ dir, file }
+    }
+
+    fn end_fake { mut fs: Fs, mut mem: Mem, fake: Fake } {
+        _ = fs::remove{ &fs, path = fake.file } iferr {}
+        remove_tree{ &fs, &mem, dir = fake.dir }
+    }
+
+    // A Start of fakeagent (`command`: it and its recording) as `kind`, in `mode`, working in the
+    // test's folder `dir`, which is its own too; a Stop's wait a second, a failed start's 1/20.
+    fn make_start { kind: agents::Kind, command: [][]u8, dir: []u8, mode: agents::Mode } -> agents::Start from command and dir {
+        return agents::Start{ kind, program = command, cwd = dir, mode, dir, stop_ns = SECOND, retry_ns = SECOND / 20, .. }
+    }
+
+    // ---- waiting on the link
+
+    fn read_events { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let text = list::items{ list = value.events }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    fn turns_ended { value: agents::Link, n: usize } -> bool { return count{ text = list::items{ list = value.events }, part = "\"type\":\"turn_ended\"" } >= n }
+
+    fn wait_turns { mut threads: Threads, mut shared: sync::Guarded(agents::Link), n: usize } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns_now{ &threads, &shared, n, _ } }
+    }
+
+    fn wait_turns_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link), n: usize } -> ! {
+        try sync::when{ &threads, guarded = &shared, ready = turns_ended{ n, _ }, run = nothing{ _ } }
+    }
+
+    fn is_running { value: agents::Link, turn: u32 } -> bool { return value.busy and value.turn == turn }
+
+    fn wait_running { mut threads: Threads, mut shared: sync::Guarded(agents::Link), turn: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_running_now{ &threads, &shared, turn, _ } }
+    }
+
+    fn wait_running_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link), turn: u32 } -> ! {
+        try sync::when{ &threads, guarded = &shared, ready = is_running{ turn, _ }, run = nothing{ _ } }
+    }
+
+    fn is_waiting { value: agents::Link, number: u32 } -> bool {
+        for p in list::items{ list = value.approvals } { if p.id == number and p.request.len > 0 { return true } }
+        return false
+    }
+
+    fn wait_asked { mut threads: Threads, mut shared: sync::Guarded(agents::Link), number: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_asked_now{ &threads, &shared, number, _ } }
+    }
+
+    fn wait_asked_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link), number: u32 } -> ! {
+        try sync::when{ &threads, guarded = &shared, ready = is_waiting{ number, _ }, run = nothing{ _ } }
+    }
+
+    // Settled: no process, and nothing waits for one.
+    fn is_settled { value: agents::Link } -> bool { return not value.process and value.inbox.len == 0 and value.events.len > 0 }
+
+    fn wait_settled { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_settled_now{ &threads, &shared, _ } }
+    }
+
+    fn wait_settled_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
+        try sync::when{ &threads, guarded = &shared, ready = is_settled{ _ }, run = nothing{ _ } }
+    }
+
+    fn is_taken { value: agents::Link } -> bool { return value.inbox.len == 0 }
+
+    fn wait_taken { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_taken_now{ &threads, &shared, _ } }
+    }
+
+    fn wait_taken_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
+        try sync::when{ &threads, guarded = &shared, ready = is_taken{ _ }, run = nothing{ _ } }
+    }
+
+    fn send { mut shared: sync::Guarded(agents::Link), text: []u8 } -> ! {
+        try sync::with{ guarded = &shared, run = agents::send{ text, time = 0, _ } }
+    }
+
+    // Waits until approval `number` waits, then answers it.
+    fn answer_when { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, number: u32, answer: agents::Answer, message: ?[]u8, mode: ?agents::Mode } -> ! {
+        try wait_asked{ &threads, &shared, number }
+        try sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = number, answer, message, mode, time = 0, _ } }
+    }
+
+    // Closes the agent and waits for its run to end (cancelled after 30 seconds).
+    fn finish { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, mut run: task::Task(!) } {
+        sync::with{ guarded = &shared, run = agents::close{ &fs, &mem, time = 0, _ } } iferr {}
+        _ = task::wait_for{ &threads, task = &run, nanoseconds = 30 * SECOND }
+        _ = task::cancel{ &threads, task = &run }
+    }
+
+    // What the run wrote to the agent (fakeagent's echo), and what fakeagent said, from the
+    // agent's stderr.log.
+    fn read_written { mut fs: Fs, mut mem: Mem, dir: []u8 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        try utf8::push_fmt{ &b, text = @fmt("{}/stderr.log", dir) }
+        return try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b }.bytes }
+    }
+
+    fn get_status { value: agents::Link } -> agents::Status { return agents::get_status{ value } }
+
+    // ---- a turn
+
+    // One message to fakeagent replaying fixtures/claude_resume.jsonl: your message, a session, a
+    // turn whose text comes in a piece and then whole, and its end; raw.jsonl keeps Claude's
+    // lines. Closed, the agent's run ends.
+    #test
+    fn a_turn_of_fakeagent { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name = "fake_turn", recording = "", fixture = "claude_resume.jsonl", echo = false }
+        defer end_fake{ &fs, &mem, fake }
+        let command: [2][]u8 = [program, fake.file]
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full } } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        @expect(&t, sync::with{ guarded = &shared, run = get_status{ _ } } == agents::Status::idle)
+        try send{ &shared, text = "What is the name of the file you created?" }
+        try wait_turns{ &threads, &shared, n = 1 }
+        finish{ &threads, &shared, &fs, &mem, &run }
+        @expect(&t, sync::with{ guarded = &shared, run = get_status{ _ } } == agents::Status::ended)
+
+        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        @expect(&t, contains{ text, part = "{\"time\":0,\"event\":{\"type\":\"user_text\",\"text\":\"What is the name of the file you created?\"}}\n" })
+        @expect(&t, contains{ text, part = "\"type\":\"session\",\"id\":\"4cd6e47a-351e-406f-b796-ff2b67e59c7c\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"text_delta\",\"item\":1,\"text\":\"notes.txt\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"text\",\"item\":1,\"text\":\"notes.txt\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+        // Each line is a Record, and taking them empties the link.
+        let mut taken = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &taken }
+        try sync::with{ guarded = &shared, run = agents::take_events{ into = &taken, _ } }
+        @expect(&t, list::items{ list = taken } == text)
+        @expect(&t, (try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }).len == 0)
+        let mut start: usize = 0
+        let all = list::items{ list = taken }
+        for c at i in all {
+            if c != '\n' { continue }
+            let mut reader = json::Reader{ input = all[start..i], .. }
+            let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+            defer mem::release{ &mem, pages }
+            let mut scratch = std::arena::new{ buf = pages }
+            _ = try agents::read_record{ &reader, heap = &scratch, realloc = std::arena::alloc }
+            start = i + 1
+        }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &rb, text = @fmt("{}/raw.jsonl", fake.dir) }
+        let raw = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b = rb }.bytes }
+        @expect(&t, contains{ text = raw, part = "{\"type\":\"system\",\"subtype\":\"init\"" })
+    }
+
+    fn read_default { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let text = list::items{ list = value.default_model }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    // One turn of fixtures/claude_resume.jsonl, the agent given no model and `more` arguments:
+    // what the link learned Claude's own model is.
+    fn learn_claude_default { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, more: [][]u8, name: []u8 } -> ![]u8 {
+        let program = test::program{ &t, name = "fakeagent" } ifnull { return "skip" }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name, recording = "", fixture = "claude_resume.jsonl", echo = false }
+        defer end_fake{ &fs, &mem, fake }
+        let command: [2][]u8 = [program, fake.file]
+        let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
+        start.args = more
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        try send{ &shared, text = "What is the name of the file you created?" }
+        try wait_turns{ &threads, &shared, n = 1 }
+        finish{ &threads, &shared, &fs, &mem, &run }
+        let learned: []u8 = try sync::with{ guarded = &shared, run = read_default{ &mem, _ } }
+        let mut out = utf8::builder{ realloc = heap::alloc, heap = &h }
+        try utf8::push_fmt{ b = &out, text = @fmt("{}", learned) }
+        return utf8::view{ b = out }.bytes
+    }
+
+    // A Claude process started without a model: the model its system/init names is Claude's own.
+    // One whose command line names a model (an extra --model) teaches nothing.
+    #test
+    fn claudes_own_model_is_learned_only_without_one { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        if test::program{ &t, name = "fakeagent" } == null {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let plain = try learn_claude_default{ &t, &threads, &proc, &fs, &mem, &clock, more = [], name = "own_model" }
+        @expect(&t, plain == "claude-haiku-5-5")
+        let given: [2][]u8 = ["--model", "haiku"]
+        let named = try learn_claude_default{ &t, &threads, &proc, &fs, &mem, &clock, more = given[..], name = "named_model" }
+        @expect(&t, named.len == 0)
+    }
+
+    // ---- Codex
+
+    fn read_models { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let text = list::items{ list = value.models }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    // fixtures/codex_main.jsonl: five messages, the fourth stopped while it runs (turn/interrupt),
+    // the fifth with a model Codex doesn't have (a failed turn). Codex takes one at a time. Its
+    // approvals are answered as recorded: its MCP tool's and file change allowed, its command
+    // denied. Codex's models are the link's.
+    #test
+    fn a_codex_session_of_fakeagent { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name = "codex_session", recording = "", fixture = "codex_main.jsonl", echo = false }
+        defer end_fake{ &fs, &mem, fake }
+        let command: [2][]u8 = [program, fake.file]
+        // In Ask, as it was recorded (Full would ask nothing).
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::codex, command = command[..], dir = fake.dir, mode = agents::Mode::ask } } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        let messages: [_][]u8 = ["What is your codename?", "Create a file c.txt.", "Run git add c.txt.", "Count to 400.", "Reply ok"]
+        for m in messages { try send{ &shared, text = m } }
+        try answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
+        try answer_when{ &threads, &shared, &fs, &mem, number = 2, answer = agents::Answer::once, message = null, mode = null }
+        try answer_when{ &threads, &shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = null, mode = null }
+        try wait_running{ &threads, &shared, turn = 4 }
+        try sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
+        try wait_turns{ &threads, &shared, n = 5 }
+        finish{ &threads, &shared, &fs, &mem, &run }
+
+        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        @expect(&t, contains{ text, part = "\"type\":\"session\",\"id\":\"01a23267-e943-7302-b547-10a819b8f229\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"text\",\"item\":3,\"text\":\"My codename is **OSPREY**." })
+        @expect(&t, contains{ text, part = "\"type\":\"tool_started\",\"item\":5,\"id\":\"exec-92e184ed-d1f9-48fb-96c1-c140a3c68678\",\"name\":\"fileChange\",\"kind\":\"file_edit\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_diff\",\"turn\":2,\"diff\":\"diff --git a/c.txt b/c.txt" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":3,\"end\":\"done\",\"usage\":{\"input_tokens\":41649,\"output_tokens\":70}" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":4,\"end\":\"interrupted\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"error\",\"text\":\"The 'no-such-model-xyz' model is not supported" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":5,\"end\":\"failed\"" })
+        let models: []u8 = try sync::with{ guarded = &shared, run = read_models{ &mem, _ } }
+        @expect(&t, contains{ text = models, part = "{\"kind\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\"" })
+        @expect(&t, contains{ text = models, part = "],\"default\":\"gpt-6.2-sol\"}" })
+    }
+
+    fn read_session { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let text = list::items{ list = value.session }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    // Each line of `log` replayed into the link.
+    fn replay_log { mut value: agents::Link, mut mem: Mem, log: []u8 } -> ! {
+        let pages = mem::pages{ &mem, size = 4 << 20 } ifnull { return alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = std::arena::new{ buf = pages }
+        let mut start: usize = 0
+        for c at i in log {
+            if c != '\n' { continue }
+            std::arena::reset{ heap = &scratch }
+            let mut reader = json::Reader{ input = log[start..i], .. }
+            let record = try agents::read_record{ &reader, heap = &scratch, realloc = std::arena::alloc }
+            try agents::replay{ &value, event = record.event }
+            start = i + 1
+        }
+    }
+
+    // A Codex agent's first turn (fixtures/codex_main.jsonl), then the app starts again: a new
+    // agent of the same session, its log replayed, resumes Codex's thread
+    // (fixtures/codex_resume.jsonl, which fakeagent replays only after a thread/resume), and its
+    // turn and items are numbered on from the log's.
+    #test
+    fn a_codex_thread_resumes_after_a_restart { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name = "codex_restart", recording = "", fixture = "codex_main.jsonl", echo = false }
+        defer end_fake{ &fs, &mem, fake }
+        let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let resume = try fixture{ &t, b = &rb, name = "codex_resume.jsonl" }
+        let mut first: []u8 = ""
+        let mut session: []u8 = ""
+        {
+            let command: [2][]u8 = [program, fake.file]
+            let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::codex, command = command[..], dir = fake.dir, mode = agents::Mode::ask } } }
+            defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+            let mut run: task::Task(!)
+            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+            try send{ &shared, text = "What is your codename?" }
+            try answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
+            try wait_turns{ &threads, &shared, n = 1 }
+            finish{ &threads, &shared, &fs, &mem, &run }
+            first = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+            session = try sync::with{ guarded = &shared, run = read_session{ &mem, _ } }
+        }
+        @expect(&t, session == "01a23267-e943-7302-b547-10a819b8f229")
+        let command: [2][]u8 = [program, resume]
+        let mut start = make_start{ kind = agents::Kind::codex, command = command[..], dir = fake.dir, mode = agents::Mode::ask }
+        start.session = session
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        try sync::with{ guarded = &shared, run = replay_log{ &mem, log = first, _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        try send{ &shared, text = "What file did you create?" }
+        try wait_turns{ &threads, &shared, n = 1 }
+        finish{ &threads, &shared, &fs, &mem, &run }
+
+        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        @expect(&t, contains{ text = first, part = "\"type\":\"text\",\"item\":3,\"text\":\"My codename is **OSPREY**." })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_started\",\"turn\":2" })
+        @expect(&t, contains{ text, part = "\"type\":\"text\",\"item\":4,\"text\":\"I created `c.txt`, my codename is OSPREY" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\",\"usage\":{\"input_tokens\":42011,\"output_tokens\":92}" })
+        @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+    }
+
+    // ---- Stop
+
+    // A Codex that doesn't end its turn when asked to stop: the run kills it `stop_ns` after the
+    // stop, and the turn ends interrupted. The recording also lacks model/list and
+    // account/rateLimits/read, which fakeagent answers with errors.
+    const DEAF_CODEX: []u8 =
+        \\{"dir": "in", "line": "{\"id\": 1, \"method\": \"initialize\"}"}
+        \\{"dir": "out", "line": "{\"id\":1,\"result\":{}}"}
+        \\{"dir": "in", "line": "{\"method\": \"initialized\"}"}
+        \\{"dir": "in", "line": "{\"id\": 2, \"method\": \"thread/start\"}"}
+        \\{"dir": "out", "line": "{\"id\":2,\"result\":{\"thread\":{\"id\":\"t-1\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 3, \"method\": \"turn/start\"}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"u-1\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"m-1\",\"delta\":\"1\\n2\\n\"}}"}
+        \\{"dir": "out", "line": "{\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"commandExecution\",\"id\":\"c-1\",\"command\":\"sleep 100\",\"status\":\"inProgress\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"turnId\":\"u-1\",\"tokenUsage\":{\"total\":{\"inputTokens\":120,\"outputTokens\":7}}}}"}
+        \\{"dir": "in", "line": "{\"id\": 4, \"method\": \"turn/interrupt\"}"}
+        \\
+
+    // Claude stopped: the run sends its interrupt, and Claude ends the turn.
+    const STOPPED_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}"}
+        \\{"dir": "out", "line": "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"1\\n\"}}}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"terminal_reason\":\"aborted_streaming\",\"is_error\":false}"}
+        \\
+
+    // Claude stopped while its writer is stuck: Claude reads no more of its input, and a long
+    // second message fills the pipe, so the stop can't be written. The process is killed when
+    // the Stop's time is up, and the turn ends interrupted.
+    const STUCK_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "meta", "line": "{\"pause\": 1}"}
+        \\
+
+    // Claude with two messages, the first stopped (the second written first): it ends the first
+    // turn and starts the second at once, which runs on: the Stop's time running out doesn't
+    // kill it.
+    const NEXT_CLAUDE: []u8 =
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "in", "line": "{\"type\": \"control_request\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"terminal_reason\":\"aborted_streaming\",\"is_error\":false}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "meta", "line": "{\"pause\": 1}"}
+        \\
+
+    // How a stopped run went: its events (once settled, if asked), how long the turn took to end
+    // after the stop, and the turn running `after_ns` after that (0: none).
+    struct Stopped { log: []mut u8, ns: u64, running: u32 }
+
+    fn get_running { value: agents::Link } -> u32 { return if value.busy { value.turn } else { 0 } }
+
+    // Runs an agent of `kind` with fakeagent replaying `recording`: one message, then `then` if it
+    // isn't empty once the first turn runs; stops the first turn.
+    fn run_stopped { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, name: []u8, kind: agents::Kind, recording: []u8, stop_ns: u64, then: []u8, after_ns: u64, settle: bool } -> !?Stopped {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return null
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name, recording, fixture = "", echo = false }
+        defer end_fake{ &fs, &mem, fake }
+        let command: [2][]u8 = [program, fake.file]
+        let mut start = make_start{ kind, command = command[..], dir = fake.dir, mode = agents::Mode::full }
+        start.stop_ns = stop_ns
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        try send{ &shared, text = "Count to 400." }
+        try wait_running{ &threads, &shared, turn = 1 }
+        // The second message is written to the agent before the stop is asked: the recording has
+        // them in that order.
+        if then.len > 0 {
+            try send{ &shared, text = then }
+            try wait_taken{ &threads, &shared }
+        }
+        let asked = clock::read_monotonic{ &clock }
+        try sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
+        try wait_turns{ &threads, &shared, n = 1 }
+        let ns = clock::read_monotonic{ &clock } - asked
+        if after_ns > 0 { thread::sleep{ &threads, nanoseconds = after_ns } }
+        if settle { try wait_settled{ &threads, &shared } }
+        let running = sync::with{ guarded = &shared, run = get_running{ _ } }
+        if running == 0 {
+            // An agent whose turn has ended has nothing to stop.
+            @expect(&t, sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } } is agents::not_running)
+        }
+        _ = task::cancel{ &threads, task = &run }
+        let log = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        return Stopped{ log, ns, running }
+    }
+
+    #test
+    fn a_codex_that_doesnt_stop_is_killed { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let stop_ns = SECOND / 4
+        let got = try run_stopped{ &t, &threads, &proc, &fs, &mem, &clock, name = "deaf_codex", kind = agents::Kind::codex, recording = DEAF_CODEX, stop_ns, then = "", after_ns = 0, settle = false } ifnull { return }
+        let text: []u8 = got.log
+        @expect(&t, got.ns >= stop_ns)
+        @expect(&t, contains{ text, part = "\"type\":\"text_delta\",\"item\":1,\"text\":\"1\\n2\\n\"" })
+        // What was open when it was killed: the text whole, the command ended, the tokens so far.
+        @expect(&t, contains{ text, part = "\"type\":\"text\",\"item\":1,\"text\":\"1\\n2\\n\"" })
+        @expect(&t, contains{ text, part = "\"type\":\"tool_ended\",\"item\":2,\"output\":null,\"failed\":true" })
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\",\"usage\":{\"input_tokens\":120,\"output_tokens\":7}" })
+        @expect(&t, contains{ text, part = "fakeagent: the recording has no model/list" })
+        @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+    }
+
+    #test
+    fn claude_stops_when_asked { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let got = try run_stopped{ &t, &threads, &proc, &fs, &mem, &clock, name = "stopped_claude", kind = agents::Kind::claude, recording = STOPPED_CLAUDE, stop_ns = 30 * SECOND, then = "", after_ns = 0, settle = false } ifnull { return }
+        let text: []u8 = got.log
+        @expect(&t, got.ns < 10 * SECOND)
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
+        @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+    }
+
+    #test
+    fn a_stop_kills_claude_whose_input_is_stuck { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let big = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4 << 20 }
+        for &c in big { c = 'x' }
+        let stop_ns = SECOND / 4
+        let got = try run_stopped{ &t, &threads, &proc, &fs, &mem, &clock, name = "stuck_claude", kind = agents::Kind::claude, recording = STUCK_CLAUDE, stop_ns, then = big, after_ns = 0, settle = true } ifnull { return }
+        let text: []u8 = got.log
+        // The Stop's time starts no earlier than the Stop: the watching task reads the clock
+        // under the link's lock (agents::watch_process), so this holds under any load.
+        @expect(&t, got.ns >= stop_ns)
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
+        @expect(&t, contains{ text, part = "1 of your messages didn't run" })
+    }
+
+    #test
+    fn a_stop_doesnt_kill_the_next_turn { mut t: Test, mut io: Io, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let stop_ns = SECOND / 4
+        let got = try run_stopped{ &t, &threads, &proc, &fs, &mem, &clock, name = "next_claude", kind = agents::Kind::claude, recording = NEXT_CLAUDE, stop_ns, then = "and then this", after_ns = 3 * stop_ns, settle = false } ifnull { return }
+        let text: []u8 = got.log
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
+        if got.running != 2 { io::eprint_fmt{ &io, text = @fmt("{}", text) } }
+        @expect(&t, got.running == 2)
+        @expect(&t, not contains{ text, part = "\"type\":\"turn_ended\",\"turn\":2" })
+    }
+
+    // ---- failed starts
+
+    // A Codex that takes your message, then ends before its turn starts (exit code 3).
+    const QUITTING_CODEX: []u8 =
+        \\{"dir": "in", "line": "{\"id\": 1, \"method\": \"initialize\"}"}
+        \\{"dir": "out", "line": "{\"id\":1,\"result\":{}}"}
+        \\{"dir": "in", "line": "{\"method\": \"initialized\"}"}
+        \\{"dir": "in", "line": "{\"id\": 2, \"method\": \"thread/start\"}"}
+        \\{"dir": "out", "line": "{\"id\":2,\"result\":{\"thread\":{\"id\":\"t-1\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 3, \"method\": \"turn/start\"}"}
+        \\{"dir": "meta", "line": "{\"end\": 3}"}
+        \\
+
+    // A Codex that ends in a turn, leaving a process that holds its output: the run sees it end
+    // all the same, and ends the turn failed.
+    const LEAVING_CODEX: []u8 =
+        \\{"dir": "in", "line": "{\"id\": 1, \"method\": \"initialize\"}"}
+        \\{"dir": "out", "line": "{\"id\":1,\"result\":{}}"}
+        \\{"dir": "in", "line": "{\"method\": \"initialized\"}"}
+        \\{"dir": "in", "line": "{\"id\": 2, \"method\": \"thread/start\"}"}
+        \\{"dir": "out", "line": "{\"id\":2,\"result\":{\"thread\":{\"id\":\"t-1\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 3, \"method\": \"turn/start\"}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"u-1\"}}}"}
+        \\{"dir": "meta", "line": "{\"leave_child\": 1}"}
+        \\{"dir": "meta", "line": "{\"end\": 0}"}
+        \\
+
+    // A Claude that ends at once.
+    const QUITTING_CLAUDE: []u8 =
+        \\{"dir": "meta", "line": "{\"end\": 2}"}
+        \\
+
+    // A Codex that ends before its thread opens: its recording wants another message before
+    // initialize.
+    const WRONG_CODEX: []u8 =
+        \\{"dir": "in", "line": "{\"id\": 1, \"method\": \"turn/start\"}"}
+        \\{"dir": "in", "line": "{\"id\": 2, \"method\": \"initialize\"}"}
+        \\
+
+    // One message to an agent of `kind`, `program` the command (fakeagent's recording `recording`
+    // after it where that isn't empty), until it settles: its events.
+    fn run_settled { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, name: []u8, kind: agents::Kind, program: []u8, recording: []u8 } -> ![]mut u8 {
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name, recording, fixture = "", echo = false }
+        defer end_fake{ &fs, &mem, fake }
+        let command: [2][]u8 = [program, fake.file]
+        let mut start = make_start{ kind, command = command[..if recording.len > 0 { 2 } else { 1 }], dir = fake.dir, mode = agents::Mode::full }
+        start.stop_ns = SECOND / 4
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        try send{ &shared, text = "hi" }
+        try wait_settled{ &threads, &shared }
+        finish{ &threads, &shared, &fs, &mem, &run }
+        return try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+    }
+
+    // A Codex that ends before its thread opens, and a program that isn't there: each is started
+    // again after a wait, then twice that, and after the third failed start the message is
+    // dropped with an `error`, not started again and again. A Codex that takes the message and
+    // ends before its turn, one that ends in its turn, and a Claude that ends at once.
+    #test
+    fn an_agent_that_cant_start_drops_the_message { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let early = try run_settled{ &t, &threads, &proc, &fs, &mem, &clock, name = "wrong_codex", kind = agents::Kind::codex, program, recording = WRONG_CODEX }
+        @expect(&t, contains{ text = early, part = "\"type\":\"error\",\"text\":\"the agent's process ended with exit code 1" })
+        @expect(&t, contains{ text = early, part = "before a turn started 3 times in a row" })
+        let missing = try run_settled{ &t, &threads, &proc, &fs, &mem, &clock, name = "missing_claude", kind = agents::Kind::claude, program = "zultree-no-such-program", recording = "" }
+        @expect(&t, contains{ text = missing, part = "\"type\":\"error\",\"text\":\"the agent failed: " })
+        @expect(&t, contains{ text = missing, part = "before a turn started 3 times in a row" })
+        let quitting = try run_settled{ &t, &threads, &proc, &fs, &mem, &clock, name = "quitting_codex", kind = agents::Kind::codex, program, recording = QUITTING_CODEX }
+        @expect(&t, contains{ text = quitting, part = "1 of your messages didn't run: the agent's process ended (exit code 3)" })
+        let leaving = try run_settled{ &t, &threads, &proc, &fs, &mem, &clock, name = "leaving_codex", kind = agents::Kind::codex, program, recording = LEAVING_CODEX }
+        @expect(&t, contains{ text = leaving, part = "\"type\":\"error\",\"text\":\"the agent's process ended during the turn\"" })
+        @expect(&t, contains{ text = leaving, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"failed\"" })
+        let early_claude = try run_settled{ &t, &threads, &proc, &fs, &mem, &clock, name = "quitting_claude", kind = agents::Kind::claude, program, recording = QUITTING_CLAUDE }
+        @expect(&t, contains{ text = early_claude, part = "1 of your messages didn't run: the agent's process ended (exit code 2)" })
+    }
+
+    // ---- a lost session, an idle process, a close
+
+    // Claude started to resume a session that is gone fails before any turn; started without
+    // --resume, it runs the message as a new session (echo shows what it was written).
+    const LOST_CLAUDE: []u8 =
+        \\{"dir": "meta", "line": "{\"unless_arg\": \"--resume\", \"skip\": 3}"}
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"errors\":[\"No conversation found with session ID: s-old\"]}"}
+        \\{"dir": "meta", "line": "{\"end\": 1}"}
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-new\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    // A session that can't be resumed: `session_lost`, the process killed, and your message runs
+    // in a new process, a new session, starting with the note that says so.
+    #test
+    fn a_lost_claude_session_starts_a_new_one { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name = "lost_claude", recording = LOST_CLAUDE, fixture = "", echo = true }
+        defer end_fake{ &fs, &mem, fake }
+        let command: [2][]u8 = [program, fake.file]
+        let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
+        start.session = "s-old"
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        try send{ &shared, text = "hello" }
+        try wait_turns{ &threads, &shared, n = 1 }
+        finish{ &threads, &shared, &fs, &mem, &run }
+        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        let lost = find{ text, part = "\"type\":\"session_lost\",\"session\":\"s-old\",\"why\":\"No conversation found with session ID: s-old\"" }
+        let fresh = find{ text, part = "\"type\":\"session\",\"id\":\"s-new\"" }
+        @expect(&t, lost < fresh and fresh < text.len)
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
+        @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        @expect(&t, contains{ text = written, part = "\"text\":\"(zultree: your earlier session couldn't be resumed, so this is a new session.)\\n\\nhello\"" })
+        @expect(&t, count{ text = written, part = "\"text\":\"hello\"" } == 1)
+    }
+
+    // A turn, then the input read to its end; its arguments said first.
+    const ONE_TURN_CLAUDE: []u8 =
+        \\{"dir": "meta", "line": "{\"args\": 1}"}
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    fn has_process { value: agents::Link } -> bool { return value.process }
+
+    fn wait_no_process { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_no_process_now{ &threads, &shared, _ } }
+    }
+
+    fn is_closed { value: agents::Link } -> bool { return not value.process and value.turn >= 1 }
+
+    fn wait_no_process_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
+        try sync::when{ &threads, guarded = &shared, ready = is_closed{ _ }, run = nothing{ _ } }
+    }
+
+    // A process with nothing to do is closed after `idle_ns` (its input closed, so it ends with
+    // code 0, no error); the next message starts another, which resumes the session.
+    #test
+    fn an_idle_process_is_closed_and_the_next_resumes { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+        let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name = "idle_claude", recording = ONE_TURN_CLAUDE, fixture = "", echo = false }
+        defer end_fake{ &fs, &mem, fake }
+        let command: [2][]u8 = [program, fake.file]
+        let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
+        start.idle_ns = SECOND / 4
+        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let mut run: task::Task(!)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        try send{ &shared, text = "one" }
+        try wait_turns{ &threads, &shared, n = 1 }
+        let ended = clock::read_monotonic{ &clock }
+        try wait_no_process{ &threads, &shared }
+        @expect(&t, clock::read_monotonic{ &clock } - ended >= SECOND / 4)
+        try send{ &shared, text = "two" }
+        try wait_turns{ &threads, &shared, n = 2 }
+        finish{ &threads, &shared, &fs, &mem, &run }
+        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
+        @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+        let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+        @expect(&t, count{ text = written, part = "args:" } == 2)
+        @expect(&t, count{ text = written, part = "--resume s-1" } == 1)
+    }
+
+    // Closed while its turn runs: the turn is asked to stop, and the process, which never ends it,
+    // is killed after the Stop's time; the run ends. Killed: at once.
+    #test
+    fn a_closed_or_killed_agent_ends { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        for killed in [false, true] {
+            let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name = if killed { "killed_claude" } else { "closed_claude" }, recording = STUCK_CLAUDE, fixture = "", echo = false }
+            defer end_fake{ &fs, &mem, fake }
+            let command: [2][]u8 = [program, fake.file]
+            let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
+            start.stop_ns = SECOND / 4
+            let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+            defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+            let mut run: task::Task(!)
+            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+            try send{ &shared, text = "go" }
+            try wait_running{ &threads, &shared, turn = 1 }
+            try send{ &shared, text = "never" }
+            try wait_taken{ &threads, &shared }
+            let asked = clock::read_monotonic{ &clock }
+            if killed {
+                sync::with{ guarded = &shared, run = agents::kill{ _ } }
+            } else {
+                try sync::with{ guarded = &shared, run = agents::close{ &fs, &mem, time = 0, _ } }
+            }
+            @expect(&t, task::wait_for{ &threads, task = &run, nanoseconds = 30 * SECOND })
+            let ns = clock::read_monotonic{ &clock } - asked
+            _ = task::cancel{ &threads, task = &run }
+            if not killed { @expect(&t, ns >= SECOND / 4) }
+            @expect(&t, sync::with{ guarded = &shared, run = get_status{ _ } } == agents::Status::ended)
+            let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+            @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
+            @expect(&t, contains{ text, part = "1 of your messages didn't run: the agent's process ended" })
+        }
+    }
+
+    // ---- what the agent is given
+
+    // Claude says its arguments, the token's variable and its brief's file.
+    const SAYING_CLAUDE: []u8 =
+        \\{"dir": "meta", "line": "{\"args\": 1}"}
+        \\{"dir": "meta", "line": "{\"env\": \"ZULTREE_TOOLS_TOKEN\"}"}
+        \\{"dir": "meta", "line": "{\"env\": \"UNIT_NAME\"}"}
+        \\{"dir": "meta", "line": "{\"file_of\": \"--append-system-prompt-file\"}"}
+        \\{"dir": "in", "line": "{\"type\": \"user\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-1\"}"}
+        \\{"dir": "out", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false}"}
+        \\
+
+    // Codex: its thread/start as written.
+    const SAYING_CODEX: []u8 =
+        \\{"dir": "in", "line": "{\"id\": 1, \"method\": \"initialize\"}"}
+        \\{"dir": "out", "line": "{\"id\":1,\"result\":{}}"}
+        \\{"dir": "in", "line": "{\"method\": \"initialized\"}"}
+        \\{"dir": "in", "line": "{\"id\": 2, \"method\": \"thread/start\"}"}
+        \\{"dir": "out", "line": "{\"id\":2,\"result\":{\"thread\":{\"id\":\"t-1\"}}}"}
+        \\{"dir": "in", "line": "{\"id\": 3, \"method\": \"turn/start\"}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/started\",\"params\":{\"turn\":{\"id\":\"u-1\"}}}"}
+        \\{"dir": "out", "line": "{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"u-1\",\"status\":\"completed\"}}}"}
+        \\
+
+    // The brief and the zultree tools: Claude's on its command line (the brief by its file, the
+    // token by its variable, never itself), with the model, effort, extra arguments and variables
+    // given; Codex's in its thread/start, and the model and effort in its turn/start.
+    #test
+    fn an_agent_is_given_its_brief_and_tools { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let program = test::program{ &t, name = "fakeagent" } ifnull {
+            test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let env: [1][]u8 = ["UNIT_NAME=heap"]
+        let more: [1][]u8 = ["--verbose"]
+        for kind in [agents::Kind::claude, agents::Kind::codex] {
+            let claude = kind == agents::Kind::claude
+            let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
+            let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name = if claude { "saying_claude" } else { "saying_codex" }, recording = if claude { SAYING_CLAUDE } else { SAYING_CODEX }, fixture = "", echo = not claude }
+            defer end_fake{ &fs, &mem, fake }
+            let command: [2][]u8 = [program, fake.file]
+            let mut start = make_start{ kind, command = command[..], dir = fake.dir, mode = agents::Mode::auto_edit }
+            start.model = "m-1"
+            start.effort = "high"
+            start.brief = "Done means merged.\n100% \"sure\""
+            start.mcp = agents::Mcp{ url = "http://127.0.0.1:7421/mcp", token = "secret-token" }
+            start.env = env[..]
+            start.args = more[..]
+            let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+            defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+            let mut run: task::Task(!)
+            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+            try send{ &shared, text = "go" }
+            try wait_turns{ &threads, &shared, n = 1 }
+            finish{ &threads, &shared, &fs, &mem, &run }
+            let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
+            if claude {
+                @expect(&t, contains{ text = written, part = " --permission-mode acceptEdits --mcp-config {\"mcpServers\":{\"zultree\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:7421/mcp\",\"headers\":{\"Authorization\":\"Bearer ${ZULTREE_TOOLS_TOKEN}\"}}}} --allowedTools mcp__zultree --model m-1 --effort high --append-system-prompt-file " })
+                @expect(&t, contains{ text = written, part = "brief.md --verbose\n" })
+                @expect(&t, contains{ text = written, part = "env: ZULTREE_TOOLS_TOKEN=secret-token\n" })
+                @expect(&t, contains{ text = written, part = "env: UNIT_NAME=heap\n" })
+                @expect(&t, contains{ text = written, part = "file_of --append-system-prompt-file: Done means merged.\n100% \"sure\"" })
+                @expect(&t, count{ text = written, part = "secret-token" } == 1)
+            } else {
+                @expect(&t, contains{ text = written, part = "\"method\":\"thread/start\",\"params\":{\"cwd\":" })
+                @expect(&t, contains{ text = written, part = "\"model\":\"m-1\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\",\"developerInstructions\":\"Done means merged.\\n100% \\\"sure\\\"\",\"config\":{\"mcp_servers\":{\"zultree\":{\"url\":\"http://127.0.0.1:7421/mcp\",\"http_headers\":{\"Authorization\":\"Bearer secret-token\"},\"default_tools_approval_mode\":\"approve\",\"tool_timeout_sec\":3660}}}}}" })
+                @expect(&t, contains{ text = written, part = "\"approvalPolicy\":\"on-request\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\"},\"model\":\"m-1\",\"effort\":\"high\"}}" })
+            }
+            let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+            @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
+        }
+    }
+}

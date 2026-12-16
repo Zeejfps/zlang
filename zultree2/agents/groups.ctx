@@ -1,0 +1,121 @@
+// The process groups agents' processes run in (zultree/DESIGN.md §4.1), recorded in a folder the
+// app names while they run, so that an app started after one that died ends what that one left.
+// Copied from zultree's server.
+//
+// Each group is a file in the folder, named after its mark (proc::mark_group):
+// `GROUP-STARTED-BOOT`, its group's id, when its first process started and which start of the
+// system that was, so a group that has taken the number since is left alone (proc::end_group). It
+// is made once the group has started, and removed once its process has been waited for, which
+// ends what is left of the group. An app that dies leaves its files; the next one ends each
+// group they name that still runs (end_left), and removes them, but the file of one it couldn't
+// end, which the next start tries again. It only ever ends a group a file in the folder names.
+// A folder of "" records nothing.
+
+use std::{Fs, Mem, Proc, fs, heap, proc, utf8}
+
+namespace groups {
+    // The longest path of a group's file.
+    const PATH_MOST: usize = 4200
+
+    // Checks that a group can be recorded in `dir` before a process starts: makes the folder,
+    // writes a file `probe-NAME` there and removes it. Nothing for an empty `dir`.
+    fn check { mut fs: Fs, dir: []u8, name: []u8 } -> ! {
+        if dir.len == 0 { return }
+        try make_dirs{ &fs, dir }
+        let mut pb: [PATH_MOST]u8
+        let path = try agents::write_fmt{ into = pb[..], text = @fmt("{}/probe-{}", dir, name) }
+        _ = try fs::write_all{ &fs, path, bytes = "" }
+        try fs::remove{ &fs, path }
+    }
+
+    // Records `child`'s group (one started with `group`) in `dir`: its file's path, written into
+    // `into`. Empty where `dir` is.
+    fn record { mut proc: Proc, mut fs: Fs, dir: []u8, child: proc::Child, into: []mut u8 } -> ![]u8 from into {
+        if dir.len == 0 { return into[..0] }
+        let mark = try proc::mark_group{ &proc, child }
+        try make_dirs{ &fs, dir }
+        let path = try agents::write_fmt{ into, text = @fmt("{}/{}-{}-{}", dir, mark.group, mark.started, mark.boot) }
+        _ = try fs::write_all{ &fs, path, bytes = "" }
+        return path
+    }
+
+    // Removes the file `record` made, once its group has been waited for; nothing for an empty
+    // path.
+    fn forget { mut fs: Fs, path: []u8 } {
+        if path.len == 0 { return }
+        _ = fs::remove{ &fs, path } iferr {}
+    }
+
+    // How end_left went: how many groups it ended, and how many it couldn't, whose files it
+    // keeps, for the next start to try again.
+    struct Left { ended: u32, failed: u32 }
+
+    // Ends a marked group (proc::end_group, or a test's stand-in): whether anything of it ran.
+    type End = &fn{ mark: proc::GroupMark } -> !bool
+
+    // Ends each group a file in `dir` names that still runs (an earlier app's, which died), and
+    // removes the files. A group it can't end doesn't stop the others: its file is kept. A file
+    // whose name isn't a mark is removed.
+    fn end_left { mut proc: Proc, mut fs: Fs, mut mem: Mem, dir: []u8 } -> !Left {
+        return try end_listed{ &fs, &mem, dir, end = proc::end_group{ &proc, _ } }
+    }
+
+    // end_left's work, each group ended by `end`.
+    fn end_listed { mut fs: Fs, mut mem: Mem, dir: []u8, end: End } -> !Left {
+        let mut h = heap::new{ &mem }
+        let mut left = Left{ ended = 0, failed = 0 }
+        if dir.len == 0 { return left }
+        let names = fs::list{ &fs, heap = &h, realloc = heap::alloc, path = dir } iferr err{ error } {
+            if error is fs::not_found { return left }
+            return error
+        }
+        defer fs::list_free{ heap = &h, realloc = heap::alloc, names }
+        for name in names {
+            if let mark = read_mark{ name } {
+                let ran = end{ mark }
+                if ran is ok{ value } {
+                    if value { left.ended = left.ended + 1 }
+                } else {
+                    left.failed = left.failed + 1
+                    continue
+                }
+            }
+            let mut pb: [PATH_MOST]u8
+            let path = agents::write_fmt{ into = pb[..], text = @fmt("{}/{}", dir, name) } iferr { continue }
+            _ = fs::remove{ &fs, path } iferr {}
+        }
+        return left
+    }
+
+    // The mark a group's file is named after, `GROUP-STARTED-BOOT`; null for another name.
+    fn read_mark { name: []u8 } -> ?proc::GroupMark {
+        let mut parts: [3]u64
+        let mut k: usize = 0
+        let mut from: usize = 0
+        for i in 0..name.len + 1 {
+            if i < name.len and name[i] != '-' { continue }
+            if k == 3 { return null }
+            parts[k] = utf8::parse_u64{ s = utf8::String{ bytes = name[from..i] } } ifnull { return null }
+            k = k + 1
+            from = i + 1
+        }
+        if k != 3 { return null }
+        return proc::GroupMark{ group = parts[0], started = parts[1], boot = parts[2] }
+    }
+
+    // Makes the folder `dir` and those it is in.
+    fn make_dirs { mut fs: Fs, dir: []u8 } -> ! {
+        for c at i in dir {
+            if (c == '/' or c == '\\') and i > 0 and dir[i - 1] != ':' and dir[i - 1] != '/' and dir[i - 1] != '\\' {
+                try make_one_dir{ &fs, dir = dir[..i] }
+            }
+        }
+        try make_one_dir{ &fs, dir }
+    }
+
+    fn make_one_dir { mut fs: Fs, dir: []u8 } -> ! {
+        fs::make_dir{ &fs, path = dir } iferr err{ error } {
+            if not (error is fs::exists) { return error }
+        }
+    }
+}
