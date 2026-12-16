@@ -1,34 +1,43 @@
-// A file's diff as the Changes panel shows it (DESIGN.md §6.5), made of the client's text of it
-// (client::Diff: git's unified diff, its pages one after another) as its pages come, each line
-// read once: the text the view draws (`code`: each line's code without its `+`, `-` or space,
-// tabs as spaces to the next stop of four, carriage returns at line ends left out; a hunk's
-// header and a note whole), a paragraph a line (ui::DiffPara: its look and its old and new line
-// numbers), and its code spans, coloured by the file's language (syntax/, by its path's
-// extension): the lines a side has, carried from one to the next on that side (a context line
-// on both), from a hunk's start afresh. The headers before the first hunk (`diff --git`, the
-// modes, the rename, `---`, `+++`) say nothing the file's line doesn't, and aren't shown; git's
-// `Binary files ... differ` is noted. A page that ends inside a line leaves that line for the
-// next; the last page's last line is read once the diff is whole.
+// A file's diff as a Changes tab shows it (zultree/DESIGN.md §6.5), read from git's unified diff
+// of the file as its text comes (pages one after another, or whole at once), each line read once:
+// the text the view draws (`code`: each line's code without its `+`, `-` or space, tabs as spaces
+// to the next stop of four, carriage returns at line ends left out; a hunk's header and a note
+// whole), a paragraph a line (ui::DiffPara: its look and its old and new line numbers), and its
+// code spans, coloured by the file's language (syntax/, by its path's extension): the lines a side
+// has, carried from one to the next on that side (a context line on both), from a hunk's start
+// afresh. The headers before the first hunk (`diff --git`, the modes, the rename, `---`, `+++`)
+// say nothing the file's line doesn't, and aren't shown; git's `Binary files ... differ` is noted.
+// A page that ends inside a line leaves that line for the next; the last page's last line is read
+// once the diff is whole.
 //
-// A frame draws only the lines in view (ui::add_selectable_diff_view, ui/PLAN.md §12.11), so a
-// diff of any length costs a frame what shows; reading costs each line once.
+// A frame draws only the lines in view (add_diff_text, over ui::add_selectable_diff_view,
+// ui/PLAN.md §12.11), so a diff of any length costs a frame what shows; reading costs each line
+// once.
+//
+// No app's types: zultree's desktop and zultree2 each hand it the text they have.
 
 use std::{heap, list}
 
-namespace desk {
+namespace diffview {
     const TAB_STOP: usize = 4
+    // A diff's text: the monospace face at this share of the theme's size, a digit of its gutter
+    // this share of that size wide (and a column's padding), the room between the gutter and the
+    // code.
+    const CODE_SIZE: f32 = 0.9
+    const DIGIT_ROOM: f32 = 0.62
+    const GUTTER_PAD: f32 = 10.0
+    const GUTTER_GAP: f32 = 8.0
 
-    // A file's diff, read: which changes request and file it is of, how many bytes of the
-    // client's text are read (whole lines), the text shown with its paragraphs, spans and hunks
-    // (each hunk's header's paragraph), the file's language, where each side's next line number is
-    // and the lexers' states, whether a hunk has begun, the largest line number a hunk's header
-    // names (`most`, the gutter's digits), whether git said the file is binary, how far the text
-    // was looked through for a line's end (`scanned`: a line longer than what came is looked
-    // through once, not again at each look); and its view:
-    // the text's line breaks, its rows (a header and the text), its selection, and `version`,
-    // which counts the text's growth.
+    // A file's diff, read: how many bytes of its text are read (whole lines), the text shown with
+    // its paragraphs, spans and hunks (each hunk's header's paragraph), the file's language, where
+    // each side's next line number is and the lexers' states, whether a hunk has begun, the
+    // largest line number a hunk's header names (`most`, the gutter's digits), whether git said
+    // the file is binary, how far the text was looked through for a line's end (`scanned`: a line
+    // longer than what came is looked through once, not again at each look); and its view: the
+    // text's line breaks, its rows (a header and the text), its selection, and `version`, which
+    // counts the text's growth.
     struct DiffDoc {
-        request: u32, file: u32, read: usize,
+        read: usize,
         code: list::List(u8, heap::Heap), paras: list::List(ui::DiffPara, heap::Heap), spans: list::List(ui::CodeSpan, heap::Heap),
         hunks: list::List(u32, heap::Heap),
         lang: syntax::Lang, old_line: u32 = 0, new_line: u32 = 0, old_state: syntax::State = syntax::State{ .. }, new_state: syntax::State = syntax::State{ .. },
@@ -36,9 +45,10 @@ namespace desk {
         lines: ui::TextLines, rows: ui::RowCache, select: ui::TextSelection, version: u32 = 1,
     }
 
-    fn make_diff_doc { heap: *mut heap::Heap, request: u32, file: u32, path: []u8 } -> DiffDoc {
+    // The diff of the file at `path` (its language by its extension), nothing read yet.
+    fn make_diff_doc { heap: *mut heap::Heap, path: []u8 } -> DiffDoc {
         return DiffDoc{
-            request, file, read = 0,
+            read = 0,
             code = list::new(u8){ realloc = heap::alloc, heap }, paras = list::new(ui::DiffPara){ realloc = heap::alloc, heap },
             spans = list::new(ui::CodeSpan){ realloc = heap::alloc, heap }, hunks = list::new(u32){ realloc = heap::alloc, heap },
             lang = syntax::find_lang_for_path{ path },
@@ -230,5 +240,57 @@ namespace desk {
             d = d + 1
         }
         return @max(d, 3)
+    }
+
+    // ---- drawing
+
+    // The diff's text, as row `key` (part 0) of a selection, in the monospace face at CODE_SIZE:
+    // its lines on their fills, their numbers in a gutter wide enough for `most` on the chrome's
+    // fill (a step darker than the code's ground in both palettes), GUTTER_GAP before the code;
+    // `keys` the row list whose keys scroll it. Unwrapped (`wrap` false), a long line scrolls
+    // across (Shift and the wheel, the wheel across, Left and Right while the row list has the
+    // focus, a bar along the bottom), the gutter staying.
+    fn add_diff_text { mut ui: ui::Ui, mut doc: DiffDoc, key: u64, keys: ui::Id, wrap: bool } {
+        let t = ui.theme
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        let size = t.font_size * CODE_SIZE
+        let digits = count_digits{ n = doc.most }
+        let gutter = 2.0 * (@as(f32, digits) * size * DIGIT_ROOM + GUTTER_PAD)
+        let look = ui::DiffLook{ paras = list::items{ list = doc.paras }, spans = list::items{ list = doc.spans }, gutter, gap = GUTTER_GAP, gutter_fill = ui::get_chrome{ theme = t },
+            hunk = ui::mix_color{ a = t.field, b = t.info, amount = 0.14 }, wrap, keys, ground = t.field }
+        ui::add_selectable_diff_view{ &ui, key, part = 0, text = list::items{ list = doc.code }, style = ui::TextStyle{ font = mono, size, .. },
+            box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 12.0, top = 4.0, bottom = 12.0, .. }, .. }, lines = &doc.lines, version = doc.version, look }
+    }
+
+    // The hunk after (`step` 1) or before (-1) the line at the view's top, brought to the top: the
+    // view is row `row` of the row list `rows_id` (ui::begin_row_list's id), drawn by add_diff_text.
+    fn go_to_hunk { mut ui: ui::Ui, mut doc: DiffDoc, rows_id: []u8, row: u32, step: i32 } {
+        let hunks = list::items{ list = doc.hunks }
+        if hunks.len == 0 { return }
+        let t = ui.theme
+        let font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        let size = t.font_size * CODE_SIZE
+        let lh = @as(i64, ui::text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = ui::to_font_size{ ui, size } }.height)
+        if lh <= 0 { return }
+        let pad = @as(i64, ui::to_pixels{ ui, length = 4.0 })
+        // The text's line at the view's top.
+        let place = ui::find_row_place{ ui, id = rows_id, rows = doc.rows, index = row }
+        let into = if let p = place { -p.top - pad } else { 0 }
+        let now = if into >= 0 { into / lh } else { -1 }
+        let paras = list::items{ list = doc.paras }
+        let mut target: ?i64 = null
+        if step > 0 {
+            for h in hunks {
+                let line = @as(i64, ui::find_text_line{ lines = doc.lines, at = @as(usize, paras[h].start), up = false })
+                if line > now and target == null { target = line }
+            }
+        } else {
+            for h in hunks {
+                let line = @as(i64, ui::find_text_line{ lines = doc.lines, at = @as(usize, paras[h].start), up = false })
+                if line < now { target = line }
+            }
+        }
+        let line = target ifnull { return }
+        ui::hold_row{ rows = &doc.rows, index = row, top = @as(i32, @max(-(line * lh + pad), -2000000000)) }
     }
 }

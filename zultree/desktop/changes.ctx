@@ -12,9 +12,9 @@
 //    thread's row in Threads), their pages asked for as the list nears its end; the picked
 //    file's diff on the right, a row list of its head (the path, a rename, a mode
 //    change, a binary or added or deleted file, its pages coming, a diff too large to show whole,
-//    one that failed) and its text (diff.ctx's, drawn by ui::add_selectable_diff_view: the lines
-//    in view only, on their fills, their numbers in a gutter of its own fill, coloured by the
-//    file's language).
+//    one that failed) and its text (zultree/diffview's diff.ctx: drawn by its add_diff_text over
+//    ui::add_selectable_diff_view, the lines in view only, on their fills, their numbers in a
+//    gutter of its own fill, coloured by the file's language).
 //    Lines never wrap: a long one scrolls across (Shift and the wheel, the wheel across, Left and
 //    Right while the diff has the focus, a bar along the bottom of the view), the gutter staying,
 //    and only the columns in view of a line are drawn, so a minified file costs what shows.
@@ -27,7 +27,9 @@
 //
 // The panel follows its thread: a thread it hasn't shown asks for all its changes once. The
 // first file is picked as the changes come; a file picked asks for its diff, whose pages come
-// one after another (client::ask_diff_pages), each read once into its DiffDoc.
+// one after another (client::ask_diff_pages), each read once into its diffview::DiffDoc. The file
+// rows are zultree/diffview's change tree, of the client's files as diffview::ChangeFiles
+// (to_change_file).
 
 use std::{Mem, heap, list, sync}
 
@@ -41,13 +43,7 @@ namespace desk {
     const FILES_WIDTH: f32 = 300.0
     const FILES_HEIGHT: f32 = 150.0
     const STACK_BELOW: f32 = 640.0
-    // The room between the diff's gutter and its code.
-    const GUTTER_GAP: f32 = 8.0
-    // A diff's text: the monospace face at this share of the theme's size, a digit of its gutter
-    // this share of that size wide (and a column's padding), the most turns the pick's menu lists.
-    const CODE_SIZE: f32 = 0.9
-    const DIGIT_ROOM: f32 = 0.62
-    const GUTTER_PAD: f32 = 10.0
+    // The most turns the pick's menu lists.
     const TURNS_MOST: usize = 60
     // The diff's rows: its head, and its text.
     const DIFF_HEAD: u64 = 1
@@ -55,21 +51,18 @@ namespace desk {
     const NOTE_TEXT: u64 = 1    // a failure note's one text (add_changes_error)
 
     // The panel's own state, kept while the app runs: the changes request its docs are of, the
-    // files' diffs read (DiffDoc), the file shown (its place among the changes' files), the file
-    // list's rows and their keys; what the next frame does (the picked file's row takes the focus
+    // files' diffs read (FileDoc), the file shown (its place among the changes' files); what the
+    // next frame does (the picked file's row takes the focus
     // and comes into view, the diff takes the focus, a hunk to bring to the view's top: 1 the
     // next, -1 the one before); the thread whose all changes the panel asked for by itself; the
     // server whose client's changes it shows (its followed thread's); and the split's sizes, beside
     // and stacked.
     struct ChangesPanel {
-        request: u32 = 0, docs: list::List(DiffDoc, heap::Heap), picked: u32 = NO_FILE,
-        files: ui::RowCache, keys: list::List(u64, heap::Heap),
-        // The file rows, as a list or a tree (change_tree.ctx), what they were made from, a count
-        // of their makings (their items' version); the folders folded (their rows' keys) and a
-        // count of the folds' changes; the folder row the list's tab stop is on (0: none, the
-        // picked file's), and the folder row to take the focus in the next frame (0: none).
-        rows: list::List(ChangeRow, heap::Heap), made: ChangeRowsMade = ChangeRowsMade{ .. }, rows_version: u32 = 0,
-        folds: list::List(u64, heap::Heap), folds_version: u32 = 0, cursor: u64 = 0, focus_key: u64 = 0,
+        request: u32 = 0, docs: list::List(FileDoc, heap::Heap), picked: u32 = NO_FILE,
+        // The file rows, as a list or a tree (diffview::ChangeTree, its folds kept for every
+        // thread); the folder row the list's tab stop is on (0: none, the picked file's), and the
+        // folder row to take the focus in the next frame (0: none).
+        tree: diffview::ChangeTree, cursor: u64 = 0, focus_key: u64 = 0,
         focus_file: bool = false, reveal_file: bool = false, focus_diff: bool = false, jump: i32 = 0,
         asked_for: ThreadRef = ThreadRef{ .. }, server: u32 = 0,
         note_select: ui::TextSelection = ui::TextSelection{ .. },   // the selection in a failure's note (add_changes_error)
@@ -77,11 +70,63 @@ namespace desk {
         stacked: [2]ui::SplitSize = [ui::SplitSize::keep{ size = FILES_HEIGHT }, ui::SplitSize::share{ fraction = 1.0 }],
     }
 
+    // A file's diff read: the changes request and the file (its place among their files) it is
+    // of, and the doc.
+    struct FileDoc { request: u32, file: u32, doc: diffview::DiffDoc }
+
     fn make_changes_panel { heap: *mut heap::Heap } -> ChangesPanel {
-        return ChangesPanel{
-            docs = list::new(DiffDoc){ realloc = heap::alloc, heap }, files = ui::make_row_cache{ heap, guess = 26.0, follow = false }, keys = list::new(u64){ realloc = heap::alloc, heap },
-            rows = list::new(ChangeRow){ realloc = heap::alloc, heap }, folds = list::new(u64){ realloc = heap::alloc, heap }, ..
+        return ChangesPanel{ docs = list::new(FileDoc){ realloc = heap::alloc, heap }, tree = diffview::make_change_tree{ heap }, .. }
+    }
+
+    // ---- the files as diffview's
+
+    // A client's file as diffview's change tree and looks take it: its path, counts and status;
+    // only its mode changed when the modes differ and no line did.
+    fn to_change_file { f: *client::File } -> diffview::ChangeFile from f {
+        let status = match f.status {
+            added => diffview::FileStatus::added,
+            modified => diffview::FileStatus::modified,
+            deleted => diffview::FileStatus::deleted,
+            renamed => diffview::FileStatus::renamed,
+            unknown => diffview::FileStatus::unknown,
         }
+        let mode_only = f.old_mode != f.new_mode and f.old_mode != 0 and f.new_mode != 0 and f.added == 0 and f.removed == 0
+        return diffview::ChangeFile{ path = list::items{ list = f.path }, added = @as(u64, f.added), removed = @as(u64, f.removed), status, binary = f.binary, mode_only }
+    }
+
+    // The changes' files as ChangeFiles, into `into` (emptied first).
+    fn list_change_files { app: App, mut into: list::List(diffview::ChangeFile, heap::Heap) } -> ! {
+        list::clear{ list = &into }
+        let files = list::items{ list = get_client{ app, server = app.changes.server }.changes.files }
+        for i in 0..files.len { try list::push{ list = &into, item = to_change_file{ f = &files[i] } } }
+    }
+
+    // The file rows (diffview's change tree), made again if the changes, the view or a fold
+    // changed. Whether they were.
+    fn make_change_rows { mut app: App } -> !bool {
+        let c = get_client{ app, server = app.changes.server }.changes
+        let from = diffview::RowsFrom{ version = (@as(u64, c.request) << 32) | @as(u64, c.version), files = c.files.len, count = @as(u64, c.count), tree = app.settings.changes_tree }
+        if diffview::are_rows_made{ tree = app.changes.tree, from } { return false }
+        let mut files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &files }
+        try list_change_files{ app, into = &files }
+        return try diffview::make_change_rows{ tree = &app.changes.tree, from, files = list::items{ list = files } }
+    }
+
+    // The first file in the view's order: the tree's first, or the list's.
+    fn find_first_file { app: App } -> u32 {
+        if not app.settings.changes_tree { return 0 }
+        let mut files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &files }
+        list_change_files{ app, into = &files } iferr { return 0 }
+        return diffview::find_first_file{ files = list::items{ list = files }, tree = true }
+    }
+
+    // Every folder above file `file` unfolded, so its row shows.
+    fn unfold_to_file { mut app: App, file: u32 } {
+        let files = list::items{ list = get_client{ app, server = app.changes.server }.changes.files }
+        if @as(usize, file) >= files.len { return }
+        diffview::unfold_to_file{ tree = &app.changes.tree, path = list::items{ list = files[file].path } }
     }
 
     fn show_changes_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
@@ -192,7 +237,7 @@ namespace desk {
             app.changes.request = c.request
             app.changes.picked = NO_FILE
             app.changes.jump = 0
-            ui::scroll_to_row{ rows = &app.changes.files, index = 0 }
+            ui::scroll_to_row{ rows = &app.changes.tree.cache, index = 0 }
         }
         if not c.have or c.files.len == 0 { return }
         if app.changes.picked == NO_FILE or @as(usize, app.changes.picked) >= c.files.len { app.changes.picked = find_first_file{ app } }
@@ -202,27 +247,27 @@ namespace desk {
     }
 
     // The picked file's doc, made the first time, with what came of its diff read.
-    fn find_diff_doc { mut app: App, file: u32 } -> ?*mut DiffDoc from app {
+    fn find_diff_doc { mut app: App, file: u32 } -> ?*mut diffview::DiffDoc from app {
         let c = get_client{ app, server = app.changes.server }.changes
         if @as(usize, file) >= c.files.len { return null }
         let d = client::find_diff{ changes = c, file } ifnull { return null }
-        let mut doc: ?*mut DiffDoc = null
-        for &x in list::items{ list = app.changes.docs } { if x.request == app.changes.request and x.file == file { doc = &x } }
+        let mut doc: ?*mut diffview::DiffDoc = null
+        for &x in list::items{ list = app.changes.docs } { if x.request == app.changes.request and x.file == file { doc = &x.doc } }
         if doc == null {
             let f = list::items{ list = c.files }[file]
-            list::push{ list = &app.changes.docs, item = make_diff_doc{ heap = app.heap, request = app.changes.request, file, path = list::items{ list = f.path } } } iferr { return null }
+            list::push{ list = &app.changes.docs, item = FileDoc{ request = app.changes.request, file, doc = diffview::make_diff_doc{ heap = app.heap, path = list::items{ list = f.path } } } } iferr { return null }
             let docs = list::items{ list = app.changes.docs }
-            doc = &docs[docs.len - 1]
+            doc = &docs[docs.len - 1].doc
         }
         let found = doc ifnull { return null }
         let whole = d.have and not d.asking and d.next == 0
-        if read_diff_doc{ doc = found, text = list::items{ list = d.text }, whole } { ui::touch_row{ rows = &found.rows, index = 1, version = found.version } }
+        if diffview::read_diff_doc{ doc = found, text = list::items{ list = d.text }, whole } { ui::touch_row{ rows = &found.rows, index = 1, version = found.version } }
         return found
     }
 
     // The diffs read, gone.
     fn drop_diff_docs { mut app: App } {
-        for &d in list::items{ list = app.changes.docs } { free_diff_doc{ doc = &d } }
+        for &d in list::items{ list = app.changes.docs } { diffview::free_diff_doc{ doc = &d.doc } }
         list::clear{ list = &app.changes.docs }
     }
 
@@ -421,7 +466,7 @@ namespace desk {
 
     // ---- the files
 
-    // The changes' rows (change_tree.ctx: the files as a list or a tree) as a row list (above),
+    // The changes' rows (diffview's change tree: the files as a list or a tree) as a row list (above),
     // and the row that says more are coming. The list is one tab stop: the folder row it was left
     // on, else the picked file's, else the first drawn. Up and Down go to the row before and
     // after (a file's picked); Left folds an open folder, else goes to the folder above; Right
@@ -435,22 +480,22 @@ namespace desk {
         let more = @as(usize, c.count) > shown
         _ = make_change_rows{ &app } iferr { false }
         if app.changes.reveal_file and app.changes.picked != NO_FILE {
-            if find_file_row{ app, file = app.changes.picked } == null {
+            if diffview::find_file_row{ tree = app.changes.tree, file = app.changes.picked } == null {
                 unfold_to_file{ &app, file = app.changes.picked }
                 _ = make_change_rows{ &app } iferr { false }
             }
-            if let at = find_file_row{ app, file = app.changes.picked } { ui::reveal_row{ &ui, id = FILES_ROWS, rows = &app.changes.files, index = at } }
+            if let at = diffview::find_file_row{ tree = app.changes.tree, file = app.changes.picked } { ui::reveal_row{ &ui, id = FILES_ROWS, rows = &app.changes.tree.cache, index = at } }
             app.changes.reveal_file = false
         }
-        let count = @as(u32, app.changes.rows.len)
+        let count = @as(u32, app.changes.tree.rows.len)
         let tree = app.settings.changes_tree
-        let rows = ui::begin_row_list{ &ui, id = FILES_ROWS, rows = &app.changes.files, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 6.0, right = 6.0, top = 6.0, bottom = 6.0 }, .. }, tab_stop = false, .. } }
+        let rows = ui::begin_row_list{ &ui, id = FILES_ROWS, rows = &app.changes.tree.cache, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 6.0, right = 6.0, top = 6.0, bottom = 6.0 }, .. }, tab_stop = false, .. } }
         let last = @min(rows.last, count)
         let picked = app.changes.picked
         let mut stop = rows.first
         let mut stop_found = false
         for i in rows.first..last {
-            let r = list::items{ list = app.changes.rows }[i]
+            let r = list::items{ list = app.changes.tree.rows }[i]
             if app.changes.cursor != 0 and r.key == app.changes.cursor {
                 stop = i
                 stop_found = true
@@ -458,8 +503,8 @@ namespace desk {
         }
         if not stop_found {
             for i in rows.first..last {
-                let r = list::items{ list = app.changes.rows }[i]
-                if r.kind == ChangeRowKind::file and r.file == picked { stop = i }
+                let r = list::items{ list = app.changes.tree.rows }[i]
+                if r.kind == diffview::ChangeRowKind::file and r.file == picked { stop = i }
             }
         }
         let mut clicked: ?u32 = null
@@ -467,8 +512,8 @@ namespace desk {
         let mut acted: ?u32 = null
         let mut key = FileTouch{ .. }
         for i in rows.first..last {
-            let r = list::items{ list = app.changes.rows }[i]
-            let item = ui::begin_list_item{ &ui, rows = app.changes.files, index = i, version = c.version +% app.changes.rows_version, box = ui::Box{ width = ui::GROW, .. } }
+            let r = list::items{ list = app.changes.tree.rows }[i]
+            let item = ui::begin_list_item{ &ui, rows = app.changes.tree.cache, index = i, version = c.version +% app.changes.tree.rows_version, box = ui::Box{ width = ui::GROW, .. } }
             let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
             ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, .. } }
             let mut touch = FileTouch{ .. }
@@ -495,64 +540,42 @@ namespace desk {
         }
         ui::end{ &ui, scope = rows.scope }
         // Near the end, the next page of files.
-        if more and @as(usize, rows.last) + 20 >= app.changes.rows.len { client::ask_more_files{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem } iferr {} }
+        if more and @as(usize, rows.last) + 20 >= app.changes.tree.rows.len { client::ask_more_files{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem } iferr {} }
         if let i = clicked {
-            let r = list::items{ list = app.changes.rows }[i]
-            if r.kind == ChangeRowKind::folder {
+            let r = list::items{ list = app.changes.tree.rows }[i]
+            if r.kind == diffview::ChangeRowKind::folder {
                 app.changes.cursor = r.key
-                fold_change_folder{ &app, key = r.key, folded = not r.folded }
-            } else if r.kind == ChangeRowKind::file {
+                diffview::fold_change_folder{ tree = &app.changes.tree, key = r.key, folded = not r.folded }
+            } else if r.kind == diffview::ChangeRowKind::file {
                 app.changes.cursor = 0
                 pick_file{ &app, &mailbox, &mem, file = r.file, focus = false }
             }
         }
         if let i = acted {
-            let r = list::items{ list = app.changes.rows }[i]
-            let folder = r.kind == ChangeRowKind::folder
+            let r = list::items{ list = app.changes.tree.rows }[i]
+            let folder = r.kind == diffview::ChangeRowKind::folder
             if key.key != 0 {
-                moved = find_row_by{ app, from = i, step = key.key }
+                moved = diffview::find_row_by{ tree = app.changes.tree, from = i, step = key.key }
             } else if key.enter {
-                if folder { fold_change_folder{ &app, key = r.key, folded = not r.folded } } else { app.changes.focus_diff = true }
+                if folder { diffview::fold_change_folder{ tree = &app.changes.tree, key = r.key, folded = not r.folded } } else { app.changes.focus_diff = true }
             } else if key.side < 0 {
-                if folder and not r.folded { fold_change_folder{ &app, key = r.key, folded = true } } else { moved = find_parent_row{ app, at = i } }
+                if folder and not r.folded { diffview::fold_change_folder{ tree = &app.changes.tree, key = r.key, folded = true } } else { moved = diffview::find_parent_row{ tree = app.changes.tree, at = i } }
             } else if key.side > 0 and folder {
-                if r.folded { fold_change_folder{ &app, key = r.key, folded = false } } else { moved = find_row_by{ app, from = i, step = 1 } }
+                if r.folded { diffview::fold_change_folder{ tree = &app.changes.tree, key = r.key, folded = false } } else { moved = diffview::find_row_by{ tree = app.changes.tree, from = i, step = 1 } }
             }
         }
         if let j = moved {
-            let r = list::items{ list = app.changes.rows }[j]
-            if r.kind == ChangeRowKind::file {
+            let r = list::items{ list = app.changes.tree.rows }[j]
+            if r.kind == diffview::ChangeRowKind::file {
                 app.changes.cursor = 0
                 pick_file{ &app, &mailbox, &mem, file = r.file, focus = true }
             } else {
                 app.changes.cursor = r.key
                 app.changes.focus_key = r.key
-                ui::reveal_row{ &ui, id = FILES_ROWS, rows = &app.changes.files, index = j }
+                ui::reveal_row{ &ui, id = FILES_ROWS, rows = &app.changes.tree.cache, index = j }
             }
         }
         if app.changes.jump != 0 or app.changes.focus_diff or app.changes.focus_file or app.changes.focus_key != 0 { ui::set_animating{ &ui } }
-    }
-
-    // The row `step` rows from row `from` (-1 the one before, 1 the one after), if there is one
-    // that isn't the files to come.
-    fn find_row_by { app: App, from: u32, step: i32 } -> ?u32 {
-        let next = @as(i64, from) + @as(i64, step)
-        if next < 0 or next >= @as(i64, app.changes.rows.len) { return null }
-        let r = list::items{ list = app.changes.rows }[@as(usize, next)]
-        if r.kind == ChangeRowKind::more { return null }
-        return @as(u32, next)
-    }
-
-    // The folder row above row `at`: the nearest before it that is shallower.
-    fn find_parent_row { app: App, at: u32 } -> ?u32 {
-        let rows = list::items{ list = app.changes.rows }
-        let depth = rows[at].depth
-        let mut i = at
-        while i > 0 {
-            i = i - 1
-            if rows[i].depth < depth { return i }
-        }
-        return null
     }
 
     // What a row was asked: a click, a move (-1 Up, 1 Down), Left (-1) or Right (1), Enter (or
@@ -562,7 +585,7 @@ namespace desk {
     // A file's row: its status's icon, its name and (in the list) its folder, its lines added
     // and removed (a count of none left out; that it is binary instead); on the selection's fill
     // while picked, rounded, as a thread's row. Focused, its keys.
-    fn show_file_row { mut ui: ui::Ui, mut app: App, f: client::File, r: ChangeRow, picked: bool, tab: bool, tree: bool } -> FileTouch {
+    fn show_file_row { mut ui: ui::Ui, mut app: App, f: client::File, r: diffview::ChangeRow, picked: bool, tab: bool, tree: bool } -> FileTouch {
         let t = ui.theme
         let lang = ui.lang
         let key = ui::push_key{ &ui, key = r.key }
@@ -580,10 +603,10 @@ namespace desk {
         let fill: ?ui::Color = if picked { t.selection } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }
         let path: []u8 = list::items{ list = f.path }
         let old: []u8 = list::items{ list = f.old }
-        let cut = if tree { @as(usize, r.from) } else { find_name_start{ path } }
+        let cut = if tree { @as(usize, r.from) } else { diffview::find_name_start{ path } }
         let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 26.0 }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center,
             fill, radius = ui::round{ radius = 5.0 }, .. } }
-        let look = get_status_look{ theme = t, f }
+        let look = diffview::get_status_look{ theme = t, file = to_change_file{ f = &f } }
         ui::add_icon{ &ui, icon = look.icon, size = t.font_size * 0.9, color = look.color }
         // The name keeps its width (cut with dots only in a tree too narrow for it); the folder
         // gives up its room first.
@@ -593,7 +616,7 @@ namespace desk {
         if f.binary {
             ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.85, color = t.text_muted }
         } else {
-            add_line_counts{ &ui, f, size = t.font_size * 0.8 }
+            diffview::add_line_counts{ &ui, file = to_change_file{ f = &f }, size = t.font_size * 0.8 }
         }
         if it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
         ui::end{ &ui, scope = row }
@@ -612,7 +635,7 @@ namespace desk {
 
     // A folder's row in the tree: its chevron, its icon, its name (the folders it alone holds
     // with it, "ctxlang/std"); its path in a tooltip. Focused, its keys.
-    fn show_folder_row { mut ui: ui::Ui, mut app: App, r: ChangeRow, tab: bool } -> FileTouch {
+    fn show_folder_row { mut ui: ui::Ui, mut app: App, r: diffview::ChangeRow, tab: bool } -> FileTouch {
         let t = ui.theme
         let key = ui::push_key{ &ui, key = r.key }
         let named = ui::push_id{ &ui, name = "folder" }
@@ -645,22 +668,6 @@ namespace desk {
         return touch
     }
 
-    // A file's lines added and removed, +N in the added colour and −M in the removed one, at
-    // `size`; a count of none left out (a mode change or a rename alone shows neither).
-    fn add_line_counts { mut ui: ui::Ui, f: client::File, size: f32 } {
-        let t = ui.theme
-        if f.added > 0 {
-            ui::write_fmt{ &ui, text = @fmt("+{}", f.added) }
-            let added = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = added, style = ui::TextStyle{ color = ui::get_diff_added_text{ theme = t }, size, .. }, box = ui::Box{ .. } }
-        }
-        if f.removed > 0 {
-            ui::write_fmt{ &ui, text = @fmt("−{}", f.removed) }
-            let removed = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = removed, style = ui::TextStyle{ color = ui::get_diff_removed_text{ theme = t }, size, .. }, box = ui::Box{ .. } }
-        }
-    }
-
     // A focused row's keys: Up and Down, Left and Right, Enter, and the hunk keys.
     fn take_file_keys { mut ui: ui::Ui, touch: FileTouch } -> FileTouch {
         let mut out = touch
@@ -678,28 +685,6 @@ namespace desk {
         if ui::take_key{ &ui, key = ui::Key::n, mods = 0 } or ui::take_key{ &ui, key = ui::Key::down, mods = ui::MOD_ALT } { return 1 }
         if ui::take_key{ &ui, key = ui::Key::p, mods = 0 } or ui::take_key{ &ui, key = ui::Key::up, mods = ui::MOD_ALT } { return -1 }
         return 0
-    }
-
-    // Where a path's file name starts: past its last `/`.
-    fn find_name_start { path: []u8 } -> usize {
-        let mut k = path.len
-        while k > 0 and path[k - 1] != '/' { k = k - 1 }
-        return k
-    }
-
-    // How a file's status shows: its icon and colour.
-    struct StatusLook { icon: ui::Icon, color: ui::Color }
-
-    fn get_status_look { theme: ui::Theme, f: client::File } -> StatusLook {
-        return match f.status {
-            added => StatusLook{ icon = ui::lucide::file_plus, color = theme.success },
-            deleted => StatusLook{ icon = ui::lucide::file_minus, color = theme.danger },
-            renamed => StatusLook{ icon = ui::lucide::arrow_right_left, color = theme.info },
-            modified => if f.old_mode != f.new_mode and f.old_mode != 0 and f.new_mode != 0 and f.added == 0 and f.removed == 0 {
-                StatusLook{ icon = ui::lucide::file_cog, color = theme.warning }
-            } else { StatusLook{ icon = ui::lucide::file_pen, color = theme.warning } },
-            unknown => StatusLook{ icon = ui::lucide::file_question, color = theme.text_muted },
-        }
     }
 
     // File `file` picked: its diff asked for, its row in view (and given the focus, for a key's
@@ -732,11 +717,9 @@ namespace desk {
         let has_text = doc.code.len > 0
         let count: usize = if has_text { 2 } else { 1 }
         ui::sync_rows{ rows = &doc.rows, keys = keys[..count] } iferr {}
-        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
-        let size = t.font_size * CODE_SIZE
         // A hunk asked for: its line at the view's top; a file with no text has none to go to.
         if app.changes.jump != 0 {
-            if has_text { go_to_hunk{ &ui, doc, step = app.changes.jump, font = mono, size } }
+            if has_text { diffview::go_to_hunk{ &ui, doc, rows_id = DIFF_ROWS, row = 1, step = app.changes.jump } }
             app.changes.jump = 0
         }
         let rows = ui::begin_row_list{ &ui, id = DIFF_ROWS, rows = &doc.rows, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.field, .. }, tab_stop = true, .. } }
@@ -756,16 +739,9 @@ namespace desk {
             if i == 0 {
                 show_diff_head{ &ui, f, d, doc }
             } else {
-                let digits = count_digits{ n = doc.most }
-                let gutter = 2.0 * (@as(f32, digits) * size * DIGIT_ROOM + GUTTER_PAD)
                 // Unwrapped: long lines scroll across (Shift and the wheel, the wheel across, Left
                 // and Right while the diff has the focus, the bar), the gutter staying.
-                // The gutter on the chrome's fill (a step darker than the code's ground in both
-                // palettes), GUTTER_GAP before the code.
-                let look = ui::DiffLook{ paras = list::items{ list = doc.paras }, spans = list::items{ list = doc.spans }, gutter, gap = GUTTER_GAP, gutter_fill = ui::get_chrome{ theme = t },
-                    hunk = ui::mix_color{ a = t.field, b = t.info, amount = 0.14 }, wrap = false, keys = rows.id, ground = t.field }
-                ui::add_selectable_diff_view{ &ui, key = DIFF_TEXT, part = 0, text = list::items{ list = doc.code }, style = ui::TextStyle{ font = mono, size, .. },
-                    box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 12.0, top = 4.0, bottom = 12.0, .. }, .. }, lines = &doc.lines, version = doc.version, look }
+                diffview::add_diff_text{ &ui, doc, key = DIFF_TEXT, keys = rows.id, wrap = false }
             }
             ui::end{ &ui, scope = item.scope }
         }
@@ -791,7 +767,7 @@ namespace desk {
     // The diff's head: the file's path (and the path it was renamed from), and what is to say of
     // it: a new file, deleted, renamed with its lines unchanged, its mode changed, binary, its
     // diff coming, cut where it is too large to show whole, or failed.
-    fn show_diff_head { mut ui: ui::Ui, f: client::File, d: ?*mut client::Diff, doc: *mut DiffDoc } {
+    fn show_diff_head { mut ui: ui::Ui, f: client::File, d: ?*mut client::Diff, doc: *mut diffview::DiffDoc } {
         let t = ui.theme
         let lang = ui.lang
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 12.0, top = 8.0, bottom = 8.0 }, gap = 4.0, fill = t.surface,
@@ -801,10 +777,10 @@ namespace desk {
         let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
-            let look = get_status_look{ theme = t, f }
+            let look = diffview::get_status_look{ theme = t, file = to_change_file{ f = &f } }
             ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
-            ui::add_selectable_text{ &ui, key = DIFF_HEAD, part = 0, text = path, style = ui::TextStyle{ font = mono, size = t.font_size * CODE_SIZE, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            if not f.binary { add_line_counts{ &ui, f, size = t.font_size * 0.85 } }
+            ui::add_selectable_text{ &ui, key = DIFF_HEAD, part = 0, text = path, style = ui::TextStyle{ font = mono, size = t.font_size * diffview::CODE_SIZE, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if not f.binary { diffview::add_line_counts{ &ui, file = to_change_file{ f = &f }, size = t.font_size * 0.85 } }
             ui::end{ &ui, scope = row }
         }
         let muted = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, wrap = true, .. }
@@ -874,33 +850,5 @@ namespace desk {
             v = v / 8
         }
         return into[k..]
-    }
-
-    // The hunk after (`step` 1) or before (-1) the line at the view's top, brought to the top.
-    fn go_to_hunk { mut ui: ui::Ui, mut doc: DiffDoc, step: i32, font: ui::Font, size: f32 } {
-        let hunks = list::items{ list = doc.hunks }
-        if hunks.len == 0 { return }
-        let lh = @as(i64, ui::text::get_line_metrics{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size = ui::to_font_size{ ui, size } }.height)
-        if lh <= 0 { return }
-        let pad = @as(i64, ui::to_pixels{ ui, length = 4.0 })
-        // The text's line at the view's top.
-        let place = ui::find_row_place{ ui, id = DIFF_ROWS, rows = doc.rows, index = 1 }
-        let into = if let p = place { -p.top - pad } else { 0 }
-        let now = if into >= 0 { into / lh } else { -1 }
-        let paras = list::items{ list = doc.paras }
-        let mut target: ?i64 = null
-        if step > 0 {
-            for h in hunks {
-                let line = @as(i64, ui::find_text_line{ lines = doc.lines, at = @as(usize, paras[h].start), up = false })
-                if line > now and target == null { target = line }
-            }
-        } else {
-            for h in hunks {
-                let line = @as(i64, ui::find_text_line{ lines = doc.lines, at = @as(usize, paras[h].start), up = false })
-                if line < now { target = line }
-            }
-        }
-        let line = target ifnull { return }
-        ui::hold_row{ rows = &doc.rows, index = 1, top = @as(i32, @max(-(line * lh + pad), -2000000000)) }
     }
 }

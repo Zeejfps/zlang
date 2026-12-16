@@ -1,0 +1,165 @@
+// A Changes tab's file rows (change_tree.ctx), without a window: the tree's order (folders first,
+// then files, by name, case counted last), a folder holding one folder alone as one row with it,
+// the list in the order given, the row of the files to come; rows made again only when what they
+// come from changes; folds by a folder's path, kept when the files change, and the folders above
+// a file unfolded; the first file of each view; moving through the rows; each status's look.
+
+use std::{Mem, Test, heap, list}
+
+namespace diffview_tests {
+    // The files of zultree's demo thread, in the order its server gives them.
+    const FILES: [8]diffview::ChangeFile = [
+        diffview::ChangeFile{ path = "ctxlang/std/json.ctx", added = 9, removed = 4, .. },
+        diffview::ChangeFile{ path = "ctxlang/std/tests/json_test.ctx", status = diffview::FileStatus::added, added = 14, .. },
+        diffview::ChangeFile{ path = "ctxlang/std/tests/data/large.json", status = diffview::FileStatus::added, added = 50002, .. },
+        diffview::ChangeFile{ path = "zultree/desktop/icons/logo.png", binary = true, .. },
+        diffview::ChangeFile{ path = "ctxlang/std/json/reader.ctx", status = diffview::FileStatus::renamed, added = 1, removed = 1, .. },
+        diffview::ChangeFile{ path = "tools/fuzz_json.sh", mode_only = true, .. },
+        diffview::ChangeFile{ path = "ctxlang/std/json_legacy.ctx", status = diffview::FileStatus::deleted, removed = 6, .. },
+        diffview::ChangeFile{ path = "zultree/desktop/web/app.min.js", status = diffview::FileStatus::added, added = 1, .. },
+    ]
+
+    // The rows' kinds, depths and words, as `KIND DEPTH WORDS` lines ("+" a folded folder).
+    fn write_rows { tree: diffview::ChangeTree, files: []diffview::ChangeFile, mut out: list::List(u8, heap::Heap) } -> ![]u8 from out {
+        list::clear{ list = &out }
+        for r in list::items{ list = tree.rows } {
+            let path: []u8 = if r.kind == diffview::ChangeRowKind::more { "" } else { files[r.file].path }
+            let kind: []u8 = match r.kind { file => "file", folder => if r.folded { "+dir" } else { "dir" }, more => "more" }
+            for c in kind { try list::push{ list = &out, item = c } }
+            try list::push{ list = &out, item = ' ' }
+            try list::push{ list = &out, item = '0' + @as(u8, r.depth) }
+            try list::push{ list = &out, item = ' ' }
+            for c in path[r.from..r.to] { try list::push{ list = &out, item = c } }
+            try list::push{ list = &out, item = '\n' }
+        }
+        return list::items{ list = out }
+    }
+
+    fn find_folder_row { tree: diffview::ChangeTree, files: []diffview::ChangeFile, path: []u8 } -> ?diffview::ChangeRow {
+        for r in list::items{ list = tree.rows } {
+            if r.kind == diffview::ChangeRowKind::folder and files[r.file].path[..r.to] == path { return r }
+        }
+        return null
+    }
+
+    // The tree: folders first, then files, each by name; a chain of folders one row, at one level.
+    #test
+    fn the_files_make_a_tree_of_their_folders { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tree = diffview::make_change_tree{ heap = &h }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let files = FILES[..]
+        @expect(&t, try diffview::make_change_rows{ &tree, from = diffview::RowsFrom{ version = 1, files = files.len, count = 8, tree = true }, files })
+        @expect(&t, try write_rows{ tree, files, &out } ==
+            \\dir 0 ctxlang/std
+            \\dir 1 json
+            \\file 2 reader.ctx
+            \\dir 1 tests
+            \\dir 2 data
+            \\file 3 large.json
+            \\file 2 json_test.ctx
+            \\file 1 json.ctx
+            \\file 1 json_legacy.ctx
+            \\dir 0 tools
+            \\file 1 fuzz_json.sh
+            \\dir 0 zultree/desktop
+            \\dir 1 icons
+            \\file 2 logo.png
+            \\dir 1 web
+            \\file 2 app.min.js
+            \\
+        )
+        // The tree's first file, and the list's.
+        @expect(&t, diffview::find_first_file{ files, tree = true } == 4 and diffview::find_first_file{ files, tree = false } == 0)
+        // The guide lines: json and tests have rows of their depth after them, json_legacy.ctx and
+        // zultree/desktop none.
+        let rows = list::items{ list = tree.rows }
+        @expect(&t, not rows[1].last and not rows[3].last and rows[8].last and not rows[0].last and rows[11].last)
+        list::free{ list = &out }
+        diffview::free_change_tree{ &tree }
+    }
+
+    // The list: each file in the order given, whole; the files to come as one row after them, which
+    // moving through the rows never lands on.
+    #test
+    fn the_list_keeps_the_order_given { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tree = diffview::make_change_tree{ heap = &h }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
+        let files = FILES[..3]
+        _ = try diffview::make_change_rows{ &tree, from = diffview::RowsFrom{ version = 1, files = files.len, count = 10, tree = false }, files }
+        @expect(&t, try write_rows{ tree, files, &out } == "file 0 ctxlang/std/json.ctx\nfile 0 ctxlang/std/tests/json_test.ctx\nfile 0 ctxlang/std/tests/data/large.json\nmore 0 \n")
+        @expect(&t, tree.keys.len == 4 and list::items{ list = tree.keys }[3] == diffview::MORE_ROW_KEY)
+        @expect(&t, diffview::find_row_by{ tree, from = 1, step = 1 } == 2 and diffview::find_row_by{ tree, from = 2, step = 1 } == null)
+        @expect(&t, diffview::find_row_by{ tree, from = 0, step = -1 } == null)
+        @expect(&t, diffview::find_file_row{ tree, file = 2 } == 2)
+        list::free{ list = &out }
+        diffview::free_change_tree{ &tree }
+    }
+
+    // Made again only when what they come from changes, or a fold; a fold hides what the folder
+    // holds and is kept by its path when the files change; a file's folders unfolded show its row.
+    #test
+    fn folds_hide_a_folder_and_rows_are_made_when_needed { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tree = diffview::make_change_tree{ heap = &h }
+        let files = FILES[..]
+        let from = diffview::RowsFrom{ version = 1, files = files.len, count = 8, tree = true }
+        @expect(&t, try diffview::make_change_rows{ &tree, from, files })
+        @expect(&t, not try diffview::make_change_rows{ &tree, from, files } and diffview::are_rows_made{ tree, from })
+        let made = tree.rows_version
+        let tests = find_folder_row{ tree, files, path = "ctxlang/std/tests" } ifnull {
+            @expect(&t, false)
+            return
+        }
+        diffview::fold_change_folder{ &tree, key = tests.key, folded = true }
+        @expect(&t, not diffview::are_rows_made{ tree, from })
+        @expect(&t, try diffview::make_change_rows{ &tree, from, files } and tree.rows_version != made)
+        @expect(&t, tree.rows.len == 13 and diffview::find_file_row{ tree, file = 1 } == null and diffview::find_file_row{ tree, file = 0 } != null)
+        // Folding a folded one changes nothing.
+        let folds = tree.folds_version
+        diffview::fold_change_folder{ &tree, key = tests.key, folded = true }
+        @expect(&t, tree.folds_version == folds)
+        // Other files, the same folder: still folded.
+        let fewer = FILES[..3]
+        _ = try diffview::make_change_rows{ &tree, from = diffview::RowsFrom{ version = 2, files = fewer.len, count = 3, tree = true }, files = fewer }
+        @expect(&t, diffview::find_file_row{ tree, file = 2 } == null)
+        let after = find_folder_row{ tree, files = fewer, path = "ctxlang/std/tests" } ifnull {
+            @expect(&t, false)
+            return
+        }
+        @expect(&t, after.folded)
+        // large.json's folders unfolded: its row shows.
+        diffview::unfold_to_file{ &tree, path = fewer[2].path }
+        _ = try diffview::make_change_rows{ &tree, from = diffview::RowsFrom{ version = 2, files = fewer.len, count = 3, tree = true }, files = fewer }
+        let at = diffview::find_file_row{ tree, file = 2 } ifnull {
+            @expect(&t, false)
+            return
+        }
+        // Its parent row is data, and data's is tests.
+        let up = diffview::find_parent_row{ tree, at } ifnull 0
+        @expect(&t, list::items{ list = tree.rows }[up].kind == diffview::ChangeRowKind::folder and fewer[list::items{ list = tree.rows }[up].file].path[..list::items{ list = tree.rows }[up].to] == "ctxlang/std/tests/data")
+        diffview::free_change_tree{ &tree }
+    }
+
+    // The tree's order: a folder before a file, names with case left out, then by their bytes.
+    #test
+    fn paths_order_folders_first_then_names { mut t: Test } -> ! {
+        @expect(&t, diffview::compare_paths{ a = "b/x.ctx", b = "a.ctx" } < 0)
+        @expect(&t, diffview::compare_paths{ a = "Apple.ctx", b = "banana.ctx" } < 0)
+        @expect(&t, diffview::compare_paths{ a = "A.ctx", b = "a.ctx" } < 0 and diffview::compare_paths{ a = "a.ctx", b = "A.ctx" } > 0)
+        @expect(&t, diffview::compare_paths{ a = "src/a", b = "src/a" } == 0)
+        @expect(&t, diffview::find_name_start{ path = "a/b/c.ctx" } == 4 and diffview::find_name_start{ path = "c.ctx" } == 0)
+    }
+
+    // Each status's icon and colour; a mode changed alone has its own.
+    #test
+    fn each_status_has_its_look { mut t: Test } -> ! {
+        let theme = ui::make_dark_theme{}
+        @expect(&t, diffview::get_status_look{ theme, file = FILES[1] }.icon == ui::lucide::file_plus)
+        @expect(&t, diffview::get_status_look{ theme, file = FILES[6] }.icon == ui::lucide::file_minus and diffview::get_status_look{ theme, file = FILES[6] }.color == theme.danger)
+        @expect(&t, diffview::get_status_look{ theme, file = FILES[4] }.icon == ui::lucide::arrow_right_left)
+        @expect(&t, diffview::get_status_look{ theme, file = FILES[0] }.icon == ui::lucide::file_pen)
+        @expect(&t, diffview::get_status_look{ theme, file = FILES[5] }.icon == ui::lucide::file_cog)
+    }
+}

@@ -72,7 +72,7 @@ namespace desk {
         // version, the note): only the rows in view are recorded, whatever versions a role has.
         detail_rows: ui::RowCache, detail_keys: list::List(u64, heap::Heap),
         // Compare: the version compared (0: none), its diff and what it was made of.
-        compare: u64 = 0, diff: DiffDoc, diff_of: RoleKey = RoleKey{ .. }, diff_old: RoleKey = RoleKey{ .. }, diff_text: list::List(u8, heap::Heap),
+        compare: u64 = 0, diff: diffview::DiffDoc, diff_of: RoleKey = RoleKey{ .. }, diff_old: RoleKey = RoleKey{ .. }, diff_text: list::List(u8, heap::Heap),
         // The dialog open: its role, its name field, the project a copy goes to (its place among
         // the others), the request it waits for (0: none) and the last refused, whether its field
         // takes the keys next frame.
@@ -87,7 +87,7 @@ namespace desk {
         return RolesPanel{
             brief = list::new(u8){ realloc = heap::alloc, heap }, old = list::new(u8){ realloc = heap::alloc, heap }, why = list::new(u8){ realloc = heap::alloc, heap },
             doc = ui_md::make_doc{ heap }, edit = ui::make_text_edit{ heap }, refused = list::new(u8){ realloc = heap::alloc, heap },
-            diff = make_diff_doc{ heap, request = 0, file = 0, path = "brief.md" }, diff_text = list::new(u8){ realloc = heap::alloc, heap },
+            diff = diffview::make_diff_doc{ heap, path = "brief.md" }, diff_text = list::new(u8){ realloc = heap::alloc, heap },
             rows = list::new(RoleRow){ realloc = heap::alloc, heap }, base_brief = list::new(u8){ realloc = heap::alloc, heap },
             detail_rows = ui::make_row_cache{ heap, guess = 40.0, follow = false }, detail_keys = list::new(u64){ realloc = heap::alloc, heap },
             dialog_why = list::new(u8){ realloc = heap::alloc, heap }, ..
@@ -1171,19 +1171,12 @@ namespace desk {
         let doc = &app.roles.diff
         let keys: [1]u64 = [DIFF_TEXT]
         ui::sync_rows{ rows = &doc.rows, keys = keys[..] } iferr {}
-        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
-        let size = t.font_size * CODE_SIZE
         let rows = ui::begin_row_list{ &ui, id = "brief diff", rows = &doc.rows, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.field, .. }, tab_stop = true, .. } }
         let selecting = ui::begin_selection{ &ui, id = "brief diff selection", select = &doc.select, rows = keys[..], opts = ui::SelectOpts{ focus = rows.id, .. } }
         _ = selecting
         for i in rows.first..@min(rows.last, 1) {
             let item = ui::begin_list_item{ &ui, rows = doc.rows, index = i, version = doc.version, box = ui::Box{ width = ui::GROW, .. } }
-            let digits = count_digits{ n = doc.most }
-            let gutter = 2.0 * (@as(f32, digits) * size * DIGIT_ROOM + GUTTER_PAD)
-            let look = ui::DiffLook{ paras = list::items{ list = doc.paras }, spans = list::items{ list = doc.spans }, gutter, gap = GUTTER_GAP, gutter_fill = ui::get_chrome{ theme = t },
-                hunk = ui::mix_color{ a = t.field, b = t.info, amount = 0.14 }, wrap = true, keys = rows.id, ground = t.field }
-            ui::add_selectable_diff_view{ &ui, key = DIFF_TEXT, part = 0, text = list::items{ list = doc.code }, style = ui::TextStyle{ font = mono, size, .. },
-                box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 12.0, top = 4.0, bottom = 12.0, .. }, .. }, lines = &doc.lines, version = doc.version, look }
+            diffview::add_diff_text{ &ui, doc, key = DIFF_TEXT, keys = rows.id, wrap = true }
             ui::end{ &ui, scope = item.scope }
         }
         let asked = ui::end_selection{ &ui, select = &doc.select }
@@ -1196,11 +1189,11 @@ namespace desk {
     // diff as git's unified diff of one hunk, every line in it, read into the panel's DiffDoc.
     fn make_brief_diff { mut app: App } -> ! {
         let heap = app.heap
-        free_diff_doc{ doc = &app.roles.diff }
-        app.roles.diff = make_diff_doc{ heap, request = 0, file = 0, path = "brief.md" }
+        diffview::free_diff_doc{ doc = &app.roles.diff }
+        app.roles.diff = diffview::make_diff_doc{ heap, path = "brief.md" }
         list::clear{ list = &app.roles.diff_text }
         try write_line_diff{ text = &app.roles.diff_text, old = list::items{ list = app.roles.old }, new = list::items{ list = app.roles.brief }, heap }
-        _ = read_diff_doc{ doc = &app.roles.diff, text = list::items{ list = app.roles.diff_text }, whole = true }
+        _ = diffview::read_diff_doc{ doc = &app.roles.diff, text = list::items{ list = app.roles.diff_text }, whole = true }
     }
 
     // The most cells the line diff's table takes (lines of the old by lines of the new); past it

@@ -1,0 +1,14 @@
+use build::Build
+
+// diffview's tests: `kotor/tools/ctxc test zultree/diffview` from the repository's root. A program
+// that uses diffview adds this directory, with ui's core and widgets, ui/code and syntax/core.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "diffview_tests", root = "." }
+    build::add_sources{ &b, exe, dir = "../../ui/core" }
+    build::add_sources{ &b, exe, dir = "../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../ui/widgets" }
+    build::add_sources{ &b, exe, dir = "../../ui/code" }
+    build::add_sources{ &b, exe, dir = "../../syntax/core" }
+    // The unchecked operations only in ui's core (libm's).
+    build::deny_unchecked{ &b, exe, except = ["../../ui/core"] }
+}

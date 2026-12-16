@@ -15,7 +15,7 @@
 // `language` is a BCP 47 tag, empty for the system's. `notifications`: whether a turn's end and an
 // agent's approval are notified of (ui/PLAN.md §12.17); a file without it (version 2's first
 // files) has them on. `changes_view`: the Changes panel's files as a "tree" or a "list"
-// (change_tree.ctx); a file without it shows the tree. `folds` are the servers and projects folded
+// (diffview/change_tree.ctx); without it, the tree. `folds` are the servers and projects folded
 // in Threads: a server by the hash of its address (hash_server), a project by its server's and its
 // id; version 1's files have none. `todo_folds` are the groups folded in Todos (DESIGN.md §6.4), each
 // by its server's hash, its project and its id: this app's alone, never the server's; versions 1

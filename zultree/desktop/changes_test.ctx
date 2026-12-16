@@ -1,4 +1,4 @@
-// A turn's checkpoint in the transcript and the Changes panel (panels.ctx, changes.ctx, diff.ctx,
+// A turn's checkpoint in the transcript and the Changes panel (panels.ctx, changes.ctx, diffview,
 // revert.ctx), on the demo's data (demo.ctx answers what the panel asks): the turn's end says how
 // many files it changed, a link to them that brings Changes to the front at that turn; the panel's
 // head, its pick and the line under it; the files, the first picked, a picked file's diff on its
@@ -717,14 +717,14 @@ fn a_failure_can_be_selected_and_copied { mut t: Test, mut threads: Threads, mut
     @expect(&t, s.d.unclean == 0)
 }
 
-// ---- the files as a tree (change_tree.ctx)
+// ---- the files as a tree (zultree/diffview's change_tree.ctx)
 
 // The rows' kinds, depths and words, as `KIND DEPTH WORDS` lines ("+" a folded folder).
 fn write_change_rows { app: desk::App, mut h: heap::Heap } -> ![]u8 {
     let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
     let files = list::items{ list = desk::get_client{ app, server = 0 }.changes.files }
-    for r in list::items{ list = app.changes.rows } {
-        let path: []u8 = if r.kind == desk::ChangeRowKind::more { "" } else { list::items{ list = files[r.file].path } }
+    for r in list::items{ list = app.changes.tree.rows } {
+        let path: []u8 = if r.kind == diffview::ChangeRowKind::more { "" } else { list::items{ list = files[r.file].path } }
         let kind: []u8 = match r.kind { file => "file", folder => if r.folded { "+dir" } else { "dir" }, more => "more" }
         for c in kind { try list::push{ list = &out, item = c } }
         try list::push{ list = &out, item = ' ' }

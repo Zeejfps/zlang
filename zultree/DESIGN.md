@@ -2184,8 +2184,9 @@ made it one list a project.
 
 ### 6.5 Diff view
 
-M7 step 5 built this (`desktop/changes.ctx`, `diff.ctx`, `revert.ctx`; `core/client.ctx`; the
-server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view). M8 step 3 went over it against the boards
+M7 step 5 built this (`desktop/changes.ctx`, `revert.ctx`; `diffview/diff.ctx`; `core/client.ctx`;
+the server's `ckpt.ctx`; `ui/PLAN.md` §12.11's diff view). The diff reader and the change tree are
+the package `zultree/diffview`, which zultree2 builds too. M8 step 3 went over it against the boards
 MainDiff and DiffStates; what it changed is said below, and where it departs from them is listed
 at the end.
 
@@ -2203,7 +2204,7 @@ at the end.
   - "Changed since" is cut first where the row is short, so Refresh and Revert… keep their room.
   - At the row's end, the files' view: a list or a tree, two icons in a segmented control, kept
     in `settings.json` (`changes_view`; the tree unless set).
-- **The files**, on the left, a row list (`desktop/change_tree.ctx`): each its status's icon,
+- **The files**, on the left, a row list (`diffview/change_tree.ctx`): each its status's icon,
   its name, and +N −M in the diff colours, a count of none left out (a deleted file shows only
   −M, a mode change alone neither; a binary file's icon instead). The picked one is on the
   selection's fill, rounded, as a thread's row in Threads. A list longer than a page (1000 files)
@@ -2240,7 +2241,7 @@ at the end.
     view, the gutter staying where it is. Only the lines and the columns in view are drawn
     (`ui/PLAN.md` §12.11's unwrapped diff view), so a diff of 50,000 lines or a minified line of
     a megabyte costs a frame what shows, wherever it is scrolled. Selectable and copyable: a copy is the head's path and the code, no numbers.
-  - The client reads each page once as it comes (`desk::DiffDoc`): its lines, numbers, spans and
+  - The client reads each page once as it comes (`diffview::DiffDoc`): its lines, numbers, spans and
     hunks; a line longer than what came is looked through once.
 - **Keys.** The file list is one tab stop (the folder row it was left on, else the picked file's
   row, else the first in view). Up and Down go to the row before or after, picking a file; Left

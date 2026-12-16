@@ -4,8 +4,8 @@ use build::Build
 // zultree, the desktop app (zultree/DESIGN.md §6): `kotor/tools/ctxc run zultree/desktop` from the
 // repository's root, or `kotor/tools/ctxc exe zultree/desktop -o OUT`. How to run it: the top of
 // main.ctx. It is ui's core and widgets, the staged level, outline fonts, OpenGL and the SDL host,
-// with the client (zultree/core) and the protocol; its words are strings/*.ftl, which l10n's
-// generator makes strings.ctx of.
+// with the client (zultree/core), the protocol and the diff view (zultree/diffview); its words are
+// strings/*.ftl, which l10n's generator makes strings.ctx of.
 #build::sources{ dir = "../../json_gen" }
 #build::sources{ dir = "../../l10n/build" }
 #build::sources{ dir = "../../l10n/gen" }
@@ -14,6 +14,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree", root = "." }
     build::add_sources{ &b, exe, dir = "../core" }
     build::add_sources{ &b, exe, dir = "../proto" }
+    build::add_sources{ &b, exe, dir = "../diffview" }
     build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
     build::add_sources{ &b, exe, dir = "../../ui/core" }
     build::add_sources{ &b, exe, dir = "../../l10n/runtime" }
