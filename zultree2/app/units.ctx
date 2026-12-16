@@ -20,9 +20,10 @@
 // and leaves out each repo and group it takes nothing of, and says "No unit matches" when it takes
 // nothing at all.
 //
-// Folds are this run's: kept by each row's key (a group's, a repo's in its group, a unit's in its
-// group), so a repo folds in Recent and All apart. Rows fold by the chevron or the name, a unit by
-// its chevron only (a click on it opens its tab); Left and Right on a focused row too.
+// Folds are kept by each row's key (a group's, a repo's in its group, a unit's in its group), so a
+// repo folds in Recent and All apart, and saved with Show done in the settings (settings.ctx). Rows
+// fold by the chevron or the name, a unit by its chevron only (a click on it opens its tab); Left
+// and Right on a focused row too.
 //
 // A click on a unit (or Enter) brings its tab to the front, or opens it in the unit group focused
 // last. Keys as zultree's Threads tree: Up and Down to the row before and after, Left folds an open

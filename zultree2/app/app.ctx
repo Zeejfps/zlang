@@ -7,17 +7,23 @@
 // dock's root 0; each floating window is a root of the same layout (ui_desk's docks open and close
 // them). units.ctx draws Units, unit_tab.ctx a unit's tab.
 //
+// The main window also holds the dialog up (dialogs.ctx) and, under the menu bar, the bar that says
+// what went wrong (a change the store could not write, settings that could not be saved) until it
+// is dismissed.
+//
 // Keys: each command's is in COMMAND_KEYS (Ctrl+1 Units, Ctrl+Q quit): the main window's menu
 // items carry them, and a floating window, which has no menu bar, takes the same strokes itself;
 // the dock takes Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W in the window that has the keyboard.
 
-use std::{heap}
+use std::{Fs, heap, list}
 
 namespace zultree2 {
     // The app: the store, the layout, what was focused last, a tab to focus in its window's next
     // frame (0: none) and the root whose window the host brings forward (`raise`); the wall clock
-    // at the turn (unix seconds); the Units panel; `changes`, counted up by every change a window's
-    // frame makes that the other windows draw again for; whether to quit.
+    // at the turn (unix seconds); the Units panel; the dialog up and the folder picker Browse…
+    // asked for; the open units' description editors (unit_tab.ctx); the problem shown (empty:
+    // none); `changes`, counted up by every change a window's frame makes that the other windows
+    // draw again for; whether to quit.
     struct App {
         heap: *mut heap::Heap,
         store: store::Store,
@@ -27,12 +33,16 @@ namespace zultree2 {
         raise: ?u8 = null,
         now: u64 = 0,
         units: UnitsPanel,
+        dialog: Dialog = Dialog{ .. },
+        browse: Browse = Browse{ .. },
+        edits: list::List(DescEdit, heap::Heap),
+        problem: Problem = Problem{ .. },
         changes: u64 = 0,
         quit: bool = false,
     }
 
     fn make_app { heap: *mut heap::Heap, store: store::Store } -> App {
-        return App{ heap, store, layout = make_default_layout{}, units = make_units_panel{ heap }, .. }
+        return App{ heap, store, layout = make_default_layout{}, units = make_units_panel{ heap }, edits = list::new(DescEdit){ realloc = heap::alloc, heap }, .. }
     }
 
     // What a window's frame may change that the other windows draw again for, as it was before it.
@@ -84,13 +94,14 @@ namespace zultree2 {
 
     // ---- commands
 
-    enum Command: u8 { quit, units }
+    enum Command: u8 { quit, units, add_repo }
 
     struct CommandKey { command: Command, shortcut: ui::Shortcut }
 
-    const COMMAND_KEYS: [2]CommandKey = [
+    const COMMAND_KEYS: [3]CommandKey = [
         CommandKey{ command = Command::quit, shortcut = ui::Shortcut{ key = ui::Key::q, mods = ui::MOD_CTRL } },
         CommandKey{ command = Command::units, shortcut = ui::Shortcut{ key = ui::Key::digit_1, mods = ui::MOD_CTRL } },
+        CommandKey{ command = Command::add_repo, shortcut = ui::Shortcut{ key = ui::Key::o, mods = ui::MOD_CTRL } },
     ]
 
     fn get_command_key { command: Command } -> ui::Shortcut {
@@ -102,6 +113,7 @@ namespace zultree2 {
         match command {
             quit => { app.quit = true }
             units => { focus_panel{ &app, tab = TAB_UNITS } }
+            add_repo => { open_add_repo{ &app } }
         }
     }
 
@@ -110,17 +122,47 @@ namespace zultree2 {
     // Window `root`'s interface: the main window's (root 0) menu bar and dock, or a floating
     // window's dock. `windows`: what the docks of the windows share; `active`: the window has the
     // keyboard.
-    fn show_window { mut ui: ui::Ui, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
+    fn show_window { mut ui: ui::Ui, mut fs: Fs, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
-        if root == 0 { _ = close_gone_units{ &app } }
+        let lang = ui.lang
+        if root == 0 {
+            _ = close_gone_units{ &app }
+            sweep_descriptions{ &fs, &app, lang }
+        }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         if root == 0 {
             show_menu_bar{ &ui, &app }
+            show_problem_bar{ &ui, &app }
         } else {
             take_keys{ &ui, &app }
         }
-        show_dock{ &ui, &app, root, windows, active }
+        show_dock{ &ui, &fs, &app, root, windows, active }
         ui::end{ &ui, scope = screen }
+        if root == 0 { show_dialog{ &ui, &fs, &app } }
+    }
+
+    // The problem (actions.ctx), in a bar of the danger's colours under the menu bar: its icon,
+    // its text on one line (whole in its tooltip), and Dismiss.
+    fn show_problem_bar { mut ui: ui::Ui, mut app: App } {
+        if app.problem.len == 0 { return }
+        let t = ui.theme
+        let lang = ui.lang
+        let id = ui::make_id{ ui, name = "problem" }
+        let bar = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 12.0, right = 6.0, top = 4.0, bottom = 4.0 }, gap = 8.0, align_y = ui::Align::center,
+            fill = ui::get_danger_surface{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, ..
+        } }
+        ui::add_icon{ &ui, icon = ui::lucide::circle_alert, size = t.font_size, color = t.danger }
+        let text = app.problem.text[..app.problem.len]
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.danger, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let dismiss = ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "dismiss problem", icon = ui::lucide::x, tip = tr::problem_dismiss{ lang }, .. } }
+        ui::end{ &ui, scope = bar }
+        ui::describe{ &ui, id, role = ui::Role::label, label = "problem", value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text }
+        if dismiss {
+            app.problem.len = 0
+            app.changes = app.changes + 1
+        }
     }
 
     // The part of a split's room the unit group keeps at least, however narrow the window.
@@ -128,7 +170,7 @@ namespace zultree2 {
 
     // The dock of `root`: every tab's header, the panels, the empty unit group; the focus noted
     // after it (a press in a group, or the keys in a strip of the window that has them).
-    fn show_dock { mut ui: ui::Ui, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
+    fn show_dock { mut ui: ui::Ui, mut fs: Fs, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
         let lang = ui.lang
         let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.layout, root, opts = ui::DockOpts{
@@ -151,9 +193,9 @@ namespace zultree2 {
                 }
                 panel{ id } => {
                     if let unit = get_tab_unit{ tab = id } {
-                        show_unit_tab{ &ui, &app, unit }
+                        show_unit_tab{ &ui, &fs, &app, unit }
                     } else {
-                        show_units_panel{ &ui, &app, followed }
+                        show_units_panel{ &ui, &fs, &app, followed }
                     }
                 }
                 empty{ group } => { show_empty_group{ &ui } }
@@ -203,7 +245,11 @@ namespace zultree2 {
         let bar = ui::begin_menu_bar{ &ui, opts }
         {
             let file = ui::begin_menu{ &ui, label = tr::menu_file{ lang }, opts }
-            if file.open { add_command_item{ &ui, &app, label = tr::menu_quit{ lang }, icon = ui::lucide::log_out, command = Command::quit } }
+            if file.open {
+                add_command_item{ &ui, &app, label = tr::menu_add_repo{ lang }, icon = ui::lucide::folder_plus, command = Command::add_repo }
+                ui::add_menu_separator{ &ui }
+                add_command_item{ &ui, &app, label = tr::menu_quit{ lang }, icon = ui::lucide::log_out, command = Command::quit }
+            }
             ui::end{ &ui, scope = file }
         }
         {
@@ -220,7 +266,7 @@ namespace zultree2 {
     // A floating window's keys: every command's (COMMAND_KEYS), which the main window's menus take
     // there.
     fn take_keys { mut ui: ui::Ui, mut app: App } {
-        let mut keys: [2]ui::Shortcut
+        let mut keys: [3]ui::Shortcut
         for k at i in COMMAND_KEYS { keys[i] = k.shortcut }
         while true {
             let which = ui::take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }

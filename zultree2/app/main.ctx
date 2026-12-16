@@ -1,13 +1,17 @@
 // zultree2, the desktop app (zultree2/PLAN.md): app.ctx, units.ctx and layouts.ctx are the
 // application; this file is its host's own part, on ui/desk's loop (ui_desk) with its floating dock
 // windows (ui/desk/dock.ctx): the store's folder, the fonts, the windows' palettes, languages and
-// the app's turns of a loop that draws only when an event came or the interface asked for a frame.
+// the app's turns of a loop that draws only when an event came or the interface asked for a frame;
+// the settings (settings.ctx), read at the start and written whenever what they hold changes; Add
+// repo's folder picker, asked after the frame that wanted it and answered by an event; and, as it
+// quits, the descriptions edited written (unit_tab.ctx).
 //
 //   kotor/tools/ctxc run zultree2/app                       a window; close it to quit
 //   kotor/tools/ctxc run zultree2/app -- --headless --wait 2 --shot ui/out/zultree2.png
 //   kotor/tools/ctxc run zultree2/app -- --app-data DIR --now 1765900000 --headless --shot OUT.png
 //
-//   --app-data DIR       the app's own folder, where the store keeps units.json (default
+//   --app-data DIR       the app's own folder, where the store keeps units.json and the app
+//                        settings.json (default
 //                        %LOCALAPPDATA%\zultree2 on Windows, ~/.local/share/zultree2 elsewhere); it
 //                        and the folders on the way to it are made when they are not there.
 //                        zultree2/app/fixtures/demo holds a small store for pictures: copy it first,
@@ -37,6 +41,9 @@
 // otherwise, saying why.
 
 use std::{Args, Clock, Fs, Io, Mem, Proc, arena, clock, heap, io, json, mem, slice, utf8}
+
+// How long after a failed write of the settings the next is tried, in seconds.
+const RETRY_SECONDS: u64 = 5
 
 const PROGRAM: []u8 = "zultree2"
 // The Uis made: the main window, the drag's preview, seven floating windows and a spare slot.
@@ -99,8 +106,23 @@ fn main {
 
     let mut app = zultree2::make_app{ heap = &h, store }
     app.now = if opts.now > 0 { opts.now } else { read_now{ &clock } }
+    // The settings: the layout with its unit tabs (those of units gone dropped), the folds, Show
+    // done. A later version's are used for nothing and never written over.
+    let mut frozen = false
+    match zultree2::load_settings{ &fs, heap = &h, dir = folder, folds = &app.units.folds, keep = zultree2::keeps_tab{ store = app.store, _ } } {
+        read{ settings } => {
+            app.layout = settings.layout
+            app.units.show_done = settings.show_done
+        }
+        newer => {
+            io::eprint_fmt{ &io, text = @fmt("zultree2: the settings in {} are a later version's: the app starts from its defaults and does not write them\n", folder) }
+            frozen = true
+        }
+        bad => { io::eprint_fmt{ &io, text = @fmt("zultree2: the settings in {} can't be read: the app starts from its defaults\n", folder) } }
+        none => {}
+    }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, &lib, &clock, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, &lib, &clock, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, lang, folder, frozen, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         return 1
     }
@@ -167,12 +189,16 @@ struct Shell {
     system_dark: bool,                  // the system's last answer
     given: [10]?bool,                   // the palette each window was given last, by slot
     clock_now: bool,                    // the time is the clock's (no --now)
+    folder: []u8,                       // the app's folder, for settings.json
+    frozen: bool,                       // the settings are a later version's: none are written
+    saved: u64,                         // the hash of what settings.json holds as this run wrote it (0: none yet)
+    failed: bool, retry_at: u64,        // the last write failed (said once), and when to try again
 }
 
 fn run {
     mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock,
     face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: zultree2::App, opts: Options,
-    lang: l10n::Lang, log: []mut u8,
+    lang: l10n::Lang, folder: []u8, frozen: bool, log: []mut u8,
 } -> !i32 {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree2", opts = opts.host, least_width = 0.0, least_height = 0.0, log }
     defer ui_desk::close{ desk = &d, &sdl }
@@ -188,9 +214,14 @@ fn run {
     let mut shell = Shell{
         app, docks, lang, theme = opts.host.theme, system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark,
         given = [null; 10], clock_now = opts.now == 0,
+        folder, frozen, saved = 0, failed = false, retry_at = 0,
     }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layout, main = uis[0] }
     let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &clock, _ } }
+    // Quitting: the descriptions edited, and the settings, written.
+    zultree2::save_descriptions{ &fs, app = &shell.app, lang }
+    shell.retry_at = 0
+    save_settings_if_changed{ &shell, desk = &d, &sdl, &io, &fs }
     if let dir = opts.shots {
         if not ui_desk::write_dock_shots{ docks = shell.docks, desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], dir } { d.failed = true }
     }
@@ -217,6 +248,7 @@ fn take_turn {
                 zultree2::settle_unit_groups{ layout = &shell.app.layout }
                 changed = true
             }
+            save_settings_if_changed{ &shell, &desk, &sdl, &io, &fs }
             return ui_desk::Reply{ changed, quit = shell.app.quit }
         }
         frame{ window } => {
@@ -230,15 +262,25 @@ fn take_turn {
             let root = ui_desk::find_window_root{ docks = shell.docks, window } ifnull { return ui_desk::Reply{ .. } }
             let before = zultree2::mark_app{ app = shell.app }
             let active = ui_sdl::get_focused_window{ host = desk.host } == window
-            zultree2::show_window{ &ui, app = &shell.app, root, windows = &shell.docks.windows, active }
+            zultree2::show_window{ &ui, &fs, app = &shell.app, root, windows = &shell.docks.windows, active }
             if let r = shell.app.raise {
                 if let w = shell.docks.roots[@as(usize, r) % ui::DOCK_ROOTS] { ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = w } }
                 shell.app.raise = null
             }
+            // Add repo's Browse…: this machine's folder picker, its answer an event to this window.
+            if shell.app.browse.wanted and root == 0 {
+                shell.app.browse.wanted = false
+                ask_browse_folder{ &shell, &desk, &sdl, &fs, window, lang = shell.lang }
+            }
+            save_settings_if_changed{ &shell, &desk, &sdl, &io, &fs }
             return ui_desk::Reply{ changed = zultree2::has_changed{ app = shell.app, mark = before }, quit = shell.app.quit }
         }
         event{ window, event } => {
             if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
+            // The folder picker Browse… opened, answered (a folder, or none).
+            if event is folder_answered{ ticket, path } {
+                if zultree2::take_browse_answer{ app = &shell.app, ticket, path } { return ui_desk::Reply{ changed = true, .. } }
+            }
             if ui_desk::take_docks_event{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layout, window, event } {
                 zultree2::settle_unit_groups{ layout = &shell.app.layout }
                 return ui_desk::Reply{ changed = true, .. }
@@ -247,4 +289,47 @@ fn take_turn {
         else => {}
     }
     return ui_desk::Reply{ .. }
+}
+
+// Add repo's Browse… (dialogs.ctx): the OS's folder picker for `window`, starting in the folder
+// typed when it is one, else where the picker chooses. A picker that cannot open leaves Browse…
+// awaiting nothing.
+fn ask_browse_folder { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut fs: Fs, window: ui_sdl::Window, lang: l10n::Lang } {
+    let typed = zultree2::trim_path_end{ path = zultree2::get_typed_folder{ text = shell.app.dialog.first[..shell.app.dialog.first_len], picked = shell.app.dialog.picked } }
+    let is_folder = if typed.len > 0 { (std::fs::get_kind{ &fs, path = typed } iferr std::fs::Kind::other) == std::fs::Kind::directory } else { false }
+    let start: []u8 = if is_folder { typed } else { "" }
+    let asked = ui_sdl::ask_folder{ &sdl, host = &desk.host, window, title = tr::add_repo_browse_title{ lang }, start }
+    if asked != ui_sdl::FolderAsk::asked and asked != ui_sdl::FolderAsk::kept {
+        shell.app.browse.waiting = false
+        return
+    }
+    shell.app.browse.ticket = ui_sdl::get_folder_ticket{ host = desk.host, window }
+}
+
+// settings.json written when what it would hold changed since it was last written (a hash of the
+// text), never in a run whose file is a later version's. A failed write is the app's problem,
+// said once, and tried again RETRY_SECONDS after (a tick asked of the loop).
+fn save_settings_if_changed { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs } {
+    if shell.frozen { return }
+    if shell.failed and shell.app.now < shell.retry_at { return }
+    zultree2::prune_folds{ panel = &shell.app.units, store = shell.app.store } iferr {}
+    let mut writer = json::new_writer{ realloc = heap::alloc, heap = shell.app.heap }
+    defer json::free{ &writer }
+    zultree2::write_settings(heap::Heap){ &writer, layout = shell.app.layout, panel = shell.app.units } iferr { return }
+    let text = json::view{ writer }
+    let hash = @hash(text)
+    if hash == shell.saved { return }
+    zultree2::save_settings{ &fs, dir = shell.folder, text } iferr err{ error } {
+        if not shell.failed {
+            io::eprint_fmt{ &io, text = @fmt("zultree2: can't write the settings in {}: {}\n", shell.folder, error) }
+            zultree2::set_problem{ problem = &shell.app.problem, text = @fmt("{}: {}", tr::problem_settings{ lang = shell.lang }, error) }
+            shell.app.changes = shell.app.changes + 1
+        }
+        shell.failed = true
+        shell.retry_at = shell.app.now + RETRY_SECONDS
+        ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, RETRY_SECONDS) }
+        return
+    }
+    shell.saved = hash
+    shell.failed = false
 }

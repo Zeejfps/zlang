@@ -1,0 +1,205 @@
+// What the app keeps between runs (zultree2/PLAN.md, milestone 1, step 6): the layout with its
+// unit tabs and floating windows, the Units tab's folds and Show done, in one file,
+// `settings.json`, in the app's data folder (folder.ctx), beside the store's units.json. main.ctx
+// writes it whenever what it would hold changes: whole to `settings.json.new`, then renamed over
+// the old.
+//
+//   {"version":1,"layout":DOCK,"show_done":false,"folds":[{"key":KEY,"folded":true}]}
+//
+// A DOCK is `ui::write_dock`'s, unit tabs and all. A fold is a row's key in Units (units.ctx,
+// make_row_key) and whether it is folded there; the folds of rows that are no longer (a repo
+// removed, a unit deleted) are left out when it is written.
+//
+// Reading takes what it can: a key it does not know is skipped; a layout that does not read, or
+// can't be mended, is the default one. Mended (mend_layout): the tabs of units no longer in the
+// store and of tabs it does not know are dropped, Units is put back at its default place when it
+// is missing, and a layout with no unit group in the main window is the default one. Only JSON
+// that is not JSON refuses the whole file (the app then starts from its defaults and writes over
+// it at the next change), and a later version's file, which the app uses nothing of and never
+// writes over.
+
+use std::{Fs, fs, heap, json, list, map}
+
+namespace zultree2 {
+    const SETTINGS_FILE: []u8 = "settings.json"
+    const SETTINGS_NEW: []u8 = "settings.json.new"
+    const SETTINGS_VERSION: u64 = 1
+
+    error bad_settings
+    error newer_settings{ version: u64 }
+
+    // What a settings file held but the folds, which go straight into the Units panel's map.
+    struct Settings { layout: ui::DockLayout, show_done: bool = false }
+
+    // ---- writing
+
+    // The settings as JSON (above): `layout`, and `panel`'s folds and Show done.
+    fn write_settings(S) { mut writer: json::Writer(S), layout: ui::DockLayout, panel: UnitsPanel } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "version" }
+        try json::write_u64{ &writer, n = SETTINGS_VERSION }
+        try json::write_key{ &writer, key = "layout" }
+        try ui::write_dock(S){ &writer, layout }
+        try json::write_key{ &writer, key = "show_done" }
+        try json::write_bool{ &writer, value = panel.show_done }
+        try json::write_key{ &writer, key = "folds" }
+        try json::begin_array{ &writer }
+        let mut cursor: usize = 0
+        while true {
+            let e = map::next{ m = panel.folds, &cursor } ifnull { break }
+            try json::begin_object{ &writer }
+            try json::write_key{ &writer, key = "key" }
+            try json::write_u64{ &writer, n = e.key }
+            try json::write_key{ &writer, key = "folded" }
+            try json::write_bool{ &writer, value = e.value }
+            try json::end_object{ &writer }
+        }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
+    }
+
+    // `text` (write_settings's) as settings.json in `dir`: written whole to settings.json.new, then
+    // renamed over the old.
+    fn save_settings { mut fs: Fs, dir: []u8, text: []u8 } -> ! {
+        let mut a: [4096]u8
+        let mut b: [4096]u8
+        let temp = try store::join_path{ into = a[..], dir, name = SETTINGS_NEW }
+        let path = try store::join_path{ into = b[..], dir, name = SETTINGS_FILE }
+        _ = try fs::write_all{ &fs, path = temp, bytes = text }
+        fs::rename{ &fs, from = temp, to = path } iferr err{ error } {
+            _ = fs::remove{ &fs, path = temp } iferr {}
+            return error
+        }
+    }
+
+    // The folds of rows that are no longer in `store` taken out of `panel`: a fold is kept when
+    // its key is a group's, or a repo's or a unit's of the store in either group.
+    fn prune_folds { mut panel: UnitsPanel, store: store::Store } -> ! {
+        let mut known = map::make(u64, bool){ realloc = heap::alloc, heap = store.heap }
+        defer map::free{ m = &known }
+        let mut repos = list::new(store::Repo){ realloc = heap::alloc, heap = store.heap }
+        defer list::free{ list = &repos }
+        try store::list_repos{ store, into = &repos }
+        let mut rows = list::new(store::Row){ realloc = heap::alloc, heap = store.heap }
+        defer list::free{ list = &rows }
+        for g in [GROUP_RECENT, GROUP_ALL] {
+            try map::put{ m = &known, key = make_row_key{ kind = KEY_GROUP, group = g, id = 0 }, value = true }
+            for r in list::items{ list = repos } {
+                try map::put{ m = &known, key = make_row_key{ kind = KEY_REPO, group = g, id = r.id }, value = true }
+                list::clear{ list = &rows }
+                try store::list_tree{ store, repo = r.id, &rows }
+                for row in list::items{ list = rows } { try map::put{ m = &known, key = make_row_key{ kind = KEY_UNIT, group = g, id = row.unit }, value = true } }
+            }
+        }
+        let mut cursor: usize = 0
+        while true {
+            let e = map::next{ m = panel.folds, &cursor } ifnull { break }
+            if not map::has{ m = known, key = e.key } { _ = map::remove{ m = &panel.folds, key = e.key } }
+        }
+    }
+
+    // ---- reading
+
+    // The settings of `text` (above), the folds put into `folds`; `keep` says which tabs of the
+    // layout are kept (mend_layout).
+    fn read_settings(S) { text: []u8, mut folds: map::Map(u64, bool, S), keep: &fn{ tab: u64 } -> bool } -> !Settings {
+        let mut got = Settings{ layout = make_default_layout{}, .. }
+        let mut reader = json::Reader{ input = text, .. }
+        if not (try json::read_token{ &reader } is begin_object) { return bad_settings }
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text = name } = token else { return bad_settings }
+            if json::match_string{ text = name, s = "version" } {
+                let number{ text = digits } = try json::read_token{ &reader } else { return bad_settings }
+                let v = try json::decode_u64{ text = digits }
+                if v > SETTINGS_VERSION { return newer_settings{ version = v } }
+            } else if json::match_string{ text = name, s = "layout" } {
+                // A layout that does not read is left out; the reader is then past it, or the file
+                // is broken, which the next token says.
+                let mut copy = reader
+                let read = ui::read_dock{ reader = &copy }
+                if read is ok{ value } {
+                    reader = copy
+                    got.layout = mend_layout{ layout = value, keep }
+                } else {
+                    try json::skip_value{ &reader }
+                }
+            } else if json::match_string{ text = name, s = "show_done" } {
+                let boolean{ value } = try json::read_token{ &reader } else { return bad_settings }
+                got.show_done = value
+            } else if json::match_string{ text = name, s = "folds" } {
+                if not (try json::read_token{ &reader } is begin_array) { return bad_settings }
+                while true {
+                    let item = try json::read_token{ &reader }
+                    if item is end_array { break }
+                    if not (item is begin_object) { return bad_settings }
+                    try read_fold{ &reader, &folds }
+                }
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        return got
+    }
+
+    // A fold whose `{` was read, put into `folds`; one without a key, or with a key that is no
+    // number that fits, is left out.
+    fn read_fold(S) { mut reader: json::Reader, mut folds: map::Map(u64, bool, S) } -> ! {
+        let mut key: ?u64 = null
+        let mut folded = true
+        while true {
+            let token = try json::read_token{ &reader }
+            if token is end_object { break }
+            let key{ text = name } = token else { return bad_settings }
+            if json::match_string{ text = name, s = "key" } {
+                let value = try json::read_token{ &reader }
+                if value is number{ text } {
+                    if json::decode_u64{ text } is ok{ value = n } { key = n }
+                }
+            } else if json::match_string{ text = name, s = "folded" } {
+                let boolean{ value } = try json::read_token{ &reader } else { return bad_settings }
+                folded = value
+            } else {
+                try json::skip_value{ &reader }
+            }
+        }
+        if let k = key { try map::put{ m = &folds, key = k, value = folded } }
+    }
+
+    // A layout read from a file made fit to use (above), or the default one.
+    fn mend_layout { layout: ui::DockLayout, keep: &fn{ tab: u64 } -> bool } -> ui::DockLayout {
+        let mut out = layout
+        _ = ui::keep_dock_tabs{ layout = &out, keep = keeps_known{ keep, _ } }
+        if ui::find_dock_fault{ layout = out } != ui::DockFault::none or find_unit_group{ layout = out } == ui::DOCK_NONE { return make_default_layout{} }
+        if ui::find_dock_tab_at{ layout = out, tab = TAB_UNITS } == null {
+            if not ui::add_dock_tab{ layout = &out, tab = TAB_UNITS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = UNITS_WIDTH } } { return make_default_layout{} }
+        }
+        settle_unit_groups{ layout = &out }
+        if ui::find_dock_fault{ layout = out } != ui::DockFault::none { return make_default_layout{} }
+        return out
+    }
+
+    // A tab the app knows (Units, or a unit's) that `keep` keeps.
+    fn keeps_known { keep: &fn{ tab: u64 } -> bool, tab: u64 } -> bool {
+        if not is_panel_tab{ tab } and not is_unit_tab{ tab } { return false }
+        return keep{ tab }
+    }
+
+    // What reading settings.json in `dir` came to: none there (or unreadable JSON: the defaults),
+    // its settings, or a later version's (the defaults, and the file never written over).
+    union Loaded { none, read{ settings: Settings }, newer, bad }
+
+    fn load_settings(S) { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, mut folds: map::Map(u64, bool, S), keep: &fn{ tab: u64 } -> bool } -> Loaded {
+        let mut pb: [4096]u8
+        let path = store::join_path{ into = pb[..], dir, name = SETTINGS_FILE } iferr { return Loaded::none }
+        let text = fs::read_all{ &fs, heap, realloc = heap::alloc, path } iferr { return Loaded::none }
+        defer _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = text, count = 0 } iferr {}
+        let s = read_settings(S){ text, &folds, keep } iferr err{ error } {
+            map::clear{ m = &folds }
+            if error is newer_settings { return Loaded::newer }
+            return Loaded::bad
+        }
+        return Loaded::read{ settings = s }
+    }
+}

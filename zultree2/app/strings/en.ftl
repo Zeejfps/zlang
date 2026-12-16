@@ -8,6 +8,7 @@ window-title = zultree2
 menu-file = File
 menu-view = View
 menu-quit = Quit
+menu-add-repo = Add repo…
 
 ## The panels' tabs.
 tab-units = Units
@@ -37,6 +38,18 @@ units-open-count = { $count ->
 # @arg done: i64
 # @arg count: i64
 unit-children-done = { $done }/{ $count }
+# The foot's button, and a repo row's + and its tooltip.
+units-add-repo = Add repo…
+# @arg name: []u8
+units-new-unit-tip = New unit in { $name }
+# A repo's context menu.
+repo-menu-new-unit = New unit…
+repo-menu-rename = Rename…
+repo-menu-remove = Remove…
+# A unit's menu: its row's context menu, and its tab's "…".
+unit-menu-new-child = New child unit…
+unit-menu-rename = Rename…
+unit-menu-delete = Delete…
 # A unit's title shown when it has none.
 unit-untitled = Untitled
 
@@ -48,6 +61,97 @@ group-no-unit-hint = Pick a unit in Units
 unit-done = Done
 unit-open = Open
 unit-description = Description
-unit-no-description = No description
+unit-description-hint = What the work is…
+unit-mark-done = Mark done
+unit-mark-open = Mark open
+# The tab's "…" button's tooltip.
+unit-more = More
+unit-edit-base = Change the base branch
+unit-children = Children
+# @arg done: i64
+# @arg count: i64
+unit-children-count = { $done } of { $count } done
+unit-no-children = No child units
+unit-new-child = New child unit…
 # The unit is no longer in the store.
 unit-gone = This unit was deleted
+
+## The dialogs' buttons.
+button-cancel = Cancel
+button-add = Add
+button-create = Create
+button-save = Save
+button-delete = Delete
+button-remove = Remove
+
+## Add repo.
+add-repo-title = Add a repo
+add-repo-folder = Folder
+add-repo-folder-hint = C:/src/my-repo, /home/me/my-repo…
+add-repo-browse = Browse…
+add-repo-browse-title = Choose the repo's folder
+add-repo-name = Name
+add-repo-text = A repo is a folder git keeps, with a .git in it. Its name is the folder's unless you type another.
+add-repo-not-absolute = Give the folder's whole path, from its drive or from /.
+# @arg path: []u8
+add-repo-not-found = There is no folder at { $path }.
+# @arg path: []u8
+add-repo-not-folder = { $path } is a file, not a folder.
+# @arg path: []u8
+add-repo-not-git = { $path } is not a git repo: it has no .git.
+# @arg name: []u8
+add-repo-there = That folder is added already, as { $name }.
+add-repo-no-name = A repo needs a name.
+# @arg name: []u8
+# @arg path: []u8
+add-repo-ready = Adds { $name }, the repo at { $path }.
+
+## New unit.
+new-unit-title = New unit
+new-child-title = New child unit
+new-unit-name = Title
+new-unit-name-hint = What the work is, in a few words
+new-unit-base = Base branch
+# @arg repo: []u8
+new-unit-repo-text = A unit of { $repo }. Its work starts from the base branch.
+# @arg parent: []u8
+new-unit-child-text = A child of “{ $parent }”. Its work starts from the base branch.
+new-unit-no-title = A unit needs a title.
+new-unit-no-base = A unit needs a base branch.
+
+## Rename, and a unit's base branch.
+rename-unit-title = Rename unit
+rename-unit-label = Title
+rename-unit-hint = The title the unit is listed by.
+rename-unit-empty = A unit needs a title.
+rename-repo-title = Rename repo
+rename-repo-label = Name
+rename-repo-hint = The name the repo is listed by. Its folder stays as it is.
+rename-repo-empty = A repo needs a name.
+base-title = Change the base branch
+base-label = Base branch
+base-hint = The branch the unit's work starts from and is compared with.
+base-empty = A unit needs a base branch.
+
+## Delete a unit, remove a repo.
+delete-unit-title = Delete unit
+# @arg title: []u8
+# @arg count: i64
+delete-unit-text = { $count ->
+    [0] Delete “{ $title }”? This can't be undone.
+    [one] Delete “{ $title }” and the unit under it? This can't be undone.
+   *[other] Delete “{ $title }” and the { $count } units under it? This can't be undone.
+}
+remove-repo-title = Remove repo
+# @arg name: []u8
+# @arg count: i64
+remove-repo-text = { $count ->
+    [0] Remove { $name } from zultree? Its folder and files are not touched.
+    [one] Remove { $name } and its unit from zultree? Its folder and files are not touched.
+   *[other] Remove { $name } and its { $count } units from zultree? Its folder and files are not touched.
+}
+
+## What went wrong, in the bar under the menus.
+problem-store = Couldn't save the units
+problem-settings = Couldn't save the settings
+problem-dismiss = Dismiss

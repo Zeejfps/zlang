@@ -1,0 +1,20 @@
+# Two of actions.txt's pictures in the light palette, on a fresh copy of the fixture's store:
+#
+#   kotor/tools/ctxc run zultree2/app -- --app-data DIR --now 1765900000 --headless --theme light --script zultree2/app/actions-light.txt
+#
+# ui/out/zultree2-unit-tab-light.png, Threading's tab; ui/out/zultree2-new-unit-light.png, New
+# child unit under it, a title typed.
+
+frames 6
+click "Threading: general loans"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-unit-tab-light.png
+click "new child"
+frames 4
+type "borrow regions"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-new-unit-light.png

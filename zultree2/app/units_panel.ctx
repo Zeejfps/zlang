@@ -3,8 +3,12 @@
 // foot. The look is zultree's Threads panel's (zultree/desktop/panels.ctx): a group's name in
 // small capitals, a repo's in bold after a purple folder, rows filled under the pointer and the
 // unit followed on the selection's fill.
+//
+// The actions (zultree2/PLAN.md, milestone 1, step 4): a repo's row has a + at its end (New unit…
+// at its top) and a context menu (New unit…, Rename…, Remove…); a unit's row a context menu (New
+// child unit…, Rename…, Mark done or Mark open, Delete…); the foot Add repo… beside Show done.
 
-use std::{ascii, list}
+use std::{Fs, ascii, list}
 
 namespace zultree2 {
     const UNITS_LIST: []u8 = "units"
@@ -12,7 +16,7 @@ namespace zultree2 {
     const SLOT_WIDTH: f32 = 20.0
 
     // The Units panel, `followed` the unit whose tab is followed (null: none).
-    fn show_units_panel { mut ui: ui::Ui, mut app: App, followed: ?u64 } {
+    fn show_units_panel { mut ui: ui::Ui, mut fs: Fs, mut app: App, followed: ?u64 } {
         let t = ui.theme
         let lang = ui.lang
         let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
@@ -25,13 +29,15 @@ namespace zultree2 {
             app.units.filter_len = filter.len
             ui::end{ &ui, scope = top }
         }
-        show_unit_tree{ &ui, &app, followed }
+        show_unit_tree{ &ui, &fs, &app, followed }
         {
             let bottom = ui::begin_row{ &ui, opts = ui::Opts{ id = "units foot", box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 6.0, align_y = ui::Align::center,
                 border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
             let before = app.units.show_done
             _ = ui::add_checkbox{ &ui, label = tr::units_show_done{ lang }, value = &app.units.show_done, opts = ui::Opts{ id = "show done", tip = tr::units_show_done_tooltip{ lang }, .. } }
             if app.units.show_done != before { app.changes = app.changes + 1 }
+            ui::add_spacer{ &ui }
+            if ui::add_button{ &ui, label = tr::units_add_repo{ lang }, opts = ui::Opts{ id = "add repo", icon = ui::lucide::folder_plus, .. } } { open_add_repo{ &app } }
             ui::end{ &ui, scope = bottom }
         }
         ui::end{ &ui, scope = col }
@@ -40,7 +46,7 @@ namespace zultree2 {
     // The tree under the filter: a row list whose rows are made again each frame and their keys
     // given to the list, which keeps the heights and the view by key; a row the keys moved to is
     // brought into view first.
-    fn show_unit_tree { mut ui: ui::Ui, mut app: App, followed: ?u64 } {
+    fn show_unit_tree { mut ui: ui::Ui, mut fs: Fs, mut app: App, followed: ?u64 } {
         let t = ui.theme
         let lang = ui.lang
         list_unit_rows{ panel = &app.units, store = app.store, now = app.now } iferr {}
@@ -57,14 +63,14 @@ namespace zultree2 {
             let first = i == 0 or list::items{ list = app.units.rows }[i - 1].depth < r.depth
             let item = ui::begin_list_item{ &ui, rows = app.units.cache, index = i, version = 0, box = ui::Box{ .. } }
             match r.kind {
-                unit => { show_unit_row{ &ui, &app, r, index = i, selected = if let f = followed { f == r.unit } else { false } } }
+                unit => { show_unit_row{ &ui, &fs, &app, r, index = i, selected = if let f = followed { f == r.unit } else { false } } }
                 else => {
                     let top = get_row_top{ r, first }
                     let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 0.0, .. } }
                     ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ top, .. } }
                     match r.kind {
                         group => { show_group_row{ &ui, &app, r, index = i, top } }
-                        repo => { show_repo_row{ &ui, &app, r, index = i, top } }
+                        repo => { show_repo_row{ &ui, &fs, &app, r, index = i, top } }
                         else => {
                             let text = match r.kind {
                                 no_repos => tr::units_no_repos{ lang },
@@ -178,7 +184,7 @@ namespace zultree2 {
 
     // A repo's row: its chevron, its icon, its name in bold (cut with dots; its path in a tooltip)
     // and how many of its units are open.
-    fn show_repo_row { mut ui: ui::Ui, mut app: App, r: UnitRow, index: u32, top: f32 } {
+    fn show_repo_row { mut ui: ui::Ui, mut fs: Fs, mut app: App, r: UnitRow, index: u32, top: f32 } {
         let t = ui.theme
         let lang = ui.lang
         let repo = store::find_repo{ store = app.store, repo = r.repo } ifnull { return }
@@ -202,10 +208,37 @@ namespace zultree2 {
             ui::end{ &ui, scope = c }
         }
         ui::add_spacer{ &ui }
+        // The +: New unit… at the repo's top.
+        let plus_id = ui::make_id{ ui, name = "new unit" }
+        let plus = ui::press{ &ui, id = plus_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+        {
+            let b = ui::begin_element{ &ui, id = plus_id, axis = ui::Axis::row, box = ui::Box{
+                width = ui::fix{ size = 20.0 }, height = ui::fix{ size = 20.0 }, align_x = ui::Align::center, align_y = ui::Align::center,
+                fill = get_row_fill{ theme = t, it = plus }, radius = ui::round{ radius = 4.0 }, ..
+            } }
+            ui::add_icon{ &ui, icon = ui::lucide::plus, size = 14.0, color = if plus.hovered { t.text } else { t.text_muted } }
+            ui::end{ &ui, scope = b }
+        }
         if touch.it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
         ui::end{ &ui, scope = row }
         ui::end{ &ui, scope = spaced }
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = repo.name, value = if r.folded { 0.0 } else { 1.0 }, flags = if r.folded { 0 } else { ui::NODE_OPEN } }
+        ui::describe{ &ui, id = plus_id, role = ui::Role::button, label = "new unit", value = 0.0, flags = 0 }
+        ui::write_fmt{ &ui, text = tr::units_new_unit_tip{ lang, name = repo.name, _ } }
+        let plus_tip = ui::take_text{ &ui }
+        ui::add_tooltip{ &ui, anchor = plus_id, text = plus_tip }
+        if plus.clicked { open_new_unit{ &fs, &app, repo = repo.id, parent = null } }
+        // Its context menu.
+        ui::write_fmt{ &ui, text = @fmt("repo menu {}", repo.id) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_context_menu{ &ui, id = popup, target = id, opts = ui::Opts{ .. } }
+        if menu.open {
+            if ui::add_menu_item{ &ui, label = tr::repo_menu_new_unit{ lang }, opts = ui::Opts{ id = "new unit", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = repo.id, parent = null } }
+            if ui::add_menu_item{ &ui, label = tr::repo_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_repo{ &app, repo = repo.id } }
+            ui::add_menu_separator{ &ui }
+            if ui::add_menu_item{ &ui, label = tr::repo_menu_remove{ lang }, opts = ui::Opts{ id = "remove", icon = ui::lucide::trash_2, .. } } { open_remove_repo{ &app, repo = repo.id } }
+        }
+        ui::end{ &ui, scope = menu }
         ui::add_tooltip{ &ui, anchor = id, text = repo.path }
         ui::write_fmt{ &ui, text = tr::units_open_count{ lang, count = @as(i64, r.open), _ } }
         let tip = ui::take_text{ &ui }
@@ -221,7 +254,7 @@ namespace zultree2 {
     // guides turn at its middle; the second line's guides go on beside it, with a line down from
     // the chevron to the children when they show. A click (or Enter) brings the unit's tab to the
     // front or opens it; a click on the chevron folds it.
-    fn show_unit_row { mut ui: ui::Ui, mut app: App, r: UnitRow, index: u32, selected: bool } {
+    fn show_unit_row { mut ui: ui::Ui, mut fs: Fs, mut app: App, r: UnitRow, index: u32, selected: bool } {
         let t = ui.theme
         let lang = ui.lang
         let u = store::find_unit{ store = app.store, unit = r.unit } ifnull { return }
@@ -305,6 +338,11 @@ namespace zultree2 {
         ui::describe{ &ui, id, role = ui::Role::tree_node, label = title, value = if r.folded { 0.0 } else { 1.0 },
             flags = (if selected { ui::NODE_SELECTED } else { 0 }) | (if r.parent and not r.folded { ui::NODE_OPEN } else { 0 }) }
         ui::add_tooltip{ &ui, anchor = id, text = title }
+        ui::write_fmt{ &ui, text = @fmt("unit menu {}", u.id) }
+        let popup = ui::take_text{ &ui }
+        let menu = ui::begin_context_menu{ &ui, id = popup, target = id, opts = ui::Opts{ .. } }
+        if menu.open { add_unit_menu_items{ &ui, &fs, &app, u, marks = true } }
+        ui::end{ &ui, scope = menu }
         if r.parent and chevron.clicked {
             flip_unit_row{ panel = &app.units, index = @as(usize, index) }
             app.changes = app.changes + 1

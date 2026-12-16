@@ -1,73 +1,283 @@
-// A unit's tab (zultree2/PLAN.md, milestone 1; step 5 makes it whole): for now its title, bold a size
-// up, with its mark (an open circle, or a tick when it is done); a line of its repo and base branch,
-// muted; and its description, read only ("No description" when it has none). A column READING_MOST
-// wide at most, in the middle of the tab, as zultree's transcript is.
+// A unit's tab (zultree2/PLAN.md, milestone 1, step 5), a column READING_MOST wide at most in the
+// middle of the tab, as zultree's transcript is, scrolling when it is taller than the tab:
+//
+//  - Its head: its mark (an open circle, or a tick when it is done), its title, bold a size up, and
+//    its state in a chip ("Open", or "Done" in the success colour); then Mark done (Mark open when
+//    it is done) and a menu behind "…": New child unit…, Rename…, Delete….
+//  - A line of its repo and its base branch, muted, with a pencil that changes the base branch
+//    (a dialog, dialogs.ctx).
+//  - Its description in the multi-line editor, its text a `ui::TextEdit` on the app's heap (one
+//    for each unit whose tab is open, made from the store's text the first time the tab draws).
+//    The rule for saving: the description is written to the store when its editor loses the
+//    focus, and only when it was changed. Its tab hidden behind another or closed, and the app
+//    quitting, count as losing it (sweep_descriptions, save_descriptions).
+//  - Its children, each a row of its mark and title (and for a parent its own children done,
+//    "2/4"), which opens its tab; above them "N of M done", and New child unit….
+//
+// Mark done and Mark open, and every change, set the repo's activity (actions.ctx).
+
+use std::{Fs, list}
 
 namespace zultree2 {
     // The widest the tab's column is, in logical units.
     const READING_MOST: f32 = 860.0
 
-    fn show_unit_tab { mut ui: ui::Ui, mut app: App, unit: u64 } {
+    // A unit's description in its editor: the unit, the text being edited, whether it changed
+    // since it was last written, whether the editor had the focus in its last frame, and whether
+    // it was drawn since the main window's last frame.
+    struct DescEdit { unit: u64, edit: ui::TextEdit, dirty: bool = false, focused: bool = false, drawn: bool = false }
+
+    // ---- descriptions
+
+    // Where `unit`'s description editor is in `app.edits`, made from the store's text when there
+    // is none; null when the unit is gone or there is no memory for it.
+    fn find_desc_edit { mut app: App, unit: u64 } -> ?usize {
+        for e at i in list::items{ list = app.edits } { if e.unit == unit { return i } }
+        let u = store::find_unit{ store = app.store, unit } ifnull { return null }
+        let mut edit = ui::make_text_edit{ heap = app.heap }
+        ui::set_edit_text{ &edit, text = u.description } iferr {
+            ui::free_text_edit{ &edit }
+            return null
+        }
+        ui::clear_edit_history{ &edit }
+        ui::select_edit_text{ &edit, anchor = 0, caret = 0 }
+        list::push{ list = &app.edits, item = DescEdit{ unit, edit, .. } } iferr {
+            ui::free_text_edit{ &edit }
+            return null
+        }
+        return app.edits.len - 1
+    }
+
+    // Editor `at`'s text written to the store when it changed; whether it is written (or needed
+    // not to be).
+    fn save_description { mut fs: Fs, mut app: App, lang: l10n::Lang, at: usize } -> bool {
+        let e = list::items{ list = app.edits }[at]
+        if not e.dirty { return true }
+        let text = ui::get_edit_text{ edit = e.edit }
+        if not do_set_description{ &fs, &app, lang, unit = e.unit, description = text } { return false }
+        list::items{ list = app.edits }[at].dirty = false
+        return true
+    }
+
+    // At the main window's frame: the editors not drawn since its last (their tab hidden; in
+    // another window, one that did not draw) written when they changed; those of units whose tab
+    // is no longer open written and dropped, and those of units gone dropped.
+    fn sweep_descriptions { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        let mut i = app.edits.len
+        while i > 0 {
+            i = i - 1
+            let e = list::items{ list = app.edits }[i]
+            let gone = store::find_unit{ store = app.store, unit = e.unit } == null
+            let open = ui::find_dock_group{ layout = app.layout, tab = get_unit_tab{ unit = e.unit } } != null
+            if open and not gone {
+                if not e.drawn {
+                    _ = save_description{ &fs, &app, lang, at = i }
+                    list::items{ list = app.edits }[i].focused = false
+                }
+                list::items{ list = app.edits }[i].drawn = false
+                continue
+            }
+            if not gone { _ = save_description{ &fs, &app, lang, at = i } }
+            let mut edit = e.edit
+            ui::free_text_edit{ &edit }
+            let items = list::items{ list = app.edits }
+            for k in i..items.len - 1 { items[k] = items[k + 1] }
+            app.edits.len = app.edits.len - 1
+        }
+    }
+
+    // Every changed description written: the app is quitting.
+    fn save_descriptions { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        for i in 0..app.edits.len { _ = save_description{ &fs, &app, lang, at = i } }
+    }
+
+    // ---- the tab
+
+    fn show_unit_tab { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
         let t = ui.theme
         let lang = ui.lang
-        let outer = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, .. } }
-        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, height = ui::GROW, padding = ui::Insets{ left = 20.0, right = 20.0, top = 16.0, bottom = 16.0 }, gap = 10.0, .. }, .. } }
-        let u = store::find_unit{ store = app.store, unit } ifnull {
-            ui::add_text{ &ui, text = tr::unit_gone{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
-            ui::end{ &ui, scope = col }
-            ui::end{ &ui, scope = outer }
-            return
-        }
-        {
-            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
-            if u.done {
-                ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size + 2.0, color = t.success }
-            } else {
-                ui::add_icon{ &ui, icon = ui::lucide::circle, size = t.font_size + 2.0, color = t.text_muted }
-            }
-            let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
-            ui::add_text{ &ui, text = get_unit_title{ u, lang }, style = ui::TextStyle{ font = bold, size = t.font_size + 2.0, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            ui::end{ &ui, scope = head }
-        }
-        {
-            let facts = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
-            let small = t.font_size - 1.0
-            if let r = store::find_repo{ store = app.store, repo = u.repo } {
-                ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = small, color = t.marks[2].color }
-                ui::add_text{ &ui, text = r.name, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
-            }
-            if u.base_branch.len > 0 {
-                ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.text_disabled }
-                ui::add_text{ &ui, text = u.base_branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-            }
-            ui::add_text{ &ui, text = if u.done { tr::unit_done{ lang } } else { tr::unit_open{ lang } }, style = ui::TextStyle{ color = if u.done { t.success } else { t.text_muted }, size = small, .. }, box = ui::Box{ .. } }
-            ui::end{ &ui, scope = facts }
-        }
-        ui::add_text{ &ui, text = tr::unit_description{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ padding = ui::Insets{ top = 8.0, .. }, .. } }
-        if u.description.len > 0 {
-            // A line of the text each, wrapped; an empty line a line's room (a text's line break
-            // is no character a font draws).
-            let lines = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 0.0, .. }, .. } }
-            let text = u.description
-            let mut start: usize = 0
-            while start <= text.len {
-                let mut end = start
-                while end < text.len and text[end] != '\n' { end = end + 1 }
-                let mut line = text[start..end]
-                if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
-                if line.len == 0 {
-                    let gap = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.font_size * 1.3 }, .. } }
-                    ui::end{ &ui, scope = gap }
-                } else {
-                    ui::add_text{ &ui, text = line, style = ui::TextStyle{ wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-                }
-                start = end + 1
-            }
-            ui::end{ &ui, scope = lines }
+        let scroll = ui::begin_scroll{ &ui, id = "unit tab", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, tab_stop = false, .. } }
+        let outer = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_x = ui::Align::center, .. } }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, padding = ui::Insets{ left = 20.0, right = 20.0, top = 16.0, bottom = 20.0 }, gap = 10.0, .. }, .. } }
+        let found = store::find_unit{ store = app.store, unit }
+        if let u = found {
+            show_unit_head{ &ui, &fs, &app, u }
+            show_unit_facts{ &ui, &app, u }
+            add_section_label{ &ui, text = tr::unit_description{ lang } }
+            show_description{ &ui, &fs, &app, unit }
+            show_unit_children{ &ui, &fs, &app, unit }
         } else {
-            ui::add_text{ &ui, text = tr::unit_no_description{ lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = tr::unit_gone{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
         }
         ui::end{ &ui, scope = col }
         ui::end{ &ui, scope = outer }
+        ui::end{ &ui, scope = scroll }
+    }
+
+    // A section's label: small and muted, with room above it.
+    fn add_section_label { mut ui: ui::Ui, text: []u8 } {
+        let t = ui.theme
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ padding = ui::Insets{ top = 8.0, .. }, .. } }
+    }
+
+    // The head (above): mark, title, state chip; Mark done or Mark open; the "…" menu.
+    fn show_unit_head { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit } {
+        let t = ui.theme
+        let lang = ui.lang
+        let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+        if u.done {
+            ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size + 2.0, color = t.success }
+        } else {
+            ui::add_icon{ &ui, icon = ui::lucide::circle, size = t.font_size + 2.0, color = t.text_muted }
+        }
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        ui::add_text{ &ui, text = get_unit_title{ u, lang }, style = ui::TextStyle{ font = bold, size = t.font_size + 2.0, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        add_state_chip{ &ui, done = u.done }
+        let mark_label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
+        if ui::add_button{ &ui, label = mark_label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
+            _ = do_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
+        }
+        let more_id = ui::make_id{ ui, name = "unit more" }
+        let more = ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "unit more", icon = ui::lucide::ellipsis, tip = tr::unit_more{ lang }, .. } }
+        let menu = ui::begin_button_menu{ &ui, id = "unit tab menu", anchor = more_id, open = more, opts = ui::Opts{ .. } }
+        if menu.open { add_unit_menu_items{ &ui, &fs, &app, u, marks = false } }
+        ui::end{ &ui, scope = menu }
+        ui::end{ &ui, scope = head }
+    }
+
+    // A unit's menu (its row's context menu, and its tab's "…"): New child unit…, Rename…, Mark
+    // done or Mark open (`marks`: the tab has its own button for it), Delete….
+    fn add_unit_menu_items { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, marks: bool } {
+        let lang = ui.lang
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = u.repo, parent = u.id } }
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_unit{ &app, unit = u.id } }
+        if marks {
+            let label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
+                _ = do_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
+            }
+        }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_delete{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash_2, .. } } { open_delete_unit{ &app, unit = u.id } }
+    }
+
+    // The state chip: "Open", muted, or "Done" in the success colour, in a pill.
+    fn add_state_chip { mut ui: ui::Ui, done: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let color = if done { t.success } else { t.text_muted }
+        let high = t.control_height - 6.0
+        let chip = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = high }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, align_y = ui::Align::center,
+            border = ui::color_sides{ color = ui::mix_color{ a = color, b = t.background, amount = 0.5 } }, border_width = ui::inset{ by = t.border_width },
+            radius = ui::round{ radius = high * 0.5 }, ..
+        } }
+        ui::add_text{ &ui, text = if done { tr::unit_done{ lang } } else { tr::unit_open{ lang } }, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = chip }
+    }
+
+    // The repo and the base branch, muted, the pencil after the branch.
+    fn show_unit_facts { mut ui: ui::Ui, mut app: App, u: store::Unit } {
+        let t = ui.theme
+        let lang = ui.lang
+        let facts = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+        let small = t.font_size - 1.0
+        if let r = store::find_repo{ store = app.store, repo = u.repo } {
+            ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = small, color = t.marks[2].color }
+            ui::add_text{ &ui, text = r.name, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ padding = ui::Insets{ right = 8.0, .. }, .. } }
+        }
+        ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.text_disabled }
+        ui::add_text{ &ui, text = u.base_branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let id = ui::make_id{ ui, name = "edit base" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = 22.0 }, height = ui::fix{ size = 22.0 }, align_x = ui::Align::center, align_y = ui::Align::center,
+            fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        ui::add_icon{ &ui, icon = ui::lucide::pencil, size = small - 1.0, color = if it.hovered { t.text } else { t.text_disabled } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = "edit base", value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::unit_edit_base{ lang } }
+        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { open_base_branch{ &app, unit = u.id } }
+        ui::end{ &ui, scope = facts }
+    }
+
+    // The description's editor; written when it loses the focus (above).
+    fn show_description { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
+        let lang = ui.lang
+        let at = find_desc_edit{ &app, unit } ifnull { return }
+        let e = list::at{ list = app.edits, i = at }
+        let r = ui::add_text_editor{ &ui, label = "description", edit = &e.edit, rules = ui::EditorRules{ hint = tr::unit_description_hint{ lang }, min_lines = 4, max_lines = 18, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        e.drawn = true
+        if r.changed { e.dirty = true }
+        let lost = e.focused and not r.focused
+        e.focused = r.focused
+        if lost { _ = save_description{ &fs, &app, lang, at } }
+    }
+
+    // The children: their count done, New child unit…, and a row each.
+    fn show_unit_children { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        let counts = store::count_children{ store = app.store, unit }
+        {
+            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, padding = ui::Insets{ top = 8.0, .. }, align_y = ui::Align::center, .. }, .. } }
+            ui::add_text{ &ui, text = tr::unit_children{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            if counts.children > 0 {
+                ui::write_fmt{ &ui, text = tr::unit_children_count{ lang, done = @as(i64, counts.done), count = @as(i64, counts.children), _ } }
+                let said = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = if counts.done == counts.children { t.success } else { t.text_disabled }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            }
+            ui::add_spacer{ &ui }
+            if ui::add_button{ &ui, label = tr::unit_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = u.repo, parent = unit } }
+            ui::end{ &ui, scope = head }
+        }
+        if counts.children == 0 {
+            ui::add_text{ &ui, text = tr::unit_no_children{ lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
+            return
+        }
+        let mut kids = list::new(u64){ realloc = std::heap::alloc, heap = app.heap }
+        defer list::free{ list = &kids }
+        store::list_children{ store = app.store, repo = u.repo, parent = unit, into = &kids } iferr { return }
+        let rows = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            width = ui::GROW, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius * 1.5 }, padding = ui::inset{ by = 4.0 }, ..
+        } }
+        for k in list::items{ list = kids } { show_child_row{ &ui, &app, unit = k } }
+        ui::end{ &ui, scope = rows }
+    }
+
+    // A child's row: its mark, its title, and for a parent its children done; a click opens it.
+    fn show_child_row { mut ui: ui::Ui, mut app: App, unit: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let c = store::find_unit{ store = app.store, unit } ifnull { return }
+        let title = get_unit_title{ u = c, lang }
+        ui::write_fmt{ &ui, text = @fmt("child {}", unit) }
+        let name = ui::take_text{ &ui }
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 8.0, right = 10.0, .. }, gap = 8.0, align_y = ui::Align::center,
+            fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        if c.done {
+            ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size, color = t.success }
+        } else {
+            ui::add_icon{ &ui, icon = ui::lucide::circle, size = t.font_size, color = t.text_muted }
+        }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = if c.done { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let counts = store::count_children{ store = app.store, unit }
+        if counts.children > 0 {
+            ui::write_fmt{ &ui, text = tr::unit_children_done{ lang, done = @as(i64, counts.done), count = @as(i64, counts.children), _ } }
+            let said = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = if counts.done == counts.children { t.success } else { t.text_muted }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        }
+        ui::add_icon{ &ui, icon = ui::lucide::chevron_right, size = 12.0, color = t.text_disabled }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id, role = ui::Role::button, label = title, value = 0.0, flags = 0 }
+        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { show_unit{ &app, unit } }
     }
 }

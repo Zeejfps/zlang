@@ -1,0 +1,324 @@
+// What the app does to the store (zultree2/store) when the user asks: add a repo, rename or remove
+// one; make a unit, rename it, mark it done or open, change its base branch or its description,
+// delete it. Each is one call here, which makes the change and, for a change to a unit, sets its
+// repo's activity to now (store::touch_repo), so Recent follows real use. A change the store could
+// not write (its error) is never dropped: it is the app's problem (`App.problem`), which the main
+// window shows in a bar until it is dismissed, and the call answers false.
+//
+// Also the rules the dialogs check, with no window, so actions_test.ctx checks them: a repo's
+// folder (an absolute path to a folder with a `.git` in it, a folder or a file, not added already),
+// a repo's default name (its folder's), and a new unit's default base branch (the repo's branch
+// now, from `.git/HEAD`; a child's, its parent's).
+
+use std::{Fs, ascii, fmt, fs, slice}
+
+namespace zultree2 {
+    // The most bytes of a problem's text kept; a longer one is cut.
+    const PROBLEM_MOST: usize = 1024
+    // The base branch a unit takes when the repo's own can't be read, or is no branch.
+    const DEFAULT_BRANCH: []u8 = "main"
+
+    // A problem to show: its text (empty: none).
+    struct Problem { text: [PROBLEM_MOST]u8 = [0; PROBLEM_MOST], len: usize = 0 }
+
+    // The problem made `text` (an @fmt's or a message's writer), cut at PROBLEM_MOST.
+    fn set_problem { mut problem: Problem, text: fmt::Writer(error()) } {
+        problem.len = 0
+        _ = text{ put = put_problem{ &problem, _ } }
+    }
+
+    fn put_problem { mut problem: Problem, bytes: []u8 } -> error()! {
+        let room = PROBLEM_MOST - problem.len
+        let n = @min(room, bytes.len)
+        slice::copy(u8){ dst = problem.text[problem.len..problem.len + n], src = bytes[..n] }
+        problem.len = problem.len + n
+    }
+
+    // ---- the actions
+
+    // A store's error said as the app's problem: "Couldn't save the units: ERROR" (`text`).
+    fn say_store_error { mut app: App, text: fmt::Writer(error()) } {
+        set_problem{ problem = &app.problem, text }
+        app.changes = app.changes + 1
+    }
+
+    // `repo`'s activity made now; a failure is the problem as any other's.
+    fn touch_unit_repo { mut fs: Fs, mut app: App, lang: l10n::Lang, repo: u64 } {
+        store::touch_repo{ &fs, store = &app.store, repo, now = app.now } iferr err{ error } { say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) } }
+        app.changes = app.changes + 1
+    }
+
+    // A repo added: its id, or null (the problem said).
+    fn do_add_repo { mut fs: Fs, mut app: App, lang: l10n::Lang, name: []u8, path: []u8 } -> ?u64 {
+        let id = store::add_repo{ &fs, store = &app.store, name, path, now = app.now } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return null
+        }
+        app.changes = app.changes + 1
+        return id
+    }
+
+    fn do_rename_repo { mut fs: Fs, mut app: App, lang: l10n::Lang, repo: u64, name: []u8 } -> bool {
+        store::rename_repo{ &fs, store = &app.store, repo, name } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return false
+        }
+        app.changes = app.changes + 1
+        return true
+    }
+
+    fn do_remove_repo { mut fs: Fs, mut app: App, lang: l10n::Lang, repo: u64 } -> bool {
+        store::remove_repo{ &fs, store = &app.store, repo } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return false
+        }
+        app.changes = app.changes + 1
+        return true
+    }
+
+    // A unit made: its id, or null.
+    fn do_add_unit { mut fs: Fs, mut app: App, lang: l10n::Lang, repo: u64, parent: ?u64, title: []u8, base_branch: []u8 } -> ?u64 {
+        let id = store::add_unit{ &fs, store = &app.store, repo, parent, title, base_branch, now = app.now } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return null
+        }
+        touch_unit_repo{ &fs, &app, lang, repo }
+        return id
+    }
+
+    // The repo of `unit`, or null when it is gone.
+    fn find_unit_repo { app: App, unit: u64 } -> ?u64 {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return null }
+        return u.repo
+    }
+
+    fn do_rename_unit { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, title: []u8 } -> bool {
+        let repo = find_unit_repo{ app, unit } ifnull { return false }
+        store::rename_unit{ &fs, store = &app.store, unit, title } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return false
+        }
+        touch_unit_repo{ &fs, &app, lang, repo }
+        return true
+    }
+
+    fn do_set_done { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, done: bool } -> bool {
+        let repo = find_unit_repo{ app, unit } ifnull { return false }
+        store::set_done{ &fs, store = &app.store, unit, done } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return false
+        }
+        touch_unit_repo{ &fs, &app, lang, repo }
+        return true
+    }
+
+    fn do_set_base_branch { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, base_branch: []u8 } -> bool {
+        let repo = find_unit_repo{ app, unit } ifnull { return false }
+        store::set_base_branch{ &fs, store = &app.store, unit, base_branch } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return false
+        }
+        touch_unit_repo{ &fs, &app, lang, repo }
+        return true
+    }
+
+    fn do_set_description { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, description: []u8 } -> bool {
+        let repo = find_unit_repo{ app, unit } ifnull { return false }
+        store::set_description{ &fs, store = &app.store, unit, description } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return false
+        }
+        touch_unit_repo{ &fs, &app, lang, repo }
+        return true
+    }
+
+    fn do_delete_unit { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64 } -> bool {
+        store::delete_unit{ &fs, store = &app.store, unit } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return false
+        }
+        app.changes = app.changes + 1
+        return true
+    }
+
+    // How many units are under `unit`: its children, theirs, and so on.
+    fn count_units_under { store: store::Store, unit: u64 } -> usize {
+        let u = store::find_unit{ store, unit } ifnull { return 0 }
+        let mut n: usize = 0
+        let mut seen = false
+        let mut depth: u32 = 0
+        let mut rows = std::list::new(store::Row){ realloc = std::heap::alloc, heap = store.heap }
+        defer std::list::free{ list = &rows }
+        store::list_tree{ store, repo = u.repo, &rows } iferr { return 0 }
+        for r in std::list::items{ list = rows } {
+            if seen {
+                if r.depth <= depth { break }
+                n = n + 1
+            } else if r.unit == unit {
+                seen = true
+                depth = r.depth
+            }
+        }
+        return n
+    }
+
+    // How many units a repo has.
+    fn count_repo_units { store: store::Store, repo: u64 } -> usize {
+        let mut rows = std::list::new(store::Row){ realloc = std::heap::alloc, heap = store.heap }
+        defer std::list::free{ list = &rows }
+        store::list_tree{ store, repo, &rows } iferr { return 0 }
+        return rows.len
+    }
+
+    // ---- a repo's folder
+
+    // What a folder typed for a new repo is: none typed, not a whole path, nothing there, a file,
+    // a folder git does not keep (no `.git` in it), a repo added already (`there`), or one to add.
+    enum FolderCheck: u8 { empty, not_absolute, not_found, not_folder, not_git, there, ok }
+
+    // `path` (trimmed of spaces by the caller, of separators at its end here) checked as above
+    // against the folder and `store`; `there` the repo found at it.
+    struct FolderAnswer { check: FolderCheck, there: u64 = 0 }
+
+    fn check_repo_folder { mut fs: Fs, store: store::Store, path: []u8 } -> FolderAnswer {
+        let p = trim_path_end{ path }
+        if p.len == 0 { return FolderAnswer{ check = FolderCheck::empty, .. } }
+        if not fs::is_absolute{ path = p } { return FolderAnswer{ check = FolderCheck::not_absolute, .. } }
+        let kind = fs::get_kind{ &fs, path = p } iferr { return FolderAnswer{ check = FolderCheck::not_found, .. } }
+        if kind == fs::Kind::file { return FolderAnswer{ check = FolderCheck::not_folder, .. } }
+        let mut gb: [4096]u8
+        let git = store::join_path{ into = gb[..], dir = p, name = ".git" } iferr { return FolderAnswer{ check = FolderCheck::not_found, .. } }
+        _ = fs::get_kind{ &fs, path = git } iferr { return FolderAnswer{ check = FolderCheck::not_git, .. } }
+        let mut repos = std::list::new(store::Repo){ realloc = std::heap::alloc, heap = store.heap }
+        defer std::list::free{ list = &repos }
+        store::list_repos{ store, into = &repos } iferr {}
+        for r in std::list::items{ list = repos } {
+            if is_same_path{ a = r.path, b = p } { return FolderAnswer{ check = FolderCheck::there, there = r.id } }
+        }
+        return FolderAnswer{ check = FolderCheck::ok, .. }
+    }
+
+    // `path` without the separators at its end (but a root's: `/`, `C:/`).
+    fn trim_path_end { path: []u8 } -> []u8 from path {
+        let mut n = path.len
+        while n > 1 and is_separator{ c = path[n - 1] } and not (n == 3 and path[1] == ':') { n = n - 1 }
+        return path[..n]
+    }
+
+    // Whether two paths name one folder as far as their words tell: `/` and `\` alike, and, when
+    // either is a Windows path (a drive's letter first), letters of either case alike.
+    fn is_same_path { a: []u8, b: []u8 } -> bool {
+        let x = trim_path_end{ path = a }
+        let y = trim_path_end{ path = b }
+        if x.len != y.len { return false }
+        let windows = is_drive_path{ path = x } or is_drive_path{ path = y }
+        for c at i in x {
+            let d = y[i]
+            if is_separator{ c } and is_separator{ c = d } { continue }
+            if c == d { continue }
+            if windows and ascii::to_lower{ c } == ascii::to_lower{ c = d } { continue }
+            return false
+        }
+        return true
+    }
+
+    fn is_drive_path { path: []u8 } -> bool {
+        return path.len >= 2 and path[1] == ':' and ascii::is_alpha{ c = path[0] }
+    }
+
+    // A repo's default name: its folder's (the last part of its path), or the path when it has
+    // none (a root).
+    fn get_folder_name { path: []u8 } -> []u8 from path {
+        let p = trim_path_end{ path }
+        let mut start = p.len
+        while start > 0 and not is_separator{ c = p[start - 1] } { start = start - 1 }
+        let name = p[start..]
+        if name.len == 0 or (name.len == 2 and name[1] == ':') { return p }
+        return name
+    }
+
+    // ---- a new unit's base branch
+
+    // The branch `head` (a `.git/HEAD` file's text) is on: X of a `ref: refs/heads/X` line; null
+    // when it is detached (an object's name), another kind of ref, or no such line.
+    fn read_head_branch { head: []u8 } -> ?[]u8 from head {
+        let text = trim{ text = head }
+        let prefix: []u8 = "ref:"
+        if text.len < prefix.len or text[..prefix.len] != prefix { return null }
+        let r = trim{ text = text[prefix.len..] }
+        let heads: []u8 = "refs/heads/"
+        if r.len <= heads.len or r[..heads.len] != heads { return null }
+        let name = r[heads.len..]
+        for c in name { if c == '\n' or c == '\r' or c == ' ' { return null } }
+        return name
+    }
+
+    // The branch the repo at `path` is on, into `into` (read_head_branch of its `.git/HEAD`; where
+    // `.git` is a file, a worktree's, of the HEAD in the folder its `gitdir:` line names), else
+    // DEFAULT_BRANCH.
+    fn read_repo_branch { mut fs: Fs, path: []u8, into: []mut u8 } -> []u8 from into {
+        let mut hb: [4096]u8
+        let mut pb: [4096]u8
+        let dir = trim_path_end{ path }
+        let git = store::join_path{ into = pb[..], dir, name = ".git" } iferr { return copy_branch{ into, name = DEFAULT_BRANCH } }
+        let text = read_small_file{ &fs, path = git, into = hb[..] }
+        // `.git` a file: a worktree's, `gitdir: DIR`.
+        let mut gd: [4096]u8
+        let mut git_dir: []u8 = git
+        if text.len > 0 {
+            let line = trim{ text }
+            let key: []u8 = "gitdir:"
+            if line.len <= key.len or line[..key.len] != key { return copy_branch{ into, name = DEFAULT_BRANCH } }
+            let named = trim{ text = line[key.len..] }
+            if named.len > gd.len { return copy_branch{ into, name = DEFAULT_BRANCH } }
+            slice::copy(u8){ dst = gd[..named.len], src = named }
+            git_dir = gd[..named.len]
+            if not fs::is_absolute{ path = git_dir } {
+                let mut joined: [4096]u8
+                let whole = store::join_path{ into = joined[..], dir, name = git_dir } iferr { return copy_branch{ into, name = DEFAULT_BRANCH } }
+                slice::copy(u8){ dst = gd[..whole.len], src = whole }
+                git_dir = gd[..whole.len]
+            }
+        }
+        let mut hp: [4096]u8
+        let head_path = store::join_path{ into = hp[..], dir = git_dir, name = "HEAD" } iferr { return copy_branch{ into, name = DEFAULT_BRANCH } }
+        let mut head: [1024]u8
+        let got = read_small_file{ &fs, path = head_path, into = head[..] }
+        let name = read_head_branch{ head = got } ifnull DEFAULT_BRANCH
+        return copy_branch{ into, name }
+    }
+
+    fn copy_branch { into: []mut u8, name: []u8 } -> []u8 from into {
+        let n = @min(into.len, name.len)
+        slice::copy(u8){ dst = into[..n], src = name[..n] }
+        return into[..n]
+    }
+
+    // The first `into.len` bytes of the file at `path`; empty when it is no file or can't be read.
+    fn read_small_file { mut fs: Fs, path: []u8, into: []mut u8 } -> []u8 from into {
+        let kind = fs::get_kind{ &fs, path } iferr { return into[..0] }
+        if kind != fs::Kind::file { return into[..0] }
+        let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr { return into[..0] }
+        let mut n: usize = 0
+        while n < into.len {
+            let got = fs::read{ &fs, file, into = into[n..] } iferr { break }
+            if got == 0 { break }
+            n = n + got
+        }
+        _ = fs::close{ &fs, file } iferr {}
+        return into[..n]
+    }
+
+    // Whether a title or a name takes the character `c`: none of the control characters (a line
+    // break among them).
+    fn is_title_char { c: u32 } -> bool {
+        return c >= 32 and c != 127 and not (c >= 0x80 and c < 0xA0)
+    }
+
+    // Whether a branch's name takes `c`: a title's characters but a space, and none of those git
+    // refuses in a ref (`~ ^ : ? * [ \`).
+    fn is_branch_char { c: u32 } -> bool {
+        if not is_title_char{ c } or c == ' ' { return false }
+        return c != '~' and c != '^' and c != ':' and c != '?' and c != '*' and c != '[' and c != '\\'
+    }
+}

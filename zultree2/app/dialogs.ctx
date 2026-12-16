@@ -1,0 +1,432 @@
+// zultree2's dialogs (zultree2/PLAN.md, milestone 1, step 4), of form.ctx's kind, one at a time over
+// the main window, each one size in every state: a fixed status line under its fields, and its
+// buttons where they are whatever it says.
+//
+//  - Add repo: the folder, typed or picked with Browse… (this machine's folder picker, which never
+//    holds up the window: its answer comes as an event, main.ctx), and the name, the folder's own
+//    until one is typed (emptied, it follows the folder again). The status line says what a repo
+//    is, then what is wrong with the folder (not a whole path, nothing there, a file, no `.git` in
+//    it, added already) or the name (none), or what Add will add. Cancel and Add (Enter).
+//  - New unit: in a repo (at its top) or under a unit: its title, and its base branch, which is
+//    the repo's branch now (`.git/HEAD`; `main` when that is not a branch or can't be read) for a
+//    unit at the top, and the parent's base branch for a child. Cancel and Create (Enter); the new
+//    unit opens in a tab.
+//  - Rename a unit, rename a repo, a unit's base branch: one field each. Cancel and Save (Enter).
+//  - Delete a unit, remove a repo: a question, saying how many units go with it (a repo's removal
+//    touches no file). Cancel and the danger button; Enter does not delete.
+//
+// What the user typed is the dialog's, and checked by functions with no window (check_new_unit,
+// find_add_repo_state), which actions_test.ctx checks. A change the store could not write leaves
+// the dialog open and is the app's problem, shown in its bar (actions.ctx).
+
+use std::{Fs, map, slice}
+
+namespace zultree2 {
+    enum DialogKind: u8 { none, add_repo, new_unit, rename_unit, rename_repo, base_branch, delete_unit, remove_repo }
+
+    // The most bytes of a folder's path, and of a title, a name or a branch.
+    const PATH_MOST: usize = 4096
+    const TITLE_MOST: usize = 512
+
+    // The dialog up (none: none): whether it is open; whether its first field takes the keys
+    // next frame; its repo and unit (by kind: Add repo none; New unit the repo and its parent, 0
+    // at the top; the others the one they change); its two fields (by kind: Add repo the folder
+    // and the name, New unit the title and the base branch, the others their one field the
+    // first); for Add repo whether the name was typed (else it follows the folder) and whether
+    // the folder is the picker's, as it gave it; and how many times a dialog was opened, so the
+    // picker's answer goes only to the dialog it was asked from.
+    struct Dialog {
+        kind: DialogKind = DialogKind::none, open: bool = false, focus: bool = false,
+        repo: u64 = 0, unit: u64 = 0,
+        first: [PATH_MOST]u8 = [0; PATH_MOST], first_len: usize = 0,
+        second: [TITLE_MOST]u8 = [0; TITLE_MOST], second_len: usize = 0,
+        named: bool = false, picked: bool = false,
+        opened: u32 = 0,
+    }
+
+    // The folder picker Browse… asked for: wanted (the host asks it after the frame), awaited, its
+    // ask's ticket, and the opening of the dialog it was asked from.
+    struct Browse { wanted: bool = false, waiting: bool = false, ticket: u32 = 0, opened: u32 = 0 }
+
+    // ---- opening
+
+    fn begin_dialog_of { mut app: App, kind: DialogKind } {
+        app.dialog.kind = kind
+        app.dialog.open = true
+        app.dialog.focus = true
+        app.dialog.opened = app.dialog.opened +% 1
+        app.dialog.first_len = 0
+        app.dialog.second_len = 0
+        app.dialog.named = false
+        app.dialog.picked = false
+        app.dialog.repo = 0
+        app.dialog.unit = 0
+        // Dialogs are the main window's: it comes forward.
+        app.raise = 0
+        app.changes = app.changes + 1
+    }
+
+    fn fill_first { mut d: Dialog, text: []u8 } {
+        let n = @min(text.len, d.first.len)
+        slice::copy(u8){ dst = d.first[..n], src = text[..n] }
+        d.first_len = n
+    }
+
+    fn fill_second { mut d: Dialog, text: []u8 } {
+        let n = @min(text.len, d.second.len)
+        slice::copy(u8){ dst = d.second[..n], src = text[..n] }
+        d.second_len = n
+    }
+
+    fn open_add_repo { mut app: App } {
+        begin_dialog_of{ &app, kind = DialogKind::add_repo }
+    }
+
+    // New unit in `repo`, under `parent` (null: at its top), its base branch the default (above).
+    fn open_new_unit { mut fs: Fs, mut app: App, repo: u64, parent: ?u64 } {
+        let r = store::find_repo{ store = app.store, repo } ifnull { return }
+        let mut bb: [TITLE_MOST]u8
+        let base = if let p = parent {
+            let pu = store::find_unit{ store = app.store, unit = p } ifnull { return }
+            copy_branch{ into = bb[..], name = pu.base_branch }
+        } else {
+            read_repo_branch{ &fs, path = r.path, into = bb[..] }
+        }
+        begin_dialog_of{ &app, kind = DialogKind::new_unit }
+        app.dialog.repo = repo
+        app.dialog.unit = parent ifnull 0
+        fill_second{ d = &app.dialog, text = if base.len > 0 { base } else { DEFAULT_BRANCH } }
+    }
+
+    fn open_rename_unit { mut app: App, unit: u64 } {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        begin_dialog_of{ &app, kind = DialogKind::rename_unit }
+        app.dialog.unit = unit
+        fill_first{ d = &app.dialog, text = u.title }
+    }
+
+    fn open_rename_repo { mut app: App, repo: u64 } {
+        let r = store::find_repo{ store = app.store, repo } ifnull { return }
+        begin_dialog_of{ &app, kind = DialogKind::rename_repo }
+        app.dialog.repo = repo
+        fill_first{ d = &app.dialog, text = r.name }
+    }
+
+    fn open_base_branch { mut app: App, unit: u64 } {
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        begin_dialog_of{ &app, kind = DialogKind::base_branch }
+        app.dialog.unit = unit
+        fill_first{ d = &app.dialog, text = u.base_branch }
+    }
+
+    fn open_delete_unit { mut app: App, unit: u64 } {
+        if store::find_unit{ store = app.store, unit } == null { return }
+        begin_dialog_of{ &app, kind = DialogKind::delete_unit }
+        app.dialog.unit = unit
+    }
+
+    fn open_remove_repo { mut app: App, repo: u64 } {
+        if store::find_repo{ store = app.store, repo } == null { return }
+        begin_dialog_of{ &app, kind = DialogKind::remove_repo }
+        app.dialog.repo = repo
+    }
+
+    // ---- the checks
+
+    // What New unit's status line says: a hint, or what is missing.
+    enum UnitCheck: u8 { ok, no_title, no_base }
+
+    // A new unit's title and base branch, each trimmed by the caller.
+    fn check_new_unit { title: []u8, base: []u8 } -> UnitCheck {
+        if title.len == 0 { return UnitCheck::no_title }
+        if base.len == 0 { return UnitCheck::no_base }
+        return UnitCheck::ok
+    }
+
+    // What Add repo's status line says: what a repo is (nothing typed), what is wrong with the
+    // folder or the name, or what Add will add.
+    enum AddRepoState: u8 { hint, not_absolute, not_found, not_folder, not_git, there, no_name, ready }
+
+    fn find_add_repo_state { folder: FolderCheck, name: []u8 } -> AddRepoState {
+        return match folder {
+            empty => AddRepoState::hint,
+            not_absolute => AddRepoState::not_absolute,
+            not_found => AddRepoState::not_found,
+            not_folder => AddRepoState::not_folder,
+            not_git => AddRepoState::not_git,
+            there => AddRepoState::there,
+            else => if name.len == 0 { AddRepoState::no_name } else { AddRepoState::ready },
+        }
+    }
+
+    // ---- the folder picker
+
+    // The folder picker's answer (ui_sdl::Event::folder_answered), while Browse… awaits one: for
+    // its ask's ticket and the dialog it was asked from, a folder fills the folder as it was given
+    // and the field takes the keys again; Cancel (null) leaves it as it was. An answer that comes
+    // once the dialog closed (or another opened) changes nothing. Whether it was Browse…'s.
+    fn take_browse_answer { mut app: App, ticket: u32, path: ?[]u8 } -> bool {
+        if not app.browse.waiting or ticket == 0 or ticket != app.browse.ticket { return false }
+        app.browse.waiting = false
+        app.browse.ticket = 0
+        if not app.dialog.open or app.dialog.kind != DialogKind::add_repo or app.dialog.opened != app.browse.opened { return true }
+        app.dialog.focus = true
+        let p = path ifnull { return true }
+        if p.len > app.dialog.first.len { return true }
+        fill_first{ d = &app.dialog, text = p }
+        app.dialog.picked = true
+        app.changes = app.changes + 1
+        return true
+    }
+
+    // The folder typed in Add repo: as the picker gave it, else without the spaces around it.
+    fn get_typed_folder { text: []u8, picked: bool } -> []u8 from text {
+        return if picked { text } else { trim{ text } }
+    }
+
+    // ---- drawing
+
+    // The dialog up, in the main window.
+    fn show_dialog { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        if not app.dialog.open { return }
+        match app.dialog.kind {
+            add_repo => { show_add_repo{ &ui, &fs, &app } }
+            new_unit => { show_new_unit{ &ui, &fs, &app } }
+            rename_unit => { show_one_field{ &ui, &fs, &app } }
+            rename_repo => { show_one_field{ &ui, &fs, &app } }
+            base_branch => { show_one_field{ &ui, &fs, &app } }
+            delete_unit => { show_confirm{ &ui, &fs, &app } }
+            remove_repo => { show_confirm{ &ui, &fs, &app } }
+            none => { app.dialog.open = false }
+        }
+        if not app.dialog.open { app.dialog.kind = DialogKind::none }
+    }
+
+    // The field named `label` takes the keys this frame when the dialog asked it to.
+    fn take_dialog_focus { mut ui: ui::Ui, mut app: App, label: []u8 } {
+        if not app.dialog.focus { return }
+        ui::set_focus{ &ui, id = ui::make_id{ ui, name = label } }
+        app.dialog.focus = false
+    }
+
+    fn show_add_repo { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let lang = ui.lang
+        let d = ui::begin_dialog{ &ui, title = tr::add_repo_title{ lang }, open = &app.dialog.open, opts = ui::Opts{ id = "add repo dialog", box = get_dialog_box{ width = 540.0 }, .. } }
+        if d.open {
+            // The folder, and Browse… beside it, the next stop of Tab.
+            let field = begin_field{ &ui, label = tr::add_repo_folder{ lang } }
+            take_dialog_focus{ &ui, &app, label = "repo folder" }
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = ui.theme.gap, align_y = ui::Align::center, .. }, .. } }
+            let mut before: [PATH_MOST]u8
+            let before_len = app.dialog.first_len
+            slice::copy(u8){ dst = before[..before_len], src = app.dialog.first[..before_len] }
+            let mut folder = ui::TextBuf{ bytes = app.dialog.first[..], len = app.dialog.first_len }
+            let entered_folder = ui::add_text_field{ &ui, label = "repo folder", text = &folder, rules = ui::TextRules{ hint = tr::add_repo_folder_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.dialog.first_len = folder.len
+            if app.dialog.first[..app.dialog.first_len] != before[..before_len] { app.dialog.picked = false }
+            if ui::add_button{ &ui, label = tr::add_repo_browse{ lang }, opts = ui::Opts{ id = "repo browse", icon = ui::lucide::folder_open, enabled = not app.browse.waiting, .. } } {
+                app.browse.wanted = true
+                app.browse.waiting = true
+                app.browse.ticket = 0
+                app.browse.opened = app.dialog.opened
+            }
+            ui::end{ &ui, scope = row }
+            ui::end{ &ui, scope = field }
+            let typed = get_typed_folder{ text = app.dialog.first[..app.dialog.first_len], picked = app.dialog.picked }
+            // The name: the folder's own until one is typed.
+            if not app.dialog.named { fill_second{ d = &app.dialog, text = get_folder_name{ path = typed } } }
+            let name_field = begin_field{ &ui, label = tr::add_repo_name{ lang } }
+            let name_before = app.dialog.second_len
+            let mut name_was: [TITLE_MOST]u8
+            slice::copy(u8){ dst = name_was[..name_before], src = app.dialog.second[..name_before] }
+            let mut name = ui::TextBuf{ bytes = app.dialog.second[..], len = app.dialog.second_len }
+            let entered_name = ui::add_text_field{ &ui, label = "repo name", text = &name, rules = ui::TextRules{ filter = is_title_char, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.dialog.second_len = name.len
+            if app.dialog.second[..app.dialog.second_len] != name_was[..name_before] { app.dialog.named = app.dialog.second_len > 0 }
+            ui::end{ &ui, scope = name_field }
+            let name_text = trim{ text = app.dialog.second[..app.dialog.second_len] }
+            let answer = check_repo_folder{ &fs, store = app.store, path = typed }
+            let state = find_add_repo_state{ folder = answer.check, name = name_text }
+            let shown = trim_path_end{ path = typed }
+            let mut tone = Tone::bad
+            match state {
+                hint => {
+                    ui::write_fmt{ &ui, text = @fmt("{}", tr::add_repo_text{ lang }) }
+                    tone = Tone::hint
+                }
+                not_absolute => { ui::write_fmt{ &ui, text = @fmt("{}", tr::add_repo_not_absolute{ lang }) } }
+                not_found => { ui::write_fmt{ &ui, text = tr::add_repo_not_found{ lang, path = shown, _ } } }
+                not_folder => { ui::write_fmt{ &ui, text = tr::add_repo_not_folder{ lang, path = shown, _ } } }
+                not_git => { ui::write_fmt{ &ui, text = tr::add_repo_not_git{ lang, path = shown, _ } } }
+                there => {
+                    let there_name: []u8 = if let r = store::find_repo{ store = app.store, repo = answer.there } { r.name } else { "" }
+                    ui::write_fmt{ &ui, text = tr::add_repo_there{ lang, name = there_name, _ } }
+                }
+                no_name => { ui::write_fmt{ &ui, text = @fmt("{}", tr::add_repo_no_name{ lang }) } }
+                ready => {
+                    ui::write_fmt{ &ui, text = tr::add_repo_ready{ lang, name = name_text, path = shown, _ } }
+                    tone = Tone::hint
+                }
+            }
+            let status = ui::take_text{ &ui }
+            add_form_status{ &ui, id = "add repo status", text = status, tone, lines = 2 }
+            let can = state == AddRepoState::ready
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui } { app.dialog.open = false }
+            let go = add_go_button{ &ui, label = tr::button_add{ lang }, id = "add repo go", enabled = can }
+            ui::end{ &ui, scope = buttons }
+            if (go or entered_folder or entered_name) and can {
+                // The new repo is active now: it shows in Recent, unfolded.
+                if do_add_repo{ &fs, &app, lang, name = name_text, path = shown } != null { app.dialog.open = false }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    fn show_new_unit { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let lang = ui.lang
+        let repo = store::find_repo{ store = app.store, repo = app.dialog.repo } ifnull {
+            app.dialog.open = false
+            return
+        }
+        let parent: ?u64 = if app.dialog.unit != 0 { app.dialog.unit } else { null }
+        let parent_unit: ?store::Unit = if let p = parent { store::find_unit{ store = app.store, unit = p } } else { null }
+        if parent != null and parent_unit == null {
+            app.dialog.open = false
+            return
+        }
+        let title_text = if parent != null { tr::new_child_title{ lang } } else { tr::new_unit_title{ lang } }
+        let d = ui::begin_dialog{ &ui, title = title_text, open = &app.dialog.open, opts = ui::Opts{ id = "new unit dialog", box = get_dialog_box{ width = 500.0 }, .. } }
+        if d.open {
+            let field = begin_field{ &ui, label = tr::new_unit_name{ lang } }
+            take_dialog_focus{ &ui, &app, label = "unit title" }
+            let mut title = ui::TextBuf{ bytes = app.dialog.first[..TITLE_MOST], len = app.dialog.first_len }
+            let entered_title = ui::add_text_field{ &ui, label = "unit title", text = &title, rules = ui::TextRules{ hint = tr::new_unit_name_hint{ lang }, filter = is_title_char, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.dialog.first_len = title.len
+            ui::end{ &ui, scope = field }
+            let base_field = begin_field{ &ui, label = tr::new_unit_base{ lang } }
+            let mut base = ui::TextBuf{ bytes = app.dialog.second[..], len = app.dialog.second_len }
+            let entered_base = ui::add_text_field{ &ui, label = "unit base", text = &base, rules = ui::TextRules{ filter = is_branch_char, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.dialog.second_len = base.len
+            ui::end{ &ui, scope = base_field }
+            let t = trim{ text = app.dialog.first[..app.dialog.first_len] }
+            let b = trim{ text = app.dialog.second[..app.dialog.second_len] }
+            let check = check_new_unit{ title = t, base = b }
+            let mut tone = Tone::bad
+            match check {
+                ok => {
+                    if let p = parent_unit {
+                        ui::write_fmt{ &ui, text = tr::new_unit_child_text{ lang, parent = get_unit_title{ u = p, lang }, _ } }
+                    } else {
+                        ui::write_fmt{ &ui, text = tr::new_unit_repo_text{ lang, repo = repo.name, _ } }
+                    }
+                    tone = Tone::hint
+                }
+                no_title => { ui::write_fmt{ &ui, text = @fmt("{}", tr::new_unit_no_title{ lang }) } }
+                no_base => { ui::write_fmt{ &ui, text = @fmt("{}", tr::new_unit_no_base{ lang }) } }
+            }
+            let status = ui::take_text{ &ui }
+            add_form_status{ &ui, id = "new unit status", text = status, tone, lines = 2 }
+            let can = check == UnitCheck::ok
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui } { app.dialog.open = false }
+            let go = add_go_button{ &ui, label = tr::button_create{ lang }, id = "new unit go", enabled = can }
+            ui::end{ &ui, scope = buttons }
+            if (go or entered_title or entered_base) and can {
+                if let id = do_add_unit{ &fs, &app, lang, repo = repo.id, parent, title = t, base_branch = b } {
+                    app.dialog.open = false
+                    reveal_new_unit{ &app, repo = repo.id, parent }
+                    show_unit{ &app, unit = id }
+                }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // A new unit's place in Units unfolded where it shows: its repo in Recent (where its activity
+    // puts it), and its parent in either group.
+    fn reveal_new_unit { mut app: App, repo: u64, parent: ?u64 } {
+        _ = map::remove{ m = &app.units.folds, key = make_row_key{ kind = KEY_REPO, group = GROUP_RECENT, id = repo } }
+        let p = parent ifnull { return }
+        for g in [GROUP_RECENT, GROUP_ALL] { _ = map::remove{ m = &app.units.folds, key = make_row_key{ kind = KEY_UNIT, group = g, id = p } } }
+    }
+
+    // Rename a unit, rename a repo, a unit's base branch: one field, Cancel and Save.
+    fn show_one_field { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let lang = ui.lang
+        let kind = app.dialog.kind
+        let gone = if kind == DialogKind::rename_repo { store::find_repo{ store = app.store, repo = app.dialog.repo } == null } else { store::find_unit{ store = app.store, unit = app.dialog.unit } == null }
+        if gone {
+            app.dialog.open = false
+            return
+        }
+        let title = match kind { rename_repo => tr::rename_repo_title{ lang }, base_branch => tr::base_title{ lang }, else => tr::rename_unit_title{ lang } }
+        let label = match kind { rename_repo => tr::rename_repo_label{ lang }, base_branch => tr::base_label{ lang }, else => tr::rename_unit_label{ lang } }
+        let d = ui::begin_dialog{ &ui, title, open = &app.dialog.open, opts = ui::Opts{ id = "one field dialog", box = get_dialog_box{ width = 460.0 }, .. } }
+        if d.open {
+            let field = begin_field{ &ui, label }
+            take_dialog_focus{ &ui, &app, label = "field" }
+            let filter: fn{ c: u32 } -> bool = if kind == DialogKind::base_branch { is_branch_char } else { is_title_char }
+            let mut text = ui::TextBuf{ bytes = app.dialog.first[..TITLE_MOST], len = app.dialog.first_len }
+            let entered = ui::add_text_field{ &ui, label = "field", text = &text, rules = ui::TextRules{ filter, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+            app.dialog.first_len = text.len
+            ui::end{ &ui, scope = field }
+            let value = trim{ text = app.dialog.first[..app.dialog.first_len] }
+            let empty = value.len == 0
+            let status = match kind {
+                rename_repo => if empty { tr::rename_repo_empty{ lang } } else { tr::rename_repo_hint{ lang } },
+                base_branch => if empty { tr::base_empty{ lang } } else { tr::base_hint{ lang } },
+                else => if empty { tr::rename_unit_empty{ lang } } else { tr::rename_unit_hint{ lang } },
+            }
+            add_form_status{ &ui, id = "one field status", text = status, tone = if empty { Tone::bad } else { Tone::hint }, lines = 2 }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui } { app.dialog.open = false }
+            let go = add_go_button{ &ui, label = tr::button_save{ lang }, id = "save", enabled = not empty }
+            ui::end{ &ui, scope = buttons }
+            if (go or entered) and not empty {
+                let done = match kind {
+                    rename_repo => do_rename_repo{ &fs, &app, lang, repo = app.dialog.repo, name = value },
+                    base_branch => do_set_base_branch{ &fs, &app, lang, unit = app.dialog.unit, base_branch = value },
+                    else => do_rename_unit{ &fs, &app, lang, unit = app.dialog.unit, title = value },
+                }
+                if done { app.dialog.open = false }
+            }
+        }
+        ui::end{ &ui, scope = d }
+    }
+
+    // Delete a unit, remove a repo: the question, Cancel and the danger button.
+    fn show_confirm { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let lang = ui.lang
+        let deleting = app.dialog.kind == DialogKind::delete_unit
+        if deleting {
+            let u = store::find_unit{ store = app.store, unit = app.dialog.unit } ifnull {
+                app.dialog.open = false
+                return
+            }
+            ui::write_fmt{ &ui, text = tr::delete_unit_text{ lang, title = get_unit_title{ u, lang }, count = @as(i64, count_units_under{ store = app.store, unit = u.id }), _ } }
+        } else {
+            let r = store::find_repo{ store = app.store, repo = app.dialog.repo } ifnull {
+                app.dialog.open = false
+                return
+            }
+            ui::write_fmt{ &ui, text = tr::remove_repo_text{ lang, name = r.name, count = @as(i64, count_repo_units{ store = app.store, repo = r.id }), _ } }
+        }
+        let said = ui::take_text{ &ui }
+        let title = if deleting { tr::delete_unit_title{ lang } } else { tr::remove_repo_title{ lang } }
+        let d = ui::begin_dialog{ &ui, title, open = &app.dialog.open, opts = ui::Opts{ id = "confirm dialog", box = get_dialog_box{ width = 460.0 }, .. } }
+        if d.open {
+            app.dialog.focus = false
+            add_form_status{ &ui, id = "confirm status", text = said, tone = Tone::ask, lines = 3 }
+            let buttons = begin_buttons{ &ui }
+            if add_cancel_button{ &ui } { app.dialog.open = false }
+            let label = if deleting { tr::button_delete{ lang } } else { tr::button_remove{ lang } }
+            if add_danger_button{ &ui, label, id = if deleting { "delete go" } else { "remove go" }, icon = ui::lucide::trash_2 } {
+                let done = if deleting { do_delete_unit{ &fs, &app, lang, unit = app.dialog.unit } } else { do_remove_repo{ &fs, &app, lang, repo = app.dialog.repo } }
+                if done { app.dialog.open = false }
+            }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = d }
+    }
+}

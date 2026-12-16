@@ -1,0 +1,86 @@
+# Pictures of the actions and the unit tab (zultree2/PLAN.md, milestone 1, steps 4 and 5), on the
+# fixture's store (fixtures/demo, copied to a scratch folder first: the app writes to the store it
+# opens), with a git repo made for Add repo to pick:
+#
+#   git init ui/out/zultree2-repo
+#   kotor/tools/ctxc run zultree2/app -- --app-data DIR --now 1765900000 --headless --script zultree2/app/actions.txt
+#
+# from the repository's root at G:/Dev/zlang, where the fixture's repos are (Browse… is answered
+# with ui/out/zultree2-repo there). It names nodes by their English words, and points at a few
+# places by their pixels at scale 1. The pictures:
+#
+#   ui/out/zultree2-add-repo.png      Add repo, the folder picked with Browse…, ready to add
+#   ui/out/zultree2-unit-menu.png     std tasks' context menu, opened by a right click on its row
+#   ui/out/zultree2-new-unit.png      New child unit under Threading, a title typed
+#   ui/out/zultree2-unit-edited.png   Threading's tab: its description edited, std tasks marked done
+#                                     from its menu, and a child added
+#   ui/out/zultree2-delete.png        Delete unit's question for Threading, from its tab's "…" menu
+#
+# actions-light.txt takes two of them in the light palette.
+
+frames 6
+click "add repo"
+frames 4
+click "repo browse"
+frames 2
+folder G:/Dev/zlang/ui/out/zultree2-repo
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-add-repo.png
+click "add repo go"
+frames 4
+
+# std tasks' row (under the new repo's) right-clicked: its menu; Mark done.
+move 135 293
+down 1
+up 1
+frames 4
+shot ui/out/zultree2-unit-menu.png
+click "mark"
+frames 4
+
+# Threading's tab, and a child made from its New child unit…, which opens in a tab of its own.
+click "Threading: general loans"
+frames 4
+click "new child"
+frames 4
+type "borrow regions"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-new-unit.png
+key enter
+frames 6
+
+# Back to Threading's tab (its dock tab, the first): its description edited, then a click beside
+# it, so the editor loses the focus and the text is written.
+move 450 50
+down
+up
+frames 4
+# The editor's middle (a click by its name lands on its text, which is no node of its own).
+move 892 233
+down
+up
+frames 2
+key end ctrl
+type " Borrow regions came out of the loan checker."
+frames 2
+move 900 760
+down
+up
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-unit-edited.png
+
+click "unit more"
+frames 4
+click "delete"
+frames 4
+move 0 0
+frames 2
+shot ui/out/zultree2-delete.png
+key escape
+frames 4

@@ -1,0 +1,122 @@
+// settings.json (settings.ctx) without a window: written and read back (the layout with its unit
+// tabs, Show done, the folds), the tabs of units gone dropped and Units put back, the folds of rows
+// gone pruned, and the files it refuses (not JSON, a later version) or mends (a layout that does
+// not read). The store is the fixture's (fixtures/demo, read and never written).
+
+use std::{Fs, Mem, Test, heap, json, map, test}
+
+namespace settings_tests {
+    fn load_fixture { mut t: Test, mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap } -> !store::Store {
+        let mut pb: [4096]u8
+        let dir = try store::join_path{ into = pb[..], dir = test::dir{ &t }, name = "fixtures/demo" }
+        return try store::load{ &fs, &mem, heap, dir }
+    }
+
+    fn has_tab { layout: ui::DockLayout, unit: u64 } -> bool {
+        return ui::find_dock_group{ layout, tab = zultree2::get_unit_tab{ unit } } != null
+    }
+
+    // Two unit tabs, Show done and two folds written; read back into an empty panel, all of it is
+    // there, the second tab shown, the unit group where it was.
+    #test
+    fn reads_back_what_it_wrote { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try load_fixture{ &t, &fs, &mem, heap = &h }
+        defer store::free{ store = &s }
+        let mut layout = zultree2::make_default_layout{}
+        let focus = zultree2::Focus{ .. }
+        _ = zultree2::open_tab{ &layout, focus, tab = zultree2::get_unit_tab{ unit = 1 } }
+        _ = zultree2::open_tab{ &layout, focus, tab = zultree2::get_unit_tab{ unit = 4 } }
+        let mut panel = zultree2::make_units_panel{ heap = &h }
+        panel.show_done = true
+        let all_zlang = zultree2::make_row_key{ kind = zultree2::KEY_REPO, group = zultree2::GROUP_ALL, id = 1 }
+        let threading = zultree2::make_row_key{ kind = zultree2::KEY_UNIT, group = zultree2::GROUP_RECENT, id = 1 }
+        try map::put{ m = &panel.folds, key = all_zlang, value = false }
+        try map::put{ m = &panel.folds, key = threading, value = true }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try zultree2::write_settings(heap::Heap){ &writer, layout, panel }
+
+        let mut folds = map::make(u64, bool){ realloc = heap::alloc, heap = &h }
+        defer map::free{ m = &folds }
+        let got = try zultree2::read_settings(heap::Heap){ text = json::view{ writer }, &folds, keep = zultree2::keeps_tab{ store = s, _ } }
+        @expect(&t, got.show_done)
+        @expect(&t, has_tab{ layout = got.layout, unit = 1 } and has_tab{ layout = got.layout, unit = 4 })
+        @expect(&t, ui::find_dock_group{ layout = got.layout, tab = zultree2::TAB_UNITS } != null)
+        let group = zultree2::find_unit_group{ layout = got.layout }
+        @require(&t, group != ui::DOCK_NONE)
+        @expect(&t, got.layout.nodes[group].shown == zultree2::get_unit_tab{ unit = 4 })
+        @expect(&t, ui::find_dock_fault{ layout = got.layout } == ui::DockFault::none)
+        @expect(&t, map::len{ m = folds } == 2)
+        @expect(&t, map::get{ m = folds, key = all_zlang } == false)
+        @expect(&t, map::get{ m = folds, key = threading } == true)
+    }
+
+    // A tab of a unit no longer in the store, and one the app does not know, are dropped; a layout
+    // without Units gets it back at its place, and keeps its unit group.
+    #test
+    fn drops_the_tabs_of_units_gone { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try load_fixture{ &t, &fs, &mem, heap = &h }
+        defer store::free{ store = &s }
+        let mut layout = zultree2::make_default_layout{}
+        let focus = zultree2::Focus{ .. }
+        _ = zultree2::open_tab{ &layout, focus, tab = zultree2::get_unit_tab{ unit = 2 } }
+        _ = zultree2::open_tab{ &layout, focus, tab = zultree2::get_unit_tab{ unit = 999 } }
+        _ = ui::add_dock_tab{ &layout, tab = 77, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = 200.0 } }
+        _ = ui::close_dock_tab{ &layout, tab = zultree2::TAB_UNITS }
+        let mended = zultree2::mend_layout{ layout, keep = zultree2::keeps_tab{ store = s, _ } }
+        @expect(&t, has_tab{ layout = mended, unit = 2 })
+        @expect(&t, not has_tab{ layout = mended, unit = 999 })
+        @expect(&t, ui::find_dock_group{ layout = mended, tab = 77 } == null)
+        @expect(&t, ui::find_dock_group{ layout = mended, tab = zultree2::TAB_UNITS } != null)
+        @expect(&t, zultree2::find_unit_group{ layout = mended } != ui::DOCK_NONE)
+        @expect(&t, ui::find_dock_fault{ layout = mended } == ui::DockFault::none)
+        // Every unit tab gone: the unit group stays, empty, for the next.
+        let emptied = zultree2::mend_layout{ layout, keep = keeps_no_unit }
+        let group = zultree2::find_unit_group{ layout = emptied }
+        @require(&t, group != ui::DOCK_NONE)
+        @expect(&t, ui::count_dock_tabs{ layout = emptied, group } == 0)
+    }
+
+    fn keeps_no_unit { tab: u64 } -> bool { return zultree2::get_tab_unit{ tab } == null }
+
+    // The folds of a unit and a repo gone, and a key of no row, are pruned; a group's and a live
+    // repo's and unit's are kept.
+    #test
+    fn prunes_the_folds_of_rows_gone { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try load_fixture{ &t, &fs, &mem, heap = &h }
+        defer store::free{ store = &s }
+        let mut panel = zultree2::make_units_panel{ heap = &h }
+        let group = zultree2::make_row_key{ kind = zultree2::KEY_GROUP, group = zultree2::GROUP_RECENT, id = 0 }
+        let repo = zultree2::make_row_key{ kind = zultree2::KEY_REPO, group = zultree2::GROUP_ALL, id = 3 }
+        let unit = zultree2::make_row_key{ kind = zultree2::KEY_UNIT, group = zultree2::GROUP_ALL, id = 7 }
+        let gone_unit = zultree2::make_row_key{ kind = zultree2::KEY_UNIT, group = zultree2::GROUP_ALL, id = 99 }
+        let gone_repo = zultree2::make_row_key{ kind = zultree2::KEY_REPO, group = zultree2::GROUP_RECENT, id = 9 }
+        for k in [group, repo, unit, gone_unit, gone_repo, 12345] { try map::put{ m = &panel.folds, key = k, value = true } }
+        try zultree2::prune_folds{ &panel, store = s }
+        @expect(&t, map::len{ m = panel.folds } == 3)
+        @expect(&t, map::has{ m = panel.folds, key = group } and map::has{ m = panel.folds, key = repo } and map::has{ m = panel.folds, key = unit })
+    }
+
+    // Not JSON, and a later version's file, are refused whole; a layout that does not read is the
+    // default one, the rest taken.
+    #test
+    fn refuses_or_mends_what_it_cannot_use { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try load_fixture{ &t, &fs, &mem, heap = &h }
+        defer store::free{ store = &s }
+        let mut folds = map::make(u64, bool){ realloc = heap::alloc, heap = &h }
+        defer map::free{ m = &folds }
+        let keep = zultree2::keeps_tab{ store = s, _ }
+        @expect(&t, zultree2::read_settings(heap::Heap){ text = "not json", &folds, keep } is err)
+        let newer = zultree2::read_settings(heap::Heap){ text = "{\"version\":2,\"show_done\":true}", &folds, keep }
+        @expect(&t, newer is zultree2::newer_settings)
+        let got = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1,\"layout\":{\"version\":99},\"show_done\":true,\"unknown\":[1,2],\"folds\":[{\"key\":5,\"folded\":false},{\"folded\":true}]}", &folds, keep }
+        @expect(&t, got.show_done)
+        @expect(&t, got.layout == zultree2::make_default_layout{})
+        @expect(&t, map::len{ m = folds } == 1)
+        @expect(&t, map::get{ m = folds, key = 5 } == false)
+    }
+}

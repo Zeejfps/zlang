@@ -1,0 +1,193 @@
+// What the dialogs check, without a window (actions.ctx, dialogs.ctx): a new unit's default base
+// branch from a repo's `.git/HEAD` (a branch, a detached head, a worktree's `.git` file, no repo),
+// a repo's folder (nothing typed, not a whole path, nothing there, a file, no `.git`, added
+// already, a git repo), its default name and when two paths are one, New unit's and Add repo's
+// states, and how many units go with a deletion. Folders are made beside this file and removed.
+
+use std::{Fs, Mem, Test, fs, heap, test}
+
+namespace actions_tests {
+    // `dir`/`name`, into `into`.
+    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+        return try store::join_path{ into, dir, name }
+    }
+
+    // A folder `name` beside this file, emptied of what a run before left (clean_repo).
+    fn make_repo_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+        let dir = try join{ into, dir = test::dir{ &t }, name }
+        clean_repo{ &fs, dir }
+        try fs::make_dir{ &fs, path = dir }
+        return dir
+    }
+
+    // What these tests make in a folder gone: a `.git` (a folder with HEAD, or a file), a folder
+    // `other` with a HEAD, a file `plain`, and the folder.
+    fn clean_repo { mut fs: Fs, dir: []u8 } {
+        let mut a: [4096]u8
+        let mut b: [4096]u8
+        for sub in [".git", "other"] {
+            let d = join{ into = a[..], dir, name = sub } iferr { return }
+            let head = join{ into = b[..], dir = d, name = "HEAD" } iferr { return }
+            _ = fs::remove{ &fs, path = head } iferr {}
+            _ = fs::remove_dir{ &fs, path = d } iferr {}
+            _ = fs::remove{ &fs, path = d } iferr {}
+        }
+        let plain = join{ into = a[..], dir, name = "plain" } iferr { return }
+        _ = fs::remove{ &fs, path = plain } iferr {}
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    // `text` as the file `dir`/`name`.
+    fn write_text { mut fs: Fs, dir: []u8, name: []u8, text: []u8 } -> ! {
+        let mut pb: [4096]u8
+        let path = try join{ into = pb[..], dir, name }
+        _ = try fs::write_all{ &fs, path, bytes = text }
+    }
+
+    // A `.git` folder in `dir` whose HEAD is `head`.
+    fn make_git { mut fs: Fs, dir: []u8, head: []u8 } -> ! {
+        let mut pb: [4096]u8
+        let git = try join{ into = pb[..], dir, name = ".git" }
+        try fs::make_dir{ &fs, path = git }
+        try write_text{ &fs, dir = git, name = "HEAD", text = head }
+    }
+
+    // A HEAD's branch: a `ref: refs/heads/X` line, with or without its line break or spaces; a
+    // detached head, a tag and an empty file are none.
+    #test
+    fn reads_the_branch_from_head { mut t: Test } -> ! {
+        @expect(&t, zultree2::read_head_branch{ head = "ref: refs/heads/main\n" } == "main")
+        @expect(&t, zultree2::read_head_branch{ head = "ref:refs/heads/unit/std-tasks\r\n" } == "unit/std-tasks")
+        @expect(&t, zultree2::read_head_branch{ head = "  ref: refs/heads/dev  " } == "dev")
+        @expect(&t, zultree2::read_head_branch{ head = "3f2a9c0d1e2b3c4d5e6f708192a3b4c5d6e7f809\n" } == null)
+        @expect(&t, zultree2::read_head_branch{ head = "ref: refs/tags/release-2\n" } == null)
+        @expect(&t, zultree2::read_head_branch{ head = "ref: refs/heads/\n" } == null)
+        @expect(&t, zultree2::read_head_branch{ head = "" } == null)
+    }
+
+    // A repo's branch from its `.git/HEAD`; `main` when the head is detached or there is no `.git`;
+    // through a worktree's `.git` file, the HEAD of the folder its `gitdir:` names.
+    #test
+    fn reads_the_repo_branch_or_main { mut t: Test, mut fs: Fs } -> ! {
+        let mut db: [4096]u8
+        let dir = try make_repo_dir{ &t, &fs, name = "head-repo.tmp", into = db[..] }
+        defer clean_repo{ &fs, dir }
+        let mut out: [256]u8
+        // No `.git`: main.
+        @expect(&t, zultree2::read_repo_branch{ &fs, path = dir, into = out[..] } == "main")
+        try make_git{ &fs, dir, head = "ref: refs/heads/feature/x\n" }
+        @expect(&t, zultree2::read_repo_branch{ &fs, path = dir, into = out[..] } == "feature/x")
+        // A separator at the path's end changes nothing.
+        let mut pb: [4096]u8
+        let slashed = try join{ into = pb[..], dir, name = "" }
+        @expect(&t, zultree2::read_repo_branch{ &fs, path = slashed, into = out[..] } == "feature/x")
+        let mut gb: [4096]u8
+        let git = try join{ into = gb[..], dir, name = ".git" }
+        try write_text{ &fs, dir = git, name = "HEAD", text = "0123456789abcdef0123456789abcdef01234567\n" }
+        @expect(&t, zultree2::read_repo_branch{ &fs, path = dir, into = out[..] } == "main")
+        // A worktree: `.git` a file naming the folder with its HEAD.
+        clean_repo{ &fs, dir }
+        try fs::make_dir{ &fs, path = dir }
+        let mut ob: [4096]u8
+        let other = try join{ into = ob[..], dir, name = "other" }
+        try fs::make_dir{ &fs, path = other }
+        try write_text{ &fs, dir = other, name = "HEAD", text = "ref: refs/heads/unit/borrow\n" }
+        let mut lb: [4096]u8
+        let line = try join{ into = lb[..], dir = "gitdir:", name = other }
+        lb[7] = ' '
+        try write_text{ &fs, dir, name = ".git", text = line }
+        @expect(&t, zultree2::read_repo_branch{ &fs, path = dir, into = out[..] } == "unit/borrow")
+    }
+
+    // A folder for Add repo, each state in turn; and one added already is `there`, its path told
+    // with either separator and a separator at its end.
+    #test
+    fn checks_a_repo_folder { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_repo_dir{ &t, &fs, name = "folder-repo.tmp", into = db[..] }
+        defer clean_repo{ &fs, dir }
+        let mut sb: [4096]u8
+        let store_dir = try make_repo_dir{ &t, &fs, name = "folder-store.tmp", into = sb[..] }
+        defer clean_store{ &fs, dir = store_dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = store_dir }
+        defer store::free{ store = &s }
+        @expect(&t, zultree2::check_repo_folder{ &fs, store = s, path = "" }.check == zultree2::FolderCheck::empty)
+        @expect(&t, zultree2::check_repo_folder{ &fs, store = s, path = "src/repo" }.check == zultree2::FolderCheck::not_absolute)
+        let mut mb: [4096]u8
+        let missing = try join{ into = mb[..], dir, name = "missing" }
+        @expect(&t, zultree2::check_repo_folder{ &fs, store = s, path = missing }.check == zultree2::FolderCheck::not_found)
+        try write_text{ &fs, dir, name = "plain", text = "x" }
+        let mut fb: [4096]u8
+        let plain = try join{ into = fb[..], dir, name = "plain" }
+        @expect(&t, zultree2::check_repo_folder{ &fs, store = s, path = plain }.check == zultree2::FolderCheck::not_folder)
+        @expect(&t, zultree2::check_repo_folder{ &fs, store = s, path = dir }.check == zultree2::FolderCheck::not_git)
+        // A `.git` file (a worktree's) is a repo as a `.git` folder is.
+        try write_text{ &fs, dir, name = ".git", text = "gitdir: elsewhere\n" }
+        @expect(&t, zultree2::check_repo_folder{ &fs, store = s, path = dir }.check == zultree2::FolderCheck::ok)
+        let id = try store::add_repo{ &fs, store = &s, name = "r", path = dir, now = 1 }
+        let mut eb: [4096]u8
+        let ended = try join{ into = eb[..], dir, name = "" }
+        let answer = zultree2::check_repo_folder{ &fs, store = s, path = ended }
+        @expect(&t, answer.check == zultree2::FolderCheck::there)
+        @expect(&t, answer.there == id)
+    }
+
+    fn clean_store { mut fs: Fs, dir: []u8 } {
+        let mut pb: [4096]u8
+        for name in [store::STORE_FILE, store::STORE_NEW] {
+            let path = store::join_path{ into = pb[..], dir, name } iferr { return }
+            _ = fs::remove{ &fs, path } iferr {}
+        }
+        clean_repo{ &fs, dir }
+    }
+
+    // A repo's default name is its folder's; two paths are one with either separator, and on
+    // Windows with letters of either case.
+    #test
+    fn names_a_repo_by_its_folder { mut t: Test } -> ! {
+        @expect(&t, zultree2::get_folder_name{ path = "G:/Dev/zlang" } == "zlang")
+        @expect(&t, zultree2::get_folder_name{ path = "G:\\Dev\\my repo\\" } == "my repo")
+        @expect(&t, zultree2::get_folder_name{ path = "/home/me/kotor/" } == "kotor")
+        @expect(&t, zultree2::get_folder_name{ path = "/" } == "/")
+        @expect(&t, zultree2::get_folder_name{ path = "C:/" } == "C:/")
+        @expect(&t, zultree2::get_folder_name{ path = "" } == "")
+        @expect(&t, zultree2::is_same_path{ a = "G:/Dev/zlang", b = "g:\\dev\\ZLANG\\" })
+        @expect(&t, zultree2::is_same_path{ a = "/home/me/a", b = "/home/me/a/" })
+        @expect(&t, not zultree2::is_same_path{ a = "/home/me/a", b = "/home/me/A" })
+        @expect(&t, not zultree2::is_same_path{ a = "G:/Dev/zlang", b = "G:/Dev/zlang2" })
+    }
+
+    // New unit needs a title and a base branch; Add repo's line follows the folder, then the name.
+    #test
+    fn checks_the_dialogs_fields { mut t: Test } -> ! {
+        @expect(&t, zultree2::check_new_unit{ title = "borrow regions", base = "main" } == zultree2::UnitCheck::ok)
+        @expect(&t, zultree2::check_new_unit{ title = "", base = "main" } == zultree2::UnitCheck::no_title)
+        @expect(&t, zultree2::check_new_unit{ title = "x", base = "" } == zultree2::UnitCheck::no_base)
+        @expect(&t, zultree2::find_add_repo_state{ folder = zultree2::FolderCheck::empty, name = "" } == zultree2::AddRepoState::hint)
+        @expect(&t, zultree2::find_add_repo_state{ folder = zultree2::FolderCheck::not_git, name = "x" } == zultree2::AddRepoState::not_git)
+        @expect(&t, zultree2::find_add_repo_state{ folder = zultree2::FolderCheck::there, name = "x" } == zultree2::AddRepoState::there)
+        @expect(&t, zultree2::find_add_repo_state{ folder = zultree2::FolderCheck::ok, name = "" } == zultree2::AddRepoState::no_name)
+        @expect(&t, zultree2::find_add_repo_state{ folder = zultree2::FolderCheck::ok, name = "zlang" } == zultree2::AddRepoState::ready)
+        // A branch's name takes no space nor what git refuses in a ref; a title takes no line break.
+        @expect(&t, zultree2::is_branch_char{ c = '/' } and zultree2::is_branch_char{ c = '-' })
+        @expect(&t, not zultree2::is_branch_char{ c = ' ' } and not zultree2::is_branch_char{ c = '~' } and not zultree2::is_branch_char{ c = ':' })
+        @expect(&t, zultree2::is_title_char{ c = ' ' } and not zultree2::is_title_char{ c = '\n' })
+    }
+
+    // The fixture's Threading has five units under it (four children and a grandchild); std tasks
+    // one; a leaf none; zlang eight units in all.
+    #test
+    fn counts_what_goes_with_a_deletion { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut pb: [4096]u8
+        let dir = try store::join_path{ into = pb[..], dir = test::dir{ &t }, name = "fixtures/demo" }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &s }
+        @expect(&t, zultree2::count_units_under{ store = s, unit = 1 } == 5)
+        @expect(&t, zultree2::count_units_under{ store = s, unit = 4 } == 1)
+        @expect(&t, zultree2::count_units_under{ store = s, unit = 7 } == 0)
+        @expect(&t, zultree2::count_units_under{ store = s, unit = 999 } == 0)
+        @expect(&t, zultree2::count_repo_units{ store = s, repo = 1 } == 8)
+    }
+}
