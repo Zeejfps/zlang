@@ -227,6 +227,15 @@ namespace store {
         return c
     }
 
+    // Whether a unit under `unit` (a child of it, or theirs) is open.
+    fn has_open_under { store: Store, unit: u64 } -> bool {
+        for u in list::items{ list = store.units } {
+            if u.gone or u.parent != unit { continue }
+            if not u.done or has_open_under{ store, unit = u.id } { return true }
+        }
+        return false
+    }
+
     // ---- repos
 
     // A new repo, its activity `now`: its id. A path another repo has is repo_exists.

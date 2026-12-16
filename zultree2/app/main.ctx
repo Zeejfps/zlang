@@ -106,14 +106,11 @@ fn main {
 
     let mut app = zultree2::make_app{ heap = &h, store }
     app.now = if opts.now > 0 { opts.now } else { read_now{ &clock } }
-    // The settings: the layout with its unit tabs (those of units gone dropped), the folds, Show
-    // done. A later version's are used for nothing and never written over.
+    // The settings: the layout with its unit tabs (those of units gone dropped), the folds, the
+    // switches that hide done units. A later version's are used for nothing and never written over.
     let mut frozen = false
-    match zultree2::load_settings{ &fs, heap = &h, dir = folder, folds = &app.units.folds, keep = zultree2::keeps_tab{ store = app.store, _ } } {
-        read{ settings } => {
-            app.layout = settings.layout
-            app.units.show_done = settings.show_done
-        }
+    match zultree2::load_settings{ &fs, heap = &h, dir = folder, folds = &app.units.folds, hide_units = &app.units.hide_units, hide_repos = &app.units.hide_repos, keep = zultree2::keeps_tab{ store = app.store, _ } } {
+        read{ settings } => { app.layout = settings.layout }
         newer => {
             io::eprint_fmt{ &io, text = @fmt("zultree2: the settings in {} are a later version's: the app starts from its defaults and does not write them\n", folder) }
             frozen = true
@@ -312,7 +309,7 @@ fn ask_browse_folder { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sd
 fn save_settings_if_changed { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs } {
     if shell.frozen { return }
     if shell.failed and shell.app.now < shell.retry_at { return }
-    zultree2::prune_folds{ panel = &shell.app.units, store = shell.app.store } iferr {}
+    zultree2::prune_view{ panel = &shell.app.units, store = shell.app.store } iferr {}
     let mut writer = json::new_writer{ realloc = heap::alloc, heap = shell.app.heap }
     defer json::free{ &writer }
     zultree2::write_settings(heap::Heap){ &writer, layout = shell.app.layout, panel = shell.app.units } iferr { return }

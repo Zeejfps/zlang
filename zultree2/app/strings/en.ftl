@@ -21,13 +21,14 @@ units-all = All
 # Recent with no repo active in the last 7 days.
 units-recent-none = Nothing in the last 7 days
 units-no-repos = No repos yet
-# A repo with no unit, and one whose units are all done (and hidden).
+# A repo with no unit.
 units-no-units = No units yet
-units-all-done = Every unit is done
 units-no-match = No unit matches
-# The toggle at the panel's foot: done units shown too.
-units-show-done = Show done
-units-show-done-tooltip = Show the units that are done
+# The row in place of the done children a unit's switch (or a repo's) leaves out, and its tooltip:
+# a click shows them again.
+# @arg count: i64
+units-done-hidden = { $count } done hidden
+units-done-hidden-tip = Show them again
 # A repo's count of open units, in its row's tooltip.
 # @arg count: i64
 units-open-count = { $count ->
@@ -45,11 +46,15 @@ units-new-unit-tip = New unit in { $name }
 # A repo's context menu.
 repo-menu-new-unit = New unit…
 repo-menu-rename = Rename…
+# A check item: the repo's done units at the top left out.
+repo-menu-hide-done = Hide done units
 repo-menu-remove = Remove…
 # A unit's menu: its row's context menu, and its tab's "…".
 unit-menu-new-child = New child unit…
 unit-menu-rename = Rename…
 unit-menu-delete = Delete…
+# A check item in a unit's row's context menu: its done children left out.
+unit-menu-hide-done = Hide done children
 # A unit's title shown when it has none.
 unit-untitled = Untitled
 
@@ -72,6 +77,9 @@ unit-children = Children
 # @arg count: i64
 unit-children-count = { $done } of { $count } done
 unit-no-children = No child units
+# The switch beside Children, and its tooltip.
+unit-hide-done = Hide done
+unit-hide-done-tip = Leave out the children that are done
 unit-new-child = New child unit…
 # The unit is no longer in the store.
 unit-gone = This unit was deleted

@@ -1,6 +1,6 @@
 // The Units tab (zultree2/PLAN.md, milestone 1, step 3): a filter field behind a search icon; then
 // a tree as a row list (only the rows in view are recorded) of two groups, Recent and All, each a
-// root (its name in capitals) that folds; then Show done at the foot.
+// root (its name in capitals) that folds; then Add repo… at the foot.
 //
 //  - Recent: the repos whose activity (store::Repo.active) is in the last 7 days (RECENT_SECONDS),
 //    newest first, unfolded unless folded here; "Nothing in the last 7 days" when there is none.
@@ -10,18 +10,24 @@
 // units are open. Under it its units as a tree (store::list_tree), each under its parent on a guide
 // line. A unit's row is two lines: its chevron when it has children shown (a unit folds), its mark
 // (an open circle, or a tick when it is done) and its title, and for a parent how many of its
-// children are done ("2/4"); then, muted, its base branch. A unit done is left out, with its
-// children, unless Show done is on (it is off at the start), but not while a child of it, or
-// theirs, is open: that one shows where it is, under its done parent. A repo none of whose units
-// shows says "No units yet" or "Every unit is done".
+// children are done ("2/4"); then, muted, its base branch. A repo with no unit says "No units yet".
+//
+// Done units show, as open ones do, unless a switch hides them: each unit has its own "Hide done
+// children" (its row's context menu, and its tab), and each repo its own for its units at the top
+// (its row's context menu); every switch is off at the start. A unit or repo whose switch is on
+// leaves out its done children, with everything under them, but not one with an open unit under
+// it (a child of it, or theirs): that one shows where it is, with its open units. In their place,
+// last under that unit or repo, one muted row says how many it left out ("2 done hidden"); a click
+// on it (or Enter) turns the switch off.
 //
 // The filter takes the units whose title holds what is typed (letters of either case alike), with
 // the units above them, and every unit of a repo whose name holds it; it treats every fold as open
-// and leaves out each repo and group it takes nothing of, and says "No unit matches" when it takes
-// nothing at all.
+// and every switch as off (what it takes always shows), leaves out each repo and group it takes
+// nothing of, and says "No unit matches" when it takes nothing at all.
 //
 // Folds are kept by each row's key (a group's, a repo's in its group, a unit's in its group), so a
-// repo folds in Recent and All apart, and saved with Show done in the settings (settings.ctx). Rows
+// repo folds in Recent and All apart; the switches by the unit's or the repo's id, alike in both
+// groups. Both are saved in the settings (settings.ctx). Rows
 // fold by the chevron or the name, a unit by its chevron only (a click on it opens its tab); Left
 // and Right on a focused row too.
 //
@@ -29,8 +35,8 @@
 // last. Keys as zultree's Threads tree: Up and Down to the row before and after, Left folds an open
 // row or goes to the one above it, Right unfolds a folded one or goes to the first under it.
 //
-// The rows are made again each frame (list_unit_rows), from the store, the time, the filter, Show
-// done and the folds alone, so units_test.ctx checks them without a window.
+// The rows are made again each frame (list_unit_rows), from the store, the time, the filter, the
+// folds and the switches alone, so units_test.ctx checks them without a window.
 
 use std::{ascii, heap, list, map}
 
@@ -49,26 +55,32 @@ namespace zultree2 {
     const KEY_RECENT_NONE: u64 = 5
     const KEY_NO_REPOS: u64 = 6
     const KEY_NO_MATCH: u64 = 7
+    const KEY_HIDDEN_UNIT: u64 = 8
+    const KEY_HIDDEN_REPO: u64 = 9
     // A unit row's first line's height, and the room above it, in logical units.
     const UNIT_LINE: f32 = 24.0
     const UNIT_TOP: f32 = 2.0
 
     // A row of the tree: what it is, its group, its repo and unit (by id), its depth (each a guide
     // line); whether it is folded as shown (never while a filter is typed); for a unit whether it
-    // has children shown (so it folds), and how many children it has and how many are done; for a
-    // repo how many of its units are open; for a note whether its repo has units (all done, then);
-    // its guide lines: whether it is its parent's last row, and which levels above its own go on
-    // below it (bit k: its ancestor at depth k + 1 has a row after it; mark_unit_lines).
-    enum RowKind: u8 { group, repo, unit, empty, recent_none, no_repos, no_match }
+    // has rows under it (children shown, or the row of those hidden: so it folds), and how many
+    // children it has and how many are done; for a repo how many of its units are open; how many
+    // done children its switch left out (for a `hidden` row, the row of them: its unit, or 0 when
+    // they are its repo's units at the top); its guide lines: whether it is its parent's last row,
+    // and which levels above its own go on below it (bit k: its ancestor at depth k + 1 has a row
+    // after it; mark_unit_lines).
+    enum RowKind: u8 { group, repo, unit, hidden, empty, recent_none, no_repos, no_match }
     struct UnitRow {
         kind: RowKind = RowKind::group, group: u8 = 0, repo: u64 = 0, unit: u64 = 0, depth: u32 = 0,
         folded: bool = false, parent: bool = false, children: u32 = 0, done: u32 = 0, open: u32 = 0,
-        has_units: bool = false, last: bool = true, continues: u64 = 0,
+        hidden: u32 = 0, last: bool = true, continues: u64 = 0,
     }
 
     // The Units panel: its rows and their keys, the row list's cache, the scratch lists that make
-    // them; the folds (a row's key: folded or not, where it is not as by default); the filter;
-    // Show done; the key of a row to bring into view and of one to give the focus to (0: none).
+    // them; the folds (a row's key: folded or not, where it is not as by default); the switches
+    // that are on (Hide done children by the unit's id, and a repo's by its id; each kept true,
+    // and taken out when turned off); the filter; the key of a row to bring into view and of one
+    // to give the focus to (0: none).
     struct UnitsPanel {
         rows: list::List(UnitRow, heap::Heap), keys: list::List(u64, heap::Heap),
         cache: ui::RowCache,
@@ -76,9 +88,10 @@ namespace zultree2 {
         tree: list::List(store::Row, heap::Heap), units: list::List(store::Unit, heap::Heap),
         shown: list::List(bool, heap::Heap), shown_child: list::List(bool, heap::Heap),
         below_open: list::List(bool, heap::Heap), below_match: list::List(bool, heap::Heap), child_seen: list::List(bool, heap::Heap),
+        hidden: list::List(u32, heap::Heap), hidden_seen: list::List(u32, heap::Heap), pending: list::List(usize, heap::Heap),
         folds: map::Map(u64, bool, heap::Heap),
+        hide_units: map::Map(u64, bool, heap::Heap), hide_repos: map::Map(u64, bool, heap::Heap),
         filter: [256]u8 = [0; 256], filter_len: usize = 0,
-        show_done: bool = false,
         scroll: u64 = 0, focus: u64 = 0,
     }
 
@@ -91,7 +104,10 @@ namespace zultree2 {
             shown = list::new(bool){ realloc = heap::alloc, heap }, shown_child = list::new(bool){ realloc = heap::alloc, heap },
             below_open = list::new(bool){ realloc = heap::alloc, heap }, below_match = list::new(bool){ realloc = heap::alloc, heap },
             child_seen = list::new(bool){ realloc = heap::alloc, heap },
-            folds = map::make(u64, bool){ realloc = heap::alloc, heap }, ..
+            hidden = list::new(u32){ realloc = heap::alloc, heap }, hidden_seen = list::new(u32){ realloc = heap::alloc, heap },
+            pending = list::new(usize){ realloc = heap::alloc, heap },
+            folds = map::make(u64, bool){ realloc = heap::alloc, heap },
+            hide_units = map::make(u64, bool){ realloc = heap::alloc, heap }, hide_repos = map::make(u64, bool){ realloc = heap::alloc, heap }, ..
         }
     }
 
@@ -173,8 +189,9 @@ namespace zultree2 {
         if group == GROUP_RECENT and not folded { try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::recent_none, group, depth = 1, .. }, key = make_row_key{ kind = KEY_RECENT_NONE, group, id = 0 } } }
     }
 
-    // Repo `repo`'s row in `group` at depth 1, and unless it is folded its units (above), or a note
-    // when none shows. Whether the repo was listed (with a filter, not when it takes nothing of it).
+    // Repo `repo`'s row in `group` at depth 1, and unless it is folded its units (above), with the
+    // rows of the done children its switches left out, or a note when it has none. Whether the
+    // repo was listed (with a filter, not when it takes nothing of it).
     fn list_repo_rows { mut panel: UnitsPanel, store: store::Store, group: u8, repo: store::Repo, filter: []u8 } -> !bool {
         list::clear{ list = &panel.tree }
         try store::list_tree{ store, repo = repo.id, rows = &panel.tree }
@@ -193,6 +210,8 @@ namespace zultree2 {
         try size_flags{ flags = &panel.below_open, count = @as(usize, deepest) + 2 }
         try size_flags{ flags = &panel.below_match, count = @as(usize, deepest) + 2 }
         try size_flags{ flags = &panel.child_seen, count = @as(usize, deepest) + 2 }
+        try size_counts{ counts = &panel.hidden, count = n }
+        try size_counts{ counts = &panel.hidden_seen, count = @as(usize, deepest) + 2 }
         let tree = list::items{ list = panel.tree }
         let units = list::items{ list = panel.units }
         let shown = list::items{ list = panel.shown }
@@ -200,10 +219,15 @@ namespace zultree2 {
         let below_open = list::items{ list = panel.below_open }
         let below_match = list::items{ list = panel.below_match }
         let child_seen = list::items{ list = panel.child_seen }
+        let hidden = list::items{ list = panel.hidden }
+        let hidden_seen = list::items{ list = panel.hidden_seen }
         let repo_taken = filter.len > 0 and has_text{ text = repo.name, part = filter }
-        // From the end, each unit's: whether a unit under it is open, or taken by the filter; so
-        // whether it shows; and whether a child of it shows. below_*[k] says it of the rows of depth
-        // k or more since the last of a lesser depth; child_seen[k] of those of depth k alone.
+        let repo_hides = is_hiding_repo_done{ panel, repo = repo.id }
+        // From the end, each unit's: whether a unit under it is open, or taken by the filter;
+        // whether its parent's switch (its repo's, at the top) leaves it out; so whether it shows;
+        // whether a child of it shows, and how many of its children are left out. below_*[k] says
+        // it of the rows of depth k or more since the last of a lesser depth; child_seen[k] and
+        // hidden_seen[k] of those of depth k alone.
         let mut taken = filter.len == 0 or repo_taken
         let mut i = n
         while i > 0 {
@@ -213,48 +237,79 @@ namespace zultree2 {
             let open_under = below_open[d + 1]
             let match_under = below_match[d + 1]
             shown_child[i] = child_seen[d + 1]
+            hidden[i] = hidden_seen[d + 1]
             for k in d + 1..below_open.len {
                 below_open[k] = false
                 below_match[k] = false
                 child_seen[k] = false
+                hidden_seen[k] = 0
             }
             let matches = filter.len == 0 or repo_taken or has_text{ text = u.title, part = filter }
-            shown[i] = (panel.show_done or not u.done or open_under) and (matches or match_under)
+            let switched = if let p = u.parent { is_hiding_done{ panel, unit = p } } else { repo_hides }
+            let left_out = filter.len == 0 and switched and u.done and not open_under
+            shown[i] = not left_out and (matches or match_under)
             if shown[i] { taken = true }
             for k in 0..d + 1 {
                 if not u.done or open_under { below_open[k] = true }
                 if matches or match_under { below_match[k] = true }
             }
             if shown[i] { child_seen[d] = true }
+            if left_out { hidden_seen[d] = hidden_seen[d] + 1 }
         }
+        let top_hidden = hidden_seen[0]
         if not taken { return false }
         let key = make_row_key{ kind = KEY_REPO, group, id = repo.id }
         let folded = filter.len == 0 and is_folded{ panel, key, by_default = group == GROUP_ALL }
-        try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::repo, group, repo = repo.id, depth = 1, folded, open, .. }, key }
+        try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::repo, group, repo = repo.id, depth = 1, folded, open, hidden = top_hidden, .. }, key }
         if folded { return true }
+        // Forward: each unit shown, and after the rows under a unit (its children shown and
+        // theirs) the row of those it left out; `pending` holds the units, shallower first, whose
+        // row of them is still to come.
+        list::clear{ list = &panel.pending }
         let mut listed: usize = 0
         i = 0
         while i < n {
             let row = tree[i]
+            try close_hidden{ &panel, group, repo = repo.id, depth = row.depth }
             if not shown[i] {
                 i = skip_under{ tree, at = i }
                 continue
             }
             let u = units[i]
             let ukey = make_row_key{ kind = KEY_UNIT, group, id = u.id }
-            let ufolded = filter.len == 0 and shown_child[i] and is_folded{ panel, key = ukey, by_default = false }
+            let parent = shown_child[i] or hidden[i] > 0
+            let ufolded = filter.len == 0 and parent and is_folded{ panel, key = ukey, by_default = false }
             let counts = store::count_children{ store, unit = u.id }
             try add_unit_row{ &panel, row = UnitRow{
-                kind = RowKind::unit, group, repo = repo.id, unit = u.id, depth = 2 + row.depth, folded = ufolded, parent = shown_child[i],
-                children = @as(u32, counts.children), done = @as(u32, counts.done), ..
+                kind = RowKind::unit, group, repo = repo.id, unit = u.id, depth = 2 + row.depth, folded = ufolded, parent,
+                children = @as(u32, counts.children), done = @as(u32, counts.done), hidden = hidden[i], ..
             }, key = ukey }
             listed = listed + 1
+            if not ufolded and hidden[i] > 0 { try list::push{ list = &panel.pending, item = i } }
             i = if ufolded { skip_under{ tree, at = i } } else { i + 1 }
         }
-        if listed == 0 and filter.len == 0 {
-            try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::empty, group, repo = repo.id, depth = 2, has_units = n > 0, .. }, key = make_row_key{ kind = KEY_EMPTY, group, id = repo.id } }
+        try close_hidden{ &panel, group, repo = repo.id, depth = 0 }
+        if top_hidden > 0 {
+            try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::hidden, group, repo = repo.id, unit = 0, depth = 2, hidden = top_hidden, .. }, key = make_row_key{ kind = KEY_HIDDEN_REPO, group, id = repo.id } }
+        }
+        if listed == 0 and top_hidden == 0 and filter.len == 0 {
+            try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::empty, group, repo = repo.id, depth = 2, .. }, key = make_row_key{ kind = KEY_EMPTY, group, id = repo.id } }
         }
         return true
+    }
+
+    // The rows of the done children left out by the units in `pending` (places in the repo's
+    // tree, from list_repo_rows) of depth `depth` or more: the deepest first, each after the rows
+    // under its unit, one a level under it.
+    fn close_hidden { mut panel: UnitsPanel, group: u8, repo: u64, depth: u32 } -> ! {
+        while panel.pending.len > 0 {
+            let at = list::items{ list = panel.pending }[panel.pending.len - 1]
+            let row = list::items{ list = panel.tree }[at]
+            if row.depth < depth { return }
+            panel.pending.len = panel.pending.len - 1
+            let count = list::items{ list = panel.hidden }[at]
+            try add_unit_row{ &panel, row = UnitRow{ kind = RowKind::hidden, group, repo, unit = row.unit, depth = 3 + row.depth, hidden = count, .. }, key = make_row_key{ kind = KEY_HIDDEN_UNIT, group, id = row.unit } }
+        }
     }
 
     // The place after row `at` of a repo's tree and every row under it.
@@ -269,6 +324,13 @@ namespace zultree2 {
         list::clear{ list = &flags }
         try list::reserve{ list = &flags, extra = count }
         for _ in 0..count { try list::push{ list = &flags, item = false } }
+    }
+
+    // `list` made `count` long, every count 0.
+    fn size_counts { mut counts: list::List(u32, heap::Heap), count: usize } -> ! {
+        list::clear{ list = &counts }
+        try list::reserve{ list = &counts, extra = count }
+        for _ in 0..count { try list::push{ list = &counts, item = 0 } }
     }
 
     fn add_unit_row { mut panel: UnitsPanel, row: UnitRow, key: u64 } -> ! {
@@ -329,6 +391,46 @@ namespace zultree2 {
         return false
     }
 
+    // ---- the switches
+
+    // Whether unit `unit`'s Hide done children is on.
+    fn is_hiding_done { panel: UnitsPanel, unit: u64 } -> bool {
+        return map::get{ m = panel.hide_units, key = unit } ifnull false
+    }
+
+    // Whether repo `repo`'s switch for its units at the top is on.
+    fn is_hiding_repo_done { panel: UnitsPanel, repo: u64 } -> bool {
+        return map::get{ m = panel.hide_repos, key = repo } ifnull false
+    }
+
+    // Unit `unit`'s Hide done children turned on or off.
+    fn set_hiding_done { mut panel: UnitsPanel, unit: u64, on: bool } {
+        if on {
+            map::put{ m = &panel.hide_units, key = unit, value = true } iferr {}
+        } else {
+            _ = map::remove{ m = &panel.hide_units, key = unit }
+        }
+    }
+
+    // Repo `repo`'s switch turned on or off.
+    fn set_hiding_repo_done { mut panel: UnitsPanel, repo: u64, on: bool } {
+        if on {
+            map::put{ m = &panel.hide_repos, key = repo, value = true } iferr {}
+        } else {
+            _ = map::remove{ m = &panel.hide_repos, key = repo }
+        }
+    }
+
+    // The switch whose done children row `r` (a `hidden` row) stands for turned off: its unit's,
+    // or its repo's.
+    fn show_hidden_again { mut panel: UnitsPanel, r: UnitRow } {
+        if r.unit != 0 {
+            set_hiding_done{ &panel, unit = r.unit, on = false }
+        } else {
+            set_hiding_repo_done{ &panel, repo = r.repo, on = false }
+        }
+    }
+
     // ---- folding
 
     // Whether the row of `key` is folded: as folded here, else `by_default`.
@@ -363,9 +465,10 @@ namespace zultree2 {
     // What a key did on a focused row of the tree.
     enum TreeKey: u8 { none, up, down, left, right, activate }
 
-    // Whether a row is one the keys move to: a group's, a repo's or a unit's.
+    // Whether a row is one the keys move to: a group's, a repo's, a unit's, or the row of done
+    // children left out.
     fn is_header_row { r: UnitRow } -> bool {
-        return r.kind == RowKind::group or r.kind == RowKind::repo or r.kind == RowKind::unit
+        return r.kind == RowKind::group or r.kind == RowKind::repo or r.kind == RowKind::unit or r.kind == RowKind::hidden
     }
 
     // What a key does on row `index`: Up and Down to the header row before and after it; Left

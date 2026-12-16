@@ -32,7 +32,7 @@ click "add repo go"
 frames 4
 
 # std tasks' row (under the new repo's) right-clicked: its menu; Mark done.
-move 135 293
+move 135 389
 down 1
 up 1
 frames 4

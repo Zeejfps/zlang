@@ -12,7 +12,10 @@
 //    focus, and only when it was changed. Its tab hidden behind another or closed, and the app
 //    quitting, count as losing it (sweep_descriptions, save_descriptions).
 //  - Its children, each a row of its mark and title (and for a parent its own children done,
-//    "2/4"), which opens its tab; above them "N of M done", and New child unit….
+//    "2/4"), which opens its tab; above them "N of M done", Hide done (the unit's switch, as in
+//    Units: its done children left out, but not one with an open unit under it) and New child
+//    unit…. The children it leaves out are one line after the rest, "2 done hidden", which turns
+//    the switch off.
 //
 // Mark done and Mark open, and every change, set the repo's activity (actions.ctx).
 
@@ -146,7 +149,8 @@ namespace zultree2 {
     }
 
     // A unit's menu (its row's context menu, and its tab's "…"): New child unit…, Rename…, Mark
-    // done or Mark open (`marks`: the tab has its own button for it), Delete….
+    // done or Mark open and, after a rule, Hide done children (`marks`: the row's menu; the tab
+    // has its own button and switch for them), Delete….
     fn add_unit_menu_items { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, marks: bool } {
         let lang = ui.lang
         if ui::add_menu_item{ &ui, label = tr::unit_menu_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = u.repo, parent = u.id } }
@@ -155,6 +159,12 @@ namespace zultree2 {
             let label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
             if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
                 _ = do_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
+            }
+            ui::add_menu_separator{ &ui }
+            let mut hiding = is_hiding_done{ panel = app.units, unit = u.id }
+            if ui::add_menu_check{ &ui, label = tr::unit_menu_hide_done{ lang }, value = &hiding, opts = ui::Opts{ id = "hide done children", .. } } {
+                set_hiding_done{ panel = &app.units, unit = u.id, on = hiding }
+                app.changes = app.changes + 1
             }
         }
         ui::add_menu_separator{ &ui }
@@ -216,7 +226,8 @@ namespace zultree2 {
         if lost { _ = save_description{ &fs, &app, lang, at } }
     }
 
-    // The children: their count done, New child unit…, and a row each.
+    // The children: their count done, Hide done, New child unit…, and a row each but those the
+    // switch leaves out, then the line of those.
     fn show_unit_children { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
         let t = ui.theme
         let lang = ui.lang
@@ -231,6 +242,11 @@ namespace zultree2 {
                 ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = if counts.done == counts.children { t.success } else { t.text_disabled }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
             }
             ui::add_spacer{ &ui }
+            let mut hiding = is_hiding_done{ panel = app.units, unit }
+            if ui::add_checkbox{ &ui, label = tr::unit_hide_done{ lang }, value = &hiding, opts = ui::Opts{ id = "hide done", tip = tr::unit_hide_done_tip{ lang }, .. } } {
+                set_hiding_done{ panel = &app.units, unit, on = hiding }
+                app.changes = app.changes + 1
+            }
             if ui::add_button{ &ui, label = tr::unit_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = u.repo, parent = unit } }
             ui::end{ &ui, scope = head }
         }
@@ -244,8 +260,49 @@ namespace zultree2 {
         let rows = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
             width = ui::GROW, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius * 1.5 }, padding = ui::inset{ by = 4.0 }, ..
         } }
-        for k in list::items{ list = kids } { show_child_row{ &ui, &app, unit = k } }
+        let hides = is_hiding_done{ panel = app.units, unit }
+        let mut left_out: u32 = 0
+        for k in list::items{ list = kids } {
+            if hides and is_left_out{ store = app.store, unit = k } {
+                left_out = left_out + 1
+                continue
+            }
+            show_child_row{ &ui, &app, unit = k }
+        }
+        if left_out > 0 { show_children_hidden{ &ui, &app, unit, count = left_out } }
         ui::end{ &ui, scope = rows }
+    }
+
+    // Whether a switch on leaves child `unit` out: it is done and no unit under it is open.
+    fn is_left_out { store: store::Store, unit: u64 } -> bool {
+        let c = store::find_unit{ store, unit } ifnull { return false }
+        return c.done and not store::has_open_under{ store, unit }
+    }
+
+    // The line of the `count` children Hide done leaves out: as a child's row, an eye struck through
+    // and "2 done hidden", muted; a click turns the switch off.
+    fn show_children_hidden { mut ui: ui::Ui, mut app: App, unit: u64, count: u32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = tr::units_done_hidden{ lang, count = @as(i64, count), _ } }
+        let said = ui::take_text{ &ui }
+        let id = ui::make_id{ ui, name = "children hidden" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 8.0, right = 10.0, .. }, gap = 8.0, align_y = ui::Align::center,
+            fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = t.radius }, ..
+        } }
+        let ink = if it.hovered { t.text_muted } else { t.text_disabled }
+        ui::add_icon{ &ui, icon = ui::lucide::eye_off, size = t.font_size, color = ink }
+        ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id, role = ui::Role::button, label = said, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::units_done_hidden_tip{ lang } }
+        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) {
+            set_hiding_done{ panel = &app.units, unit, on = false }
+            app.changes = app.changes + 1
+        }
     }
 
     // A child's row: its mark, its title, and for a parent its children done; a click opens it.

@@ -4,9 +4,18 @@
 #   kotor/tools/ctxc run zultree2/app -- --app-data DIR --now 1765900000 --headless --script zultree2/app/units.txt
 #   (then with --theme light; it names units and groups by their English words)
 #
-# The pictures: ui/out/zultree2-unit-tab.png, a unit's tab opened by a click (its description of
-# two paragraphs); ui/out/zultree2-units.png, a second opened by the keys, std tasks, selected; ui/out/zultree2-units-done.png, Show done on and zlang unfolded in All; and
-# ui/out/zultree2-units-filter.png, the filter "task".
+# The pictures:
+#
+#   ui/out/zultree2-unit-tab.png        a unit's tab opened by a click (its description of two
+#                                       paragraphs, its children with Hide done beside them)
+#   ui/out/zultree2-units.png           a second opened by the keys, std tasks, selected; done
+#                                       units shown, as they are by default
+#   ui/out/zultree2-units-done.png      Recent folded and zlang unfolded in All, its done units
+#                                       shown too
+#   ui/out/zultree2-units-hidden.png    Threading's Hide done children turned on from its row's
+#                                       context menu: "2 done hidden" in place of its two done
+#                                       children, and the menu opened again, the item ticked
+#   ui/out/zultree2-units-filter.png    the filter "task", which shows through the switch
 
 frames 6
 click "Threading: general loans"
@@ -15,10 +24,14 @@ move 0 0
 frames 2
 shot ui/out/zultree2-unit-tab.png
 # The keys: Recent folded and unfolded by a click (which focuses it), then down to zlang,
-# Threading and std tasks; Enter opens std tasks' tab beside the first.
+# Threading, its two done children and std tasks; Enter opens std tasks' tab beside the first.
 click "Recent"
 frames 2
 click "Recent"
+frames 2
+key down
+frames 2
+key down
 frames 2
 key down
 frames 2
@@ -32,10 +45,10 @@ move 0 0
 frames 2
 shot ui/out/zultree2-units.png
 
-click "show done"
-frames 4
-# All folded and unfolded by a click (which focuses it), then its first repo, zlang, unfolded by
-# the keys.
+# Recent folded; All folded and unfolded by a click (which focuses it), then its first repo, zlang,
+# unfolded by the keys.
+click "Recent"
+frames 2
 click "All"
 frames 2
 click "All"
@@ -48,8 +61,31 @@ move 0 0
 frames 2
 shot ui/out/zultree2-units-done.png
 
-click "show done"
+# All folded again and Recent unfolded, then Threading's row (in Recent, by its pixels at scale 1) right-clicked: its
+# menu; Hide done children. A click on the row brings its tab to the front, where its children show
+# the same; then its menu again, the item ticked.
+click "All"
 frames 2
+click "Recent"
+frames 2
+move 160 186
+down 1
+up 1
+frames 4
+click "hide done children"
+frames 4
+move 160 186
+down
+up
+frames 4
+move 160 186
+down 1
+up 1
+frames 4
+shot ui/out/zultree2-units-hidden.png
+key escape
+frames 4
+
 click "filter"
 type task
 frames 6

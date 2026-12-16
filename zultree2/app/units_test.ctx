@@ -1,6 +1,7 @@
 // The Units tab's rows (units.ctx), without a window: Recent and All and their order, the units'
-// tree under each repo with its counts, Show done (and a done unit kept for an open one under it),
-// the filter, the folds and their defaults, the notes, the guide lines and the keys. The store is
+// tree under each repo with its counts, done units shown, each unit's and repo's switch that hides
+// its done children (and a done unit kept for an open one under it), the filter, the folds and
+// their defaults, the notes, the guide lines and the keys. The store is
 // the fixture's (fixtures/demo, read and never written) or one a test makes in a folder of its own.
 
 use std::{Fs, Mem, Test, fs, heap, list, test}
@@ -64,8 +65,8 @@ namespace units_tests {
         panel.filter_len = text.len
     }
 
-    // Recent holds zlang then kotor (newest first), each unfolded with its open units as a tree;
-    // All every repo in the order added, folded, each with its count of open units.
+    // Recent holds zlang then kotor (newest first), each unfolded with its units as a tree, the
+    // done ones too; All every repo in the order added, folded, each with its count of open units.
     #test
     fn lists_recent_newest_first_and_all_folded { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -74,32 +75,37 @@ namespace units_tests {
         let mut panel = zultree2::make_units_panel{ heap = &h }
         try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
         let k = zultree2::RowKind::unit
-        @require(&t, get_rows{ panel }.len == 14)
+        @require(&t, get_rows{ panel }.len == 19)
         @expect(&t, is_row{ panel, i = 0, kind = zultree2::RowKind::group, depth = 0, id = 0 })
         @expect(&t, is_row{ panel, i = 1, kind = zultree2::RowKind::repo, depth = 1, id = 1 })
         @expect(&t, is_row{ panel, i = 2, kind = k, depth = 2, id = 1 })        // Threading
-        @expect(&t, is_row{ panel, i = 3, kind = k, depth = 3, id = 4 })        // std tasks
-        @expect(&t, is_row{ panel, i = 4, kind = k, depth = 4, id = 7 })        // task groups
-        @expect(&t, is_row{ panel, i = 5, kind = k, depth = 3, id = 5 })        // safe thread::spawn
-        @expect(&t, is_row{ panel, i = 6, kind = k, depth = 2, id = 6 })        // heap: arena reset
-        @expect(&t, is_row{ panel, i = 7, kind = zultree2::RowKind::repo, depth = 1, id = 2 })
-        @expect(&t, is_row{ panel, i = 8, kind = k, depth = 2, id = 9 })        // dialog parser
-        @expect(&t, is_row{ panel, i = 9, kind = k, depth = 3, id = 11 })       // script hooks
-        @expect(&t, is_row{ panel, i = 10, kind = zultree2::RowKind::group, depth = 0, id = 1 })
-        @expect(&t, is_row{ panel, i = 11, kind = zultree2::RowKind::repo, depth = 1, id = 1 })
-        @expect(&t, is_row{ panel, i = 12, kind = zultree2::RowKind::repo, depth = 1, id = 2 })
-        @expect(&t, is_row{ panel, i = 13, kind = zultree2::RowKind::repo, depth = 1, id = 3 })
+        @expect(&t, is_row{ panel, i = 3, kind = k, depth = 3, id = 2 })        // loan checker, done
+        @expect(&t, is_row{ panel, i = 4, kind = k, depth = 3, id = 3 })        // &thread fn values, done
+        @expect(&t, is_row{ panel, i = 5, kind = k, depth = 3, id = 4 })        // std tasks
+        @expect(&t, is_row{ panel, i = 6, kind = k, depth = 4, id = 7 })        // task groups
+        @expect(&t, is_row{ panel, i = 7, kind = k, depth = 3, id = 5 })        // safe thread::spawn
+        @expect(&t, is_row{ panel, i = 8, kind = k, depth = 2, id = 6 })        // heap: arena reset
+        @expect(&t, is_row{ panel, i = 9, kind = k, depth = 2, id = 8 })        // json_gen, done
+        @expect(&t, is_row{ panel, i = 10, kind = zultree2::RowKind::repo, depth = 1, id = 2 })
+        @expect(&t, is_row{ panel, i = 11, kind = k, depth = 2, id = 9 })       // dialog parser
+        @expect(&t, is_row{ panel, i = 12, kind = k, depth = 3, id = 10 })      // reply conditions, done
+        @expect(&t, is_row{ panel, i = 13, kind = k, depth = 3, id = 11 })      // script hooks
+        @expect(&t, is_row{ panel, i = 14, kind = k, depth = 2, id = 12 })      // save game loader, done
+        @expect(&t, is_row{ panel, i = 15, kind = zultree2::RowKind::group, depth = 0, id = 1 })
+        @expect(&t, is_row{ panel, i = 16, kind = zultree2::RowKind::repo, depth = 1, id = 1 })
+        @expect(&t, is_row{ panel, i = 17, kind = zultree2::RowKind::repo, depth = 1, id = 2 })
+        @expect(&t, is_row{ panel, i = 18, kind = zultree2::RowKind::repo, depth = 1, id = 3 })
         let rows = get_rows{ panel }
         // Recent's repos open; All's folded, each with its open units counted.
         @expect(&t, not rows[1].folded)
-        @expect(&t, rows[11].folded and rows[12].folded and rows[13].folded)
+        @expect(&t, rows[16].folded and rows[17].folded and rows[18].folded)
         @expect(&t, rows[1].open == 5)
-        @expect(&t, rows[12].open == 2)
-        @expect(&t, rows[13].open == 1)
-        // A parent's children, and how many are done ("2/4"), the done ones hidden.
-        @expect(&t, rows[2].parent and rows[2].children == 4 and rows[2].done == 2)
-        @expect(&t, rows[3].parent and rows[3].children == 1 and rows[3].done == 0)
-        @expect(&t, not rows[4].parent and rows[4].children == 0)
+        @expect(&t, rows[17].open == 2)
+        @expect(&t, rows[18].open == 1)
+        // A parent's children, and how many are done ("2/4"); nothing hidden.
+        @expect(&t, rows[2].parent and rows[2].children == 4 and rows[2].done == 2 and rows[2].hidden == 0)
+        @expect(&t, rows[5].parent and rows[5].children == 1 and rows[5].done == 0)
+        @expect(&t, not rows[6].parent and rows[6].children == 0)
         // No two rows share a key.
         let keys = list::items{ list = panel.keys }
         let mut distinct = true
@@ -129,7 +135,6 @@ namespace units_tests {
         @expect(&t, is_row{ panel, i = 3, kind = zultree2::RowKind::repo, depth = 1, id = c })
         @expect(&t, is_row{ panel, i = 5, kind = zultree2::RowKind::repo, depth = 1, id = b })
         @expect(&t, is_row{ panel, i = 2, kind = zultree2::RowKind::empty, depth = 2, id = 0 })
-        @expect(&t, not get_rows{ panel }[2].has_units)
         // A second later b and c are past 7 days.
         try zultree2::list_unit_rows{ &panel, store = s, now = now + 1 }
         @expect(&t, is_row{ panel, i = 1, kind = zultree2::RowKind::repo, depth = 1, id = a })
@@ -141,10 +146,11 @@ namespace units_tests {
         @expect(&t, not zultree2::is_recent{ active = 0, now = 5 })
     }
 
-    // Show done lists the done units too, ticked by their `done`; a done unit stays for an open one
-    // under it, Show done off; a repo whose units are all done says so.
+    // Done units show by default. A unit's switch leaves out its done children, with what is
+    // under them, but not one with an open unit under it, and puts one row of how many in their
+    // place, last under it; a repo's does so for its units at the top; turned off, they show.
     #test
-    fn hides_done_units_unless_shown { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+    fn hides_done_children_by_each_switch { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut db: [4096]u8
         let dir = try make_dir{ &t, &fs, name = "done.tmp", into = db[..] }
@@ -163,30 +169,79 @@ namespace units_tests {
         try store::set_done{ &fs, store = &s, unit = other, done = true }
         try store::set_done{ &fs, store = &s, unit = gone, done = true }
         let mut panel = zultree2::make_units_panel{ heap = &h }
+        let recent = zultree2::GROUP_RECENT
+        // By default every unit, in the order made under its parent.
         try zultree2::list_unit_rows{ &panel, store = s, now = 100 }
-        // r: top and mid stay, done, for leaf, which is open; other goes. q: all done.
-        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = top } != null)
-        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = mid } != null)
-        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = leaf } != null)
-        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = other } == null)
-        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = gone } == null)
-        let qr = find_repo_row{ panel, group = zultree2::GROUP_RECENT, repo = q } ifnull 0
-        @require(&t, qr > 0)
-        @expect(&t, get_rows{ panel }[qr].open == 0)
-        @expect(&t, is_row{ panel, i = qr + 1, kind = zultree2::RowKind::empty, depth = 2, id = 0 })
-        @expect(&t, get_rows{ panel }[qr + 1].has_units)
-        // top's children: mid shown, other not; its count says 2 children, both done.
-        let tr = find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = top } ifnull 0
-        @expect(&t, get_rows{ panel }[tr].parent and get_rows{ panel }[tr].children == 2 and get_rows{ panel }[tr].done == 2)
-        // Show done: every unit, in the order made under its parent.
-        panel.show_done = true
-        try zultree2::list_unit_rows{ &panel, store = s, now = 100 }
-        let at = find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = top } ifnull 0
+        let at = find_unit_row{ panel, group = recent, unit = top } ifnull 0
         @require(&t, at > 0)
         @expect(&t, is_row{ panel, i = at + 1, kind = zultree2::RowKind::unit, depth = 3, id = mid })
         @expect(&t, is_row{ panel, i = at + 2, kind = zultree2::RowKind::unit, depth = 4, id = leaf })
         @expect(&t, is_row{ panel, i = at + 3, kind = zultree2::RowKind::unit, depth = 3, id = other })
-        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = gone } != null)
+        @expect(&t, find_unit_row{ panel, group = recent, unit = gone } != null)
+        // top's switch: other goes, mid stays for leaf, which is open; one row says 1 hidden, last
+        // under top, and top counts both children done.
+        zultree2::set_hiding_done{ &panel, unit = top, on = true }
+        try zultree2::list_unit_rows{ &panel, store = s, now = 100 }
+        let tr = find_unit_row{ panel, group = recent, unit = top } ifnull 0
+        @require(&t, tr > 0)
+        @expect(&t, find_unit_row{ panel, group = recent, unit = other } == null)
+        @expect(&t, is_row{ panel, i = tr + 1, kind = zultree2::RowKind::unit, depth = 3, id = mid })
+        @expect(&t, is_row{ panel, i = tr + 2, kind = zultree2::RowKind::unit, depth = 4, id = leaf })
+        @expect(&t, is_row{ panel, i = tr + 3, kind = zultree2::RowKind::hidden, depth = 3, id = 0 })
+        let rows = get_rows{ panel }
+        @expect(&t, rows[tr + 3].unit == top and rows[tr + 3].hidden == 1 and rows[tr + 3].last)
+        @expect(&t, rows[tr].parent and rows[tr].hidden == 1 and rows[tr].children == 2 and rows[tr].done == 2)
+        // A switch hides only its own children: mid's, with no done child, leaves leaf.
+        zultree2::set_hiding_done{ &panel, unit = mid, on = true }
+        try zultree2::list_unit_rows{ &panel, store = s, now = 100 }
+        @expect(&t, find_unit_row{ panel, group = recent, unit = leaf } != null)
+        @expect(&t, get_rows{ panel }[(find_unit_row{ panel, group = recent, unit = mid } ifnull 0)].hidden == 0)
+        // leaf done: mid has no open unit under it, so top leaves it out with all under it; top
+        // keeps its chevron for the row of 2.
+        try store::set_done{ &fs, store = &s, unit = leaf, done = true }
+        try zultree2::list_unit_rows{ &panel, store = s, now = 100 }
+        let tr2 = find_unit_row{ panel, group = recent, unit = top } ifnull 0
+        @require(&t, tr2 > 0)
+        @expect(&t, find_unit_row{ panel, group = recent, unit = mid } == null)
+        @expect(&t, find_unit_row{ panel, group = recent, unit = leaf } == null)
+        @expect(&t, is_row{ panel, i = tr2 + 1, kind = zultree2::RowKind::hidden, depth = 3, id = 0 })
+        @expect(&t, get_rows{ panel }[tr2 + 1].hidden == 2)
+        @expect(&t, get_rows{ panel }[tr2].parent)
+        // top folded: its row of them goes with its children.
+        zultree2::flip_unit_row{ &panel, index = tr2 }
+        try zultree2::list_unit_rows{ &panel, store = s, now = 100 }
+        @expect(&t, get_rows{ panel }[tr2].folded)
+        @expect(&t, get_rows{ panel }[tr2 + 1].kind != zultree2::RowKind::hidden)
+        zultree2::flip_unit_row{ &panel, index = tr2 }
+        // q's switch: gone goes; the repo's row of 1 under it, no note.
+        zultree2::set_hiding_repo_done{ &panel, repo = q, on = true }
+        try zultree2::list_unit_rows{ &panel, store = s, now = 100 }
+        @expect(&t, find_unit_row{ panel, group = recent, unit = gone } == null)
+        let qr = find_repo_row{ panel, group = recent, repo = q } ifnull 0
+        @require(&t, qr > 0)
+        @expect(&t, get_rows{ panel }[qr].open == 0 and get_rows{ panel }[qr].hidden == 1)
+        @expect(&t, is_row{ panel, i = qr + 1, kind = zultree2::RowKind::hidden, depth = 2, id = 0 })
+        @expect(&t, get_rows{ panel }[qr + 1].unit == 0 and get_rows{ panel }[qr + 1].repo == q and get_rows{ panel }[qr + 1].hidden == 1)
+        // The keys reach a row of them; its click turns its switch off: q's, then top's.
+        zultree2::move_unit_focus{ &panel, index = qr, key = zultree2::TreeKey::down }
+        @expect(&t, panel.focus == list::items{ list = panel.keys }[qr + 1])
+        let q_row = get_rows{ panel }[qr + 1]
+        zultree2::show_hidden_again{ &panel, r = q_row }
+        @expect(&t, not zultree2::is_hiding_repo_done{ panel, repo = q })
+        let tr3 = find_unit_row{ panel, group = recent, unit = top } ifnull 0
+        let top_row = get_rows{ panel }[tr3 + 1]
+        @expect(&t, top_row.kind == zultree2::RowKind::hidden)
+        zultree2::show_hidden_again{ &panel, r = top_row }
+        @expect(&t, not zultree2::is_hiding_done{ panel, unit = top })
+        try zultree2::list_unit_rows{ &panel, store = s, now = 100 }
+        @expect(&t, find_unit_row{ panel, group = recent, unit = gone } != null)
+        @expect(&t, find_unit_row{ panel, group = recent, unit = other } != null)
+        // mid's switch is still on, and leaf is done now: mid shows, leaf left out under it.
+        let mr = find_unit_row{ panel, group = recent, unit = mid } ifnull 0
+        @require(&t, mr > 0)
+        @expect(&t, find_unit_row{ panel, group = recent, unit = leaf } == null)
+        @expect(&t, is_row{ panel, i = mr + 1, kind = zultree2::RowKind::hidden, depth = 4, id = 0 })
+        @expect(&t, get_rows{ panel }[mr + 1].unit == mid)
     }
 
     // The filter takes the units whose title holds it (either case) with those above them, a
@@ -210,20 +265,31 @@ namespace units_tests {
         @expect(&t, is_row{ panel, i = 6, kind = zultree2::RowKind::repo, depth = 1, id = 1 })
         @expect(&t, not get_rows{ panel }[6].folded)
         @expect(&t, is_row{ panel, i = 9, kind = k, depth = 4, id = 7 })
-        // A repo's name: its every open unit.
+        // A repo's name: its every unit, done or not.
         set_filter{ &panel, text = "gitb" }
         try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
-        @require(&t, get_rows{ panel }.len == 3)
+        @require(&t, get_rows{ panel }.len == 4)
         @expect(&t, is_row{ panel, i = 0, kind = zultree2::RowKind::group, depth = 0, id = 1 })
         @expect(&t, is_row{ panel, i = 2, kind = k, depth = 2, id = 13 })
-        // A done unit's title takes nothing while Show done is off.
+        @expect(&t, is_row{ panel, i = 3, kind = k, depth = 2, id = 14 })
+        // A filter takes a done unit whose switch would leave it out, and puts no row of those
+        // hidden: kotor's switch on, save game loader is taken in Recent and All.
+        zultree2::set_hiding_repo_done{ &panel, repo = 2, on = true }
+        zultree2::set_hiding_done{ &panel, unit = 9, on = true }
         set_filter{ &panel, text = "loader" }
         try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
-        @expect(&t, get_rows{ panel }.len == 1)
-        @expect(&t, is_row{ panel, i = 0, kind = zultree2::RowKind::no_match, depth = 0, id = 0 })
-        panel.show_done = true
-        try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
+        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = 12 } != null)
         @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_ALL, unit = 12 } != null)
+        set_filter{ &panel, text = "dialog" }
+        try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
+        let mut none_hidden = true
+        for r in get_rows{ panel } { if r.kind == zultree2::RowKind::hidden or r.hidden > 0 { none_hidden = false } }
+        @expect(&t, none_hidden)
+        // The filter cleared: the switches leave them out again.
+        set_filter{ &panel, text = "" }
+        try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
+        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = 12 } == null)
+        @expect(&t, find_unit_row{ panel, group = zultree2::GROUP_RECENT, unit = 10 } == null)
     }
 
     // Folds by key: a repo of Recent folded leaves All's as it was; a unit folded hides its
@@ -236,7 +302,7 @@ namespace units_tests {
         defer store::free{ store = &s }
         let mut panel = zultree2::make_units_panel{ heap = &h }
         try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
-        // Threading (row 2) folded: std tasks, task groups, safe thread::spawn gone.
+        // Threading (row 2) folded: its children and theirs gone.
         zultree2::flip_unit_row{ &panel, index = 2 }
         try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
         @expect(&t, get_rows{ panel }[2].folded)
@@ -249,7 +315,7 @@ namespace units_tests {
         @expect(&t, not get_rows{ panel }[at].folded)
         @expect(&t, is_row{ panel, i = at + 1, kind = zultree2::RowKind::unit, depth = 2, id = 1 })
         @expect(&t, not get_rows{ panel }[at + 1].folded)
-        @expect(&t, is_row{ panel, i = at + 2, kind = zultree2::RowKind::unit, depth = 3, id = 4 })
+        @expect(&t, is_row{ panel, i = at + 2, kind = zultree2::RowKind::unit, depth = 3, id = 2 })
         // Recent folded: its row alone, then All.
         zultree2::flip_unit_row{ &panel, index = 0 }
         try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
@@ -279,15 +345,15 @@ namespace units_tests {
         zultree2::move_unit_focus{ &panel, index = 2, key = zultree2::TreeKey::up }
         @expect(&t, panel.focus == keys[1])
         // Left on a leaf (task groups): to its parent.
-        zultree2::move_unit_focus{ &panel, index = 4, key = zultree2::TreeKey::left }
-        @expect(&t, panel.focus == keys[3])
+        zultree2::move_unit_focus{ &panel, index = 6, key = zultree2::TreeKey::left }
+        @expect(&t, panel.focus == keys[5])
         // Right on an open parent: to its first child; Left folds it.
-        zultree2::move_unit_focus{ &panel, index = 3, key = zultree2::TreeKey::right }
-        @expect(&t, panel.focus == keys[4])
-        zultree2::move_unit_focus{ &panel, index = 3, key = zultree2::TreeKey::left }
+        zultree2::move_unit_focus{ &panel, index = 5, key = zultree2::TreeKey::right }
+        @expect(&t, panel.focus == keys[6])
+        zultree2::move_unit_focus{ &panel, index = 5, key = zultree2::TreeKey::left }
         try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
-        @expect(&t, get_rows{ panel }[3].folded)
-        @expect(&t, is_row{ panel, i = 4, kind = zultree2::RowKind::unit, depth = 3, id = 5 })
+        @expect(&t, get_rows{ panel }[5].folded)
+        @expect(&t, is_row{ panel, i = 6, kind = zultree2::RowKind::unit, depth = 3, id = 5 })
         // Right on All's folded gitbench unfolds it.
         let g = find_repo_row{ panel, group = zultree2::GROUP_ALL, repo = 3 } ifnull 0
         zultree2::move_unit_focus{ &panel, index = g, key = zultree2::TreeKey::right }
@@ -296,7 +362,7 @@ namespace units_tests {
         @expect(&t, is_row{ panel, i = g + 1, kind = zultree2::RowKind::unit, depth = 2, id = 13 })
         // Down from gitbench's last unit: no row after, the focus stays where it was asked.
         panel.focus = 0
-        zultree2::move_unit_focus{ &panel, index = g + 1, key = zultree2::TreeKey::down }
+        zultree2::move_unit_focus{ &panel, index = g + 2, key = zultree2::TreeKey::down }
         @expect(&t, panel.focus == 0)
     }
 
@@ -310,17 +376,18 @@ namespace units_tests {
         let mut panel = zultree2::make_units_panel{ heap = &h }
         try zultree2::list_unit_rows{ &panel, store = s, now = NOW }
         let rows = get_rows{ panel }
-        // zlang (1) has kotor after it; Threading (2) has heap after it; std tasks (3) has safe
-        // thread::spawn; task groups (4) is std tasks' last; heap (6) zlang's last.
-        @expect(&t, not rows[1].last and not rows[2].last and not rows[3].last)
-        @expect(&t, rows[4].last and rows[6].last and rows[5].last)
+        // zlang (1) has kotor after it; Threading (2) has heap after it; std tasks (5) has safe
+        // thread::spawn (7), Threading's last; task groups (6) is std tasks' last; heap (8) has
+        // json_gen (9), zlang's last.
+        @expect(&t, not rows[1].last and not rows[2].last and not rows[5].last and not rows[8].last)
+        @expect(&t, rows[6].last and rows[7].last and rows[9].last)
         // task groups (depth 4): zlang's level (bit 0), Threading's (bit 1) and std tasks' (bit 2)
         // go on below it.
-        @expect(&t, rows[4].continues == 7)
+        @expect(&t, rows[6].continues == 7)
         // heap (depth 2): zlang's level goes on (kotor follows).
-        @expect(&t, rows[6].continues == 1)
-        // kotor (7) is Recent's last repo.
-        @expect(&t, rows[7].last)
+        @expect(&t, rows[8].continues == 1)
+        // kotor (10) is Recent's last repo.
+        @expect(&t, rows[10].last)
     }
 
     // No repo: a note alone; with a filter, No unit matches.

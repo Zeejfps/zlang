@@ -1,12 +1,13 @@
 // The Units tab drawn (units.ctx says what it shows and how it behaves): its filter, its tree as a
-// row list of the rows list_unit_rows made, each row on its guide lines, and Show done at the
+// row list of the rows list_unit_rows made, each row on its guide lines, and Add repo… at the
 // foot. The look is zultree's Threads panel's (zultree/desktop/panels.ctx): a group's name in
 // small capitals, a repo's in bold after a purple folder, rows filled under the pointer and the
 // unit followed on the selection's fill.
 //
 // The actions (zultree2/PLAN.md, milestone 1, step 4): a repo's row has a + at its end (New unit…
-// at its top) and a context menu (New unit…, Rename…, Remove…); a unit's row a context menu (New
-// child unit…, Rename…, Mark done or Mark open, Delete…); the foot Add repo… beside Show done.
+// at its top) and a context menu (New unit…, Rename…, Hide done units, Remove…); a unit's row a
+// context menu (New child unit…, Rename…, Mark done or Mark open, Hide done children, Delete…);
+// the row of the done children a switch left out ("2 done hidden") turns it off by a click.
 
 use std::{Fs, ascii, list}
 
@@ -33,9 +34,6 @@ namespace zultree2 {
         {
             let bottom = ui::begin_row{ &ui, opts = ui::Opts{ id = "units foot", box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 6.0, align_y = ui::Align::center,
                 border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. }, .. } }
-            let before = app.units.show_done
-            _ = ui::add_checkbox{ &ui, label = tr::units_show_done{ lang }, value = &app.units.show_done, opts = ui::Opts{ id = "show done", tip = tr::units_show_done_tooltip{ lang }, .. } }
-            if app.units.show_done != before { app.changes = app.changes + 1 }
             ui::add_spacer{ &ui }
             if ui::add_button{ &ui, label = tr::units_add_repo{ lang }, opts = ui::Opts{ id = "add repo", icon = ui::lucide::folder_plus, .. } } { open_add_repo{ &app } }
             ui::end{ &ui, scope = bottom }
@@ -71,12 +69,13 @@ namespace zultree2 {
                     match r.kind {
                         group => { show_group_row{ &ui, &app, r, index = i, top } }
                         repo => { show_repo_row{ &ui, &fs, &app, r, index = i, top } }
+                        hidden => { show_done_hidden_row{ &ui, &app, r, index = i } }
                         else => {
                             let text = match r.kind {
                                 no_repos => tr::units_no_repos{ lang },
                                 recent_none => tr::units_recent_none{ lang },
                                 no_match => tr::units_no_match{ lang },
-                                else => if r.has_units { tr::units_all_done{ lang } } else { tr::units_no_units{ lang } },
+                                else => tr::units_no_units{ lang },
                             }
                             let color = if r.kind == RowKind::no_repos { t.text_muted } else { t.text_disabled }
                             ui::add_text{ &ui, text, style = ui::TextStyle{ color, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 8.0, right = 4.0, top = 4.0, bottom = 4.0 }, .. } }
@@ -236,6 +235,12 @@ namespace zultree2 {
             if ui::add_menu_item{ &ui, label = tr::repo_menu_new_unit{ lang }, opts = ui::Opts{ id = "new unit", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, repo = repo.id, parent = null } }
             if ui::add_menu_item{ &ui, label = tr::repo_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_repo{ &app, repo = repo.id } }
             ui::add_menu_separator{ &ui }
+            let mut hiding = is_hiding_repo_done{ panel = app.units, repo = repo.id }
+            if ui::add_menu_check{ &ui, label = tr::repo_menu_hide_done{ lang }, value = &hiding, opts = ui::Opts{ id = "hide done units", .. } } {
+                set_hiding_repo_done{ panel = &app.units, repo = repo.id, on = hiding }
+                app.changes = app.changes + 1
+            }
+            ui::add_menu_separator{ &ui }
             if ui::add_menu_item{ &ui, label = tr::repo_menu_remove{ lang }, opts = ui::Opts{ id = "remove", icon = ui::lucide::trash_2, .. } } { open_remove_repo{ &app, repo = repo.id } }
         }
         ui::end{ &ui, scope = menu }
@@ -245,6 +250,34 @@ namespace zultree2 {
         _ = ui::press{ &ui, id = count_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
         ui::add_tooltip{ &ui, anchor = count_id, text = tip }
         follow_row_touch{ &app, index, touch, folds = true }
+    }
+
+    // The row of the done children a switch left out: an eye struck through and "2 done hidden",
+    // muted, filled under the pointer; a click (or Enter) turns the switch off, so they show.
+    fn show_done_hidden_row { mut ui: ui::Ui, mut app: App, r: UnitRow, index: u32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = tr::units_done_hidden{ lang, count = @as(i64, r.hidden), _ } }
+        let said = ui::take_text{ &ui }
+        let id = ui::make_id{ ui, name = "done hidden" }
+        let touch = press_unit_row{ &ui, &app, id, index }
+        let small = t.font_size * 0.85
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, padding = ui::Insets{ left = 6.0, right = 8.0, top = 3.0, bottom = 3.0 }, gap = 6.0, align_y = ui::Align::center,
+            fill = get_row_fill{ theme = t, it = touch.it }, radius = ui::round{ radius = 5.0 }, ..
+        } }
+        let ink = if touch.it.hovered { t.text_muted } else { t.text_disabled }
+        ui::add_icon{ &ui, icon = ui::lucide::eye_off, size = small, color = ink }
+        ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = ink, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if touch.it.focused { ui::add_focus_ring{ &ui, radius = 5.0 } }
+        ui::end{ &ui, scope = row }
+        ui::describe{ &ui, id, role = ui::Role::button, label = said, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tr::units_done_hidden_tip{ lang } }
+        if touch.it.clicked or touch.key == TreeKey::activate {
+            show_hidden_again{ panel = &app.units, r }
+            app.changes = app.changes + 1
+        }
+        follow_row_touch{ &app, index, touch, folds = false }
     }
 
     // A unit's row, two lines on its guide lines: its chevron when it has children shown, its

@@ -105,7 +105,8 @@ The MVP is milestones 1 to 5. Each step has its own tests and is committed when 
    done) and the done rule of each repo, kept in one JSON file and saved on every change.
 2. The app window on `ui/desk`: the Units tab and empty unit tabs, docked as in the Focus board.
 3. Units tab: Recent (repos with activity in the last 7 days) and All (every repo, folded), a
-   tree of units under each repo, two lines a row, done shown by a tick, Show done off by default.
+   tree of units under each repo, two lines a row, done shown by a tick. Done units show by
+   default; each unit has its own Hide done children, and each repo one for its units at the top.
 4. Add repo (pick a folder that is a git repo), New unit (in a repo, or under a unit), Rename,
    Mark done and Mark open, Delete (asks first).
 5. The unit tab: title, description (editable), base branch, and its children with how many are
