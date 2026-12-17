@@ -18,7 +18,7 @@
 // it is removed: empty for none), whether it is done, whether it is only a source (its branch was
 // split into children's branches, PLAN.md milestone 5: it is never merged itself; written only
 // when true), and when it was made. A slot held by a unit
-// names the unit, and the unit names the slot: both are changed at once (take_slot, free_slot).
+// names the unit, and the unit names the slot: both are changed at once (take_slot, free_slot, give_slot).
 // Each repo and unit has an id, one past the last of its kind, never used again.
 //
 // Everything is kept in one file, `units.json`, in the folder the caller gives, written whole on
@@ -545,6 +545,34 @@ namespace store {
             return error
         }
         free_text{ heap = store.heap, text = old_why }
+    }
+
+    // `unit`'s slot handed as it is to `to`, a unit of the same repo that holds none, with no git
+    // work: `to` holds it from then on (its `used` now), `unit` none. Neither's `stash` changes. A
+    // slot being parked isn't handed.
+    fn give_slot { mut fs: Fs, mut store: Store, unit: u64, to: u64, now: u64 } -> ! {
+        let ui = find_unit_at{ store, unit } ifnull { return no_unit{ unit } }
+        let ti = find_unit_at{ store, unit = to } ifnull { return no_unit{ unit = to } }
+        let units = list::items{ list = store.units }
+        let n = units[ui].slot
+        if n == 0 { return holds_none{ unit } }
+        if units[ti].slot != 0 or ui == ti { return holds_slot{ unit = to } }
+        if units[ti].repo != units[ui].repo { return other_repo{ unit = to, repo = units[ui].repo } }
+        let si = find_slot_at{ store, repo = units[ui].repo, n } ifnull { return no_slot{ repo = units[ui].repo, n } }
+        let slots = list::items{ list = store.slots }
+        if slots[si].parking { return slot_taken{ n } }
+        let old_used = units[ti].used
+        units[ui].slot = 0
+        units[ti].slot = n
+        units[ti].used = now
+        slots[si].unit = to
+        save{ &fs, store } iferr err{ error } {
+            units[ui].slot = n
+            units[ti].slot = 0
+            units[ti].used = old_used
+            slots[si].unit = unit
+            return error
+        }
     }
 
     // `unit`'s slot being parked (`on`: its changes saved, `stash` then; the slot's reset under

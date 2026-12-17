@@ -6,10 +6,12 @@
 //
 //  - The unit line, LINE_HIGH high, always shown: its mark (an open circle, a tick when done), a
 //    button that marks it done or open; its title, bold, cut with dots; then muted details: its
-//    repo · its branch ← its base · where its work is (its slot, "own worktree", "Parked" or "No
-//    worktree") · its children done of all (where it has some) · "source only" (where it is). The
-//    base opens the change-base dialog (dialogs.ctx); the slot shows the folder in its tooltip and
-//    opens a menu of Open folder, Open terminal and Park (Get worktree with none). Then its
+//    slot's branch where it isn't the unit's (as Changes found it), "on unit N's branch" or "on
+//    BRANCH" in the warning's colour (its tooltip says it whole), first, so it is dropped last · its repo · its branch ← its base ·
+//    where its work is (its slot, "own worktree", "Parked" or "No worktree") · its children done
+//    of all (where it has some) · "source only" (where it is). The base opens the change-base dialog (dialogs.ctx); the slot
+//    shows the folder in its tooltip and opens a menu of Open folder, Open terminal, Give this
+//    slot (as below) and Park (Get worktree with none). Then its
 //    buttons: Split… (an icon, ask_split), Done or Reopen, "…" (its menu: New child unit…,
 //    Rename…, Start agent, Open folder, Open terminal, Park, Delete…) and the fold of the details
 //    panel. A narrow tab drops details from the right (as the last frame laid the line out) before
@@ -23,8 +25,10 @@
 //    New child, then a chip each (its mark, its title; a click opens its tab, its menu Start
 //    agent, which also shows as an icon under the pointer, or its agent's state dot), those the
 //    switch leaves out one line after them, "2 done hidden", which turns the switch off; and the
-//    folder with Open folder, Open terminal and Park (Get worktree with none). The panel scrolls
-//    itself where it is taller than DETAILS_SHARE of the tab.
+//    folder with Open folder, Open terminal and Park (Get worktree with none), and under it, where
+//    the slot is on a branch not the unit's, "This slot is on BRANCH (unit N's branch)" and Give
+//    this slot to that unit where it has none (pool.ctx). The panel scrolls itself where it is
+//    taller than DETAILS_SHARE of the tab.
 //  - The panel's fold is the unit's, kept in settings.json (UnitsPanel's `details`): a unit the
 //    user never folded or unfolded has it open until it has an agent; starting its agent folds it
 //    once (start_unit_agent), and the user's choice holds from then on.
@@ -162,7 +166,7 @@ namespace zultree2 {
     // ---- the unit line
 
     // A detail of the unit line (the header), in the order it shows.
-    enum Detail: u8 { repo, branch, base, slot, children, source }
+    enum Detail: u8 { head, repo, branch, base, slot, children, source }
 
     // What the unit line's details say, each with what goes before it (" · ", " ← "; beside the
     // base and the slot, which are padded buttons, without the space on that side).
@@ -175,10 +179,25 @@ namespace zultree2 {
         let small = t.font_size * 0.85
         let title = get_unit_title{ u, lang }
         // The details, all that could show.
-        let mut all: [6]DetailText
+        let mut all: [7]DetailText
         let mut n: usize = 0
+        // Its slot on another branch than its own: which, and whose; first, so it is the last
+        // dropped.
+        if u.slot != 0 or u.worktree.len > 0 {
+            if let on = find_slot_head{ app = &app, unit = u.id } {
+                if on.len == 0 {
+                    ui::write_fmt{ &ui, text = @fmt("{}", tr::slot_on_short_detached{ lang }) }
+                } else if let o = find_branch_unit{ store = app.store, u, branch = on } {
+                    ui::write_fmt{ &ui, text = tr::slot_on_short_unit{ lang, n = @as(i64, o.id), _ } }
+                } else {
+                    ui::write_fmt{ &ui, text = tr::slot_on_short{ lang, branch = on, _ } }
+                }
+                all[n] = DetailText{ kind = Detail::head, sep = "", text = ui::take_text{ &ui } }
+                n = n + 1
+            }
+        }
         if let r = store::find_repo{ store = app.store, repo = u.repo } {
-            all[n] = DetailText{ kind = Detail::repo, sep = "", text = r.name }
+            all[n] = DetailText{ kind = Detail::repo, sep = if n > 0 { " · " } else { "" }, text = r.name }
             n = n + 1
         }
         if u.branch.len > 0 {
@@ -214,7 +233,7 @@ namespace zultree2 {
             while shown > 0 {
                 let mut need: f32 = 0.0
                 for k in 0..shown {
-                    let pad: f32 = if all[k].kind == Detail::base or all[k].kind == Detail::slot { 8.0 } else { 2.0 }
+                    let pad: f32 = if all[k].kind == Detail::base or all[k].kind == Detail::slot { 8.0 } else if all[k].kind == Detail::head { small + 5.0 } else { 2.0 }
                     need = need + measure_words{ &ui, text = all[k].sep, size = small } + measure_words{ &ui, text = all[k].text, size = small } + pad
                 }
                 if need <= room { break }
@@ -299,6 +318,20 @@ namespace zultree2 {
         let lang = ui.lang
         let small = t.font_size * 0.85
         if d.sep.len > 0 { ui::add_text{ &ui, text = d.sep, style = ui::TextStyle{ color = t.text_disabled, size = small, .. }, box = ui::Box{ .. } } }
+        if d.kind == Detail::head {
+            let id = ui::make_id{ ui, name = "line head" }
+            let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ gap = 3.0, align_y = ui::Align::center, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::triangle_alert, size = small, color = t.warning }
+            ui::add_text{ &ui, text = d.text, style = ui::TextStyle{ color = t.warning, size = small, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = b }
+            _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+            let on = find_slot_head{ app = &app, unit = u.id } ifnull ""
+            write_slot_head{ &ui, app = &app, u, on }
+            ui::write_fmt{ &ui, text = @fmt(". ") }
+            ui::write_fmt{ &ui, text = tr::slot_on_tip{ lang, branch = u.branch, base = u.base_branch, _ } }
+            ui::add_tooltip{ &ui, anchor = id, text = ui::take_text{ &ui } }
+            return
+        }
         if d.kind != Detail::base and d.kind != Detail::slot {
             if d.kind != Detail::source {
                 ui::add_text{ &ui, text = d.text, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
@@ -348,6 +381,15 @@ namespace zultree2 {
         let lang = ui.lang
         if ui::add_menu_item{ &ui, label = tr::unit_open_folder{ lang }, opts = ui::Opts{ id = "open folder", icon = ui::lucide::folder_open, .. } } { ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::folder } }
         if ui::add_menu_item{ &ui, label = tr::unit_open_terminal{ lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, .. } } { ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::terminal } }
+        if let on = find_slot_head{ app = &app, unit = u.id } {
+            if let o = find_branch_unit{ store = app.store, u, branch = on } {
+                if can_give_slot{ app, from = u, to = o } {
+                    ui::write_fmt{ &ui, text = tr::slot_give{ lang, title = get_unit_title{ u = o, lang }, _ } }
+                    let label = ui::take_text{ &ui }
+                    if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "give slot", icon = ui::lucide::arrow_right_left, .. } } { ask_give_slot{ &app, from = u.id, to = o.id } }
+                }
+            }
+        }
         if find_target{ u } != null {
             if ui::add_menu_item{ &ui, label = tr::unit_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, .. } } { ask_park{ &fs, &app, lang, unit = u.id } }
         } else if not u.done {
@@ -398,6 +440,33 @@ namespace zultree2 {
             ui::add_tooltip{ &ui, anchor = path_id, text = folder }
             add_open_buttons{ &ui, &fs, &app, u }
             if ui::add_button{ &ui, label = tr::unit_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, tip = tr::unit_park_tip{ lang }, .. } } { ask_park{ &fs, &app, lang, unit = u.id } }
+            ui::end{ &ui, scope = row }
+            // Its slot on another branch than its own: which, whose, and Give this slot.
+            if let on = find_slot_head{ app = &app, unit = u.id } {
+                let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.4 }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+                ui::add_icon{ &ui, icon = ui::lucide::triangle_alert, size = small, color = t.warning }
+                write_slot_head{ &ui, app = &app, u, on }
+                let said = ui::take_text{ &ui }
+                write_slot_head{ &ui, app = &app, u, on }
+                ui::write_fmt{ &ui, text = @fmt(". ") }
+                ui::write_fmt{ &ui, text = tr::slot_on_tip{ lang, branch = u.branch, base = u.base_branch, _ } }
+                let tip = ui::take_text{ &ui }
+                let said_id = ui::make_id{ ui, name = "slot head said" }
+                let words = ui::begin_element{ &ui, id = said_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.warning, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::end{ &ui, scope = words }
+                _ = ui::press{ &ui, id = said_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+                ui::add_tooltip{ &ui, anchor = said_id, text = tip }
+                ui::end{ &ui, scope = head }
+                if let o = find_branch_unit{ store = app.store, u, branch = on } {
+                    if can_give_slot{ app, from = u, to = o } {
+                        let give = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, align_y = ui::Align::center, .. }, .. } }
+                        add_give_slot_button{ &ui, &app, u, on, id = "give slot" }
+                        ui::end{ &ui, scope = give }
+                    }
+                }
+            }
+            return
         } else {
             // "Parked" and where its changes are kept, "No worktree" and the branch a done unit
             // keeps.

@@ -242,4 +242,90 @@ namespace pool_git_tests {
         @expect(&t, not removed.failed and removed.changes == 0 and not is_there{ &fs, path = wt })
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["branch", "--list", "unit/old"] } != "")
     }
+
+    // A slot an agent switched to another unit's branch: Changes lists it all the same (against
+    // the unit's base) and notes the branch; Give this slot is refused while the other unit's
+    // agent works, closes the giver's idle agent first, then hands the slot over in the store
+    // alone, the files as they were.
+    #test
+    fn a_slot_on_another_units_branch_is_given_to_it { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let scene = try set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "give_repo" } ifnull { return }
+        defer clear_scene{ &proc, &fs, &mem, scene }
+        let slot = try join{ heap = &h, a = scene.pool, b = "1" }
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::make_slot, path = slot, branch = "", base = "", discard = 0 } }.failed)
+        @require(&t, not work{ &proc, &fs, &mem, heap = &h, job = make_job{ scene, kind = zultree2::JobKind::take, path = slot, branch = "unit/parent", base = "main", discard = 0 } }.failed)
+        // The parent's agent switched its slot to a branch of its own for the child, and worked there.
+        try run{ &t, &proc, &fs, dir = slot, args = ["switch", "-q", "-c", "unit/child"] }
+        let fresh = try join{ heap = &h, a = slot, b = "child.txt" }
+        _ = try fs::write_all{ &fs, path = fresh, bytes = "child work\n" }
+
+        try fs::make_dir{ &fs, path = scene.units }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = scene.units }
+        let r = try store::add_repo{ &fs, store = &s, name = "shop", path = scene.repo, now = 1 }
+        let parent = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "Parent", base_branch = "main", branch = "unit/parent", worktree = "", now = 1 }
+        let child = try store::add_unit{ &fs, store = &s, repo = r, parent = parent, title = "Child", base_branch = "main", branch = "unit/child", worktree = "", now = 1 }
+        try store::add_slot{ &fs, store = &s, repo = r, n = 1, path = slot, why = "" }
+        try store::take_slot{ &fs, store = &s, unit = parent, n = 1, stash = true, now = 1 }
+        let mut app = zultree2::make_app{ heap = &h, store = s }
+        defer store::free{ store = &app.store }
+        let lang = l10n::pick_tag{ tag = "en" }
+
+        // Changes of the parent: read as the worker reads, on unit/child, the file listed.
+        zultree2::follow_changes{ &app, followed = parent }
+        @require(&t, zultree2::find_read_to_give{ app } == 0)
+        zultree2::note_read_given{ &app, at = 0, version = 1 }
+        let job = app.work.reads[0]
+        let mut changes = zgit::make_changes{ heap = &h }
+        defer zgit::free_changes{ &changes }
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &text }
+        let mut done = zultree2::ReadDone{ version = 1, kind = zultree2::ReadKind::list, unit = parent, epoch = job.epoch, stamp = job.stamp, .. }
+        zultree2::run_read_job{ &proc, &fs, job, &changes, &text, &done }
+        let on: []u8 = done.on[..done.on_len]
+        @expect(&t, not done.failed and not done.mismatch and done.other and on == "unit/child")
+        zultree2::take_read_result{ &app, done, names = list::items{ list = changes.names }, files = list::items{ list = changes.files }, text = list::items{ list = text } }
+        @expect(&t, app.changes_tab.have and app.changes_tab.files.len == 1 and list::items{ list = app.changes_tab.files }[0].path == "child.txt")
+        @expect(&t, zultree2::find_slot_head{ app = &app, unit = parent } == "unit/child")
+        let pu = store::find_unit{ store = app.store, unit = parent } ifnull { return }
+        let cu = store::find_unit{ store = app.store, unit = child } ifnull { return }
+        @expect(&t, (zultree2::find_branch_unit{ store = app.store, u = pu, branch = "unit/child" } ifnull { return }).id == child)
+        @expect(&t, zultree2::can_give_slot{ app, from = pu, to = cu })
+
+        // The child's agent works: refused, the busy dialog up, nothing moved.
+        @require(&t, zultree2::add_unit_agent{ &fs, &app, lang, unit = child, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit })
+        zultree2::want_agent_task{ &app, unit = child }
+        zultree2::ask_give_slot{ &app, from = parent, to = child }
+        zultree2::settle_give{ &fs, &app, lang }
+        @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::agent_busy and app.agents.busy_unit == child)
+        @expect(&t, (store::find_unit{ store = app.store, unit = parent } ifnull { return }).slot == 1)
+        app.dialog.open = false
+        let ca = zultree2::find_unit_agent{ app = &app, unit = child } ifnull { return }
+        ca.live = false
+        ca.status = agents::Status::idle
+        list::clear{ list = &app.agents.starts }
+        // The parent's agent is idle with a task: closed first, then the slot goes.
+        @require(&t, zultree2::add_unit_agent{ &fs, &app, lang, unit = parent, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit })
+        let pa = zultree2::find_unit_agent{ app = &app, unit = parent } ifnull { return }
+        pa.live = true
+        pa.status = agents::Status::idle
+        zultree2::ask_give_slot{ &app, from = parent, to = child }
+        zultree2::settle_give{ &fs, &app, lang }
+        @expect(&t, zultree2::has_after{ app, then = zultree2::AgentThen::give, unit = parent })
+        @require(&t, app.agents.asks.len == 1)
+        @expect(&t, list::items{ list = app.agents.asks }[0].order.kind == zultree2::OrderKind::close)
+        @expect(&t, (store::find_unit{ store = app.store, unit = parent } ifnull { return }).slot == 1)
+        (zultree2::find_unit_agent{ app = &app, unit = parent } ifnull { return }).live = false
+        zultree2::finish_after{ &fs, &app, lang }
+        let gave = store::find_unit{ store = app.store, unit = parent } ifnull { return }
+        let took = store::find_unit{ store = app.store, unit = child } ifnull { return }
+        @expect(&t, gave.slot == 0 and gave.stash and took.slot == 1)
+        @expect(&t, zultree2::find_slot_head{ app = &app, unit = parent } == null)
+        // No git work: the slot is where it was, its file there.
+        @expect(&t, try ask{ &proc, &fs, heap = &h, dir = slot, args = ["symbolic-ref", "--short", "HEAD"] } == "unit/child")
+        @expect(&t, read{ &fs, heap = &h, path = fresh } == "child work\n")
+        // Kept as written.
+        let again = try store::load{ &fs, &mem, heap = &h, dir = scene.units }
+        @expect(&t, (store::find_unit{ store = again, unit = child } ifnull { return }).slot == 1)
+    }
 }

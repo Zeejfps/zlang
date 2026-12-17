@@ -29,6 +29,10 @@
 //    file leaves the slot as it was, held. A park that fails otherwise after the changes were
 //    saved leaves the slot broken, the unit without it. A park the app stopped in the middle of is
 //    settled as it starts (store::settle_parking).
+//  - Give this slot (a unit whose slot Changes found on another unit's branch, that unit with no
+//    slot): the store hands the slot to that unit as it is, no git work, its files untouched; the
+//    giver is left with no slot, its saved changes (if any) where they were. Refused while git
+//    works or a turn of either unit's agent runs; their idle agents are closed first.
 //  - Remove (Repo settings) takes a free or broken slot out of the pool the safe way
 //    (slot::remove: the links git doesn't track first, never --force); one with changes not
 //    committed asks first, and Remove anyway lets those go, and only those.
@@ -521,6 +525,72 @@ namespace zultree2 {
         }
         let said = app.work.restore == slot::Restore::moved or app.work.restore == slot::Restore::conflict
         if not said and app.dialog.open and app.dialog.opened == app.work.opened { app.dialog.open = false }
+    }
+
+    // ---- Give this slot
+
+    // Give this slot asked of `from` for `to` (the button's): done at the main window's next
+    // frame (settle_give).
+    fn ask_give_slot { mut app: App, from: u64, to: u64 } {
+        app.give_from = from
+        app.give_to = to
+        app.changes = app.changes + 1
+    }
+
+    fn settle_give { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        if app.give_from == 0 { return }
+        let from = app.give_from
+        let to = app.give_to
+        app.give_from = 0
+        app.give_to = 0
+        give_slot{ &fs, &app, lang, from, to }
+    }
+
+    // Whether `from`'s slot may go to `to`: `from` holds a pool slot, and `to`, a unit of the same
+    // repo still open, holds none and has no worktree of its own.
+    fn can_give_slot { app: App, from: store::Unit, to: store::Unit } -> bool {
+        return from.slot != 0 and to.id != from.id and to.repo == from.repo and to.slot == 0 and to.worktree.len == 0 and not to.done
+    }
+
+    // `from`'s slot handed to `to` (Changes found it on `to`'s branch) as it is: the store alone
+    // changes, the slot's files stay as they are, and `from` is left with no slot (its saved
+    // changes, if any, stay at its hidden ref). Refused while git works, while either is being
+    // parked, marked done, deleted or started by unit_start, and while a turn of either's agent
+    // runs (the busy dialog offers Stop); their agents with a task closed first, and it goes on
+    // once they ended (AgentThen::give).
+    fn give_slot { mut fs: Fs, mut app: App, lang: l10n::Lang, from: u64, to: u64 } {
+        let a = store::find_unit{ store = app.store, unit = from } ifnull { return }
+        let b = store::find_unit{ store = app.store, unit = to } ifnull { return }
+        if not can_give_slot{ app, from = a, to = b } { return }
+        if refuse_if_busy{ &app, lang } { return }
+        if is_release_pending{ app, unit = from } or is_release_pending{ app, unit = to } or is_start_pending{ app, unit = to } or has_after{ app, then = AgentThen::give, unit = from } {
+            set_problem{ problem = &app.problem, text = @fmt("{}", tr::problem_give_pending{ lang }) }
+            app.changes = app.changes + 1
+            return
+        }
+        let both: [2]u64 = [from, to]
+        if not guard_units{ &app, units = both[..], after = AfterClose{ unit = from, other = to, then = AgentThen::give, .. }, dialog = true } { return }
+        store::give_slot{ &fs, store = &app.store, unit = from, to, now = app.now } iferr err{ error } {
+            say_store_error{ &app, text = @fmt("{}: {}", tr::problem_store{ lang }, error) }
+            return
+        }
+        forget_unit_changes{ &app, unit = from }
+        forget_unit_changes{ &app, unit = to }
+        touch_unit_repo{ &fs, &app, lang, repo = a.repo }
+        app.changes = app.changes + 1
+    }
+
+    // Give this slot to UNIT (its id `id`), where `u`'s slot is on `on`, the branch of a unit that
+    // may take it (can_give_slot).
+    fn add_give_slot_button { mut ui: ui::Ui, mut app: App, u: store::Unit, on: []u8, id: []u8 } {
+        let lang = ui.lang
+        let o = find_branch_unit{ store = app.store, u, branch = on } ifnull { return }
+        if not can_give_slot{ app, from = u, to = o } { return }
+        ui::write_fmt{ &ui, text = tr::slot_give{ lang, title = get_unit_title{ u = o, lang }, _ } }
+        let label = ui::take_text{ &ui }
+        ui::write_fmt{ &ui, text = tr::slot_give_tip{ lang, title = get_unit_title{ u = o, lang }, _ } }
+        let tip = ui::take_text{ &ui }
+        if ui::add_button{ &ui, label, opts = ui::Opts{ id, icon = ui::lucide::arrow_right_left, tip, .. } } { ask_give_slot{ &app, from = u.id, to = o.id } }
     }
 
     // ---- Open folder and Open terminal

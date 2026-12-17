@@ -434,4 +434,44 @@ namespace store_tests {
         try store::set_done{ &fs, store = &s, unit = a1, done = true }
         @expect(&t, store::count_children{ store = s, unit = a } == store::Counts{ children = 3, done = 2 })
     }
+
+    // give_slot: a held slot handed as it is to a unit of its repo that holds none; neither's
+    // saved changes touched; refused for a unit holding none, one holding one, another repo's, a
+    // slot being parked; kept as written.
+    #test
+    fn a_slot_is_given_to_another_unit { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut db: [4096]u8
+        let dir = try make_dir{ &t, &fs, name = "give.tmp", into = db[..] }
+        defer clean_dir{ &fs, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &s }
+        let r = try store::add_repo{ &fs, store = &s, name = "z", path = "/z", now = 1 }
+        let q = try store::add_repo{ &fs, store = &s, name = "y", path = "/y", now = 1 }
+        let a = try store::add_unit{ &fs, store = &s, repo = r, parent = null, title = "a", base_branch = "main", branch = "unit/a", worktree = "", now = 1 }
+        let b = try store::add_unit{ &fs, store = &s, repo = r, parent = a, title = "b", base_branch = "main", branch = "unit/b", worktree = "", now = 1 }
+        let c = try store::add_unit{ &fs, store = &s, repo = q, parent = null, title = "c", base_branch = "main", branch = "unit/c", worktree = "", now = 1 }
+        try store::add_slot{ &fs, store = &s, repo = r, n = 1, path = "/z.pool/1", why = "" }
+        try store::add_slot{ &fs, store = &s, repo = r, n = 2, path = "/z.pool/2", why = "" }
+        try store::take_slot{ &fs, store = &s, unit = a, n = 1, stash = true, now = 5 }
+        @expect(&t, store::give_slot{ &fs, store = &s, unit = b, to = a, now = 9 } is store::holds_none)
+        @expect(&t, store::give_slot{ &fs, store = &s, unit = a, to = c, now = 9 } is store::other_repo)
+        try store::give_slot{ &fs, store = &s, unit = a, to = b, now = 9 }
+        let ga = store::find_unit{ store = s, unit = a } ifnull { return }
+        let gb = store::find_unit{ store = s, unit = b } ifnull { return }
+        @expect(&t, ga.slot == 0 and ga.stash and gb.slot == 1 and not gb.stash and gb.used == 9)
+        @expect(&t, (store::find_slot{ store = s, repo = r, n = 1 } ifnull { return }).unit == b)
+        // a holds slot 2 now; b can't take a second.
+        try store::take_slot{ &fs, store = &s, unit = a, n = 2, stash = false, now = 10 }
+        @expect(&t, store::give_slot{ &fs, store = &s, unit = a, to = b, now = 11 } is store::holds_slot)
+        // A slot being parked isn't handed.
+        try store::free_slot{ &fs, store = &s, unit = b, stash = false, why = "" }
+        try store::set_parking{ &fs, store = &s, unit = a, on = true, stash = true }
+        @expect(&t, store::give_slot{ &fs, store = &s, unit = a, to = b, now = 12 } is store::slot_taken)
+        // Kept as written.
+        let mut again = try store::load{ &fs, &mem, heap = &h, dir }
+        defer store::free{ store = &again }
+        @expect(&t, (store::find_slot{ store = again, repo = r, n = 1 } ifnull { return }).unit == 0)
+        @expect(&t, (store::find_unit{ store = again, unit = a } ifnull { return }).slot == 2)
+    }
 }

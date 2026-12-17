@@ -175,7 +175,7 @@ fn main {
     // The zultree tools (tools.ctx): the MCP server on a port of 127.0.0.1 the system picks, which
     // wakes the window when a call comes; the agents are given its URL. One that can't listen is
     // said, and the agents run without the tools.
-    let mut tools = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed{ &random }, tools = zultree2::TOOLS[..], info = mcp::Info{ instructions = "zultree's units of work: your own unit, its repo's units, and marking a unit done.", .. } } }
+    let mut tools = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed{ &random }, tools = zultree2::TOOLS[..], info = mcp::Info{ instructions = "zultree's units of work: your own unit, its repo's units, splitting your unit, starting a child's own agent, and marking a unit done.", .. } } }
     if let listening = mcp::listen{ &net, port = 0 } iferr null {
         let started = task::start_concurrent_in{ &threads, group = &workers, run = mcp::serve{ &net, &threads, &mem, hub = &tools, listener = listening.listener, options = mcp::Options{ .. }, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } }
         if started is ok {

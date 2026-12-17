@@ -20,8 +20,13 @@
 //  - A unit with no worktree says "No worktree", or, parked, "Parked: get a worktree to see
 //    changes"; a worktree with no change, "No changes against
 //    BASE"; a list git could not make, git's words. Every read first asks git whether the folder
-//    is a worktree of the unit's repo on the unit's branch: one that is not (another branch's
-//    worktree in a folder reused) says so, and nothing of it is listed or counted.
+//    is a worktree of the unit's repo: one that is not says so, and nothing of it is listed or
+//    counted. One on another branch than the unit's (an agent switched it) is listed all the same,
+//    against the unit's base, and a line under the bar says so: "This slot is on BRANCH", "(unit
+//    N's branch)" where it is another unit's, and, where that unit has no slot, Give this slot to
+//    it (pool.ctx). The branch found is kept for the unit (`heads`) for its tab to say it too, and
+//    dropped when it is listed on its own branch or its worktree changes. The unit followed is
+//    listed at the main window's frame whether the tab shows or not.
 //  - A file taken out of git's index but still on disk is two rows of one path: the file gone
 //    (git's side) and the untracked one, marked "untracked"; each row's diff is of its own side,
 //    and the file count counts the path once.
@@ -72,8 +77,14 @@ namespace zultree2 {
         picked: u32 = NO_FILE,
         doc: diffview::DiffDoc, diff_have: bool = false, diff_failed: bool = false, diff_mismatch: bool = false, diff_message: list::List(u8, heap::Heap), head_version: u32 = 0,
         counts: map::Map(u64, u32, heap::Heap),
+        heads: list::List(SlotHead, heap::Heap),
         sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = CHANGE_FILES_HEIGHT }, ui::SplitSize::share{ fraction = 1.0 }],
     }
+
+    // A unit whose slot git found on another branch than the unit's when Changes last listed it:
+    // that branch (`len` 0: its HEAD detached). Kept while the app runs, dropped when the unit is
+    // listed on its own branch, or its worktree changes.
+    struct SlotHead { unit: u64, on: [TITLE_MOST]u8 = [0; TITLE_MOST], len: usize = 0 }
 
     fn make_changes_tab { heap: *mut heap::Heap } -> ChangesTab {
         return ChangesTab{
@@ -82,7 +93,7 @@ namespace zultree2 {
             files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap },
             tree = diffview::make_change_tree{ heap }, doc = diffview::make_diff_doc{ heap, path = "" },
             diff_message = list::new(u8){ realloc = heap::alloc, heap },
-            counts = map::make(u64, u32){ realloc = heap::alloc, heap }, ..
+            counts = map::make(u64, u32){ realloc = heap::alloc, heap }, heads = list::new(SlotHead){ realloc = heap::alloc, heap }, ..
         }
     }
 
@@ -109,7 +120,12 @@ namespace zultree2 {
             app.changes_tab.stale = false
             app.work.read_want[get_read_index{ kind = ReadKind::list }] = false
             if let u = found {
-                if get_unit_folder{ app = &app, u }.len > 0 { ask_change_list{ &app, u } } else { _ = map::remove{ m = &app.changes_tab.counts, key = unit } }
+                if get_unit_folder{ app = &app, u }.len > 0 {
+                    ask_change_list{ &app, u }
+                } else {
+                    _ = map::remove{ m = &app.changes_tab.counts, key = unit }
+                    set_slot_head{ &app, unit, other = false, on = "" }
+                }
             }
             return
         }
@@ -121,6 +137,7 @@ namespace zultree2 {
             ask_change_list{ &app, u }
         } else {
             _ = map::remove{ m = &app.changes_tab.counts, key = unit }
+            set_slot_head{ &app, unit, other = false, on = "" }
             app.work.read_want[get_read_index{ kind = ReadKind::list }] = false
             app.changes_tab.listing = false
         }
@@ -132,6 +149,7 @@ namespace zultree2 {
     fn forget_unit_changes { mut app: App, unit: u64 } {
         if unit == 0 { return }
         _ = map::remove{ m = &app.changes_tab.counts, key = unit }
+        set_slot_head{ &app, unit, other = false, on = "" }
         if unit != app.changes_tab.unit { return }
         app.changes_tab.epoch = app.changes_tab.epoch +% 1
         drop_change_list{ &app }
@@ -276,8 +294,10 @@ namespace zultree2 {
         if done.mismatch {
             app.changes_tab.mismatch = true
             _ = map::remove{ m = &app.changes_tab.counts, key = done.unit }
+            set_slot_head{ &app, unit = done.unit, other = false, on = "" }
             return
         }
+        if not done.failed { set_slot_head{ &app, unit = done.unit, other = done.other, on = done.on[..done.on_len] } }
         if done.failed {
             app.changes_tab.failed = true
             app.changes_tab.no_git = done.no_git
@@ -337,6 +357,58 @@ namespace zultree2 {
     fn set_changes_view { mut app: App, tree: bool } {
         app.changes_tab.as_tree = tree
         app.changes = app.changes + 1
+    }
+
+    // ---- a slot on another branch
+
+    // `unit`'s slot noted on `on` (`other`), or on its own branch.
+    fn set_slot_head { mut app: App, unit: u64, other: bool, on: []u8 } {
+        let mut i: usize = 0
+        while i < app.changes_tab.heads.len {
+            let items = list::items{ list = app.changes_tab.heads }
+            if items[i].unit != unit {
+                i = i + 1
+                continue
+            }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &app.changes_tab.heads }
+        }
+        if not other { return }
+        let mut h = SlotHead{ unit, .. }
+        h.len = fill_bytes{ into = h.on[..], text = on }
+        _ = list::push{ list = &app.changes_tab.heads, item = h } iferr {}
+    }
+
+    // The branch `unit`'s slot was found on when it isn't the unit's ("": HEAD detached); null
+    // when it is the unit's, or isn't known.
+    fn find_slot_head { app: *App, unit: u64 } -> ?[]u8 from app {
+        for &h in list::items{ list = app.changes_tab.heads } { if h.unit == unit { return h.on[..h.len] } }
+        return null
+    }
+
+    // The unit of `u`'s repo, other than `u`, whose branch is `branch`.
+    fn find_branch_unit { store: store::Store, u: store::Unit, branch: []u8 } -> ?store::Unit from store {
+        if branch.len == 0 { return null }
+        for x in list::items{ list = store.units } {
+            if x.gone or x.repo != u.repo or x.id == u.id { continue }
+            if x.branch == branch { return store::find_unit{ store, unit = x.id } }
+        }
+        return null
+    }
+
+    // "This slot is on BRANCH (unit N's branch)", or that its HEAD is detached, written to `ui`'s
+    // text (take_text takes it).
+    fn write_slot_head { mut ui: ui::Ui, app: *App, u: store::Unit, on: []u8 } {
+        let lang = ui.lang
+        if on.len == 0 {
+            ui::write_fmt{ &ui, text = @fmt("{}", tr::slot_on_detached{ lang }) }
+            return
+        }
+        ui::write_fmt{ &ui, text = tr::slot_on{ lang, branch = on, _ } }
+        if let o = find_branch_unit{ store = app.store, u, branch = on } {
+            ui::write_fmt{ &ui, text = @fmt(" ") }
+            ui::write_fmt{ &ui, text = tr::slot_on_unit{ lang, n = @as(i64, o.id), _ } }
+        }
     }
 
     // ---- the tab
@@ -417,6 +489,31 @@ namespace zultree2 {
             if add_view_segment{ &ui, name = "files as a tree", icon = ui::lucide::list_tree, on = tree, tip = tr::changes_view_tree_tip{ lang } } and not tree { set_changes_view{ &app, tree = true } }
             ui::end{ &ui, scope = view }
             ui::end{ &ui, scope = row }
+        }
+        // A slot on another branch than the unit's: which, whose, and Give this slot.
+        if let on = find_slot_head{ app = &app, unit = u.id } {
+            let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.3 }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_icon{ &ui, icon = ui::lucide::triangle_alert, size = t.font_size * 0.9, color = t.warning }
+            write_slot_head{ &ui, app = &app, u, on }
+            let said = ui::take_text{ &ui }
+            write_slot_head{ &ui, app = &app, u, on }
+            ui::write_fmt{ &ui, text = @fmt(". ") }
+            ui::write_fmt{ &ui, text = tr::slot_on_tip{ lang, branch = u.branch, base = u.base_branch, _ } }
+            let tip = ui::take_text{ &ui }
+            let said_id = ui::make_id{ ui, name = "slot head" }
+            let words = ui::begin_element{ &ui, id = said_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = t.warning, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::end{ &ui, scope = words }
+            _ = ui::press{ &ui, id = said_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+            ui::add_tooltip{ &ui, anchor = said_id, text = tip }
+            ui::end{ &ui, scope = row }
+            if let o = find_branch_unit{ store = app.store, u, branch = on } {
+                if can_give_slot{ app, from = u, to = o } {
+                    let give = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, align_y = ui::Align::center, .. }, .. } }
+                    add_give_slot_button{ &ui, &app, u, on, id = "changes give slot" }
+                    ui::end{ &ui, scope = give }
+                }
+            }
         }
         {
             let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.font_size * 1.3 }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }

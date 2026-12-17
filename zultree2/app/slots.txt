@@ -1,0 +1,68 @@
+# Pictures of a slot an agent switched to another unit's branch, and of Repo settings of a repo
+# with no done rule, on a throwaway repo under ui/out and the store of fixtures/slots (copied
+# first: the app writes to the store it opens), from the repository's root at G:/Dev/zlang, where
+# the fixture's paths are:
+#
+#   R=ui/out/zultree2-slots; rm -rf $R; mkdir -p $R/shop $R/data
+#   cp zultree2/app/fixtures/slots/units.json $R/data/
+#   git -C $R/shop init -q -b main
+#   echo "# shop" > $R/shop/README.md
+#   git -C $R/shop add README.md
+#   git -C $R/shop -c user.name=t -c user.email=t@t commit -q -m first
+#   git -C $R/shop branch unit/checkout
+#   git -C $R/shop branch unit/checkout-receipts
+#   git -C $R/shop worktree add -q --detach $PWD/$R/shop.pool/1
+#   git -C $R/shop.pool/1 switch -q -c unit/checkout-retry-failed-payments
+#   echo "retry once" > $R/shop.pool/1/retry.txt
+#   kotor/tools/ctxc run zultree2/app -- --app-data $R/data --now 1765900000 --headless --script zultree2/app/slots.txt
+#
+# "Checkout" holds pool/1, which its agent switched to the branch of its child "Checkout: retry
+# failed payments" and worked in (retry.txt); the child has no slot. shop has no done rule. The
+# row of shop is right-clicked, and the child's row clicked, by their pixels at scale 1. The
+# pictures:
+#
+#   ui/out/zultree2-slot-other-branch.png  Checkout's tab: its line says "on unit 2's branch", its
+#                                          panel "This slot is on … (unit 2's branch)" with Give
+#                                          this slot to "Checkout: retry failed payments";
+#                                          Changes lists retry.txt against main all the same, and
+#                                          says where the slot is, with the same button
+#   ui/out/zultree2-slot-folded.png        the same, its details folded: the line alone says it
+#   ui/out/zultree2-slot-given.png         after Give: Checkout has no worktree; the child's tab
+#                                          shows pool/1, on its own branch
+#   ui/out/zultree2-repo-settings-hint.png shop's Repo settings: the done rule's example as its hint
+
+frames 6
+click "Checkout"
+frames 10
+move 0 0
+frames 4
+shot ui/out/zultree2-slot-other-branch.png
+click "details fold"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-slot-folded.png
+click "details fold"
+frames 6
+click "give slot"
+frames 10
+move 0 0
+frames 2
+move 205 234
+down
+up
+frames 10
+move 0 0
+frames 4
+shot ui/out/zultree2-slot-given.png
+
+# Repo settings of shop, from its row's context menu: no done rule, its example as the hint.
+move 90 159
+down 1
+up 1
+frames 4
+click "repo settings"
+frames 6
+move 0 0
+frames 2
+shot ui/out/zultree2-repo-settings-hint.png

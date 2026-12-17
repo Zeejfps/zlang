@@ -78,8 +78,8 @@ namespace zultree2 {
     // (`tool_done`: no dialog, tools.ctx). Each is an entry of AgentsState's `afters`, by its id;
     // the agents it waits on are `after_units`' of its id. Entries are kept side by side, never
     // one in another's place.
-    enum AgentThen: u8 { none, done, park, delete, remove_repo, get_park, tool_done, tool_park }
-    struct AfterClose { id: u32 = 0, unit: u64 = 0, repo: u64 = 0, then: AgentThen = AgentThen::none, launch: LaunchKind = LaunchKind::none }
+    enum AgentThen: u8 { none, done, park, delete, remove_repo, get_park, tool_done, tool_park, give }
+    struct AfterClose { id: u32 = 0, unit: u64 = 0, repo: u64 = 0, other: u64 = 0, then: AgentThen = AgentThen::none, launch: LaunchKind = LaunchKind::none }
     struct AfterUnit { id: u32, unit: u64 }
 
     struct AgentsState {
@@ -91,6 +91,9 @@ namespace zultree2 {
         next_after: u32 = 1,
         // Units their own agents marked done (unit_done), parked once their turns end (tools.ctx).
         park_after: list::List(u64, heap::Heap),
+        // Agents unit_start started whose units are getting a slot with no dialog: each one's
+        // first message, sent once the unit has its folder (tools.ctx, settle_start_after).
+        start_after: list::List(StartAfter, heap::Heap),
         programs: Programs = Programs{ .. },
         // What the hub gave at a tick, before it is read (take_agent_results), and the memory a line
         // is read into.
@@ -109,7 +112,8 @@ namespace zultree2 {
             all = list::new(UnitAgent){ realloc = heap::alloc, heap }, asks = list::new(AgentAsk){ realloc = heap::alloc, heap },
             starts = list::new(u64){ realloc = heap::alloc, heap }, taken = list::new(u8){ realloc = heap::alloc, heap },
             failure = list::new(u8){ realloc = heap::alloc, heap }, bounced = list::new([]mut u8){ realloc = heap::alloc, heap },
-            afters = list::new(AfterClose){ realloc = heap::alloc, heap }, after_units = list::new(AfterUnit){ realloc = heap::alloc, heap }, park_after = list::new(u64){ realloc = heap::alloc, heap }, ..
+            afters = list::new(AfterClose){ realloc = heap::alloc, heap }, after_units = list::new(AfterUnit){ realloc = heap::alloc, heap }, park_after = list::new(u64){ realloc = heap::alloc, heap },
+            start_after = list::new(StartAfter){ realloc = heap::alloc, heap }, ..
         }
     }
 
@@ -333,7 +337,16 @@ namespace zultree2 {
     // worktree gets one (the Get worktree dialog). Nothing runs until a message is sent.
     fn start_unit_agent { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, kind: agents::Kind, model: []u8, effort: []u8, mode: agents::Mode } {
         let u = store::find_unit{ store = app.store, unit } ifnull { return }
-        if has_agent{ app, unit } { return }
+        if not add_unit_agent{ &fs, &app, lang, unit, kind, model, effort, mode } { return }
+        if get_unit_folder{ app = &app, u }.len == 0 and not u.done { open_get_worktree{ &fs, &app, lang, unit, launch = LaunchKind::agent } }
+    }
+
+    // `unit`'s agent made as Start agent makes it, with no worktree asked for: agent.json, its mode
+    // the log's first event, its tab's details folded. Whether it was made (false: it has one, or
+    // agent.json couldn't be written, which the problem bar says).
+    fn add_unit_agent { mut fs: Fs, mut app: App, lang: l10n::Lang, unit: u64, kind: agents::Kind, model: []u8, effort: []u8, mode: agents::Mode } -> bool {
+        if store::find_unit{ store = app.store, unit } == null { return false }
+        if has_agent{ app, unit } { return false }
         let mut a = make_unit_agent{ app = &app, unit, kind }
         _ = talk::add_text{ text = &a.model, bytes = model } iferr {}
         _ = talk::add_text{ text = &a.effort, bytes = effort } iferr {}
@@ -341,17 +354,17 @@ namespace zultree2 {
         save_agent_json{ &fs, app = &app, a = &a } iferr err{ error } {
             free_unit_agent{ &a }
             say_store_error{ &app, text = @fmt("{}: {}", tr::problem_agent{ lang }, error) }
-            return
+            return false
         }
         list::push{ list = &app.agents.all, item = a } iferr {
             free_unit_agent{ &a }
-            return
+            return false
         }
         add_log_event{ &fs, &app, unit, time = app.now * 1000, event = agents::Event::mode{ mode } }
         app.changes = app.changes + 1
         // Its tab's details fold, once (unit_tab.ctx): the transcript gets the room.
         set_details_open{ &app, unit, open = false }
-        if get_unit_folder{ app = &app, u }.len == 0 and not u.done { open_get_worktree{ &fs, &app, lang, unit, launch = LaunchKind::agent } }
+        return true
     }
 
     // ---- what the window asks
@@ -745,6 +758,7 @@ namespace zultree2 {
                 // Parked once git is free (settle_park_after), where it is busy now.
                 if release_quietly{ &fs, &app, lang, unit = after.unit, then = Then::park } == Quiet::busy { _ = list::push{ list = &app.agents.park_after, item = after.unit } iferr {} }
             }
+            give => { give_slot{ &fs, &app, lang, from = after.unit, to = after.other } }
             none => {}
         }
         app.changes = app.changes + 1

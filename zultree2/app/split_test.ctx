@@ -68,12 +68,24 @@ namespace split_tests {
         defer slot_core_tests::remove_tree{ &fs, &mem, dir = app.store.dir }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         defer utf8::free{ &b }
-        let got = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"children\":[{\"title\":\"Tests\",\"description\":\"Cover the retry.\"},{\"title\":\"Docs\",\"base\":\"unit/checkout\"}]}" }
+        let got = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"children\":[{\"title\":\"Tests\",\"description\":\"Cover the retry.\"},{\"title\":\"Docs\",\"base\":\"carve/one\"},{\"title\":\"Lost\",\"base\":\"no-such\"}]}" }
         @expect(&t, not got.failed)
-        @expect(&t, contains{ text = got.text, part = "{\"id\":3,\"title\":\"Tests\",\"branch\":\"unit/tests-3\",\"base\":\"main\"}" })
-        @expect(&t, contains{ text = got.text, part = "{\"id\":4,\"title\":\"Docs\",\"branch\":\"unit/docs\",\"base\":\"unit/checkout\"}" })
+        @expect(&t, contains{ text = got.text, part = "{\"children\":[{\"id\":3,\"title\":\"Tests\",\"branch\":\"unit/tests-3\",\"base\":\"main\"}" })
+        @expect(&t, contains{ text = got.text, part = "{\"id\":4,\"title\":\"Docs\",\"branch\":\"unit/docs\",\"base\":\"carve/one\"}]" })
+        // A base that is no commit: that child isn't made, and the answer says why.
+        @expect(&t, contains{ text = got.text, part = "\"not_made\":[{\"title\":\"Lost\",\"base\":\"no-such\",\"why\":\"no-such is no branch or commit of the repo\"}]}" })
+        @expect(&t, contains{ text = got.text, part = "start a child with unit_start" })
         let three = store::find_unit{ store = app.store, unit = 3 } ifnull { return no_such }
         @expect(&t, three.parent == 1 and three.slot == 0 and three.worktree.len == 0 and three.description == "Cover the retry.")
+        // Each child's branch is in the repo, at its base.
+        let dir = app.store.dir
+        let mut said = zgit::Said{ .. }
+        @expect(&t, try zgit::has_branch{ &proc, &fs, repo = dir, branch = "unit/tests-3", &said })
+        @expect(&t, try zgit::has_branch{ &proc, &fs, repo = dir, branch = "unit/docs", &said })
+        @expect(&t, not (try zgit::has_branch{ &proc, &fs, repo = dir, branch = "unit/lost", &said }))
+        // Every child not made: the call failed.
+        let none = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"children\":[{\"title\":\"Gone\",\"base\":\"nope\"}]}" }
+        @expect(&t, none.failed and contains{ text = none.text, part = "\"children\":[]" })
         // Refused: no children, a child with no title, arguments of another shape.
         @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"children\":[]}" }).failed)
         @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_split_first", arguments = "{\"children\":[{\"title\":\"  \"}]}" }).failed)
@@ -128,5 +140,99 @@ namespace split_tests {
         zultree2::start_default_agent{ &fs, &app, lang, unit = 2 }
         @expect(&t, zultree2::has_agent{ app, unit = 2 })
         @expect(&t, app.dialog.open and app.dialog.kind == zultree2::DialogKind::get_worktree and app.dialog.unit == 2)
+    }
+
+    // unit_start: refused for the caller's own unit, one not under it, an empty message; a child
+    // with no folder gets its agent (the caller's program, model, effort and mode) and a slot by
+    // the get with no dialog, its message sent once the slot is there; one whose agent works
+    // refused, one whose agent is idle sent the message; a full pool refused; a get that ends with
+    // no slot leaves the message in the child's composer.
+    #test
+    fn starts_a_child { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_scene{ &t, &proc, &fs, &mem, heap = &h, name = "unit_start" } ifnull { return }
+        let dir = app.store.dir
+        defer slot_core_tests::remove_tree{ &fs, &mem, dir }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        let lang = get_lang{}
+        // Unit 3 at the top, not under 1; unit 4 under 2 (so under 1).
+        _ = try store::add_unit{ &fs, store = &app.store, repo = 1, parent = null, title = "Other", base_branch = "main", branch = "unit/other", worktree = "", now = 1 }
+        _ = try store::add_unit{ &fs, store = &app.store, repo = 1, parent = 2, title = "Deep", base_branch = "main", branch = "unit/deep", worktree = "", now = 1 }
+        // The caller's agent: Codex, its model, effort and mode.
+        @require(&t, zultree2::add_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::codex, model = "gpt-x", effort = "high", mode = agents::Mode::plan })
+        let own = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":1,\"message\":\"go\"}" }
+        @expect(&t, own.failed and contains{ text = own.text, part = "is your own" })
+        let other = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":3,\"message\":\"go\"}" }
+        @expect(&t, other.failed and contains{ text = other.text, part = "isn't under yours" })
+        @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":2,\"message\":\"  \"}" }).failed)
+        @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"message\":\"go\"}" }).failed)
+        @expect(&t, not zultree2::has_agent{ app, unit = 2 })
+        // Unit 2 has no folder: its agent made, its slot being got with no dialog, the message waiting.
+        let got = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":2,\"message\":\"Write the tests.\"}" }
+        @expect(&t, not got.failed and contains{ text = got.text, part = "unit 2's agent is being started" })
+        let a = zultree2::find_unit_agent{ app = &app, unit = 2 } ifnull { return no_such }
+        let model: []u8 = list::items{ list = a.model }
+        let effort: []u8 = list::items{ list = a.effort }
+        @expect(&t, a.kind == agents::Kind::codex and model == "gpt-x" and effort == "high" and a.mode == agents::Mode::plan)
+        @expect(&t, not app.dialog.open and app.work.op == zultree2::Op::get and app.work.unit == 2 and app.work.opened != app.dialog.opened)
+        @expect(&t, app.agents.start_after.len == 1 and app.agents.asks.len == 0)
+        // Asked again while it waits: refused.
+        @expect(&t, (try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":2,\"message\":\"again\"}" }).failed)
+        // Still getting: nothing sent yet.
+        zultree2::settle_start_after{ &fs, &app, lang }
+        @expect(&t, app.agents.start_after.len == 1)
+        // The slot is there (as the get's take leaves it): the message goes as the agent's first.
+        let mut sb: [4096]u8
+        try store::add_slot{ &fs, store = &app.store, repo = 1, n = 1, path = try store::join_path{ into = sb[..], dir, name = "slot1" }, why = "" }
+        try store::take_slot{ &fs, store = &app.store, unit = 2, n = 1, stash = false, now = 2 }
+        app.work.op = zultree2::Op::none
+        app.work.want = false
+        app.work.waiting = false
+        zultree2::settle_start_after{ &fs, &app, lang }
+        @expect(&t, app.agents.start_after.len == 0)
+        @require(&t, app.agents.asks.len == 1)
+        let ask = list::items{ list = app.agents.asks }[0]
+        let first: []u8 = ask.order.text
+        @expect(&t, ask.unit == 2 and ask.order.kind == zultree2::OrderKind::send and first == "Write the tests.")
+        // Its agent works now: refused.
+        let busy = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":2,\"message\":\"more\"}" }
+        @expect(&t, busy.failed and contains{ text = busy.text, part = "in the middle of a turn" })
+        // Idle: the message is sent to it.
+        let idle = zultree2::find_unit_agent{ app = &app, unit = 2 } ifnull { return no_such }
+        idle.live = false
+        idle.status = agents::Status::idle
+        let sent = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":2,\"message\":\"more\"}" }
+        @expect(&t, not sent.failed and contains{ text = sent.text, part = "was idle: your message is sent" } and app.agents.asks.len == 2)
+        // A full pool (its one slot held, at its most): unit 4 refused, with no agent made.
+        try store::set_pool{ &fs, store = &app.store, repo = 1, ready = 0, most = 1 }
+        let full = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":4,\"message\":\"go\"}" }
+        @expect(&t, full.failed and contains{ text = full.text, part = "the pool of shop is full" } and not zultree2::has_agent{ app, unit = 4 })
+        // A get that ends with no slot: the message waits in unit 4's composer, the problem said.
+        try store::set_pool{ &fs, store = &app.store, repo = 1, ready = 0, most = 4 }
+        let late = try call{ &fs, &proc, &app, &b, caller = 1, tool = "unit_start", arguments = "{\"unit\":4,\"message\":\"Go deep.\"}" }
+        @expect(&t, not late.failed and app.agents.start_after.len == 1)
+        app.work.op = zultree2::Op::none
+        app.work.want = false
+        app.work.waiting = false
+        zultree2::settle_start_after{ &fs, &app, lang }
+        @expect(&t, app.agents.start_after.len == 0 and app.problem.len > 0)
+        let draft = zultree2::find_draft{ &fs, &app, unit = 4 } ifnull { return no_such }
+        @expect(&t, ui::get_edit_text{ edit = draft.edit } == "Go deep.")
+    }
+
+    // The brief tells the agent to start a child with unit_start, never in its own folder; with
+    // no done rule, to say what isn't done yet and not to call unit_done unasked.
+    #test
+    fn briefs_children_and_no_done_rule { mut t: Test, mut fs: Fs, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_scene{ &t, &proc, &fs, &mem, heap = &h, name = "brief_children" } ifnull { return }
+        defer slot_core_tests::remove_tree{ &fs, &mem, dir = app.store.dir }
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        try zultree2::write_brief{ app = &app, unit = 1, text = &b }
+        let brief = utf8::view{ b }.bytes
+        @expect(&t, contains{ text = brief, part = "has no done rule" } and contains{ text = brief, part = "not committed, not pushed, no pull request" } and contains{ text = brief, part = "don't call unit_done unless the user tells you to" })
+        @expect(&t, contains{ text = brief, part = "Never do a child's work in your own folder" } and contains{ text = brief, part = "unit_start" })
     }
 }

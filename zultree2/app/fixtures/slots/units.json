@@ -1,0 +1,8 @@
+{"version":3,"next_repo":2,"next_unit":4,
+ "repos":[
+  {"id":1,"name":"shop","path":"G:/Dev/zlang/ui/out/zultree2-slots/shop","done_rule":"","active":1765896400,"ready":0,"most":4,
+   "slots":[{"n":1,"path":"G:/Dev/zlang/ui/out/zultree2-slots/shop.pool/1","unit":1}]}],
+ "units":[
+  {"id":1,"repo":1,"title":"Checkout","description":"Make checkout survive a declined card. Split into one PR a part.","base_branch":"main","branch":"unit/checkout","slot":1,"used":1765850000,"done":false,"created":1765800000},
+  {"id":2,"repo":1,"parent":1,"title":"Checkout: retry failed payments","description":"Retry a declined card once before saying it failed.","base_branch":"main","branch":"unit/checkout-retry-failed-payments","done":false,"created":1765890100},
+  {"id":3,"repo":1,"parent":1,"title":"Checkout: receipts","description":"Email a receipt once a payment goes through.","base_branch":"main","branch":"unit/checkout-receipts","done":false,"created":1765890200}]}

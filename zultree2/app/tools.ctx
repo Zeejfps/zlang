@@ -12,10 +12,24 @@
 //    (null at the top), depth, done, branch.
 //  - unit_split_first: child units under the caller's, each titled, described and from a base
 //    (the caller's unit's base where none is given), each with a branch named as New unit names
-//    one; no worktree (a new unit takes no slot, Decision 9). Their ids and branches.
+//    one, made in the repo from its base at once (git branch, in the repo's folder); a child whose
+//    branch can't be made (a base that is no commit, git's refusal) isn't made, and the answer's
+//    `not_made` says why. No worktree (a new unit takes no slot, Decision 9). Their ids and
+//    branches, then a note that a child is started with unit_start, never worked in the caller's
+//    own folder.
 //  - unit_split_branch: a child unit of a branch the agent made (one of the repo's, which git is
 //    asked for, and no unit's), against a base it names; the caller's unit is a source only from
 //    then on (store's source_only: shown on its tab and its row; never merged itself).
+//  - unit_start: the agent of a unit under the caller's (not its own) started in that unit's own
+//    folder, with `message` as its first message, of the caller's agent's program, model, effort
+//    and mode (Start agent's defaults where the caller has none). A unit with an idle agent is
+//    sent the message; one whose agent works, one done, one being released or already being
+//    started is refused. A unit with no folder takes a slot by Get worktree's path with no dialog
+//    (a get no dialog owns); refused while git works for another unit, or where its pool is full
+//    (no free slot, none being made, as many as its most: the user must park one or allow more).
+//    The answer comes once the agent is asked to start; the message waits in `start_after` for
+//    the slot and is sent at the frame it is there (settle_start_after). A get that ends with no
+//    slot puts the message in the unit's composer, and the problem bar says why.
 //  - unit_done: marks done the caller's own unit (`unit` left out, or its id) or one under it, by
 //    the path Mark done takes in the window: the unit's worktree given back (parked), its agent
 //    closed first. Another unit is refused, and so is one whose agent's turn runs. The caller's
@@ -23,19 +37,24 @@
 //    end (`park_after`, settled at each frame): the agent is told to stop working in it.
 //
 // unit_split_first and unit_split_branch ask git (the repo's unit branches; whether a branch is
-// there) on the window's thread: one short query a call, as rare as an agent's split.
+// there) on the window's thread, and unit_split_first makes each child's branch there: short
+// commands, as rare as an agent's split.
 //
 // Every agent is told of them in its brief (write_brief): that it works in zultree on its unit,
-// which, what done means in its repo (the repo's done rule), and when to use each tool.
+// which, what done means in its repo (the repo's done rule; with none, to say plainly what isn't
+// done yet when it says work is finished, and to call unit_done only when the user says so), when
+// to use each tool, and never to do a child's work in its own folder or switch its folder to
+// another branch, but to start the child with unit_start.
 
 use std::{Fs, Mem, Proc, heap, json, list, map, sync, utf8}
 
 namespace zultree2 {
-    const TOOLS: [5]mcp::Tool = [
+    const TOOLS: [6]mcp::Tool = [
         mcp::Tool{ name = "unit_get", description = "Gives your unit of work: its title, description, repo, branches and folder, whether it is done, its parent and its children, and what done means in its repo (the done rule). Use it when you start, and whenever you need to know what the unit is for or what is left.", schema = "{\"type\":\"object\",\"properties\":{}}" },
         mcp::Tool{ name = "unit_list", description = "Lists every unit of your repo as a tree (parents before children), each with its id, title, parent, branch and whether it is done. Use it to see the work around yours, or to find a unit's id.", schema = "{\"type\":\"object\",\"properties\":{}}" },
-        mcp::Tool{ name = "unit_split_first", description = "Splits your unit before any work: makes child units under it, one for each part (one PR each), each with a branch of its own named for its title, from your unit's base branch unless you give another. No worktree is made: a child gets one when work starts in it. Use it when the user asks you to split the unit and the parts aren't done yet. Gives back each child's id and branch.", schema = "{\"type\":\"object\",\"properties\":{\"children\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"base\":{\"type\":\"string\",\"description\":\"The branch it starts from; your unit's base branch when left out.\"}},\"required\":[\"title\"]}}},\"required\":[\"children\"]}" },
-        mcp::Tool{ name = "unit_split_branch", description = "Makes a child unit under yours from a branch you have already made (normally carved out of your own work), with the base branch its changes are against. The branch must exist in the repo and be no unit's yet; no branch is made. Your unit is then a source only: it is never merged itself. Use it when the user asks you to split work you have done into smaller branches, once per branch. Gives back the child's id.", schema = "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"base\":{\"type\":\"string\"}},\"required\":[\"title\",\"branch\",\"base\"]}" },
+        mcp::Tool{ name = "unit_split_first", description = "Splits your unit before any work: makes child units under it, one for each part (one PR each), each with a branch of its own named for its title, made in the repo now from your unit's base branch unless you give another. A child whose branch can't be made isn't made, and the answer says why. No worktree is made: a child gets its own folder when it is started. Use it when the user asks you to split the unit and the parts aren't done yet. Gives back each child's id and branch. Never do a child's work in your own folder or switch your folder to its branch: start it with unit_start.", schema = "{\"type\":\"object\",\"properties\":{\"children\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"base\":{\"type\":\"string\",\"description\":\"The branch it starts from; your unit's base branch when left out.\"}},\"required\":[\"title\"]}}},\"required\":[\"children\"]}" },
+        mcp::Tool{ name = "unit_split_branch", description = "Makes a child unit under yours from a branch you have already made (normally carved out of your own work), with the base branch its changes are against. The branch must exist in the repo and be no unit's yet; no branch is made. Your unit is then a source only: it is never merged itself. Use it when the user asks you to split work you have done into smaller branches, once per branch. Gives back the child's id. To work on the child further, start it with unit_start: never in your own folder.", schema = "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"base\":{\"type\":\"string\"}},\"required\":[\"title\",\"branch\",\"base\"]}" },
+        mcp::Tool{ name = "unit_start", description = "Starts the agent of a unit under yours (a child, or one under it) in that unit's own folder, a slot of the repo's pool on the unit's branch, with `message` as its first message; its agent runs apart from you, with your program, model, effort and mode. A unit whose agent is idle is sent the message instead; one whose agent is working is refused. Use it whenever a child's work is to start: when the user says \"start with the first PR\", call unit_start on that child with what it should do. Never do a child's work in your own folder, and never switch your folder to another branch. Answers once the agent has been asked to start, not when it is finished.", schema = "{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"integer\",\"description\":\"The unit's id: a unit under yours.\"},\"message\":{\"type\":\"string\",\"description\":\"Its agent's first message: what to do.\"}},\"required\":[\"unit\",\"message\"]}" },
         mcp::Tool{ name = "unit_done", description = "Marks a unit done: your own unit (leave `unit` out), or one under it by its id. Use it only when the repo's done rule holds for that unit, or when the user tells you to. Its worktree is given back: marking your own unit done ends your work in it, so stop working in its folder after.", schema = "{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"integer\",\"description\":\"The unit's id; leave it out for your own unit.\"}}}" },
     ]
 
@@ -87,6 +106,7 @@ namespace zultree2 {
         if tool == "unit_done" { return try do_unit_done{ &fs, &app, lang, caller, arguments, &text } }
         if tool == "unit_split_first" { return try do_split_first{ &fs, &proc, &app, lang, caller, arguments, &text } }
         if tool == "unit_split_branch" { return try do_split_branch{ &fs, &proc, &app, lang, caller, arguments, &text } }
+        if tool == "unit_start" { return try do_unit_start{ &fs, &app, lang, caller, arguments, &text } }
         try utf8::push_fmt{ b = &text, text = @fmt("no tool {}", tool) }
         return true
     }
@@ -392,6 +412,175 @@ namespace zultree2 {
         }
     }
 
+    // ---- unit_start
+
+    // unit_start's arguments.
+    #json_gen::codec
+    struct StartChild { unit: u64, message: []u8 }
+
+    // A start unit_start asked for whose unit is getting a slot with no dialog: its agent's first
+    // message, the app's, sent once the unit has its folder (settle_start_after).
+    struct StartAfter { unit: u64, text: []mut u8 }
+
+    // Whether unit_start's first message waits for `unit`'s folder.
+    fn is_start_pending { app: App, unit: u64 } -> bool {
+        for s in list::items{ list = app.agents.start_after } { if s.unit == unit { return true } }
+        return false
+    }
+
+    // Whether a get for a unit of `r` would find its pool full: no free slot, none being made
+    // ahead of need, and as many as its most.
+    fn is_pool_full { app: App, r: store::Repo } -> bool {
+        if find_free_slot{ store = app.store, repo = r.id } != null { return false }
+        if app.work.flying_pool and app.work.pool_repo == r.id and app.work.pool_job.kind == JobKind::make_slot and not app.work.pool_undoing { return false }
+        return count_pool{ store = app.store, repo = r.id }.total >= r.most
+    }
+
+    // unit_start (the header). Whether it failed.
+    fn do_unit_start { mut fs: Fs, mut app: App, lang: l10n::Lang, caller: u64, arguments: []u8, mut text: utf8::Builder(heap::Heap) } -> !bool {
+        let mut scratch = std::arena::new{ buf = get_line_scratch{ &app } ifnull { return std::alloc::out_of_memory } }
+        let mut reader = json::Reader{ input = arguments, .. }
+        let asked = read_start_child{ &reader, heap = &scratch, realloc = std::arena::alloc } iferr {
+            try utf8::push_fmt{ b = &text, text = @fmt("give `unit`, the id of a unit under yours, and `message`, the first message for its agent") }
+            return true
+        }
+        let message = trim{ text = asked.message }
+        let unit = asked.unit
+        if message.len == 0 {
+            try utf8::push_fmt{ b = &text, text = @fmt("`message` may not be empty: it is what unit {}'s agent is asked to do", unit) }
+            return true
+        }
+        let u = store::find_unit{ store = app.store, unit } ifnull {
+            try utf8::push_fmt{ b = &text, text = @fmt("there is no unit {}", unit) }
+            return true
+        }
+        if unit == caller {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is your own: unit_start starts the agent of a unit under yours", unit) }
+            return true
+        }
+        if not is_unit_under{ store = app.store, unit, top = caller } {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} isn't under yours ({}): you may start only a unit under it", unit, caller) }
+            return true
+        }
+        if u.done {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is done", unit) }
+            return true
+        }
+        if is_release_pending{ app, unit } {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} is being parked, marked done or deleted: it can't be started now", unit) }
+            return true
+        }
+        if is_start_pending{ app, unit } {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {}'s agent is being started already: its folder is being made ready, and the first message goes to it then", unit) }
+            return true
+        }
+        if is_agent_working{ app, unit } {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {}'s agent is in the middle of a turn: it takes no message from you now", unit) }
+            return true
+        }
+        let r = store::find_repo{ store = app.store, repo = u.repo } ifnull { return no_such_unit }
+        let has_folder = get_unit_folder{ app = &app, u }.len > 0
+        if not has_folder {
+            if is_git_busy{ app } {
+                try utf8::push_fmt{ b = &text, text = @fmt("git is busy with another unit now: try again in a moment") }
+                return true
+            }
+            if is_pool_full{ app, r } {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {} can't get a folder: the pool of {} is full (its {} slots are all held or broken). Ask the user to park a unit, or to allow more slots in Repo settings.", unit, r.name, r.most) }
+                return true
+            }
+        }
+        let had = has_agent{ app, unit }
+        if not had {
+            // The caller's own agent's program, model, effort and mode; Start agent's defaults
+            // where it has none.
+            let mut kind = agents::Kind::claude
+            let mut model: []u8 = ""
+            let mut effort: []u8 = ""
+            let mut mode = agents::Mode::auto_edit
+            if let a = find_unit_agent{ app = &app, unit = caller } {
+                kind = a.kind
+                model = list::items{ list = a.model }
+                effort = list::items{ list = a.effort }
+                if a.mode != agents::Mode::unknown { mode = a.mode }
+            }
+            if not add_unit_agent{ &fs, &app, lang, unit, kind, model, effort, mode } {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {}'s agent couldn't be made: its agent.json couldn't be written", unit) }
+                return true
+            }
+        }
+        if has_folder {
+            if not send_to_agent{ &fs, &app, lang, unit, text = message } {
+                try utf8::push_fmt{ b = &text, text = @fmt("the message couldn't go to unit {}'s agent: {}", unit, app.problem.text[..app.problem.len]) }
+                return true
+            }
+            if had {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {}'s agent was idle: your message is sent to it. It works in its own folder ({}), apart from you.", unit, get_unit_folder{ app = &app, u }) }
+            } else {
+                try utf8::push_fmt{ b = &text, text = @fmt("unit {}'s agent is started in its own folder ({}), on {}, with your message as its first. It works there apart from you: don't do its work yourself.", unit, get_unit_folder{ app = &app, u }, u.branch) }
+            }
+            return false
+        }
+        // Its slot, by Get worktree's path but with no dialog: the message waits for it.
+        start_get{ &fs, &app, lang, unit, launch = LaunchKind::agent, choice = GetChoice::none }
+        if app.work.op != Op::get or app.work.unit != unit {
+            try utf8::push_fmt{ b = &text, text = @fmt("unit {} couldn't get a folder: {}", unit, get_work_message{ app = &app }) }
+            return true
+        }
+        app.work.opened = app.dialog.opened +% 2147483648
+        let copy = copy_text{ heap = app.heap, text = message } iferr { return std::alloc::out_of_memory }
+        list::push{ list = &app.agents.start_after, item = StartAfter{ unit, text = copy } } iferr {
+            free_text{ heap = app.heap, text = copy }
+            return std::alloc::out_of_memory
+        }
+        try utf8::push_fmt{ b = &text, text = @fmt("unit {}'s agent is being started: a slot of the pool is being made ready on its branch {}, and your message goes to it as its first once it is. It works there apart from you: don't do its work yourself.", unit, u.branch) }
+        return false
+    }
+
+    // At the main window's frame: each agent unit_start started whose unit was getting its slot,
+    // sent its first message once the unit has its folder. A get that ended with none (it failed,
+    // or found the pool full) leaves the message in the unit's composer, and the problem bar says
+    // why.
+    fn settle_start_after { mut fs: Fs, mut app: App, lang: l10n::Lang } {
+        let mut i: usize = 0
+        while i < app.agents.start_after.len {
+            let s = list::items{ list = app.agents.start_after }[i]
+            let found = store::find_unit{ store = app.store, unit = s.unit }
+            let getting = app.work.op == Op::get and app.work.unit == s.unit
+            let mut sent = false
+            if let u = found {
+                let ready = get_unit_folder{ app = &app, u }.len > 0
+                if not ready and getting and app.work.get != GetStep::full {
+                    i = i + 1
+                    continue
+                }
+                if ready {
+                    sent = send_to_agent{ &fs, &app, lang, unit = s.unit, text = s.text }
+                } else {
+                    if getting { app.work.op = Op::none }
+                    let why = get_work_message{ app = &app }
+                    if app.work.get == GetStep::full and why.len == 0 {
+                        set_problem{ problem = &app.problem, text = @fmt("{} ({}): {}", tr::problem_unit_start{ lang }, get_unit_title{ u, lang }, tr::problem_pool_full{ lang }) }
+                    } else {
+                        set_problem{ problem = &app.problem, text = @fmt("{} ({}): {}", tr::problem_unit_start{ lang }, get_unit_title{ u, lang }, why) }
+                    }
+                }
+                if not sent {
+                    if let draft = find_draft{ &fs, &app, unit = s.unit } {
+                        ui::set_edit_text{ edit = &draft.edit, text = s.text } iferr {}
+                        draft.dirty = true
+                        draft.changed = app.now
+                    }
+                }
+            }
+            let items = list::items{ list = app.agents.start_after }
+            for k in i + 1..items.len { items[k - 1] = items[k] }
+            _ = list::pop{ list = &app.agents.start_after }
+            free_text{ heap = app.heap, text = s.text }
+            app.changes = app.changes + 1
+        }
+    }
+
     // ---- the brief
 
     // What `unit`'s agent is told besides your messages (agents::Start's `brief`).
@@ -404,9 +593,9 @@ namespace zultree2 {
         if r.done_rule.len > 0 {
             try utf8::push_fmt{ b = &text, text = @fmt("What done means in {}:\n{}\n\n", r.name, r.done_rule) }
         } else {
-            try utf8::push_fmt{ b = &text, text = @fmt("{} has no done rule: a unit is done when the user says so.\n\n", r.name) }
+            try utf8::push_fmt{ b = &text, text = @fmt("{} has no done rule: a unit is done when the user says so. When you say work is finished, say plainly what is not done yet (not committed, not pushed, no pull request), and don't call unit_done unless the user tells you to.\n\n", r.name) }
         }
-        try utf8::push_fmt{ b = &text, text = @fmt("zultree's tools: unit_get (your unit, its parent and children, and the done rule), unit_list (your repo's units), unit_done (marks your unit, or one under it, done: only when the done rule holds or the user tells you to; marking your own unit done ends your work in its folder), unit_split_first (splits your unit into child units before the work, one PR each) and unit_split_branch (makes a child unit of a branch you carved out of your work). Split only when the user asks you to.\n") }
+        try utf8::push_fmt{ b = &text, text = @fmt("zultree's tools: unit_get (your unit, its parent and children, and the done rule), unit_list (your repo's units), unit_done (marks your unit, or one under it, done: only when the done rule holds or the user tells you to; marking your own unit done ends your work in its folder), unit_split_first (splits your unit into child units before the work, one PR each), unit_split_branch (makes a child unit of a branch you carved out of your work) and unit_start (starts a separate agent on a unit under yours, in that unit's own folder, with a first message). Split only when the user asks you to.\n\n{}\n", START_CHILD_NOTE) }
     }
 
     // ---- splitting (PLAN.md milestone 5)
@@ -455,18 +644,38 @@ namespace zultree2 {
         }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = app.heap }
         defer json::free{ &writer }
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "children" }
         try json::begin_array{ &writer }
+        // Those not made, and why: written after the children made.
+        let mut missed = json::new_writer{ realloc = heap::alloc, heap = app.heap }
+        defer json::free{ writer = &missed }
+        try json::begin_array{ writer = &missed }
+        let mut made: usize = 0
         for c in asked.children {
             let base = if let b = c.base { trim{ text = b } } else { u.base_branch }
             let base_used = if base.len > 0 { base } else { u.base_branch }
             let mut bb: [TITLE_MOST]u8
             let title = trim{ text = c.title }
             let branch = pick_unit_branch{ &fs, store = app.store, repo = r.id, repo_path = r.path, title, taken = list::items{ list = taken }, into = bb[..] }
+            // The child's branch made from its base now, in the repo's folder: the child's agent
+            // finds it there, and its slot switches to it.
+            let mut why: [512]u8
+            let why_len = make_child_branch{ &proc, &fs, repo = r.path, branch, base = base_used, into = why[..] }
+            if why_len > 0 {
+                try json::begin_object{ writer = &missed }
+                try write_field_text{ writer = &missed, key = "title", s = title }
+                try write_field_text{ writer = &missed, key = "base", s = base_used }
+                try write_field_text{ writer = &missed, key = "why", s = why[..why_len] }
+                try json::end_object{ writer = &missed }
+                continue
+            }
             let id = store::add_unit{ &fs, store = &app.store, repo = r.id, parent = caller, title, base_branch = base_used, branch, worktree = "", now = app.now } iferr err{ error } {
-                try utf8::push_fmt{ b = &text, text = @fmt("the unit {} couldn't be made: {}", title, error) }
+                try utf8::push_fmt{ b = &text, text = @fmt("the unit {} couldn't be made: {} (its branch {} is made in the repo)", title, error, branch) }
                 return true
             }
             if c.description.len > 0 { store::set_description{ &fs, store = &app.store, unit = id, description = c.description } iferr {} }
+            made = made + 1
             try json::begin_object{ &writer }
             try write_field_u64{ &writer, key = "id", n = id }
             try write_field_text{ &writer, key = "title", s = title }
@@ -475,11 +684,34 @@ namespace zultree2 {
             try json::end_object{ &writer }
         }
         try json::end_array{ &writer }
-        touch_unit_repo{ &fs, &app, lang, repo = r.id }
-        reveal_new_unit{ &app, repo = r.id, parent = caller }
-        app.changes = app.changes + 1
+        try json::end_array{ writer = &missed }
+        try json::write_key{ &writer, key = "not_made" }
+        try json::write_raw{ &writer, raw = json::Raw{ text = json::view{ writer = missed } } }
+        try json::end_object{ &writer }
+        if made > 0 {
+            touch_unit_repo{ &fs, &app, lang, repo = r.id }
+            reveal_new_unit{ &app, repo = r.id, parent = caller }
+            app.changes = app.changes + 1
+        }
         try write_json_text{ &text, writer }
-        return false
+        try utf8::push_fmt{ b = &text, text = @fmt("\n\n{}", START_CHILD_NOTE) }
+        return made == 0
+    }
+
+    // What the split tools and the brief tell an agent of its children's work.
+    const START_CHILD_NOTE: []u8 = "Each child has its own branch, made from its base. Never do a child's work in your own folder, and never switch your folder to another branch: start a child with unit_start, which runs a separate agent in the child's own folder."
+
+    // `branch` made in the repo at `repo` from `base`, as git branch does; "" (0) when it is made,
+    // else why not, in words, into `into`: how long.
+    fn make_child_branch { mut proc: Proc, mut fs: Fs, repo: []u8, branch: []u8, base: []u8, into: []mut u8 } -> usize {
+        let mut said: slot::Said
+        let mut cb: [128]u8
+        let from = slot::resolve_commit{ &proc, &fs, dir = repo, name = base, into = cb[..], &said } iferr err{ error } {
+            if error is slot::bad_base { return write_text{ into, text = @fmt("{} is no branch or commit of the repo", base) }.len }
+            return slot::write_why{ error, said, into }
+        }
+        slot::step{ &proc, &fs, dir = repo, args = ["branch", "--no-track", branch, from], name = "make the child's branch", &said } iferr err{ error } { return slot::write_why{ error, said, into } }
+        return 0
     }
 
     // unit_split_branch (the header): the child takes `branch`, which must be a branch of the repo

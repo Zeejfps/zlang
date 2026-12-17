@@ -350,6 +350,18 @@ changes-no-lines = No lines changed.
 changes-not-worktree = This folder isn't this unit's worktree (git lists none there on its branch), so nothing of it is shown.
 # After a file's name, for a file git does not keep (yet); and in its diff's head.
 changes-untracked = untracked
+slot-on = This slot is on { $branch }
+slot-on-detached = This slot's HEAD is detached, on no branch
+# @arg n: i64
+slot-on-unit = (unit { $n }'s branch)
+slot-on-short = on { $branch }
+# @arg n: i64
+slot-on-short-unit = on unit { $n }'s branch
+slot-on-short-detached = HEAD detached
+slot-on-tip = It isn't on this unit's branch, { $branch }: something switched it. Changes lists its changes against { $base } all the same.
+slot-give = Give this slot to “{ $title }”
+slot-give-tip = “{ $title }” takes this slot as it is, its files untouched; this unit is left with no slot. Idle agents of the two are closed first.
+problem-give-pending = The slot can't change hands now: one of the two units is being parked, marked done, deleted or started
 changes-untracked-note = A new file git does not keep yet.
 problem-agent = Couldn't keep the unit's agent
 
@@ -862,12 +874,14 @@ needs-count = { $count ->
    *[other] { $count } need you
 }
 needs-count-tip = The Needs you tab
+problem-unit-start = A unit's agent couldn't start, as its parent's agent asked: it got no worktree, and its first message waits in its composer
+problem-pool-full = the pool is full
 problem-agent-releasing = The unit is being parked, marked done, deleted or removed: its agent takes no message until that is done or cancelled
 get-other-busy = The agent of the unit to park is in the middle of a turn: stop it, or wait for it to end, then try again
 composer-log-failed = Couldn't write the agent's log
 composer-log-failed-tip = The agent's events show here but aren't in its log yet: they are written again with the next ones
 repo-settings-rule = Done rule
-repo-settings-rule-hint = What done means for this repo's units, as its agents are told
+repo-settings-rule-hint = E.g. a commit, a push and a PR against develop; done when it's merged.
 repo-settings-rule-tip = Every agent of the repo is told this rule, and marks its unit done when it holds (or when you say so)
 
 ## Splitting (milestone 5).

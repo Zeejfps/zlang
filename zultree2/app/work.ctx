@@ -123,12 +123,14 @@ namespace zultree2 {
     }
 
     // What a read-only job came to: the job's version, kind, unit, epoch, stamp, file and ask;
-    // whether the folder is no worktree of the unit's repo on its branch (`mismatch`: nothing
-    // read); whether it failed (`no_git`: git is not on PATH), its words then in the mailbox's
+    // whether the folder is no worktree of the unit's repo (`mismatch`: nothing read); whether it failed (`no_git`: git is not on PATH), its words then in the mailbox's
     // `text`; else the mailbox holds the files (list) or the diff's text (diff).
     struct ReadDone {
         version: u32 = 0, kind: ReadKind = ReadKind::list, unit: u64 = 0, epoch: u32 = 0, stamp: u64 = 0, file: u32 = 0, ask: u32 = 0,
         mismatch: bool = false, failed: bool = false, no_git: bool = false,
+        // The folder is a worktree of the unit's repo, but on another branch (`on`; empty: its
+        // HEAD detached): read all the same.
+        other: bool = false, on: [TITLE_MOST]u8 = [0; TITLE_MOST], on_len: usize = 0,
     }
 
     // The mailbox: the last job given and its version, and the last result; the last read-only
@@ -226,22 +228,28 @@ namespace zultree2 {
 
     fn read_done_version { value: GitBox } -> u32 { return value.read_done.version }
 
-    // A read-only job run with zgit, once git says the folder is a worktree of the unit's repo on
-    // the unit's branch (else `mismatch`, nothing read): the files into `changes`, or the diff's
-    // text into `text`; what went wrong into `text`.
+    // A read-only job run with zgit, once git says the folder is a worktree of the unit's repo
+    // (else `mismatch`, nothing read; on another branch than the unit's, `other` and the branch it
+    // is on, and read all the same): the files into `changes`, or the diff's text into `text`; what
+    // went wrong into `text`.
     fn run_read_job { mut proc: Proc, mut fs: Fs, job: ReadJob, mut changes: zgit::Changes, mut text: list::List(u8, heap::Heap), mut done: ReadDone } {
         let mut said = zgit::Said{ .. }
         zgit::clear_changes{ &changes }
         list::clear{ list = &text }
         let dir = job.dir[..job.dir_len]
         let base = job.base[..job.base_len]
-        let verdict = judge_worktree{ &proc, &fs, repo = job.repo[..job.repo_len], path = dir, branch = job.branch[..job.branch_len], &said } iferr err{ error } {
+        let mut ob: [TITLE_MOST]u8
+        let found = zgit::find_worktree{ &proc, &fs, repo = job.repo[..job.repo_len], path = dir, into = ob[..], &said } iferr err{ error } {
             fail_read{ &done, &text, &said, error }
             return
         }
-        if verdict != Verdict::ours {
+        let on = found ifnull {
             done.mismatch = true
             return
+        }
+        if on != job.branch[..job.branch_len] {
+            done.other = true
+            done.on_len = fill_bytes{ into = done.on[..], text = on }
         }
         match job.kind {
             list => {

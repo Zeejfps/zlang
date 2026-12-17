@@ -62,6 +62,9 @@ namespace zultree2 {
         // Repo settings' done rule being edited.
         rule_edit: ui::TextEdit,
         start: StartFields = StartFields{ .. },
+        // Give this slot asked (pool.ctx): the unit that gives its slot, and the one that takes it
+        // (0: none asked).
+        give_from: u64 = 0, give_to: u64 = 0,
         changes: u64 = 0,
         quit: bool = false,
     }
@@ -162,8 +165,13 @@ namespace zultree2 {
             sweep_drafts{ &fs, &app }
             finish_after{ &fs, &app, lang }
             settle_park_after{ &fs, &app, lang }
+            settle_start_after{ &fs, &app, lang }
+            settle_give{ &fs, &app, lang }
             sweep_agents{ &fs, &app }
             note_changes_in_view{ &app }
+            // The unit followed listed whether Changes shows or not: its tab says where its slot
+            // is (a branch not its own) from what the list found.
+            follow_changes{ &app, followed = find_followed_unit{ app } }
         }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         if root == 0 {

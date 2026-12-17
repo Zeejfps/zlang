@@ -179,7 +179,8 @@ The MVP is milestones 1 to 5. Each step has its own tests and is committed when 
 2. `unit_split_branch`: makes a child from a branch the agent has already made, with its base.
    The child's worktree is made on that branch. The parent is shown as "source only".
 3. A Split… button on the unit tab, which sends the agent a message asking it to split.
-4. A child can be started with its own agent from the parent's tab or the tree.
+4. A child can be started with its own agent from the parent's tab or the tree, or by the parent's
+   agent (`unit_start`), in the child's own slot.
 
 ## After the MVP
 
