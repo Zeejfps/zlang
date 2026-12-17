@@ -7,7 +7,7 @@
 // (zultree/fakeagent) started by the agents' keeper, a message sent, its events in the unit's log
 // and transcript. Each test's store is a folder beside this file, made and removed by it.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, random, fs, heap, json, list, slice, sync, task, test, thread, utf8}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, map, random, fs, heap, json, list, slice, sync, task, test, thread, utf8}
 
 namespace unit_agents_tests {
     const SECOND: u64 = 1000000000
@@ -474,5 +474,30 @@ namespace unit_agents_tests {
         @expect(&t, a.log_error.len > 0)
         @expect(&t, not zultree2::send_to_agent{ &fs, &app, lang = get_lang{}, unit = 1, text = "go" })
         @expect(&t, app.agents.starts.len == 0 and zultree2::make_agent_spec{ app = &app, unit = 1, mcp_token = "" } == null)
+    }
+
+    // The details panel's fold: open for a unit with no agent; folded once its agent starts; the
+    // user's choice kept from then on, in the settings, and units gone left out.
+    #test
+    fn folds_the_details_once_and_keeps_them { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let dir = try make_dir{ &t, &fs, heap = &h, name = "agents_details" }
+        defer zultree2::remove_tree{ &fs, heap = &h, dir }
+        let mut app = try make_scene{ &fs, &mem, heap = &h, dir }
+        let lang = get_lang{}
+        @expect(&t, zultree2::is_details_open{ app, unit = 1 })
+        zultree2::start_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
+        @expect(&t, not zultree2::is_details_open{ app, unit = 1 })
+        zultree2::set_details_open{ &app, unit = 1, open = true }
+        @expect(&t, zultree2::is_details_open{ app, unit = 1 })
+        map::put{ m = &app.units.details, key = 99, value = false } iferr {}
+        try zultree2::prune_view{ panel = &app.units, store = app.store }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        defer json::free{ &writer }
+        try zultree2::write_settings(heap::Heap){ &writer, layout = app.layout, panel = app.units, changes_tree = true }
+        @expect(&t, contains{ text = json::view{ writer }, part = "\"unit_details\":{\"open\":[1],\"folded\":[]}" })
+        let mut back = zultree2::make_units_panel{ heap = &h }
+        _ = try zultree2::read_settings(heap::Heap){ text = json::view{ writer }, folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, details = &back.details, keep = keeps_all }
+        @expect(&t, map::get{ m = back.details, key = 1 } == true)
     }
 }

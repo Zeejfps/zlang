@@ -95,6 +95,9 @@ namespace zultree2 {
         hidden: list::List(u32, heap::Heap), hidden_seen: list::List(u32, heap::Heap), pending: list::List(usize, heap::Heap),
         folds: map::Map(u64, bool, heap::Heap),
         hide_units: map::Map(u64, bool, heap::Heap), hide_repos: map::Map(u64, bool, heap::Heap),
+        // Each unit tab's details panel as the user left it (unit_tab.ctx): true open, false
+        // folded; a unit with none follows the default (open until the unit has an agent).
+        details: map::Map(u64, bool, heap::Heap),
         filter: [256]u8 = [0; 256], filter_len: usize = 0,
         scroll: u64 = 0, focus: u64 = 0,
     }
@@ -111,7 +114,8 @@ namespace zultree2 {
             hidden = list::new(u32){ realloc = heap::alloc, heap }, hidden_seen = list::new(u32){ realloc = heap::alloc, heap },
             pending = list::new(usize){ realloc = heap::alloc, heap },
             folds = map::make(u64, bool){ realloc = heap::alloc, heap },
-            hide_units = map::make(u64, bool){ realloc = heap::alloc, heap }, hide_repos = map::make(u64, bool){ realloc = heap::alloc, heap }, ..
+            hide_units = map::make(u64, bool){ realloc = heap::alloc, heap }, hide_repos = map::make(u64, bool){ realloc = heap::alloc, heap },
+            details = map::make(u64, bool){ realloc = heap::alloc, heap }, ..
         }
     }
 

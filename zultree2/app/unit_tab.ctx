@@ -1,37 +1,38 @@
-// A unit's tab (zultree2/PLAN.md, milestone 1, step 5; milestone 3, step 2): its head, a column
-// READING_MOST wide at most in the middle of the tab, as zultree's transcript is; under it the
-// unit's agent's transcript filling the rest of the tab (transcript.ctx) and its composer at the
-// bottom (composer.ctx), or for a unit with no agent Start agent (start_agent.ctx). The head:
+// A unit's tab (zultree2/PLAN.md, milestone 1, step 5; milestone 3, step 2): at its top the unit
+// line, a column READING_MOST wide at most in the middle of the tab, and under it the details
+// panel where it is unfolded; then the unit's agent's transcript filling the rest of the tab
+// (transcript.ctx) and its composer at the bottom (composer.ctx), or for a unit with no agent Start
+// agent (start_agent.ctx).
 //
-//  - Its head: its mark (an open circle, or a tick when it is done), its title, bold a size up, and
-//    its state in a chip ("Open", or "Done" in the success colour); then Mark done (Mark open when
-//    it is done) and a menu behind "…": New child unit…, Rename…, Park, Delete….
-//  - A line of its repo and its base branch, muted, with a pencil that changes the base branch
-//    (a dialog, dialogs.ctx).
-//  - Its worktree: its branch, its slot of the pool ("pool/2") or "own worktree" (a legacy one),
-//    and its folder, with Open folder (the OS's file manager) and Open terminal (launch.ctx), two
-//    icons with their names in their tooltips, and Park (worktrees.ctx). A unit with none says
-//    "Parked" (its changes kept at its hidden ref, named) or "No worktree": an open one has Get
-//    worktree, Open folder and Open terminal (the last two ask to get one first, pool.ctx); a done
-//    one says that its branch stays.
-//  - Its description, a section that folds (open at first while the unit has no agent, folded
-//    once it has one; a click on its heading, or Enter and Space, opens and closes it): the
-//    multi-line editor, its text a `ui::TextEdit` on the app's heap (one
-//    for each unit whose tab is open, made from the store's text the first time the tab draws).
-//    The rule for saving: the description is written to the store when its editor loses the
-//    focus, and only when it was changed. Its tab hidden behind another or closed, and the app
-//    quitting, count as losing it (sweep_descriptions, save_descriptions).
-//  - Its children, a section that folds as the description does, each a row of its mark and
-//    title (and for a parent its own children done, "2/4"), which opens its tab; in its heading
-//    "N of M done", Hide done (the unit's switch, as in
-//    Units: its done children left out, but not one with an open unit under it) and New child
-//    unit…. The children it leaves out are one line after the rest, "2 done hidden", which turns
-//    the switch off.
+//  - The unit line, LINE_HIGH high, always shown: its mark (an open circle, a tick when done), a
+//    button that marks it done or open; its title, bold, cut with dots; then muted details: its
+//    repo · its branch ← its base · where its work is (its slot, "own worktree", "Parked" or "No
+//    worktree") · its children done of all (where it has some) · "source only" (where it is). The
+//    base opens the change-base dialog (dialogs.ctx); the slot shows the folder in its tooltip and
+//    opens a menu of Open folder, Open terminal and Park (Get worktree with none). Then its
+//    buttons: Split… (an icon, ask_split), Done or Reopen, "…" (its menu: New child unit…,
+//    Rename…, Start agent, Open folder, Open terminal, Park, Delete…) and the fold of the details
+//    panel. A narrow tab drops details from the right (as the last frame laid the line out) before
+//    the title is cut; the buttons never move or wrap.
+//  - The details panel, unfolded: the description's editor, its text a `ui::TextEdit` on the
+//    app's heap (one for each unit whose tab is open, made from the store's text the first time
+//    the tab draws), written to the store when its editor loses the focus, and only when it was
+//    changed (its tab hidden behind another or closed, and the app quitting, count as losing it:
+//    sweep_descriptions, save_descriptions); the children: "N of M done", Hide done (the unit's
+//    switch, as in Units: its done children left out, but not one with an open unit under it) and
+//    New child, then a chip each (its mark, its title; a click opens its tab, its menu Start
+//    agent, which also shows as an icon under the pointer, or its agent's state dot), those the
+//    switch leaves out one line after them, "2 done hidden", which turns the switch off; and the
+//    folder with Open folder, Open terminal and Park (Get worktree with none). The panel scrolls
+//    itself where it is taller than DETAILS_SHARE of the tab.
+//  - The panel's fold is the unit's, kept in settings.json (UnitsPanel's `details`): a unit the
+//    user never folded or unfolded has it open until it has an agent; starting its agent folds it
+//    once (start_unit_agent), and the user's choice holds from then on.
 //
 // Mark done and Mark open, and every change, set the repo's activity (actions.ctx). Mark done of a
 // unit with a worktree gives the worktree back first, in its dialog (worktrees.ctx).
 
-use std::{Fs, list}
+use std::{Fs, list, map}
 
 namespace zultree2 {
     // The widest the tab's column is, in logical units.
@@ -108,41 +109,35 @@ namespace zultree2 {
 
     // ---- the tab
 
-    // Whether a unit's description and children sections are open, as they were opened or folded
-    // (0: as the unit's state has them, above; 1 open; 2 folded).
-    struct UnitFolds { unit: u64, description: u8 = 0, children: u8 = 0 }
+    // The unit line's height, and the most of the tab the details panel takes before it scrolls.
+    const LINE_HIGH: f32 = 36.0
+    const DETAILS_SHARE: f32 = 0.45
 
-    fn find_unit_folds { mut app: App, unit: u64 } -> ?*mut UnitFolds from app {
-        for &f in list::items{ list = app.unit_folds } { if f.unit == unit { return &f } }
-        list::push{ list = &app.unit_folds, item = UnitFolds{ unit, .. } } iferr { return null }
-        let items = list::items{ list = app.unit_folds }
-        return &items[items.len - 1]
+    // Whether `unit`'s details panel is open: as the user left it, else open while the unit has no
+    // agent (the header).
+    fn is_details_open { app: App, unit: u64 } -> bool {
+        if let open = map::get{ m = app.units.details, key = unit } { return open }
+        return not has_agent{ app, unit }
     }
 
-    fn is_fold_open { fold: u8, agent: bool } -> bool { return if fold == 0 { not agent } else { fold == 1 } }
+    fn set_details_open { mut app: App, unit: u64, open: bool } {
+        map::put{ m = &app.units.details, key = unit, value = open } iferr {}
+        app.changes = app.changes + 1
+    }
 
     fn show_unit_tab { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
         let t = ui.theme
         let lang = ui.lang
         let found = store::find_unit{ store = app.store, unit }
-        let pane = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        let pane = ui::begin_column{ &ui, opts = ui::Opts{ id = "unit pane", box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
         let agent = has_agent{ app, unit }
         {
-            let outer = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_x = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = if agent { t.border_width } else { 0.0 }, .. }, .. } }
-            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, padding = ui::Insets{ left = 20.0, right = 20.0, top = 14.0, bottom = 10.0 }, gap = 8.0, .. }, .. } }
+            let outer = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_x = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+            let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::grow, max = READING_MOST, .. }, padding = ui::Insets{ left = 16.0, right = 12.0, top = 4.0, bottom = 4.0 }, gap = 4.0, .. }, .. } }
             if let u = found {
-                show_unit_head{ &ui, &fs, &app, u }
-                show_unit_facts{ &ui, &app, u }
-                show_unit_worktree{ &ui, &fs, &app, u }
-                let folds = find_unit_folds{ &app, unit }
-                let desc_open = if let f = folds { is_fold_open{ fold = f.description, agent } } else { true }
-                if add_fold_head{ &ui, name = "description fold", label = tr::unit_description{ lang }, open = desc_open } {
-                    if let f = folds { f.description = if desc_open { 2 } else { 1 } }
-                    app.changes = app.changes + 1
-                }
-                if desc_open { show_description{ &ui, &fs, &app, unit, lines = if agent { 3 } else { 4 } } }
-                let kids_open = if let f = find_unit_folds{ &app, unit } { is_fold_open{ fold = f.children, agent } } else { true }
-                show_unit_children{ &ui, &fs, &app, unit, open = kids_open }
+                let open = is_details_open{ app, unit }
+                show_unit_line{ &ui, &fs, &app, u, open }
+                if open { show_unit_details{ &ui, &fs, &app, u, agent } }
             } else {
                 ui::add_text{ &ui, text = tr::unit_gone{ lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
             }
@@ -164,155 +159,248 @@ namespace zultree2 {
         ui::end{ &ui, scope = pane }
     }
 
-    // A section's heading that folds it: a chevron and `label`, small and muted, and what follows
-    // in the row the caller adds (none here); a click, or Enter and Space, asks to open or close
-    // it. Whether it was asked.
-    fn add_fold_head { mut ui: ui::Ui, name: []u8, label: []u8, open: bool } -> bool {
+    // ---- the unit line
+
+    // A detail of the unit line (the header), in the order it shows.
+    enum Detail: u8 { repo, branch, base, slot, children, source }
+
+    // What the unit line's details say, each with what goes before it (" · ", " ← "; beside the
+    // base and the slot, which are padded buttons, without the space on that side).
+    struct DetailText { kind: Detail, sep: []u8, text: []u8 }
+
+    // The unit line (the header): its mark, its title, the details that fit, and its buttons.
+    fn show_unit_line { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, open: bool } {
         let t = ui.theme
+        let lang = ui.lang
+        let small = t.font_size * 0.85
+        let title = get_unit_title{ u, lang }
+        // The details, all that could show.
+        let mut all: [6]DetailText
+        let mut n: usize = 0
+        if let r = store::find_repo{ store = app.store, repo = u.repo } {
+            all[n] = DetailText{ kind = Detail::repo, sep = "", text = r.name }
+            n = n + 1
+        }
+        if u.branch.len > 0 {
+            all[n] = DetailText{ kind = Detail::branch, sep = if n > 0 { " · " } else { "" }, text = u.branch }
+            n = n + 1
+        }
+        all[n] = DetailText{ kind = Detail::base, sep = if u.branch.len > 0 { " ←" } else if n > 0 { " ·" } else { "" }, text = u.base_branch }
+        n = n + 1
+        all[n] = DetailText{ kind = Detail::slot, sep = "·", text = write_place{ &ui, app = &app, u } }
+        n = n + 1
+        let counts = store::count_children{ store = app.store, unit = u.id }
+        if counts.children > 0 {
+            ui::write_fmt{ &ui, text = @fmt("{}/{}", counts.done, counts.children) }
+            all[n] = DetailText{ kind = Detail::children, sep = "· ", text = ui::take_text{ &ui } }
+            n = n + 1
+        }
+        if u.source_only {
+            all[n] = DetailText{ kind = Detail::source, sep = if counts.children > 0 { " · " } else { "· " }, text = tr::unit_source_only_row{ lang } }
+            n = n + 1
+        }
+        // As many as fit beside the title's least, dropped from the right (as the last frame laid
+        // the line out; the buttons' width is theirs).
+        let scale = ui::get_scale{ ui }
+        let line_w = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "unit line" } } { @as(f32, r.w) / scale } else { 0.0 }
+        let buttons_w = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "line buttons" } } { @as(f32, r.w) / scale } else { 0.0 }
+        // The title whole (a bold face is a little wider than the text's measure), details dropped
+        // before it is cut; past TITLE_LEAST it is cut once no detail is left.
+        let title_w = measure_words{ &ui, text = title, size = t.font_size + 1.0 } * 1.08 + 4.0
+        let mut shown = n
+        if line_w > 0.0 {
+            // The mark and the line's four gaps; the base and the slot are buttons, padded.
+            let room = line_w - buttons_w - title_w - (t.font_size + 8.0) - 4.0 * 8.0
+            while shown > 0 {
+                let mut need: f32 = 0.0
+                for k in 0..shown {
+                    let pad: f32 = if all[k].kind == Detail::base or all[k].kind == Detail::slot { 8.0 } else { 2.0 }
+                    need = need + measure_words{ &ui, text = all[k].sep, size = small } + measure_words{ &ui, text = all[k].text, size = small } + pad
+                }
+                if need <= room { break }
+                shown = shown - 1
+            }
+        }
+        let row = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "unit line" }, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = LINE_HIGH }, gap = 8.0, align_y = ui::Align::center, .. } }
+        // The mark: Mark done, or Mark open.
+        {
+            let id = ui::make_id{ ui, name = "line mark" }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+            let side = t.font_size + 8.0
+            let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+                width = ui::fix{ size = side }, height = ui::fix{ size = side }, align_x = ui::Align::center, align_y = ui::Align::center,
+                fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = side * 0.5 }, ..
+            } }
+            if u.done {
+                ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size + 2.0, color = t.success }
+            } else {
+                ui::add_icon{ &ui, icon = ui::lucide::circle, size = t.font_size + 2.0, color = if it.hovered { t.success } else { t.text_muted } }
+            }
+            if it.focused { ui::add_focus_ring{ &ui, radius = side * 0.5 } }
+            ui::end{ &ui, scope = b }
+            let tip = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
+            ui::describe{ &ui, id, role = ui::Role::button, label = tip, value = 0.0, flags = 0 }
+            ui::add_tooltip{ &ui, anchor = id, text = tip }
+            if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { ask_set_done{ &fs, &app, lang, unit = u.id, done = not u.done } }
+        }
+        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
+        let title_id = ui::make_id{ ui, name = "line title" }
+        let title_box = ui::begin_element{ &ui, id = title_id, axis = ui::Axis::row, box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::fit, min = 24.0, .. }, align_y = ui::Align::center, gap = 0.0, .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = bold, size = t.font_size + 1.0, color = if u.done { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = title_box }
+        _ = ui::press{ &ui, id = title_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+        ui::add_tooltip{ &ui, anchor = title_id, text = title }
+        // The details that fit.
+        if shown > 0 {
+            let details = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = 0.0, align_y = ui::Align::center, .. }, .. } }
+            for k in 0..shown { add_detail{ &ui, &fs, &app, u, d = all[k] } }
+            ui::end{ &ui, scope = details }
+        }
+        ui::add_spacer{ &ui }
+        // The buttons: Split…, Done or Reopen, "…", and the fold.
+        {
+            let buttons = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "line buttons" }, axis = ui::Axis::row, box = ui::Box{ gap = 4.0, align_y = ui::Align::center, .. } }
+            if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "split", icon = ui::lucide::git_fork, tip = tr::unit_split_tip{ lang }, enabled = not u.done, .. } } { ask_split{ &fs, &app, lang, unit = u.id } }
+            let mark_label = if u.done { tr::unit_reopen{ lang } } else { tr::unit_done_button{ lang } }
+            if ui::add_button{ &ui, label = mark_label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, tip = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }, .. } } {
+                ask_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
+            }
+            let more_id = ui::make_id{ ui, name = "unit more" }
+            let more = ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "unit more", icon = ui::lucide::ellipsis, tip = tr::unit_more{ lang }, .. } }
+            let menu = ui::begin_button_menu{ &ui, id = "unit tab menu", anchor = more_id, open = more, opts = ui::Opts{ .. } }
+            if menu.open { add_unit_menu_items{ &ui, &fs, &app, u, marks = false } }
+            ui::end{ &ui, scope = menu }
+            if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "details fold", icon = if open { ui::lucide::chevron_up } else { ui::lucide::chevron_down }, tip = if open { tr::unit_details_fold{ lang } } else { tr::unit_details_unfold{ lang } }, .. } } {
+                set_details_open{ &app, unit = u.id, open = not open }
+            }
+            ui::end{ &ui, scope = buttons }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // Where `u`'s work is, in words: its slot ("pool/2"), "own worktree", "Parked" or "No
+    // worktree".
+    fn write_place { mut ui: ui::Ui, app: *App, u: store::Unit } -> []u8 {
+        let lang = ui.lang
+        if u.slot != 0 {
+            ui::write_fmt{ &ui, text = tr::unit_slot{ lang, n = @as(i64, u.slot), _ } }
+            return ui::take_text{ &ui }
+        }
+        if u.worktree.len > 0 { return tr::unit_legacy_worktree{ lang } }
+        if is_parked{ u } { return tr::unit_parked{ lang } }
+        return tr::unit_no_worktree{ lang }
+    }
+
+    // A detail of the unit line: its separator and its words, muted and small. The base opens the
+    // change-base dialog; the slot has the folder in its tooltip and a menu of Open folder, Open
+    // terminal and Park (Get worktree with none).
+    fn add_detail { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, d: DetailText } {
+        let t = ui.theme
+        let lang = ui.lang
+        let small = t.font_size * 0.85
+        if d.sep.len > 0 { ui::add_text{ &ui, text = d.sep, style = ui::TextStyle{ color = t.text_disabled, size = small, .. }, box = ui::Box{ .. } } }
+        if d.kind != Detail::base and d.kind != Detail::slot {
+            if d.kind != Detail::source {
+                ui::add_text{ &ui, text = d.text, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
+                return
+            }
+            let id = ui::make_id{ ui, name = "source only" }
+            let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = d.text, style = ui::TextStyle{ color = t.info, size = small, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = b }
+            _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
+            ui::add_tooltip{ &ui, anchor = id, text = tr::unit_source_only_tip{ lang } }
+            return
+        }
+        let name: []u8 = if d.kind == Detail::base { "line base" } else { "line slot" }
         let id = ui::make_id{ ui, name }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
         let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            padding = ui::Insets{ left = 2.0, right = 6.0, top = 2.0, bottom = 2.0 }, gap = 4.0, align_y = ui::Align::center, fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = t.radius }, ..
+            padding = ui::Insets{ left = 3.0, right = 3.0, top = 1.0, bottom = 1.0 }, fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = t.radius }, ..
         } }
-        add_chevron{ &ui, folded = not open }
-        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = d.text, style = ui::TextStyle{ color = if it.hovered { t.text } else { t.text_muted }, size = small, .. }, box = ui::Box{ .. } }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = b }
-        ui::describe{ &ui, id, role = ui::Role::tree_node, label, value = if open { 1.0 } else { 0.0 }, flags = if open { ui::NODE_OPEN } else { 0 } }
-        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
+        let clicked = it.clicked or (it.focused and ui::take_activation{ &ui, it })
+        if d.kind == Detail::base {
+            ui::add_tooltip{ &ui, anchor = id, text = tr::unit_edit_base{ lang } }
+            if clicked { open_base_branch{ &app, unit = u.id } }
+            return
+        }
+        let folder = get_unit_folder{ app = &app, u }
+        if folder.len > 0 {
+            ui::add_tooltip{ &ui, anchor = id, text = folder }
+        } else if is_parked{ u } {
+            let mut rb: [TITLE_MOST]u8
+            ui::write_fmt{ &ui, text = tr::unit_parked_at{ lang, ref = write_stash_ref{ branch = u.branch, into = rb[..] }, _ } }
+            ui::add_tooltip{ &ui, anchor = id, text = ui::take_text{ &ui } }
+        } else {
+            ui::add_tooltip{ &ui, anchor = id, text = d.text }
+        }
+        let menu = ui::begin_button_menu{ &ui, id = "slot menu", anchor = id, open = clicked, opts = ui::Opts{ .. } }
+        if menu.open { add_place_items{ &ui, &fs, &app, u } }
+        ui::end{ &ui, scope = menu }
     }
 
-    // A section's label: small and muted, with room above it.
+    // Open folder, Open terminal, and Park (Get worktree for a unit with none): a menu's items.
+    fn add_place_items { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit } {
+        let lang = ui.lang
+        if ui::add_menu_item{ &ui, label = tr::unit_open_folder{ lang }, opts = ui::Opts{ id = "open folder", icon = ui::lucide::folder_open, .. } } { ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::folder } }
+        if ui::add_menu_item{ &ui, label = tr::unit_open_terminal{ lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, .. } } { ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::terminal } }
+        if find_target{ u } != null {
+            if ui::add_menu_item{ &ui, label = tr::unit_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, .. } } { ask_park{ &fs, &app, lang, unit = u.id } }
+        } else if not u.done {
+            if ui::add_menu_item{ &ui, label = tr::unit_get_worktree{ lang }, opts = ui::Opts{ id = "get worktree", icon = ui::lucide::folder_down, .. } } { open_get_worktree{ &fs, &app, lang, unit = u.id, launch = LaunchKind::none } }
+        }
+    }
+
+    // ---- the details panel
+
+    // The details panel (the header): the description's editor, the children, and the folder with
+    // its buttons; it scrolls itself where it is taller than DETAILS_SHARE of the tab.
+    fn show_unit_details { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, agent: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let pane_h = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "unit pane" } } { @as(f32, r.h) / ui::get_scale{ ui } } else { 0.0 }
+        let most = if pane_h > 0.0 { @max(pane_h * DETAILS_SHARE, 120.0) } else { 360.0 }
+        let scroll = ui::begin_scroll{ &ui, id = "unit details", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, max = most, .. }, .. }, tab_stop = false, .. } }
+        let col = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 4.0, right = 4.0, bottom = 8.0, .. }, gap = 8.0, .. }, .. } }
+        add_section_label{ &ui, text = tr::unit_description{ lang } }
+        show_description{ &ui, &fs, &app, unit = u.id, lines = 3 }
+        show_unit_children{ &ui, &fs, &app, unit = u.id }
+        show_unit_folder{ &ui, &fs, &app, u }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = scroll }
+    }
+
+    // A section's label: small and muted.
     fn add_section_label { mut ui: ui::Ui, text: []u8 } {
         let t = ui.theme
-        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ padding = ui::Insets{ top = 8.0, .. }, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
     }
 
-    // The head (above): mark, title, state chip; Mark done or Mark open; the "…" menu.
-    fn show_unit_head { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit } {
-        let t = ui.theme
-        let lang = ui.lang
-        let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
-        if u.done {
-            ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size + 2.0, color = t.success }
-        } else {
-            ui::add_icon{ &ui, icon = ui::lucide::circle, size = t.font_size + 2.0, color = t.text_muted }
-        }
-        let bold = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }
-        ui::add_text{ &ui, text = get_unit_title{ u, lang }, style = ui::TextStyle{ font = bold, size = t.font_size + 2.0, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        add_state_chip{ &ui, done = u.done }
-        if u.source_only { add_source_chip{ &ui } }
-        // Split…: the agent asked to split the unit (ask_split), an icon whose tooltip says so.
-        if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "split", icon = ui::lucide::git_fork, tip = tr::unit_split_tip{ lang }, enabled = not u.done, .. } } { ask_split{ &fs, &app, lang, unit = u.id } }
-        let mark_label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
-        if ui::add_button{ &ui, label = mark_label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
-            ask_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
-        }
-        let more_id = ui::make_id{ ui, name = "unit more" }
-        let more = ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "unit more", icon = ui::lucide::ellipsis, tip = tr::unit_more{ lang }, .. } }
-        let menu = ui::begin_button_menu{ &ui, id = "unit tab menu", anchor = more_id, open = more, opts = ui::Opts{ .. } }
-        if menu.open { add_unit_menu_items{ &ui, &fs, &app, u, marks = false } }
-        ui::end{ &ui, scope = menu }
-        ui::end{ &ui, scope = head }
-    }
-
-    // A unit's menu (its row's context menu, and its tab's "…"): New child unit…, Rename…, Mark
-    // done or Mark open and, after a rule, Hide done children (`marks`: the row's menu; the tab
-    // has its own button and switch for them), Park (while it has a worktree), Delete….
-    fn add_unit_menu_items { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, marks: bool } {
-        let lang = ui.lang
-        if ui::add_menu_item{ &ui, label = tr::unit_menu_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = u.id } }
-        if ui::add_menu_item{ &ui, label = tr::unit_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_unit{ &app, unit = u.id } }
-        if not has_agent{ app, unit = u.id } and not u.done {
-            if ui::add_menu_item{ &ui, label = tr::unit_menu_start_agent{ lang }, opts = ui::Opts{ id = "start agent", icon = ui::lucide::bot, .. } } { start_default_agent{ &fs, &app, lang, unit = u.id } }
-        }
-        if marks {
-            let label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
-            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
-                ask_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
-            }
-            ui::add_menu_separator{ &ui }
-            let mut hiding = is_hiding_done{ panel = app.units, unit = u.id }
-            if ui::add_menu_check{ &ui, label = tr::unit_menu_hide_done{ lang }, value = &hiding, opts = ui::Opts{ id = "hide done children", .. } } {
-                set_hiding_done{ panel = &app.units, unit = u.id, on = hiding }
-                app.changes = app.changes + 1
-            }
-        }
-        ui::add_menu_separator{ &ui }
-        if ui::add_menu_item{ &ui, label = tr::unit_menu_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, enabled = find_target{ u } != null, .. } } { ask_park{ &fs, &app, lang, unit = u.id } }
-        if ui::add_menu_item{ &ui, label = tr::unit_menu_delete{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash_2, .. } } { open_delete_unit{ &app, unit = u.id } }
-    }
-
-    // The state chip: "Open", muted, or "Done" in the success colour, in a pill.
-    fn add_state_chip { mut ui: ui::Ui, done: bool } {
-        let t = ui.theme
-        let lang = ui.lang
-        let color = if done { t.success } else { t.text_muted }
-        let high = t.control_height - 6.0
-        let chip = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
-            height = ui::fix{ size = high }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, align_y = ui::Align::center,
-            border = ui::color_sides{ color = ui::mix_color{ a = color, b = t.background, amount = 0.5 } }, border_width = ui::inset{ by = t.border_width },
-            radius = ui::round{ radius = high * 0.5 }, ..
-        } }
-        ui::add_text{ &ui, text = if done { tr::unit_done{ lang } } else { tr::unit_open{ lang } }, style = ui::TextStyle{ color, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-        ui::end{ &ui, scope = chip }
-    }
-
-    // The repo and the base branch, muted, the pencil after the branch.
-    fn show_unit_facts { mut ui: ui::Ui, mut app: App, u: store::Unit } {
-        let t = ui.theme
-        let lang = ui.lang
-        let facts = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
-        let small = t.font_size - 1.0
-        if let r = store::find_repo{ store = app.store, repo = u.repo } {
-            ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = small, color = t.marks[2].color }
-            ui::add_text{ &ui, text = r.name, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ padding = ui::Insets{ right = 8.0, .. }, .. } }
-        }
-        ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.text_disabled }
-        ui::add_text{ &ui, text = u.base_branch, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-        let id = ui::make_id{ ui, name = "edit base" }
-        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
-        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::fix{ size = 22.0 }, height = ui::fix{ size = 22.0 }, align_x = ui::Align::center, align_y = ui::Align::center,
-            fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = t.radius }, ..
-        } }
-        ui::add_icon{ &ui, icon = ui::lucide::pencil, size = small - 1.0, color = if it.hovered { t.text } else { t.text_disabled } }
-        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
-        ui::end{ &ui, scope = b }
-        ui::describe{ &ui, id, role = ui::Role::button, label = "edit base", value = 0.0, flags = 0 }
-        ui::add_tooltip{ &ui, anchor = id, text = tr::unit_edit_base{ lang } }
-        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { open_base_branch{ &app, unit = u.id } }
-        ui::end{ &ui, scope = facts }
-    }
-
-    // The worktree's line (above): its branch, its slot or "own worktree", its folder (whole in its
-    // tooltip), Open folder, Open terminal and Park; or "Parked" or "No worktree", and for an open
-    // unit Get worktree, Open folder and Open terminal.
-    fn show_unit_worktree { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit } {
+    // The folder line: the unit's folder (whole in its tooltip), Open folder, Open terminal and
+    // Park; or "Parked" / "No worktree" and Get worktree for an open unit.
+    fn show_unit_folder { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit } {
         let t = ui.theme
         let lang = ui.lang
         let small = t.font_size - 1.0
-        // One height whether its buttons show or not.
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 6.0, align_y = ui::Align::center, .. }, .. } }
         let folder = get_unit_folder{ app = &app, u }
         if folder.len > 0 {
-            ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = small, color = t.accent }
-            ui::add_text{ &ui, text = u.branch, style = ui::TextStyle{ color = t.text, size = small, .. }, box = ui::Box{ padding = ui::Insets{ right = 4.0, .. }, .. } }
-            if u.slot != 0 { ui::write_fmt{ &ui, text = tr::unit_slot{ lang, n = @as(i64, u.slot), _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::unit_legacy_worktree{ lang }) } }
-            let place = ui::take_text{ &ui }
-            add_place_chip{ &ui, text = place }
             ui::add_icon{ &ui, icon = ui::lucide::folder, size = small, color = t.text_disabled }
             let path_id = ui::make_id{ ui, name = "worktree path" }
             let path = ui::begin_element{ &ui, id = path_id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
             ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = t.text_muted, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
             ui::end{ &ui, scope = path }
-            ui::describe{ &ui, id = path_id, role = ui::Role::label, label = folder, value = 0.0, flags = 0 }
+            _ = ui::press{ &ui, id = path_id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
             ui::add_tooltip{ &ui, anchor = path_id, text = folder }
             add_open_buttons{ &ui, &fs, &app, u }
-            if ui::add_button{ &ui, label = tr::unit_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, tip = tr::unit_park_tip{ lang }, .. } } {
-                ask_park{ &fs, &app, lang, unit = u.id }
-            }
+            if ui::add_button{ &ui, label = tr::unit_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, tip = tr::unit_park_tip{ lang }, .. } } { ask_park{ &fs, &app, lang, unit = u.id } }
         } else {
+            // "Parked" and where its changes are kept, "No worktree" and the branch a done unit
+            // keeps.
             let parked = is_parked{ u }
             ui::add_icon{ &ui, icon = if parked { ui::lucide::archive } else { ui::lucide::folder_x }, size = small, color = t.text_disabled }
             ui::add_text{ &ui, text = if parked { tr::unit_parked{ lang } } else { tr::unit_no_worktree{ lang } }, style = ui::TextStyle{ color = t.text_muted, size = small, .. }, box = ui::Box{ .. } }
@@ -335,13 +423,170 @@ namespace zultree2 {
                 ui::add_tooltip{ &ui, anchor = said_id, text = tip }
             }
             if not u.done {
-                if ui::add_button{ &ui, label = tr::unit_get_worktree{ lang }, opts = ui::Opts{ id = "get worktree", icon = ui::lucide::folder_down, .. } } {
-                    open_get_worktree{ &fs, &app, lang, unit = u.id, launch = LaunchKind::none }
-                }
+                if ui::add_button{ &ui, label = tr::unit_get_worktree{ lang }, opts = ui::Opts{ id = "get worktree", icon = ui::lucide::folder_down, .. } } { open_get_worktree{ &fs, &app, lang, unit = u.id, launch = LaunchKind::none } }
                 add_open_buttons{ &ui, &fs, &app, u }
             }
         }
         ui::end{ &ui, scope = row }
+    }
+
+    // The children: "N of M done", Hide done and New child unit… in their heading; then a chip
+    // each but those the switch leaves out, as many on a line as the panel holds, then the line
+    // of those left out.
+    fn show_unit_children { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let u = store::find_unit{ store = app.store, unit } ifnull { return }
+        let counts = store::count_children{ store = app.store, unit }
+        {
+            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
+            ui::add_text{ &ui, text = tr::unit_children{ lang }, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            if counts.children > 0 {
+                ui::write_fmt{ &ui, text = tr::unit_children_count{ lang, done = @as(i64, counts.done), count = @as(i64, counts.children), _ } }
+                let said = ui::take_text{ &ui }
+                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = if counts.done == counts.children { t.success } else { t.text_disabled }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
+            }
+            ui::add_spacer{ &ui }
+            if counts.children > 0 {
+                let mut hiding = is_hiding_done{ panel = app.units, unit }
+                if ui::add_checkbox{ &ui, label = tr::unit_hide_done{ lang }, value = &hiding, opts = ui::Opts{ id = "hide done", tip = tr::unit_hide_done_tip{ lang }, .. } } {
+                    set_hiding_done{ panel = &app.units, unit, on = hiding }
+                    app.changes = app.changes + 1
+                }
+            }
+            if ui::add_button{ &ui, label = tr::unit_new_child_short{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, tip = tr::unit_new_child{ lang }, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = unit } }
+            ui::end{ &ui, scope = head }
+        }
+        if counts.children == 0 {
+            ui::add_text{ &ui, text = tr::unit_no_children{ lang }, style = ui::TextStyle{ color = t.text_disabled, size = t.font_size * 0.9, .. }, box = ui::Box{ .. } }
+            return
+        }
+        let mut kids = list::new(u64){ realloc = std::heap::alloc, heap = app.heap }
+        defer list::free{ list = &kids }
+        store::list_children{ store = app.store, repo = u.repo, parent = unit, into = &kids } iferr { return }
+        let hides = is_hiding_done{ panel = app.units, unit }
+        let mut left_out: u32 = 0
+        let mut shown = list::new(u64){ realloc = std::heap::alloc, heap = app.heap }
+        defer list::free{ list = &shown }
+        for k in list::items{ list = kids } {
+            if hides and is_left_out{ store = app.store, unit = k } {
+                left_out = left_out + 1
+                continue
+            }
+            list::push{ list = &shown, item = k } iferr {}
+        }
+        // As many chips on a line as the panel held in the last frame.
+        let room = if let r = ui::get_rect{ ui, id = ui::make_id{ ui, name = "unit details" } } { @as(f32, r.w) / ui::get_scale{ ui } - 16.0 } else { READING_MOST }
+        let mut i: usize = 0
+        let items = list::items{ list = shown }
+        while i < items.len {
+            let line = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 6.0, .. }, .. } }
+            let mut used: f32 = 0.0
+            let mut first = true
+            while i < items.len {
+                let w = measure_child_chip{ &ui, &app, unit = items[i] }
+                if not first and used + w > room { break }
+                show_child_chip{ &ui, &fs, &app, unit = items[i] }
+                used = used + w + 6.0
+                first = false
+                i = i + 1
+            }
+            ui::end{ &ui, scope = line }
+        }
+        if left_out > 0 { show_children_hidden{ &ui, &app, unit, count = left_out } }
+    }
+
+    // A child chip's width: its mark, its title (at most CHIP_TITLE_MOST), its agent's room.
+    const CHIP_TITLE_MOST: f32 = 220.0
+
+    fn measure_child_chip { mut ui: ui::Ui, app: *App, unit: u64 } -> f32 {
+        let t = ui.theme
+        let c = store::find_unit{ store = app.store, unit } ifnull { return 0.0 }
+        let title = get_unit_title{ u = c, lang = ui.lang }
+        return 10.0 + t.font_size + 6.0 + @min(measure_words{ &ui, text = title, size = t.font_size * 0.9 }, CHIP_TITLE_MOST) + 6.0 + 20.0 + 10.0
+    }
+
+    // A child as a chip: its mark (a tick when done), its title, and its agent's state dot, or
+    // Start agent (an icon that shows under the pointer, its room kept; its menu has it too); a
+    // click opens its tab, a right click its menu.
+    fn show_child_chip { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let c = store::find_unit{ store = app.store, unit } ifnull { return }
+        let title = get_unit_title{ u = c, lang }
+        let scope = ui::push_key{ &ui, key = unit }
+        let id = ui::make_id{ ui, name = "child" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            height = ui::fix{ size = t.control_height - 2.0 }, padding = ui::Insets{ left = 10.0, right = 6.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill = if it.hovered { ui::get_control_hovered{ theme = t } } else { t.field }, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width },
+            radius = ui::round{ radius = (t.control_height - 2.0) * 0.5 }, ..
+        } }
+        if c.done {
+            ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size, color = t.success }
+        } else {
+            ui::add_icon{ &ui, icon = ui::lucide::circle, size = t.font_size, color = t.text_muted }
+        }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = if c.done { t.text_muted } else { t.text }, size = t.font_size * 0.9, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::Size{ max = CHIP_TITLE_MOST, .. }, .. } }
+        let mut started = false
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 20.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        if has_agent{ app, unit } {
+            if let dot = get_state_color{ theme = t, state = get_agent_state{ app, unit } } { add_dot{ &ui, color = dot } }
+        } else if not c.done {
+            let near = it.hovered or ui::is_pointer_over{ ui, id = ui::make_id{ ui, name = "start child agent" } } or ui::is_focused{ ui, id = ui::make_id{ ui, name = "start child agent" } }
+            let veil = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ opacity = if near { 1.0 } else { 0.0 }, .. } }
+            started = add_small_icon_button{ &ui, name = "start child agent", icon = ui::lucide::bot, tip = tr::unit_start_agent_tip{ lang } }
+            ui::end{ &ui, scope = veil }
+        }
+        ui::end{ &ui, scope = slot }
+        if it.focused { ui::add_focus_ring{ &ui, radius = (t.control_height - 2.0) * 0.5 } }
+        ui::end{ &ui, scope = chip }
+        ui::describe{ &ui, id, role = ui::Role::button, label = title, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = title }
+        let menu = ui::begin_context_menu{ &ui, id = "child menu", target = id, opts = ui::Opts{ .. } }
+        if menu.open {
+            if ui::add_menu_item{ &ui, label = tr::unit_open_tab{ lang }, opts = ui::Opts{ id = "open", icon = ui::lucide::arrow_up_right, .. } } { show_unit{ &app, unit } }
+            if not has_agent{ app, unit } and not c.done {
+                if ui::add_menu_item{ &ui, label = tr::unit_menu_start_agent{ lang }, opts = ui::Opts{ id = "start agent", icon = ui::lucide::bot, .. } } { started = true }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+        ui::end{ &ui, scope }
+        if started {
+            start_default_agent{ &fs, &app, lang, unit }
+        } else if it.clicked or (it.focused and ui::take_activation{ &ui, it }) {
+            show_unit{ &app, unit }
+        }
+    }
+
+    // A unit's menu (its row's context menu, and its tab's "…"): New child unit…, Rename…, Start
+    // agent (with none), Mark done or Mark open and, after a rule, Hide done children (`marks`: the
+    // row's menu; the tab has its own button and switch for them), Open folder, Open terminal,
+    // Park (while it has a worktree), Delete….
+    fn add_unit_menu_items { mut ui: ui::Ui, mut fs: Fs, mut app: App, u: store::Unit, marks: bool } {
+        let lang = ui.lang
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = u.id } }
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil, .. } } { open_rename_unit{ &app, unit = u.id } }
+        if not has_agent{ app, unit = u.id } and not u.done {
+            if ui::add_menu_item{ &ui, label = tr::unit_menu_start_agent{ lang }, opts = ui::Opts{ id = "start agent", icon = ui::lucide::bot, .. } } { start_default_agent{ &fs, &app, lang, unit = u.id } }
+        }
+        if marks {
+            let label = if u.done { tr::unit_mark_open{ lang } } else { tr::unit_mark_done{ lang } }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "mark", icon = if u.done { ui::lucide::rotate_ccw } else { ui::lucide::check }, .. } } {
+                ask_set_done{ &fs, &app, lang, unit = u.id, done = not u.done }
+            }
+            ui::add_menu_separator{ &ui }
+            let mut hiding = is_hiding_done{ panel = app.units, unit = u.id }
+            if ui::add_menu_check{ &ui, label = tr::unit_menu_hide_done{ lang }, value = &hiding, opts = ui::Opts{ id = "hide done children", .. } } {
+                set_hiding_done{ panel = &app.units, unit = u.id, on = hiding }
+                app.changes = app.changes + 1
+            }
+        }
+        ui::add_menu_separator{ &ui }
+        if ui::add_menu_item{ &ui, label = tr::unit_open_folder{ lang }, opts = ui::Opts{ id = "open folder", icon = ui::lucide::folder_open, .. } } { ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::folder } }
+        if ui::add_menu_item{ &ui, label = tr::unit_open_terminal{ lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, .. } } { ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::terminal } }
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_park{ lang }, opts = ui::Opts{ id = "park", icon = ui::lucide::archive, enabled = find_target{ u } != null, .. } } { ask_park{ &fs, &app, lang, unit = u.id } }
+        if ui::add_menu_item{ &ui, label = tr::unit_menu_delete{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash_2, .. } } { open_delete_unit{ &app, unit = u.id } }
     }
 
     // Open folder and Open terminal of `u`, icons with their names in their tooltips (pool.ctx's
@@ -354,82 +599,6 @@ namespace zultree2 {
         if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, tip = tr::unit_open_terminal{ lang }, .. } } {
             ask_open{ &fs, &app, lang, unit = u.id, kind = LaunchKind::terminal }
         }
-    }
-
-    // A small muted pill of `text`: where a unit's work is ("pool/2").
-    fn add_place_chip { mut ui: ui::Ui, text: []u8 } {
-        let t = ui.theme
-        let high = t.control_height - 10.0
-        let chip = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
-            height = ui::fix{ size = high }, padding = ui::Insets{ left = 7.0, right = 7.0, .. }, align_y = ui::Align::center,
-            fill = t.field, radius = ui::round{ radius = high * 0.5 }, ..
-        } }
-        ui::add_text{ &ui, text, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.8, .. }, box = ui::Box{ .. } }
-        ui::end{ &ui, scope = chip }
-    }
-
-    // The description's editor; written when it loses the focus (above).
-    fn show_description { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64, lines: u32 } {
-        let lang = ui.lang
-        let at = find_desc_edit{ &app, unit } ifnull { return }
-        let e = list::at{ list = app.edits, i = at }
-        let r = ui::add_text_editor{ &ui, label = "description", edit = &e.edit, rules = ui::EditorRules{ hint = tr::unit_description_hint{ lang }, min_lines = lines, max_lines = lines * 3, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
-        e.drawn = true
-        if r.changed { e.dirty = true }
-        let lost = e.focused and not r.focused
-        e.focused = r.focused
-        if lost { _ = save_description{ &fs, &app, lang, at } }
-    }
-
-    // The children: their count done, Hide done, New child unit…, and a row each but those the
-    // switch leaves out, then the line of those.
-    fn show_unit_children { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64, open: bool } {
-        let t = ui.theme
-        let lang = ui.lang
-        let u = store::find_unit{ store = app.store, unit } ifnull { return }
-        let counts = store::count_children{ store = app.store, unit }
-        {
-            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. }, .. } }
-            if add_fold_head{ &ui, name = "children fold", label = tr::unit_children{ lang }, open } {
-                if let f = find_unit_folds{ &app, unit } { f.children = if open { 2 } else { 1 } }
-                app.changes = app.changes + 1
-            }
-            if counts.children > 0 {
-                ui::write_fmt{ &ui, text = tr::unit_children_count{ lang, done = @as(i64, counts.done), count = @as(i64, counts.children), _ } }
-                let said = ui::take_text{ &ui }
-                ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = if counts.done == counts.children { t.success } else { t.text_disabled }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-            }
-            ui::add_spacer{ &ui }
-            let mut hiding = is_hiding_done{ panel = app.units, unit }
-            if ui::add_checkbox{ &ui, label = tr::unit_hide_done{ lang }, value = &hiding, opts = ui::Opts{ id = "hide done", tip = tr::unit_hide_done_tip{ lang }, .. } } {
-                set_hiding_done{ panel = &app.units, unit, on = hiding }
-                app.changes = app.changes + 1
-            }
-            if ui::add_button{ &ui, label = tr::unit_new_child{ lang }, opts = ui::Opts{ id = "new child", icon = ui::lucide::plus, .. } } { open_new_unit{ &fs, &app, lang, repo = u.repo, parent = unit } }
-            ui::end{ &ui, scope = head }
-        }
-        if not open { return }
-        if counts.children == 0 {
-            ui::add_text{ &ui, text = tr::unit_no_children{ lang }, style = ui::TextStyle{ color = t.text_disabled, .. }, box = ui::Box{ .. } }
-            return
-        }
-        let mut kids = list::new(u64){ realloc = std::heap::alloc, heap = app.heap }
-        defer list::free{ list = &kids }
-        store::list_children{ store = app.store, repo = u.repo, parent = unit, into = &kids } iferr { return }
-        let rows = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
-            width = ui::GROW, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius * 1.5 }, padding = ui::inset{ by = 4.0 }, ..
-        } }
-        let hides = is_hiding_done{ panel = app.units, unit }
-        let mut left_out: u32 = 0
-        for k in list::items{ list = kids } {
-            if hides and is_left_out{ store = app.store, unit = k } {
-                left_out = left_out + 1
-                continue
-            }
-            show_child_row{ &ui, &fs, &app, unit = k }
-        }
-        if left_out > 0 { show_children_hidden{ &ui, &app, unit, count = left_out } }
-        ui::end{ &ui, scope = rows }
     }
 
     // Whether a switch on leaves child `unit` out: it is done and no unit under it is open.
@@ -464,69 +633,17 @@ namespace zultree2 {
         }
     }
 
-    // A child's row: its mark, its title, and for a parent its children done; a click opens it.
-    fn show_child_row { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64 } {
-        let t = ui.theme
+    // The description's editor; written when it loses the focus (above).
+    fn show_description { mut ui: ui::Ui, mut fs: Fs, mut app: App, unit: u64, lines: u32 } {
         let lang = ui.lang
-        let c = store::find_unit{ store = app.store, unit } ifnull { return }
-        let title = get_unit_title{ u = c, lang }
-        ui::write_fmt{ &ui, text = @fmt("child {}", unit) }
-        let name = ui::take_text{ &ui }
-        let id = ui::make_id{ ui, name }
-        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
-        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 8.0, right = 10.0, .. }, gap = 8.0, align_y = ui::Align::center,
-            fill = get_row_fill{ theme = t, it }, radius = ui::round{ radius = t.radius }, ..
-        } }
-        if c.done {
-            ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size, color = t.success }
-        } else {
-            ui::add_icon{ &ui, icon = ui::lucide::circle, size = t.font_size, color = t.text_muted }
-        }
-        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = if c.done { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        let counts = store::count_children{ store = app.store, unit }
-        if counts.children > 0 {
-            ui::write_fmt{ &ui, text = tr::unit_children_done{ lang, done = @as(i64, counts.done), count = @as(i64, counts.children), _ } }
-            let said = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = said, style = ui::TextStyle{ color = if counts.done == counts.children { t.success } else { t.text_muted }, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-        }
-        // A child with no agent: Start agent, an icon (its defaults, start_default_agent); with
-        // one, the dot of its state.
-        let mut started = false
-        if has_agent{ app, unit } {
-            if let dot = get_state_color{ theme = t, state = get_agent_state{ app, unit } } { add_dot{ &ui, color = dot } }
-        } else if not c.done {
-            let scope = ui::push_key{ &ui, key = unit }
-            started = add_small_icon_button{ &ui, name = "start child agent", icon = ui::lucide::bot, tip = tr::unit_start_agent_tip{ lang } }
-            ui::end{ &ui, scope }
-        }
-        ui::add_icon{ &ui, icon = ui::lucide::chevron_right, size = 12.0, color = t.text_disabled }
-        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
-        ui::end{ &ui, scope = row }
-        ui::describe{ &ui, id, role = ui::Role::button, label = title, value = 0.0, flags = 0 }
-        if started {
-            start_default_agent{ &fs, &app, lang, unit }
-        } else if it.clicked or (it.focused and ui::take_activation{ &ui, it }) {
-            show_unit{ &app, unit }
-        }
+        let at = find_desc_edit{ &app, unit } ifnull { return }
+        let e = list::at{ list = app.edits, i = at }
+        let r = ui::add_text_editor{ &ui, label = "description", edit = &e.edit, rules = ui::EditorRules{ hint = tr::unit_description_hint{ lang }, min_lines = lines, max_lines = lines * 3, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, .. }, .. } }
+        e.drawn = true
+        if r.changed { e.dirty = true }
+        let lost = e.focused and not r.focused
+        e.focused = r.focused
+        if lost { _ = save_description{ &fs, &app, lang, at } }
     }
 
-    // A unit that is a source only (its branch split into its children's, unit_split_branch): a
-    // chip of the info colour, which says so in its tooltip.
-    fn add_source_chip { mut ui: ui::Ui } {
-        let t = ui.theme
-        let lang = ui.lang
-        let high = t.control_height - 6.0
-        let id = ui::make_id{ ui, name = "source only" }
-        let chip = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
-            height = ui::fix{ size = high }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 4.0, align_y = ui::Align::center,
-            border = ui::color_sides{ color = ui::mix_color{ a = t.info, b = t.background, amount = 0.5 } }, border_width = ui::inset{ by = t.border_width },
-            radius = ui::round{ radius = high * 0.5 }, ..
-        } }
-        ui::add_icon{ &ui, icon = ui::lucide::git_fork, size = t.font_size * 0.8, color = t.info }
-        ui::add_text{ &ui, text = tr::unit_source_only{ lang }, style = ui::TextStyle{ color = t.info, size = t.font_size * 0.85, .. }, box = ui::Box{ .. } }
-        ui::end{ &ui, scope = chip }
-        _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, tab_stop = false, .. } }
-        ui::add_tooltip{ &ui, anchor = id, text = tr::unit_source_only_tip{ lang } }
-    }
 }

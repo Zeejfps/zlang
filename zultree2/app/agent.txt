@@ -25,8 +25,11 @@
 #   ui/out/zultree2-m3-steps.png     the same, the second turn's steps opened
 #   ui/out/zultree2-m3-start.png     Gift cards' tab: Start agent
 #   ui/out/zultree2-m4-repo-settings.png   shop's Repo settings: its done rule (milestone 4)
-#   ui/out/zultree2-m5-split.png     "Search: typo tolerance", a source only: its children split off
-#                                    (milestone 5), the Split… button
+#   ui/out/zultree2-tab-folded.png   "Search: typo tolerance": its unit line, its details folded
+#   ui/out/zultree2-m5-split.png     the same unfolded: a source only, its children split off
+#                                    (milestone 5) as chips, its folder
+#   ui/out/zultree2-tab-narrow.png   the same in a narrow window: the unit line's details dropped
+#   ui/out/zultree2-tab-wide.png     the same in a wide window, folded: every detail on the line
 
 frames 6
 click "Checkout: retry failed payments"
@@ -67,14 +70,31 @@ move 0 0
 frames 2
 shot ui/out/zultree2-m4-repo-settings.png
 
-# Search's tab, a source only: its two children made by unit_split_branch, its Children
-# unfolded, each child's Start agent (the one done has none).
+# Search's tab, a source only, its agent's: its details folded, the unit line alone; then
+# unfolded by its fold button: the description, its two children made by unit_split_branch as
+# chips (the one done has no Start agent), its folder; then a narrow window: details dropped;
+# then a wide one, folded again: every detail shows.
 key escape
 frames 2
 click "Search: typo tolerance"
 frames 6
-click "Children"
+move 0 0
+frames 2
+shot ui/out/zultree2-tab-folded.png
+click "details fold"
 frames 6
 move 0 0
 frames 2
 shot ui/out/zultree2-m5-split.png
+resize 1100 900
+frames 8
+move 0 0
+frames 2
+shot ui/out/zultree2-tab-narrow.png
+resize 2200 900
+frames 8
+click "details fold"
+frames 8
+move 0 0
+frames 2
+shot ui/out/zultree2-tab-wide.png

@@ -349,6 +349,8 @@ namespace zultree2 {
         }
         add_log_event{ &fs, &app, unit, time = app.now * 1000, event = agents::Event::mode{ mode } }
         app.changes = app.changes + 1
+        // Its tab's details fold, once (unit_tab.ctx): the transcript gets the room.
+        set_details_open{ &app, unit, open = false }
         if get_unit_folder{ app = &app, u }.len == 0 and not u.done { open_get_worktree{ &fs, &app, lang, unit, launch = LaunchKind::agent } }
     }
 

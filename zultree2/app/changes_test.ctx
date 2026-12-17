@@ -418,11 +418,11 @@ namespace changes_tests {
         defer json::free{ &writer }
         try zultree2::write_settings(heap::Heap){ &writer, layout, panel, changes_tree = false }
         let mut back = zultree2::make_units_panel{ heap = &h }
-        let got = try zultree2::read_settings(heap::Heap){ text = json::view{ writer }, folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, keep = keeps_all }
+        let got = try zultree2::read_settings(heap::Heap){ text = json::view{ writer }, folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, details = &back.details, keep = keeps_all }
         @expect(&t, not got.changes_tree)
-        let none = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1}", folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, keep = keeps_all }
+        let none = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1}", folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, details = &back.details, keep = keeps_all }
         @expect(&t, none.changes_tree)
-        let odd = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1,\"changes_view\":\"grid\"}", folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, keep = keeps_all }
+        let odd = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1,\"changes_view\":\"grid\"}", folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, details = &back.details, keep = keeps_all }
         @expect(&t, odd.changes_tree)
         @expect(&t, map::len{ m = back.folds } == 0)
     }

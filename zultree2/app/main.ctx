@@ -144,7 +144,7 @@ fn main {
     // The settings: the layout with its unit tabs (those of units gone dropped), the folds, the
     // switches that hide done units. A later version's are used for nothing and never written over.
     let mut frozen = false
-    match zultree2::load_settings{ &fs, heap = &h, dir = folder, folds = &app.units.folds, hide_units = &app.units.hide_units, hide_repos = &app.units.hide_repos, keep = zultree2::keeps_tab{ store = app.store, _ } } {
+    match zultree2::load_settings{ &fs, heap = &h, dir = folder, folds = &app.units.folds, hide_units = &app.units.hide_units, hide_repos = &app.units.hide_repos, details = &app.units.details, keep = zultree2::keeps_tab{ store = app.store, _ } } {
         read{ settings } => {
             app.layout = settings.layout
             app.changes_tab.as_tree = settings.changes_tree

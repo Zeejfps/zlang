@@ -62,14 +62,14 @@ down
 up
 frames 4
 # The editor's middle (a click by its name lands on its text, which is no node of its own).
-move 892 233
+move 630 175
 down
 up
 frames 2
 key end ctrl
 type " Borrow regions came out of the loan checker."
 frames 2
-move 900 760
+move 630 760
 down
 up
 frames 4

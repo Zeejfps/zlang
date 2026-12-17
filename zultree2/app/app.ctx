@@ -62,7 +62,6 @@ namespace zultree2 {
         // Repo settings' done rule being edited.
         rule_edit: ui::TextEdit,
         start: StartFields = StartFields{ .. },
-        unit_folds: list::List(UnitFolds, heap::Heap),
         changes: u64 = 0,
         quit: bool = false,
     }
@@ -70,7 +69,7 @@ namespace zultree2 {
     fn make_app { heap: *mut heap::Heap, store: store::Store } -> App {
         return App{ heap, store, layout = make_default_layout{}, units = make_units_panel{ heap }, edits = list::new(DescEdit){ realloc = heap::alloc, heap },
             names = list::new(u8){ realloc = heap::alloc, heap }, targets = list::new(Target){ realloc = heap::alloc, heap }, changes_tab = make_changes_tab{ heap }, agents = make_agents_state{ heap },
-            views = list::new(TranscriptView){ realloc = heap::alloc, heap }, drafts = list::new(Draft){ realloc = heap::alloc, heap }, opened = list::new(u8){ realloc = heap::alloc, heap }, rule_edit = ui::make_text_edit{ heap }, unit_folds = list::new(UnitFolds){ realloc = heap::alloc, heap }, .. }
+            views = list::new(TranscriptView){ realloc = heap::alloc, heap }, drafts = list::new(Draft){ realloc = heap::alloc, heap }, opened = list::new(u8){ realloc = heap::alloc, heap }, rule_edit = ui::make_text_edit{ heap }, .. }
     }
 
     // What a window's frame may change that the other windows draw again for, as it was before it.

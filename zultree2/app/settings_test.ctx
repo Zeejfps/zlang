@@ -41,7 +41,7 @@ namespace settings_tests {
         try zultree2::write_settings(heap::Heap){ &writer, layout, panel, changes_tree = true }
 
         let mut back = zultree2::make_units_panel{ heap = &h }
-        let got = try zultree2::read_settings(heap::Heap){ text = json::view{ writer }, folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, keep = zultree2::keeps_tab{ store = s, _ } }
+        let got = try zultree2::read_settings(heap::Heap){ text = json::view{ writer }, folds = &back.folds, hide_units = &back.hide_units, hide_repos = &back.hide_repos, details = &back.details, keep = zultree2::keeps_tab{ store = s, _ } }
         @expect(&t, map::len{ m = back.hide_units } == 2 and map::len{ m = back.hide_repos } == 1)
         @expect(&t, zultree2::is_hiding_done{ panel = back, unit = 4 } and zultree2::is_hiding_done{ panel = back, unit = 9 })
         @expect(&t, zultree2::is_hiding_repo_done{ panel = back, repo = 2 } and not zultree2::is_hiding_repo_done{ panel = back, repo = 1 })
@@ -124,16 +124,16 @@ namespace settings_tests {
         defer store::free{ store = &s }
         let mut panel = zultree2::make_units_panel{ heap = &h }
         let keep = zultree2::keeps_tab{ store = s, _ }
-        @expect(&t, zultree2::read_settings(heap::Heap){ text = "not json", folds = &panel.folds, hide_units = &panel.hide_units, hide_repos = &panel.hide_repos, keep } is err)
-        let newer = zultree2::read_settings(heap::Heap){ text = "{\"version\":2,\"show_done\":true}", folds = &panel.folds, hide_units = &panel.hide_units, hide_repos = &panel.hide_repos, keep }
+        @expect(&t, zultree2::read_settings(heap::Heap){ text = "not json", folds = &panel.folds, hide_units = &panel.hide_units, hide_repos = &panel.hide_repos, details = &panel.details, keep } is err)
+        let newer = zultree2::read_settings(heap::Heap){ text = "{\"version\":2,\"show_done\":true}", folds = &panel.folds, hide_units = &panel.hide_units, hide_repos = &panel.hide_repos, details = &panel.details, keep }
         @expect(&t, newer is zultree2::newer_settings)
-        let got = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1,\"layout\":{\"version\":99},\"show_done\":true,\"unknown\":[1,2],\"folds\":[{\"key\":5,\"folded\":false},{\"folded\":true}]}", folds = &panel.folds, hide_units = &panel.hide_units, hide_repos = &panel.hide_repos, keep }
+        let got = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1,\"layout\":{\"version\":99},\"show_done\":true,\"unknown\":[1,2],\"folds\":[{\"key\":5,\"folded\":false},{\"folded\":true}]}", folds = &panel.folds, hide_units = &panel.hide_units, hide_repos = &panel.hide_repos, details = &panel.details, keep }
         @expect(&t, got.layout == zultree2::make_default_layout{})
         @expect(&t, map::len{ m = panel.folds } == 1)
         @expect(&t, map::get{ m = panel.folds, key = 5 } == false)
         @expect(&t, map::len{ m = panel.hide_units } == 0 and map::len{ m = panel.hide_repos } == 0)
         // Ids that are no numbers, and a side it does not know, are left out.
-        _ = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1,\"hide_done\":{\"units\":[4,\"x\",{\"a\":1},-2,6],\"repos\":[1],\"other\":[3]}}", folds = &panel.folds, hide_units = &panel.hide_units, hide_repos = &panel.hide_repos, keep }
+        _ = try zultree2::read_settings(heap::Heap){ text = "{\"version\":1,\"hide_done\":{\"units\":[4,\"x\",{\"a\":1},-2,6],\"repos\":[1],\"other\":[3]}}", folds = &panel.folds, hide_units = &panel.hide_units, hide_repos = &panel.hide_repos, details = &panel.details, keep }
         @expect(&t, map::len{ m = panel.hide_units } == 2 and zultree2::is_hiding_done{ panel, unit = 4 } and zultree2::is_hiding_done{ panel, unit = 6 })
         @expect(&t, map::len{ m = panel.hide_repos } == 1 and zultree2::is_hiding_repo_done{ panel, repo = 1 })
     }

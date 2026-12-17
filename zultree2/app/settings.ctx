@@ -6,13 +6,16 @@
 // the old.
 //
 //   {"version":1,"layout":DOCK,"folds":[{"key":KEY,"folded":true}],
-//    "hide_done":{"units":[4,9],"repos":[2]},"changes_view":"tree"}
+//    "hide_done":{"units":[4,9],"repos":[2]},"changes_view":"tree",
+//    "unit_details":{"open":[3],"folded":[4,9]}}
 //
 // A DOCK is `ui::write_dock`'s, unit tabs and all. A fold is a row's key in Units (units.ctx,
 // make_row_key) and whether it is folded there. `hide_done` holds the ids of the units whose Hide
 // done children is on, and of the repos whose switch for their units at the top is. The folds and
 // switches of rows that are no longer (a repo removed, a unit deleted) are left out when it is
-// written. `changes_view` is "tree" or "list"; a file without it shows the tree.
+// written. `changes_view` is "tree" or "list"; a file without it shows the tree. `unit_details`
+// holds the units whose tab's details panel the user left open, and those left folded
+// (unit_tab.ctx); a unit in neither follows the default, and units gone are left out.
 //
 // Reading takes what it can: a key it does not know is skipped (so is "show_done", which files
 // written before the switches hold); an id that is no number that fits is left out, and so is a
@@ -71,6 +74,19 @@ namespace zultree2 {
         try json::end_object{ &writer }
         try json::write_key{ &writer, key = "changes_view" }
         try json::write_string{ &writer, s = if changes_tree { "tree" } else { "list" } }
+        try json::write_key{ &writer, key = "unit_details" }
+        try json::begin_object{ &writer }
+        for open in [true, false] {
+            try json::write_key{ &writer, key = if open { "open" } else { "folded" } }
+            try json::begin_array{ &writer }
+            let mut cursor: usize = 0
+            while true {
+                let e = map::next{ m = panel.details, &cursor } ifnull { break }
+                if e.value == open { try json::write_u64{ &writer, n = e.key } }
+            }
+            try json::end_array{ &writer }
+        }
+        try json::end_object{ &writer }
         try json::end_object{ &writer }
     }
 
@@ -131,6 +147,11 @@ namespace zultree2 {
         }
         cursor = 0
         while true {
+            let e = map::next{ m = panel.details, &cursor } ifnull { break }
+            if store::find_unit{ store, unit = e.key } == null { _ = map::remove{ m = &panel.details, key = e.key } }
+        }
+        cursor = 0
+        while true {
             let e = map::next{ m = panel.hide_repos, &cursor } ifnull { break }
             if store::find_repo{ store, repo = e.key } == null { _ = map::remove{ m = &panel.hide_repos, key = e.key } }
         }
@@ -140,7 +161,7 @@ namespace zultree2 {
 
     // The settings of `text` (above), the folds put into `folds` and the switches into
     // `hide_units` and `hide_repos`; `keep` says which tabs of the layout are kept (mend_layout).
-    fn read_settings(S) { text: []u8, mut folds: map::Map(u64, bool, S), mut hide_units: map::Map(u64, bool, S), mut hide_repos: map::Map(u64, bool, S), keep: &fn{ tab: u64 } -> bool } -> !Settings {
+    fn read_settings(S) { text: []u8, mut folds: map::Map(u64, bool, S), mut hide_units: map::Map(u64, bool, S), mut hide_repos: map::Map(u64, bool, S), mut details: map::Map(u64, bool, S), keep: &fn{ tab: u64 } -> bool } -> !Settings {
         let mut got = Settings{ layout = make_default_layout{}, .. }
         let mut reader = json::Reader{ input = text, .. }
         if not (try json::read_token{ &reader } is begin_object) { return bad_settings }
@@ -173,6 +194,26 @@ namespace zultree2 {
                         try read_ids{ &reader, ids = &hide_units }
                     } else if json::match_string{ text = side, s = "repos" } {
                         try read_ids{ &reader, ids = &hide_repos }
+                    } else {
+                        try json::skip_value{ &reader }
+                    }
+                }
+            } else if json::match_string{ text = name, s = "unit_details" } {
+                if not (try json::read_token{ &reader } is begin_object) { return bad_settings }
+                while true {
+                    let token = try json::read_token{ &reader }
+                    if token is end_object { break }
+                    let key{ text = side } = token else { return bad_settings }
+                    let open = json::match_string{ text = side, s = "open" }
+                    if open or json::match_string{ text = side, s = "folded" } {
+                        let mut ids = map::make(u64, bool){ realloc = details.realloc, heap = details.heap }
+                        defer map::free{ m = &ids }
+                        try read_ids{ &reader, &ids }
+                        let mut cursor: usize = 0
+                        while true {
+                            let e = map::next{ m = ids, &cursor } ifnull { break }
+                            try map::put{ m = &details, key = e.key, value = open }
+                        }
                     } else {
                         try json::skip_value{ &reader }
                     }
@@ -271,12 +312,13 @@ namespace zultree2 {
     // its settings, or a later version's (the defaults, and the file never written over).
     union Loaded { none, read{ settings: Settings }, newer, bad }
 
-    fn load_settings(S) { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, mut folds: map::Map(u64, bool, S), mut hide_units: map::Map(u64, bool, S), mut hide_repos: map::Map(u64, bool, S), keep: &fn{ tab: u64 } -> bool } -> Loaded {
+    fn load_settings(S) { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, mut folds: map::Map(u64, bool, S), mut hide_units: map::Map(u64, bool, S), mut hide_repos: map::Map(u64, bool, S), mut details: map::Map(u64, bool, S), keep: &fn{ tab: u64 } -> bool } -> Loaded {
         let mut pb: [4096]u8
         let path = store::join_path{ into = pb[..], dir, name = SETTINGS_FILE } iferr { return Loaded::none }
         let text = fs::read_all{ &fs, heap, realloc = heap::alloc, path } iferr { return Loaded::none }
         defer _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = text, count = 0 } iferr {}
-        let s = read_settings(S){ text, &folds, &hide_units, &hide_repos, keep } iferr err{ error } {
+        let s = read_settings(S){ text, &folds, &hide_units, &hide_repos, &details, keep } iferr err{ error } {
+            map::clear{ m = &details }
             map::clear{ m = &folds }
             map::clear{ m = &hide_units }
             map::clear{ m = &hide_repos }
