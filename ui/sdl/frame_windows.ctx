@@ -1,0 +1,255 @@
+// The main window can draw its own title bar on Windows 11. Keep the
+// decorated SDL window: Windows owns resize, move, snap, the system menu
+// and the double click. Unlike watch_title_bar this never captures a drag.
+use std::{Os, target}
+use ui::CaptionButton
+
+namespace ui_sdl {
+    const FRAME_SUBCLASS: u64 = 0x756A
+    const WM_NCCALCSIZE: u32 = 0x83
+    const WM_NCHITTEST: u32 = 0x84
+    const WM_NCMOUSEMOVE: u32 = 0xA0
+    const WM_NCLBUTTONUP: u32 = 0xA2
+    const WM_NCLBUTTONDBLCLK: u32 = 0xA3
+    const WM_NCMOUSELEAVE: u32 = 0x2A2
+    const WM_MOUSEMOVE: u32 = 0x200
+    const WM_LBUTTONUP: u32 = 0x202
+    const WM_CAPTURECHANGED: u32 = 0x215
+    const WM_SYSCOMMAND: u32 = 0x112
+    const HTCLIENT: i64 = 1
+    const HTMINBUTTON: i64 = 8
+    const HTMAXBUTTON: i64 = 9
+    const HTCLOSE: i64 = 20
+    const DWMWA_CAPTION_COLOR: u32 = 35
+
+    struct FrameRect { left: i32, top: i32, right: i32, bottom: i32 }
+    struct TrackMouse { size: u32, flags: u32, window: *mut u8, time: u32 }
+    type SetWindowPos = extern fn{ mut sdl: Sdl, window: *mut u8, after: ?*mut u8, x: i32, y: i32, w: i32, h: i32, flags: u32 } -> i32
+    type ScreenToClient = extern fn{ mut sdl: Sdl, window: *mut u8, mut point: Point } -> i32
+    type IsZoomed = extern fn{ mut sdl: Sdl, window: *mut u8 } -> i32
+    type GetCapture = extern fn{ mut sdl: Sdl } -> ?*mut u8
+    type TrackMouseEvent = extern fn{ mut sdl: Sdl, mut track: TrackMouse } -> i32
+    type PostMessage = extern fn{ mut sdl: Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64 } -> i32
+
+    struct FrameCalls {
+        set_pos: SetWindowPos, to_client: ScreenToClient, zoomed: IsZoomed, post: PostMessage,
+        track: TrackMouseEvent, capture: SetCapture, release: ReleaseCapture, get_capture: GetCapture,
+    }
+
+    struct TitleFrame {
+        window: ?*mut u8 = null, calls: ?FrameCalls = null, border: i32 = 0,
+        tracking: bool = false, over: CaptionButton = CaptionButton::none, held: CaptionButton = CaptionButton::none,
+        regions: TitleRegions = TitleRegions{ .. }, window_id: u32 = 0,
+    }
+
+    struct TitleHit { area: ui::Rect = ui::Rect{ .. }, code: i64 = HTCLIENT }
+
+    // The window procedure runs inside SDL calls. Keep only the relevant
+    // rectangles, never a pointer to a Ui or a frame's buffers.
+    struct TitleRegions {
+        width: i32 = 0, bar: ui::Rect = ui::Rect{ .. }, count: usize = 0,
+        controls: [64]TitleHit = [TitleHit{ .. }; 64],
+    }
+
+    fn find_title_regions { mut regions: TitleRegions, hits: []ui::Hit, id: ui::Id, width: i32 } {
+        regions.width = width
+        regions.bar = ui::Rect{ .. }
+        regions.count = 0
+        if id == ui::NO_ID { return }
+        let minimize = ui::get_caption_id{ bar = id, button = CaptionButton::minimize }
+        let maximize = ui::get_caption_id{ bar = id, button = CaptionButton::maximize }
+        let close = ui::get_caption_id{ bar = id, button = CaptionButton::close }
+        for &hit in hits {
+            if hit.id == id { regions.bar = hit.drawn; continue }
+            if regions.bar.w == 0 { continue }
+            let code: i64 = if hit.id == minimize { HTMINBUTTON } else if hit.id == maximize { HTMAXBUTTON }
+                else if hit.id == close { HTCLOSE } else { HTCLIENT }
+            // A modal disables application controls. The caption still belongs
+            // to the window. An overlapping interactive element wins in draw order.
+            let part = ui::emit::cut_rect{ a = regions.bar, b = if code == HTCLIENT { hit.area } else { hit.drawn } }
+            if not ui::emit::has_area{ r = part } { continue }
+            if regions.count == regions.controls.len { regions.bar = ui::Rect{ .. }; return }
+            regions.controls[regions.count] = TitleHit{ area = part, code }
+            regions.count = regions.count + 1
+        }
+    }
+
+    fn hit_title { regions: TitleRegions, point: Point, border: i32 } -> i64 {
+        if point.y < border and border > 0 {
+            if point.x < border { return 13 } // HTTOPLEFT
+            if point.x >= ui::sub_pixels{ a = regions.width, b = border } { return 14 } // HTTOPRIGHT
+            return 12 // HTTOP
+        }
+        if not ui::interact::contains{ r = regions.bar, x = point.x, y = point.y } { return HTCLIENT }
+        let mut i = regions.count
+        while i > 0 {
+            i = i - 1
+            let hit = regions.controls[i]
+            if ui::interact::contains{ r = hit.area, x = point.x, y = point.y } { return hit.code }
+        }
+        return HTCAPTION
+    }
+
+    // Read at the start of a frame. Without support the program keeps its
+    // ordinary layout and Windows keeps the standard title bar.
+    fn get_title_bar { mut sdl: Sdl, host: Host } -> ui::TitleBar {
+        let window = host.title.frame.window ifnull { return ui::TitleBar{ .. } }
+        let calls = host.title.frame.calls ifnull { return ui::TitleBar{ .. } }
+        let hovered = host.title.frame.over
+        return ui::TitleBar{ enabled = true, maximized = calls.zoomed{ &sdl, window } != 0,
+            focused = host.focused == MAIN_WINDOW, hovered,
+            pressed = if host.title.frame.held == hovered { hovered } else { CaptionButton::none }, .. }
+    }
+
+    // Call after end_frame. The identified row's empty space moves the window.
+    fn set_title_region { host: Host, ui: ui::Ui, title: ui::TitleBar } {
+        if host.title.frame.window == null { return }
+        find_title_regions{ regions = &host.title.frame.regions, hits = ui.emit.hits[..ui.emit.hit_count], id = title.id, width = ui.draw.width }
+    }
+
+    fn load_frame_calls { mut sdl: Sdl, user: *mut u8, watch: *mut TitleWatch } -> ?FrameCalls {
+        return FrameCalls{
+            set_pos = @cast(SetWindowPos, SDL_LoadFunction{ &sdl, handle = user, name = "SetWindowPos" } ifnull { return null }),
+            to_client = @cast(ScreenToClient, SDL_LoadFunction{ &sdl, handle = user, name = "ScreenToClient" } ifnull { return null }),
+            zoomed = @cast(IsZoomed, SDL_LoadFunction{ &sdl, handle = user, name = "IsZoomed" } ifnull { return null }),
+            post = @cast(PostMessage, SDL_LoadFunction{ &sdl, handle = user, name = "PostMessageW" } ifnull { return null }),
+            track = @cast(TrackMouseEvent, SDL_LoadFunction{ &sdl, handle = user, name = "TrackMouseEvent" } ifnull { return null }),
+            get_capture = @cast(GetCapture, SDL_LoadFunction{ &sdl, handle = user, name = "GetCapture" } ifnull { return null }),
+            capture = watch.set_capture ifnull { return null }, release = watch.release_capture ifnull { return null },
+        }
+    }
+
+    fn extend_title_bar { mut sdl: Sdl, mut host: Host, color: ui::Color } -> bool {
+        if target::OS != Os::windows or host.offscreen { return false }
+        let info = get_native_window{ &sdl, host, window = MAIN_WINDOW } ifnull { return false }
+        if info.subsystem != SYSWM_WINDOWS { return false }
+        let window = info.window ifnull { return false }
+        let watch = host.title
+        if watch.frame.window != null { return true }
+        open_title_calls{ &sdl, watch }
+        let set = watch.set_subclass ifnull { return false }
+        if watch.remove_subclass == null or watch.default_proc == null { return false }
+        let user = watch.user32 ifnull { return false }
+        let paint = host.watch.windows.set_attribute ifnull { return false }
+        let calls = load_frame_calls{ &sdl, user, watch } ifnull { return false }
+        // Caption colour doubles as the capability check for Windows 11.
+        let value = @as(u32, color.r) | (@as(u32, color.g) << 8) | (@as(u32, color.b) << 16)
+        if paint{ &sdl, window, attribute = DWMWA_CAPTION_COLOR, value = &value, size = 4 } != 0 { return false }
+        watch.frame = TitleFrame{ window, calls, window_id = host.windows[0].id, .. }
+        if set{ &sdl, window, proc = take_frame_message, id = FRAME_SUBCLASS, data = watch } != 0 {
+            // SWP_FRAMECHANGED without moving, resizing, raising or activating.
+            if calls.set_pos{ &sdl, window, after = null, x = 0, y = 0, w = 0, h = 0, flags = 0x37 } != 0 { return true }
+        }
+        detach_title_frame{ &sdl, watch }
+        let reset: u32 = 0xFFFFFFFF
+        _ = paint{ &sdl, window, attribute = DWMWA_CAPTION_COLOR, value = &reset, size = 4 }
+        return false
+    }
+
+    fn detach_title_frame { mut sdl: Sdl, watch: *mut TitleWatch } {
+        let window = watch.frame.window ifnull { return }
+        if let remove = watch.remove_subclass { _ = remove{ &sdl, window, proc = take_frame_message, id = FRAME_SUBCLASS } }
+        watch.frame = TitleFrame{ .. }
+    }
+
+    fn get_frame_point { lparam: i64 } -> Point {
+        return Point{
+            x = @as(i32, @trunc(i16, @trunc(u64, lparam) & 0xFFFF)),
+            y = @as(i32, @trunc(i16, (@trunc(u64, lparam) >> 16) & 0xFFFF)),
+        }
+    }
+
+    fn get_button_at_hit { code: i64 } -> CaptionButton {
+        if code == HTMINBUTTON { return CaptionButton::minimize }
+        if code == HTMAXBUTTON { return CaptionButton::maximize }
+        if code == HTCLOSE { return CaptionButton::close }
+        return CaptionButton::none
+    }
+
+    // A generic wake only delivers a tick. A change in the non-client area
+    // needs a frame even when the application itself has nothing to update.
+    fn update_caption { mut frame: TitleFrame, over: CaptionButton, held: CaptionButton } -> ?RawEvent {
+        if frame.over == over and frame.held == held { return null }
+        frame.over = over
+        frame.held = held
+        let mut raw: RawEvent
+        raw.padding = [0; 56]
+        raw.window = WindowEvent{ kind = WINDOWEVENT, timestamp = 0, window_id = frame.window_id,
+            event = WINDOWEVENT_EXPOSED, padding1 = 0, padding2 = 0, padding3 = 0, data1 = 0, data2 = 0 }
+        return raw
+    }
+
+    fn change_caption { mut sdl: Sdl, mut frame: TitleFrame, over: CaptionButton, held: CaptionButton } {
+        let raw = update_caption{ &frame, over, held } ifnull { return }
+        _ = push_event{ waking = &sdl, raw, coalesce = false }
+    }
+
+    fn get_caption_command { held: CaptionButton, over: CaptionButton, maximized: bool } -> u64 {
+        if held != over { return 0 }
+        return match held {
+            minimize => 0xF020, maximize => if maximized { 0xF120 } else { 0xF030 },
+            close => 0xF060, none => 0,
+        }
+    }
+
+    #c_callback
+    fn take_frame_message { mut sdl: Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64, data: *mut TitleWatch } -> i64 {
+        let next = data.default_proc ifnull { return 0 }
+        let frame = &data.frame
+        let calls = frame.calls ifnull { return next{ &sdl, window, msg, wparam, lparam } }
+        if msg == WM_NCCALCSIZE and wparam != 0 and lparam != 0 {
+            // NCCALCSIZE_PARAMS begins with the proposed window RECT. Leave
+            // SDL's side and bottom insets alone. A maximized frame overhangs
+            // the monitor at the top by the same amount as on the sides.
+            let rect = @cast(**mut FrameRect, &lparam).*
+            let proposed = rect.*
+            let result = next{ &sdl, window, msg, wparam, lparam }
+            frame.border = @max(0, ui::sub_pixels{ a = rect.left, b = proposed.left })
+            rect.top = if calls.zoomed{ &sdl, window } != 0 { ui::add_pixels{ a = proposed.top, b = frame.border } } else { proposed.top }
+            return result
+        }
+        if msg == WM_NCHITTEST {
+            let hit = next{ &sdl, window, msg, wparam, lparam }
+            if hit != HTCLIENT { return hit }
+            let mut point = get_frame_point{ lparam }
+            if calls.to_client{ &sdl, window, &point } == 0 { return hit }
+            let border = if calls.zoomed{ &sdl, window } != 0 { 0 } else { frame.border }
+            return hit_title{ regions = frame.regions, point, border }
+        }
+        // Non-client movement must reach Windows too: HTMAXBUTTON is what
+        // opens Snap Layouts. Track leave so idle windows lose the hover.
+        let button = get_button_at_hit{ code = @trunc(i64, wparam) }
+        if msg == WM_NCMOUSEMOVE {
+            if not frame.tracking {
+                let mut track = TrackMouse{ size = @as(u32, @size_of(TrackMouse)), flags = 0x12, window, time = 0 }
+                frame.tracking = calls.track{ &sdl, &track } != 0
+            }
+            change_caption{ &sdl, frame, over = button, held = frame.held }
+        } else if msg == WM_NCMOUSELEAVE {
+            frame.tracking = false
+            change_caption{ &sdl, frame, over = CaptionButton::none, held = frame.held }
+        } else if (msg == WM_NCLBUTTONDOWN or msg == WM_NCLBUTTONDBLCLK) and button != CaptionButton::none {
+            _ = calls.capture{ &sdl, window }
+            change_caption{ &sdl, frame, over = button, held = button }
+            return 0
+        } else if frame.held != CaptionButton::none {
+            if msg == WM_CAPTURECHANGED {
+                change_caption{ &sdl, frame, over = CaptionButton::none, held = CaptionButton::none }
+            } else if msg == WM_MOUSEMOVE or msg == WM_LBUTTONUP or msg == WM_NCLBUTTONUP {
+                let over = if msg == WM_NCLBUTTONUP { button } else {
+                    get_button_at_hit{ code = hit_title{ regions = frame.regions, point = get_frame_point{ lparam }, border = if calls.zoomed{ &sdl, window } != 0 { 0 } else { frame.border } } }
+                }
+                if msg == WM_MOUSEMOVE {
+                    change_caption{ &sdl, frame, over, held = frame.held }
+                    return 0
+                }
+                let command = get_caption_command{ held = frame.held, over, maximized = calls.zoomed{ &sdl, window } != 0 }
+                change_caption{ &sdl, frame, over = CaptionButton::none, held = CaptionButton::none }
+                if calls.get_capture{ &sdl } == window { _ = calls.release{ &sdl } }
+                if command != 0 { _ = calls.post{ &sdl, window, msg = WM_SYSCOMMAND, wparam = command, lparam = 0 } }
+                return 0
+            }
+        }
+        return next{ &sdl, window, msg, wparam, lparam }
+    }
+}

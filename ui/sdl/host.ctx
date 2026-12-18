@@ -144,6 +144,7 @@ namespace ui_sdl {
         let cell = try alloc::make(u32, S){ realloc, &heap, count = 1 }
         // What a title bar's subclass shares with the host (title.ctx): it stays where the heap put it.
         let title_cell = try alloc::make(TitleWatch, S){ realloc, &heap, count = 1 }
+        title_cell[0] = TitleWatch{ .. }
         // The notifications' table (notify.ctx): its handlers are handed to the OS, so it stays put.
         let notices_cell = try alloc::make(Notices, S){ realloc, &heap, count = 1 }
         notices_cell[0] = Notices{ .. }
@@ -304,6 +305,7 @@ namespace ui_sdl {
         close_clipboard{ &sdl, clip = &host.clip }
         if host.text_input { SDL_StopTextInput{ &sdl } }
         if host.held != 0 { _ = SDL_CaptureMouse{ &sdl, enabled = 0 } }
+        detach_title_frame{ &sdl, watch = host.title }
         stop_watch{ &sdl, watch = &host.watch }
         close_owner_calls{ &sdl, calls = &host.owners }
         SDL_GL_DeleteContext{ &sdl, context = host.context }

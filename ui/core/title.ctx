@@ -1,0 +1,19 @@
+// A host that can give the application its title bar supplies these states
+// before the frame. The program gives the host the ids of the elements it
+// drew, so native hit testing can follow the finished layout.
+namespace ui {
+    enum CaptionButton: u8 { none, minimize, maximize, close }
+
+    struct TitleBar {
+        enabled: bool = false, maximized: bool = false, focused: bool = true,
+        hovered: CaptionButton = CaptionButton::none, pressed: CaptionButton = CaptionButton::none,
+        id: Id = NO_ID,
+    }
+
+    fn get_caption_id { bar: Id, button: CaptionButton } -> Id {
+        let part = match button {
+            minimize => "minimize", maximize => "maximize", close => "close", none => "",
+        }
+        return make_part_id{ id = bar, part }
+    }
+}

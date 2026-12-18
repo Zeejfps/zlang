@@ -44,6 +44,7 @@ namespace ui_sdl {
     // What the subclass shares with the host, at a place that does not move (the host's heap): the
     // calls it makes, and the title bar's last press, which the loop takes (`pressed`).
     struct TitleWatch {
+        frame: TitleFrame = TitleFrame{ .. },
         comctl: ?*mut u8 = null, user32: ?*mut u8 = null, tried: bool = false,
         set_subclass: ?SetWindowSubclass = null, remove_subclass: ?RemoveWindowSubclass = null,
         default_proc: ?DefSubclassProc = null, set_capture: ?SetCapture = null, release_capture: ?ReleaseCapture = null,

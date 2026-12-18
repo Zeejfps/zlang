@@ -1,0 +1,68 @@
+use std::{Mem, Test, arena}
+use ui::CaptionButton
+use ui_sdl::{Point, hit_title}
+
+#test
+fn repaints_an_idle_title_bar_on_hover_press_and_leave { mut t: Test, mut sdl: ui_sdl::Sdl } {
+    let mut frame = ui_sdl::TitleFrame{ window_id = 37, .. }
+    for over in [CaptionButton::minimize, CaptionButton::maximize, CaptionButton::close, CaptionButton::none] {
+        let update = ui_sdl::update_caption{ &frame, over, held = CaptionButton::none }
+        @require(&t, update != null)
+        @expect(&t, ui_sdl::get_event_window_id{ raw = update } == 37)
+        @expect(&t, ui_sdl::decode{ &sdl, raw = update } is exposed)
+        @expect(&t, ui_sdl::update_caption{ &frame, over, held = CaptionButton::none } == null)
+    }
+    let close = CaptionButton::close
+    _ = ui_sdl::update_caption{ &frame, over = close, held = CaptionButton::none }
+    @expect(&t, ui_sdl::update_caption{ &frame, over = close, held = close } != null)
+    @expect(&t, ui_sdl::update_caption{ &frame, over = close, held = CaptionButton::none } != null)
+}
+
+#test
+fn maps_title_hits_from_the_drawn_frame { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+    let mut regions = ui_sdl::TitleRegions{ .. }
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 900, height = 300, scale, dt = 0.1 } }
+        let id = ui::make_id{ ui, name = "Bar" }
+        let bar = ui::begin_element{ &ui, id, axis = ui::Axis::row,
+            box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 60.0 }, .. } }
+        let field = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "Search" }, axis = ui::Axis::row,
+            box = ui::Box{ width = ui::fix{ size = 100.0 }, height = ui::GROW, .. } }
+        ui::end{ &ui, scope = field }
+        ui::add_spacer{ &ui }
+        ui::add_caption_buttons{ &ui, title = ui::TitleBar{ enabled = true, id, .. }, width = 46.0 }
+        ui::end{ &ui, scope = bar }
+        ui::end_frame{ &ui }
+        @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0 and ui.draw.dropped == 0)
+        ui_sdl::find_title_regions{ &regions, hits = ui.emit.hits[..ui.emit.hit_count], id, width = 900 }
+        let w = ui::to_pixels{ ui, length = 46.0 }
+        let h = ui::to_pixels{ ui, length = 60.0 }
+        @expect(&t, hit_title{ regions, point = Point{ x = 50, y = 30 }, border = 8 } == 1)
+        @expect(&t, hit_title{ regions, point = Point{ x = 230, y = 30 }, border = 8 } == 2)
+        @expect(&t, hit_title{ regions, point = Point{ x = 900 - 3 * w, y = 30 }, border = 8 } == 8)
+        @expect(&t, hit_title{ regions, point = Point{ x = 900 - 2 * w, y = h - 1 }, border = 8 } == 9)
+        @expect(&t, hit_title{ regions, point = Point{ x = 900 - w, y = h - 1 }, border = 8 } == 20)
+        @expect(&t, hit_title{ regions, point = Point{ x = 899, y = h }, border = 8 } == 1)
+        @expect(&t, hit_title{ regions, point = Point{ x = 899, y = 0 }, border = 0 } == 20)
+        @expect(&t, hit_title{ regions, point = Point{ x = 899, y = 0 }, border = 8 } == 14)
+        @expect(&t, hit_title{ regions, point = Point{ x = 0, y = 0 }, border = 8 } == 13)
+        @expect(&t, hit_title{ regions, point = Point{ x = 50, y = 0 }, border = 8 } == 12)
+    }
+}
+
+#test
+fn caption_actions_require_release_over_the_same_button { mut t: Test } {
+    for maximized in [true, false] {
+        for button in [CaptionButton::minimize, CaptionButton::maximize, CaptionButton::close] {
+            let command = ui_sdl::get_caption_command{ held = button, over = button, maximized }
+            if button == CaptionButton::maximize { @expect(&t, command == (if maximized { 0xF120 } else { 0xF030 })) }
+            if button == CaptionButton::minimize { @expect(&t, command == 0xF020) }
+            if button == CaptionButton::close { @expect(&t, command == 0xF060) }
+            @expect(&t, ui_sdl::get_caption_command{ held = button, over = CaptionButton::none, maximized } == 0)
+        }
+    }
+    @expect(&t, ui_sdl::get_caption_command{ held = CaptionButton::close, over = CaptionButton::maximize, maximized = false } == 0)
+    @expect(&t, ui_sdl::get_frame_point{ lparam = 0xFFFEFFFF } == Point{ x = -1, y = -2 })
+}

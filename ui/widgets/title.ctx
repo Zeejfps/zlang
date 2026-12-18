@@ -1,0 +1,60 @@
+// Caption buttons for a program-drawn title bar. The program places them
+// in its row. They take the row's height, and the host handles their input
+// as window controls, independently of the focus and shortcuts in the Ui.
+namespace ui {
+    fn add_caption_buttons { mut ui: Ui, title: TitleBar, width: f32 } {
+        if not title.enabled { return }
+        let group = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ height = GROW, gap = 0.0, .. } }
+        for button in [CaptionButton::minimize, CaptionButton::maximize, CaptionButton::close] {
+            let over = title.hovered == button
+            let down = title.pressed == button
+            let close = button == CaptionButton::close
+            let mut ink = ui.theme.text
+            let mut fill = Color{ a = 0, .. }
+            if over and close {
+                fill = Color{ r = 196, g = 43, b = 28, a = if down { 230 } else { 255 } }
+                ink = Color{ r = 255, g = 255, b = 255, .. }
+            } else if over {
+                fill = ink
+                fill.a = if down { 10 } else { 16 }
+                if down { ink.a = 196 }
+            } else if not title.focused { ink.a = 118 }
+            let id = get_caption_id{ bar = title.id, button }
+            let item = begin_element{ &ui, id, axis = Axis::row, box = Box{
+                width = fix{ size = width }, height = GROW, align_x = Align::center, align_y = Align::center, fill, ..
+            } }
+            let size = to_pixels{ ui, length = 10.0 }
+            let glyph = begin_element{ &ui, id = NO_ID, axis = Axis::row,
+                box = Box{ width = fix_pixels{ size }, height = fix_pixels{ size }, .. } }
+            paint_caption{ &ui, button, size, ink, restore = title.maximized }
+            end{ &ui, scope = glyph }
+            end{ &ui, scope = item }
+        }
+        end{ &ui, scope = group }
+    }
+
+    fn paint_caption { mut ui: Ui, button: CaptionButton, size: i32, ink: Color, restore: bool } {
+        let side = @as(f32, size)
+        let weight = to_pixels_f32{ ui, length = 1.0 }
+        let line = to_pixels{ ui, length = 1.0 }
+        if button == CaptionButton::minimize {
+            paint_rect{ &ui, rect = Rect{ y = size / 2, w = size, h = line, .. }, style = RectStyle{ fill = ink, .. } }
+        } else if button == CaptionButton::close {
+            let a = weight * 0.5
+            let b = side - a
+            paint_line{ &ui, x0 = a, y0 = a, x1 = b, y1 = b, width = weight, color = ink, cap = Cap::round }
+            paint_line{ &ui, x0 = a, y0 = b, x1 = b, y1 = a, width = weight, color = ink, cap = Cap::round }
+        } else {
+            let offset = if restore { @min(size, to_pixels{ ui, length = 2.0 }) } else { 0 }
+            let box = size - offset
+            let style = RectStyle{ radius = round{ radius = weight }, border = stroke{ width = line }, border_color = color_sides{ color = ink }, .. }
+            paint_rect{ &ui, rect = Rect{ y = offset, w = box, h = box, .. }, style }
+            if restore {
+                paint_rect{ &ui, rect = Rect{ x = offset, w = box, h = box, .. }, style = RectStyle{
+                    radius = Corners{ top_right = weight, .. }, border = Sides{ top = line, right = line, .. },
+                    border_color = style.border_color, ..
+                } }
+            }
+        }
+    }
+}

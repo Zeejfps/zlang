@@ -94,13 +94,6 @@ namespace ui {
         return mix_color{ a = theme.field, b = theme.text, amount = 0.06 }
     }
 
-    // An id for a part of the widget with `id`: `id` hashed on with a name no widget has.
-    fn make_part_id { id: Id, part: []u8 } -> Id {
-        if id == NO_ID { return NO_ID }
-        let h = hash_bytes{ seed = @as(u64, id), bytes = part }
-        return @as(Id, if h == 0 { 1 } else { h })
-    }
-
     // The scroll region of a list named `name` in the id scope open now, laid out by `box`, with its
     // keys handled and its rows found. `node`: it describes itself as a list.
     fn open_list { mut ui: Ui, name: []u8, count: u32, row_height: f32, box: Box, enabled: bool, tab_stop: bool, node: bool } -> List {

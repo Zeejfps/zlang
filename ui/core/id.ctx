@@ -51,6 +51,13 @@ namespace ui {
         return @as(Id, if h == 0 { 1 } else { h })
     }
 
+    // The host and the widgets can both identify a part of a widget by name.
+    fn make_part_id { id: Id, part: []u8 } -> Id {
+        if id == NO_ID { return NO_ID }
+        let h = hash_bytes{ seed = @as(u64, id), bytes = part }
+        return @as(Id, if h == 0 { 1 } else { h })
+    }
+
     // Opens an id scope: ids made inside it are those of their names under `name`, and `name` is
     // a part of their path (`options/BTN_BACK`). The name is copied.
     fn push_id { mut ui: Ui, name: []u8 } -> Scope {
