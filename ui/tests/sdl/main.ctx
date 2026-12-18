@@ -125,7 +125,7 @@ fn decodes_raw_sdl_events { mut t: Test, mut io: Io, mut sdl: ui_sdl::Sdl } -> !
     @expect(&t, button_ok and release_ok)
 
     // SDL_MouseWheelEvent: direction at 24, preciseX at 28, preciseY at 32 (floats: 1.0 is
-    // 0x3F800000, -2.5 is 0xC0200000). Flipped (direction 1), both signs turn over.
+    // 0x3F800000, -2.5 is 0xC0200000). Both axes already reflect the OS preference.
     let mut wheel_raw = make_raw{ kind = ui_sdl::MOUSEWHEEL }
     put_u32{ raw = &wheel_raw, at = 28, v = 0x3F800000 }
     put_u32{ raw = &wheel_raw, at = 32, v = 0xC0200000 }
@@ -135,9 +135,19 @@ fn decodes_raw_sdl_events { mut t: Test, mut io: Io, mut sdl: ui_sdl::Sdl } -> !
     let mut wheel_ok = false
     if wh is wheel{ dx, dy } { wheel_ok = dx == 1.0 and dy == -2.5 }
     let mut flipped_ok = false
-    if flipped is wheel{ dx, dy } { flipped_ok = dx == -1.0 and dy == 2.5 }
-    // raw: the wheel's precise x and y, turned over when SDL says the OS flipped it
-    @expect(&t, wheel_ok and flipped_ok)
+    if flipped is wheel{ dx, dy } { flipped_ok = dx == 1.0 and dy == -2.5 }
+    @expect(&t, wheel_ok)
+    @expect(&t, flipped_ok)
+
+    // Reverse the gesture with natural scrolling on. Sub-notch trackpad deltas
+    // keep their sign and magnitude all the way to the core on a Retina display.
+    put_u32{ raw = &wheel_raw, at = 28, v = 0xBE800000 }
+    put_u32{ raw = &wheel_raw, at = 32, v = 0x3F000000 }
+    let reverse = ui_sdl::decode{ &sdl, raw = wheel_raw }
+    let gesture = ui_sdl::to_event{ event = reverse, pointer_scale = 2.0 } ifnull ui::Event::pointer_leave
+    let mut precise = false
+    if gesture is wheel{ dx, dy } { precise = dx == -0.25 and dy == 0.5 }
+    @expect(&t, precise)
 
     // Window events, by SDL_WindowEventID.
     let size = ui_sdl::decode{ &sdl, raw = make_window_raw{ event = ui_sdl::WINDOWEVENT_SIZE_CHANGED, data1 = 800, data2 = 600 } }

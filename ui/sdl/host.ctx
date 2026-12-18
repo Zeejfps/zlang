@@ -494,7 +494,7 @@ namespace ui_sdl {
         text{ bytes: [32]u8, len: u8 },            // UTF-8 typed while text input is on
         motion{ x: i32, y: i32 },                  // window coordinates
         button{ down: bool, button: u8, clicks: u8, x: i32, y: i32 },
-        wheel{ dx: f32, dy: f32 },                 // positive dy away from the user
+        wheel{ dx: f32, dy: f32 },                 // system scroll direction, positive dx right and dy up
         paste{ text: []u8 },                       // the clipboard, answering Requests.paste; the host's bytes, valid until the next apply_requests
         paste_image{ bytes: []u8, dib: bool },     // the clipboard's picture, answering Requests.paste with paste_image; valid until the next apply_requests
         // Files dropped on the window (SDL_DROPBEGIN, SDL_DROPFILE, SDL_DROPCOMPLETE), the begin and
@@ -693,9 +693,9 @@ namespace ui_sdl {
         }
         if kind == MOUSEWHEEL {
             let w = raw.wheel
-            // SDL_MOUSEWHEEL_FLIPPED: the OS reversed the wheel ("natural scrolling").
-            let sign: f32 = if w.direction == 1 { -1.0 } else { 1.0 }
-            return Event::wheel{ dx = w.precise_x * sign, dy = w.precise_y * sign }
+            // SDL_MOUSEWHEEL_FLIPPED means the OS already applied natural scrolling.
+            // Keep the system's direction on both axes.
+            return Event::wheel{ dx = w.precise_x, dy = w.precise_y }
         }
         // A dropped file's path stays SDL's until route frees it at the next event; dropped text
         // is not taken (plan section 12.16) and freed at once.
