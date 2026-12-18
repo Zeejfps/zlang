@@ -105,6 +105,70 @@ namespace ui {
         part_scope: Scope = Scope{ .. },
     }
 
+    // Custom layouts (e.g. a table header) can use the splitter's input without
+    // nesting their contents inside a split. Call before layout with the current
+    // edge in pixels, constrain the requested position, then draw a separator
+    // with the same id. A double click asks the layout to choose its own reset.
+    struct SplitMove {
+        id: Id, to: ?i64 = null, reset: bool = false, released: bool = false, look: u8 = 0,
+    }
+
+    fn move_split_bar { mut ui: Ui, id: Id, axis: Axis, position: i32, enabled: bool, tab_stop: bool } -> SplitMove {
+        let mut move = SplitMove{ id, .. }
+        let it = press{ &ui, id, opts = PressOpts{ enabled, focusable = true, tab_stop, .. } }
+        let mut v = load_state{ &ui, id }
+        if it.pressed and it.clicks == 2 {
+            move.reset = true
+            move.released = true
+            v.f[0] = 0.0
+        } else if it.pressed {
+            v.i[0] = @as(i64, position)
+            v.f[0] = 1.0
+        }
+        if it.held and v.f[0] == 1.0 {
+            move.to = v.i[0] + @as(i64, if axis == Axis::row { it.drag_x } else { it.drag_y })
+            if is_released{ ui, button = 0 } {
+                v.f[0] = 0.0
+                move.released = true
+            }
+        } else if v.f[0] == 1.0 {
+            // Lost focus or disabled during the drag.
+            v.f[0] = 0.0
+            move.released = true
+        }
+        if it.focused and enabled {
+            let step = @as(i64, to_pixels{ ui, length = SPLIT_STEP })
+            let back = if axis == Axis::row { Key::left } else { Key::up }
+            let forth = if axis == Axis::row { Key::right } else { Key::down }
+            let mut keyed = @as(i64, position)
+            let mut used = false
+            while take_key{ &ui, key = back, mods = 0 } {
+                keyed = keyed - step
+                used = true
+            }
+            while take_key{ &ui, key = forth, mods = 0 } {
+                keyed = keyed + step
+                used = true
+            }
+            if used {
+                move.to = keyed
+                set_focus_visible{ &ui, visible = true }
+            }
+        }
+        store_state{ &ui, id, values = v }
+        let arrows = if axis == Axis::row { Cursor::resize_h } else { Cursor::resize_v }
+        if it.hovered and enabled {
+            move.look = move.look | SPLIT_HOVERED
+            set_cursor{ &ui, cursor = arrows }
+        }
+        if it.held {
+            move.look = move.look | SPLIT_HELD
+            if enabled { hold_cursor{ &ui, cursor = arrows } }
+        }
+        if it.focused { move.look = move.look | SPLIT_FOCUSED }
+        return move
+    }
+
     // A split named `id` along `axis` of the parts `sizes` says, which it changes when a bar is
     // moved. Record each part in the loop of `next_split_part`, then `ui::end` the scope.
     fn begin_split { mut ui: Ui, id: []u8, axis: Axis, sizes: []mut SplitSize, opts: SplitOpts } -> Split {
@@ -138,20 +202,15 @@ namespace ui {
         share_split{ sizes = parts, least = least[..n], room = split.room, scale, pixels = split.pixels[..n] }
 
         // The bars, before anything is recorded, so the parts take the room this frame's moves left.
-        let step = to_pixels{ ui, length = SPLIT_STEP }
-        let back = if axis == Axis::row { Key::left } else { Key::up }
-        let forth = if axis == Axis::row { Key::right } else { Key::down }
         for k in 0..bar_count {
             let bar_id = make_id{ ui, name = SPLIT_BAR_NAMES[k] }
             split.bars[k] = bar_id
-            let it = press{ &ui, id = bar_id, opts = PressOpts{ enabled = opts.enabled, focusable = true, tab_stop = opts.tab_stop, .. } }
-            let mut v = load_state{ &ui, id = bar_id }
+            let move = move_split_bar{ &ui, id = bar_id, axis, position = split.pixels[k], opts.enabled, opts.tab_stop }
+            split.looks[k] = move.look
+            if move.released { split.released = true }
             let pair = @as(i64, split.pixels[k]) + @as(i64, split.pixels[k + 1])
-            let mut to: ?i64 = null
-            if it.pressed and it.clicks == 2 {
-                // A double click ends what the press began: a reset, reported as a drag's end is.
-                split.released = true
-                v.f[0] = 0.0
+            let mut to = move.to
+            if move.reset {
                 if k + 1 < opts.reset.len {
                     parts[k] = opts.reset[k]
                     parts[k + 1] = opts.reset[k + 1]
@@ -159,40 +218,7 @@ namespace ui {
                 } else {
                     to = pair - pair / 2
                 }
-            } else if it.pressed {
-                // What the drag starts from: the two parts' pixels at the press.
-                v.i[0] = @as(i64, split.pixels[k])
-                v.i[1] = @as(i64, split.pixels[k + 1])
-                v.f[0] = 1.0
             }
-            if it.held and v.f[0] == 1.0 {
-                to = v.i[0] + @as(i64, if axis == Axis::row { it.drag_x } else { it.drag_y })
-                if is_released{ ui, button = 0 } {
-                    v.f[0] = 0.0
-                    split.released = true
-                }
-            } else if v.f[0] == 1.0 {
-                // Let go without a release (the window lost the keyboard, or the split was disabled).
-                v.f[0] = 0.0
-                split.released = true
-            }
-            if it.focused and opts.enabled {
-                let mut keyed = @as(i64, split.pixels[k])
-                let mut used = false
-                while take_key{ &ui, key = back, mods = 0 } {
-                    keyed = keyed - @as(i64, step)
-                    used = true
-                }
-                while take_key{ &ui, key = forth, mods = 0 } {
-                    keyed = keyed + @as(i64, step)
-                    used = true
-                }
-                if used {
-                    to = keyed
-                    set_focus_visible{ &ui, visible = true }
-                }
-            }
-            store_state{ &ui, id = bar_id, values = v }
             if let wanted = to {
                 let lo = @as(i64, least[k])
                 let hi = pair - @as(i64, least[k + 1])
@@ -207,15 +233,6 @@ namespace ui {
                 }
             }
             if split.changed { share_split{ sizes = parts, least = least[..n], room = split.room, scale, pixels = split.pixels[..n] } }
-            let mut look: u8 = 0
-            if it.hovered and opts.enabled { look = look | SPLIT_HOVERED }
-            if it.held { look = look | SPLIT_HELD }
-            if it.focused { look = look | SPLIT_FOCUSED }
-            split.looks[k] = look
-            // The bar's arrows over it, and while it is dragged wherever the pointer goes.
-            let arrows = if axis == Axis::row { Cursor::resize_h } else { Cursor::resize_v }
-            if opts.enabled and it.hovered { set_cursor{ &ui, cursor = arrows } }
-            if opts.enabled and it.held { hold_cursor{ &ui, cursor = arrows } }
         }
 
         // The holder of the parts, the bars' room between them as its gap.
