@@ -11,8 +11,18 @@ namespace ui_sdl {
 
     const GWLP_HWNDPARENT: i32 = -8
 
-    // user32 and its call, opened the first time a window is owned; null where it is missing.
-    struct WindowsOwnerCalls { user32: ?*mut u8 = null, set_long: ?SetWindowLongPtrW = null, tried: bool = false }
+    type EnableWindow = extern fn{ mut sdl: Sdl, window: *mut u8, enabled: i32 } -> i32
+    type IsWindowEnabled = extern fn{ mut sdl: Sdl, window: *mut u8 } -> i32
+    type GetWindowLongPtrW = extern fn{ mut sdl: Sdl, window: *mut u8, index: i32 } -> ?*mut u8
+    type GetWindowLongW = extern fn{ mut sdl: Sdl, window: *mut u8, index: i32 } -> u32
+    type SetWindowLongW = extern fn{ mut sdl: Sdl, window: *mut u8, index: i32, value: u32 } -> u32
+
+    struct WindowsOwnerCalls {
+        user32: ?*mut u8 = null, tried: bool = false,
+        set_long: ?SetWindowLongPtrW = null, get_long: ?GetWindowLongPtrW = null,
+        enable: ?EnableWindow = null, enabled: ?IsWindowEnabled = null,
+        get_style: ?GetWindowLongW = null, set_style: ?SetWindowLongW = null,
+    }
 
     fn open_windows_owner_calls { mut sdl: Sdl, mut calls: WindowsOwnerCalls } {
         if calls.tried { return }
@@ -20,6 +30,11 @@ namespace ui_sdl {
         calls.user32 = SDL_LoadObject{ &sdl, file = "user32.dll" }
         if let lib = calls.user32 {
             if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "SetWindowLongPtrW" } { calls.set_long = @cast(SetWindowLongPtrW, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "GetWindowLongPtrW" } { calls.get_long = @cast(GetWindowLongPtrW, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "EnableWindow" } { calls.enable = @cast(EnableWindow, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "IsWindowEnabled" } { calls.enabled = @cast(IsWindowEnabled, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "GetWindowLongW" } { calls.get_style = @cast(GetWindowLongW, f) }
+            if let f = SDL_LoadFunction{ &sdl, handle = lib, name = "SetWindowLongW" } { calls.set_style = @cast(SetWindowLongW, f) }
         }
     }
 
@@ -32,5 +47,20 @@ namespace ui_sdl {
     fn put_windows_owner { mut sdl: Sdl, calls: WindowsOwnerCalls, window: *mut u8, owner: ?*mut u8 } {
         let set = calls.set_long ifnull { return }
         _ = set{ &sdl, window, index = GWLP_HWNDPARENT, value = owner }
+    }
+
+    // Verify native ownership and refuse to take over a previously disabled owner.
+    fn begin_windows_modal { mut sdl: Sdl, calls: WindowsOwnerCalls, window: *mut u8, owner: *mut u8 } -> bool {
+        let get = calls.get_long ifnull { return false }
+        let enabled = calls.enabled ifnull { return false }
+        let enable = calls.enable ifnull { return false }
+        if get{ &sdl, window, index = GWLP_HWNDPARENT } != owner or enabled{ &sdl, window = owner } == 0 { return false }
+        // Keep the sizing border and Close. A minimized modal could strand the owner.
+        let read = calls.get_style ifnull { return false }
+        let write = calls.set_style ifnull { return false }
+        let style = read{ &sdl, window, index = -16 }
+        _ = write{ &sdl, window, index = -16, value = style & 0xfffcffff } // clear WS_MINIMIZEBOX and WS_MAXIMIZEBOX
+        _ = enable{ &sdl, window = owner, enabled = 0 }
+        return enabled{ &sdl, window = owner } == 0
     }
 }

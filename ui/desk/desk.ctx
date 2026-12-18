@@ -138,8 +138,43 @@ namespace ui_desk {
         mut desk: Desk, mut sdl: ui_sdl::Sdl, title: cstr, width: f32, height: f32, zoom: f32,
         least_width: f32, least_height: f32, owner: ?ui_sdl::Window, place: ?ui_sdl::Placement,
     } -> !ui_sdl::Window {
-        let rect = ui_sdl::Rect{ x = ui_sdl::WINDOWPOS_CENTERED, y = ui_sdl::WINDOWPOS_CENTERED, w = 64, h = 64 }
+        return try open_child{ &desk, &sdl, title, width, height, zoom, least_width, least_height, owner, place, modal = false }
+    }
+
+    // An independently sized, resizable dialog, centred on its owner. The owner
+    // cannot take input until remove_window. Fall back to an in-window dialog
+    // where the platform has no native modal support.
+    fn add_modal_window {
+        mut desk: Desk, mut sdl: ui_sdl::Sdl, title: cstr, width: f32, height: f32,
+        least_width: f32, least_height: f32, owner: ui_sdl::Window,
+    } -> !ui_sdl::Window {
+        let slot = find_state{ desk, window = owner } ifnull { return ui_sdl::no_window }
+        let zoom = desk.windows[slot].zoom
+        let mut place = ui_sdl::get_window_placement{ &sdl, host = desk.host, window = owner }
+        place.x = place.x + (place.width - width * zoom) * 0.5
+        place.y = place.y + (place.height - height * zoom) * 0.5
+        place.width = width * zoom
+        place.height = height * zoom
+        return try open_child{ &desk, &sdl, title, width, height, zoom, least_width, least_height, owner, place, modal = true }
+    }
+
+    fn open_child {
+        mut desk: Desk, mut sdl: ui_sdl::Sdl, title: cstr, width: f32, height: f32, zoom: f32,
+        least_width: f32, least_height: f32, owner: ?ui_sdl::Window, place: ?ui_sdl::Placement, modal: bool,
+    } -> !ui_sdl::Window {
+        let mut rect = ui_sdl::Rect{ x = ui_sdl::WINDOWPOS_CENTERED, y = ui_sdl::WINDOWPOS_CENTERED, w = 64, h = 64 }
+        if modal {
+            if let saved = place {
+                let spot = ui_sdl::place_window{ saved, monitors = ui_sdl::get_monitors{ host = &desk.host }, frame = ui::Sides{ .. } }
+                rect.x = spot.x
+                rect.y = spot.y
+            }
+        }
         let window = try ui_sdl::add_window{ &sdl, host = &desk.host, title, rect, resizable = true, owner }
+        if modal and not ui_sdl::make_modal{ &sdl, host = &desk.host, window } {
+            ui_sdl::remove_window{ &sdl, host = &desk.host, window }
+            return ui_sdl::modal_unavailable
+        }
         let slot = @as(usize, window.slot)
         let pixels_w = ui::round_pixels{ v = width * zoom }
         let pixels_h = ui::round_pixels{ v = height * zoom }

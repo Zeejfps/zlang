@@ -29,6 +29,7 @@ namespace ui_sdl {
     error bad_layout                               // this binding's structs are not SDL's size here
     error too_many_windows                         // the host's table (MAX_WINDOWS) is full
     error no_window                                // a handle of a window that is not open
+    error modal_unavailable
 
     // Starts SDL's video. Windows is told first that the program handles each monitor's scaling
     // itself, so the window and the drawable are in real pixels and the core's scale does the rest,
@@ -81,6 +82,7 @@ namespace ui_sdl {
         generation: u16 = 0,
         kind: WindowKind = WindowKind::normal,
         owner: ?Window = null,                     // set_owner's
+        modal: bool = false,                       // this window disabled its owner
         raised: u64 = 0,                           // when it last came to the front: the order of windows no owner relates
         opacity: f32 = 1.0,                        // a preview's, given while it is shown
         counter: u64 = 0,                          // SDL's performance counter at its last get_dt

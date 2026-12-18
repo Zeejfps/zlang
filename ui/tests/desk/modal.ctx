@@ -1,0 +1,38 @@
+use std::{Mem, Test, target}
+
+#test
+fn modal_disables_only_its_owner_until_removed { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let owner = ui_sdl::MAIN_WINDOW
+    if target::OS != std::Os::windows {
+        @expect(&t, ui_desk::add_modal_window{ &desk, &sdl, title = "Dialog", owner, width = 320.0, height = 240.0,
+            least_width = 0.0, least_height = 0.0 } is err)
+        @expect(&t, not desk.windows[1].open)
+        return
+    }
+    let parent = ui_sdl::get_native_window{ &sdl, host = desk.host, window = owner } ifnull { return ui_sdl::no_window }
+    let hwnd = parent.window ifnull { return ui_sdl::no_window }
+    let before = ui_sdl::get_window_rect{ &sdl, host = desk.host, window = owner }
+    let dialog = try ui_desk::add_modal_window{ &desk, &sdl, title = "Dialog", owner, width = 320.0, height = 240.0,
+        least_width = 0.0, least_height = 0.0 }
+    let enabled = desk.host.owners.windows.enabled ifnull { return ui_sdl::modal_unavailable }
+    @expect(&t, enabled{ &sdl, window = hwnd } == 0)
+    @expect(&t, ui_sdl::get_owner{ host = desk.host, window = dialog } == owner)
+    @expect(&t, desk.windows[1].width == 320 and desk.windows[1].height == 240)
+    @expect(&t, ui_sdl::get_window_rect{ &sdl, host = desk.host, window = owner } == before)
+    @expect(&t, ui_desk::add_modal_window{ &desk, &sdl, title = "Sibling", owner, width = 220.0, height = 180.0,
+        least_width = 0.0, least_height = 0.0 } is err)
+    @expect(&t, enabled{ &sdl, window = hwnd } == 0 and not desk.windows[2].open)
+    ui_desk::remove_window{ &desk, &sdl, window = dialog }
+    @expect(&t, enabled{ &sdl, window = hwnd } != 0)
+    let again = try ui_desk::add_modal_window{ &desk, &sdl, title = "Again", owner, width = 320.0, height = 240.0,
+        least_width = 0.0, least_height = 0.0 }
+    ui_desk::remove_window{ &desk, &sdl, window = dialog }
+    @expect(&t, enabled{ &sdl, window = hwnd } == 0)
+    ui_sdl::set_owner{ &sdl, host = &desk.host, window = again, owner = null }
+    @expect(&t, enabled{ &sdl, window = hwnd } != 0)
+    ui_desk::remove_window{ &desk, &sdl, window = again }
+    @expect(&t, ui_desk::is_clean{ desk })
+}

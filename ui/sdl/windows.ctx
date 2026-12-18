@@ -134,6 +134,7 @@ namespace ui_sdl {
         for i in 0..MAX_WINDOWS {
             if host.windows[i].sdl != null and host.windows[i].owner == window { put_owner{ &sdl, &host, slot = i, owner = null } }
         }
+        end_modal{ &sdl, &host, slot }
         if host.current == @as(u8, slot) {
             if let main = host.windows[0].sdl { _ = SDL_GL_MakeCurrent{ &sdl, window = main, context = host.context } }
             host.current = 0
@@ -367,6 +368,7 @@ namespace ui_sdl {
     }
 
     fn put_owner { mut sdl: Sdl, mut host: Host, slot: usize, owner: ?Window } {
+        if host.windows[slot].owner != owner { end_modal{ &sdl, &host, slot } }
         host.windows[slot].owner = owner
         let window = make_handle{ host, slot }
         let info = get_native_window{ &sdl, host, window } ifnull { return }
@@ -392,6 +394,31 @@ namespace ui_sdl {
                 put_x11_owner{ &sdl, calls = host.owners.x11, display = native, window = info.rest[0], owner = if let b = boss { b.rest[0] } else { 0 } }
             }
         }
+    }
+
+    // Called on a hidden owned window before show_window. Its owner stays
+    // disabled until removal or detachment, while the desk keeps drawing.
+    fn make_modal { mut sdl: Sdl, mut host: Host, window: Window } -> bool {
+        let slot = find_slot{ host, window } ifnull { return false }
+        let owner = host.windows[slot].owner ifnull { return false }
+        if host.windows[slot].modal { return true }
+        let child = get_native_window{ &sdl, host, window } ifnull { return false }
+        let parent = get_native_window{ &sdl, host, window = owner } ifnull { return false }
+        if child.subsystem != SYSWM_WINDOWS or parent.subsystem != SYSWM_WINDOWS { return false }
+        let hwnd = child.window ifnull { return false }
+        let boss = parent.window ifnull { return false }
+        host.windows[slot].modal = begin_windows_modal{ &sdl, calls = host.owners.windows, window = hwnd, owner = boss }
+        return host.windows[slot].modal
+    }
+
+    fn end_modal { mut sdl: Sdl, mut host: Host, slot: usize } {
+        if not host.windows[slot].modal { return }
+        host.windows[slot].modal = false
+        let owner = host.windows[slot].owner ifnull { return }
+        let info = get_native_window{ &sdl, host, window = owner } ifnull { return }
+        let window = info.window ifnull { return }
+        let enable = host.owners.windows.enable ifnull { return }
+        _ = enable{ &sdl, window, enabled = 1 }
     }
 
     fn get_owner { host: Host, window: Window } -> ?Window {
