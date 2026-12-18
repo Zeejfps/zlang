@@ -1422,6 +1422,15 @@ namespace std {
             try set_option{ &net, fd, level = sys::SOL_SOCKET, name = sys::SO_BROADCAST, value = if on { 1 } else { 0 } }
         }
 
+        fn udp_set_receive_buffer { mut net: Net, socket: u64, bytes: u32 } -> net::Error!u32 {
+            let fd = descriptor{ file = socket } ifnull { return net_failed{ code = EBADF } }
+            try set_option{ &net, fd, level = sys::SOL_SOCKET, name = sys::SO_RCVBUF, value = @saturate(i32, bytes) }
+            let mut value: i32 = 0
+            let mut size: u32 = 4
+            if getsockopt{ &net, fd, level = sys::SOL_SOCKET, name = sys::SO_RCVBUF, &value, &size } != 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
+            return @saturate(u32, value / sys::RCVBUF_SHARE)
+        }
+
         // The addresses of `host`, a name of 1 to 254 bytes without a NUL, from getaddrinfo, which
         // nothing interrupts: a task asked to stop fails before it, and else once it has ended. An
         // answer that came stands.

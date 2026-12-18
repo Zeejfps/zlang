@@ -50338,7 +50338,7 @@ static const ctx_where w_std__os__event_waitable = { "std::os::event_waitable", 
 static t9 f_std__os__event_waitable(CTX_UP t9 l0) {
     CTX_STACK_CHECK();
     {
-        return ctx_sub_u64(((t9)((l0 & ((t9)(4294967295ULL))))), ((t9)(1ULL)), 1901, 79, &w_std__os__event_waitable, CTX_UPV);
+        return ctx_sub_u64(((t9)((l0 & ((t9)(4294967295ULL))))), ((t9)(1ULL)), 1910, 79, &w_std__os__event_waitable, CTX_UPV);
     }
     __builtin_unreachable();
 }
@@ -69150,7 +69150,7 @@ static t29 f_std__os__mutex_lock(CTX_UP t632 l0) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__mutex_lock);
     {
-        (void)(CTX_AT(2021, 68), e2334(CTX_ME (&(*l0))));
+        (void)(CTX_AT(2030, 68), e2334(CTX_ME (&(*l0))));
     }
 }
 
@@ -69160,7 +69160,7 @@ static t29 f_std__os__mutex_unlock(CTX_UP t632 l0) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__mutex_unlock);
     {
-        (void)(CTX_AT(2023, 72), e2335(CTX_ME (&(*l0))));
+        (void)(CTX_AT(2032, 72), e2335(CTX_ME (&(*l0))));
     }
 }
 
@@ -69233,8 +69233,8 @@ static t9 f_std__os__now(CTX_UP t875 l0) {
     CTX_FRAME(&w_std__os__now);
     {
         l1 = ((t537){ .m_sec = ((t59)(0ULL)), .m_nsec = ((t59)(0ULL)), });
-        (void)(CTX_AT(1906, 30), e2338(CTX_ME (&(*l0)), ((t0)(6ULL)), (&l1)));
-        return ({ t9 _t0 = ctx_mul_u64(((t9)(ctx_as_s((int64_t)((l1).m_sec), 0, INT64_MAX, "u64", 1907, 20, &w_std__os__now, CTX_UPV))), ((t9)(1000000000ULL)), 1907, 36, &w_std__os__now, CTX_UPV); t9 _t1 = ((t9)(ctx_as_s((int64_t)((l1).m_nsec), 0, INT64_MAX, "u64", 1907, 51, &w_std__os__now, CTX_UPV))); ctx_add_u64(_t0, _t1, 1907, 49, &w_std__os__now, CTX_UPV); });
+        (void)(CTX_AT(1915, 30), e2338(CTX_ME (&(*l0)), ((t0)(6ULL)), (&l1)));
+        return ({ t9 _t0 = ctx_mul_u64(((t9)(ctx_as_s((int64_t)((l1).m_sec), 0, INT64_MAX, "u64", 1916, 20, &w_std__os__now, CTX_UPV))), ((t9)(1000000000ULL)), 1916, 36, &w_std__os__now, CTX_UPV); t9 _t1 = ((t9)(ctx_as_s((int64_t)((l1).m_nsec), 0, INT64_MAX, "u64", 1916, 51, &w_std__os__now, CTX_UPV))); ctx_add_u64(_t0, _t1, 1916, 49, &w_std__os__now, CTX_UPV); });
     }
     __builtin_unreachable();
 }
@@ -69359,7 +69359,7 @@ static t9 f_std__os__event_make(CTX_UP t875 l0) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__event_make);
     {
-        return (CTX_AT(1896, 79), f_std__sys__event_make(CTX_ME (&(*l0))));
+        return (CTX_AT(1905, 79), f_std__sys__event_make(CTX_ME (&(*l0))));
     }
     __builtin_unreachable();
 }
@@ -69370,7 +69370,7 @@ static t29 f_std__os__event_reset(CTX_UP t883 l0, t9 l1) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__event_reset);
     {
-        (CTX_AT(1898, 77), f_std__sys__event_reset(CTX_ME (&(*l0)), l1));
+        (CTX_AT(1907, 77), f_std__sys__event_reset(CTX_ME (&(*l0)), l1));
     }
 }
 
@@ -93000,7 +93000,7 @@ static t29 f_std__os__event_signal(CTX_UP t883 l0, t9 l1) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__event_signal);
     {
-        (CTX_AT(1897, 79), f_std__sys__event_signal(CTX_ME (&(*l0)), l1));
+        (CTX_AT(1906, 79), f_std__sys__event_signal(CTX_ME (&(*l0)), l1));
     }
 }
 
@@ -93035,17 +93035,17 @@ static t7 f_std__os__condition_wait_for(CTX_UP t875 l0, t877 l1, t632 l2, t9 l3)
     CTX_FRAME(&w_std__os__condition_wait_for);
     {
         l4 = ((t537){ .m_sec = ((t59)(0ULL)), .m_nsec = ((t59)(0ULL)), });
-        (void)(CTX_AT(2035, 30), e2338(CTX_ME (&(*l0)), ((t0)(0ULL)), (&l4)));
-        l5 = ({ t9 _t0 = ((t9)(ctx_as_s((int64_t)((l4).m_nsec), 0, INT64_MAX, "u64", 2036, 22, &w_std__os__condition_wait_for, CTX_UPV))); t9 _t1 = ctx_rem_u64(l3, ((t9)(1000000000ULL)), 2036, 55, &w_std__os__condition_wait_for, CTX_UPV); ctx_add_u64(_t0, _t1, 2036, 41, &w_std__os__condition_wait_for, CTX_UPV); });
-        l6 = ({ t9 _t2 = ctx_div_u64(l3, ((t9)(1000000000ULL)), 2037, 36, &w_std__os__condition_wait_for, CTX_UPV); t9 _t3 = ctx_div_u64(l5, ((t9)(1000000000ULL)), 2037, 54, &w_std__os__condition_wait_for, CTX_UPV); ctx_add_u64(_t2, _t3, 2037, 49, &w_std__os__condition_wait_for, CTX_UPV); });
+        (void)(CTX_AT(2044, 30), e2338(CTX_ME (&(*l0)), ((t0)(0ULL)), (&l4)));
+        l5 = ({ t9 _t0 = ((t9)(ctx_as_s((int64_t)((l4).m_nsec), 0, INT64_MAX, "u64", 2045, 22, &w_std__os__condition_wait_for, CTX_UPV))); t9 _t1 = ctx_rem_u64(l3, ((t9)(1000000000ULL)), 2045, 55, &w_std__os__condition_wait_for, CTX_UPV); ctx_add_u64(_t0, _t1, 2045, 41, &w_std__os__condition_wait_for, CTX_UPV); });
+        l6 = ({ t9 _t2 = ctx_div_u64(l3, ((t9)(1000000000ULL)), 2046, 36, &w_std__os__condition_wait_for, CTX_UPV); t9 _t3 = ctx_div_u64(l5, ((t9)(1000000000ULL)), 2046, 54, &w_std__os__condition_wait_for, CTX_UPV); ctx_add_u64(_t2, _t3, 2046, 49, &w_std__os__condition_wait_for, CTX_UPV); });
         l7 = ((t9)(9223372036854775807ULL));
-        l8 = ({ t9 _t4; if (({ t9 _t5 = l6; t9 _t6 = ({ t9 _t7 = l7; t9 _t8 = ((t9)(ctx_as_s((int64_t)((l4).m_sec), 0, INT64_MAX, "u64", 2039, 39, &w_std__os__condition_wait_for, CTX_UPV))); ctx_sub_u64(_t7, _t8, 2039, 37, &w_std__os__condition_wait_for, CTX_UPV); }); (_t5 > _t6); })) {
+        l8 = ({ t9 _t4; if (({ t9 _t5 = l6; t9 _t6 = ({ t9 _t7 = l7; t9 _t8 = ((t9)(ctx_as_s((int64_t)((l4).m_sec), 0, INT64_MAX, "u64", 2048, 39, &w_std__os__condition_wait_for, CTX_UPV))); ctx_sub_u64(_t7, _t8, 2048, 37, &w_std__os__condition_wait_for, CTX_UPV); }); (_t5 > _t6); })) {
             _t4 = l7;
         } else {
-            _t4 = ({ t9 _t9 = ((t9)(ctx_as_s((int64_t)((l4).m_sec), 0, INT64_MAX, "u64", 2039, 72, &w_std__os__condition_wait_for, CTX_UPV))); t9 _t10 = l6; ctx_add_u64(_t9, _t10, 2039, 90, &w_std__os__condition_wait_for, CTX_UPV); });
+            _t4 = ({ t9 _t9 = ((t9)(ctx_as_s((int64_t)((l4).m_sec), 0, INT64_MAX, "u64", 2048, 72, &w_std__os__condition_wait_for, CTX_UPV))); t9 _t10 = l6; ctx_add_u64(_t9, _t10, 2048, 90, &w_std__os__condition_wait_for, CTX_UPV); });
         } _t4; });
-        l9 = ({ t59 _t11 = ((t59)(ctx_as_u((uint64_t)(l8), INT64_MAX, "i64", 2040, 41, &w_std__os__condition_wait_for, CTX_UPV))); t59 _t12 = ((t59)(ctx_as_u((uint64_t)(ctx_rem_u64(l5, ((t9)(1000000000ULL)), 2040, 75, &w_std__os__condition_wait_for, CTX_UPV)), INT64_MAX, "i64", 2040, 63, &w_std__os__condition_wait_for, CTX_UPV))); ((t537){ .m_sec = _t11, .m_nsec = _t12, }); });
-        return ((CTX_AT(2041, 42), e3214(CTX_ME (&(*l0)), (&(*l1)), (&(*l2)), (&l9))) == ((t0)(0ULL)));
+        l9 = ({ t59 _t11 = ((t59)(ctx_as_u((uint64_t)(l8), INT64_MAX, "i64", 2049, 41, &w_std__os__condition_wait_for, CTX_UPV))); t59 _t12 = ((t59)(ctx_as_u((uint64_t)(ctx_rem_u64(l5, ((t9)(1000000000ULL)), 2049, 75, &w_std__os__condition_wait_for, CTX_UPV)), INT64_MAX, "i64", 2049, 63, &w_std__os__condition_wait_for, CTX_UPV))); ((t537){ .m_sec = _t11, .m_nsec = _t12, }); });
+        return ((CTX_AT(2050, 42), e3214(CTX_ME (&(*l0)), (&(*l1)), (&(*l2)), (&l9))) == ((t0)(0ULL)));
     }
     __builtin_unreachable();
 }
@@ -93056,7 +93056,7 @@ static t29 f_std__os__condition_wait(CTX_UP t877 l0, t632 l1) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__condition_wait);
     {
-        (void)(CTX_AT(2029, 34), e3215(CTX_ME (&(*l0)), (&(*l1))));
+        (void)(CTX_AT(2038, 34), e3215(CTX_ME (&(*l0)), (&(*l1))));
     }
 }
 
@@ -93237,7 +93237,7 @@ static t29 f_std__os__condition_signal(CTX_UP t877 l0) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__condition_signal);
     {
-        (void)(CTX_AT(2044, 83), e3224(CTX_ME (&(*l0))));
+        (void)(CTX_AT(2053, 83), e3224(CTX_ME (&(*l0))));
     }
 }
 
@@ -93251,30 +93251,30 @@ static t99 f_std__os__thread_create(CTX_UP t875 l0, t43 l1, t15 l2) {
     CTX_FRAME(&w_std__os__thread_create);
     {
         l3 = ((t1247){ .m_bytes = ({ t9 _t0 = ((t9)(0ULL)); t1248 _t1; for (uint64_t _i = 0; _i < 8; _i++) _t1.a[_i] = _t0; _t1; }), });
-        if (((CTX_AT(1955, 33), e3225(CTX_ME (&(*l0)), (&l3))) != ((t0)(0ULL)))) {
+        if (((CTX_AT(1964, 33), e3225(CTX_ME (&(*l0)), (&l3))) != ((t0)(0ULL)))) {
             return ((t99){0});
         }
         /* defer */
-        l4 = ctx_mul_u64(ctx_div_u64(ctx_add_u64(l2, ((t15)(65535ULL)), 1957, 36, &w_std__os__thread_create, CTX_UPV), ((t15)(65536ULL)), 1957, 45, &w_std__os__thread_create, CTX_UPV), ((t15)(65536ULL)), 1957, 53, &w_std__os__thread_create, CTX_UPV);
-        if (((CTX_AT(1958, 41), e3226(CTX_ME (&(*l0)), (&l3), l4)) != ((t0)(0ULL)))) {
+        l4 = ctx_mul_u64(ctx_div_u64(ctx_add_u64(l2, ((t15)(65535ULL)), 1966, 36, &w_std__os__thread_create, CTX_UPV), ((t15)(65536ULL)), 1966, 45, &w_std__os__thread_create, CTX_UPV), ((t15)(65536ULL)), 1966, 53, &w_std__os__thread_create, CTX_UPV);
+        if (((CTX_AT(1967, 41), e3226(CTX_ME (&(*l0)), (&l3), l4)) != ((t0)(0ULL)))) {
             { t99 _t2 = ((t99){0});
             {
-                (void)(CTX_AT(1956, 43), e3227(CTX_ME (&(*l0)), (&l3)));
+                (void)(CTX_AT(1965, 43), e3227(CTX_ME (&(*l0)), (&l3)));
             } return _t2; }
         }
         l5 = ((t9)(0ULL));
-        if (((CTX_AT(1960, 30), e3228(CTX_ME (&(*l0)), (&l5), (&l3), k_std__os__thread_entry, l1)) != ((t0)(0ULL)))) {
+        if (((CTX_AT(1969, 30), e3228(CTX_ME (&(*l0)), (&l5), (&l3), k_std__os__thread_entry, l1)) != ((t0)(0ULL)))) {
             { t99 _t3 = ((t99){0});
             {
-                (void)(CTX_AT(1956, 43), e3227(CTX_ME (&(*l0)), (&l3)));
+                (void)(CTX_AT(1965, 43), e3227(CTX_ME (&(*l0)), (&l3)));
             } return _t3; }
         }
         { t99 _t4 = ((t99){ .tag = 1, .p.v1.m_value = l5 });
         {
-            (void)(CTX_AT(1956, 43), e3227(CTX_ME (&(*l0)), (&l3)));
+            (void)(CTX_AT(1965, 43), e3227(CTX_ME (&(*l0)), (&l3)));
         } return _t4; }
         {
-            (void)(CTX_AT(1956, 43), e3227(CTX_ME (&(*l0)), (&l3)));
+            (void)(CTX_AT(1965, 43), e3227(CTX_ME (&(*l0)), (&l3)));
         }
     }
     __builtin_unreachable();
@@ -93286,7 +93286,7 @@ static t29 f_std__os__thread_yield(CTX_UP t875 l0) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__thread_yield);
     {
-        (void)(CTX_AT(1980, 28), e3229(CTX_ME (&(*l0))));
+        (void)(CTX_AT(1989, 28), e3229(CTX_ME (&(*l0))));
     }
 }
 
@@ -93296,7 +93296,7 @@ static t29 f_std__os__thread_detach(CTX_UP t875 l0, t9 l1) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__thread_detach);
     {
-        (void)(CTX_AT(1966, 31), e3230(CTX_ME (&(*l0)), l1));
+        (void)(CTX_AT(1975, 31), e3230(CTX_ME (&(*l0)), l1));
     }
 }
 
@@ -93352,7 +93352,7 @@ static t29 f_std__os__condition_broadcast(CTX_UP t877 l0) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__condition_broadcast);
     {
-        (void)(CTX_AT(2045, 89), e3231(CTX_ME (&(*l0))));
+        (void)(CTX_AT(2054, 89), e3231(CTX_ME (&(*l0))));
     }
 }
 
@@ -120260,7 +120260,7 @@ static t117 f_std__os__thread_entry(CTX_UP t43 l0) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__thread_entry);
     {
-        (CTX_AT(1947, 26), f_std__thread__entry(CTX_ME l0));
+        (CTX_AT(1956, 26), f_std__thread__entry(CTX_ME l0));
         return ((t117)(0));
     }
     __builtin_unreachable();
@@ -181191,8 +181191,8 @@ static t29 f_std__os__thread_name(CTX_UP t875 l0, t8 l1) {
         } else {
             _t2 = (l1).m_len;
         } _t2; });
-        ({ t8 _t3 = ({ t8 _t5 = (((t8){ .m_ptr = ((t43)((&l2))), .m_len = ((t15)(64ULL)), })); uint64_t _t6 = ((t15)(0ULL)); uint64_t _t7 = l3; ctx_range(_t6, _t7, _t5.m_len, 1992, 39, &w_std__os__thread_name, CTX_UPV); (t8){ .m_ptr = _t5.m_ptr + _t6, .m_len = _t7 - _t6 }; }); t8 _t4 = ({ t8 _t8 = (l1); uint64_t _t9 = ((t15)(0ULL)); uint64_t _t10 = l3; ctx_range(_t9, _t10, _t8.m_len, 1992, 56, &w_std__os__thread_name, CTX_UPV); (t8){ .m_ptr = _t8.m_ptr + _t9, .m_len = _t10 - _t9 }; }); CTX_AT(1992, 28); f_std__slice__copyu8_920b2e31(CTX_ME _t3, _t4); });
-        ({ t875 _t11 = (&(*l0)); t43 _t12 = (&(l2).a[ctx_idx(((t15)(0ULL)), 64, 1993, 56, &w_std__os__thread_name, CTX_UPV)]); CTX_AT(1993, 33); f_std__sys__set_thread_name(CTX_ME _t11, _t12); });
+        ({ t8 _t3 = ({ t8 _t5 = (((t8){ .m_ptr = ((t43)((&l2))), .m_len = ((t15)(64ULL)), })); uint64_t _t6 = ((t15)(0ULL)); uint64_t _t7 = l3; ctx_range(_t6, _t7, _t5.m_len, 2001, 39, &w_std__os__thread_name, CTX_UPV); (t8){ .m_ptr = _t5.m_ptr + _t6, .m_len = _t7 - _t6 }; }); t8 _t4 = ({ t8 _t8 = (l1); uint64_t _t9 = ((t15)(0ULL)); uint64_t _t10 = l3; ctx_range(_t9, _t10, _t8.m_len, 2001, 56, &w_std__os__thread_name, CTX_UPV); (t8){ .m_ptr = _t8.m_ptr + _t9, .m_len = _t10 - _t9 }; }); CTX_AT(2001, 28); f_std__slice__copyu8_920b2e31(CTX_ME _t3, _t4); });
+        ({ t875 _t11 = (&(*l0)); t43 _t12 = (&(l2).a[ctx_idx(((t15)(0ULL)), 64, 2002, 56, &w_std__os__thread_name, CTX_UPV)]); CTX_AT(2002, 33); f_std__sys__set_thread_name(CTX_ME _t11, _t12); });
     }
 }
 
@@ -205565,7 +205565,7 @@ static t29 f_std__os__condition_free(CTX_UP t877 l0) {
     CTX_STACK_CHECK();
     CTX_FRAME(&w_std__os__condition_free);
     {
-        (void)(CTX_AT(2046, 82), e6097(CTX_ME (&(*l0))));
+        (void)(CTX_AT(2055, 82), e6097(CTX_ME (&(*l0))));
     }
 }
 

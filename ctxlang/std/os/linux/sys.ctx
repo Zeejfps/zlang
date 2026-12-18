@@ -621,6 +621,8 @@ namespace std {
         const SO_REUSEADDR: i32 = 2
         const SO_ERROR: i32 = 4
         const SO_BROADCAST: i32 = 6
+        const SO_RCVBUF: i32 = 8
+        const RCVBUF_SHARE: i32 = 2         // of what getsockopt gives, half is for bookkeeping (socket(7))
         const SO_KEEPALIVE: i32 = 9
         const SO_BINDTOIFINDEX: i32 = 62
         const IPV6_V6ONLY: i32 = 26

@@ -492,6 +492,8 @@ namespace std {
         const SO_REUSEADDR: i32 = 0x4
         const SO_KEEPALIVE: i32 = 0x8
         const SO_BROADCAST: i32 = 0x20
+        const SO_RCVBUF: i32 = 0x1002
+        const RCVBUF_SHARE: i32 = 1         // getsockopt gives what there is for data
         const SO_ERROR: i32 = 0x1007
         const SO_NOSIGPIPE: i32 = 0x1022
         const IPV6_V6ONLY: i32 = 27

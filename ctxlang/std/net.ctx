@@ -410,6 +410,15 @@ namespace std {
             try os::udp_set_broadcast{ &net, socket = datagram.id, on }
         }
 
+        // Asks for room for `bytes` of datagrams that have arrived and aren't received yet, and gives
+        // the room there is now. What comes when it is full is lost, so a protocol that says how much
+        // it can take says no more than this. The system may give less than was asked (Linux keeps it
+        // to net.core.rmem_max), and starts with about 64 KiB on Windows. Each datagram takes some for
+        // itself, which many short ones add up.
+        fn set_receive_buffer { mut net: Net, datagram: Datagram, bytes: u32 } -> !u32 {
+            return try os::udp_set_receive_buffer{ &net, socket = datagram.id, bytes }
+        }
+
         // Closes the socket. No task may be using it, as for `close`.
         fn close_datagram { mut net: Net, datagram: Datagram } {
             os::tcp_close{ &net, socket = datagram.id }

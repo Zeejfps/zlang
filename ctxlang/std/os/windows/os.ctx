@@ -2474,6 +2474,7 @@ namespace std {
         extern fn closesocket { mut net: Net, s: u64 } -> i32
         extern fn getsockname { mut net: Net, s: u64, mut addr: SockAddr, mut size: i32 } -> i32
         extern fn getpeername { mut net: Net, s: u64, mut addr: SockAddr, mut size: i32 } -> i32
+        extern fn getsockopt { mut net: Net, s: u64, level: i32, name: i32, mut value: i32, mut size: i32 } -> i32
         extern fn setsockopt { mut net: Net, s: u64, level: i32, name: i32, value: ?*u8, size: i32 } -> i32
         #c_symbol{ name = "CreateEventW" }
         extern fn net_event { mut net: Net, security: ?*u8, manual: i32, initial: i32, name: ?*u16 } -> u64
@@ -2523,6 +2524,7 @@ namespace std {
         const SOL_SOCKET: i32 = 0xFFFF
         const SO_KEEPALIVE: i32 = 0x8
         const SO_BROADCAST: i32 = 0x20
+        const SO_RCVBUF: i32 = 0x1002
         const SO_EXCLUSIVEADDRUSE: i32 = -5                 // ~SO_REUSEADDR
         const SO_UPDATE_ACCEPT_CONTEXT: i32 = 0x700B
         const SO_UPDATE_CONNECT_CONTEXT: i32 = 0x7010
@@ -2812,6 +2814,14 @@ namespace std {
 
         fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error! {
             try set_option{ &net, socket, level = SOL_SOCKET, name = SO_BROADCAST, value = if on { 1 } else { 0 } }
+        }
+
+        fn udp_set_receive_buffer { mut net: Net, socket: u64, bytes: u32 } -> net::Error!u32 {
+            try set_option{ &net, socket, level = SOL_SOCKET, name = SO_RCVBUF, value = @saturate(i32, bytes) }
+            let mut value: i32 = 0
+            let mut size: i32 = 4
+            if getsockopt{ &net, s = socket, level = SOL_SOCKET, name = SO_RCVBUF, &value, &size } != 0 { return net_failed{ code = WSAGetLastError{ &net } } }
+            return @saturate(u32, value)
         }
 
         // The addresses of `host`, a name of 1 to 254 bytes without a NUL. GetAddrInfoExW asks on a

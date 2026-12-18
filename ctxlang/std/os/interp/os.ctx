@@ -241,6 +241,7 @@ namespace std {
         fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error! { _ = try no_network(bool){} }
         fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received { return try no_network(net::Received){} }
         fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error! { _ = try no_network(bool){} }
+        fn udp_set_receive_buffer { mut net: Net, socket: u64, bytes: u32 } -> net::Error!u32 { return try no_network(u32){} }
         fn net_lookup { mut net: Net, mut cancel: task::Cancel, host: []u8, port: u16, into: []mut net::Address } -> net::Error!usize { return try no_network(usize){} }
 
         // What std's Net holds for net's interfaces here: nothing.

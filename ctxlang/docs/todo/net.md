@@ -139,6 +139,7 @@ namespace os {
     fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error!
     fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received
     fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error!
+    fn udp_set_receive_buffer { mut net: Net, socket: u64, bytes: u32 } -> net::Error!u32
     fn net_lookup { mut net: Net, mut cancel: task::Cancel, host: []u8, port: u16, into: []mut net::Address } -> net::Error!usize
 }
 ```
@@ -650,6 +651,9 @@ namespace net {
 
     // Allows sending to a broadcast address.
     fn set_broadcast { mut net: Net, datagram: Datagram, on: bool } -> !
+
+    // Asks for room for datagrams that wait to be received, and gives the room there is.
+    fn set_receive_buffer { mut net: Net, datagram: Datagram, bytes: u32 } -> !u32
 
     fn close_datagram { mut net: Net, datagram: Datagram }
     fn datagram_address { mut net: Net, datagram: Datagram } -> !Address
