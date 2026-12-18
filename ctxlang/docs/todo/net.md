@@ -2,7 +2,8 @@
 
 Status: **design**, threads.md's item 1, **built but for name lookup and UDP** (Order of work, 1 to 5,
 and 8 to 11): addresses, `Net`, `net::Error` and TCP are std/net.ctx and the layers', with
-`task::wait_all_for` and libraries linked by use; TLS is std/tls/ and the layers' `os::Tls` (TLS,
+`task::wait_all_for` and libraries linked by use; so are the host's interfaces and connecting from
+one (Interfaces; Connecting from a source); TLS is std/tls/ and the layers' `os::Tls` (TLS,
 Built). TCP's and TLS's tests (Testing, Built for TCP, Built for TLS) run on Windows and on Linux;
 macOS's layer is compiled from them as far as C's syntax and types, never run on a Mac. Name
 lookup and UDP (Order of work, 6 and 7) aren't built. It is written against the tasks'
@@ -96,7 +97,7 @@ fn main { mut io: Io, mut net: Net, mut threads: Threads } -> i32 {
 ## The capability
 
 ```
-capability Net { ..task::Cancel, ..os::Net, ..os::Tls }
+capability Net { ..task::Cancel, ..os::Net, ..os::Interfaces, ..os::Tls }
 ```
 
 - `task::Cancel`, so that every blocking call checks and waits on the task's cancel object
@@ -104,6 +105,8 @@ capability Net { ..task::Cancel, ..os::Net, ..os::Tls }
 - `os::Net`, the platform layer's permission and state for sockets (below), as `Proc` includes
   `os::Proc`. On Windows it holds Winsock's statics; on Linux and macOS it is empty, since sockets are
   the C library's.
+- `os::Interfaces`, the layer's permission to list interfaces, apart from `os::Net` so that a program
+  links Windows' `iphlpapi` only if it lists them. Empty on Linux and macOS.
 - `os::Tls`, the layer's capability for OpenSSL, which every extern fn of the binding takes, and which
   names the libraries OpenSSL is linked from on that platform (TLS, OpenSSL). The interpreter's is
   empty.
@@ -123,7 +126,7 @@ converts to both (internals.md, Tasks, Decisions made building it, 2). As built,
 
 ```
 namespace os {
-    fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address } -> net::Error!u64
+    fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address, source: net::Source } -> net::Error!u64
     fn tcp_listen { mut net: Net, address: net::Address, backlog: u32 } -> net::Error!u64
     fn tcp_accept { mut net: Net, mut cancel: task::Cancel, listener: u64, family: u8 } -> net::Error!u64
     fn tcp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!usize
@@ -542,6 +545,59 @@ fn set_keep_alive { mut net: Net, socket: Socket, idle_seconds: u32 } -> !
   `shutdown` and `close` cover orderly ends, and a reset is what closing a socket with unread data
   does already), receive and send timeouts (`SO_RCVTIMEO`; deadlines are cancellation, Timeouts).
 
+### Connecting from a source
+
+```
+// Where a connection leaves this host from.
+union Source { any, address{ ip: Ip }, interface{ index: u32 } }
+
+// As connect, from `source`. One that can't be had fails the call.
+fn connect_from { mut net: Net, address: Address, source: Source } -> !Socket
+```
+
+For a program that must keep to one network, as one that may use only a VPN. `connect` is
+`connect_from` with `any`.
+
+- **`interface` is a promise, `address` is a label.** On Linux and macOS the route is chosen by where a
+  connection goes, not by the address it is bound to, so `address` alone can leave through any
+  interface. `interface` sets `SO_BINDTODEVICE` (Linux, by the name `if_indextoname` gives),
+  `IP_BOUND_IF` or `IPV6_BOUND_IF` (macOS), `IP_UNICAST_IF` or `IPV6_UNICAST_IF` (Windows, whose v4 one
+  takes the index in network order), and the system then reaches nothing through another.
+- **It never falls back.** Index 0, which each system takes as no interface in particular, and one that
+  no interface has fail with `address_unavailable`. An address of the other version than the one
+  connected to fails with `unsupported_address`, which the systems each report differently.
+- **An index, not a name**: it is what macOS and Windows take, and what a v6 scope is. An interface made
+  anew, as some VPNs' are on each connection, has a new one, so a program keeps the name and looks the
+  index up in `list_interfaces`.
+- Linux before 5.7 wants `CAP_NET_RAW` for `SO_BINDTODEVICE`: the call fails with `permission_denied`.
+
+## Interfaces
+
+```
+struct Interface {
+    name: []u8, description: []u8, index: u32,
+    up: bool, loopback: bool, point_to_point: bool, physical: ?bool,
+    addresses: []Ip,
+}
+
+fn list_interfaces(S) { mut net: Net, mut heap: S, realloc: alloc::Fn(S) } -> ![]mut Interface
+fn free_interfaces(S) { mut heap: S, realloc: alloc::Fn(S), interfaces: []mut Interface }
+```
+
+What the system says of each interface, and no judgement of it: which is a VPN is a guess, and a
+program's own.
+
+- **The layer** gives a snapshot that is walked twice, to count and then to copy into one allocation, as
+  `fs::list_entries` makes: `os::interfaces_open`, `interfaces_next`, `interfaces_address`,
+  `interfaces_rewind` and `interfaces_close`.
+- **Windows**: `GetAdaptersAddresses`, with `GetIfEntry2` for `physical`. An address that isn't
+  preferred yet, or any more, is left out. `name` is the friendly one, which the system's settings show.
+- **Linux and macOS**: `getifaddrs`, whose entries, one for each address and one for the link, are put
+  together by name. They don't say what is hardware, so `physical` is null.
+
+Notice of a change isn't offered: each system has a mechanism of its own (`NotifyIpInterfaceChange`,
+netlink, a routing socket), and a program that follows an interface can list again.
+
 ## UDP
 
 In: datagrams can't be built from TCP, and programs need them (game networking, discovery, DNS, time).
@@ -578,7 +634,7 @@ unreachable" for an earlier send doesn't fail the next receive, which is how the
 behave.
 
 **Out of scope**, each with its reason: multicast (joining a group names an interface, by index on
-some systems and by address on others, and choosing one needs interface enumeration, an API of its
+some systems and by address on others, and its choice would be an API of its
 own), connected UDP sockets (`connect` on a datagram socket only filters senders, which a program does
 by comparing `from`), Unix-domain sockets (Windows has no datagram ones, no descriptor passing, and no
 abstract names, so a portable API would be TCP's over paths; local IPC between ctxlang programs is

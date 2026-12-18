@@ -226,7 +226,7 @@ namespace std {
             return net::other{ code = 0 }
         }
 
-        fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address } -> net::Error!u64 { return try no_network(u64){} }
+        fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address, source: net::Source } -> net::Error!u64 { return try no_network(u64){} }
         fn tcp_listen { mut net: Net, address: net::Address, backlog: u32 } -> net::Error!u64 { return try no_network(u64){} }
         fn tcp_accept { mut net: Net, mut cancel: task::Cancel, listener: u64, family: u8 } -> net::Error!u64 { return try no_network(u64){} }
         fn tcp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!usize { return try no_network(usize){} }
@@ -236,6 +236,17 @@ namespace std {
         fn tcp_get_address { mut net: Net, socket: u64, peer: bool } -> net::Error!net::Address { return try no_network(net::Address){} }
         fn tcp_set_no_delay { mut net: Net, socket: u64, on: bool } -> net::Error! { _ = try no_network(bool){} }
         fn tcp_set_keep_alive { mut net: Net, socket: u64, idle_seconds: u32 } -> net::Error! { _ = try no_network(bool){} }
+
+        // What std's Net holds for net's interfaces here: nothing.
+        capability Interfaces
+
+        struct InterfaceList { none: u8 }
+
+        fn interfaces_open { mut interfaces: Interfaces } -> net::Error!InterfaceList { return try no_network(InterfaceList){} }
+        fn interfaces_next { mut interfaces: Interfaces, mut list: InterfaceList } -> net::Error!?net::Interface { return null }
+        fn interfaces_address { mut list: InterfaceList } -> ?net::Ip { return null }
+        fn interfaces_rewind { mut list: InterfaceList } {}
+        fn interfaces_close { mut interfaces: Interfaces, mut list: InterfaceList } {}
 
         // ---- for std's tls: not supported by interp, which runs no C library's code. Every
         // function of tls checks TLS first, as task checks CONCURRENT, and calls tls_unsupported,

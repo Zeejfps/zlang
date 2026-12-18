@@ -48,6 +48,8 @@
 //# exit: 0
 //# stdout has:
 //| (link "ws2_32" 0 0 [])
+//# stdout lacks:
+//| iphlpapi
 
 // interp: the network stops the run, so none of it is a C function.
 //# $ ctxc build interp.c {std:interp} -- main.ctx
@@ -66,3 +68,44 @@
 //# exit: 0
 //# stdout lacks:
 //| ws2_32
+
+// The host's interfaces, and a connection through one: on each layer, and iphlpapi linked on Windows
+// by the program that lists them and not by main.ctx, which doesn't.
+//# write interfaces.ctx:
+//| use std::{Io, Mem, Net, heap, io, net}
+//|
+//| fn main { mut io: Io, mut net: Net, mut mem: Mem } -> ! {
+//|     let mut heap = heap::new{ &mem }
+//|     let all = try net::list_interfaces{ &net, &heap, realloc = heap::alloc }
+//|     defer net::free_interfaces{ &heap, realloc = heap::alloc, interfaces = all }
+//|     for it in all {
+//|         let source = net::Source::interface{ it.index }
+//|         let socket = try net::connect_from{ &net, address = net::from_literal{ "[::1]:80" }, source }
+//|         net::close{ &net, socket }
+//|         io::print_fmt{ &io, text = @fmt("{}\n", it.name) }
+//|     }
+//| }
+//# $ ctxc build linux_interfaces.c {std:linux} -- interfaces.ctx
+//# exit: 0
+//# file linux_interfaces.c has:
+//| CTX_SYMBOL("getifaddrs")
+//# file linux_interfaces.c has:
+//| CTX_SYMBOL("if_indextoname")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt linux_interfaces.c
+//# exit: 0
+//# $ ctxc build macos_interfaces.c {std:macos} -- interfaces.ctx
+//# exit: 0
+//# file macos_interfaces.c has:
+//| CTX_SYMBOL("getifaddrs")
+//# file macos_interfaces.c lacks:
+//| CTX_SYMBOL("if_indextoname")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt macos_interfaces.c
+//# exit: 0
+//# $ ctxc ir {std:windows} -- interfaces.ctx
+//# exit: 0
+//# stdout has:
+//| (link "iphlpapi" 0 0 [])
+//# $ ctxc build interp_interfaces.c {std:interp} -- interfaces.ctx
+//# exit: 0
+//# file interp_interfaces.c lacks:
+//| CTX_SYMBOL("getifaddrs")

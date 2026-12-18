@@ -1,0 +1,40 @@
+// The host's interfaces (docs/todo/net.md, Interfaces): the loopback one is up, has 127.0.0.1 and
+// an index, and isn't point to point. Every interface has a name, and no name or index comes twice.
+// The whole list is one allocation, which free_interfaces gives back. Without memory the call fails.
+//# interp: cannot run
+//# stdout:
+//| loopback: up, 127.0.0.1, indexed
+//| names and indexes differ: true
+//| live after free: 0
+//| no memory: std::alloc::out_of_memory
+
+use std::{Io, Mem, Net, fixed, heap, io, net}
+
+fn has_ip { it: net::Interface, ip: net::Ip } -> bool {
+    for a in it.addresses { if a == ip { return true } }
+    return false
+}
+
+fn main { mut io: Io, mut net: Net, mut mem: Mem } -> !i32 {
+    let mut heap = heap::new{ &mem }
+    let before = heap::count_live{ mem }.blocks
+    let all = try net::list_interfaces{ &net, &heap, realloc = heap::alloc }
+    let mut differ = true
+    for a at i in all {
+        if a.name.len == 0 { differ = false }
+        for b in all[..i] { if a.name == b.name or (a.index != 0 and a.index == b.index) { differ = false } }
+        if a.loopback and has_ip{ it = a, ip = net::LOOPBACK_V4 } and a.up and a.index != 0 and not a.point_to_point {
+            io::print_fmt{ &io, text = @fmt("loopback: up, {}, indexed\n", net::push_ip{ ip = net::LOOPBACK_V4, _ }) }
+        }
+    }
+    io::print_fmt{ &io, text = @fmt("names and indexes differ: {}\n", differ) }
+    net::free_interfaces{ &heap, realloc = heap::alloc, interfaces = all }
+    io::print_fmt{ &io, text = @fmt("live after free: {}\n", heap::count_live{ mem }.blocks - before) }
+    let mut small: [16]u8
+    let mut none = fixed::new{ buf = small[..] }
+    _ = net::list_interfaces{ &net, heap = &none, realloc = fixed::alloc } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("no memory: {}\n", error) }
+        return 0
+    }
+    return 1
+}

@@ -1,0 +1,59 @@
+// Where a connection leaves from (docs/todo/net.md, Connecting from a source): from an address of
+// the host's, and through the loopback interface, each reaching a listener on loopback. What can't be
+// had fails rather than falling back: an address that isn't the host's (TEST-NET-3), one of the other
+// version, index 0, and an index no interface has. Through any other interface that is up, the
+// listener on loopback isn't reached, though the system's own route leads there: that is what keeps a
+// connection on the interface it was given.
+//# interp: cannot run
+//# timeout: 120
+//# stdout:
+//| from 127.0.0.1: 127.0.0.1
+//| through loopback: 127.0.0.1
+//| another's address: std::net::address_unavailable
+//| the other version: std::net::unsupported_address
+//| index 0: std::net::address_unavailable
+//| no such index: std::net::address_unavailable
+//| reached through another interface: 0
+
+use std::{Io, Mem, Net, heap, io, net, task}
+
+fn report { mut io: Io, mut net: Net, what: []u8, address: net::Address, source: net::Source } {
+    let socket = net::connect_from{ &net, address, source } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) }
+        return
+    }
+    defer net::close{ &net, socket }
+    let mine = net::local_address{ &net, socket } iferr { return }
+    io::print_fmt{ &io, text = @fmt("{}: {}\n", what, net::push_ip{ mine.ip, _ }) }
+}
+
+fn main { mut io: Io, mut net: Net, mut mem: Mem } -> !i32 {
+    let mut heap = heap::new{ &mem }
+    let listener = try net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 }
+    defer net::close_listener{ &net, listener }
+    let address = try net::listener_address{ &net, listener }
+    let all = try net::list_interfaces{ &net, &heap, realloc = heap::alloc }
+    defer net::free_interfaces{ &heap, realloc = heap::alloc, interfaces = all }
+
+    report{ &io, &net, what = "from 127.0.0.1", address, source = net::Source::address{ ip = net::LOOPBACK_V4 } }
+    for it in all {
+        if it.loopback and it.up { report{ &io, &net, what = "through loopback", address, source = net::Source::interface{ it.index } } }
+    }
+    report{ &io, &net, what = "another's address", address, source = net::Source::address{ ip = net::from_literal{ "203.0.113.7:0" }.ip } }
+    report{ &io, &net, what = "the other version", address, source = net::Source::address{ ip = net::LOOPBACK_V6 } }
+    report{ &io, &net, what = "index 0", address, source = net::Source::interface{ index = 0 } }
+    report{ &io, &net, what = "no such index", address, source = net::Source::interface{ index = 0x7FFFF0 } }
+    let mut reached = 0
+    for it in all {
+        if it.loopback or not it.up or it.addresses.len == 0 { continue }
+        // Where the system sends it out, nothing answers, so a deadline ends the wait.
+        let r = task::run_within{ cancel = &net, nanoseconds = 1000000000,
+            run = net::connect_from{ &net, address, source = net::Source::interface{ it.index }, _ } }
+        if r is ok{ value = socket } {
+            net::close{ &net, socket }
+            reached = reached + 1
+        }
+    }
+    io::print_fmt{ &io, text = @fmt("reached through another interface: {}\n", reached) }
+    return 0
+}

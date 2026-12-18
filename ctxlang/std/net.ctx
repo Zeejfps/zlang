@@ -60,8 +60,9 @@ namespace std {
     // os::Net (std/os): Winsock's state on Windows, nothing on Linux and macOS, whose sockets are
     // the C library's. task::Cancel lets its blocking calls see a task asked to stop. os::Tls is
     // the layer's capability for std's TLS (std/tls/), which names the libraries OpenSSL is
-    // linked from: a program links them only if it reaches an extern fn that takes it.
-    capability Net { ..task::Cancel, ..os::Net, ..os::Tls }
+    // linked from: a program links them only if it reaches an extern fn that takes it. os::Interfaces
+    // is the same for list_interfaces, which takes a library of its own on Windows.
+    capability Net { ..task::Cancel, ..os::Net, ..os::Interfaces, ..os::Tls }
 
     namespace net {
         // An IP address. A v6 address's `scope` is the interface a link-local address is on (its
@@ -196,9 +197,38 @@ namespace std {
         // Which direction `shutdown` ends.
         enum Shutdown: u8 { send, receive, both }
 
+        // Where a connection leaves this host from (connect_from).
+        union Source {
+            any,                        // wherever the system routes it
+            address{ ip: Ip },          // from this address of the host's. Which interface it leaves through is the system's to say
+            interface{ index: u32 },    // through this interface (an Interface's index) and no other
+        }
+
         // Connects to `address`, and waits until it has. TCP_NODELAY is set on the socket (set_no_delay).
         fn connect { mut net: Net, address: Address } -> !Socket {
-            let socket = Socket{ id = try os::tcp_connect{ &net, cancel = &net, address } }
+            return try connect_from{ &net, address, source = Source::any }
+        }
+
+        // As connect, from `source`. One that can't be had fails the call, and never falls back to
+        // another: address_unavailable for an address or an index that isn't this host's, and
+        // unsupported_address for an address of the other version than `address`.
+        //
+        // `interface` keeps a connection off every other network, as a program that must use a VPN
+        // wants: the system doesn't route it elsewhere, even when the interface goes down. It is
+        // SO_BINDTODEVICE on Linux, which before 5.7 takes a privilege and fails with
+        // permission_denied without it, IP_BOUND_IF on macOS, and IP_UNICAST_IF on Windows.
+        fn connect_from { mut net: Net, address: Address, source: Source } -> !Socket {
+            match source {
+                any => {}
+                address{ ip } => {
+                    if (ip is v6) != (address.ip is v6) { return unsupported_address }
+                }
+                // To the systems 0 is no interface in particular.
+                interface{ index } => {
+                    if index == 0 { return address_unavailable }
+                }
+            }
+            let socket = Socket{ id = try os::tcp_connect{ &net, cancel = &net, address, source } }
             try disable_delay{ &net, socket }
             return socket
         }
@@ -298,6 +328,73 @@ namespace std {
                 os::tcp_close{ &net, socket = socket.id }
                 return error
             }
+        }
+
+        // ---- interfaces
+
+        // One of this host's network interfaces, a Windows adapter, as it was when it was listed.
+        struct Interface {
+            name: []u8,                 // what the system calls it: "Ethernet 2" on Windows, "eth0", "en0"
+            description: []u8,          // the driver's words for it on Windows, "" on Linux and macOS
+            index: u32,                 // its number while it exists, for Source and a v6 address's scope
+            up: bool,                   // turned on and connected
+            loopback: bool,
+            point_to_point: bool,       // a link to one peer, as many VPNs are: IFF_POINTOPOINT; on Windows a PPP connection
+            physical: ?bool,            // whether it is hardware; null where the system doesn't say, on Linux and macOS
+            addresses: []Ip,            // those it can use now, v4 and v6, in the system's order
+        }
+
+        // This host's interfaces, those that are down and the loopback one included, each once, in
+        // the system's order. In one allocation from `realloc`; free it with `free_interfaces`. An
+        // interface comes and goes: a program that follows one lists again, and knows it by its name,
+        // as its index changes when it is made anew.
+        fn list_interfaces(S) { mut net: Net, mut heap: S, realloc: alloc::Fn(S) } -> ![]mut Interface {
+            let mut list = try os::interfaces_open{ interfaces = &net }
+            defer os::interfaces_close{ interfaces = &net, &list }
+            let mut count: usize = 0
+            let mut ips: usize = 0
+            let mut chars: usize = 0
+            while true {
+                let it = (try os::interfaces_next{ interfaces = &net, &list }) ifnull { break }
+                count = count + 1
+                chars = chars + it.name.len + it.description.len
+                while os::interfaces_address{ &list } != null { ips = ips + 1 }
+            }
+            if count == 0 { return slice::empty(Interface){} }
+            // The interfaces first, for their alignment, then the addresses, then the text.
+            let table = count * @size_of(Interface)
+            let text = table + ips * @size_of(Ip)
+            let all = realloc{ &heap, mem = slice::empty(u8){}, new = text + chars, align = @align_of(Interface) } ifnull { return alloc::out_of_memory }
+            let out = slice::cast(u8, Interface){ s = all[..table] }
+            let addresses = slice::cast(u8, Ip){ s = all[table..text] }
+            let mut at = text
+            let mut ip: usize = 0
+            os::interfaces_rewind{ &list }
+            for &item in out {
+                // The list is the one that was counted, so it has as many again.
+                let it = (os::interfaces_next{ interfaces = &net, &list } iferr { null }) ifnull { @panic("net: the list of interfaces changed") }
+                let name = all[at..at + it.name.len]
+                slice::copy(u8){ dst = name, src = it.name }
+                at = at + name.len
+                let description = all[at..at + it.description.len]
+                slice::copy(u8){ dst = description, src = it.description }
+                at = at + description.len
+                let first = ip
+                while true {
+                    addresses[ip] = os::interfaces_address{ &list } ifnull { break }
+                    ip = ip + 1
+                }
+                item = Interface{ name, description, it.index, it.up, it.loopback, it.point_to_point, it.physical, addresses = addresses[first..ip] }
+            }
+            return out
+        }
+
+        // Frees the interfaces `list_interfaces` gave, to the `realloc` and `heap` it took them from.
+        fn free_interfaces(S) { mut heap: S, realloc: alloc::Fn(S), interfaces: []mut Interface } {
+            if interfaces.len == 0 { return }
+            let mut size = interfaces.len * @size_of(Interface)
+            for it in interfaces { size = size + it.addresses.len * @size_of(Ip) + it.name.len + it.description.len }
+            _ = realloc{ &heap, mem = @slice(@cast(*mut u8, interfaces.ptr), size), new = 0, align = @align_of(Interface) }
         }
 
         // ---- reading

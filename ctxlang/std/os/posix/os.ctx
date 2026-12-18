@@ -1199,6 +1199,8 @@ namespace std {
         const SHUT_RD: i32 = 0
         const SHUT_WR: i32 = 1
         const SHUT_RDWR: i32 = 2
+        const ENXIO: i32 = 6
+        const ENODEV: i32 = 19
         const ENFILE: i32 = 23
         const EMFILE: i32 = 24
 
@@ -1206,7 +1208,7 @@ namespace std {
         // (net.core.somaxconn, kern.ipc.somaxconn), which C's SOMAXCONN only guesses at.
         const BACKLOG_MOST: i32 = 2147483647
 
-        fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address } -> net::Error!u64 {
+        fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address, source: net::Source } -> net::Error!u64 {
             try task::check{ &cancel }
             let to = endpoint_of{ address }
             let fd = sys::make_socket{ &net, family = to.family }
@@ -1214,6 +1216,18 @@ namespace std {
             let mut connected = false
             defer {
                 if not connected { _ = net_close_fd{ &net, fd } }
+            }
+            match source {
+                any => {}
+                address{ ip } => {
+                    let from = endpoint_of{ address = net::Address{ ip, port = 0 } }
+                    if c_bind{ &net, fd, addr = &from.sa, size = from.size } != 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
+                }
+                interface{ index } => {
+                    let e = sys::set_interface{ &net, fd, family = to.family, index }
+                    if e == ENXIO or e == ENODEV { return net::address_unavailable }       // no such interface
+                    if e != 0 { return net_failed{ code = e } }
+                }
             }
             if c_connect{ &net, fd, addr = &to.sa, size = to.size } != 0 {
                 // A connect that EINTR interrupted goes on without the call, as one in progress does.
@@ -1413,6 +1427,98 @@ namespace std {
             if code == EMFILE or code == ENFILE or code == sys::ENOBUFS { return net::too_many_open }
             if code == sys::EMSGSIZE { return net::message_too_large }
             return net::other{ code = @as(i64, code) }
+        }
+
+        // ---- interfaces, for std's net: getifaddrs', which gives an entry for each address, and one
+        // for the link itself, all with their interface's name.
+
+        // What std's Net holds for net's interfaces on Linux and macOS: nothing.
+        capability Interfaces
+
+        extern fn getifaddrs { mut interfaces: Interfaces, mut first: ?*InterfaceEntry } -> i32
+        extern fn freeifaddrs { mut interfaces: Interfaces, first: ?*InterfaceEntry }
+        extern fn if_nametoindex { mut interfaces: Interfaces, name: cstr } -> u32
+
+        // The start of a struct ifaddrs, which Linux and macOS share, as the flags are.
+        struct InterfaceEntry { next: ?*InterfaceEntry, name: cstr, flags: u32, address: ?*u8 }
+
+        const IFF_UP: u32 = 0x1
+        const IFF_LOOPBACK: u32 = 0x8
+        const IFF_POINTOPOINT: u32 = 0x10
+        const IFF_RUNNING: u32 = 0x40
+
+        // The host's interfaces, for net::list_interfaces: getifaddrs' list, the entry to look at next,
+        // the entry that named the interface given last, and where to look for its next address.
+        struct InterfaceList { first: ?*InterfaceEntry, next: ?*InterfaceEntry, given: ?*InterfaceEntry, address: ?*InterfaceEntry }
+
+        fn interfaces_open { mut interfaces: Interfaces } -> net::Error!InterfaceList {
+            let mut first: ?*InterfaceEntry = null
+            // It fails for memory, or for a socket it can't make.
+            if getifaddrs{ &interfaces, &first } != 0 { return net::too_many_open }
+            return InterfaceList{ first, next = first, given = null, address = null }
+        }
+
+        // The next interface, without its addresses, which interfaces_address gives; null at the end:
+        // the next entry whose name no entry before it has.
+        fn interfaces_next { mut interfaces: Interfaces, mut list: InterfaceList } -> net::Error!?net::Interface {
+            while true {
+                let it = list.next ifnull { return null }
+                list.next = it.next
+                let name = interface_name{ entry = it.* }
+                let mut before = list.first
+                let mut seen = false
+                while true {
+                    let earlier = before ifnull { break }
+                    if earlier == it { break }
+                    if slice::eq_bytes{ a = interface_name{ entry = earlier.* }, b = name } { seen = true; break }
+                    before = earlier.next
+                }
+                if seen { continue }
+                list.given = it
+                list.address = it
+                return net::Interface{
+                    name, description = "", index = if_nametoindex{ &interfaces, it.name },
+                    up = it.flags & IFF_UP != 0 and it.flags & IFF_RUNNING != 0,
+                    loopback = it.flags & IFF_LOOPBACK != 0,
+                    point_to_point = it.flags & IFF_POINTOPOINT != 0,
+                    physical = null, addresses = slice::empty(net::Ip){},
+                }
+            }
+        }
+
+        // The next address of the interface interfaces_next gave last, or null.
+        fn interfaces_address { mut list: InterfaceList } -> ?net::Ip {
+            let given = list.given ifnull { return null }
+            while true {
+                let it = list.address ifnull { return null }
+                list.address = it.next
+                let from = it.address ifnull { continue }
+                if not slice::eq_bytes{ a = interface_name{ entry = it.* }, b = interface_name{ entry = given.* } } { continue }
+                let family = sys::family_of{ b = @slice(from, 2) }
+                let size: usize = if family == AF_INET { 16 } else if family == sys::AF_INET6 { 28 } else { continue }
+                let mut sa = SockAddr{ words = [0; 16] }
+                slice::copy(u8){ dst = @slice(@cast(*mut u8, &sa), size), src = @slice(from, size) }
+                let address = address_of{ sa } iferr { continue }
+                return address.ip
+            }
+        }
+
+        // Back to the first interface.
+        fn interfaces_rewind { mut list: InterfaceList } {
+            list.next = list.first
+        }
+
+        fn interfaces_close { mut interfaces: Interfaces, mut list: InterfaceList } {
+            freeifaddrs{ &interfaces, list.first }
+            list = InterfaceList{ first = null, next = null, given = null, address = null }
+        }
+
+        // An entry's interface: its name up to a `:`, after which Linux gives an address's label
+        // ("eth0:1"), and which no interface's name holds.
+        fn interface_name { entry: InterfaceEntry } -> []u8 {
+            let name = c::bytes{ s = entry.name }
+            for b at i in name { if b == ':' { return name[..i] } }
+            return name
         }
 
         // ---- TLS, for std's tls (std/tls/): OpenSSL 3, whose libraries sys::Tls names, Linux's

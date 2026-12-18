@@ -2488,6 +2488,7 @@ namespace std {
         struct AcceptBuffer { words: [36]u64 }
 
         const SOCK_STREAM: i32 = 1
+        const IPPROTO_IP: i32 = 0
         const IPPROTO_TCP: i32 = 6
         const IPPROTO_IPV6: i32 = 41
         const INVALID_SOCKET: u64 = 18446744073709551615
@@ -2503,6 +2504,7 @@ namespace std {
         const SO_UPDATE_ACCEPT_CONTEXT: i32 = 0x700B
         const SO_UPDATE_CONNECT_CONTEXT: i32 = 0x7010
         const IPV6_V6ONLY: i32 = 27
+        const UNICAST_IF: i32 = 31                          // IP_UNICAST_IF and IPV6_UNICAST_IF
         const TCP_NODELAY: i32 = 1
         const TCP_KEEPIDLE: i32 = 3
 
@@ -2556,9 +2558,10 @@ namespace std {
             return s
         }
 
-        // Binds to `address`, port 0 for any, then ConnectEx, as the operations below wait, with
+        // Binds to `source`'s address, or to any, port 0 for one the system picks, as ConnectEx wants
+        // a bound socket; then ConnectEx, as the operations below wait, with
         // SO_UPDATE_CONNECT_CONTEXT once it has connected so that the socket's other calls work.
-        fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address } -> net::Error!u64 {
+        fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address, source: net::Source } -> net::Error!u64 {
             try task::check{ &cancel }
             try start_winsock{ &net }
             let to = endpoint_of{ address }
@@ -2567,8 +2570,14 @@ namespace std {
             defer {
                 if not connected { _ = closesocket{ &net, s } }
             }
-            let any = endpoint_of{ address = net::Address{ ip = if to.family == AF_INET6 { net::ANY_V6 } else { net::ANY_V4 }, port = 0 } }
-            if c_bind{ &net, s, addr = &any.sa, size = any.size } != 0 { return net_failed{ code = WSAGetLastError{ &net } } }
+            let mut ip = if to.family == AF_INET6 { net::ANY_V6 } else { net::ANY_V4 }
+            match source {
+                any => {}
+                address{ ip = chosen } => { ip = chosen }
+                interface{ index } => { try set_interface{ &net, socket = s, family = to.family, index } }
+            }
+            let from = endpoint_of{ address = net::Address{ ip, port = 0 } }
+            if c_bind{ &net, s, addr = &from.sa, size = from.size } != 0 { return net_failed{ code = WSAGetLastError{ &net } } }
             let connect_ex = @cast(ConnectExFn, net.connect_ex ifnull { return net::other{ code = 0 } })
             let mut o = try net_overlapped{ &net }
             defer _ = net_close_handle{ &net, handle = o.event }
@@ -2585,6 +2594,19 @@ namespace std {
             if setsockopt{ &net, s, level = SOL_SOCKET, name = SO_UPDATE_CONNECT_CONTEXT, value = null, size = 0 } != 0 { return net_failed{ code = WSAGetLastError{ &net } } }
             connected = true
             return s
+        }
+
+        // Makes `socket` send through interface `index` alone: IP_UNICAST_IF, which takes the index in
+        // network order, and IPV6_UNICAST_IF, in the host's.
+        fn set_interface { mut net: Net, socket: u64, family: i32, index: u32 } -> net::Error! {
+            let swapped = (index >> 24) | ((index >> 8) & 0xFF00) | ((index & 0xFF00) << 8) | ((index & 0xFF) << 24)
+            let v6 = family == AF_INET6
+            let value = if v6 { index } else { swapped }
+            if setsockopt{ &net, s = socket, level = if v6 { IPPROTO_IPV6 } else { IPPROTO_IP }, name = UNICAST_IF, value = @cast(*u8, &value), size = 4 } != 0 {
+                let code = WSAGetLastError{ &net }
+                if code == 10022 { return net::address_unavailable }        // WSAEINVAL: no such interface
+                return net_failed{ code }
+            }
         }
 
         fn tcp_listen { mut net: Net, address: net::Address, backlog: u32 } -> net::Error!u64 {
@@ -2826,6 +2848,126 @@ namespace std {
             if code == 1231 or code == 1232 { return net::unreachable }                 // ERROR_NETWORK_UNREACHABLE, ERROR_HOST_UNREACHABLE
             if code == 121 { return net::timed_out }                                    // ERROR_SEM_TIMEOUT
             return net::other{ code = @as(i64, code) }
+        }
+
+        // ---- interfaces, for std's net: the IP Helper API's, iphlpapi, which a program links only if
+        // it lists them.
+
+        #c_link{ lib = "iphlpapi" }
+        capability Interfaces
+
+        extern fn GetAdaptersAddresses { mut interfaces: Interfaces, family: u32, flags: u32, reserved: ?*u8, into: *mut u8, mut size: u32 } -> u32
+        extern fn GetIfEntry2 { mut interfaces: Interfaces, mut row: InterfaceRow } -> u32
+        #c_symbol{ name = "WideCharToMultiByte" }
+        extern fn interface_narrow { mut interfaces: Interfaces, page: u32, flags: u32, text: *u16, n: i32, out: *mut u8, cap: i32, fallback: ?*u8, used: ?*mut i32 } -> i32
+        #c_symbol{ name = "malloc" }
+        extern fn interface_malloc { mut interfaces: Interfaces, size: usize } -> ?*mut u8
+        #c_symbol{ name = "free" }
+        extern fn interface_free { mut interfaces: Interfaces, p: *mut u8 }
+
+        // IP_ADAPTER_ADDRESSES as far as its Luid, and IP_ADAPTER_UNICAST_ADDRESS as far as its
+        // DadState, its SOCKET_ADDRESS written out with the padding at its end.
+        struct AdapterInfo {
+            length: u32, index: u32, next: ?*AdapterInfo, id: ?*u8, unicast: ?*UnicastInfo,
+            anycast: ?*u8, multicast: ?*u8, dns: ?*u8, dns_suffix: ?*u16, description: ?*u16, name: ?*u16,
+            physical: [8]u8, physical_size: u32, flags: u32, mtu: u32, kind: u32, status: u32, index_v6: u32,
+            zones: [16]u32, prefix: ?*u8, send_speed: u64, receive_speed: u64, wins: ?*u8, gateway: ?*u8,
+            metric_v4: u32, metric_v6: u32, luid: u64,
+        }
+        struct UnicastInfo {
+            length: u32, flags: u32, next: ?*UnicastInfo, address: ?*u8, address_size: i32, padding: u32,
+            prefix_origin: u32, suffix_origin: u32, state: u32,
+        }
+
+        // MIB_IF_ROW2, 1352 bytes: its Luid, which GetIfEntry2 looks for, and its
+        // InterfaceAndOperStatusFlags at 1152, whose lowest bit is HardwareInterface.
+        struct InterfaceRow { luid: u64, before: [1144]u8, flags: u8, after: [199]u8 }
+
+        const SKIP_ALL_BUT_UNICAST: u32 = 0xE               // GAA_FLAG_SKIP_ANYCAST, _MULTICAST and _DNS_SERVER
+        const ERROR_BUFFER_OVERFLOW: u32 = 111
+        const IF_TYPE_PPP: u32 = 23
+        const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24
+        const IF_OPER_STATUS_UP: u32 = 1
+        const IP_DAD_STATE_PREFERRED: u32 = 4
+
+        // The host's interfaces, for net::list_interfaces: what GetAdaptersAddresses wrote, the one to
+        // give next, the next address of the one given last, and that one's name and description.
+        struct InterfaceList { block: ?*mut u8, next: ?*AdapterInfo, address: ?*UnicastInfo, name: [1024]u8, description: [1024]u8 }
+
+        fn interfaces_open { mut interfaces: Interfaces } -> net::Error!InterfaceList {
+            let mut list: InterfaceList
+            let mut size: u32 = 16384
+            let mut tries = 0
+            while true {
+                let block = interface_malloc{ &interfaces, size = @as(usize, size) } ifnull { return net::too_many_open }
+                let code = GetAdaptersAddresses{ &interfaces, family = 0, flags = SKIP_ALL_BUT_UNICAST, reserved = null, into = block, &size }
+                if code == 0 {
+                    list.block = block
+                    list.next = @cast(*AdapterInfo, block)
+                    return list
+                }
+                interface_free{ &interfaces, p = block }
+                if code == ERROR_NO_DATA { return list }
+                tries = tries + 1
+                if code != ERROR_BUFFER_OVERFLOW or tries == 8 { return net_failed{ code } }
+                size = size + 4096                          // what it wants, and room for one that appears meanwhile
+            }
+        }
+
+        // The next interface, without its addresses, which interfaces_address gives; null at the end.
+        // Its text lives until the next call.
+        fn interfaces_next { mut interfaces: Interfaces, mut list: InterfaceList } -> net::Error!?net::Interface {
+            let it = list.next ifnull { return null }
+            list.next = it.next
+            list.address = it.unicast
+            let mut row = InterfaceRow{ luid = it.luid, before = [0; 1144], flags = 0, after = [0; 199] }
+            let known = GetIfEntry2{ &interfaces, row = &row } == 0
+            return net::Interface{
+                name = try interface_text{ &interfaces, text = it.name, into = list.name[..] },
+                description = try interface_text{ &interfaces, text = it.description, into = list.description[..] },
+                index = if it.index != 0 { it.index } else { it.index_v6 },     // 0 without IPv4
+                up = it.status == IF_OPER_STATUS_UP,
+                loopback = it.kind == IF_TYPE_SOFTWARE_LOOPBACK,
+                point_to_point = it.kind == IF_TYPE_PPP,
+                physical = if known { row.flags & 1 != 0 } else { null },
+                addresses = slice::empty(net::Ip){},
+            }
+        }
+
+        // The next address of the interface interfaces_next gave last, or null. One that can't be used,
+        // as while the system still looks for another host with it, is left out.
+        fn interfaces_address { mut list: InterfaceList } -> ?net::Ip {
+            while true {
+                let it = list.address ifnull { return null }
+                list.address = it.next
+                if it.state != IP_DAD_STATE_PREFERRED { continue }
+                let from = it.address ifnull { continue }
+                if it.address_size < 0 or it.address_size > 128 { continue }
+                let mut sa = SockAddr{ words = [0; 16] }
+                let size = @as(usize, it.address_size)
+                slice::copy(u8){ dst = @slice(@cast(*mut u8, &sa), size), src = @slice(from, size) }
+                let address = address_of{ sa } iferr { continue }
+                return address.ip
+            }
+        }
+
+        // Back to the first interface.
+        fn interfaces_rewind { mut list: InterfaceList } {
+            list.next = null
+            if let block = list.block { list.next = @cast(*AdapterInfo, block) }
+        }
+
+        fn interfaces_close { mut interfaces: Interfaces, mut list: InterfaceList } {
+            if let block = list.block { interface_free{ &interfaces, p = block } }
+            list.block = null
+        }
+
+        // `text` as UTF-8 in `into`, which holds any name Windows gives an interface.
+        fn interface_text { mut interfaces: Interfaces, text: ?*u16, into: []mut u8 } -> net::Error![]u8 {
+            let wide = text ifnull { return "" }
+            let n = interface_narrow{ &interfaces, page = UTF8, flags = 0, text = wide, n = -1, out = into.ptr, cap = @as(i32, into.len), fallback = null, used = null }
+            if n <= 0 { return net::other{ code = 122 } }   // ERROR_INSUFFICIENT_BUFFER
+            return into[..@as(usize, n) - 1]
         }
 
         // ---- TLS, for std's tls (std/tls/): OpenSSL 3, from the static archives libssl.a and

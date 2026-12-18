@@ -494,6 +494,9 @@ namespace std {
         const SO_ERROR: i32 = 0x1007
         const SO_NOSIGPIPE: i32 = 0x1022
         const IPV6_V6ONLY: i32 = 27
+        const IPPROTO_IP: i32 = 0
+        const IP_BOUND_IF: i32 = 25
+        const IPV6_BOUND_IF: i32 = 125
         const KEEPALIVE_IDLE: i32 = 0x10
 
         // send's flags: none, since SO_NOSIGPIPE is set on each socket.
@@ -522,6 +525,15 @@ namespace std {
             let fd = os::c_socket{ &net, domain = family, kind = os::SOCK_STREAM, protocol = 0 }
             if fd < 0 { return -1 }
             return prepare{ &net, fd }
+        }
+
+        // Makes fd send and receive through interface `index` alone, whatever the routes say: 0, or
+        // errno's.
+        fn set_interface { mut net: os::Net, fd: i32, family: i32, index: u32 } -> i32 {
+            let value = @trunc(i32, index)
+            let v6 = family == AF_INET6
+            if os::setsockopt{ &net, fd, level = if v6 { os::IPPROTO_IPV6 } else { IPPROTO_IP }, name = if v6 { IPV6_BOUND_IF } else { IP_BOUND_IF }, &value, size = 4 } != 0 { return net_errno{ &net }.* }
+            return 0
         }
 
         // A connection that listener fd has, as make_socket makes a socket; -1 and errno without one.
