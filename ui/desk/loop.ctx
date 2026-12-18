@@ -172,7 +172,9 @@ namespace ui_desk {
         let mut first = true
         let mut woken = false
         while not desk.quit {
+            desk.polling = true
             let next = if first and wait { ui_sdl::wait_event{ &sdl, host = &desk.host, timeout } } else { ui_sdl::poll{ &sdl, host = &desk.host } }
+            desk.polling = false
             first = false
             let routed = next ifnull { break }
             let event = routed.event
@@ -222,6 +224,10 @@ namespace ui_desk {
     // One frame of window `slot`, staged and drawn: into the offscreen target when headless, into
     // the window (then shown) otherwise. False when the backend failed.
     fn draw_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program } -> bool {
+        return render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = false }
+    }
+
+    fn render_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program, resizing: bool } -> bool {
         let w = desk.windows[slot]
         let window = w.window
         let dt = STEP_DT + w.idle_time
@@ -232,7 +238,8 @@ namespace ui_desk {
             desk.windows[slot].pointer_scale = sizes.pointer_scale
             let elapsed = ui_sdl::get_dt{ &sdl, host = &desk.host, window }
             frame = ui_sdl::make_frame{ sizes, dt = if desk.scripted { dt } else { elapsed } }
-            follow_monitor{ &desk, &sdl, slot, sizes }
+            // Repositioning a window while Windows is sizing it can trigger more WM_SIZEs.
+            if not resizing { follow_monitor{ &desk, &sdl, slot, sizes } }
         }
         // The window's tickets for its pictures' textures carry its own key (ui/core/transfer.ctx).
         ui::set_window_key{ &ui, key = @as(u32, slot) + 1 }
@@ -250,8 +257,11 @@ namespace ui_desk {
         desk.windows[slot].requests = requests
         // The hidden window of a headless run has a clipboard too, so a script's copy and paste
         // take the same path as the program's in a window.
-        ui_sdl::apply_requests{ &sdl, host = &desk.host, window, requests, pointer_scale = desk.windows[slot].pointer_scale,
-            cursor_scale = ui_sdl::get_cursor_scale{ monitor = desk.windows[slot].monitor }, cursor_font = ui_sdl::find_cursor_font{ ui } }
+        // The native resize loop owns the pointer and its cursor.
+        if not resizing {
+            ui_sdl::apply_requests{ &sdl, host = &desk.host, window, requests, pointer_scale = desk.windows[slot].pointer_scale,
+                cursor_scale = ui_sdl::get_cursor_scale{ monitor = desk.windows[slot].monitor }, cursor_font = ui_sdl::find_cursor_font{ ui } }
+        }
         take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, &ui, turn = Turn::drawn{ window } } }
         if not draw_staged{ &desk, &sdl, &io, &ui, slot, restage = true, show = true } { return false }
         desk.windows[slot].drawn_at = ui_sdl::get_seconds{ &sdl }

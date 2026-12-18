@@ -1,0 +1,59 @@
+use std::{Fs, Io, Mem, Os, Test, arena, target}
+
+type SendResizeMessage = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, msg: u32, wparam: u64, lparam: i64 } -> i64
+
+fn count_resize { mut session: Seen, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
+                  mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+    return count_turn{ seen = &session, &desk, &sdl, &io, &fs, &ui, turn }
+}
+
+// Use a real hidden HWND and its SDL subclass chain. A hidden window does not
+// reliably receive WM_SIZE, so send it synchronously after each size change.
+#test
+fn draws_during_the_native_size_loop { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    if target::OS != Os::windows { return }
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut seen = Seen{ woken = 0, frames = 0, ticks = 0 }
+    let mut session = Seen{ woken = 0, frames = 0, ticks = 0 }
+    let mut link = ui_desk::LiveSession(Seen){ session = &session, program = count_resize }
+    let mut live = ui_desk::make_resize_loop{ &sdl, &desk, uis = uis[..], data = @cast(*mut u8, &link),
+        deliver = ui_desk::deliver_turn(Seen) } ifnull { return ui_sdl::no_window }
+    defer ui_desk::stop_resize_loop{ &sdl, &live }
+    let window = ui_sdl::MAIN_WINDOW
+    let info = ui_sdl::get_native_window{ &sdl, host = desk.host, window } ifnull { return ui_sdl::no_window }
+    let hwnd = info.window ifnull { return ui_sdl::no_window }
+    let user = desk.host.title.user32 ifnull { return ui_sdl::no_window }
+    let send = @cast(SendResizeMessage, ui_sdl::SDL_LoadFunction{ &sdl, handle = user, name = "SendMessageW" } ifnull { return ui_sdl::no_window })
+    // Read the drawable's real dimensions, keeping the test window hidden.
+    desk.headless = false
+    let program = ui_desk::watch_turn{ &live, program = count_turn{ &seen, _ }, _ }
+    @require(&t, ui_desk::draw_window{ &desk, &sdl, &io, &fs, ui = &uis[0], slot = 0, program })
+    @require(&t, live.watched[0] == window)
+    desk.polling = true
+    _ = send{ &sdl, window = hwnd, msg = 0x0231, wparam = 0, lparam = 0 }
+    @expect(&t, live.sizing == hwnd)
+    _ = ui_test::tap_key{ ui = &uis[0], key = ui::Key::enter, mods = 0 }
+    for width at i in [430, 610] {
+        desk.polling = false
+        ui_sdl::set_window_size{ &sdl, host = desk.host, window, width, height = 300, pointer_scale = 1.0 }
+        desk.polling = true
+        _ = send{ &sdl, window = hwnd, msg = 5, wparam = 0, lparam = 300 * 65536 + @as(i64, width) }
+        let size = ui_sdl::get_sizes{ &sdl, host = desk.host, window, zoom = 1.0 }
+        @expect(&t, live.sizing == hwnd and live.desk.polling)
+        @expect(&t, session.frames == @as(u32, i) + 1)
+        @expect(&t, uis[0].draw.width == width)
+        @expect(&t, uis[0].draw.width == size.width and uis[0].draw.height == size.height)
+        @expect(&t, uis[0].input.pending.keys == 1)
+    }
+    desk.polling = false
+    _ = send{ &sdl, window = hwnd, msg = 5, wparam = 0, lparam = 310 * 65536 + 620 }
+    @expect(&t, session.frames == 2)
+    desk.polling = true
+    _ = send{ &sdl, window = hwnd, msg = 0x0232, wparam = 0, lparam = 0 }
+    _ = send{ &sdl, window = hwnd, msg = 5, wparam = 0, lparam = 310 * 65536 + 620 }
+    desk.polling = false
+    @expect(&t, session.frames == 2 and seen.frames == 1 and session.ticks == 0 and ui_desk::is_clean{ desk })
+}

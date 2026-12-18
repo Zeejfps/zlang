@@ -1,0 +1,119 @@
+// On Windows DefWindowProc owns a nested message loop during a native edge drag.
+// SDL queues resize events but cannot return them to pump until the drag ends.
+// Subclass each window for the lifetime of run_live and draw after SDL processes
+// WM_SIZE, on the same thread and GL context. Windows still owns the drag.
+use std::{Fs, Io, Os, arena, target}
+
+namespace ui_desk {
+    // A bound Program cannot be stored in native callback data. A named redraw
+    // function receives only frame and drawn turns. The regular program owns
+    // events, tasks and ticks, including the resize events queued by SDL.
+    type LiveProgram(S) = fn{ mut session: S, mut desk: Desk, mut sdl: ui_sdl::Sdl,
+        mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: Turn } -> Reply
+    struct LiveSession(S) { session: *mut S, program: LiveProgram(S) }
+    type LiveTurn = fn{ data: *mut u8, mut desk: Desk, mut sdl: ui_sdl::Sdl,
+        mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: Turn } -> Reply
+
+    fn deliver_turn(S) { data: *mut u8, mut desk: Desk, mut sdl: ui_sdl::Sdl,
+        mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: Turn } -> Reply {
+        let link = @cast(*mut LiveSession(S), data)
+        return link.program{ session = link.session, &desk, &sdl, &io, &fs, &ui, turn }
+    }
+
+    type ResizeProc = extern fn{ mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
+        window: *mut u8, msg: u32, wparam: u64, lparam: i64, id: u64, data: *mut ResizeLoop } -> i64
+    type AttachResize = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, proc: ResizeProc, id: u64, data: *mut ResizeLoop } -> i32
+    type DetachResize = extern fn{ mut sdl: ui_sdl::Sdl, window: *mut u8, proc: ResizeProc, id: u64 } -> i32
+    struct ResizeLoop {
+        desk: *mut Desk, uis: []mut ui::Ui, data: *mut u8, deliver: LiveTurn,
+        attach: AttachResize, detach: DetachResize, next: ui_sdl::DefSubclassProc,
+        watched: [16]?ui_sdl::Window = [null; 16], sizing: ?*mut u8 = null,
+    }
+
+    fn run_live(S) { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
+        mut heap: arena::Arena, uis: []mut ui::Ui, opts: Options, mut session: S, redraw: LiveProgram(S), program: Program } -> u32 {
+        let mut link = LiveSession(S){ session = &session, program = redraw }
+        let data = @cast(*mut u8, &link)
+        if target::OS == Os::windows and not desk.headless and not desk.scripted and opts.frames < 0 {
+            if let setup = make_resize_loop{ &sdl, &desk, uis, data, deliver = deliver_turn(S) } {
+                let mut live = setup
+                defer stop_resize_loop{ &sdl, &live }
+                return run{ &desk, &sdl, &io, &fs, &heap, uis, opts, program = watch_turn{ &live, program, _ } }
+            }
+        }
+        return run{ &desk, &sdl, &io, &fs, &heap, uis, opts, program }
+    }
+
+    fn make_resize_loop { mut sdl: ui_sdl::Sdl, mut desk: Desk, uis: []mut ui::Ui, data: *mut u8, deliver: LiveTurn } -> ?ResizeLoop {
+        let watch = desk.host.title
+        ui_sdl::open_title_calls{ &sdl, watch }
+        let lib = watch.comctl ifnull { return null }
+        let attach = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "SetWindowSubclass" } ifnull { return null }
+        let detach = ui_sdl::SDL_LoadFunction{ &sdl, handle = lib, name = "RemoveWindowSubclass" } ifnull { return null }
+        return ResizeLoop{ desk = &desk, uis, data, deliver, attach = @cast(AttachResize, attach), detach = @cast(DetachResize, detach),
+            next = watch.default_proc ifnull { return null }, .. }
+    }
+
+    fn watch_turn { mut live: ResizeLoop, program: Program, mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
+        mut ui: ui::Ui, turn: Turn } -> Reply {
+        if turn is frame{ window } {
+            let slot = @as(usize, window.slot)
+            if live.watched[slot] != window {
+                if let info = ui_sdl::get_native_window{ &sdl, host = desk.host, window } {
+                    if let native = info.window {
+                        if live.attach{ &sdl, window = native, proc = on_resize_message, id = @as(u64, slot), data = &live } != 0 {
+                            live.watched[slot] = window
+                        }
+                    }
+                }
+            }
+        }
+        return program{ &desk, &sdl, &io, &fs, &ui, turn }
+    }
+
+    // DestroyWindow releases the subclass for a closed child. A slot reused by
+    // another window has a different generation and gets a new registration.
+    fn stop_resize_loop { mut sdl: ui_sdl::Sdl, mut live: ResizeLoop } {
+        for saved at slot in live.watched {
+            let window = saved ifnull { continue }
+            let info = ui_sdl::get_native_window{ &sdl, host = live.desk.host, window } ifnull { continue }
+            let native = info.window ifnull { continue }
+            _ = live.detach{ &sdl, window = native, proc = on_resize_message, id = @as(u64, slot) }
+        }
+    }
+
+    // The subclass runs only on the creating thread while run_live holds these
+    // capabilities. Suppress nested messages from drawing or changing windows.
+    #c_callback
+    fn on_resize_message { mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs,
+        window: *mut u8, msg: u32, wparam: u64, lparam: i64, id: u64, data: *mut ResizeLoop } -> i64 {
+        if msg == 0x0231 { data.sizing = window } // WM_ENTERSIZEMOVE
+        if msg == 0x0232 { data.sizing = null }   // WM_EXITSIZEMOVE
+        let result = data.next{ &sdl, window, msg, wparam, lparam }
+        if msg != 0x0005 or wparam == 1 or data.sizing != window { return result } // WM_SIZE, SIZE_MINIMIZED
+        let desk = data.desk
+        if not desk.polling or desk.quit or id >= 16 { return result }
+        let slot = @as(usize, id)
+        if slot >= data.uis.len or not desk.windows[slot].open or data.watched[slot] != desk.windows[slot].window { return result }
+        desk.polling = false
+        defer { desk.polling = true }
+        let program = data.deliver{ data = data.data, _ }
+        if not redraw_size{ desk, &sdl, &io, &fs, ui = &data.uis[slot], slot, program } { desk.quit = true }
+        return result
+    }
+
+    // The event pump may already have queued clicks or text for the next normal
+    // frame. Leave the pending buffers and shortcuts for it, advancing only time.
+    fn redraw_size { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program } -> bool {
+        let saved = ui.input
+        let mut idle: ui::input::Frame
+        ui.input.pending = idle
+        ui.input.shortcut_count = 0
+        ui.input.lost = 0
+        let ok = render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = true }
+        let time = ui.input.time
+        ui.input = saved
+        ui.input.time = time
+        return ok
+    }
+}

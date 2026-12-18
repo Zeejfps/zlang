@@ -51,6 +51,7 @@ namespace ui_desk {
         pause: u32,                                 // headless with a frame count: milliseconds between frames (0)
         frames: u32, unclean: u32, dropped: u32,
         quit: bool, failed: bool,
+        polling: bool = false,                     // only while inside the native event pump
         // The program decides when to quit: the main window's close button and the system's quit
         // come to it as events (`Turn::event`, the close's of the main window, the quit's of no
         // window), and only a reply's `quit` ends the loop (a program with work only it holds,
