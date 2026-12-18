@@ -50,6 +50,86 @@ fn turn { mut ui: ui::Ui, dx: f32, dy: f32 } {
     _ = ui_test::turn_wheel{ &ui, dx, dy }
 }
 
+// A unique colour distinguishes the painted mark from its larger hit rectangle.
+fn get_overlay_mark { ui: ui::Ui } -> ui::Rect {
+    for cmd in ui.draw.cmds[..@as(usize, ui.draw.count)] {
+        match cmd {
+            rect{ rect, style } => {
+                let c = style.fill
+                if c.r == PURPLE.r and c.g == PURPLE.g and c.b == PURPLE.b and c.a > 0 { return rect }
+            }
+            else => {}
+        }
+    }
+    return ui::Rect{ .. }
+}
+
+#test
+fn overlays_leave_layout_fixed_and_drag_from_the_hit_margin { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, cap = get_small{} }
+    ui.theme.scrollbar_mode = ui::ScrollbarMode::auto_hide
+    ui.theme.scrollbar = 12.0
+    ui.theme.text_muted = PURPLE
+    let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.5 }
+    let mut p = Pane{ rows = 10, .. }
+    let render = show_pane{ &p, _ }
+    move_to{ &ui, x = 350, y = 200 }
+    ui_test::step_frame{ &d, &ui, show = render }
+    let hit = get_part{ ui, region = "pane", part = "\x00thumb_y" }
+    @expect(&t, is_rect{ r = hit, x = 282, y = 6, w = 18, h = 69 })
+    @expect(&t, ui.stats.solves == 1 and find_row{ ui, index = 0 }.w == 300 and get_overlay_mark{ ui }.w == 0)
+    move_to{ &ui, x = 100, y = 50 }
+    ui_test::step_frames{ &d, &ui, count = 2, show = render }
+    @expect(&t, is_rect{ r = get_overlay_mark{ ui }, x = 288, y = 6, w = 6, h = 69 })
+    move_to{ &ui, x = 283, y = 35 }
+    ui_test::step_frames{ &d, &ui, count = 2, show = render }
+    @expect(&t, is_rect{ r = get_overlay_mark{ ui }, x = 285, y = 6, w = 12, h = 69 })
+    press_left{ &ui }
+    ui_test::step_frame{ &d, &ui, show = render }
+    move_to{ &ui, x = 380, y = 104 }
+    ui_test::step_frame{ &d, &ui, show = render }
+    @expect(&t, get_view{ ui, name = "pane" }.y == 150 and find_shape{ ui, color = ui.theme.accent }.rect.w == 12)
+    release_left{ &ui }
+    ui_test::step_frames{ &d, &ui, count = 5, show = render }
+    @expect(&t, get_overlay_mark{ ui }.w == 6 and d.requests.animating)
+    ui_test::step_frames{ &d, &ui, count = 5, show = render }
+    @expect(&t, get_overlay_mark{ ui }.w == 0 and not d.requests.animating)
+    ui.theme.scrollbar_mode = ui::ScrollbarMode::overlay
+    ui_test::step_frame{ &d, &ui, show = render }
+    @expect(&t, get_overlay_mark{ ui }.w == 6 and find_row{ ui, index = 0 }.w == 300)
+    p.rows = 2
+    ui_test::step_frame{ &d, &ui, show = render }
+    @expect(&t, get_overlay_mark{ ui }.w == 0 and find_row{ ui, index = 0 }.w == 300 and ui.stats.solves == 1)
+    @expect(&t, d.unclean == 0)
+}
+
+#test
+fn overlays_respect_reduced_motion_and_fit_both_axes { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, cap = get_small{} }
+    ui.theme.scrollbar_mode = ui::ScrollbarMode::auto_hide
+    ui.theme.scrollbar = 12.0
+    ui.theme.text_muted = PURPLE
+    ui::set_motion{ &ui, on = false }
+    let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
+    let mut p = Pane{ axes = ui::ScrollAxes::both, rows = 10, row_w = 195.0, .. }
+    let render = show_pane{ &p, _ }
+    ui_test::step_frame{ &d, &ui, show = render }
+    @expect(&t, has_bars{ ui, region = "pane", x = false, y = true } and get_view{ ui, name = "pane" }.view_w == 200)
+    move_to{ &ui, x = 50, y = 50 }
+    ui_test::step_frame{ &d, &ui, show = render }
+    @expect(&t, get_overlay_mark{ ui }.w == 4 and not d.requests.animating)
+    p.row_w = 400.0
+    ui_test::step_frame{ &d, &ui, show = render }
+    @expect(&t, is_rect{ r = get_overlay_mark{ ui }, x = 4, y = 92, w = 90, h = 4 })
+    @expect(&t, is_rect{ r = get_part{ ui, region = "pane", part = "\x00thumb_y" }, x = 188, y = 4, w = 12, h = 40 })
+    move_to{ &ui, x = 28, y = 89 }
+    ui_test::step_frame{ &d, &ui, show = render }
+    @expect(&t, get_overlay_mark{ ui }.h == 8 and not d.requests.animating)
+    @expect(&t, d.unclean == 0)
+}
+
 // The first frame whose content overflows already has its bar and narrowed content; the frame
 // whose content fits again has neither.
 #test
@@ -204,6 +284,29 @@ fn nests_scroll_regions_with_their_bars { mut t: Test, mut io: Io, mut mem: Mem 
 // A region in a region: the wheel scrolls the inner one until its end, then the outer one; over an
 // inner region that cannot move it goes to the outer at once.
 struct Nest { inner_rows: u32 }
+
+#test
+fn overlay_follows_inner_pane_and_scrolls_away_from_pointer { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, cap = get_small{} }
+    ui.theme.scrollbar_mode = ui::ScrollbarMode::auto_hide
+    ui.theme.text_muted = PURPLE
+    let mut d = try make_driver{ &heap, width = 400, height = 300, scale = 1.0 }
+    let mut s = Nest{ inner_rows = 10 }
+    let render = show_nest{ &s, _ }
+    move_to{ &ui, x = 40, y = 70 }
+    ui_test::step_frames{ &d, &ui, count = 4, show = render }
+    @expect(&t, get_overlay_mark{ ui }.y == 54)
+    @expect(&t, ui.scroll.last[0].visible_until == 0.0 and ui.scroll.last[1].visible_until < 0.0)
+    move_to{ &ui, x = 350, y = 170 }
+    ui_test::step_frames{ &d, &ui, count = 10, show = render }
+    @expect(&t, get_overlay_mark{ ui }.w == 0 and not d.requests.animating)
+    ui::set_scroll{ &ui, id = ui::make_id{ ui, name = "outer" }, x = 0, y = 40 }
+    ui_test::step_frames{ &d, &ui, count = 3, show = render }
+    @expect(&t, get_overlay_mark{ ui }.w == 4 and get_view{ ui, name = "outer" }.y == 40)
+    ui_test::step_frames{ &d, &ui, count = 8, show = render }
+    @expect(&t, get_overlay_mark{ ui }.w == 0 and not d.requests.animating and d.unclean == 0)
+}
 
 fn show_nest { mut ui: ui::Ui, mut s: Nest } {
     let outer = ui::begin_scroll{ &ui, id = "outer", opts = ui::Opts{ box = ui::place{ x = 0.0, y = 0.0, w = 200.0, h = 100.0 }, .. } }

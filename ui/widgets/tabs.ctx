@@ -42,6 +42,13 @@ namespace ui {
     // A strip of tabs named `id` with one header each of `labels`, showing tab `value`, over the
     // panel the pages go in. It grows across its parent unless `opts.box` sizes it.
     fn begin_tabs { mut ui: Ui, id: []u8, labels: [][]u8, mut value: u32, opts: Opts } -> Tabs {
+        let padding = inset{ by = ui.theme.padding * 1.5 }
+        return begin_tabs_padded{ &ui, id, labels, &value, opts, padding }
+    }
+
+    // A tab panel with explicit inner spacing. A scrollable page can own part of the
+    // panel padding so its overlay thumb stays inside the margin.
+    fn begin_tabs_padded { mut ui: Ui, id: []u8, labels: [][]u8, mut value: u32, opts: Opts, padding: Insets } -> Tabs {
         let t = ui.theme
         let tabs_id = make_id{ ui, name = id }
         let mut count = @as(u32, labels.len) ifoverflow 4294967295
@@ -151,7 +158,7 @@ namespace ui {
 
         // The panel the pages go in: the strip's rule is its top edge.
         _ = begin_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{
-            width = GROW, height = GROW, fill = t.surface, padding = inset{ by = t.padding * 1.5 }, gap = t.gap,
+            width = GROW, height = GROW, fill = t.surface, padding, gap = t.gap,
             border = color_sides{ color = t.border }, border_width = Insets{ left = t.border_width, right = t.border_width, bottom = t.border_width, .. }, ..
         } }
         return Tabs{ scope = outer, id = tabs_id, labels, count, value = if shown < count { shown } else { count }, changed = value != before }

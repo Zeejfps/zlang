@@ -19,7 +19,8 @@
 //    changes and the frame is solved again, so the first frame whose content overflows already has
 //    its bar and its narrowed content, and a second bar that only the first made necessary is
 //    there in that frame too. How the bars are found, and why the solves are bounded, is the
-//    comment at `settle_regions`.
+//    comment at `settle_regions`. Overlay bars skip the gutter and the extra solves. A narrower
+//    rounded mark inside the thumb changes width and fades without changing the drag target.
 //  - A region begun with a `ScrollLook` may show no bars (its content is not narrowed, and only
 //    the wheel and set_scroll move it) and may fade its content out into a colour at each edge
 //    it runs past; the fades are placed after each solve, as the bars are (`place_fades`).
@@ -61,6 +62,11 @@ use std::alloc
 namespace ui {
     // The axes a region scrolls along.
     enum ScrollAxes: u8 { vertical, horizontal, both }
+
+    // Classic bars reserve space on overflow. Overlays use the theme's scrollbar width as a
+    // target inside the edge, so give controls there that much padding. Auto-hide reveals the
+    // overlay over the innermost scrollable pane, during scrolling, and throughout a drag.
+    enum ScrollbarMode: u8 { classic, overlay, auto_hide }
 
     // A region as the last frame left it, in device pixels: its offset and the largest it can be,
     // the size of its view (less padding and bars) and of its content.
@@ -268,6 +274,7 @@ namespace ui {
         // How far a notch of the wheel scrolls, and the shortest a thumb is, in logical units.
         const WHEEL_STEP: f32 = 40.0
         const MIN_THUMB: f32 = 16.0
+        const HIDE_DELAY: f64 = 0.55
 
         // A region of a frame. `parent` is the region it is inside in the same tree (its place in the
         // same table), `want_x`, `want_y` the offset it was recorded with, `x`, `y` the offset held
@@ -287,6 +294,7 @@ namespace ui {
             bar_x: bool = false, bar_y: bool = false,
             track_x: u32 = tree::NONE, thumb_x: u32 = tree::NONE, track_y: u32 = tree::NONE, thumb_y: u32 = tree::NONE,
             look_x: u8 = 0, look_y: u8 = 0,
+            mode: ScrollbarMode = ScrollbarMode::classic, visible_until: f64 = 0.0,
             want_x: i32 = 0, want_y: i32 = 0, x: i32 = 0, y: i32 = 0,
             max_x: i32 = 0, max_y: i32 = 0, view_w: i32 = 0, view_h: i32 = 0, content_w: i32 = 0, content_h: i32 = 0,
             travel_x: i32 = 0, travel_y: i32 = 0, press_x: i32 = 0, press_y: i32 = 0,
@@ -334,6 +342,7 @@ namespace ui {
             open: []mut u32, open_count: u32,           // being recorded, innermost last
             index: []mut u32,
             pass: u32,                                  // settle_regions calls this frame
+            hovered: ?Id,                               // computed once if a bar auto-hides
             wheel_x_to: Id, wheel_y_to: Id,             // where this frame's wheel went
             wheel_x: f32, wheel_y: f32,
             lists: []mut RowRegion, list_count: u32,    // this frame's row lists
@@ -367,7 +376,7 @@ namespace ui {
             let texts = try alloc::make(TextMark, S){ realloc, &heap, count = @as(usize, cap.long_texts) }
             let last_texts = try alloc::make(TextMark, S){ realloc, &heap, count = @as(usize, cap.long_texts) }
             return State{
-                regions, count = 0, last, last_count = 0, open, open_count = 0, index, pass = 0,
+                regions, count = 0, last, last_count = 0, open, open_count = 0, index, pass = 0, hovered = null,
                 wheel_x_to = NO_ID, wheel_y_to = NO_ID, wheel_x = 0.0, wheel_y = 0.0,
                 lists, list_count = 0, marks, mark_count = 0, last_marks, last_mark_count = 0, texts, text_count = 0, last_texts, last_text_count = 0,
                 item_region = tree::NONE, item_top = 0, item_index = 0, item_key = 0, item_element = tree::NONE, nudge_to = NO_ID, nudge_y = 0,
@@ -387,7 +396,22 @@ namespace ui {
             ui.scroll.item_index = 0
             ui.scroll.item_key = 0
             ui.scroll.item_element = tree::NONE
+            ui.scroll.hovered = null
             route_wheel{ &ui }
+        }
+
+        fn find_hovered_region { ui: Ui } -> Id {
+            let now = ui.input.now
+            if now.inside and ui.scroll.last_count > 0 {
+                let mut k = find_under{ ui, x = now.x, y = now.y }
+                while k < ui.scroll.last_count {
+                    let r = ui.scroll.last[k]
+                    if r.enabled and (r.max_x > 0 or r.max_y > 0) { return r.id }
+                    if r.parent >= k { break }
+                    k = r.parent
+                }
+            }
+            return NO_ID
         }
 
         // Opens the region `r` describes, laid out by `box` (GROW on both axes unless it sizes it;
@@ -395,6 +419,7 @@ namespace ui {
         // `value` and `flags`. What begin_scroll_with and a row list share.
         fn open_region { mut ui: Ui, r: Region, label: []u8, axis: Axis, box: Box, role: Role, value: f32, flags: u8 } -> Scope {
             let mut g = r
+            g.mode = ui.theme.scrollbar_mode
             g.want_x = g.x
             g.want_y = g.y
             let mut b = box
@@ -410,8 +435,10 @@ namespace ui {
             g.padding = ui.tree.elements[at].padding
             g.parent = find_open{ ui, order = g.order }
             if add_region{ &ui, r = g } {
-                let size = get_thickness{ ui }
-                ui.tree.elements[at].padding = add_gutters{ padding = g.padding, size, bar_x = g.bar_x, bar_y = g.bar_y }
+                if g.mode == ScrollbarMode::classic {
+                    let size = get_thickness{ ui }
+                    ui.tree.elements[at].padding = add_gutters{ padding = g.padding, size, bar_x = g.bar_x, bar_y = g.bar_y }
+                }
                 ui.tree.elements[at].scroll_x = g.x
                 ui.tree.elements[at].scroll_y = g.y
             }
@@ -630,28 +657,64 @@ namespace ui {
                 }
             }
             if not r.bars { return }
+            let overlay = r.mode != ScrollbarMode::classic
+            let alpha: f32 = if r.mode == ScrollbarMode::auto_hide { reveal_overlay{ &ui, at } } else { 1.0 }
             if r.axes != ScrollAxes::vertical {
-                let bar = add_bar{ &ui, id = r.id, wide = true, look = r.look_x }
+                let bar = add_bar{ &ui, id = r.id, wide = true, look = r.look_x, overlay, alpha }
                 ui.scroll.regions[at].track_x = bar.track
                 ui.scroll.regions[at].thumb_x = bar.thumb
             }
             if r.axes != ScrollAxes::horizontal {
-                let bar = add_bar{ &ui, id = r.id, wide = false, look = r.look_y }
+                let bar = add_bar{ &ui, id = r.id, wide = false, look = r.look_y, overlay, alpha }
                 ui.scroll.regions[at].track_y = bar.track
                 ui.scroll.regions[at].thumb_y = bar.thumb
             }
         }
 
+        // A negative deadline means the pointer is still here. Start the delay on departure,
+        // even if the window slept for a long time while the pointer was over it.
+        fn reveal_overlay { mut ui: Ui, at: usize } -> f32 {
+            let r = ui.scroll.regions[at]
+            let now = get_frame_time{ ui }
+            let mut until: f64 = 0.0
+            if let last = find_last{ ui, id = r.id } {
+                if r.enabled and (last.bar_x or last.bar_y) {
+                    until = last.visible_until
+                    if ui.scroll.hovered == null { ui.scroll.hovered = find_hovered_region{ ui } }
+                    if ui.scroll.hovered == r.id or r.look_x > 0 or r.look_y > 0 {
+                        until = -1.0
+                    } else if until < 0.0 {
+                        until = now + HIDE_DELAY
+                    }
+                }
+            }
+            ui.scroll.regions[at].visible_until = until
+            if until > now { set_animating{ &ui } }
+            let show = until < 0.0 or until > now
+            return animate_f32{ &ui, id = get_part_id{ id = r.id, part = "\x00bar_alpha" },
+                target = if show { 1.0 } else { 0.0 }, from = null, duration = if show { 0.10 } else { 0.18 }, ease = Ease::cubic_out }
+        }
+
         // A track and its thumb, placed in the region, with no size yet. The thumb is the theme's
         // border colour at rest, its muted text colour hovered and its accent held.
-        fn add_bar { mut ui: Ui, id: Id, wide: bool, look: u8 } -> Bar {
+        fn add_bar { mut ui: Ui, id: Id, wide: bool, look: u8, overlay: bool, alpha: f32 } -> Bar {
             let track_id = get_part_id{ id, part = if wide { "\x00track_x" } else { "\x00track_y" } }
             let thumb_id = get_part_id{ id, part = if wide { "\x00thumb_x" } else { "\x00thumb_y" } }
             let fill = if look == 2 { ui.theme.accent } else if look == 1 { ui.theme.text_muted } else { ui.theme.border }
-            let track = tree::open_element{ &ui, id = track_id, axis = Axis::column, box = place_pixels{ rect = Rect{ .. } }, root = null, on_end = null }
+            // Empty overlay track is click-through. Only the thumb takes pointer input.
+            let track = tree::open_element{ &ui, id = if overlay { NO_ID } else { track_id }, axis = Axis::column, box = place_pixels{ rect = Rect{ .. } }, root = null, on_end = null }
             let track_at = tree::get_open{ ui }
-            let thumb = tree::open_element{ &ui, id = thumb_id, axis = Axis::column, box = Box{ pixels = Rect{ .. }, fill, .. }, root = null, on_end = null }
+            let thumb = tree::open_element{ &ui, id = thumb_id, axis = Axis::column, box = Box{ pixels = Rect{ .. }, fill = if overlay { null } else { fill }, .. }, root = null, on_end = null }
             let thumb_at = tree::get_open{ ui }
+            if overlay {
+                let grow = animate_f32{ &ui, id = thumb_id, target = if look == 0 { 0.0 } else { 1.0 }, from = null, duration = 0.12, ease = Ease::cubic_out }
+                let thick = to_pixels{ ui, length = 4.0 + 4.0 * grow }
+                let mark = tree::open_element{ &ui, id = NO_ID, axis = Axis::column, box = Box{
+                    pixels = Rect{ w = thick, h = thick, .. }, fill = if look == 2 { ui.theme.accent } else { ui.theme.text_muted },
+                    opacity = if look == 2 { 1.0 } else { alpha * (0.58 + 0.42 * grow) }, ..
+                }, root = null, on_end = null }
+                end{ &ui, scope = mark }
+            }
             end{ &ui, scope = thumb }
             end{ &ui, scope = track }
             return Bar{ track = track_at, thumb = thumb_at }
@@ -811,6 +874,7 @@ namespace ui {
         fn has_spare_bar { ui: Ui } -> bool {
             for at in 0..@as(usize, ui.scroll.count) {
                 let r = ui.scroll.regions[at]
+                if r.mode != ScrollbarMode::classic { continue }
                 let need = get_need{ ui, at }
                 if (r.bar_x and not need.x) or (r.bar_y and not need.y) { return true }
             }
@@ -820,6 +884,7 @@ namespace ui {
         // Adds the bars region `at` needs and does not show; true when it added one.
         fn add_bars { mut ui: Ui, at: usize, size: i32 } -> bool {
             let r = ui.scroll.regions[at]
+            if r.mode != ScrollbarMode::classic { return false }
             let need = get_need{ ui, at }
             let bar_x = r.bar_x or need.x
             let bar_y = r.bar_y or need.y
@@ -867,8 +932,26 @@ namespace ui {
             ui.scroll.regions[at].content_w = e.content_w
             ui.scroll.regions[at].content_h = e.content_h
             write_offsets{ &ui, id = r.id, x, y, cut_x = x != r.want_x, cut_y = y != want_y }
+            if r.mode != ScrollbarMode::classic {
+                ui.scroll.regions[at].bar_x = r.bars and max_x > 0
+                ui.scroll.regions[at].bar_y = r.bars and max_y > 0
+                if r.mode == ScrollbarMode::auto_hide and r.bars and r.enabled and (max_x > 0 or max_y > 0) {
+                    // A newly scrollable pane may already be under a stationary pointer.
+                    if not r.bar_x and not r.bar_y and ui.input.now.inside { set_animating{ &ui } }
+                    // Use actual movement, including a keyboard jump in a virtual list. Repeated
+                    // requests past the end must allow the animation to settle.
+                    if r.visible_until >= 0.0 {
+                        if let last = find_last{ ui, id = r.id } {
+                            if x != last.x or y != last.y {
+                                ui.scroll.regions[at].visible_until = get_frame_time{ ui } + HIDE_DELAY
+                                set_animating{ &ui }
+                            }
+                        }
+                    }
+                }
+            }
             place_bars{ &ui, at, size }
-            place_fades{ &ui, at, size }
+            place_fades{ &ui, at, size = if r.mode == ScrollbarMode::classic { size } else { 0 } }
         }
 
         // The held offsets back into the region's state, without asking for it (which would forget
@@ -881,33 +964,52 @@ namespace ui {
             if cut_y { ui.state.entries[at].values.f[1] = 0.0 }
         }
 
+        // The mark is centred in its drag target. An odd spare pixel goes to the far edge.
+        fn place_mark { mut ui: Ui, thumb: u32, wide: bool, size: i32, len: i32 } {
+            if thumb >= ui.tree.count { return }
+            let mark = ui.tree.elements[thumb].first_child
+            if mark >= ui.tree.count { return }
+            let e = ui.tree.elements[mark]
+            let thick = pick_min_i32{ a = size, b = if wide { e.height.value } else { e.width.value } }
+            let gap = (size - thick) / 2
+            let rect = if wide { Rect{ x = 0, y = gap, w = len, h = thick } } else { Rect{ x = gap, y = 0, w = thick, h = len } }
+            put_rect{ &ui, element = mark, rect, radius = @as(f32, thick) * 0.5 }
+        }
+
         // The bars of region `at` on the region's solved rectangle: a bar it does not show has no size.
         fn place_bars { mut ui: Ui, at: usize, size: i32 } {
             let r = ui.scroll.regions[at]
             let e = ui.tree.elements[r.element]
             let edge = e.style.border
             let least = to_pixels{ ui, length = MIN_THUMB }
+            let inset = if r.mode == ScrollbarMode::classic { 0 } else { to_pixels{ ui, length = 4.0 } }
             let radius = @as(f32, size) * 0.5
             let none = Rect{ .. }
             if r.track_y != tree::NONE {
-                let track = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, e.h) - @as(i64, edge.top) - @as(i64, edge.bottom) - @as(i64, if r.bar_x { size } else { 0 }) } }
+                let room = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, e.h) - @as(i64, edge.top) - @as(i64, edge.bottom) - @as(i64, if r.bar_x { size } else { 0 }) } }
+                let gap = if room - least > 2 * inset { inset } else { 0 }
+                let track = room - 2 * gap
                 let len = get_thumb_length{ track, view = r.view_h, content = r.content_h, least }
                 let travel = track - len
                 let spot = get_thumb_spot{ travel, offset = r.y, max = r.max_y }
                 let x = hold_pixels{ v = @as(i64, e.w) - @as(i64, edge.right) - @as(i64, size) }
-                put_rect{ &ui, element = r.track_y, rect = if r.bar_y { Rect{ x, y = edge.top, w = size, h = track } } else { none }, radius = 0.0 }
+                put_rect{ &ui, element = r.track_y, rect = if r.bar_y { Rect{ x, y = add_pixels{ a = edge.top, b = gap }, w = size, h = track } } else { none }, radius = 0.0 }
                 put_rect{ &ui, element = r.thumb_y, rect = if r.bar_y { Rect{ x = 0, y = spot, w = size, h = len } } else { none }, radius }
                 ui.scroll.regions[at].travel_y = if r.bar_y { travel } else { 0 }
+                if r.mode != ScrollbarMode::classic { place_mark{ &ui, thumb = r.thumb_y, wide = false, size, len = if r.bar_y { len } else { 0 } } }
             }
             if r.track_x != tree::NONE {
-                let track = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, e.w) - @as(i64, edge.left) - @as(i64, edge.right) - @as(i64, if r.bar_y { size } else { 0 }) } }
+                let room = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, e.w) - @as(i64, edge.left) - @as(i64, edge.right) - @as(i64, if r.bar_y { size } else { 0 }) } }
+                let gap = if room - least > 2 * inset { inset } else { 0 }
+                let track = room - 2 * gap
                 let len = get_thumb_length{ track, view = r.view_w, content = r.content_w, least }
                 let travel = track - len
                 let spot = get_thumb_spot{ travel, offset = r.x, max = r.max_x }
                 let y = hold_pixels{ v = @as(i64, e.h) - @as(i64, edge.bottom) - @as(i64, size) }
-                put_rect{ &ui, element = r.track_x, rect = if r.bar_x { Rect{ x = edge.left, y, w = track, h = size } } else { none }, radius = 0.0 }
+                put_rect{ &ui, element = r.track_x, rect = if r.bar_x { Rect{ x = add_pixels{ a = edge.left, b = gap }, y, w = track, h = size } } else { none }, radius = 0.0 }
                 put_rect{ &ui, element = r.thumb_x, rect = if r.bar_x { Rect{ x = spot, y = 0, w = len, h = size } } else { none }, radius }
                 ui.scroll.regions[at].travel_x = if r.bar_x { travel } else { 0 }
+                if r.mode != ScrollbarMode::classic { place_mark{ &ui, thumb = r.thumb_x, wide = true, size, len = if r.bar_x { len } else { 0 } } }
             }
         }
 

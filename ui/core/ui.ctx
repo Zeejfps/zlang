@@ -122,6 +122,7 @@ namespace ui {
         code: CodeColors = CodeColors{ .. },
         gap: f32 = 8.0, padding: f32 = 8.0, control_height: f32 = 28.0, row_height: f32 = 24.0,
         radius: f32 = 4.0, border_width: f32 = 1.0, scrollbar: f32 = 10.0, tip_delay: f32 = 0.6,
+        scrollbar_mode: ScrollbarMode = ScrollbarMode::classic,
     }
 
     // What a token of code is, for its colour (plan section 12.15): a lexer's kinds (syntax/'s,
