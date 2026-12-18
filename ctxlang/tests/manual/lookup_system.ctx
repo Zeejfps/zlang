@@ -1,0 +1,90 @@
+// Name lookup and UDP on the Internet (docs/todo/net.md, Testing 6), not a case of the suite: it
+// runs by hand, once on each platform, and only with CTX_TEST_NETWORK=1:
+//
+//   CTX_TEST_NETWORK=1 kotor/tools/ctxc run ctxlang/tests/manual/lookup_system.ctx
+//
+// one.one.one.one must have 1.1.1.1 among its addresses, and time.cloudflare.com must answer a
+// question for the time (SNTP, RFC 4330) over UDP: not a DNS server, since VPNs block those that
+// aren't their own. Then lookups of names nobody has asked for, so that no cache
+// answers, are stopped 0 to 19 ms after they start: on Windows each must end as `cancelled`, or with
+// the answer that came first, within a second. Linux and macOS can't stop one, so there only what it
+// ends with counts. It exits with 0 if all went as said.
+
+use std::{Clock, Io, Net, Os, Proc, Threads, clock, io, net, proc, target, task, thread}
+
+const WANTED: net::Ip = net::from_literal{ "1.1.1.1:0" }.ip
+
+fn look { mut net: Net, host: []u8 } -> !usize {
+    let mut found: [8]net::Address
+    return net::lookup{ &net, host, port = 1, into = found[..] }
+}
+
+// Whether a time server answers as one: 48 bytes, from where they were asked, its mode `server`.
+fn ask { mut net: Net } -> !bool {
+    let datagram = try net::bind_datagram{ &net, address = net::from_literal{ "0.0.0.0:0" } }
+    defer net::close_datagram{ &net, datagram }
+    let mut found: [8]net::Address
+    let n = try net::lookup{ &net, host = "time.cloudflare.com", port = 123, into = found[..] }
+    for to in found[..n] {
+        if to.ip is v6 { continue }
+        let mut question: [48]u8 = [0; 48]
+        question[0] = 0x1B                          // version 3, mode client
+        try net::send_to{ &net, datagram, to, bytes = question[..] }
+        let mut buf: [512]u8
+        let got = try net::receive_from{ &net, datagram, into = buf[..] }
+        return got.len == 48 and buf[0] & 7 == 4 and got.from == to
+    }
+    return false
+}
+
+fn main { mut io: Io, mut net: Net, mut proc: Proc, mut clock: Clock, mut threads: Threads } -> !i32 {
+    let set = proc::env{ &proc, name = "CTX_TEST_NETWORK" } ifnull { "" }
+    if set != "1" {
+        io::print_fmt{ &io, text = @fmt("skipped: it needs the Internet, and runs with CTX_TEST_NETWORK=1\n") }
+        return 0
+    }
+    let mut failed: i32 = 0
+    let mut found: [8]net::Address
+    let n = try net::lookup{ &net, host = "one.one.one.one", port = 443, into = found[..] }
+    let mut seen = false
+    for a in found[..n] {
+        io::print_fmt{ &io, text = @fmt("one.one.one.one: {}\n", net::push_address{ address = a, _ }) }
+        if a.ip == WANTED { seen = true }
+    }
+    if not seen { failed = 1 }
+    let answered = try task::run_within{ cancel = &net, nanoseconds = 5000000000, run = ask{ &net, _ } }
+    io::print_fmt{ &io, text = @fmt("the time over UDP: {}\n", answered) }
+    if not answered { failed = 1 }
+
+    let mut stopped = 0
+    let mut finished = 0
+    let seed = clock::read_monotonic{ &clock }
+    for i in 0..20 {
+        let mut name: [64]u8
+        let digits = "0123456789abcdef"
+        let mut left = seed +% @as(u64, i) *% 0x9E3779B97F4A7C15
+        for k in 0..16 {
+            name[k] = digits[left & 15]
+            left = left >> 4
+        }
+        let rest = ".example.com"
+        for b at k in rest { name[16 + k] = b }
+        let mut t: task::Task(!usize)
+        try task::start_concurrent{ &threads, task = &t, run = look{ &net, host = name[..16 + rest.len], _ } }
+        thread::sleep{ &threads, nanoseconds = @as(u64, i) * 1000000 }
+        let began = clock::read_monotonic{ &clock }
+        let r = task::cancel{ &threads, task = &t }
+        let took = clock::read_monotonic{ &clock } - began
+        if r is task::cancelled { stopped = stopped + 1 }
+        else if r is net::not_found | net::lookup_failed { finished = finished + 1 }
+        else { failed = 1 }
+        if target::OS == Os::windows and took > 1000000000 {
+            io::print_fmt{ &io, text = @fmt("stopping took {} ms\n", took / 1000000) }
+            failed = 1
+        }
+    }
+    io::print_fmt{ &io, text = @fmt("stopped: {}, answered first: {}\n", stopped, finished) }
+    // The next lookup sees no stale cancel.
+    io::print_fmt{ &io, text = @fmt("again: {}\n", (try look{ &net, host = "one.one.one.one" }) > 0) }
+    return failed
+}

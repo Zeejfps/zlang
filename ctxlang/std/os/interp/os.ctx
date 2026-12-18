@@ -237,6 +237,12 @@ namespace std {
         fn tcp_set_no_delay { mut net: Net, socket: u64, on: bool } -> net::Error! { _ = try no_network(bool){} }
         fn tcp_set_keep_alive { mut net: Net, socket: u64, idle_seconds: u32 } -> net::Error! { _ = try no_network(bool){} }
 
+        fn udp_bind { mut net: Net, address: net::Address, interface: ?u32 } -> net::Error!u64 { return try no_network(u64){} }
+        fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error! { _ = try no_network(bool){} }
+        fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received { return try no_network(net::Received){} }
+        fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error! { _ = try no_network(bool){} }
+        fn net_lookup { mut net: Net, mut cancel: task::Cancel, host: []u8, port: u16, into: []mut net::Address } -> net::Error!usize { return try no_network(usize){} }
+
         // What std's Net holds for net's interfaces here: nothing.
         capability Interfaces
 

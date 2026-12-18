@@ -109,3 +109,47 @@
 //# exit: 0
 //# file interp_interfaces.c lacks:
 //| CTX_SYMBOL("getifaddrs")
+
+// UDP and name lookup on each layer.
+//# write datagrams.ctx:
+//| use std::{Io, Net, io, net}
+//|
+//| fn main { mut io: Io, mut net: Net } -> ! {
+//|     let mut found: [4]net::Address
+//|     let n = try net::lookup{ &net, host = "localhost", port = 9, into = found[..] }
+//|     let datagram = try net::bind_datagram_through{ &net, address = net::from_literal{ "[::1]:0" }, index = 1 }
+//|     defer net::close_datagram{ &net, datagram }
+//|     try net::set_broadcast{ &net, datagram, on = true }
+//|     for to in found[..n] { try net::send_to{ &net, datagram, to, bytes = "x" } }
+//|     let mut buf: [16]u8
+//|     let got = try net::receive_from{ &net, datagram, into = buf[..] }
+//|     let socket = try net::connect_host{ &net, host = "localhost", port = got.from.port }
+//|     net::close{ &net, socket }
+//|     io::print_fmt{ &io, text = @fmt("{}\n", got.len) }
+//| }
+//# $ ctxc build linux_datagrams.c {std:linux} -- datagrams.ctx
+//# exit: 0
+//# file linux_datagrams.c has:
+//| CTX_SYMBOL("recvmsg")
+//# file linux_datagrams.c has:
+//| CTX_SYMBOL("getaddrinfo")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt linux_datagrams.c
+//# exit: 0
+//# $ ctxc build macos_datagrams.c {std:macos} -- datagrams.ctx
+//# exit: 0
+//# file macos_datagrams.c has:
+//| CTX_SYMBOL("recvmsg")
+//# file macos_datagrams.c has:
+//| CTX_SYMBOL("getaddrinfo")
+//# $ cc {cflags} -fsyntax-only -I {home}/ctxc/rt macos_datagrams.c
+//# exit: 0
+//# $ ctxc build windows_datagrams.c {std:windows} -- datagrams.ctx
+//# exit: 0
+//# file windows_datagrams.c has:
+//| CTX_SYMBOL("WSARecvFrom")
+//# file windows_datagrams.c has:
+//| CTX_SYMBOL("GetAddrInfoExCancel")
+//# $ ctxc build interp_datagrams.c {std:interp} -- datagrams.ctx
+//# exit: 0
+//# file interp_datagrams.c lacks:
+//| CTX_SYMBOL("recvmsg")

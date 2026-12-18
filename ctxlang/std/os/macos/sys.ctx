@@ -491,6 +491,7 @@ namespace std {
         const SOL_SOCKET: i32 = 0xFFFF
         const SO_REUSEADDR: i32 = 0x4
         const SO_KEEPALIVE: i32 = 0x8
+        const SO_BROADCAST: i32 = 0x20
         const SO_ERROR: i32 = 0x1007
         const SO_NOSIGPIPE: i32 = 0x1022
         const IPV6_V6ONLY: i32 = 27
@@ -519,10 +520,27 @@ namespace std {
         const EMSGSIZE: i32 = 40
         const ETIMEDOUT: i32 = 60
 
-        // A TCP socket of `family` that doesn't block, that exec closes, and that raises no
-        // SIGPIPE; -1 and errno if the system won't make one.
-        fn make_socket { mut net: os::Net, family: i32 } -> i32 {
-            let fd = os::c_socket{ &net, domain = family, kind = os::SOCK_STREAM, protocol = 0 }
+        // recvmsg's flag for a datagram longer than its buffer.
+        const MSG_TRUNC: i32 = 0x10
+
+        // A struct msghdr, whose counts are narrower than Linux's, and a struct addrinfo, whose name
+        // is before its address.
+        struct Message { name: ?*mut os::SockAddr, name_size: u32, parts: *mut os::Part, count: i32, control: ?*mut u8, control_size: u32, flags: i32 }
+        struct AddressInfo { flags: i32, family: i32, kind: i32, protocol: i32, address_size: u32, name: ?*u8, address: ?*u8, next: ?*AddressInfo }
+
+        // getaddrinfo's: no addresses of a version this host has none of; and its errors.
+        const AI_ADDRCONFIG: i32 = 0x400
+        const EAI_ADDRFAMILY: i32 = 1
+        const EAI_AGAIN: i32 = 2
+        const EAI_FAIL: i32 = 4
+        const EAI_NODATA: i32 = 7
+        const EAI_NONAME: i32 = 8
+        const EAI_SYSTEM: i32 = 11
+
+        // A socket of `family` and `kind` (os::SOCK_STREAM, os::SOCK_DGRAM) that doesn't block, that
+        // exec closes, and that raises no SIGPIPE; -1 and errno if the system won't make one.
+        fn make_socket { mut net: os::Net, family: i32, kind: i32 } -> i32 {
+            let fd = os::c_socket{ &net, domain = family, kind, protocol = 0 }
             if fd < 0 { return -1 }
             return prepare{ &net, fd }
         }

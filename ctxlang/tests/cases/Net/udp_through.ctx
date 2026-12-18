@@ -1,0 +1,55 @@
+// A UDP socket that sends through one interface (docs/todo/net.md, UDP): through loopback it reaches
+// a socket on loopback, and through any other that is up it doesn't, though the system's route leads
+// there. Index 0 and one no interface has fail.
+//# interp: cannot run
+//# timeout: 60
+//# stdout:
+//| through loopback: reached
+//| index 0: std::net::address_unavailable
+//| no such index: std::net::address_unavailable
+//| reached through another interface: 0
+
+use std::{Io, Mem, Net, heap, io, net, task}
+
+const ANY: net::Address = net::from_literal{ "0.0.0.0:0" }
+
+fn receive_one { mut net: Net, datagram: net::Datagram } -> !usize {
+    let mut buf: [8]u8
+    let got = try net::receive_from{ &net, datagram, into = buf[..] }
+    return got.len
+}
+
+// Whether a datagram sent through interface `index` reaches `to`.
+fn reaches { mut net: Net, to: net::Datagram, index: u32 } -> !bool {
+    let at = try net::datagram_address{ &net, datagram = to }
+    let datagram = try net::bind_datagram_through{ &net, address = ANY, index }
+    defer net::close_datagram{ &net, datagram }
+    // A system may refuse to send it, or send it out to nobody.
+    net::send_to{ &net, datagram, to = at, bytes = "x" } iferr { return false }
+    return task::run_within{ cancel = &net, nanoseconds = 300000000, run = receive_one{ &net, datagram = to, _ } } is ok
+}
+
+fn main { mut io: Io, mut net: Net, mut mem: Mem } -> !i32 {
+    let mut heap = heap::new{ &mem }
+    let to = try net::bind_datagram{ &net, address = net::from_literal{ "127.0.0.1:0" } }
+    defer net::close_datagram{ &net, datagram = to }
+    let all = try net::list_interfaces{ &net, &heap, realloc = heap::alloc }
+    defer net::free_interfaces{ &heap, realloc = heap::alloc, interfaces = all }
+    for it in all {
+        if not it.loopback or not it.up { continue }
+        if try reaches{ &net, to, it.index } { io::print_fmt{ &io, text = @fmt("through loopback: reached\n") } }
+    }
+    let names: [2][]u8 = ["index 0", "no such index"]
+    let indexes: [2]u32 = [0, 0x7FFFF0]
+    for index at i in indexes {
+        let made = net::bind_datagram_through{ &net, address = ANY, index }
+        if made is err{ error } { io::print_fmt{ &io, text = @fmt("{}: {}\n", names[i], error) } }
+    }
+    let mut reached = 0
+    for it in all {
+        if it.loopback or not it.up or it.addresses.len == 0 { continue }
+        if try reaches{ &net, to, it.index } { reached = reached + 1 }
+    }
+    io::print_fmt{ &io, text = @fmt("reached through another interface: {}\n", reached) }
+    return 0
+}

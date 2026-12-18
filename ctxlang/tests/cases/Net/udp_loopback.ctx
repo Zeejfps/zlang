@@ -1,0 +1,126 @@
+// UDP over loopback (docs/todo/net.md, UDP): a datagram and its answer, each end seeing the
+// other's address; an empty one; one longer than the buffer, which is `truncated`, and the next one
+// whole after it. What fails: a port already bound, an address of the other version, more bytes than
+// a datagram holds, a broadcast without set_broadcast. A datagram to a closed port fails neither the
+// send nor the next receive. A receive that waits ends at its deadline, and when its task is
+// cancelled, and the socket still receives after each. Then IPv6 on ::1, whose line says what it
+// received, or that the host has no IPv6.
+//# interp: cannot run
+//# timeout: 60
+//# stdout:
+//| ping from the client: true
+//| pong from the server: true
+//| empty: 0 truncated: false
+//| long: 4 abcd truncated: true
+//| next: 2 ok truncated: false
+//| into nothing: 0 truncated: true
+//| bound twice: std::net::address_in_use
+//| the other version: std::net::unsupported_address
+//| too large: std::net::message_too_large
+//| larger than any: std::net::message_too_large
+//| broadcast: std::net::permission_denied
+//| after a closed port: 5 alive truncated: false
+//| deadline: std::task::deadline_passed
+//| cancelled: std::task::cancelled
+//| after both: 4 last truncated: false
+//| v6: {any}
+
+use std::{Io, Mem, Net, Threads, io, mem, net, task, thread}
+
+fn show { mut io: Io, mut net: Net, what: []u8, datagram: net::Datagram } -> ! {
+    let mut buf: [64]u8
+    let got = try net::receive_from{ &net, datagram, into = buf[..] }
+    io::print_fmt{ &io, text = @fmt("{}: {} {} truncated: {}\n", what, got.len, buf[..got.len], got.truncated) }
+}
+
+fn receive_one { mut net: Net, datagram: net::Datagram } -> !usize {
+    let mut buf: [64]u8
+    let got = try net::receive_from{ &net, datagram, into = buf[..] }
+    return got.len
+}
+
+fn fails(T) { mut io: Io, what: []u8, r: !T } {
+    match r {
+        ok => { io::print_fmt{ &io, text = @fmt("{}: no error\n", what) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) } }
+    }
+}
+
+fn try_bind { mut net: Net, address: net::Address } -> !u64 {
+    let datagram = try net::bind_datagram{ &net, address }
+    return datagram.id
+}
+
+// Whether `bytes` can be sent: a value, for `fails`.
+fn try_send { mut net: Net, datagram: net::Datagram, to: net::Address, bytes: []u8 } -> !bool {
+    try net::send_to{ &net, datagram, to, bytes }
+    return true
+}
+
+fn main { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads } -> !i32 {
+    let any = net::from_literal{ "127.0.0.1:0" }
+    let server = try net::bind_datagram{ &net, address = any }
+    defer net::close_datagram{ &net, datagram = server }
+    let client = try net::bind_datagram{ &net, address = any }
+    defer net::close_datagram{ &net, datagram = client }
+    let at = try net::datagram_address{ &net, datagram = server }
+    let mine = try net::datagram_address{ &net, datagram = client }
+
+    let mut buf: [64]u8
+    try net::send_to{ &net, datagram = client, to = at, bytes = "ping" }
+    let ping = try net::receive_from{ &net, datagram = server, into = buf[..] }
+    io::print_fmt{ &io, text = @fmt("{} from the client: {}\n", buf[..ping.len], ping.from == mine) }
+    try net::send_to{ &net, datagram = server, to = ping.from, bytes = "pong" }
+    let pong = try net::receive_from{ &net, datagram = client, into = buf[..] }
+    io::print_fmt{ &io, text = @fmt("{} from the server: {}\n", buf[..pong.len], pong.from == at) }
+
+    try net::send_to{ &net, datagram = client, to = at, bytes = "" }
+    let empty = try net::receive_from{ &net, datagram = server, into = buf[..] }
+    io::print_fmt{ &io, text = @fmt("empty: {} truncated: {}\n", empty.len, empty.truncated) }
+    try net::send_to{ &net, datagram = client, to = at, bytes = "abcdefgh" }
+    try net::send_to{ &net, datagram = client, to = at, bytes = "ok" }
+    let long = try net::receive_from{ &net, datagram = server, into = buf[..4] }
+    io::print_fmt{ &io, text = @fmt("long: {} {} truncated: {}\n", long.len, buf[..long.len], long.truncated) }
+    try show{ &io, &net, what = "next", datagram = server }
+    try net::send_to{ &net, datagram = client, to = at, bytes = "gone" }
+    let none = try net::receive_from{ &net, datagram = server, into = buf[..0] }
+    io::print_fmt{ &io, text = @fmt("into nothing: {} truncated: {}\n", none.len, none.truncated) }
+
+    fails(u64){ &io, what = "bound twice", r = try_bind{ &net, address = at } }
+    fails(bool){ &io, what = "the other version", r = try_send{ &net, datagram = client, to = net::from_literal{ "[::1]:9" }, bytes = "x" } }
+    let lots = mem::pages{ &mem, size = 131072 } ifnull { return 2 }
+    fails(bool){ &io, what = "too large", r = try_send{ &net, datagram = client, to = at, bytes = lots[..65530] } }
+    fails(bool){ &io, what = "larger than any", r = try_send{ &net, datagram = client, to = at, bytes = lots[..70000] } }
+    let wide = try net::bind_datagram{ &net, address = net::from_literal{ "0.0.0.0:0" } }
+    fails(bool){ &io, what = "broadcast", r = try_send{ &net, datagram = wide, to = net::from_literal{ "255.255.255.255:9" }, bytes = "x" } }
+    try net::set_broadcast{ &net, datagram = wide, on = true }
+    net::close_datagram{ &net, datagram = wide }
+
+    // Nothing listens on a port that was just closed.
+    let shut = try net::bind_datagram{ &net, address = any }
+    let nobody = try net::datagram_address{ &net, datagram = shut }
+    net::close_datagram{ &net, datagram = shut }
+    try net::send_to{ &net, datagram = client, to = nobody, bytes = "anyone?" }
+    thread::sleep{ &threads, nanoseconds = 100000000 }
+    try net::send_to{ &net, datagram = server, to = mine, bytes = "alive" }
+    try show{ &io, &net, what = "after a closed port", datagram = client }
+
+    fails(usize){ &io, what = "deadline", r = task::run_within{ cancel = &net, nanoseconds = 200000000, run = receive_one{ &net, datagram = client, _ } } }
+    let mut waiting: task::Task(!usize)
+    try task::start_concurrent{ &threads, task = &waiting, run = receive_one{ &net, datagram = client, _ } }
+    thread::sleep{ &threads, nanoseconds = 200000000 }
+    fails(usize){ &io, what = "cancelled", r = task::cancel{ &threads, task = &waiting } }
+    try net::send_to{ &net, datagram = server, to = mine, bytes = "last" }
+    try show{ &io, &net, what = "after both", datagram = client }
+
+    let six = net::bind_datagram{ &net, address = net::from_literal{ "[::1]:0" } } iferr err{ error } {
+        if not (error is net::unsupported_address | net::address_unavailable) { return 9 }
+        io::print_fmt{ &io, text = @fmt("v6: not on this host\n") }
+        return 0
+    }
+    defer net::close_datagram{ &net, datagram = six }
+    let itself = try net::datagram_address{ &net, datagram = six }
+    try net::send_to{ &net, datagram = six, to = itself, bytes = "itself" }
+    try show{ &io, &net, what = "v6", datagram = six }
+    return 0
+}

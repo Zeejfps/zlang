@@ -1,0 +1,80 @@
+// Name lookup (docs/todo/net.md, Name lookup): an address's text gives itself, with the port, and
+// asks nobody; `localhost` gives loopback addresses only, at most as many as there is room for; a
+// name under `.invalid`, which has no address (RFC 6761), and text that is no name fail. In a task
+// already asked to stop, and past a deadline, it fails before it asks. connect_host reaches a
+// listener on localhost, and fails with the connect's error where nothing listens.
+// name.invalid's line is `lookup_failed` on a host whose resolver can't be reached.
+//# interp: cannot run
+//# timeout: 120
+//# stdout:
+//| text: 127.0.0.1:80
+//| text: [::1]:443
+//| localhost: loopback only, port 8080
+//| room for one: 1
+//| room for none: 0
+//| name.invalid: {any}
+//| empty: std::net::not_found
+//| a NUL: std::net::not_found
+//| too long: std::net::not_found
+//| past a deadline: std::task::deadline_passed
+//| asked to stop: std::task::cancelled
+//| connect_host: connected
+//| connect_host, nobody there: std::net::refused
+
+use std::{Io, Net, Threads, io, net, task, thread}
+
+fn look { mut net: Net, host: []u8 } -> !usize {
+    let mut found: [4]net::Address
+    return net::lookup{ &net, host, port = 1, into = found[..] }
+}
+
+fn fails { mut io: Io, what: []u8, r: !usize } {
+    match r {
+        ok => { io::print_fmt{ &io, text = @fmt("{}: found\n", what) } }
+        err{ error } => { io::print_fmt{ &io, text = @fmt("{}: {}\n", what, error) } }
+    }
+}
+
+// Looks up once the task has been asked to stop.
+fn look_late { mut net: Net, mut threads: Threads } -> !usize {
+    while task::check_cancelled{ &threads } is ok { thread::sleep{ &threads, nanoseconds = 1000000 } }
+    return look{ &net, host = "localhost" }
+}
+
+fn main { mut io: Io, mut net: Net, mut threads: Threads } -> !i32 {
+    let mut found: [8]net::Address
+    if try net::lookup{ &net, host = "127.0.0.1", port = 80, into = found[..] } != 1 { return 1 }
+    io::print_fmt{ &io, text = @fmt("text: {}\n", net::push_address{ address = found[0], _ }) }
+    if try net::lookup{ &net, host = "::1", port = 443, into = found[..] } != 1 { return 1 }
+    io::print_fmt{ &io, text = @fmt("text: {}\n", net::push_address{ address = found[0], _ }) }
+
+    let n = try net::lookup{ &net, host = "localhost", port = 8080, into = found[..] }
+    for a in found[..n] { if not net::is_loopback{ a.ip } or a.port != 8080 { return 2 } }
+    io::print_fmt{ &io, text = @fmt("localhost: loopback only, port 8080\n") }
+    let one = try net::lookup{ &net, host = "localhost", port = 1, into = found[..1] }
+    let none = try net::lookup{ &net, host = "localhost", port = 1, into = found[..0] }
+    io::print_fmt{ &io, text = @fmt("room for one: {}\nroom for none: {}\n", one, none) }
+
+    let invalid = look{ &net, host = "name.invalid" }
+    if not (invalid is net::not_found | net::lookup_failed) { return 9 }
+    fails{ &io, what = "name.invalid", r = invalid }
+    fails{ &io, what = "empty", r = look{ &net, host = "" } }
+    fails{ &io, what = "a NUL", r = look{ &net, host = "localhost\0.example" } }
+    let long: [255]u8 = ['a'; 255]
+    fails{ &io, what = "too long", r = look{ &net, host = long[..] } }
+
+    fails{ &io, what = "past a deadline", r = task::run_within{ cancel = &net, nanoseconds = 0, run = look{ &net, host = "localhost", _ } } }
+    let mut t: task::Task(!usize)
+    try task::start_concurrent{ &threads, task = &t, run = look_late{ &net, &threads, _ } }
+    fails{ &io, what = "asked to stop", r = task::cancel{ &threads, task = &t } }
+
+    let listener = try net::listen{ &net, address = net::from_literal{ "127.0.0.1:0" }, backlog = 0 }
+    let at = try net::listener_address{ &net, listener }
+    let socket = try net::connect_host{ &net, host = "localhost", at.port }
+    net::close{ &net, socket }
+    io::print_fmt{ &io, text = @fmt("connect_host: connected\n") }
+    net::close_listener{ &net, listener }
+    let nobody = net::connect_host{ &net, host = "localhost", at.port }
+    if nobody is err{ error } { io::print_fmt{ &io, text = @fmt("connect_host, nobody there: {}\n", error) } }
+    return 0
+}

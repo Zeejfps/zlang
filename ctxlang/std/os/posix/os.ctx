@@ -1169,6 +1169,11 @@ namespace std {
         extern fn c_recv { mut net: Net, fd: i32, buf: *mut u8, count: usize, flags: i32 } -> i64
         #c_symbol{ name = "send" }
         extern fn c_send { mut net: Net, fd: i32, buf: *u8, count: usize, flags: i32 } -> i64
+        #c_symbol{ name = "sendto" }
+        extern fn c_send_to { mut net: Net, fd: i32, buf: *u8, count: usize, flags: i32, addr: *SockAddr, size: u32 } -> i64
+        extern fn recvmsg { mut net: Net, fd: i32, mut message: sys::Message, flags: i32 } -> i64
+        extern fn getaddrinfo { mut net: Net, name: *u8, service: ?*u8, hints: *sys::AddressInfo, mut found: ?*sys::AddressInfo } -> i32
+        extern fn freeaddrinfo { mut net: Net, found: *sys::AddressInfo }
         #c_symbol{ name = "shutdown" }
         extern fn c_shutdown { mut net: Net, fd: i32, how: i32 } -> i32
         #c_symbol{ name = "close" }
@@ -1193,6 +1198,7 @@ namespace std {
         // for setsockopt; TCP_NODELAY; shutdown's directions; errno's for too many descriptors.
         const AF_INET: i32 = 2
         const SOCK_STREAM: i32 = 1
+        const SOCK_DGRAM: i32 = 2
         const IPPROTO_TCP: i32 = 6
         const IPPROTO_IPV6: i32 = 41
         const TCP_NODELAY: i32 = 1
@@ -1211,7 +1217,7 @@ namespace std {
         fn tcp_connect { mut net: Net, mut cancel: task::Cancel, address: net::Address, source: net::Source } -> net::Error!u64 {
             try task::check{ &cancel }
             let to = endpoint_of{ address }
-            let fd = sys::make_socket{ &net, family = to.family }
+            let fd = sys::make_socket{ &net, family = to.family, kind = SOCK_STREAM }
             if fd < 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
             let mut connected = false
             defer {
@@ -1223,11 +1229,7 @@ namespace std {
                     let from = endpoint_of{ address = net::Address{ ip, port = 0 } }
                     if c_bind{ &net, fd, addr = &from.sa, size = from.size } != 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
                 }
-                interface{ index } => {
-                    let e = sys::set_interface{ &net, fd, family = to.family, index }
-                    if e == ENXIO or e == ENODEV { return net::address_unavailable }       // no such interface
-                    if e != 0 { return net_failed{ code = e } }
-                }
+                interface{ index } => { try set_interface{ &net, fd, family = to.family, index } }
             }
             if c_connect{ &net, fd, addr = &to.sa, size = to.size } != 0 {
                 // A connect that EINTR interrupted goes on without the call, as one in progress does.
@@ -1245,7 +1247,7 @@ namespace std {
 
         fn tcp_listen { mut net: Net, address: net::Address, backlog: u32 } -> net::Error!u64 {
             let at = endpoint_of{ address }
-            let fd = sys::make_socket{ &net, family = at.family }
+            let fd = sys::make_socket{ &net, family = at.family, kind = SOCK_STREAM }
             if fd < 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
             let mut listening = false
             defer {
@@ -1346,6 +1348,118 @@ namespace std {
             let idle = if idle_seconds > 2147483647 { 2147483647 } else { @as(i32, idle_seconds) }
             try set_option{ &net, fd, level = IPPROTO_TCP, name = sys::KEEPALIVE_IDLE, value = idle }
             try set_option{ &net, fd, level = sys::SOL_SOCKET, name = sys::SO_KEEPALIVE, value = 1 }
+        }
+
+        // Makes fd send through interface `index` alone (sys::set_interface).
+        fn set_interface { mut net: Net, fd: i32, family: i32, index: u32 } -> net::Error! {
+            let e = sys::set_interface{ &net, fd, family, index }
+            if e == ENXIO or e == ENODEV { return net::address_unavailable }       // no such interface
+            if e != 0 { return net_failed{ code = e } }
+        }
+
+        // A UDP socket bound to `address`, through `interface` alone if there is one. Without
+        // SO_REUSEADDR, with which Linux would let two sockets share a port.
+        fn udp_bind { mut net: Net, address: net::Address, interface: ?u32 } -> net::Error!u64 {
+            let at = endpoint_of{ address }
+            let fd = sys::make_socket{ &net, family = at.family, kind = SOCK_DGRAM }
+            if fd < 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
+            let mut bound = false
+            defer {
+                if not bound { _ = net_close_fd{ &net, fd } }
+            }
+            if address.ip is v6 { try set_option{ &net, fd, level = IPPROTO_IPV6, name = sys::IPV6_V6ONLY, value = 1 } }
+            if let index = interface { try set_interface{ &net, fd, family = at.family, index } }
+            if c_bind{ &net, fd, addr = &at.sa, size = at.size } != 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
+            bound = true
+            return @as(u64, fd)
+        }
+
+        // Sends one datagram, all of it or none.
+        fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error! {
+            try task::check{ &cancel }
+            let fd = descriptor{ file = socket } ifnull { return net_failed{ code = EBADF } }
+            let at = endpoint_of{ address = to }
+            while true {
+                if c_send_to{ &net, fd, buf = bytes.ptr, count = bytes.len, flags = sys::MSG_NOSIGNAL, addr = &at.sa, size = at.size } >= 0 { return }
+                let e = sys::net_errno{ &net }.*
+                if e == sys::EAGAIN {
+                    try net_ready{ &net, &cancel, fd, events = POLLOUT }
+                } else if e != EINTR {
+                    return net_failed{ code = e }
+                }
+            }
+        }
+
+        // A struct iovec: a buffer of recvmsg's.
+        struct Part { buf: *mut u8, count: usize }
+
+        // Receives one datagram with recvmsg, whose flags say whether it was longer than `into`.
+        fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received {
+            try task::check{ &cancel }
+            let fd = descriptor{ file = socket } ifnull { return net_failed{ code = EBADF } }
+            while true {
+                let mut from = SockAddr{ words = [0; 16] }
+                let mut part = Part{ buf = into.ptr, count = into.len }
+                let mut message = sys::Message{ name = &from, name_size = 128, parts = &part, count = 1, control = null, control_size = 0, flags = 0 }
+                let n = recvmsg{ &net, fd, &message, flags = 0 }
+                if n >= 0 {
+                    return net::Received{ len = @as(usize, n), from = try address_of{ sa = from }, truncated = message.flags & sys::MSG_TRUNC != 0 }
+                }
+                let e = sys::net_errno{ &net }.*
+                if e == sys::EAGAIN {
+                    try net_ready{ &net, &cancel, fd, events = POLLIN }
+                } else if e != EINTR {
+                    return net_failed{ code = e }
+                }
+            }
+        }
+
+        fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error! {
+            let fd = descriptor{ file = socket } ifnull { return net_failed{ code = EBADF } }
+            try set_option{ &net, fd, level = sys::SOL_SOCKET, name = sys::SO_BROADCAST, value = if on { 1 } else { 0 } }
+        }
+
+        // The addresses of `host`, a name of 1 to 254 bytes without a NUL, from getaddrinfo, which
+        // nothing interrupts: a task asked to stop fails before it, and else once it has ended. An
+        // answer that came stands.
+        fn net_lookup { mut net: Net, mut cancel: task::Cancel, host: []u8, port: u16, into: []mut net::Address } -> net::Error!usize {
+            try task::check{ &cancel }
+            let mut buf: [256]u8
+            let name = c_path{ path = host, buf = buf[..] } ifnull { return net::not_found }
+            let hints = sys::AddressInfo{ flags = sys::AI_ADDRCONFIG, family = 0, kind = SOCK_STREAM, protocol = 0, address_size = 0, name = null, address = null, next = null }
+            let mut found: ?*sys::AddressInfo = null
+            let code = getaddrinfo{ &net, name, service = null, hints = &hints, &found }
+            if code != 0 {
+                if code == sys::EAI_NONAME or code == sys::EAI_NODATA or code == sys::EAI_ADDRFAMILY { return net::not_found }
+                if code == sys::EAI_AGAIN or code == sys::EAI_FAIL { return net::lookup_failed }
+                if code == sys::EAI_SYSTEM { return net_failed{ code = sys::net_errno{ &net }.* } }
+                return net::other{ code = @as(i64, code) - 10000 }
+            }
+            defer {
+                if let first = found { freeaddrinfo{ &net, found = first } }
+            }
+            let mut n: usize = 0
+            let mut next = found
+            while n < into.len {
+                let it = next ifnull { break }
+                next = it.next
+                let ip = ip_at{ it.address } ifnull { continue }
+                into[n] = net::Address{ ip, port }
+                n = n + 1
+            }
+            if n == 0 { return net::not_found }
+            return n
+        }
+
+        // The IP address in the sockaddr at `address`, or null if it is of another family.
+        fn ip_at { address: ?*u8 } -> ?net::Ip {
+            let from = address ifnull { return null }
+            let family = sys::family_of{ b = @slice(from, 2) }
+            let size: usize = if family == AF_INET { 16 } else if family == sys::AF_INET6 { 28 } else { return null }
+            let mut sa = SockAddr{ words = [0; 16] }
+            slice::copy(u8){ dst = @slice(@cast(*mut u8, &sa), size), src = @slice(from, size) }
+            let found = address_of{ sa } iferr { return null }
+            return found.ip
         }
 
         // setsockopt of an int option.
@@ -1492,14 +1606,9 @@ namespace std {
             while true {
                 let it = list.address ifnull { return null }
                 list.address = it.next
-                let from = it.address ifnull { continue }
                 if not slice::eq_bytes{ a = interface_name{ entry = it.* }, b = interface_name{ entry = given.* } } { continue }
-                let family = sys::family_of{ b = @slice(from, 2) }
-                let size: usize = if family == AF_INET { 16 } else if family == sys::AF_INET6 { 28 } else { continue }
-                let mut sa = SockAddr{ words = [0; 16] }
-                slice::copy(u8){ dst = @slice(@cast(*mut u8, &sa), size), src = @slice(from, size) }
-                let address = address_of{ sa } iferr { continue }
-                return address.ip
+                let ip = ip_at{ it.address } ifnull { continue }
+                return ip
             }
         }
 

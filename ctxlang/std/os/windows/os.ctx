@@ -2455,6 +2455,16 @@ namespace std {
         extern fn WSARecv { mut net: Net, s: u64, buffers: *WsaBuf, count: u32, received: ?*mut u32, mut flags: u32, mut overlapped: Overlapped, routine: ?*u8 } -> i32
         extern fn WSASend { mut net: Net, s: u64, buffers: *WsaBuf, count: u32, sent: ?*mut u32, flags: u32, mut overlapped: Overlapped, routine: ?*u8 } -> i32
         extern fn WSAGetOverlappedResult { mut net: Net, s: u64, mut overlapped: Overlapped, mut done: u32, wait: i32, mut flags: u32 } -> i32
+        extern fn WSARecvFrom { mut net: Net, s: u64, buffers: *WsaBuf, count: u32, received: ?*mut u32, mut flags: u32, mut from: SockAddr, mut from_size: i32, mut overlapped: Overlapped, routine: ?*u8 } -> i32
+        extern fn WSASendTo { mut net: Net, s: u64, buffers: *WsaBuf, count: u32, sent: ?*mut u32, flags: u32, to: *SockAddr, to_size: i32, mut overlapped: Overlapped, routine: ?*u8 } -> i32
+        #c_symbol{ name = "WSAIoctl" }
+        extern fn net_set_mode { mut net: Net, s: u64, code: u32, input: *i32, in_size: u32, output: ?*u8, out_size: u32, mut returned: u32, overlapped: ?*Overlapped, routine: ?*u8 } -> i32
+        extern fn GetAddrInfoExW { mut net: Net, name: *u16, service: ?*u16, space: u32, provider: ?*Guid, hints: *AddressInfo, mut found: ?*AddressInfo, timeout: ?*u8, mut overlapped: Overlapped, routine: ?*u8, mut query: u64 } -> i32
+        extern fn GetAddrInfoExOverlappedResult { mut net: Net, mut overlapped: Overlapped } -> i32
+        extern fn GetAddrInfoExCancel { mut net: Net, mut query: u64 } -> i32
+        extern fn FreeAddrInfoExW { mut net: Net, found: *AddressInfo }
+        #c_symbol{ name = "WaitForSingleObject" }
+        extern fn net_wait { mut net: Net, handle: u64, ms: u32 } -> u32
         #c_symbol{ name = "bind" }
         extern fn c_bind { mut net: Net, s: u64, addr: *SockAddr, size: i32 } -> i32
         #c_symbol{ name = "listen" }
@@ -2483,23 +2493,36 @@ namespace std {
         struct Guid { a: u32, b: u16, c: u16, d: [8]u8 }
         struct WsaBuf { len: u32, buf: *u8 }
 
+        // ADDRINFOEXW.
+        struct AddressInfo {
+            flags: i32, family: i32, kind: i32, protocol: i32, address_size: usize, name: ?*u16, address: ?*u8,
+            blob: ?*u8, blob_size: usize, provider: ?*Guid, next: ?*AddressInfo,
+        }
+
         // AcceptEx's addresses, which it writes after the data it receives (none): room for each
         // address and the 16 bytes it wants beside one.
         struct AcceptBuffer { words: [36]u64 }
 
         const SOCK_STREAM: i32 = 1
+        const SOCK_DGRAM: i32 = 2
         const IPPROTO_IP: i32 = 0
         const IPPROTO_TCP: i32 = 6
+        const IPPROTO_UDP: i32 = 17
         const IPPROTO_IPV6: i32 = 41
         const INVALID_SOCKET: u64 = 18446744073709551615
         const WSA_FLAG_OVERLAPPED: u32 = 0x1
         const WSA_FLAG_NO_HANDLE_INHERIT: u32 = 0x80
         const SIO_GET_EXTENSION_FUNCTION_POINTER: u32 = 0xC8000006
+        const SIO_UDP_CONNRESET: u32 = 0x9800000C
+        const SIO_UDP_NETRESET: u32 = 0x9800000F
         const WSA_IO_PENDING: u32 = 997
+        const WSAEMSGSIZE: u32 = 10040
+        const AI_ADDRCONFIG: i32 = 0x400
 
         // setsockopt's: the socket's level and its options; IPv6's IPV6_V6ONLY; TCP's.
         const SOL_SOCKET: i32 = 0xFFFF
         const SO_KEEPALIVE: i32 = 0x8
+        const SO_BROADCAST: i32 = 0x20
         const SO_EXCLUSIVEADDRUSE: i32 = -5                 // ~SO_REUSEADDR
         const SO_UPDATE_ACCEPT_CONTEXT: i32 = 0x700B
         const SO_UPDATE_CONNECT_CONTEXT: i32 = 0x7010
@@ -2705,6 +2728,141 @@ namespace std {
             }
             if end.stopped { return task::get_stop_error{ &cancel } }
             return @as(usize, done)
+        }
+
+        // A UDP socket bound to `address`, its port its own (SO_EXCLUSIVEADDRUSE), that sends through
+        // `interface` alone if there is one. An ICMP message about a datagram it sent, that nothing
+        // listens there or that it went too far, would fail its next receive: turned off, as the
+        // other systems don't.
+        fn udp_bind { mut net: Net, address: net::Address, interface: ?u32 } -> net::Error!u64 {
+            try start_winsock{ &net }
+            let at = endpoint_of{ address }
+            let s = WSASocketW{ &net, family = at.family, kind = SOCK_DGRAM, protocol = IPPROTO_UDP, info = null, group = 0, flags = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT }
+            if s == INVALID_SOCKET { return net_failed{ code = WSAGetLastError{ &net } } }
+            let mut bound = false
+            defer {
+                if not bound { _ = closesocket{ &net, s } }
+            }
+            let off: i32 = 0
+            let mut returned: u32 = 0
+            for code in [SIO_UDP_CONNRESET, SIO_UDP_NETRESET] {
+                if net_set_mode{ &net, s, code, input = &off, in_size = 4, output = null, out_size = 0, &returned, overlapped = null, routine = null } != 0 { return net_failed{ code = WSAGetLastError{ &net } } }
+            }
+            try set_option{ &net, socket = s, level = SOL_SOCKET, name = SO_EXCLUSIVEADDRUSE, value = 1 }
+            if at.family == AF_INET6 { try set_option{ &net, socket = s, level = IPPROTO_IPV6, name = IPV6_V6ONLY, value = 1 } }
+            if let index = interface { try set_interface{ &net, socket = s, family = at.family, index } }
+            if c_bind{ &net, s, addr = &at.sa, size = at.size } != 0 { return net_failed{ code = WSAGetLastError{ &net } } }
+            bound = true
+            return s
+        }
+
+        // Sends one datagram with an overlapped WSASendTo, which sends all of it or none.
+        fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error! {
+            try task::check{ &cancel }
+            let at = endpoint_of{ address = to }
+            let buf = WsaBuf{ len = @as(u32, bytes.len), buf = bytes.ptr }
+            let mut o = try net_overlapped{ &net }
+            defer _ = net_close_handle{ &net, handle = o.event }
+            if WSASendTo{ &net, s = socket, buffers = &buf, count = 1, sent = null, flags = 0, to = &at.sa, to_size = at.size, overlapped = &o, routine = null } != 0 {
+                let e = WSAGetLastError{ &net }
+                if e != WSA_IO_PENDING { return net_failed{ code = e } }
+            }
+            let mut done: u32 = 0
+            let end = net_finish{ &net, &cancel, socket, &o, &done }
+            if not end.ok {
+                if end.stopped and end.code == ERROR_OPERATION_ABORTED { return task::get_stop_error{ &cancel } }
+                return net_failed{ code = end.code }
+            }
+        }
+
+        // Receives one datagram with an overlapped WSARecvFrom. One longer than `into` fills it, and
+        // fails with WSAEMSGSIZE, at once or once it has finished.
+        fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received {
+            try task::check{ &cancel }
+            let buf = WsaBuf{ len = @as(u32, @min(into.len, CHUNK)), buf = into.ptr }
+            let mut from = SockAddr{ words = [0; 16] }
+            let mut from_size: i32 = 128                // SOCKADDR_STORAGE's
+            let mut o = try net_overlapped{ &net }
+            defer _ = net_close_handle{ &net, handle = o.event }
+            let mut flags: u32 = 0
+            let mut truncated = false
+            let mut done: u32 = 0
+            if WSARecvFrom{ &net, s = socket, buffers = &buf, count = 1, received = null, &flags, &from, &from_size, overlapped = &o, routine = null } != 0 {
+                let e = WSAGetLastError{ &net }
+                if e == WSAEMSGSIZE { truncated = true }
+                else if e != WSA_IO_PENDING { return net_failed{ code = e } }
+            }
+            if not truncated {
+                let end = net_finish{ &net, &cancel, socket, &o, &done }
+                if not end.ok {
+                    if end.stopped and end.code == ERROR_OPERATION_ABORTED { return task::get_stop_error{ &cancel } }
+                    if end.code != WSAEMSGSIZE { return net_failed{ code = end.code } }
+                    truncated = true
+                }
+            }
+            let len = if truncated { buf.len } else { done }
+            return net::Received{ len = @as(usize, len), from = try address_of{ sa = from }, truncated }
+        }
+
+        fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error! {
+            try set_option{ &net, socket, level = SOL_SOCKET, name = SO_BROADCAST, value = if on { 1 } else { 0 } }
+        }
+
+        // The addresses of `host`, a name of 1 to 254 bytes without a NUL. GetAddrInfoExW asks on a
+        // thread of Windows' own, and sets the event once it has an answer. Asked to stop, or past its
+        // deadline, the query is cancelled, and its event waited for all the same, since until then it
+        // may write to `found`; one that had its answer stands.
+        fn net_lookup { mut net: Net, mut cancel: task::Cancel, host: []u8, port: u16, into: []mut net::Address } -> net::Error!usize {
+            try task::check{ &cancel }
+            try start_winsock{ &net }
+            let mut name: [256]u16 = [0; 256]
+            // MB_ERR_INVALID_CHARS: text that isn't UTF-8 is no name.
+            if widen{ page = UTF8, flags = 8, text = host.ptr, n = @as(i32, host.len), out = &name[0], cap = 255 } <= 0 { return net::not_found }
+            let hints = AddressInfo{ flags = AI_ADDRCONFIG, family = 0, kind = SOCK_STREAM, protocol = IPPROTO_TCP, address_size = 0, name = null, address = null, blob = null, blob_size = 0, provider = null, next = null }
+            let mut found: ?*AddressInfo = null
+            defer {
+                if let first = found { FreeAddrInfoExW{ &net, found = first } }
+            }
+            let mut query: u64 = 0
+            let mut o = try net_overlapped{ &net }
+            defer _ = net_close_handle{ &net, handle = o.event }
+            let mut code = GetAddrInfoExW{ &net, name = &name[0], service = null, space = 0, provider = null, hints = &hints, &found, timeout = null, overlapped = &o, routine = null, &query }
+            let mut stopped = false
+            if code == WSA_IO_PENDING {
+                if await_handle{ &cancel, handle = o.event, nanoseconds = task::FOREVER } == AWAIT_STOPPED {
+                    stopped = true
+                    _ = GetAddrInfoExCancel{ &net, &query }
+                }
+                _ = net_wait{ &net, handle = o.event, ms = INFINITE }
+                code = GetAddrInfoExOverlappedResult{ &net, overlapped = &o }
+            }
+            if code != 0 {
+                if stopped { return task::get_stop_error{ &cancel } }
+                if code == 11001 or code == 11004 { return net::not_found }         // WSAHOST_NOT_FOUND, WSANO_DATA
+                if code == 11002 or code == 11003 { return net::lookup_failed }     // WSATRY_AGAIN, WSANO_RECOVERY
+                return net_failed{ code = @trunc(u32, code) }
+            }
+            let mut n: usize = 0
+            let mut next = found
+            while n < into.len {
+                let it = next ifnull { break }
+                next = it.next
+                let ip = ip_at{ it.address, size = it.address_size } ifnull { continue }
+                into[n] = net::Address{ ip, port }
+                n = n + 1
+            }
+            if n == 0 { return net::not_found }
+            return n
+        }
+
+        // The IP address in the SOCKADDR of `size` bytes at `address`, or null if it holds none.
+        fn ip_at { address: ?*u8, size: usize } -> ?net::Ip {
+            let from = address ifnull { return null }
+            if size > @size_of(SockAddr) { return null }
+            let mut sa = SockAddr{ words = [0; 16] }
+            slice::copy(u8){ dst = @slice(@cast(*mut u8, &sa), size), src = @slice(from, size) }
+            let found = address_of{ sa } iferr { return null }
+            return found.ip
         }
 
         // How an overlapped socket operation ended: WSAGetOverlappedResult's success, whether the
@@ -2941,13 +3099,9 @@ namespace std {
                 let it = list.address ifnull { return null }
                 list.address = it.next
                 if it.state != IP_DAD_STATE_PREFERRED { continue }
-                let from = it.address ifnull { continue }
-                if it.address_size < 0 or it.address_size > 128 { continue }
-                let mut sa = SockAddr{ words = [0; 16] }
-                let size = @as(usize, it.address_size)
-                slice::copy(u8){ dst = @slice(@cast(*mut u8, &sa), size), src = @slice(from, size) }
-                let address = address_of{ sa } iferr { continue }
-                return address.ip
+                if it.address_size < 0 { continue }
+                let ip = ip_at{ it.address, size = @as(usize, it.address_size) } ifnull { continue }
+                return ip
             }
         }
 

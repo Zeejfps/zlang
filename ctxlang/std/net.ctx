@@ -1,5 +1,5 @@
-// std: net. The network: TCP over the platform's sockets, and the addresses they connect to
-// (docs/todo/net.md).
+// std: net. The network: TCP and UDP over the platform's sockets, the addresses they connect to,
+// the system's name lookup, and the host's interfaces (docs/todo/net.md).
 //
 // Every function but the addresses' takes `mut net: Net`. Only `main` receives a `Net`, from
 // the runtime, so a function can reach the network only if its caller passes it down. A
@@ -233,6 +233,21 @@ namespace std {
             return socket
         }
 
+        // Looks `host` up and connects to its addresses in turn: the first that connects, or the last
+        // one's error. At most 16 are tried. Asked to stop, or past its deadline, it tries no more.
+        fn connect_host { mut net: Net, host: []u8, port: u16 } -> !Socket {
+            let mut found: [16]Address
+            let n = try lookup{ &net, host, port, into = found[..] }
+            for address at i in found[..n] {
+                let socket = connect{ &net, address } iferr err{ error } {
+                    if i + 1 == n or error is task::cancelled | task::deadline_passed { return error }
+                    continue
+                }
+                return socket
+            }
+            return not_found
+        }
+
         // A socket listening on `address`; port 0 takes one the system picks (listener_address says
         // which). `backlog` is the queue of connections not yet accepted; 0 for the system's most.
         //
@@ -328,6 +343,92 @@ namespace std {
                 os::tcp_close{ &net, socket = socket.id }
                 return error
             }
+        }
+
+        // ---- UDP
+
+        // A UDP socket: a file descriptor, or a Windows SOCKET. `family` is 4 or 6, its address's.
+        struct Datagram { id: u64, family: u8 }
+
+        // What receive_from got: its length, its sender, and whether it was longer than `into` (the
+        // rest is lost, as UDP does, and `len` is into.len).
+        struct Received { len: usize, from: Address, truncated: bool }
+
+        // A UDP socket bound to `address`; port 0 for one the system picks (datagram_address says
+        // which). A port that another socket has fails with address_in_use. A v6 socket carries IPv6
+        // only, as a v6 listener does.
+        fn bind_datagram { mut net: Net, address: Address } -> !Datagram {
+            return try open_datagram{ &net, address, interface = null }
+        }
+
+        // As bind_datagram, sending through interface `index` (an Interface's) and no other, as
+        // connect_from does with Source::interface, and failing as it does. On Windows that is what it
+        // sends: bound to an ANY address it still receives what arrives on others, so a program that
+        // mustn't binds to one of the interface's own addresses.
+        fn bind_datagram_through { mut net: Net, address: Address, index: u32 } -> !Datagram {
+            if index == 0 { return address_unavailable }
+            return try open_datagram{ &net, address, interface = index }
+        }
+
+        fn open_datagram { mut net: Net, address: Address, interface: ?u32 } -> !Datagram {
+            let id = try os::udp_bind{ &net, address, interface }
+            return Datagram{ id, family = if address.ip is v6 { 6 } else { 4 } }
+        }
+
+        // Sends `bytes` as one datagram, all of it or none. Fails with message_too_large past what one
+        // holds, and with unsupported_address for an address of the other version than the socket's.
+        // That it was sent says nothing of whether it arrives: an answer that nothing listens there
+        // isn't reported, here or by receive_from.
+        fn send_to { mut net: Net, datagram: Datagram, to: Address, bytes: []u8 } -> ! {
+            if (to.ip is v6) != (datagram.family == 6) { return unsupported_address }
+            if bytes.len > 65535 { return message_too_large }
+            try os::udp_send{ &net, cancel = &net, socket = datagram.id, to, bytes }
+        }
+
+        // Waits for one datagram, which may be empty. Cancelled, it received nothing, and the socket is
+        // as it was.
+        fn receive_from { mut net: Net, datagram: Datagram, into: []mut u8 } -> !Received {
+            return try os::udp_receive{ &net, cancel = &net, socket = datagram.id, into }
+        }
+
+        // Allows sending to a broadcast address, which fails with permission_denied otherwise.
+        fn set_broadcast { mut net: Net, datagram: Datagram, on: bool } -> ! {
+            try os::udp_set_broadcast{ &net, socket = datagram.id, on }
+        }
+
+        // Closes the socket. No task may be using it, as for `close`.
+        fn close_datagram { mut net: Net, datagram: Datagram } {
+            os::tcp_close{ &net, socket = datagram.id }
+        }
+
+        fn datagram_address { mut net: Net, datagram: Datagram } -> !Address {
+            return try os::tcp_get_address{ &net, socket = datagram.id, peer = false }
+        }
+
+        // ---- name lookup
+
+        // The longest name, 253 bytes and the dot that may end it.
+        const HOST_MOST: usize = 254
+
+        // The addresses of `host` (a name, or an address's text, which is read without a lookup), with
+        // `port`, into `into`: how many, at most into.len, in the order the system prefers. Fails with
+        // not_found when the name has none, and lookup_failed when the resolver couldn't say.
+        //
+        // The system's resolver, so whatever it is configured for applies, its hosts file included,
+        // and the question goes out as the system sends it, whatever interface a program keeps its own
+        // sockets to. A name outside ASCII is given in its xn-- form.
+        //
+        // Windows stops a lookup when its task is asked to stop or its deadline passes. Linux and macOS
+        // can't: there it fails so only before it starts, and else ends in the resolver's own time.
+        fn lookup { mut net: Net, host: []u8, port: u16, into: []mut Address } -> !usize {
+            if into.len == 0 { return 0 }
+            if parse_ip{ text = host } is ok{ value } {
+                into[0] = Address{ ip = value, port }
+                return 1
+            }
+            // An empty name asks some systems for this host's own addresses, and a NUL would end it.
+            if host.len == 0 or host.len > HOST_MOST or find_byte{ text = host, b = 0 } < host.len { return not_found }
+            return try os::net_lookup{ &net, cancel = &net, host, port, into }
         }
 
         // ---- interfaces

@@ -1,12 +1,10 @@
 # Networking and TLS: design
 
-Status: **design**, threads.md's item 1, **built but for name lookup and UDP** (Order of work, 1 to 5,
-and 8 to 11): addresses, `Net`, `net::Error` and TCP are std/net.ctx and the layers', with
+Status: **design**, threads.md's item 1, **built** (Order of work, 1 to 11): addresses, `Net`, `net::Error` and TCP are std/net.ctx and the layers', with
 `task::wait_all_for` and libraries linked by use; so are the host's interfaces and connecting from
 one (Interfaces; Connecting from a source); TLS is std/tls/ and the layers' `os::Tls` (TLS,
 Built). TCP's and TLS's tests (Testing, Built for TCP, Built for TLS) run on Windows and on Linux;
-macOS's layer is compiled from them as far as C's syntax and types, never run on a Mac. Name
-lookup and UDP (Order of work, 6 and 7) aren't built. It is written against the tasks'
+macOS's layer is compiled from them as far as C's syntax and types, never run on a Mac. It is written against the tasks'
 contract as built (internals.md, Tasks): the Threaded backend, `task::Cancel` and its four functions, cancellation that
 fails blocking calls, and the layers' cancellable waits that `proc` already uses. http.md is built on
 top of it. TLS is OpenSSL 3 on every platform, verified by the operating system on Windows and
@@ -136,11 +134,18 @@ namespace os {
     fn tcp_get_address { mut net: Net, socket: u64, peer: bool } -> net::Error!net::Address
     fn tcp_set_no_delay { mut net: Net, socket: u64, on: bool } -> net::Error!
     fn tcp_set_keep_alive { mut net: Net, socket: u64, idle_seconds: u32 } -> net::Error!
+
+    fn udp_bind { mut net: Net, address: net::Address, interface: ?u32 } -> net::Error!u64
+    fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error!
+    fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received
+    fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error!
+    fn net_lookup { mut net: Net, mut cancel: task::Cancel, host: []u8, port: u16, into: []mut net::Address } -> net::Error!usize
 }
 ```
 
 `receive` of 0 bytes and `send`'s loop are std/net.ctx's, as are TCP_NODELAY on what `connect` and
-`accept` make (the socket closed if it can't be set) and a listener's family.
+`accept` make (the socket closed if it can't be set) and a listener's family. A datagram socket is closed
+and gives its address by `tcp_close` and `tcp_get_address`.
 
 **Winsock's start.** Windows needs `WSAStartup` before the first socket call, and a lookup of
 `ConnectEx` and `AcceptEx` (`WSAIoctl` with `SIO_GET_EXTENSION_FUNCTION_POINTER`, so `mswsock` isn't
@@ -303,6 +308,17 @@ Punycode), which needs Unicode tables std doesn't have. A program gives an inter
 its ASCII form (`xn--...`). Windows applies IDNA itself to non-ASCII names; Linux's and macOS's
 resolvers mostly don't, so the ASCII form is the portable one.
 
+Built as declared, with what building it settled:
+
+- **What is no name** fails with `not_found` in std, before any system sees it: an empty one, for which
+  Windows gives the host's own addresses, one with a NUL, which would end it early, and one past 254
+  bytes.
+- **A cancelled query's event is waited for** on Windows, whatever the cancel says, since the system may
+  write to the result until it is set.
+- **The question isn't kept to an interface.** It is the system's resolver that asks, so a program that
+  keeps its sockets to one (Connecting from a source) still looks names up as the system is set to. One
+  that mustn't asks a server it chose itself, over a socket of `bind_datagram_through`.
+
 ## TCP
 
 ```
@@ -319,7 +335,7 @@ namespace net {
     fn connect { mut net: Net, address: Address } -> !Socket
 
     // Looks `host` up and connects to its addresses in turn: the first that connects, or the
-    // last one's error. At most 16 are tried. Name lookup's (Order of work, 6).
+    // last one's error. At most 16 are tried.
     fn connect_host { mut net: Net, host: []u8, port: u16 } -> !Socket
 
     // A socket listening on `address`; port 0 takes one the system picks (listener_address says
@@ -350,7 +366,7 @@ namespace net {
 }
 ```
 
-Built (Order of work, 4 and 5) as declared, but `connect_host`, with what building it settled:
+Built (Order of work, 4 to 6) as declared, with what building it settled:
 
 - **The layers' sockets.** On Linux `socket` and `accept4` take `SOCK_NONBLOCK | SOCK_CLOEXEC`; on
   macOS, whose calls take no flags, `fcntl` sets `FD_CLOEXEC` and `O_NONBLOCK` and `setsockopt`
@@ -386,7 +402,8 @@ built, would be about pipes and standard output; sockets never raise the signal,
 Linux, which forks; on macOS `posix_spawn`'s `POSIX_SPAWN_CLOEXEC_DEFAULT` already keeps them, and
 `FD_CLOEXEC` is set as well; on Windows `WSA_FLAG_NO_HANDLE_INHERIT`, beside `proc`'s handle list.
 
-**`connect_host`** tries addresses one after another.
+**`connect_host`** tries addresses one after another, and stops at the first that was cancelled or ran
+past its deadline.
 
 **Happy Eyeballs is out of scope** (RFC 8305: start a connect to the first address, start the next
 250 ms later if none has connected, take the first that does). It needs concurrent connects, so
@@ -605,7 +622,7 @@ It is four calls over the machinery TCP needs anyway.
 
 ```
 namespace net {
-    struct Datagram { id: u64 }
+    struct Datagram { id: u64, family: u8 }
 
     // What receive_from got: its length, its sender, and whether it was longer than `into`
     // (the rest is lost, as UDP does).
@@ -613,6 +630,9 @@ namespace net {
 
     // A UDP socket bound to `address`; port 0 for one the system picks.
     fn bind_datagram { mut net: Net, address: Address } -> !Datagram
+
+    // As bind_datagram, sending through interface `index` and no other.
+    fn bind_datagram_through { mut net: Net, address: Address, index: u32 } -> !Datagram
 
     // Sends one datagram. Fails with message_too_large past what the path allows.
     fn send_to { mut net: Net, datagram: Datagram, to: Address, bytes: []u8 } -> !
@@ -631,7 +651,18 @@ namespace net {
 `truncated` is `MSG_TRUNC` in `recvmsg`'s flags on Linux and macOS, and `WSAEMSGSIZE` from
 `WSARecvFrom` on Windows. On Windows the layer also turns off `SIO_UDP_CONNRESET`, so an ICMP "port
 unreachable" for an earlier send doesn't fail the next receive, which is how the POSIX systems
-behave.
+behave, and `SIO_UDP_NETRESET`, the same for one that went too far.
+
+Built, with what building it settled:
+
+- **`family`**, 4 or 6, so that a send to an address of the other version fails with
+  `unsupported_address` everywhere, which the systems each report differently.
+- **A port is one socket's**: `SO_EXCLUSIVEADDRUSE` on Windows, and no `SO_REUSEADDR` on Linux and
+  macOS, where two sockets that set it share a port and its datagrams. A v6 socket is IPv6 only.
+- **`bind_datagram_through`** keeps what a socket sends to one interface, by the options of Connecting
+  from a source, and fails as that does. Linux's and macOS's keep what it receives to it too; Windows'
+  doesn't, so there a program that mustn't hear others binds to one of the interface's addresses.
+- **A cancelled `receive_from`** took no datagram: the next one gets it.
 
 **Out of scope**, each with its reason: multicast (joining a group names an interface, by index on
 some systems and by address on others, and its choice would be an API of its
@@ -1412,9 +1443,20 @@ tests/data/tls/make.sh made with the `openssl` command (3.4 or later) and which 
 - tests/manual/tls_system.ctx: Testing 6, by hand with `CTX_TEST_NETWORK=1`: `Trust::system` against
   1.1.1.1 (one.one.one.one) and 8.8.8.8 (dns.google), by name and by address, a HEAD each, and a
   name 8.8.8.8's certificate isn't for, `wrong_host`. Run on Windows and on Linux (2026-12-14),
-  with every line as expected. Its cancelled lookup waits for name lookup (Order of work, 6).
+  with every line as expected.
 
-UDP's and name lookup's cases (Testing 1's UDP, 3's lookup) are Order of work 6 and 7's.
+Built for UDP, name lookup and interfaces, in tests/cases/Net; `tcp_every_layer` has each layer's:
+
+- `udp_loopback`: Testing 1's UDP, what a send and a bind fail with, a datagram to a closed port, and a
+  `receive_from` cancelled and past its deadline.
+- `udp_through` and `tcp_sources`: through loopback, and through every other interface that is up, which
+  mustn't reach a socket on loopback.
+- `interfaces`: the loopback interface, names and indexes that differ, the one allocation.
+- `lookup`: an address's text, `localhost`, `name.invalid`, what is no name, Testing 3's lookup, and
+  `connect_host`.
+- tests/manual/lookup_system.ctx: Testing 6's lookups, by hand with `CTX_TEST_NETWORK=1`: a public name,
+  a time server's answer over UDP, and 20 lookups of fresh names stopped 0 to 19 ms after they start.
+  Run on Windows, where each was stopped, and on Linux, where each answered (2026-12-18).
 
 ## Order of work
 

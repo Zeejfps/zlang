@@ -620,6 +620,7 @@ namespace std {
         const SOL_SOCKET: i32 = 1
         const SO_REUSEADDR: i32 = 2
         const SO_ERROR: i32 = 4
+        const SO_BROADCAST: i32 = 6
         const SO_KEEPALIVE: i32 = 9
         const SO_BINDTODEVICE: i32 = 25
         const IPV6_V6ONLY: i32 = 26
@@ -648,10 +649,26 @@ namespace std {
         const ENONET: i32 = 64
         const EOPNOTSUPP: i32 = 95
 
-        // A TCP socket of `family` that doesn't block and that exec closes; -1 and errno if the
-        // system won't make one.
-        fn make_socket { mut net: os::Net, family: i32 } -> i32 {
-            return os::c_socket{ &net, domain = family, kind = os::SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, protocol = 0 }
+        // recvmsg's flag for a datagram longer than its buffer.
+        const MSG_TRUNC: i32 = 0x20
+
+        // A struct msghdr, and a struct addrinfo.
+        struct Message { name: ?*mut os::SockAddr, name_size: u32, parts: *mut os::Part, count: usize, control: ?*mut u8, control_size: usize, flags: i32 }
+        struct AddressInfo { flags: i32, family: i32, kind: i32, protocol: i32, address_size: u32, address: ?*u8, name: ?*u8, next: ?*AddressInfo }
+
+        // getaddrinfo's: no addresses of a version this host has none of; and its errors.
+        const AI_ADDRCONFIG: i32 = 0x20
+        const EAI_NONAME: i32 = -2
+        const EAI_AGAIN: i32 = -3
+        const EAI_FAIL: i32 = -4
+        const EAI_NODATA: i32 = -5
+        const EAI_ADDRFAMILY: i32 = -9
+        const EAI_SYSTEM: i32 = -11
+
+        // A socket of `family` and `kind` (os::SOCK_STREAM, os::SOCK_DGRAM) that doesn't block and that
+        // exec closes; -1 and errno if the system won't make one.
+        fn make_socket { mut net: os::Net, family: i32, kind: i32 } -> i32 {
+            return os::c_socket{ &net, domain = family, kind = kind | SOCK_NONBLOCK | SOCK_CLOEXEC, protocol = 0 }
         }
 
         #c_symbol{ name = "if_indextoname" }

@@ -6,7 +6,7 @@
 //
 // It is the only test of the operating system's verifier: Windows' chain building, with the
 // roots it installs on demand, and macOS's keychain (Linux's is OpenSSL's, with the
-// distribution's roots). Name lookup isn't built, so it connects to addresses whose servers'
+// distribution's roots). It looks no name up (lookup_system.ctx does), and connects to addresses whose servers'
 // certificates name them too: Cloudflare's 1.1.1.1 (one.one.one.one) and Google's 8.8.8.8
 // (dns.google), by name and by address, and asks each for its HEAD. Then a name 8.8.8.8's
 // certificate isn't for must fail with wrong_host. Each line says what it saw; it exits with 0
