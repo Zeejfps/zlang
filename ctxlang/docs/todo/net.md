@@ -135,7 +135,7 @@ namespace os {
     fn tcp_set_no_delay { mut net: Net, socket: u64, on: bool } -> net::Error!
     fn tcp_set_keep_alive { mut net: Net, socket: u64, idle_seconds: u32 } -> net::Error!
 
-    fn udp_bind { mut net: Net, address: net::Address, interface: ?u32 } -> net::Error!u64
+    fn udp_bind { mut net: Net, address: net::Address, interface: u32 } -> net::Error!u64
     fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error!
     fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received
     fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error!
@@ -577,7 +577,7 @@ For a program that must keep to one network, as one that may use only a VPN. `co
 
 - **`interface` is a promise, `address` is a label.** On Linux and macOS the route is chosen by where a
   connection goes, not by the address it is bound to, so `address` alone can leave through any
-  interface. `interface` sets `SO_BINDTODEVICE` (Linux, by the name `if_indextoname` gives),
+  interface. `interface` sets `SO_BINDTOIFINDEX` (Linux),
   `IP_BOUND_IF` or `IPV6_BOUND_IF` (macOS), `IP_UNICAST_IF` or `IPV6_UNICAST_IF` (Windows, whose v4 one
   takes the index in network order), and the system then reaches nothing through another.
 - **It never falls back.** Index 0, which each system takes as no interface in particular, and one that
@@ -586,7 +586,15 @@ For a program that must keep to one network, as one that may use only a VPN. `co
 - **An index, not a name**: it is what macOS and Windows take, and what a v6 scope is. An interface made
   anew, as some VPNs' are on each connection, has a new one, so a program keeps the name and looks the
   index up in `list_interfaces`.
-- Linux before 5.7 wants `CAP_NET_RAW` for `SO_BINDTODEVICE`: the call fails with `permission_denied`.
+- **A v6 scope doesn't lead elsewhere.** The systems take an address's scope over the socket's
+  interface: Linux binds the socket to the scope's, and sends a datagram through it. So an address whose
+  scope is another interface is refused before any system sees it: `unreachable` as a destination,
+  `address_unavailable` for `bind_datagram_through`.
+- **What the options don't check**, the layers do: Linux takes an index no interface has, so the layer
+  asks for its name first; Windows reads a v4 index of more than 24 bits as an address.
+- Linux before 5.7 wants `CAP_NET_RAW` for it: the call fails with `permission_denied`. Before 5.0 there
+  is only `SO_BINDTODEVICE`, by a name that another interface could have taken meanwhile, so the call
+  fails there (`other`).
 
 ## Interfaces
 
@@ -622,7 +630,7 @@ It is four calls over the machinery TCP needs anyway.
 
 ```
 namespace net {
-    struct Datagram { id: u64, family: u8 }
+    struct Datagram { id: u64, family: u8, interface: u32 }
 
     // What receive_from got: its length, its sender, and whether it was longer than `into`
     // (the rest is lost, as UDP does).
@@ -660,7 +668,8 @@ Built, with what building it settled:
 - **A port is one socket's**: `SO_EXCLUSIVEADDRUSE` on Windows, and no `SO_REUSEADDR` on Linux and
   macOS, where two sockets that set it share a port and its datagrams. A v6 socket is IPv6 only.
 - **`bind_datagram_through`** keeps what a socket sends to one interface, by the options of Connecting
-  from a source, and fails as that does. Linux's and macOS's keep what it receives to it too; Windows'
+  from a source, and fails as that does. Windows and macOS have an option of its own for what goes to a
+  group, set as well, without which it left by the system's choice of interface. Linux's and macOS's keep what it receives to it too; Windows'
   doesn't, so there a program that mustn't hear others binds to one of the interface's addresses.
 - **A cancelled `receive_from`** took no datagram: the next one gets it.
 
@@ -1449,6 +1458,7 @@ Built for UDP, name lookup and interfaces, in tests/cases/Net; `tcp_every_layer`
 
 - `udp_loopback`: Testing 1's UDP, what a send and a bind fail with, a datagram to a closed port, and a
   `receive_from` cancelled and past its deadline.
+- `udp_multicast`: what goes to a group through each interface leaves from that one, as Python sees it.
 - `udp_through` and `tcp_sources`: through loopback, and through every other interface that is up, which
   mustn't reach a socket on loopback.
 - `interfaces`: the loopback interface, names and indexes that differ, the one allocation.

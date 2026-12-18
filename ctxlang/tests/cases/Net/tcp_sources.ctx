@@ -13,6 +13,8 @@
 //| the other version: std::net::unsupported_address
 //| index 0: std::net::address_unavailable
 //| no such index: std::net::address_unavailable
+//| an address for an index: std::net::address_unavailable
+//| another's scope: std::net::unreachable
 //| reached through another interface: 0
 
 use std::{Io, Mem, Net, heap, io, net, task}
@@ -43,6 +45,8 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem } -> !i32 {
     report{ &io, &net, what = "the other version", address, source = net::Source::address{ ip = net::LOOPBACK_V6 } }
     report{ &io, &net, what = "index 0", address, source = net::Source::interface{ index = 0 } }
     report{ &io, &net, what = "no such index", address, source = net::Source::interface{ index = 0x7FFFF0 } }
+    report{ &io, &net, what = "an address for an index", address, source = net::Source::interface{ index = 0x7F000001 } }
+    report{ &io, &net, what = "another's scope", address = net::from_literal{ "[fe80::1%2]:9" }, source = net::Source::interface{ index = 1 } }
     let mut reached = 0
     for it in all {
         if it.loopback or not it.up or it.addresses.len == 0 { continue }

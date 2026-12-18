@@ -1,12 +1,18 @@
 // A UDP socket that sends through one interface (docs/todo/net.md, UDP): through loopback it reaches
 // a socket on loopback, and through any other that is up it doesn't, though the system's route leads
-// there. Index 0 and one no interface has fail.
+// there. Index 0 and ones no interface has fail, 0x7F000001 among them, which Windows takes for
+// 127.0.0.1's interface. So does a v6 address whose scope is another interface, to bind to and to
+// send to: on Linux the socket would leave its own for it.
 //# interp: cannot run
 //# timeout: 60
 //# stdout:
 //| through loopback: reached
 //| index 0: std::net::address_unavailable
 //| no such index: std::net::address_unavailable
+//| an address for an index: std::net::address_unavailable
+//| the highest index: std::net::address_unavailable
+//| bound to another's scope: std::net::address_unavailable
+//| sent to another's scope: std::net::unreachable
 //| reached through another interface: 0
 
 use std::{Io, Mem, Net, heap, io, net, task}
@@ -39,11 +45,18 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem } -> !i32 {
         if not it.loopback or not it.up { continue }
         if try reaches{ &net, to, it.index } { io::print_fmt{ &io, text = @fmt("through loopback: reached\n") } }
     }
-    let names: [2][]u8 = ["index 0", "no such index"]
-    let indexes: [2]u32 = [0, 0x7FFFF0]
+    let names: [4][]u8 = ["index 0", "no such index", "an address for an index", "the highest index"]
+    let indexes: [4]u32 = [0, 0x7FFFF0, 0x7F000001, 0xFFFFFFFF]
     for index at i in indexes {
         let made = net::bind_datagram_through{ &net, address = ANY, index }
         if made is err{ error } { io::print_fmt{ &io, text = @fmt("{}: {}\n", names[i], error) } }
+    }
+    let scoped = net::bind_datagram_through{ &net, address = net::from_literal{ "[fe80::1%2]:0" }, index = 1 }
+    if scoped is err{ error } { io::print_fmt{ &io, text = @fmt("bound to another's scope: {}\n", error) } }
+    // Refused before the system sees it, so it needs no socket, nor a host with IPv6.
+    let kept = net::Datagram{ id = 0, family = 6, interface = 1 }
+    net::send_to{ &net, datagram = kept, to = net::from_literal{ "[ff02::1%2]:9" }, bytes = "x" } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("sent to another's scope: {}\n", error) }
     }
     let mut reached = 0
     for it in all {

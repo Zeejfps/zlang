@@ -1,0 +1,13 @@
+// What a socket of bind_datagram_through sends to a group leaves through its interface, and not the one
+// the system picks for groups: Windows has an option of its own for that. One datagram for each
+// interface that is up, IPv4 and IPv6, with its index in it, to a Python receiver that has joined the
+// group on all of them (tests/helpers/multicast_peer.py) and knows from which each came. How many come
+// depends on the host's interfaces, and it may have none but loopback.
+//# needs: python
+//# build program: main.ctx
+//# $ {program} {home}/tests/helpers/multicast_peer.py
+//# timeout: 60
+//# exit: 0
+//# stdout:
+//| seen: {any}
+//| from another interface: 0

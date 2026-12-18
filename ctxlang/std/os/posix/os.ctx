@@ -1357,9 +1357,9 @@ namespace std {
             if e != 0 { return net_failed{ code = e } }
         }
 
-        // A UDP socket bound to `address`, through `interface` alone if there is one. Without
+        // A UDP socket bound to `address`, through `interface` alone if it isn't 0. Without
         // SO_REUSEADDR, with which Linux would let two sockets share a port.
-        fn udp_bind { mut net: Net, address: net::Address, interface: ?u32 } -> net::Error!u64 {
+        fn udp_bind { mut net: Net, address: net::Address, interface: u32 } -> net::Error!u64 {
             let at = endpoint_of{ address }
             let fd = sys::make_socket{ &net, family = at.family, kind = SOCK_DGRAM }
             if fd < 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
@@ -1368,7 +1368,10 @@ namespace std {
                 if not bound { _ = net_close_fd{ &net, fd } }
             }
             if address.ip is v6 { try set_option{ &net, fd, level = IPPROTO_IPV6, name = sys::IPV6_V6ONLY, value = 1 } }
-            if let index = interface { try set_interface{ &net, fd, family = at.family, index } }
+            if interface != 0 {
+                try set_interface{ &net, fd, family = at.family, index = interface }
+                if sys::set_group_interface{ &net, fd, family = at.family, index = interface } != 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
+            }
             if c_bind{ &net, fd, addr = &at.sa, size = at.size } != 0 { return net_failed{ code = sys::net_errno{ &net }.* } }
             bound = true
             return @as(u64, fd)

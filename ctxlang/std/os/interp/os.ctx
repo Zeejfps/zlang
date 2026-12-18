@@ -237,7 +237,7 @@ namespace std {
         fn tcp_set_no_delay { mut net: Net, socket: u64, on: bool } -> net::Error! { _ = try no_network(bool){} }
         fn tcp_set_keep_alive { mut net: Net, socket: u64, idle_seconds: u32 } -> net::Error! { _ = try no_network(bool){} }
 
-        fn udp_bind { mut net: Net, address: net::Address, interface: ?u32 } -> net::Error!u64 { return try no_network(u64){} }
+        fn udp_bind { mut net: Net, address: net::Address, interface: u32 } -> net::Error!u64 { return try no_network(u64){} }
         fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error! { _ = try no_network(bool){} }
         fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received { return try no_network(net::Received){} }
         fn udp_set_broadcast { mut net: Net, socket: u64, on: bool } -> net::Error! { _ = try no_network(bool){} }

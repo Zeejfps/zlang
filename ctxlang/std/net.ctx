@@ -214,9 +214,10 @@ namespace std {
         // unsupported_address for an address of the other version than `address`.
         //
         // `interface` keeps a connection off every other network, as a program that must use a VPN
-        // wants: the system doesn't route it elsewhere, even when the interface goes down. It is
-        // SO_BINDTODEVICE on Linux, which before 5.7 takes a privilege and fails with
-        // permission_denied without it, IP_BOUND_IF on macOS, and IP_UNICAST_IF on Windows.
+        // wants: the system doesn't route it elsewhere, even when the interface goes down. An address
+        // whose scope is another interface is `unreachable` through it. It is SO_BINDTOIFINDEX on
+        // Linux, which takes 5.0, and before 5.7 a privilege, and fails with permission_denied without
+        // it, IP_BOUND_IF on macOS, and IP_UNICAST_IF on Windows.
         fn connect_from { mut net: Net, address: Address, source: Source } -> !Socket {
             match source {
                 any => {}
@@ -226,11 +227,21 @@ namespace std {
                 // To the systems 0 is no interface in particular.
                 interface{ index } => {
                     if index == 0 { return address_unavailable }
+                    if is_elsewhere{ address.ip, index } { return unreachable }
                 }
             }
             let socket = Socket{ id = try os::tcp_connect{ &net, cancel = &net, address, source } }
             try disable_delay{ &net, socket }
             return socket
+        }
+
+        // Whether `ip` names another interface than `index` by its scope. The systems take the scope's
+        // word over the socket's: Linux binds a socket kept to one interface to the other instead.
+        fn is_elsewhere { ip: Ip, index: u32 } -> bool {
+            match ip {
+                v4 => { return false }
+                v6{ scope } => { return scope != 0 and scope != index }
+            }
         }
 
         // Looks `host` up and connects to its addresses in turn: the first that connects, or the last
@@ -347,8 +358,9 @@ namespace std {
 
         // ---- UDP
 
-        // A UDP socket: a file descriptor, or a Windows SOCKET. `family` is 4 or 6, its address's.
-        struct Datagram { id: u64, family: u8 }
+        // A UDP socket: a file descriptor, or a Windows SOCKET. `family` is 4 or 6, its address's, and
+        // `interface` the index of the one it sends through, 0 for wherever the system routes it.
+        struct Datagram { id: u64, family: u8, interface: u32 }
 
         // What receive_from got: its length, its sender, and whether it was longer than `into` (the
         // rest is lost, as UDP does, and `len` is into.len).
@@ -358,7 +370,7 @@ namespace std {
         // which). A port that another socket has fails with address_in_use. A v6 socket carries IPv6
         // only, as a v6 listener does.
         fn bind_datagram { mut net: Net, address: Address } -> !Datagram {
-            return try open_datagram{ &net, address, interface = null }
+            return try open_datagram{ &net, address, interface = 0 }
         }
 
         // As bind_datagram, sending through interface `index` (an Interface's) and no other, as
@@ -366,21 +378,23 @@ namespace std {
         // sends: bound to an ANY address it still receives what arrives on others, so a program that
         // mustn't binds to one of the interface's own addresses.
         fn bind_datagram_through { mut net: Net, address: Address, index: u32 } -> !Datagram {
-            if index == 0 { return address_unavailable }
+            if index == 0 or is_elsewhere{ address.ip, index } { return address_unavailable }
             return try open_datagram{ &net, address, interface = index }
         }
 
-        fn open_datagram { mut net: Net, address: Address, interface: ?u32 } -> !Datagram {
+        fn open_datagram { mut net: Net, address: Address, interface: u32 } -> !Datagram {
             let id = try os::udp_bind{ &net, address, interface }
-            return Datagram{ id, family = if address.ip is v6 { 6 } else { 4 } }
+            return Datagram{ id, family = if address.ip is v6 { 6 } else { 4 }, interface }
         }
 
         // Sends `bytes` as one datagram, all of it or none. Fails with message_too_large past what one
-        // holds, and with unsupported_address for an address of the other version than the socket's.
+        // holds, with unsupported_address for an address of the other version than the socket's, and
+        // with unreachable for one whose scope is another interface than the socket is kept to.
         // That it was sent says nothing of whether it arrives: an answer that nothing listens there
         // isn't reported, here or by receive_from.
         fn send_to { mut net: Net, datagram: Datagram, to: Address, bytes: []u8 } -> ! {
             if (to.ip is v6) != (datagram.family == 6) { return unsupported_address }
+            if datagram.interface != 0 and is_elsewhere{ to.ip, index = datagram.interface } { return unreachable }
             if bytes.len > 65535 { return message_too_large }
             try os::udp_send{ &net, cancel = &net, socket = datagram.id, to, bytes }
         }

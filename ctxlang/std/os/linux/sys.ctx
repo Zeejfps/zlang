@@ -622,7 +622,7 @@ namespace std {
         const SO_ERROR: i32 = 4
         const SO_BROADCAST: i32 = 6
         const SO_KEEPALIVE: i32 = 9
-        const SO_BINDTODEVICE: i32 = 25
+        const SO_BINDTOIFINDEX: i32 = 62
         const IPV6_V6ONLY: i32 = 26
         const KEEPALIVE_IDLE: i32 = 4
 
@@ -674,12 +674,19 @@ namespace std {
         #c_symbol{ name = "if_indextoname" }
         extern fn net_interface_name { mut net: os::Net, index: u32, name: *mut u8 } -> ?*u8
 
-        // Makes fd send and receive through interface `index` alone, whatever the routes say, by its
-        // name, as SO_BINDTODEVICE takes it: 0, or errno's.
+        // Makes fd send and receive through interface `index` alone, whatever the routes say: 0, or
+        // errno's. SO_BINDTOIFINDEX takes an index that no interface has, so the name is asked for
+        // first, and not used: by the time SO_BINDTODEVICE took it, another interface could have it.
         fn set_interface { mut net: os::Net, fd: i32, family: i32, index: u32 } -> i32 {
-            let mut name: [4]i32 = [0; 4]                   // IF_NAMESIZE, 16 bytes
-            if net_interface_name{ &net, index, name = @cast(*mut u8, &name) } == null { return net_errno{ &net }.* }
-            if os::setsockopt{ &net, fd, level = SOL_SOCKET, name = SO_BINDTODEVICE, value = &name[0], size = 16 } != 0 { return net_errno{ &net }.* }
+            let mut name: [16]u8                            // IF_NAMESIZE
+            if net_interface_name{ &net, index, name = &name[0] } == null { return net_errno{ &net }.* }
+            let value = @trunc(i32, index)
+            if os::setsockopt{ &net, fd, level = SOL_SOCKET, name = SO_BINDTOIFINDEX, &value, size = 4 } != 0 { return net_errno{ &net }.* }
+            return 0
+        }
+
+        // The same for what fd sends to a group, where that is an option of its own: not here.
+        fn set_group_interface { mut net: os::Net, fd: i32, family: i32, index: u32 } -> i32 {
             return 0
         }
 

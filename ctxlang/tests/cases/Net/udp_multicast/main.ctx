@@ -1,0 +1,66 @@
+use std::{Args, Io, Net, Proc, arena, io, list, net, proc, utf8}
+
+// The peer's first line, "PORT4 PORT6".
+fn read_ports { mut proc: Proc, child: proc::Child } -> ![2]u16 {
+    let mut ports: [2]u32 = [0, 0]
+    let mut at: usize = 0
+    let out = child.stdout ifnull { return [0, 0] }
+    let mut c: [1]u8
+    while true {
+        if try proc::read{ &proc, pipe = out, into = c[..] } == 0 or c[0] == '\n' { break }
+        if c[0] == ' ' { at = 1 }
+        if c[0] is '0'..='9' { ports[at] = ports[at] * 10 + @as(u32, c[0] - '0') }
+    }
+    return [@trunc(u16, ports[0]), @trunc(u16, ports[1])]
+}
+
+// Sends the interface's index through it. One that can't is left out: an interface may have no groups.
+fn send { mut net: Net, any: net::Address, to: net::Address, index: u32 } {
+    let datagram = net::bind_datagram_through{ &net, address = any, index } iferr { return }
+    defer net::close_datagram{ &net, datagram }
+    let mut text: [16]u8
+    let mut scratch = arena::new{ buf = text[..] }
+    let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+    utf8::push_fmt{ &b, text = @fmt("{}", index) } iferr { return }
+    net::send_to{ &net, datagram, to, bytes = utf8::view{ b }.bytes } iferr {}
+}
+
+fn main { mut io: Io, mut net: Net, mut proc: Proc, args: Args } -> !i32 {
+    let mut memory: [65536]u8
+    let mut scratch = arena::new{ buf = memory[..] }
+    let all = try net::list_interfaces{ &net, heap = &scratch, realloc = arena::alloc }
+    let mut argv = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
+    for part in ["python", args[0]] { try list::push{ list = &argv, item = part } }
+    for it in all {
+        if it.loopback or not it.up { continue }
+        for ip in it.addresses {
+            let mut b = utf8::builder{ realloc = arena::alloc, heap = &scratch }
+            try utf8::push_fmt{ &b, text = @fmt("{}={}", it.index, net::push_ip{ ip, _ }) }
+            try list::push{ list = &argv, item = utf8::view{ b }.bytes }
+        }
+    }
+    let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options = proc::Options{ stdout = proc::Stdio::pipe, .. } }
+    let ports = try read_ports{ &proc, child }
+    for it in all {
+        if it.loopback or not it.up { continue }
+        let mut v4 = false
+        let mut v6 = false
+        for ip in it.addresses { if ip is v6 { v6 = true } else { v4 = true } }
+        if v4 {
+            let to = net::Address{ ip = net::from_literal{ "239.255.77.77:0" }.ip, port = ports[0] }
+            send{ &net, any = net::from_literal{ "0.0.0.0:0" }, to, it.index }
+        }
+        if v6 and ports[1] != 0 {
+            let to = net::Address{ ip = net::from_literal{ "[ff02::4d4d]:0" }.ip, port = ports[1] }
+            send{ &net, any = net::from_literal{ "[::]:0" }, to, it.index }
+        }
+    }
+    let out = child.stdout ifnull { return 2 }
+    let mut buf: [256]u8
+    while true {
+        let n = try proc::read{ &proc, pipe = out, into = buf[..] }
+        if n == 0 { break }
+        io::write{ &io, to = io::Stream::out, bytes = buf[..n] }
+    }
+    return try proc::wait{ &proc, &child }
+}

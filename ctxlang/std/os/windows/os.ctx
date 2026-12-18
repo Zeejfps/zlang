@@ -2528,6 +2528,7 @@ namespace std {
         const SO_UPDATE_CONNECT_CONTEXT: i32 = 0x7010
         const IPV6_V6ONLY: i32 = 27
         const UNICAST_IF: i32 = 31                          // IP_UNICAST_IF and IPV6_UNICAST_IF
+        const MULTICAST_IF: i32 = 9                         // IP_MULTICAST_IF and IPV6_MULTICAST_IF
         const TCP_NODELAY: i32 = 1
         const TCP_KEEPIDLE: i32 = 3
 
@@ -2597,7 +2598,7 @@ namespace std {
             match source {
                 any => {}
                 address{ ip = chosen } => { ip = chosen }
-                interface{ index } => { try set_interface{ &net, socket = s, family = to.family, index } }
+                interface{ index } => { try set_interface{ &net, socket = s, family = to.family, name = UNICAST_IF, index } }
             }
             let from = endpoint_of{ address = net::Address{ ip, port = 0 } }
             if c_bind{ &net, s, addr = &from.sa, size = from.size } != 0 { return net_failed{ code = WSAGetLastError{ &net } } }
@@ -2619,13 +2620,16 @@ namespace std {
             return s
         }
 
-        // Makes `socket` send through interface `index` alone: IP_UNICAST_IF, which takes the index in
-        // network order, and IPV6_UNICAST_IF, in the host's.
-        fn set_interface { mut net: Net, socket: u64, family: i32, index: u32 } -> net::Error! {
+        // Makes `socket` send through interface `index` alone, with option `name`: UNICAST_IF, or
+        // MULTICAST_IF for what goes to a group, which the first leaves to the system's choice. IPv4's
+        // take the index in network order, IPv6's in the host's. Of an index that needs more than 24
+        // bits IPv4's make an address, and take the interface that fits it, so none is let through.
+        fn set_interface { mut net: Net, socket: u64, family: i32, name: i32, index: u32 } -> net::Error! {
+            if index > 0xFFFFFF { return net::address_unavailable }
             let swapped = (index >> 24) | ((index >> 8) & 0xFF00) | ((index & 0xFF00) << 8) | ((index & 0xFF) << 24)
             let v6 = family == AF_INET6
             let value = if v6 { index } else { swapped }
-            if setsockopt{ &net, s = socket, level = if v6 { IPPROTO_IPV6 } else { IPPROTO_IP }, name = UNICAST_IF, value = @cast(*u8, &value), size = 4 } != 0 {
+            if setsockopt{ &net, s = socket, level = if v6 { IPPROTO_IPV6 } else { IPPROTO_IP }, name, value = @cast(*u8, &value), size = 4 } != 0 {
                 let code = WSAGetLastError{ &net }
                 if code == 10022 { return net::address_unavailable }        // WSAEINVAL: no such interface
                 return net_failed{ code }
@@ -2731,10 +2735,10 @@ namespace std {
         }
 
         // A UDP socket bound to `address`, its port its own (SO_EXCLUSIVEADDRUSE), that sends through
-        // `interface` alone if there is one. An ICMP message about a datagram it sent, that nothing
+        // `interface` alone if it isn't 0. An ICMP message about a datagram it sent, that nothing
         // listens there or that it went too far, would fail its next receive: turned off, as the
         // other systems don't.
-        fn udp_bind { mut net: Net, address: net::Address, interface: ?u32 } -> net::Error!u64 {
+        fn udp_bind { mut net: Net, address: net::Address, interface: u32 } -> net::Error!u64 {
             try start_winsock{ &net }
             let at = endpoint_of{ address }
             let s = WSASocketW{ &net, family = at.family, kind = SOCK_DGRAM, protocol = IPPROTO_UDP, info = null, group = 0, flags = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT }
@@ -2750,7 +2754,9 @@ namespace std {
             }
             try set_option{ &net, socket = s, level = SOL_SOCKET, name = SO_EXCLUSIVEADDRUSE, value = 1 }
             if at.family == AF_INET6 { try set_option{ &net, socket = s, level = IPPROTO_IPV6, name = IPV6_V6ONLY, value = 1 } }
-            if let index = interface { try set_interface{ &net, socket = s, family = at.family, index } }
+            if interface != 0 {
+                for name in [UNICAST_IF, MULTICAST_IF] { try set_interface{ &net, socket = s, family = at.family, name, index = interface } }
+            }
             if c_bind{ &net, s, addr = &at.sa, size = at.size } != 0 { return net_failed{ code = WSAGetLastError{ &net } } }
             bound = true
             return s
