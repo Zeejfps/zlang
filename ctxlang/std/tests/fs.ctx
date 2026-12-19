@@ -110,6 +110,23 @@ namespace fs_tests {
         @expect(&t, (try fs::size{ &fs, path = file }) == far + 1)
     }
 
+    #test
+    fn sets_a_files_size { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let file = try join{ &heap, a = test::dir{ &t }, b = "size_test.bin" }
+        defer _ = fs::remove{ &fs, path = file } iferr {}
+        _ = try fs::write_all{ &fs, path = file, bytes = "hello world" }
+        let f = try fs::open{ &fs, path = file, mode = fs::Mode::read_write }
+        try fs::set_size{ &fs, file = f, size = 5 }
+        let mut text: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = file }
+        @expect(&t, text == "hello")
+        try fs::set_size{ &fs, file = f, size = 7 }
+        try fs::close{ &fs, file = f }
+        text = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = file }
+        @expect(&t, text == "hello\0\0")
+    }
+
     // `create` makes a new file that reads back what was written to it, and refuses one that
     // is there.
     #test

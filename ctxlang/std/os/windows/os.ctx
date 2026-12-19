@@ -193,6 +193,7 @@ namespace std {
         extern fn WriteFile { mut fs: Fs, file: u64, buf: *u8, count: u32, mut done: u32, overlapped: ?*u8 } -> i32
         extern fn CloseHandle { mut fs: Fs, handle: u64 } -> i32
         extern fn SetFilePointerEx { mut fs: Fs, file: u64, distance: i64, moved_to: ?*mut i64, method: u32 } -> i32
+        extern fn SetEndOfFile { mut fs: Fs, file: u64 } -> i32
         extern fn FlushFileBuffers { mut fs: Fs, file: u64 } -> i32
         extern fn DeviceIoControl { mut fs: Fs, file: u64, code: u32, input: ?*u8, input_size: u32, output: ?*mut u8, output_size: u32, mut done: u32, overlapped: ?*u8 } -> i32
         extern fn GetFileAttributesW { mut fs: Fs, name: *u16 } -> u32
@@ -357,6 +358,11 @@ namespace std {
             if DeviceIoControl{ &fs, file, code = 0x900C4, input = null, input_size = 0, output = null, output_size = 0, &done, overlapped = null } == 0 {      // FSCTL_SET_SPARSE
                 return failed{ code = GetLastError{ &fs } }
             }
+        }
+
+        fn file_set_size { mut fs: Fs, file: u64, size: u64 } -> fs::Error! {
+            try file_seek{ &fs, file, offset = size }
+            if SetEndOfFile{ &fs, file } == 0 { return failed{ code = GetLastError{ &fs } } }
         }
 
         fn file_sync { mut fs: Fs, file: u64 } -> fs::Error! {

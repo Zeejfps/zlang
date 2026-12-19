@@ -129,6 +129,14 @@ namespace std {
             try os::file_make_sparse{ &fs, file = file.id }
         }
 
+        // Makes the file, which is open to write, `size` bytes long: what it has past that is gone, and
+        // what it lacks reads as zeros. It leaves the position unspecified, so seek before the next
+        // read or write.
+        fn set_size { mut fs: Fs, file: File, size: u64 } -> ! {
+            try task::check{ cancel = &fs }
+            try os::file_set_size{ &fs, file = file.id, size }
+        }
+
         // Waits until what was written to the file, which is open to write, is on the disk, so that it
         // outlasts a power cut (FlushFileBuffers, fsync; macOS's doesn't wait for the drive's own
         // cache). Without it a write outlasts only the program's end. Slow: for before a record that

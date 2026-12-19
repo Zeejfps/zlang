@@ -208,6 +208,7 @@ namespace std {
         extern fn fd_write { mut fs: Fs, fd: i32, buf: *u8, count: usize } -> i64
         #c_symbol{ name = "close" }
         extern fn fd_close { mut fs: Fs, fd: i32 } -> i32
+        extern fn ftruncate { mut fs: Fs, fd: i32, size: i64 } -> i32
         extern fn fsync { mut fs: Fs, fd: i32 } -> i32
         extern fn lseek { mut fs: Fs, fd: i32, offset: i64, whence: i32 } -> i64
         extern fn unlink { mut fs: Fs, path: *u8 } -> i32
@@ -323,6 +324,15 @@ namespace std {
         // Every file may have holes.
         fn file_make_sparse { mut fs: Fs, file: u64 } -> fs::Error! {
             _ = descriptor{ file } ifnull { return fs::bad_file }
+        }
+
+        fn file_set_size { mut fs: Fs, file: u64, size: u64 } -> fs::Error! {
+            let fd = descriptor{ file } ifnull { return fs::bad_file }
+            if size > 9223372036854775807 { return failed{ code = 22 } }         // EINVAL
+            while ftruncate{ &fs, fd, size = @as(i64, size) } != 0 {
+                let e = sys::errno{ &fs }.*
+                if e != EINTR { return failed{ code = e } }
+            }
         }
 
         fn file_sync { mut fs: Fs, file: u64 } -> fs::Error! {
