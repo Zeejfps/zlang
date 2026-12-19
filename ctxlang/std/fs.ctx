@@ -118,6 +118,26 @@ namespace std {
             return n
         }
 
+        // Lets the file have holes: a write past its end leaves what it skips unwritten, which reads
+        // as zeros and takes no space. For a file written out of order, as a download is. NTFS writes
+        // those zeros otherwise, gigabytes of them before the write returns. Linux and macOS leave
+        // holes in any file, where their file system can, and this does nothing there. Not every file
+        // system can (FAT, and some network shares), which on Windows is an `other` a program may
+        // ignore: its writes are right all the same.
+        fn make_sparse { mut fs: Fs, file: File } -> ! {
+            try task::check{ cancel = &fs }
+            try os::file_make_sparse{ &fs, file = file.id }
+        }
+
+        // Waits until what was written to the file, which is open to write, is on the disk, so that it
+        // outlasts a power cut (FlushFileBuffers, fsync; macOS's doesn't wait for the drive's own
+        // cache). Without it a write outlasts only the program's end. Slow: for before a record that
+        // says the data is there.
+        fn sync { mut fs: Fs, file: File } -> ! {
+            try task::check{ cancel = &fs }
+            try os::file_sync{ &fs, file = file.id }
+        }
+
         // Files still open when the program ends are closed then.
         fn close { mut fs: Fs, file: File } -> ! {
             try os::file_close{ &fs, file = file.id }

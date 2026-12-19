@@ -1,7 +1,7 @@
 // Tests of std's fs on a file kept beside this one, words.txt, which `test::dir` finds
 // wherever the tests are run from (spec §20, rule 12).
 
-use std::{Fs, Mem, Proc, Test, alloc, arena, fs, mem, proc, test, utf8}
+use std::{Clock, Fs, Mem, Proc, Test, alloc, arena, clock, fs, mem, proc, test, utf8}
 
 namespace fs_tests {
     #test
@@ -84,6 +84,30 @@ namespace fs_tests {
         try fs::close{ &fs, file = f }
         let text: []u8 = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = file }
         @expect(&t, text == "hello there")
+    }
+
+    // A byte 3 GiB into a new sparse file is written at once, and what it skipped reads as zeros.
+    // On NTFS a file that isn't sparse has them all written first.
+    #test
+    fn a_sparse_file_skips_at_once { mut t: Test, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let pages = mem::pages{ &mem, size = 65536 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let file = try join{ &heap, a = test::dir{ &t }, b = "sparse_test.bin" }
+        _ = fs::remove{ &fs, path = file } iferr {}
+        defer _ = fs::remove{ &fs, path = file } iferr {}
+        let f = try fs::open{ &fs, path = file, mode = fs::Mode::create }
+        try fs::make_sparse{ &fs, file = f }
+        let far: u64 = 3 << 30
+        let began = clock::read_monotonic{ &clock }
+        try fs::seek{ &fs, file = f, offset = far }
+        _ = try fs::write{ &fs, file = f, bytes = "x" }
+        try fs::sync{ &fs, file = f }
+        @expect(&t, clock::read_monotonic{ &clock } - began < 2000000000)
+        let mut buf: [4]u8 = [1; 4]
+        @expect(&t, (try fs::read_at{ &fs, file = f, offset = far - 3, into = buf[..] }) == 4)
+        @expect(&t, buf == [0, 0, 0, 'x'])
+        try fs::close{ &fs, file = f }
+        @expect(&t, (try fs::size{ &fs, path = file }) == far + 1)
     }
 
     // `create` makes a new file that reads back what was written to it, and refuses one that

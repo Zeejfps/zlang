@@ -208,6 +208,7 @@ namespace std {
         extern fn fd_write { mut fs: Fs, fd: i32, buf: *u8, count: usize } -> i64
         #c_symbol{ name = "close" }
         extern fn fd_close { mut fs: Fs, fd: i32 } -> i32
+        extern fn fsync { mut fs: Fs, fd: i32 } -> i32
         extern fn lseek { mut fs: Fs, fd: i32, offset: i64, whence: i32 } -> i64
         extern fn unlink { mut fs: Fs, path: *u8 } -> i32
         extern fn mkdir { mut fs: Fs, path: *u8, mode: u32 } -> i32
@@ -317,6 +318,19 @@ namespace std {
             let fd = descriptor{ file } ifnull { return fs::bad_file }
             if offset > 9223372036854775807 { return failed{ code = 22 } }       // EINVAL
             if lseek{ &fs, fd, offset = @as(i64, offset), whence = SEEK_SET } < 0 { return failed{ code = sys::errno{ &fs }.* } }
+        }
+
+        // Every file may have holes.
+        fn file_make_sparse { mut fs: Fs, file: u64 } -> fs::Error! {
+            _ = descriptor{ file } ifnull { return fs::bad_file }
+        }
+
+        fn file_sync { mut fs: Fs, file: u64 } -> fs::Error! {
+            let fd = descriptor{ file } ifnull { return fs::bad_file }
+            while fsync{ &fs, fd } != 0 {
+                let e = sys::errno{ &fs }.*
+                if e != EINTR { return failed{ code = e } }
+            }
         }
 
         // The size of the file at `path`: where its end is, which needs no layout of struct stat.
