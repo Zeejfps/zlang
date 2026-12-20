@@ -28,8 +28,8 @@ namespace ui_fonts {
     const MAC_JA: []u8 = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"
     const MAC_KO: []u8 = "/System/Library/Fonts/AppleSDGothicNeo.ttc"
     const MAC_SYMBOLS: []u8 = "/System/Library/Fonts/Apple Symbols.ttf"
-    const LINUX_CJK: [2][]u8 = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"]
-    const LINUX_SYMBOLS: [2][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"]
+    const LINUX_CJK: [4][]u8 = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc"]
+    const LINUX_SYMBOLS: [4][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/DejaVuSans.ttf"]
 
     // The platform's fallback files for a script, in the order to add them: the script's CJK face
     // first (Simplified Chinese's where the chain has no CJK language), the other CJK faces, then

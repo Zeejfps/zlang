@@ -20,7 +20,7 @@ use std::{arena, target}
 namespace ui_fonts {
     const TEXT_FONTS_WINDOWS: [2][]u8 = ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf"]
     const TEXT_FONTS_MACOS: [2][]u8 = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
-    const TEXT_FONTS_LINUX: [3][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"]
+    const TEXT_FONTS_LINUX: [7][]u8 = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/DejaVuSans.ttf", "/usr/share/fonts/truetype/NotoSans-Regular.ttf", "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf"]
 
     // The other styles of a program's text, one face each (null: none of the platform's files
     // added), which make_text_ui gives the theme (`ui::Theme.styles`).
@@ -36,10 +36,14 @@ namespace ui_fonts {
     const ITALIC_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Helvetica.ttc", index = 2 }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Italic.ttf", .. }]
     const BOLD_ITALIC_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Helvetica.ttc", index = 3 }, StyleFile{ path = "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf", .. }]
     const MONO_MACOS: [2]StyleFile = [StyleFile{ path = "/System/Library/Fonts/Menlo.ttc", .. }, StyleFile{ path = "/System/Library/Fonts/Monaco.ttf", .. }]
-    const BOLD_LINUX: [3]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-Bold.ttf", .. }]
-    const ITALIC_LINUX: [3]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-Italic.ttf", .. }]
-    const BOLD_ITALIC_LINUX: [3]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-BoldOblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf", .. }]
-    const MONO_LINUX: [3]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSansMono.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSansMono-Regular.ttf", .. }]
+    // Linux's are where Debian and Ubuntu, Arch (two), Fedora, openSUSE (two) and stock Fedora keep
+    // them. Stock Fedora has only Noto's variable files, whose bold is a named instance: the index's
+    // high 16 bits, counted from 1, as FreeType and HarfBuzz both read it.
+    const NOTO_VF_BOLD: u32 = 4 << 16
+    const BOLD_LINUX: [7]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/truetype/DejaVuSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/truetype/NotoSans-Bold.ttf", .. }, StyleFile{ path = "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", index = NOTO_VF_BOLD }]
+    const ITALIC_LINUX: [7]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-Italic.ttf", .. }, StyleFile{ path = "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Oblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/truetype/DejaVuSans-Oblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/truetype/NotoSans-Italic.ttf", .. }, StyleFile{ path = "/usr/share/fonts/google-noto-vf/NotoSans-Italic[wght].ttf", .. }]
+    const BOLD_ITALIC_LINUX: [7]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSans-BoldOblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf", .. }, StyleFile{ path = "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-BoldOblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/truetype/DejaVuSans-BoldOblique.ttf", .. }, StyleFile{ path = "/usr/share/fonts/truetype/NotoSans-BoldItalic.ttf", .. }, StyleFile{ path = "/usr/share/fonts/google-noto-vf/NotoSans-Italic[wght].ttf", index = NOTO_VF_BOLD }]
+    const MONO_LINUX: [7]StyleFile = [StyleFile{ path = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", .. }, StyleFile{ path = "/usr/share/fonts/TTF/DejaVuSansMono.ttf", .. }, StyleFile{ path = "/usr/share/fonts/noto/NotoSansMono-Regular.ttf", .. }, StyleFile{ path = "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf", .. }, StyleFile{ path = "/usr/share/fonts/truetype/DejaVuSansMono.ttf", .. }, StyleFile{ path = "/usr/share/fonts/truetype/NotoSansMono-Regular.ttf", .. }, StyleFile{ path = "/usr/share/fonts/google-noto-vf/NotoSansMono[wght].ttf", .. }]
 
     // The platform's faces for bold, italic, bold italic and monospace text, each the first of its
     // files that adds (add_face_file: mapped, never read by the program).
