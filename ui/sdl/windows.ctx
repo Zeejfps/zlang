@@ -170,9 +170,9 @@ namespace ui_sdl {
     }
 
     // Brings a window in front of the others with the focus, as a click on it would, restored first
-    // when it is minimised: a program showing what was asked for in a window that may be behind (a
-    // dock's tab in a floating window, a notification's thread). An offscreen host's windows stay as
-    // they are, but for the host's order.
+    // when it is minimised and shown when it is hidden: a program showing what was asked for in a
+    // window that may be behind (a dock's tab in a floating window, a notification's thread). An
+    // offscreen host's windows stay as they are, but for the host's order.
     fn bring_window_forward { mut sdl: Sdl, mut host: Host, window: Window } {
         let slot = find_slot{ host, window } ifnull { return }
         raise_window{ &host, window }
@@ -180,6 +180,9 @@ namespace ui_sdl {
         if host.offscreen { return }
         let w = host.windows[slot].sdl ifnull { return }
         if (SDL_GetWindowFlags{ &sdl, window = w } & WINDOW_MINIMIZED) != 0 { SDL_RestoreWindow{ &sdl, window = w } }
+        // After the restore: showing a window clears SDL's minimised flag, and it would stay minimised.
+        // On Windows a hidden window that is restored still counts as hidden to SDL.
+        if (SDL_GetWindowFlags{ &sdl, window = w } & WINDOW_HIDDEN) != 0 { SDL_ShowWindow{ &sdl, window = w } }
         SDL_RaiseWindow{ &sdl, window = w }
     }
 
