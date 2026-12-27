@@ -116,7 +116,16 @@ namespace ui_sdl {
         dropped: ?*mut u8,                         // the path of the last DROPFILE handed over, SDL's, freed at the next event
         notices: *mut Notices,                     // desktop notifications (notify.ctx), on the heap
         folders: *mut Folders,                     // the folder picker's asks, a window each (folder.ctx), on the heap
+        veil: Veil = Veil::none,                   // how the main window is kept off the screen until `reveal_window`
     }
+
+    // How the main window starts: on the screen, off it until `reveal_window` (a program sizes,
+    // places and draws it first, so that nothing unfinished is seen), or never on it (`offscreen`).
+    enum WindowStart: u8 { shown, held, offscreen }
+
+    // A held window. `cloaked`: shown to Windows and SDL but not on the screen, so it can be
+    // maximized and has its final size. `hidden`: not shown yet, and drawn all the same.
+    enum Veil: u8 { none, cloaked, hidden }
 
     // The platforms' ways to the clipboard's pictures (macOS's is the theme's runtime, MacosWatch).
     struct ClipboardCalls { opened: bool = false, windows: WindowsClipboard = WindowsClipboard{ .. }, x11: X11Clipboard = X11Clipboard{ .. } }
@@ -139,6 +148,15 @@ namespace ui_sdl {
         mut sdl: Sdl, realloc: alloc::Fn(S), mut heap: S,
         title: cstr, width: i32, height: i32, hidden: bool, resizable: bool, clipboard: u32,
     } -> !Host {
+        return open_gl_window_as{ &sdl, realloc, &heap, title, width, height, start = if hidden { WindowStart::offscreen } else { WindowStart::shown }, resizable, clipboard }
+    }
+
+    // `open_gl_window` for a window that starts in any of the ways there are.
+    fn open_gl_window_as(S) {
+        mut sdl: Sdl, realloc: alloc::Fn(S), mut heap: S,
+        title: cstr, width: i32, height: i32, start: WindowStart, resizable: bool, clipboard: u32,
+    } -> !Host {
+        let hidden = start == WindowStart::offscreen
         let room = @as(usize, if clipboard < 16 { 16 } else { clipboard })
         let copy = try alloc::make(u8, S){ realloc, &heap, count = room + 1 }
         let paste = try alloc::make(u8, S){ realloc, &heap, count = room }
@@ -167,7 +185,7 @@ namespace ui_sdl {
         try set_gl{ &sdl, attr = GlAttr::doublebuffer, value = 1 }
 
         let mut flags = WINDOW_OPENGL | WINDOW_ALLOW_HIGHDPI
-        flags = flags | (if hidden { WINDOW_HIDDEN } else { WINDOW_SHOWN })
+        flags = flags | (if start == WindowStart::shown { WINDOW_SHOWN } else { WINDOW_HIDDEN })
         if resizable { flags = flags | WINDOW_RESIZABLE }
         let window = SDL_CreateWindow{ &sdl, title, x = WINDOWPOS_CENTERED, y = WINDOWPOS_CENTERED, w = width, h = height, flags } ifnull {
             return failed{ call = "SDL_CreateWindow" }
@@ -192,14 +210,43 @@ namespace ui_sdl {
             copy, paste, paste_len = 0, has_paste = false, long_paste = null, text_windows = 0, image_windows = 0, cut = 0, watch,
             title = &title_cell[0], follow = TitleFollow{ .. },
             clip = ClipboardCalls{ .. }, image = null, image_len = 0, image_dib = false, has_image = false, dropped = null,
-            notices = &notices_cell[0], folders = &folders_cell[0],
+            notices = &notices_cell[0], folders = &folders_cell[0], ..
         }
         host.windows[0] = WindowSlot{
             sdl = window, id = SDL_GetWindowID{ &sdl, window }, generation = 0, kind = WindowKind::normal,
             owner = null, raised = 1, counter = SDL_GetPerformanceCounter{ &sdl }, ..
         }
         read_monitors{ &sdl, &host }
+        if start == WindowStart::held { hold_window{ &sdl, &host } }
         return host
+    }
+
+    fn cloak_main { mut sdl: Sdl, host: Host, cloak: bool } -> bool {
+        if target::OS != Os::windows { return false }
+        let info = get_native_window{ &sdl, host, window = MAIN_WINDOW } ifnull { return false }
+        if info.subsystem != SYSWM_WINDOWS { return false }
+        return cloak_window{ &sdl, watch = host.watch.windows, window = info.window ifnull { return false }, cloak }
+    }
+
+    fn hold_window { mut sdl: Sdl, mut host: Host } {
+        host.veil = Veil::hidden
+        if not cloak_main{ &sdl, host, cloak = true } { return }
+        host.veil = Veil::cloaked
+        let w = get_sdl_window{ host, window = MAIN_WINDOW } ifnull { return }
+        SDL_ShowWindow{ &sdl, window = w }
+        if (SDL_GetWindowFlags{ &sdl, window = w } & WINDOW_INPUT_FOCUS) != 0 { host.focused = MAIN_WINDOW }
+    }
+
+    // Puts a main window that was held on the screen. True if there was one.
+    fn reveal_window { mut sdl: Sdl, mut host: Host } -> bool {
+        let veil = host.veil
+        host.veil = Veil::none
+        match veil {
+            none => { return false }
+            cloaked => { _ = cloak_main{ &sdl, host, cloak = false } }
+            hidden => { show_window{ &sdl, &host, window = MAIN_WINDOW } }
+        }
+        return true
     }
 
     // ---- the system's theme

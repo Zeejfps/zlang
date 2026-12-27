@@ -197,10 +197,11 @@ namespace ui_sdl {
     }
 
     // Whether a window is shown and not minimised; every window of an offscreen host counts as
-    // shown, so it draws and is found under the pointer as it would be on the screen.
+    // shown, so it draws and is found under the pointer as it would be on the screen. So does a
+    // hidden main window that waits for its first frame.
     fn is_window_shown { mut sdl: Sdl, host: Host, window: Window } -> bool {
         let w = get_sdl_window{ host, window } ifnull { return false }
-        if host.offscreen { return true }
+        if host.offscreen or (host.veil == Veil::hidden and window == MAIN_WINDOW) { return true }
         let flags = SDL_GetWindowFlags{ &sdl, window = w }
         return (flags & WINDOW_SHOWN) != 0 and (flags & WINDOW_MINIMIZED) == 0
     }

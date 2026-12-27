@@ -1,0 +1,32 @@
+use std::{Fs, Io, Mem, Test, arena}
+
+// A held main window (Options.hold) goes on the screen after its first frames, or at once when
+// none would come. The desk is headless, so only the host's record of it changes.
+#test
+fn a_held_window_waits_for_its_first_frames { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut seen = Seen{ woken = 0, ticks = 0, frames = 0 }
+    desk.host.veil = ui_sdl::Veil::hidden
+    desk.windows[0].owed = 2
+    let program = count_turn{ &seen, _ }
+    @expect(&t, ui_desk::draw_window{ &desk, &sdl, &io, &fs, ui = &uis[0], slot = 0, program })
+    @expect(&t, desk.host.veil == ui_sdl::Veil::hidden)
+    @expect(&t, ui_desk::draw_window{ &desk, &sdl, &io, &fs, ui = &uis[0], slot = 0, program })
+    @expect(&t, desk.host.veil == ui_sdl::Veil::none and desk.windows[0].owed > 0)
+
+    // Frames that keep owing another don't put it off for ever.
+    desk.host.veil = ui_sdl::Veil::hidden
+    desk.frames = ui_desk::HELD_FRAMES
+    desk.windows[0].owed = 9
+    ui_desk::reveal_when_ready{ &desk, &sdl, drawn = true }
+    @expect(&t, desk.host.veil == ui_sdl::Veil::none)
+
+    // Neither does a frame that failed.
+    desk.host.veil = ui_sdl::Veil::hidden
+    desk.frames = 0
+    ui_desk::reveal_when_ready{ &desk, &sdl, drawn = false }
+    @expect(&t, desk.host.veil == ui_sdl::Veil::none)
+}

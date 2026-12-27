@@ -99,6 +99,7 @@ namespace ui_desk {
         desk.tick_at = 0.0
         take_reply{ &desk, reply = program{ &desk, &sdl, &io, &fs, ui = &uis[0], turn = Turn::tick } }
         if desk.quit { return false }
+        if not ui_sdl::is_window_shown{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW } { reveal_when_ready{ &desk, &sdl, drawn = false } }
         return draw_round{ &desk, &sdl, &io, &fs, uis, all = false, program }
     }
 
@@ -224,7 +225,9 @@ namespace ui_desk {
     // One frame of window `slot`, staged and drawn: into the offscreen target when headless, into
     // the window (then shown) otherwise. False when the backend failed.
     fn draw_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program } -> bool {
-        return render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = false }
+        let drawn = render_window{ &desk, &sdl, &io, &fs, &ui, slot, program, resizing = false }
+        if slot == 0 { reveal_when_ready{ &desk, &sdl, drawn } }
+        return drawn
     }
 
     fn render_window { mut desk: Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, slot: usize, program: Program, resizing: bool } -> bool {

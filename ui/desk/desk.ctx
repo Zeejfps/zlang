@@ -74,12 +74,13 @@ namespace ui_desk {
         try ui_sdl::init{ &sdl }
         let width = ui::round_pixels{ v = opts.width * (if opts.headless { opts.scale } else { 1.0 }) }
         let height = ui::round_pixels{ v = opts.height * (if opts.headless { opts.scale } else { 1.0 }) }
-        let mut host = ui_sdl::open_gl_window{ &sdl, realloc, &heap, title,
+        let mut host = ui_sdl::open_gl_window_as{ &sdl, realloc, &heap, title,
             width = if opts.headless { 64 } else { width }, height = if opts.headless { 64 } else { height },
             // A copy or a paste longer than this goes through a buffer of its own (ui_sdl::set_clipboard,
             // read_clipboard), so a Ui's copy of any Capacity.copy reaches the OS whole and a paste
             // reaches the Ui whole (which takes Capacity.paste of it).
-            hidden = opts.headless, resizable = not opts.headless, clipboard = 65536 } iferr err{ error } {
+            start = if opts.headless { ui_sdl::WindowStart::offscreen } else if opts.hold { ui_sdl::WindowStart::held } else { ui_sdl::WindowStart::shown },
+            resizable = not opts.headless, clipboard = 65536 } iferr err{ error } {
             ui_sdl::quit{ &sdl }
             return error
         }
@@ -197,6 +198,20 @@ namespace ui_desk {
         desk.windows[slot] = WindowState{ window, open = true, zoom, width = ui::round_pixels{ v = width * zoom }, height = ui::round_pixels{ v = height * zoom }, owed = 2, .. }
         if desk.headless { size_hidden{ &desk, &sdl, slot, center = true } } else { fit_window{ &desk, &sdl, slot, width, height } }
         return window
+    }
+
+    // The most frames a held main window (`Options.hold`) waits for.
+    const HELD_FRAMES: u32 = 4
+
+    // Puts a held main window on the screen once it has drawn what it owed: a first frame, and one
+    // more with the pictures the first asked for. It also goes there if drawing failed (`drawn`) or it is
+    // minimised, when no frame would ever come: a program must not run unseen.
+    fn reveal_when_ready { mut desk: Desk, mut sdl: ui_sdl::Sdl, drawn: bool } {
+        if desk.host.veil == ui_sdl::Veil::none { return }
+        let waits = drawn and desk.windows[0].owed > 0 and desk.frames < HELD_FRAMES
+        if waits and ui_sdl::is_window_shown{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW } { return }
+        // What was drawn while hidden may be lost.
+        if ui_sdl::reveal_window{ &sdl, host = &desk.host } { owe_frame{ &desk, window = ui_sdl::MAIN_WINDOW } }
     }
 
     // Closes a window the program added; its Ui is the program's to keep or reuse.

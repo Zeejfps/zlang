@@ -21,6 +21,7 @@ namespace ui_sdl {
     const WM_SETTINGCHANGE: u32 = 0x1A
     const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20
     const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19   // Windows 10 before 20H1
+    const DWMWA_CLOAK: u32 = 13                         // Windows 8 and later
 
     // A NUL-terminated UTF-16 copy of ASCII `text`, for the W calls (at most 63 characters).
     fn widen_ascii { text: []u8 } -> [64]u16 {
@@ -85,6 +86,13 @@ namespace ui_sdl {
         if set{ &sdl, window, attribute = DWMWA_USE_IMMERSIVE_DARK_MODE, value = &value, size = 4 } != 0 {
             _ = set{ &sdl, window, attribute = DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, value = &value, size = 4 }
         }
+    }
+
+    // Keeps a window off the screen though it is shown, or puts it there. False where it can't.
+    fn cloak_window { mut sdl: Sdl, watch: WindowsWatch, window: *mut u8, cloak: bool } -> bool {
+        let set = watch.set_attribute ifnull { return false }
+        let value: u32 = if cloak { 1 } else { 0 }
+        return set{ &sdl, window, attribute = DWMWA_CLOAK, value = &value, size = 4 } == 0
     }
 
     // SDL's event filter on Windows: keeps every event but window messages, and of those only
