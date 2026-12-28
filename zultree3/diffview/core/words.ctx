@@ -1,0 +1,146 @@
+// The words changed within a line: a removed line and the added one across from it (CodeLine.pair)
+// compared, and the bytes only one of them has marked, so a changed name in a long line shows as
+// the name and not as the line.
+//
+// What both begin and end with is set aside; what is between is cut into words, runs of spaces and
+// single marks, and the longest run of those they share in order is what stayed. Two lines that
+// share less than three tenths of the longer one are not one line changed but one put in another's
+// place, and are left unmarked, as are two whose middles are too large to compare in passing.
+//
+// Bytes are of the lines as drawn, from their starts. A pair is compared the first time either line
+// is drawn.
+
+use std::{heap, list}
+
+namespace diffview {
+    const WORDS_SHARED: f64 = 0.3
+    // The most bytes of a middle, and the most pairs of words compared.
+    const WORDS_MIDDLE: usize = 2000
+    const WORDS_COMPARED: usize = 250000
+
+    struct WordPart { start: u32, end: u32, kept: bool = false }
+
+    // The changed words of `line`, made if they were not: slices of doc.words.
+    fn get_changed_words { mut doc: DiffDoc, line: u32 } -> []ui::text::Word from doc {
+        if line >= FILE_LINE { return [] }
+        let l = get_line{ doc, line }
+        if l.pair == NO_LINE { return [] }
+        if not l.worded {
+            let old = @min(line, l.pair)
+            let new = @max(line, l.pair)
+            mark_words{ &doc, old, new } iferr {}
+            get_line_at{ doc = &doc, line = old }.worded = true
+            get_line_at{ doc = &doc, line = new }.worded = true
+        }
+        let m = get_line{ doc, line }
+        return list::items{ list = doc.words }[m.words..m.words_end]
+    }
+
+    fn mark_words { mut doc: DiffDoc, old: u32, new: u32 } -> ! {
+        let code: []u8 = list::items{ list = doc.code }
+        let a = get_line{ doc, line = old }
+        let b = get_line{ doc, line = new }
+        let mut a_parts = list::new(WordPart){ realloc = heap::alloc, heap = doc.heap }
+        defer list::free{ list = &a_parts }
+        let mut b_parts = list::new(WordPart){ realloc = heap::alloc, heap = doc.heap }
+        defer list::free{ list = &b_parts }
+        if not try compare_words{ heap = doc.heap, a = code[a.code..a.code_end], b = code[b.code..b.code_end], &a_parts, &b_parts } { return }
+        for line at k in [old, new] {
+            let parts = if k == 0 { list::items{ list = a_parts } } else { list::items{ list = b_parts } }
+            let from = @as(u32, doc.words.len)
+            // Words changed side by side are one mark.
+            let mut open = false
+            for p in parts {
+                if p.kept {
+                    open = false
+                    continue
+                }
+                let marks = list::items{ list = doc.words }
+                if open { marks[marks.len - 1].end = @as(usize, p.end) } else { try list::push{ list = &doc.words, item = ui::text::Word{ start = @as(usize, p.start), end = @as(usize, p.end) } } }
+                open = true
+            }
+            let l = get_line_at{ doc = &doc, line }
+            l.words = from
+            l.words_end = @as(u32, doc.words.len)
+        }
+    }
+
+    // The middles of `a` and `b` as words, those both have kept. False when the two are not one line
+    // changed.
+    fn compare_words { heap: *mut heap::Heap, a: []u8, b: []u8, mut a_parts: list::List(WordPart, heap::Heap), mut b_parts: list::List(WordPart, heap::Heap) } -> !bool {
+        let least = @min(a.len, b.len)
+        let mut head: usize = 0
+        while head < least and a[head] == b[head] { head = head + 1 }
+        // Never inside a character.
+        while head > 0 and ((head < a.len and is_inside_char{ c = a[head] }) or (head < b.len and is_inside_char{ c = b[head] })) { head = head - 1 }
+        let mut tail: usize = 0
+        while tail < least - head and a[a.len - 1 - tail] == b[b.len - 1 - tail] { tail = tail + 1 }
+        while tail > 0 and is_inside_char{ c = a[a.len - tail] } { tail = tail - 1 }
+        let a_mid = a.len - head - tail
+        let b_mid = b.len - head - tail
+        if (a_mid == 0 and b_mid == 0) or a_mid > WORDS_MIDDLE or b_mid > WORDS_MIDDLE { return false }
+        try cut_words{ text = a, from = head, to = a.len - tail, out = &a_parts }
+        try cut_words{ text = b, from = head, to = b.len - tail, out = &b_parts }
+        let shared = try keep_shared{ heap, a, b, x = list::items{ list = a_parts }, y = list::items{ list = b_parts } } ifnull { return false }
+        return @as(f64, head + tail + shared) >= WORDS_SHARED * @as(f64, @max(a.len, b.len))
+    }
+
+    fn is_inside_char { c: u8 } -> bool { return (c & 0xC0) == 0x80 }
+
+    fn is_word_byte { c: u8 } -> bool { return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c >= 0x80 }
+
+    fn cut_words { text: []u8, from: usize, to: usize, mut out: list::List(WordPart, heap::Heap) } -> ! {
+        let mut i = from
+        while i < to {
+            let start = i
+            let c = text[i]
+            i = i + 1
+            if is_word_byte{ c } {
+                while i < to and is_word_byte{ c = text[i] } { i = i + 1 }
+            } else if c == ' ' {
+                while i < to and text[i] == ' ' { i = i + 1 }
+            }
+            try list::push{ list = &out, item = WordPart{ start = @as(u32, start), end = @as(u32, i), .. } }
+        }
+    }
+
+    // The words `x` and `y` share in order, kept: how many bytes they are. Null when there are too
+    // many to compare.
+    fn keep_shared { heap: *mut heap::Heap, a: []u8, b: []u8, x: []mut WordPart, y: []mut WordPart } -> !?usize {
+        let n = x.len
+        let m = y.len
+        if n == 0 or m == 0 { return 0 }
+        if (n + 1) * (m + 1) > WORDS_COMPARED { return null }
+        // table[i * (m + 1) + j]: the most words shared by x from i on and y from j on.
+        let mut table = list::new(u16){ realloc = heap::alloc, heap }
+        defer list::free{ list = &table }
+        try list::reserve{ list = &table, extra = (n + 1) * (m + 1) }
+        for _ in 0..(n + 1) * (m + 1) { try list::push{ list = &table, item = 0 } }
+        let t = list::items{ list = table }
+        let w = m + 1
+        for i_back in 0..n {
+            let i = n - 1 - i_back
+            for j_back in 0..m {
+                let j = m - 1 - j_back
+                t[i * w + j] = if a[x[i].start..x[i].end] == b[y[j].start..y[j].end] { t[(i + 1) * w + j + 1] + 1 } else { @max(t[(i + 1) * w + j], t[i * w + j + 1]) }
+            }
+        }
+        let mut bytes: usize = 0
+        let mut i: usize = 0
+        let mut j: usize = 0
+        while i < n and j < m {
+            if a[x[i].start..x[i].end] == b[y[j].start..y[j].end] {
+                x[i].kept = true
+                y[j].kept = true
+                bytes = bytes + @as(usize, x[i].end - x[i].start)
+                i = i + 1
+                j = j + 1
+            } else if t[(i + 1) * w + j] >= t[i * w + j + 1] {
+                i = i + 1
+            } else {
+                j = j + 1
+            }
+        }
+        return bytes
+    }
+}

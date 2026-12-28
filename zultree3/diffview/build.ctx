@@ -1,0 +1,20 @@
+use build::Build
+
+// diffview's tests: `kotor/tools/ctxc test zultree3/diffview` from the repository's root. A program
+// that uses diffview adds core/, with ui's core and widgets, l10n's run
+// time, ui/code and syntax/core. The words are core/strings/en.ftl, made into strings.ctx, which is
+// checked in (its top says how).
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "diffview_tests", root = "core" }
+    build::add_sources{ &b, exe, dir = "../../ui/core" }
+    build::add_sources{ &b, exe, dir = "../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../ui/widgets" }
+    build::add_sources{ &b, exe, dir = "../../ui/code" }
+    build::add_sources{ &b, exe, dir = "../../syntax/core" }
+    build::add_sources{ &b, exe, dir = "../../ui/record" }
+    build::add_sources{ &b, exe, dir = "../../ui/test" }
+    build::add_sources{ &b, exe, dir = "../../ui/tests/support" }
+    build::add_sources{ &b, exe, dir = "../../ui/tests/scene" }
+    // The unchecked operations only in ui's core (libm's).
+    build::deny_unchecked{ &b, exe, except = ["../../ui/core"] }
+}

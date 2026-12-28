@@ -1,0 +1,956 @@
+// The diff view: a DiffDoc drawn in a scroll region of its own (`show_diff`), and what its user asked
+// for. It does nothing itself: an action pressed, or the file's text wanted to open hidden lines, is
+// handed back (`DiffAsk`) for the program to do.
+//
+// Rows (rows.ctx) are laid out once for a shape, a font size and a width: each line measured, wrapped
+// ones broken, every row given its top. A frame finds the first row in view by halving and draws
+// from there to the view's end, so it costs what shows, whatever the diff's length; a line of a
+// megabyte costs the part of it in view, found from marks made when it was measured.
+//
+// Looks. A gutter of line numbers and signs, on the row's own fill, then the code; side by side, two
+// halves of each. In a changed line that has a counterpart the words changed are on a stronger fill.
+// What is picked has the accent's fill in its gutter. Unwrapped, long lines scroll sideways, both
+// sides together, the gutters staying.
+//
+// The pointer and the keys:
+//  - The code is selectable text (ui/core/select.ctx): one side's at a time, so a drag that begins
+//    on the new side takes no line of the old one. Ctrl+C or the right button's menu copies it as it
+//    is in the file.
+//  - A press on the numbers picks the line if it was added or removed, a drag the lines passed,
+//    Shift and a press those from the last one pressed, Ctrl keeps those picked before. Side by side
+//    each gutter picks its own side's lines. Pressing the only line picked picks none.
+//  - The actions the program gives are buttons on the hunk under the pointer, in its header or, when
+//    that is out of view, at the view's top; while lines are picked, only theirs, above them.
+//  - With the focus: Up, Down, PageUp, PageDown, Home and End scroll, Left and Right scroll across,
+//    Alt+Down and Alt+Up go to the next and the previous change, Ctrl+F opens the find bar, Escape
+//    drops the lines picked, else the selection.
+//
+// Where the view was stays: when the shape, the width or what is hidden changes, the first line in
+// view keeps its place.
+
+use std::{heap, list}
+
+namespace diffview {
+    // The code's size, as a share of the theme's, and what is above and below each line of it.
+    const CODE_SIZE: f32 = 0.9
+    const LINE_ROOM: f32 = 4.0
+    const HEADER_ROOM: f32 = 8.0
+    // A line of more bytes than this has marks across it (LineMark), this far apart.
+    const MARK_STEP: usize = 512
+
+    // What a program lets its user do to a hunk or to the lines picked: `id` is the program's.
+    struct DiffAction { id: u32, label: []u8, icon: ?ui::Icon = null, tip: []u8 = "", danger: bool = false }
+
+    // `can_open`: the program can give the file's new text when asked (DiffAsk::text), so hidden
+    // lines have what opens them. Lines can be picked where there are `line_actions`.
+    struct DiffOpts {
+        shape: DiffShape = DiffShape{ .. }, can_open: bool = false,
+        hunk_actions: []DiffAction = [], line_actions: []DiffAction = [],
+        box: ui::Box = ui::Box{ .. },
+    }
+
+    // What the user asked this frame. `text`: give the file's new text (set_new_text); the lines
+    // asked for are open once it is there. `action`: do action `id` to `pick`, whose patch
+    // make_patch makes.
+    union DiffAsk { none, text, action{ id: u32, pick: DiffPick } }
+
+    // A place across a long line: byte `at` of it is `x` pixels from its start.
+    struct LineMark { at: u32, x: f32 }
+
+    // What the rows were made and laid out for.
+    struct LaidFor { made: u32 = 0, width: i32 = -1, font: ui::Font = ui::Font{ .. }, size: i32 = 0, row_room: i32 = 0 }
+
+    // The view's own: its rows, each hunk's, each side's text, the breaks of wrapped lines, the marks
+    // of long ones; how often the rows were made (`made`) and for what; the layout, in pixels: a
+    // line's height, the text's in it, a header's, all the rows', the widest line, how far one
+    // character of plain ASCII goes (0 in a font where they differ); where it was scrolled to and how
+    // much showed in the last frame; the row to go to in the next; each side's selection and the side
+    // used last.
+    struct DiffView {
+        rows: list::List(ViewRow, heap::Heap), hunks: list::List(RowRange, heap::Heap),
+        plain: [2]list::List(u8, heap::Heap), started: [2]bool = [false, false],
+        breaks: list::List(u32, heap::Heap), marks: list::List(LineMark, heap::Heap),
+        made: u32 = 0, shape: DiffShape = DiffShape{ .. }, doc_shape: u32 = 0, laid: LaidFor = LaidFor{ .. }, layouts: u32 = 0,
+        line_h: i32 = 1, text_h: i32 = 1, header_h: i32 = 1, total: i32 = 0, widest: i32 = 0, advance: f32 = 0.0,
+        y: i32 = 0, view_h: i32 = 0, go_to: ?u32 = null,
+        select: [2]ui::TextSelection = [ui::TextSelection{ .. }, ui::TextSelection{ .. }], side: u32 = 1,
+    }
+
+    fn make_diff_view { heap: *mut heap::Heap } -> DiffView {
+        return DiffView{
+            rows = list::new(ViewRow){ realloc = heap::alloc, heap }, hunks = list::new(RowRange){ realloc = heap::alloc, heap },
+            plain = [make_bytes{ heap }, make_bytes{ heap }], breaks = list::new(u32){ realloc = heap::alloc, heap }, marks = list::new(LineMark){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    fn free_diff_view { mut view: DiffView } {
+        list::free{ list = &view.rows }
+        list::free{ list = &view.hunks }
+        list::free{ list = &view.plain[0] }
+        list::free{ list = &view.plain[1] }
+        list::free{ list = &view.breaks }
+        list::free{ list = &view.marks }
+    }
+
+    // Where things are across, in pixels: a side's left edge and width, its numbers' width, its
+    // signs', its code's left edge and width.
+    struct Side { x: i32 = 0, w: i32 = 0, numbers: i32 = 0, sign: i32 = 0, code_x: i32 = 0, code_w: i32 = 0 }
+    struct Columns { sides: [2]Side = [Side{ .. }, Side{ .. }], count: usize = 1, number_w: i32 = 0 }
+
+    // ---- laying out
+
+    fn get_code_font { ui: ui::Ui } -> ui::Font { return ui::get_style_font{ theme = ui.theme, style = ui::FontStyle::mono } }
+
+    fn make_columns { mut ui: ui::Ui, doc: DiffDoc, split: bool, width: i32, font: ui::Font, size: i32 } -> Columns {
+        let digit = ui::measure_text{ &ui, font, size, text = "0" }
+        let mut digits: i32 = 3
+        let mut n = doc.most / 1000
+        while n > 0 {
+            digits = digits + 1
+            n = n / 10
+        }
+        let number_w = digits * digit + ui::to_pixels{ ui, length = 12.0 }
+        let sign = digit + ui::to_pixels{ ui, length = 12.0 }
+        let mut c = Columns{ count = if split { 2 } else { 1 }, number_w, .. }
+        for k in 0..c.count {
+            let x = if k == 0 { 0 } else { width / 2 }
+            let w = if not split { width } else if k == 0 { width / 2 } else { width - width / 2 }
+            let numbers = if split { number_w } else { number_w * 2 }
+            c.sides[k] = Side{ x, w, numbers, sign, code_x = x + numbers + sign, code_w = @max(w - numbers - sign, 1) }
+        }
+        return c
+    }
+
+    // Rows made and laid out if anything they come from changed. Where the view then belongs, so that
+    // its first line stays where it was (null: nothing moved).
+    fn lay_out_diff { mut ui: ui::Ui, mut doc: DiffDoc, shape: DiffShape, columns: Columns, font: ui::Font, size: i32 } -> ?i32 {
+        let same_rows = doc.view.made > 0 and doc.view.doc_shape == doc.shape and doc.view.shape == shape
+        let width = if shape.wrap { columns.sides[0].code_w } else { 0 }
+        let want = LaidFor{ made = doc.view.made, width, font, size, row_room = ui::to_pixels{ ui, length = LINE_ROOM } }
+        if same_rows and doc.view.laid == want { return null }
+        let first = doc.view.made == 0
+        let top = note_top{ doc }
+        if not same_rows {
+            make_rows{ &doc, shape } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
+            doc.view.made = doc.view.made + 1
+            doc.view.shape = shape
+            doc.view.doc_shape = doc.shape
+            // The selection's places were of the texts before.
+            for &s in doc.view.select { ui::clear_selection{ select = &s } }
+        }
+        if doc.view.laid.font != font or doc.view.laid.size != size or doc.view.layouts == 0 {
+            for &l in list::items{ list = doc.lines } { l.width = -1 }
+            for &l in list::items{ list = doc.file } { l.width = -1 }
+            list::clear{ list = &doc.view.marks }
+            doc.view.advance = find_advance{ &ui, font, size }
+        }
+        measure_rows{ &ui, &doc, shape, columns, font, size } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
+        doc.view.laid = LaidFor{ made = doc.view.made, width, font, size, row_room = want.row_room }
+        doc.view.layouts = doc.view.layouts + 1
+        if first { return null }
+        let t = top ifnull { return null }
+        let row = find_line_row{ doc, line = t.line } ifnull { return null }
+        return list::items{ list = doc.view.rows }[row].y - t.offset
+    }
+
+    // How far a character goes where every plain ASCII one goes as far: 0 where they differ.
+    fn find_advance { mut ui: ui::Ui, font: ui::Font, size: i32 } -> f32 {
+        let one = sum_code{ &ui, font, size, text = "0" }
+        for s in ["i", "W", " ", ".", "@"] { if sum_code{ &ui, font, size, text = s } != one { return 0.0 } }
+        // Nor do they change beside one another.
+        let some: []u8 = "fi != => www ->"
+        let whole = sum_code{ &ui, font, size, text = some } - one * @as(f32, some.len)
+        return if whole > -0.01 and whole < 0.01 { one } else { 0.0 }
+    }
+
+    fn sum_code { mut ui: ui::Ui, font: ui::Font, size: i32, text: []u8 } -> f32 {
+        return ui::text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
+    }
+
+    struct TopLine { line: u32, offset: i32 }
+
+    // The first line in view as the rows were last laid out, and how far below the view's top its row
+    // begins.
+    fn note_top { doc: DiffDoc } -> ?TopLine {
+        let rows = list::items{ list = doc.view.rows }
+        let mut i = find_row_at{ rows, y = doc.view.y }
+        while i < rows.len {
+            let r = rows[i]
+            if r.kind == RowKind::line { return TopLine{ line = if r.left != NO_LINE { r.left } else { r.right }, offset = r.y - doc.view.y } }
+            i = i + 1
+        }
+        return null
+    }
+
+    // The last row whose top is at or above `y`.
+    fn find_row_at { rows: []ViewRow, y: i32 } -> usize {
+        let mut lo: usize = 0
+        let mut hi = rows.len
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if rows[mid].y <= y { lo = mid } else { hi = mid }
+        }
+        return lo
+    }
+
+    fn measure_rows { mut ui: ui::Ui, mut doc: DiffDoc, shape: DiffShape, columns: Columns, font: ui::Font, size: i32 } -> ! {
+        doc.view.text_h = ui::measure_line{ &ui, font, size }.height
+        doc.view.line_h = doc.view.text_h + ui::to_pixels{ ui, length = LINE_ROOM }
+        doc.view.header_h = doc.view.line_h + ui::to_pixels{ ui, length = HEADER_ROOM }
+        doc.view.widest = 0
+        list::clear{ list = &doc.view.breaks }
+        let mut y: i64 = 0
+        for i in 0..doc.view.rows.len {
+            let mut r = list::items{ list = doc.view.rows }[i]
+            r.y = ui::hold_pixels{ v = y }
+            r.high = 1
+            r.breaks_n = [0, 0]
+            if r.kind == RowKind::header {
+                y = y + @as(i64, doc.view.header_h)
+            } else {
+                for side in 0..columns.count {
+                    let line = get_row_line{ row = r, side }
+                    if line == NO_LINE { continue }
+                    let w = try measure_code_line{ &ui, &doc, line, font, size }
+                    // The note after a file's last line is to be reached by scrolling too.
+                    let note = if get_line{ doc, line }.no_newline { doc.view.line_h + ui::measure_text{ &ui, font = ui.theme.font, size = ui::to_font_size{ ui, size = ui.theme.font_size * 0.8 }, text = tr::diff_no_newline{ lang = ui.lang } } } else { 0 }
+                    doc.view.widest = @max(doc.view.widest, ui::add_pixels{ a = w, b = note })
+                    if shape.wrap and w > columns.sides[side].code_w {
+                        r.breaks[side] = @as(u32, doc.view.breaks.len)
+                        try break_code_line{ &ui, &doc, line, width = columns.sides[side].code_w, font, size }
+                        r.breaks_n[side] = @as(u32, doc.view.breaks.len) - r.breaks[side]
+                        r.high = @max(r.high, r.breaks_n[side])
+                    }
+                }
+                y = y + @as(i64, r.high) * @as(i64, doc.view.line_h)
+            }
+            list::items{ list = doc.view.rows }[i] = r
+        }
+        doc.view.total = ui::hold_pixels{ v = y }
+    }
+
+    // A line's width, and a long one's marks, the first time.
+    fn measure_code_line { mut ui: ui::Ui, mut doc: DiffDoc, line: u32, font: ui::Font, size: i32 } -> !i32 {
+        let l = get_line_at{ doc = &doc, line }
+        if l.width >= 0 { return l.width }
+        let text = list::items{ list = doc.code }[l.code..l.code_end]
+        l.marks = @as(u32, doc.view.marks.len)
+        if l.ascii and doc.view.advance > 0.0 {
+            l.width = ui::text::ceil_width{ v = doc.view.advance * @as(f32, text.len) }
+        } else if text.len <= MARK_STEP {
+            l.width = ui::measure_text{ &ui, font, size, text }
+        } else {
+            let mut it = ui::text::start_units{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
+            let mut x: f32 = 0.0
+            let mut last: usize = 0
+            while true {
+                let u = ui::text::next_unit{ &it } ifnull { break }
+                if u.start >= last + MARK_STEP {
+                    try list::push{ list = &doc.view.marks, item = LineMark{ at = @as(u32, u.start), x } }
+                    last = u.start
+                }
+                x = x + u.advance
+            }
+            l.width = ui::text::ceil_width{ v = x }
+        }
+        l.marks_end = @as(u32, doc.view.marks.len)
+        return l.width
+    }
+
+    // Where a line's rows of text start when it is wrapped at `width`, into the view's breaks.
+    fn break_code_line { mut ui: ui::Ui, mut doc: DiffDoc, line: u32, width: i32, font: ui::Font, size: i32 } -> ! {
+        let l = get_line{ doc, line }
+        let text = list::items{ list = doc.code }[l.code..l.code_end]
+        let mut out: [64]ui::text::Line
+        let mut at: usize = 0
+        while true {
+            let w = ui::text::wrap_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = text[at..], width, lines = out[..] }
+            for k in out[..w.lines] { try list::push{ list = &doc.view.breaks, item = @as(u32, at) + k.start } }
+            if w.lines < out.len or w.rest == 0 or at + w.rest >= text.len { return }
+            at = at + w.rest
+        }
+    }
+
+    // The bytes of a side's line that row `k` of its text shows.
+    struct CodeSlice { lo: u32 = 0, hi: u32 = 0 }
+
+    fn get_slice { doc: DiffDoc, row: ViewRow, side: usize, k: u32 } -> CodeSlice {
+        let l = get_line{ doc, line = get_row_line{ row, side } }
+        let len = l.code_end - l.code
+        if row.breaks_n[side] == 0 { return CodeSlice{ lo = 0, hi = len } }
+        let all = list::items{ list = doc.view.breaks }[row.breaks[side]..row.breaks[side] + row.breaks_n[side]]
+        return CodeSlice{ lo = all[k], hi = if k + 1 < all.len { all[k + 1] } else { len } }
+    }
+
+    // The part of a slice from pixel `from` to `to` across it: its bytes and where they start.
+    struct Cut { lo: u32, hi: u32, x: i32 }
+
+    fn cut_slice { mut ui: ui::Ui, doc: DiffDoc, l: CodeLine, slice: CodeSlice, from: i32, to: i32, font: ui::Font, size: i32 } -> Cut {
+        if @as(usize, slice.hi - slice.lo) <= MARK_STEP { return Cut{ lo = slice.lo, hi = slice.hi, x = 0 } }
+        if l.ascii and doc.view.advance > 0.0 {
+            // From a whole number of steps, so its place does not shake as it scrolls.
+            let step = MARK_STEP / 8
+            let skip = @as(u32, @saturate(usize, @as(f32, @max(from, 0)) / doc.view.advance) / step * step)
+            let lo = @min(slice.lo + skip, slice.hi)
+            let more = @saturate(u32, @as(f32, @max(ui::sub_pixels{ a = to, b = @max(from, 0) }, 0)) / doc.view.advance) + @as(u32, step) + 2
+            return Cut{ lo, hi = @min(lo + @min(more, slice.hi - lo), slice.hi), x = ui::floor_pixels{ v = @as(f32, lo - slice.lo) * doc.view.advance } }
+        }
+        let mut base = LineMark{ at = slice.lo, x = 0.0 }
+        // A wrapped slice is measured from its own start: only a whole line has its marks.
+        if slice.lo == 0 { for m in list::items{ list = doc.view.marks }[l.marks..l.marks_end] { if ui::floor_pixels{ v = m.x } <= from { base = m } } }
+        let text = list::items{ list = doc.code }[l.code + base.at..l.code + slice.hi]
+        let px = ui::floor_pixels{ v = base.x }
+        let u = ui::text::find_units_in{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text, from = ui::sub_pixels{ a = from, b = px }, to = ui::sub_pixels{ a = to, b = px } }
+        return Cut{ lo = base.at + @as(u32, u.start), hi = base.at + @as(u32, u.end), x = px + u.x }
+    }
+
+    // ---- moving
+
+    // Brings row `row` into view, a quarter down it.
+    fn go_to_row { mut doc: DiffDoc, row: u32 } { doc.view.go_to = row }
+
+    // Goes to the change after (`step` 1) or before (-1) the one the view was last taken to, or the one
+    // at its top. False when there is none.
+    fn go_to_change { mut doc: DiffDoc, step: i32 } -> bool {
+        let rows = list::items{ list = doc.view.rows }
+        if rows.len == 0 { return false }
+        let mut from = @as(i64, find_row_at{ rows, y = doc.view.y + doc.view.view_h / 4 })
+        if let g = doc.view.go_to { from = @as(i64, g) }
+        let row = find_change{ doc, from, step } ifnull { return false }
+        go_to_row{ &doc, row }
+        return true
+    }
+
+    // ---- the view
+
+    fn show_diff { mut ui: ui::Ui, id: []u8, mut doc: DiffDoc, opts: DiffOpts } -> DiffAsk {
+        let t = ui.theme
+        let mut ask = DiffAsk::none
+        let frame = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::merge_box{ box = opts.box, base = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.field, clip = true, .. } } }
+        let named = ui::push_id{ &ui, name = id }
+        let view_id = ui::make_id{ ui, name = "view" }
+        let body_id = ui::make_id{ ui, name = "body" }
+        let font = get_code_font{ ui }
+        let size = ui::to_font_size{ ui, size = t.font_size * CODE_SIZE }
+
+        let region = ui::begin_scroll_with{ &ui, id = "view", axes = ui::ScrollAxes::vertical, axis = ui::Axis::column, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, .. } }
+        let last = ui::get_scroll{ ui, id = view_id }
+        if last == null { ui::set_animating{ &ui } }
+        let seen = last ifnull ui::ScrollView{ view_w = ui.draw.width, view_h = ui.draw.height, .. }
+        let columns = make_columns{ &ui, doc, split = opts.shape.split, width = seen.view_w, font, size }
+        let mut y = if let v = ui::get_scroll_now{ ui, id = view_id } { v.y } else { 0 }
+        if let to = lay_out_diff{ &ui, &doc, shape = opts.shape, columns, font, size } { y = to }
+        // The frame after shows the width the bar left.
+        if seen.view_w != doc.view_w {
+            doc.view_w = seen.view_w
+            ui::set_animating{ &ui }
+        }
+
+        _ = ui::press{ &ui, id = view_id, opts = ui::PressOpts{ .. } }
+        // A press on anything in it, a button too, leaves the keys with the view.
+        if ui::is_pressed{ ui, button = 0 } and ui::is_pointer_over{ ui, id = view_id } { ui::claim_focus{ &ui, id = view_id } }
+        let focused = ui::is_focused{ ui, id = view_id }
+        doc.view.view_h = seen.view_h
+        doc.view.y = y
+        let widest = doc.view.widest + ui::to_pixels{ ui, length = 24.0 }
+        let shift = if opts.shape.wrap { 0 } else { ui::text_lines::take_shift{ &ui, own = body_id, keys = view_id, widest, width = columns.sides[0].code_w } }
+        let bar = not opts.shape.wrap and doc.view.rows.len > 0 and widest > columns.sides[0].code_w
+        let bar_h = if bar { ui::scroll::get_thickness{ ui } } else { 0 }
+        let total = ui::add_pixels{ a = doc.view.total, b = bar_h }
+        if focused { y = take_scroll_keys{ &ui, &doc, y } }
+        let rows_n = doc.view.rows.len
+        if let to = doc.view.go_to {
+            doc.view.go_to = null
+            if @as(usize, to) < rows_n { y = list::items{ list = doc.view.rows }[to].y - seen.view_h / 4 }
+        }
+        y = @clamp(y, 0, @max(total - seen.view_h, 0))
+        ui::set_scroll{ &ui, id = view_id, x = 0, y }
+        doc.view.y = y
+
+        let body = ui::begin_element{ &ui, id = body_id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = @max(total, 1) }, .. } }
+        // A view more each way than shows, so a turn of the wheel meets rows that are there.
+        let lo = @max(y - seen.view_h, 0)
+        let hi = ui::add_pixels{ a = y, b = seen.view_h * 2 }
+        let pointed = find_pointed_row{ ui, doc, view_id, body_id }
+        paint_rows{ &ui, &doc, columns, lo, hi, font, size }
+        take_gutters{ &ui, &doc, columns, view_id, opts }
+        show_code{ &ui, &doc, columns, view_id, lo, hi, shift, font, size }
+        if columns.count == 2 { ui::paint_rect{ &ui, rect = ui::Rect{ x = columns.sides[1].x, y = lo, w = ui::to_pixels{ ui, length = 1.0 }, h = @min(hi, doc.view.total) - lo }, style = ui::RectStyle{ fill = ui::get_rule_color{ theme = t }, .. } } }
+
+        // The headers in view, and the actions.
+        let rows = list::items{ list = doc.view.rows }
+        let hovered: ?u32 = if doc.picks.count > 0 { null } else { find_pointed_hunk{ rows, pointed } }
+        let mut at = find_row_at{ rows, y = lo }
+        let mut shown_in_header = false
+        while at < rows_n and rows[at].y < hi {
+            let r = rows[at]
+            if r.kind == RowKind::header {
+                let on = hovered != null and r.hunk == hovered and r.y >= y
+                if on { shown_in_header = true }
+                let asked = show_header{ &ui, &doc, r, width = seen.view_w, actions = if on { opts.hunk_actions } else { [] }, opts }
+                if asked is none {} else { ask = asked }
+            }
+            at = at + 1
+        }
+        if let h = hovered {
+            if not shown_in_header and opts.hunk_actions.len > 0 {
+                let range = list::items{ list = doc.view.hunks }[h]
+                let top = @max(list::items{ list = doc.view.rows }[range.first].y, y)
+                if let action = show_actions{ &ui, name = "hunk actions", actions = opts.hunk_actions, y = top + ui::to_pixels{ ui, length = 3.0 }, width = seen.view_w } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = h } } }
+            }
+        }
+        if doc.picks.count > 0 {
+            if let first = find_first_picked{ doc, from = y } {
+                let height = ui::to_pixels{ ui, length = ACTIONS_HEIGHT }
+                let gap = ui::to_pixels{ ui, length = 3.0 }
+                let top = @clamp(list::items{ list = doc.view.rows }[first].y - height - gap, y + gap, @max(y + seen.view_h - height - gap - bar_h, y + gap))
+                if let action = show_actions{ &ui, name = "line actions", actions = opts.line_actions, y = top, width = seen.view_w } { ask = DiffAsk::action{ id = action, pick = DiffPick::lines } }
+            }
+        }
+        if bar {
+            // One bar under both sides: as long as the view, its thumb the part of the widest line
+            // that shows.
+            let w = seen.view_w
+            let part = @as(f64, w) / @as(f64, columns.sides[0].code_w)
+            let long = ui::text_lines::Long{ font, size, color = t.text, effect = ui::TextEffect{ .. }, align = ui::Align::start, lh = 1, across = true, own = body_id,
+                place = ui::LongPlace{ width = w, .. }, widest = @saturate(i32, @as(f64, widest) * part), shift = @saturate(i32, @as(f64, shift) * part) }
+            ui::text_lines::add_across_bar{ &ui, long, bottom = @as(i64, @min(y + seen.view_h, total)), bar_h }
+        }
+        ui::end{ &ui, scope = body }
+        ui::end{ &ui, scope = region }
+        if focused and ui::is_focus_visible{ ui } { ui::add_focus_ring{ &ui, radius = 0.0 } }
+
+        if focused {
+            if ui::take_key{ &ui, key = ui::Key::f, mods = ui::MOD_CTRL } { open_find{ &doc } }
+            if doc.picks.count > 0 or ui::has_selection{ select = doc.view.select[0] } or ui::has_selection{ select = doc.view.select[1] } {
+                if ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } {
+                    if doc.picks.count > 0 { clear_picks{ &doc } } else { for &s in doc.view.select { ui::clear_selection{ select = &s } } }
+                    ui::set_animating{ &ui }
+                }
+            }
+        }
+        if doc.find.open { show_find_bar{ &ui, &doc, view_id } }
+        ui::end{ &ui, scope = named }
+        ui::end{ &ui, scope = frame }
+        // The file's text, wanted for lines that are to be open.
+        let wants = opts.shape.whole or doc.wants_text
+        if wants and not doc.has_text and not doc.asked_text and opts.can_open and doc.facts.change != FileChange::deleted {
+            doc.asked_text = true
+            if ask is none { ask = DiffAsk::text }
+        }
+        return ask
+    }
+
+    fn take_scroll_keys { mut ui: ui::Ui, mut doc: DiffDoc, y: i32 } -> i32 {
+        let mut to = y
+        let page = @max(doc.view.view_h - doc.view.line_h, doc.view.line_h)
+        let mut i: usize = 0
+        while i < ui::get_keys{ ui }.len {
+            let k = ui::get_keys{ ui }[i]
+            if k.mods == ui::MOD_ALT and (k.key == ui::Key::down or k.key == ui::Key::up) {
+                _ = go_to_change{ &doc, step = if k.key == ui::Key::down { 1 } else { -1 } }
+            } else if k.mods == 0 and k.key == ui::Key::down {
+                to = ui::add_pixels{ a = to, b = doc.view.line_h * 2 }
+            } else if k.mods == 0 and k.key == ui::Key::up {
+                to = ui::sub_pixels{ a = to, b = doc.view.line_h * 2 }
+            } else if k.mods == 0 and k.key == ui::Key::page_down {
+                to = ui::add_pixels{ a = to, b = page }
+            } else if k.mods == 0 and k.key == ui::Key::page_up {
+                to = ui::sub_pixels{ a = to, b = page }
+            } else if k.mods == 0 and k.key == ui::Key::home {
+                to = 0
+            } else if k.mods == 0 and k.key == ui::Key::end {
+                to = doc.view.total
+            } else {
+                i = i + 1
+                continue
+            }
+            ui::take_key_at{ &ui, index = i }
+        }
+        return to
+    }
+
+    // ---- the pointer's row
+
+    // The row the pointer is over, or level with outside the view while something is dragged; null
+    // when it is elsewhere.
+    fn find_pointed_row { ui: ui::Ui, doc: DiffDoc, view_id: ui::Id, body_id: ui::Id } -> ?u32 {
+        if doc.view.rows.len == 0 or not ui::is_pointer_over{ ui, id = view_id } { return null }
+        return get_level_row{ ui, doc, view_id }
+    }
+
+    // The row level with the pointer.
+    fn get_level_row { ui: ui::Ui, doc: DiffDoc, view_id: ui::Id } -> ?u32 {
+        let r = ui::get_rect{ ui, id = view_id } ifnull { return null }
+        let into = @clamp(ui::sub_pixels{ a = ui::get_pointer{ ui }.y, b = r.y }, 0, @max(doc.view.view_h - 1, 0))
+        let y = ui::add_pixels{ a = into, b = doc.view.y }
+        if y >= doc.view.total { return null }
+        return @as(u32, find_row_at{ rows = list::items{ list = doc.view.rows }, y })
+    }
+
+    fn find_pointed_hunk { rows: []ViewRow, pointed: ?u32 } -> ?u32 {
+        let p = pointed ifnull { return null }
+        if @as(usize, p) >= rows.len or rows[p].hunk == NO_LINE { return null }
+        return rows[p].hunk
+    }
+
+    // The first row with a picked line at or below `from`, else the last above it.
+    fn find_first_picked { doc: DiffDoc, from: i32 } -> ?u32 {
+        let rows = list::items{ list = doc.view.rows }
+        let start = find_row_at{ rows, y = from }
+        for i in start..rows.len { if is_row_picked{ doc, row = rows[i] } { return if is_run_start{ doc, rows, i } { @as(u32, i) } else { @as(u32, start) } } }
+        let mut i = start
+        while i > 0 {
+            i = i - 1
+            if is_row_picked{ doc, row = rows[i] } { return @as(u32, i) }
+        }
+        return null
+    }
+
+    // Whether the picked row `i` is the first of its run.
+    fn is_run_start { doc: DiffDoc, rows: []ViewRow, i: usize } -> bool { return i == 0 or not is_row_picked{ doc, row = rows[i - 1] } }
+
+    fn is_row_picked { doc: DiffDoc, row: ViewRow } -> bool {
+        return (row.left != NO_LINE and is_line_picked{ doc, line = row.left }) or (row.right != NO_LINE and is_line_picked{ doc, line = row.right })
+    }
+
+    // ---- drawing
+
+    fn get_line_fill { theme: ui::Theme, kind: LineKind } -> ?ui::Color {
+        return match kind { context => null, added => ui::get_diff_added{ theme }, removed => ui::get_diff_removed{ theme } }
+    }
+
+    fn get_line_ink { theme: ui::Theme, kind: LineKind } -> ui::Color {
+        return match kind { context => theme.text_muted, added => ui::get_diff_added_text{ theme }, removed => ui::get_diff_removed_text{ theme } }
+    }
+
+    // The words changed within a line: its fill some way towards its ink.
+    fn get_word_fill { theme: ui::Theme, kind: LineKind } -> ui::Color {
+        let fill = get_line_fill{ theme, kind } ifnull theme.field
+        return ui::mix_color{ a = fill, b = get_line_ink{ theme, kind }, amount = 0.3 }
+    }
+
+    // The rows' fills, numbers and signs, from pixel `lo` to `hi`.
+    fn paint_rows { mut ui: ui::Ui, mut doc: DiffDoc, columns: Columns, lo: i32, hi: i32, font: ui::Font, size: i32 } {
+        let t = ui.theme
+        let rows = list::items{ list = doc.view.rows }
+        let line_h = doc.view.line_h
+        let drop = (line_h - doc.view.text_h) / 2
+        let chrome = ui::mix_color{ a = t.field, b = t.surface, amount = 0.6 }
+        let none = ui::mix_color{ a = t.field, b = t.text, amount = 0.035 }
+        let pad = ui::to_pixels{ ui, length = 6.0 }
+        let mark = ui::to_pixels{ ui, length = 3.0 }
+        let mut i = find_row_at{ rows, y = lo }
+        while i < rows.len and rows[i].y < hi {
+            let r = rows[i]
+            i = i + 1
+            if r.kind == RowKind::header { continue }
+            let h = @as(i32, r.high) * line_h
+            for side in 0..columns.count {
+                let s = columns.sides[side]
+                let line = get_row_line{ row = r, side }
+                if line == NO_LINE {
+                    ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = s.w, h }, style = ui::RectStyle{ fill = none, .. } }
+                    continue
+                }
+                let l = get_line{ doc, line }
+                let ink = get_line_ink{ theme = t, kind = l.kind }
+                let picked = line < FILE_LINE and is_line_picked{ doc, line }
+                if let fill = get_line_fill{ theme = t, kind = l.kind } {
+                    ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = s.w, h }, style = ui::RectStyle{ fill, .. } }
+                    let under = if picked { ui::mix_color{ a = fill, b = t.accent, amount = 0.65 } } else { ui::mix_color{ a = fill, b = ink, amount = 0.08 } }
+                    ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = s.numbers, h }, style = ui::RectStyle{ fill = under, .. } }
+                    if picked { ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = mark, h }, style = ui::RectStyle{ fill = t.accent, .. } } }
+                    let sign: []u8 = if l.kind == LineKind::added { "+" } else { "-" }
+                    ui::paint_text{ &ui, font, size, x = s.x + s.numbers + pad, y = r.y + drop, text = sign, color = ink }
+                } else {
+                    ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = s.numbers, h }, style = ui::RectStyle{ fill = chrome, .. } }
+                }
+                let color = if picked { t.on_accent } else { t.text_muted }
+                if columns.count == 1 {
+                    paint_number{ &ui, font, size, n = l.old, right = s.x + columns.number_w - pad, y = r.y + drop, color }
+                    paint_number{ &ui, font, size, n = l.new, right = s.x + columns.number_w * 2 - pad, y = r.y + drop, color }
+                } else {
+                    paint_number{ &ui, font, size, n = if side == 0 { l.old } else { l.new }, right = s.x + columns.number_w - pad, y = r.y + drop, color }
+                }
+            }
+        }
+    }
+
+    fn paint_number { mut ui: ui::Ui, font: ui::Font, size: i32, n: u32, right: i32, y: i32, color: ui::Color } {
+        if n == 0 { return }
+        let mut digits: [10]u8
+        let mut k = digits.len
+        let mut v = n
+        while v > 0 {
+            k = k - 1
+            digits[k] = '0' + @trunc(u8, v % 10)
+            v = v / 10
+        }
+        let w = ui::measure_text{ &ui, font, size, text = digits[k..] }
+        ui::paint_text{ &ui, font, size, x = right - w, y, text = digits[k..], color }
+    }
+
+    // Each side's code, clipped to its room, as a selectable text.
+    fn show_code { mut ui: ui::Ui, mut doc: DiffDoc, columns: Columns, view_id: ui::Id, lo: i32, hi: i32, shift: i32, font: ui::Font, size: i32 } {
+        let mut menus: [2]ui::Selecting = [ui::Selecting{ .. }, ui::Selecting{ .. }]
+        let names: [2][]u8 = ["old code", "new code"]
+        let mut copy: ?usize = null
+        // The side used last first: Ctrl+A and Ctrl+C are its.
+        for turn in 0..columns.count {
+            let side = if columns.count == 1 { 0 } else if turn == 0 { @as(usize, doc.view.side) } else { 1 - @as(usize, doc.view.side) }
+            let s = columns.sides[side]
+            let before = doc.view.select[side]
+            menus[side] = ui::begin_selection{ &ui, id = names[side], select = &doc.view.select[side], rows = null, opts = ui::SelectOpts{ focus = view_id, .. } }
+            let drawn = ui::begin_drawn_text{ &ui, key = 0, part = 0 }
+            for which in 0..2 {
+                let p = ui::get_drawn_point{ ui, drawn, which } ifnull { continue }
+                let picked = pick_code{ &ui, doc, side, x = ui::add_pixels{ a = p.x, b = shift }, y = p.y, font, size }
+                ui::pick_drawn_text{ &ui, drawn, which, picked }
+            }
+            let range = ui::take_drawn_range{ &ui, drawn, text = list::items{ list = doc.view.plain[side] } }
+            let el = ui::begin_element{ &ui, id = drawn.id, axis = ui::Axis::column, box = ui::Box{ pixels = ui::Rect{ x = s.code_x, y = 0, w = s.code_w, h = @max(doc.view.total, 1) }, clip = true, .. } }
+            let element = ui::tree::get_open{ ui }
+            paint_code{ &ui, &doc, side, s, lo, hi, shift, range, font, size }
+            ui::end{ &ui, scope = el }
+            ui::end_drawn_text{ &ui, drawn, element, pad = ui::Sides{ .. }, width = s.code_w }
+            if ui::end_selection{ &ui, select = &doc.view.select[side] } { copy = side }
+            let now = doc.view.select[side]
+            if now.placed and (now.anchor != before.anchor or now.caret != before.caret) {
+                doc.view.side = @as(u32, side)
+                // One side's selection at a time.
+                if ui::has_selection{ select = doc.view.select[1 - side] } {
+                    ui::clear_selection{ select = &doc.view.select[1 - side] }
+                    ui::set_animating{ &ui }
+                }
+            }
+        }
+        for side in 0..columns.count { if ui::add_selection_menu{ &ui, select = &doc.view.select[side], rows = null, selecting = menus[side], target = view_id } { copy = side } }
+        if let side = copy { ui::copy_selection{ &ui, select = &doc.view.select[side], rows = null, text_of = get_side_text{ text = list::items{ list = doc.view.plain[side] }, _ } } }
+    }
+
+    fn get_side_text { text: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 { return if key == 0 and part == 0 { text } else { null } }
+
+    // The byte of a side's text at a point of its code (`x` counted from the lines' start).
+    fn pick_code { mut ui: ui::Ui, doc: DiffDoc, side: usize, x: i32, y: i32, font: ui::Font, size: i32 } -> ui::DrawnPick {
+        let text: []u8 = list::items{ list = doc.view.plain[side] }
+        let rows = list::items{ list = doc.view.rows }
+        if rows.len == 0 or y >= doc.view.total { return pick_place{ at = text.len } }
+        if y < 0 { return pick_place{ at = 0 } }
+        let r = rows[find_row_at{ rows, y }]
+        let start = @as(usize, r.texts[side])
+        let line = if r.kind == RowKind::line { get_row_line{ row = r, side } } else { NO_LINE }
+        if line == NO_LINE { return pick_place{ at = @min(start, text.len) } }
+        let l = get_line{ doc, line }
+        let k = @min(@as(u32, (y - r.y) / doc.view.line_h), @max(r.breaks_n[side], 1) - 1)
+        let slice = get_slice{ doc, row = r, side, k }
+        let cut = cut_slice{ &ui, doc, l, slice, from = x - 1, to = ui::add_pixels{ a = x, b = 1 }, font, size }
+        let shown = list::items{ list = doc.code }[l.code + cut.lo..l.code + cut.hi]
+        let into = ui::sub_pixels{ a = x, b = cut.x }
+        let near = @as(u32, ui::text::pick_index{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = shown, x = into })
+        let under = @as(u32, ui::text::pick_unit{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text = shown, x = into })
+        let own = get_line_text{ doc, line }
+        let word = ui::text::find_word_at{ text = own, at = @min(@as(usize, to_raw_byte{ doc, l, at = cut.lo + under }), own.len), encoding = ui::Encoding::utf8 }
+        return ui::DrawnPick{ at = start + @as(usize, to_raw_byte{ doc, l, at = cut.lo + near }), word = ui::text::Word{ start = start + word.start, end = start + word.end },
+            paragraph = ui::text::Word{ start, end = start + own.len } }
+    }
+
+    fn pick_place { at: usize } -> ui::DrawnPick {
+        let here = ui::text::Word{ start = at, end = at }
+        return ui::DrawnPick{ at, word = here, paragraph = here }
+    }
+
+    // What shows of a side's lines, in its own element: the words changed, what was found, what is
+    // selected, the code in its colours, and that the file ends without a line feed.
+    fn paint_code { mut ui: ui::Ui, mut doc: DiffDoc, side: usize, s: Side, lo: i32, hi: i32, shift: i32, range: ui::text::Word, font: ui::Font, size: i32 } {
+        let t = ui.theme
+        let line_h = doc.view.line_h
+        let drop = (line_h - doc.view.text_h) / 2
+        let found_fill = ui::mix_color{ a = t.field, b = t.warning, amount = 0.4 }
+        let now_fill = ui::mix_color{ a = t.field, b = t.warning, amount = 0.75 }
+        let mut i = find_row_at{ rows = list::items{ list = doc.view.rows }, y = lo }
+        let none = @as(u32, doc.find.found.len)
+        let mut m = if doc.find.open { find_match_from{ doc, row = @as(u32, i) } ifnull none } else { none }
+        while i < doc.view.rows.len {
+            let r = list::items{ list = doc.view.rows }[i]
+            if r.y >= hi { break }
+            let row_at = i
+            i = i + 1
+            let line = if r.kind == RowKind::line { get_row_line{ row = r, side } } else { NO_LINE }
+            // The places found in this row: `m` is the first of them.
+            let found = list::items{ list = doc.find.found }
+            while m < found.len and found[m].row < row_at { m = m + 1 }
+            if line == NO_LINE { continue }
+            color_line{ &doc, line }
+            let words = get_changed_words{ &doc, line }
+            let l = get_line{ doc, line }
+            let code: []u8 = list::items{ list = doc.code }
+            // What of it is selected, as bytes of the line drawn; past its end when its line feed is.
+            let start = @as(usize, r.texts[side])
+            let own = @as(usize, l.end - l.at) - @as(usize, l.cr)
+            let has_range = range.end > range.start and range.start <= start + own and range.end > start
+            let sel_lo = if has_range and range.start > start { to_code_byte{ doc, l, at = @as(u32, range.start - start) } } else { 0 }
+            let sel_hi = if has_range { to_code_byte{ doc, l, at = @as(u32, @min(range.end - start, own)) } } else { 0 }
+            let sel_feed = has_range and range.end > start + own and row_at + 1 < doc.view.rows.len
+            let rows_of_text = @max(r.breaks_n[side], 1)
+            // Of a tall wrapped line only the rows in view.
+            let k0 = @as(u32, @max((lo - r.y) / line_h, 0))
+            let k1 = @min(rows_of_text, @as(u32, @max((hi - r.y) / line_h + 1, 0)))
+            for k in k0..k1 {
+                let y = r.y + @as(i32, k) * line_h
+                let slice = get_slice{ doc, row = r, side, k }
+                let cut = cut_slice{ &ui, doc, l, slice, from = shift, to = ui::add_pixels{ a = shift, b = s.code_w }, font, size }
+                let x = ui::sub_pixels{ a = cut.x, b = shift }
+                let shown = code[l.code + cut.lo..l.code + cut.hi]
+                let place = CutPlace{ cut, x, y, h = line_h, font, size }
+                let word_fill = get_word_fill{ theme = t, kind = l.kind }
+                for w in words { paint_part{ &ui, shown, place, lo = @as(u32, w.start), hi = @as(u32, w.end), fill = word_fill } }
+                let mut j = m
+                while j < found.len and found[j].row == row_at {
+                    // A line both sides have is marked on both.
+                    if found[j].line == line { paint_part{ &ui, shown, place, lo = found[j].at, hi = found[j].end, fill = if doc.find.now == j { now_fill } else { found_fill } } }
+                    j = j + 1
+                }
+                if sel_hi > sel_lo { paint_part{ &ui, shown, place, lo = sel_lo, hi = sel_hi, fill = t.selection } }
+                let ends = k + 1 == rows_of_text
+                let tail = if ends { x + ui::measure_text{ &ui, font, size, text = shown } } else { 0 }
+                if ends and sel_feed { ui::paint_rect{ &ui, rect = ui::Rect{ x = tail, y, w = line_h / 3, h = line_h }, style = ui::RectStyle{ fill = t.selection, .. } } }
+                if shown.len > 0 {
+                    let spans: []ui::CodeSpan = list::items{ list = doc.spans }[l.spans..l.spans_end]
+                    _ = ui::text_lines::draw_spans{ &ui, font, size, x, y = y + drop, bytes = shown, from = l.code + cut.lo, spans, at_span = ui::text_lines::find_span{ spans, at = l.code + cut.lo }, color = t.text }
+                }
+                if ends and l.no_newline {
+                    let small = ui::to_font_size{ ui, size = t.font_size * 0.8 }
+                    let note_h = ui::measure_line{ &ui, font = t.font, size = small }.height
+                    ui::paint_text{ &ui, font = t.font, size = small, x = tail + line_h, y = y + (line_h - note_h) / 2, text = tr::diff_no_newline{ lang = ui.lang }, color = t.text_disabled }
+                }
+            }
+        }
+    }
+
+    // Where a cut of a line is drawn.
+    struct CutPlace { cut: Cut, x: i32, y: i32, h: i32, font: ui::Font, size: i32 }
+
+    // Bytes `lo` to `hi` of a line, those in the cut, filled behind their characters.
+    fn paint_part { mut ui: ui::Ui, shown: []u8, place: CutPlace, lo: u32, hi: u32, fill: ui::Color } {
+        let a = @clamp(lo, place.cut.lo, place.cut.hi) - place.cut.lo
+        let b = @clamp(hi, place.cut.lo, place.cut.hi) - place.cut.lo
+        if b <= a { return }
+        let from = ui::text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = place.font, size = place.size, text = shown, index = @as(usize, a) }
+        let to = ui::text::locate_caret{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font = place.font, size = place.size, text = shown, index = @as(usize, b) }
+        if to > from { ui::paint_rect{ &ui, rect = ui::Rect{ x = place.x + from, y = place.y, w = to - from, h = place.h }, style = ui::RectStyle{ fill, .. } } }
+    }
+
+    // ---- the gutters
+
+    // Each side's numbers take the pointer: lines picked by a press and a drag.
+    fn take_gutters { mut ui: ui::Ui, mut doc: DiffDoc, columns: Columns, view_id: ui::Id, opts: DiffOpts } {
+        if opts.line_actions.len == 0 or doc.lines.len == 0 { return }
+        let names: [2][]u8 = ["old lines", "new lines"]
+        for side in 0..columns.count {
+            let s = columns.sides[side]
+            let id = ui::make_id{ ui, name = names[side] }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ pixels = ui::Rect{ x = s.x, y = 0, w = s.numbers + s.sign, h = @max(doc.view.total, 1) }, .. } }
+            ui::end{ &ui, scope = el }
+            ui::describe{ &ui, id, role = ui::Role::list, label = names[side], value = @as(f32, doc.picks.count), flags = 0 }
+            if it.pressed { ui::claim_focus{ &ui, id = view_id } }
+            if not it.held { continue }
+            let row = get_level_row{ ui, doc, view_id } ifnull { continue }
+            let mods = ui::get_mods{ ui }
+            let add = (mods & ui::MOD_CTRL) != 0
+            if it.pressed {
+                let line = get_row_line{ row = list::items{ list = doc.view.rows }[row], side }
+                let alone = doc.picks.count == 1 and line != NO_LINE and is_line_picked{ doc, line }
+                if add { keep_picks{ &doc } } else { list::clear{ list = &doc.picks.before } }
+                let from = if (mods & ui::MOD_SHIFT) != 0 { doc.picks.anchor } else { null }
+                doc.picks.anchor = if let a = from { a } else { RowSpot{ row, side = @as(u32, side) } }
+                doc.picks.unpick = alone and from == null
+            }
+            let a = doc.picks.anchor ifnull { continue }
+            // The far end follows the pointer; past the view's edge, the view follows it.
+            if row != a.row { doc.picks.unpick = false }
+            pick_rows{ &doc, from = a.row, to = row, side = @as(u32, side), add }
+            if doc.picks.unpick { clear_picks{ &doc } }
+            if let r = ui::get_rect{ ui, id = view_id } {
+                let p = ui::get_pointer{ ui }
+                let out = if p.y < r.y { p.y - r.y } else if p.y >= r.y + r.h { p.y - r.y - r.h + 1 } else { 0 }
+                if out != 0 and not it.clicked {
+                    ui::scroll::nudge_region{ &ui, id = view_id, pixels = ui::select::get_autoscroll{ ui, out } }
+                    ui::set_animating{ &ui }
+                }
+            }
+        }
+    }
+
+    // ---- headers and actions
+
+    const ACTIONS_HEIGHT: f32 = 22.0
+
+    // A hunk's header: what opens the lines hidden there, git's numbers and words, how many lines are
+    // hidden, and, at its right end, `actions`.
+    fn show_header { mut ui: ui::Ui, mut doc: DiffDoc, r: ViewRow, width: i32, actions: []DiffAction, opts: DiffOpts } -> DiffAsk {
+        let t = ui.theme
+        let lang = ui.lang
+        let mut ask = DiffAsk::none
+        let scope = ui::push_key{ &ui, key = @as(u64, r.gap) }
+        let gap = @as(usize, r.gap)
+        let small = t.font_size * 0.85
+        let mono = get_code_font{ ui }
+        let el = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "header" }, axis = ui::Axis::row, box = ui::Box{
+            pixels = ui::Rect{ x = 0, y = r.y, w = width, h = doc.view.header_h }, clip = true, padding = ui::Insets{ left = 4.0, right = 8.0, .. }, gap = 2.0, align_y = ui::Align::center,
+            fill = ui::mix_color{ a = t.field, b = t.info, amount = 0.1 }, ..
+        } }
+        let hidden = count_hidden{ doc, gap }
+        let some = if let n = hidden { n > 0 } else { true }
+        if some and (doc.has_text or opts.can_open) {
+            let few = if let n = hidden { n <= GAP_STEP } else { false }
+            let above = gap > 0
+            let below = r.hunk != NO_LINE
+            if above and not few { if add_small_button{ &ui, name = "down", icon = ui::lucide::chevron_down, tip = tr::diff_open_down_tip{ lang } } { ask_open{ &doc, gap, how = GapOpen::down } } }
+            if below and not few { if add_small_button{ &ui, name = "up", icon = ui::lucide::chevron_up, tip = tr::diff_open_up_tip{ lang } } { ask_open{ &doc, gap, how = GapOpen::up } } }
+            if add_small_button{ &ui, name = "all", icon = ui::lucide::unfold_vertical, tip = tr::diff_open_all_tip{ lang } } { ask_open{ &doc, gap, how = GapOpen::all } }
+        }
+        let words = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = 10.0, align_y = ui::Align::center, padding = ui::Insets{ left = 6.0, .. }, .. }, .. } }
+        if r.hunk != NO_LINE {
+            let h = list::items{ list = doc.hunks }[r.hunk]
+            ui::write_fmt{ &ui, text = @fmt("@@ -{},{} +{},{} @@", h.old_start, h.old_count, h.new_start, h.new_count) }
+            let numbers = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = numbers, style = ui::TextStyle{ font = mono, size = small, color = t.text_muted, .. }, box = ui::Box{ .. } }
+            let heading = get_hunk_heading{ doc, hunk = r.hunk }
+            if heading.len > 0 { ui::add_text{ &ui, text = heading, style = ui::TextStyle{ font = mono, size = small, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
+        }
+        if some {
+            if let n = hidden { ui::write_fmt{ &ui, text = tr::diff_hidden{ lang, count = n, _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::diff_more{ lang }) } }
+            let count = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = count, style = ui::TextStyle{ size = small, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = words }
+        if let action = add_actions{ &ui, actions } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = r.hunk } } }
+        ui::end{ &ui, scope = el }
+        ui::end{ &ui, scope }
+        return ask
+    }
+
+    // Hidden lines to open: at once, or once the program has given the file's text.
+    fn ask_open { mut doc: DiffDoc, gap: usize, how: GapOpen } {
+        open_gap{ &doc, gap, how }
+        doc.wants_text = true
+    }
+
+    fn add_small_button { mut ui: ui::Ui, name: []u8, icon: ui::Icon, tip: []u8 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 20.0 }, height = ui::fix{ size = 20.0 }, align_x = ui::Align::center, align_y = ui::Align::center,
+            fill = if it.held { ui::get_control_pressed{ theme = t } } else if it.hovered { ui::get_control_hovered{ theme = t } } else { null }, radius = ui::round{ radius = t.radius }, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size, color = if it.hovered { t.text } else { t.info } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0 }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return it.clicked
+    }
+
+    // The actions in a row of their own over the code, at `y`, against the view's right edge.
+    fn show_actions { mut ui: ui::Ui, name: []u8, actions: []DiffAction, y: i32, width: i32 } -> ?u32 {
+        let t = ui.theme
+        let scope = ui::push_id{ &ui, name }
+        // As wide as the view, so what is in it can stand at its right end; only the buttons' own
+        // plate takes the pointer.
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ pixels = ui::Rect{ x = 0, y, w = width, h = ui::to_pixels{ ui, length = ACTIONS_HEIGHT } }, padding = ui::Insets{ right = 8.0, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let plate = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "plate" }, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, fill = t.surface, radius = ui::round{ radius = t.radius }, .. } }
+        let action = add_actions{ &ui, actions }
+        ui::end{ &ui, scope = plate }
+        ui::end{ &ui, scope = line }
+        ui::end{ &ui, scope }
+        return action
+    }
+
+    fn add_actions { mut ui: ui::Ui, actions: []DiffAction } -> ?u32 {
+        let t = ui.theme
+        let mut action: ?u32 = null
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = 4.0, align_y = ui::Align::center, .. }, .. } }
+        for a in actions {
+            let id = ui::make_id{ ui, name = a.label }
+            let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+            let ink = if a.danger { t.danger } else { t.text }
+            let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = ACTIONS_HEIGHT }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 5.0, align_y = ui::Align::center,
+                fill = if it.held and it.hovered { ui::get_control_pressed{ theme = t } } else if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control },
+                border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
+            if let icon = a.icon { ui::add_icon{ &ui, icon, size = t.font_size * 0.85, color = ink } }
+            ui::add_text{ &ui, text = a.label, style = ui::TextStyle{ size = t.font_size * 0.85, color = ink, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = el }
+            ui::describe{ &ui, id, role = ui::Role::button, label = a.label, value = 0.0, flags = 0 }
+            if a.tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = a.tip } }
+            if it.clicked { action = a.id }
+        }
+        ui::end{ &ui, scope = row }
+        return action
+    }
+
+    // ---- the find bar
+
+    // The bar at the view's top right: a field, which place of how many is shown, previous, next,
+    // close. Typing goes to the first place at or below the view's top.
+    fn show_find_bar { mut ui: ui::Ui, mut doc: DiffDoc, view_id: ui::Id } {
+        let t = ui.theme
+        let lang = ui.lang
+        let changed = refresh_find{ &doc }
+        let top_row = @as(u32, find_row_at{ rows = list::items{ list = doc.view.rows }, y = doc.view.y })
+        let mut step: i32 = 0
+        if changed and doc.find.len > 0 { step_find{ &doc, step = 0, from = top_row } }
+        let scope = ui::push_id{ &ui, name = "find" }
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ .. }, width = ui::take{ part = 1.0 }, padding = ui::Insets{ top = 6.0, right = 20.0, .. }, .. } }
+        ui::add_spacer{ &ui }
+        let bar = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "bar" }, axis = ui::Axis::row, box = ui::Box{ padding = ui::inset{ by = 4.0 }, gap = 4.0, align_y = ui::Align::center, fill = t.surface,
+            border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
+        let field_id = ui::make_id{ ui, name = "text" }
+        if doc.find.take_focus {
+            doc.find.take_focus = false
+            ui::set_focus{ &ui, id = field_id }
+        }
+        let typing = ui::is_focused{ ui, id = field_id }
+        let mut close = false
+        if typing {
+            if ui::take_key{ &ui, key = ui::Key::enter, mods = ui::MOD_SHIFT } { step = -1 }
+            if ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } { close = true }
+        }
+        let mut text = ui::TextBuf{ bytes = doc.find.text[..], len = doc.find.len }
+        if ui::add_text_field{ &ui, label = "text", &text, rules = ui::TextRules{ hint = tr::find_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 180.0 }, .. }, .. } } { step = 1 }
+        if text.len != doc.find.len { ui::set_animating{ &ui } }
+        doc.find.len = text.len
+        // As wide whatever it says, so the buttons stay where they are.
+        if doc.find.len == 0 {
+            ui::write_fmt{ &ui, text = @fmt("") }
+        } else if doc.find.now == null {
+            ui::write_fmt{ &ui, text = @fmt("{}", tr::find_none{ lang }) }
+        } else {
+            let now = (doc.find.now ifnull 0) + 1
+            ui::write_fmt{ &ui, text = tr::find_count{ lang, now, count = @as(i64, doc.find.found.len), _ } }
+        }
+        let count = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = count, style = ui::TextStyle{ size = t.font_size * 0.85, color = t.text_muted, align = ui::Align::center, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::fix{ size = 90.0 }, .. } }
+        if add_small_button{ &ui, name = "previous", icon = ui::lucide::chevron_up, tip = tr::find_previous_tip{ lang } } { step = -1 }
+        if add_small_button{ &ui, name = "next", icon = ui::lucide::chevron_down, tip = tr::find_next_tip{ lang } } { step = 1 }
+        if add_small_button{ &ui, name = "close", icon = ui::lucide::x, tip = tr::find_close_tip{ lang } } { close = true }
+        ui::end{ &ui, scope = bar }
+        ui::end{ &ui, scope = line }
+        ui::end{ &ui, scope }
+        if step != 0 { step_find{ &doc, step, from = top_row } }
+        if step != 0 or changed { if let now = doc.find.now { show_match{ &ui, &doc, found = list::items{ list = doc.find.found }[now] } } }
+        if close {
+            close_find{ &doc }
+            ui::set_focus{ &ui, id = view_id }
+            ui::set_animating{ &ui }
+        }
+    }
+
+    // A place found brought into view, unless it is.
+    fn show_match { mut ui: ui::Ui, mut doc: DiffDoc, found: DiffMatch } {
+        let r = list::items{ list = doc.view.rows }[found.row]
+        let line_h = doc.view.line_h
+        if r.y < doc.view.y + line_h * 2 or r.y + line_h * 2 > doc.view.y + doc.view.view_h { go_to_row{ &doc, row = found.row } }
+        ui::set_animating{ &ui }
+    }
+}

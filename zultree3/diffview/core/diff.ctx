@@ -1,0 +1,699 @@
+// A file's diff as a program shows it: read from git's unified text (`read_diff_text`) or given as
+// hunks and lines (`set_diff_hunks`), and the lines of the file the hunks leave out, from its whole
+// new text (`set_new_text`). A model alone: no git, no tasks, no window. What draws it is view.ctx;
+// what turns a part of it back into a patch is patch.ctx.
+//
+// Every line is kept twice: as it is in the file (`raw`: tabs, a carriage return at its end), which
+// is what a copy and a patch give back, and as it is drawn (`code`: tabs as spaces to the next stop,
+// no carriage return). A line's numbers, its hunk, the line it changed into (`pair`) are found when
+// it is read; its colours, and the words changed within it (words.ctx), the first time it is drawn,
+// so a diff of a hundred thousand lines costs its reading and then what is looked at.
+//
+// Colours. Each side of a hunk is read by the file's lexer from its own state, a line both sides
+// have by both, so a comment opened on one side does not run into the other. A hunk starts from
+// nothing, or, once the file's text is known, from the state the file is in there.
+//
+// Lines are named by a u32: a line of the hunks by its place, a line of the file by its place with
+// FILE_LINE set (line 1 is FILE_LINE itself).
+//
+// Not read: a combined diff (`@@@`, what git shows of a conflicted file); a program that shows one
+// gives its parts as hunks.
+
+use std::{heap, list, slice}
+
+namespace diffview {
+    const TAB_STOP: usize = 4
+    const FILE_LINE: u32 = 2147483648
+    const NO_LINE: u32 = 4294967295
+
+    enum LineKind: u8 { context, added, removed }
+    enum FileChange: u8 { modified, created, deleted }
+
+    // ---- what a program gives
+
+    // A line of a hunk: its text without its line feed, a carriage return kept, and whether the file
+    // ends with it and no line feed after it (git's "\ No newline at end of file").
+    struct InputLine { kind: LineKind, text: []u8, no_newline: bool = false }
+
+    // A hunk: the first line and how many lines it covers on each side (as git's header says them:
+    // a side with none names the line before it), the words after the header's second @@, its lines.
+    struct InputHunk { old_start: u32, old_count: u32, new_start: u32, new_count: u32, heading: []u8 = "", lines: []InputLine = [] }
+
+    // What a diff says of its file beside its lines: whether it made or deleted it, its modes where
+    // it says them (0: not said), and whether git called it binary.
+    struct FileFacts { change: FileChange = FileChange::modified, old_mode: u32 = 0, new_mode: u32 = 0, binary: bool = false }
+
+    // ---- the diff
+
+    // A line: `at` to `end` of the raw text (its carriage return, `cr`, in it), `code` to `code_end`
+    // of the drawn one, its numbers (0: not on that side), its hunk, the changed line across from it
+    // (NO_LINE: none). `colored` and `worded` once its spans and its changed words are made; `width`
+    // is its drawn width in pixels in the view's font (-1: not measured), `marks` the marks across a
+    // long one (view.ctx).
+    struct CodeLine {
+        at: u32 = 0, end: u32 = 0, code: u32 = 0, code_end: u32 = 0,
+        old: u32 = 0, new: u32 = 0, hunk: u32 = NO_LINE, pair: u32 = NO_LINE,
+        spans: u32 = 0, spans_end: u32 = 0, words: u32 = 0, words_end: u32 = 0, marks: u32 = 0, marks_end: u32 = 0,
+        width: i32 = -1, kind: LineKind = LineKind::context,
+        no_newline: bool = false, cr: bool = false, tabs: bool = false, ascii: bool = true, colored: bool = false, worded: bool = false,
+    }
+
+    // A hunk: its header's numbers, its words (bytes of the raw text), its lines, and how far its
+    // lines are coloured with each side's state there.
+    struct DiffHunk {
+        old_start: u32, old_count: u32, new_start: u32, new_count: u32,
+        heading: u32 = 0, heading_end: u32 = 0, first: u32 = 0, last: u32 = 0,
+        colored: u32 = 0, started: bool = false, old_state: syntax::State = syntax::State{ .. }, new_state: syntax::State = syntax::State{ .. },
+    }
+
+    // How many hidden lines of a gap are open: after the hunk above it, and before the one below.
+    struct OpenGap { top: u32 = 0, bottom: u32 = 0 }
+
+    // The lines between two hunks (gap g is above hunk g; the last, after the last hunk): the new
+    // file's lines `first` to `last` (none when last < first), whose old number is `delta` more.
+    // `known`: how far the last gap goes is known (the file's text is).
+    struct DiffGap { first: i64 = 1, last: i64 = 0, delta: i64 = 0, known: bool = true }
+
+    // Changes to where things are bump `shape`, which has the view make its rows again. `wants_text`:
+    // hidden lines were asked for; `view_w` is the view's width in the last frame.
+    struct DiffDoc {
+        heap: *mut heap::Heap,
+        path: list::List(u8, heap::Heap), old_path: list::List(u8, heap::Heap), facts: FileFacts = FileFacts{ .. },
+        raw: list::List(u8, heap::Heap), code: list::List(u8, heap::Heap),
+        lines: list::List(CodeLine, heap::Heap), hunks: list::List(DiffHunk, heap::Heap),
+        // The whole new text: its lines, how far they are coloured, where they start in `raw` and
+        // `code`, whether it was given, and whether the program was asked for it.
+        file: list::List(CodeLine, heap::Heap), file_raw: u32 = 0, file_code: u32 = 0, file_colored: u32 = 0, file_state: syntax::State = syntax::State{ .. },
+        has_text: bool = false, asked_text: bool = false, open: list::List(OpenGap, heap::Heap),
+        lang: syntax::Lang, spans: list::List(ui::CodeSpan, heap::Heap), words: list::List(ui::text::Word, heap::Heap),
+        added: u32 = 0, removed: u32 = 0, most: u32 = 0,
+        next_old: u32 = 0, next_new: u32 = 0,       // the numbers of the line read next
+        named: bool = false,            // the names are the diff's own: the program gave none
+        shape: u32 = 1, wants_text: bool = false, view_w: i32 = -1,
+        picks: LinePicks, view: DiffView, find: DiffFind,
+    }
+
+    // The diff of the file at `path` (its language by its extension), which was at `old_path` ("" for
+    // the same); nothing read yet. With no path, read_diff_text takes the diff's own.
+    fn make_diff_doc { heap: *mut heap::Heap, path: []u8, old_path: []u8 } -> DiffDoc {
+        let mut doc = DiffDoc{
+            heap, path = make_bytes{ heap }, old_path = make_bytes{ heap }, raw = make_bytes{ heap }, code = make_bytes{ heap },
+            lines = list::new(CodeLine){ realloc = heap::alloc, heap }, hunks = list::new(DiffHunk){ realloc = heap::alloc, heap },
+            file = list::new(CodeLine){ realloc = heap::alloc, heap }, open = list::new(OpenGap){ realloc = heap::alloc, heap },
+            lang = syntax::find_lang_for_path{ path },
+            spans = list::new(ui::CodeSpan){ realloc = heap::alloc, heap }, words = list::new(ui::text::Word){ realloc = heap::alloc, heap },
+            picks = make_line_picks{ heap }, view = make_diff_view{ heap }, find = make_diff_find{ heap }, ..
+        }
+        doc.named = path.len == 0
+        push_bytes{ list = &doc.path, bytes = path } iferr {}
+        push_bytes{ list = &doc.old_path, bytes = old_path } iferr {}
+        return doc
+    }
+
+    fn make_bytes { heap: *mut heap::Heap } -> list::List(u8, heap::Heap) { return list::new(u8){ realloc = heap::alloc, heap } }
+
+    fn free_diff_doc { mut doc: DiffDoc } {
+        list::free{ list = &doc.path }
+        list::free{ list = &doc.old_path }
+        list::free{ list = &doc.raw }
+        list::free{ list = &doc.code }
+        list::free{ list = &doc.lines }
+        list::free{ list = &doc.hunks }
+        list::free{ list = &doc.file }
+        list::free{ list = &doc.open }
+        list::free{ list = &doc.spans }
+        list::free{ list = &doc.words }
+        list::free{ list = &doc.picks.picked }
+        list::free{ list = &doc.picks.before }
+        free_diff_view{ view = &doc.view }
+        free_diff_find{ find = &doc.find }
+    }
+
+    // ---- reading git's text
+
+    // Reads the unified diff of one file, whole (the first, when `text` has more). Lines git says
+    // before the first hunk give the file's facts; a hunk's lines are counted by its header, so a
+    // removed line `-- x` or an added `++ x` is never taken for a header. Fails only for memory.
+    fn read_diff_text { mut doc: DiffDoc, text: []u8 } -> ! {
+        let mut at: usize = 0
+        let mut old_left: u32 = 0
+        let mut new_left: u32 = 0
+        let mut files: u32 = 0
+        while at < text.len {
+            let mut end = at
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let line = text[at..end]
+            at = end + 1
+            if old_left > 0 or new_left > 0 {
+                // An empty line is a context line that lost its space on the way.
+                let mark: u8 = if line.len == 0 { ' ' } else { line[0] }
+                let rest = if line.len == 0 { line } else { line[1..] }
+                match mark {
+                    '+' => {
+                        try add_diff_line{ &doc, line = InputLine{ kind = LineKind::added, text = rest, .. } }
+                        if new_left > 0 { new_left = new_left - 1 }
+                        continue
+                    }
+                    '-' => {
+                        try add_diff_line{ &doc, line = InputLine{ kind = LineKind::removed, text = rest, .. } }
+                        if old_left > 0 { old_left = old_left - 1 }
+                        continue
+                    }
+                    ' ' | '\r' => {
+                        try add_diff_line{ &doc, line = InputLine{ kind = LineKind::context, text = if mark == '\r' { line } else { rest }, .. } }
+                        if old_left > 0 { old_left = old_left - 1 }
+                        if new_left > 0 { new_left = new_left - 1 }
+                        continue
+                    }
+                    '\\' => {
+                        mark_no_newline{ &doc }
+                        continue
+                    }
+                    // Cut short: what follows is no line of the hunk.
+                    else => {
+                        old_left = 0
+                        new_left = 0
+                    }
+                }
+            }
+            if starts_with{ s = line, with = "\\" } {
+                mark_no_newline{ &doc }
+            } else if starts_with{ s = line, with = "@@ " } {
+                let h = read_hunk_header{ line }
+                old_left = h.old_count
+                new_left = h.new_count
+                try begin_hunk{ &doc, hunk = h }
+            } else if starts_with{ s = line, with = "diff --git " } {
+                files = files + 1
+                if files > 1 or doc.hunks.len > 0 { break }
+            } else if doc.hunks.len == 0 {
+                try read_fact{ &doc, line = trim_return{ line } }
+            }
+        }
+        try finish_diff{ &doc }
+    }
+
+    // A line git says before the first hunk.
+    fn read_fact { mut doc: DiffDoc, line: []u8 } -> ! {
+        if starts_with{ s = line, with = "new file mode " } {
+            doc.facts.change = FileChange::created
+            doc.facts.new_mode = read_octal{ s = line[14..] }
+        } else if starts_with{ s = line, with = "deleted file mode " } {
+            doc.facts.change = FileChange::deleted
+            doc.facts.old_mode = read_octal{ s = line[18..] }
+        } else if starts_with{ s = line, with = "old mode " } {
+            doc.facts.old_mode = read_octal{ s = line[9..] }
+        } else if starts_with{ s = line, with = "new mode " } {
+            doc.facts.new_mode = read_octal{ s = line[9..] }
+        } else if starts_with{ s = line, with = "Binary files " } or starts_with{ s = line, with = "GIT binary patch" } {
+            doc.facts.binary = true
+        } else if starts_with{ s = line, with = "--- " } and doc.path.len == 0 {
+            try read_name{ name = line[4..], prefix = "a/", into = &doc.path }
+            if doc.path.len > 0 { doc.lang = syntax::find_lang_for_path{ path = list::items{ list = doc.path } } }
+        } else if starts_with{ s = line, with = "+++ " } {
+            // The new name, unless the program gave one: a rename's --- is the old one.
+            let mut name = make_bytes{ heap = doc.heap }
+            defer list::free{ list = &name }
+            try read_name{ name = line[4..], prefix = "b/", into = &name }
+            let old: []u8 = list::items{ list = doc.path }
+            let new: []u8 = list::items{ list = name }
+            if new.len > 0 and doc.named and old != new {
+                if old.len > 0 and doc.old_path.len == 0 { try push_bytes{ list = &doc.old_path, bytes = old } }
+                list::clear{ list = &doc.path }
+                try push_bytes{ list = &doc.path, bytes = list::items{ list = name } }
+                doc.lang = syntax::find_lang_for_path{ path = list::items{ list = doc.path } }
+            }
+        }
+    }
+
+    // A name of a --- or +++ line into `into`: without git's quotes, its prefix and the tab after a
+    // name with spaces; nothing for /dev/null.
+    fn read_name { name: []u8, prefix: []u8, mut into: list::List(u8, heap::Heap) } -> ! {
+        let mut s = name
+        if s.len > 0 and s[s.len - 1] == '\t' { s = s[..s.len - 1] }
+        if s == "/dev/null" { return }
+        let from = into.len
+        if s.len >= 2 and s[0] == '"' {
+            let mut i: usize = 1
+            while i < s.len and s[i] != '"' {
+                if s[i] != '\\' or i + 1 >= s.len {
+                    try list::push{ list = &into, item = s[i] }
+                    i = i + 1
+                    continue
+                }
+                let c = s[i + 1]
+                i = i + 2
+                if c >= '0' and c <= '7' {
+                    let mut v: u32 = c - '0'
+                    let mut n: usize = 1
+                    while n < 3 and i < s.len and s[i] >= '0' and s[i] <= '7' {
+                        v = v * 8 + (s[i] - '0')
+                        i = i + 1
+                        n = n + 1
+                    }
+                    try list::push{ list = &into, item = @trunc(u8, v) }
+                    continue
+                }
+                try list::push{ list = &into, item = match c { 'a' => 7, 'b' => 8, 't' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13, else => c } }
+            }
+        } else {
+            try push_bytes{ list = &into, bytes = s }
+        }
+        let got = list::items{ list = into }
+        if starts_with{ s = got[from..], with = prefix } {
+            for i in from + prefix.len..got.len { got[i - prefix.len] = got[i] }
+            into.len = into.len - prefix.len
+        }
+    }
+
+    // `@@ -OLD[,N] +NEW[,M] @@ WORDS`.
+    fn read_hunk_header { line: []u8 } -> InputHunk {
+        let mut h = InputHunk{ old_start = 0, old_count = 1, new_start = 0, new_count = 1, .. }
+        let mut at: usize = 3
+        if at < line.len and line[at] == '-' {
+            at = at + 1
+            h.old_start = read_number{ line, &at }
+            if at < line.len and line[at] == ',' {
+                at = at + 1
+                h.old_count = read_number{ line, &at }
+            }
+        }
+        while at < line.len and line[at] == ' ' { at = at + 1 }
+        if at < line.len and line[at] == '+' {
+            at = at + 1
+            h.new_start = read_number{ line, &at }
+            if at < line.len and line[at] == ',' {
+                at = at + 1
+                h.new_count = read_number{ line, &at }
+            }
+        }
+        for part in [" @@", " "] { if starts_with{ s = line[at..], with = part } { at = at + part.len } }
+        h.heading = trim_return{ line = line[at..] }
+        return h
+    }
+
+    fn read_number { line: []u8, mut at: usize } -> u32 {
+        let mut n: u64 = 0
+        while at < line.len and line[at] >= '0' and line[at] <= '9' {
+            n = @min(n * 10 + @as(u64, line[at] - '0'), 1000000000)
+            at = at + 1
+        }
+        return @as(u32, n)
+    }
+
+    fn read_octal { s: []u8 } -> u32 {
+        let mut n: u32 = 0
+        for c in s {
+            if c < '0' or c > '7' or n > 16777215 { break }
+            n = n * 8 + (c - '0')
+        }
+        return n
+    }
+
+    // ---- given as lines
+
+    // The diff given as its facts and hunks, in place of anything read before.
+    fn set_diff_hunks { mut doc: DiffDoc, facts: FileFacts, hunks: []InputHunk } -> ! {
+        clear_diff{ &doc }
+        doc.facts = facts
+        for h in hunks {
+            try begin_hunk{ &doc, hunk = h }
+            for l in h.lines { try add_diff_line{ &doc, line = l } }
+        }
+        try finish_diff{ &doc }
+    }
+
+    fn clear_diff { mut doc: DiffDoc } {
+        doc.facts = FileFacts{ .. }
+        list::clear{ list = &doc.raw }
+        list::clear{ list = &doc.code }
+        list::clear{ list = &doc.lines }
+        list::clear{ list = &doc.hunks }
+        list::clear{ list = &doc.file }
+        list::clear{ list = &doc.open }
+        list::clear{ list = &doc.spans }
+        list::clear{ list = &doc.words }
+        list::clear{ list = &doc.picks.picked }
+        doc.picks.count = 0
+        doc.picks.anchor = null
+        doc.has_text = false
+        doc.asked_text = false
+        doc.wants_text = false
+        doc.file_colored = 0
+        doc.added = 0
+        doc.removed = 0
+        doc.most = 0
+        doc.shape = doc.shape +% 1
+    }
+
+    fn begin_hunk { mut doc: DiffDoc, hunk: InputHunk } -> ! {
+        doc.next_old = hunk.old_start
+        doc.next_new = hunk.new_start
+        let heading = @as(u32, doc.raw.len)
+        try push_bytes{ list = &doc.raw, bytes = hunk.heading }
+        let first = @as(u32, doc.lines.len)
+        try list::push{ list = &doc.hunks, item = DiffHunk{ old_start = hunk.old_start, old_count = hunk.old_count, new_start = hunk.new_start, new_count = hunk.new_count,
+            heading, heading_end = @as(u32, doc.raw.len), first, last = first, colored = first, .. } }
+    }
+
+    // The next line of the last hunk.
+    fn add_diff_line { mut doc: DiffDoc, line: InputLine } -> ! {
+        let hunks = list::items{ list = doc.hunks }
+        if hunks.len == 0 { return }
+        let h = hunks.len - 1
+        let mut l = try make_code_line{ &doc, text = line.text }
+        l.kind = line.kind
+        l.hunk = @as(u32, h)
+        l.no_newline = line.no_newline
+        if line.kind != LineKind::added {
+            l.old = doc.next_old
+            doc.next_old = doc.next_old + 1
+        }
+        if line.kind != LineKind::removed {
+            l.new = doc.next_new
+            doc.next_new = doc.next_new + 1
+        }
+        doc.most = @max(doc.most, @max(l.old, l.new))
+        if line.kind == LineKind::added { doc.added = doc.added + 1 }
+        if line.kind == LineKind::removed { doc.removed = doc.removed + 1 }
+        try list::push{ list = &doc.lines, item = l }
+        list::items{ list = doc.hunks }[h].last = @as(u32, doc.lines.len)
+    }
+
+    // A line's bytes kept, as they are and as they are drawn.
+    fn make_code_line { mut doc: DiffDoc, text: []u8 } -> !CodeLine {
+        let mut l = CodeLine{ at = @as(u32, doc.raw.len), code = @as(u32, doc.code.len), .. }
+        try push_bytes{ list = &doc.raw, bytes = text }
+        l.end = @as(u32, doc.raw.len)
+        l.cr = text.len > 0 and text[text.len - 1] == '\r'
+        let shown = trim_return{ line = text }
+        for c in shown {
+            if c == '\t' { l.tabs = true }
+            if c >= 0x80 { l.ascii = false }
+        }
+        if l.tabs { try push_expanded{ list = &doc.code, bytes = shown } } else { try push_bytes{ list = &doc.code, bytes = shown } }
+        l.code_end = @as(u32, doc.code.len)
+        return l
+    }
+
+    fn mark_no_newline { mut doc: DiffDoc } {
+        let lines = list::items{ list = doc.lines }
+        if lines.len > 0 { lines[lines.len - 1].no_newline = true }
+    }
+
+    // Every line read: each run of removed lines paired with the run of added ones right after it, in
+    // order; the gaps shut; nothing picked.
+    fn finish_diff { mut doc: DiffDoc } -> ! {
+        let lines = list::items{ list = doc.lines }
+        let mut i: usize = 0
+        while i < lines.len {
+            if lines[i].kind != LineKind::removed {
+                i = i + 1
+                continue
+            }
+            let hunk = lines[i].hunk
+            let removed = i
+            while i < lines.len and lines[i].kind == LineKind::removed and lines[i].hunk == hunk { i = i + 1 }
+            let added = i
+            while i < lines.len and lines[i].kind == LineKind::added and lines[i].hunk == hunk { i = i + 1 }
+            for k in 0..@min(added - removed, i - added) {
+                lines[removed + k].pair = @as(u32, added + k)
+                lines[added + k].pair = @as(u32, removed + k)
+            }
+        }
+        list::clear{ list = &doc.open }
+        for _ in 0..doc.hunks.len + 1 { try list::push{ list = &doc.open, item = OpenGap{ .. } } }
+        list::clear{ list = &doc.picks.picked }
+        try list::reserve{ list = &doc.picks.picked, extra = lines.len }
+        for _ in 0..lines.len { try list::push{ list = &doc.picks.picked, item = false } }
+        doc.picks.count = 0
+        doc.picks.anchor = null
+        doc.shape = doc.shape +% 1
+    }
+
+    // ---- the whole file
+
+    // The file's whole new text, copied: the lines the hunks leave out can then be opened. False, and
+    // nothing kept, when it is not the text the diff was made of (a line the diff has on its new
+    // side is another there; a carriage return at a line's end is not looked at, as git may have
+    // taken it off).
+    fn set_new_text { mut doc: DiffDoc, text: []u8 } -> !bool {
+        if doc.has_text {
+            // The one before goes, and the colours it gave.
+            doc.raw.len = doc.file_raw
+            doc.code.len = doc.file_code
+        }
+        list::clear{ list = &doc.file }
+        doc.has_text = false
+        doc.file_raw = @as(u32, doc.raw.len)
+        doc.file_code = @as(u32, doc.code.len)
+        doc.asked_text = true
+        let mut at: usize = 0
+        while at < text.len {
+            let mut end = at
+            while end < text.len and text[end] != '\n' { end = end + 1 }
+            let mut l = try make_code_line{ &doc, text = text[at..end] }
+            l.new = @as(u32, doc.file.len + 1)
+            l.no_newline = end == text.len
+            try list::push{ list = &doc.file, item = l }
+            at = end + 1
+        }
+        let raw: []u8 = list::items{ list = doc.raw }
+        let file = list::items{ list = doc.file }
+        for l in list::items{ list = doc.lines } {
+            if l.new == 0 { continue }
+            let same = l.new <= file.len and trim_return{ line = raw[l.at..l.end] } == trim_return{ line = raw[file[l.new - 1].at..file[l.new - 1].end] }
+            if not same {
+                doc.raw.len = doc.file_raw
+                doc.code.len = doc.file_code
+                list::clear{ list = &doc.file }
+                return false
+            }
+        }
+        doc.most = @max(doc.most, @as(u32, file.len))
+        doc.has_text = true
+        // The colours again, each hunk from where the file is.
+        list::clear{ list = &doc.spans }
+        for &l in list::items{ list = doc.lines } { l.colored = false }
+        for &h in list::items{ list = doc.hunks } {
+            h.colored = h.first
+            h.started = false
+        }
+        doc.file_colored = 0
+        doc.file_state = syntax::State{ .. }
+        doc.shape = doc.shape +% 1
+        return true
+    }
+
+    fn get_line { doc: DiffDoc, line: u32 } -> CodeLine {
+        if line >= FILE_LINE { return list::items{ list = doc.file }[line - FILE_LINE] }
+        return list::items{ list = doc.lines }[line]
+    }
+
+    fn get_line_at { doc: *DiffDoc, line: u32 } -> *mut CodeLine from doc {
+        if line >= FILE_LINE { return list::at{ list = doc.file, i = @as(usize, line - FILE_LINE) } }
+        return list::at{ list = doc.lines, i = @as(usize, line) }
+    }
+
+    // A line as it is in the file, without its carriage return.
+    fn get_line_text { doc: DiffDoc, line: u32 } -> []u8 from doc {
+        let l = get_line{ doc, line }
+        return list::items{ list = doc.raw }[l.at..l.end - @as(u32, l.cr)]
+    }
+
+    fn get_hunk_heading { doc: DiffDoc, hunk: u32 } -> []u8 from doc {
+        let h = list::items{ list = doc.hunks }[hunk]
+        return list::items{ list = doc.raw }[h.heading..h.heading_end]
+    }
+
+    // ---- the lines left out
+
+    // Gap `gap` (0 to the hunks' count).
+    fn get_gap { doc: DiffDoc, gap: usize } -> DiffGap {
+        let hunks = list::items{ list = doc.hunks }
+        let mut g = DiffGap{ .. }
+        if gap > 0 {
+            let h = hunks[gap - 1]
+            // A side with no lines names the line before it.
+            let new = @as(i64, h.new_start) + @max(@as(i64, h.new_count), 1)
+            g.first = new
+            g.delta = @as(i64, h.old_start) + @max(@as(i64, h.old_count), 1) - new
+        }
+        if gap < hunks.len {
+            let h = hunks[gap]
+            g.last = if h.new_count == 0 { @as(i64, h.new_start) } else { @as(i64, h.new_start) - 1 }
+        } else {
+            g.known = doc.has_text
+            g.last = if doc.has_text { @as(i64, doc.file.len) } else { g.first - 1 }
+        }
+        if doc.has_text { g.last = @min(g.last, @as(i64, doc.file.len)) }
+        return g
+    }
+
+    // Whether lines may be hidden after the last hunk, before the file's text is known: git gives
+    // three lines after a change, fewer at the file's end.
+    fn may_go_on { doc: DiffDoc } -> bool {
+        if doc.hunks.len == 0 or doc.facts.change != FileChange::modified { return false }
+        let lines = list::items{ list = doc.lines }
+        let mut after: usize = 0
+        while after < lines.len and lines[lines.len - 1 - after].kind == LineKind::context { after = after + 1 }
+        return after >= 3 and not lines[lines.len - 1].no_newline
+    }
+
+    // How a gap opens: `down`, the next lines after the hunk above it; `up`, those before the hunk
+    // below; `all` of it.
+    enum GapOpen: u8 { down, up, all }
+    const GAP_STEP: u32 = 20
+
+    // Opens lines of gap `gap`: they show once the file's text is known.
+    fn open_gap { mut doc: DiffDoc, gap: usize, how: GapOpen } {
+        if gap >= doc.open.len { return }
+        let o = list::at{ list = doc.open, i = gap }
+        match how {
+            down => { o.top = @min(o.top, 1000000000) + GAP_STEP }
+            up => { o.bottom = @min(o.bottom, 1000000000) + GAP_STEP }
+            all => { o.top = 2000000000 }
+        }
+        doc.shape = doc.shape +% 1
+    }
+
+    // Every gap shut.
+    fn close_gaps { mut doc: DiffDoc } {
+        for &o in list::items{ list = doc.open } { o = OpenGap{ .. } }
+        doc.shape = doc.shape +% 1
+    }
+
+    // ---- colours
+
+    // The spans of `line`, made if they were not: every line before it in its hunk (or in the file)
+    // is read first.
+    fn color_line { mut doc: DiffDoc, line: u32 } {
+        if doc.lang == syntax::Lang::plain or get_line{ doc, line }.colored { return }
+        if line >= FILE_LINE {
+            color_file{ &doc, count = line - FILE_LINE + 1 }
+            return
+        }
+        let hunk = get_line{ doc, line }.hunk
+        let mut h = list::items{ list = doc.hunks }[hunk]
+        if not h.started {
+            h.started = true
+            if doc.has_text {
+                // What the file is in at the hunk's first line, taken for both sides: they are the
+                // same text up to the first change, and mostly the same after.
+                let before = if h.new_count == 0 { h.new_start } else if h.new_start > 0 { h.new_start - 1 } else { 0 }
+                if doc.file_colored <= before {
+                    color_file{ &doc, count = before }
+                    h.new_state = doc.file_state
+                } else {
+                    h.new_state = lex_file_to{ doc, count = before }
+                }
+                h.old_state = h.new_state
+            }
+        }
+        while h.colored <= line {
+            let at = h.colored
+            let l = get_line{ doc, line = at }
+            match l.kind {
+                removed => { h.old_state = color_one{ &doc, line = at, state = h.old_state } }
+                added => { h.new_state = color_one{ &doc, line = at, state = h.new_state } }
+                context => {
+                    let same = h.old_state == h.new_state
+                    h.new_state = color_one{ &doc, line = at, state = h.new_state }
+                    h.old_state = if same { h.new_state } else { syntax::lex_line{ lang = doc.lang, line = list::items{ list = doc.code }[l.code..l.code_end], state = h.old_state, put = drop_span } }
+                }
+            }
+            h.colored = at + 1
+        }
+        list::items{ list = doc.hunks }[hunk] = h
+    }
+
+    // The first `count` lines of the file coloured.
+    fn color_file { mut doc: DiffDoc, count: u32 } {
+        while doc.file_colored < count and doc.file_colored < doc.file.len {
+            doc.file_state = color_one{ &doc, line = FILE_LINE + doc.file_colored, state = doc.file_state }
+            doc.file_colored = doc.file_colored + 1
+        }
+    }
+
+    // The state after the file's first `count` lines, which are coloured already.
+    fn lex_file_to { doc: DiffDoc, count: u32 } -> syntax::State {
+        let mut state = syntax::State{ .. }
+        for l in list::items{ list = doc.file }[..count] { state = syntax::lex_line{ lang = doc.lang, line = list::items{ list = doc.code }[l.code..l.code_end], state, put = drop_span } }
+        return state
+    }
+
+    fn color_one { mut doc: DiffDoc, line: u32, state: syntax::State } -> syntax::State {
+        let l = get_line_at{ doc = &doc, line }
+        l.spans = @as(u32, doc.spans.len)
+        let next = syntax::lex_line{ lang = doc.lang, line = list::items{ list = doc.code }[l.code..l.code_end], state, put = add_span{ spans = &doc.spans, base = l.code, _ } }
+        l.spans_end = @as(u32, doc.spans.len)
+        l.colored = true
+        return next
+    }
+
+    fn drop_span { span: syntax::Span } {}
+
+    // A span of a line that starts at byte `base` of the drawn text (none where memory ran out: its
+    // bytes are the text's colour).
+    fn add_span { mut spans: list::List(ui::CodeSpan, heap::Heap), base: u32, span: syntax::Span } {
+        list::push{ list = &spans, item = ui::CodeSpan{ start = base + span.start, end = base + span.end, role = ui_code::to_code_role{ kind = span.kind } } } iferr {}
+    }
+
+    // ---- a line's bytes, as they are and as they are drawn
+
+    // Byte `at` of a line's own text as a byte of its drawn one.
+    fn to_code_byte { doc: DiffDoc, l: CodeLine, at: u32 } -> u32 {
+        if not l.tabs { return at }
+        let raw = list::items{ list = doc.raw }[l.at..l.end]
+        let mut out: u32 = 0
+        let mut column: usize = 0
+        for i in 0..@min(@as(usize, at), raw.len) { step_column{ c = raw[i], &out, &column } }
+        return out
+    }
+
+    // Byte `at` of a line's drawn text as a byte of its own: inside a tab's spaces, the tab's nearer
+    // side.
+    fn to_raw_byte { doc: DiffDoc, l: CodeLine, at: u32 } -> u32 {
+        if not l.tabs { return at }
+        let raw = list::items{ list = doc.raw }[l.at..l.end - @as(u32, l.cr)]
+        let mut out: u32 = 0
+        let mut column: usize = 0
+        for c at i in raw {
+            let before = out
+            step_column{ c, &out, &column }
+            if out > at { return @as(u32, i) + @as(u32, c == '\t' and (at - before) * 2 >= out - before) }
+        }
+        return @as(u32, raw.len)
+    }
+
+    fn step_column { c: u8, mut out: u32, mut column: usize } {
+        let n = if c == '\t' { TAB_STOP - column % TAB_STOP } else { 1 }
+        out = out + @as(u32, n)
+        if c == '\t' or (c & 0xC0) != 0x80 { column = column + n }
+    }
+
+    fn push_expanded { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ &list, extra = bytes.len }
+        let mut column: usize = 0
+        for c in bytes {
+            if c == '\t' {
+                let n = TAB_STOP - column % TAB_STOP
+                for _ in 0..n { try list::push{ &list, item = ' ' } }
+                column = column + n
+                continue
+            }
+            try list::push{ &list, item = c }
+            if (c & 0xC0) != 0x80 { column = column + 1 }
+        }
+    }
+
+    fn push_bytes { mut list: list::List(u8, heap::Heap), bytes: []u8 } -> ! {
+        try list::reserve{ &list, extra = bytes.len }
+        slice::copy(u8){ dst = list.items[list.len..list.len + bytes.len], src = bytes }
+        list.len = list.len + bytes.len
+    }
+
+    fn starts_with { s: []u8, with: []u8 } -> bool { return s.len >= with.len and s[..with.len] == with }
+
+    fn trim_return { line: []u8 } -> []u8 { return if line.len > 0 and line[line.len - 1] == '\r' { line[..line.len - 1] } else { line } }
+}

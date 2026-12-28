@@ -1,0 +1,359 @@
+// The patch of what is picked (patch.ctx), given to git: one small repository in a temporary folder,
+// a file a case, each case's lines picked from git's own diff of it, all the patches applied to the
+// index at once, forward onto the old files and in reverse onto the new ones, and what the index
+// then holds read back byte for byte.
+//
+//  - By hand: a removed or an added line alone, a pair, a whole hunk of two, CRLF, no line feed at
+//    either side's end with every way of picking around it, a new file and a deleted one whole and in
+//    part, names with a space and past ASCII.
+//  - Made up: files of random lines, random lines of each diff picked. Putting those lines into the
+//    old file must give what taking the others out of the new one gives, and what putting them in by
+//    hand gives (put_in).
+//
+// The tests skip where there is no git. They read none of the user's settings.
+
+use std::{Clock, Fs, Mem, Proc, Test, clock, fs, heap, list, proc, test, utf8}
+
+namespace diffview_tests {
+    // A file: its text before and after (null: not there), which of its changed lines are picked, in
+    // the diff's order (null: hunk `hunk` whole), and the index's text after each way; null: gone.
+    struct PatchCase { path: []u8, old: ?[]u8, new: ?[]u8, picks: ?[]usize = null, hunk: u32 = 0, forward: ?[]u8 = null, back: ?[]u8 = null }
+
+    struct GitDir { root: []u8, dir: []u8, env: [4][]u8 }
+
+    fn join_text { heap: *mut heap::Heap, parts: [][]u8 } -> ![]u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        for p in parts { try diffview::push_bytes{ list = &out, bytes = p } }
+        return try list::take{ list = &out }
+    }
+
+    fn is_on_windows { mut proc: Proc } -> bool { return proc::os{ &proc } is windows }
+
+    // An empty repository in a folder of its own; null where there is no git.
+    fn make_git_dir { mut proc: Proc, mut fs: Fs, mut clock: Clock, heap: *mut heap::Heap, name: []u8 } -> !?GitDir {
+        let temp: []u8 = proc::env{ &proc, name = if is_on_windows{ &proc } { "TEMP" } else { "TMPDIR" } } ifnull "/tmp"
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/diffview_{}_{:x}", temp, name, clock::read_monotonic{ &clock }) }
+        let root = utf8::view{ b }.bytes
+        let dir = try join_text{ heap, parts = [root, "/repo"] }
+        try fs::make_dir{ &fs, path = root }
+        try fs::make_dir{ &fs, path = dir }
+        let settings = try join_text{ heap, parts = [root, "/settings"] }
+        _ = try fs::write_all{ &fs, path = settings, bytes = "[user]\nname = Test\nemail = test@example.com\n[core]\nautocrlf = false\nsafecrlf = false\n" }
+        let git = GitDir{ root, dir, env = ["GIT_CONFIG_NOSYSTEM=1", try join_text{ heap, parts = ["GIT_CONFIG_GLOBAL=", settings] }, "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z"] }
+        _ = run_git{ &proc, heap, git, args = ["init", "-q", "-b", "main"] } iferr {
+            remove_all{ &fs, heap, dir = root }
+            return null
+        }
+        return git
+    }
+
+    error git_failed{ code: i32 }
+
+    // git with `args` in the repository: what it wrote. Its errors go to the test's own output.
+    fn run_git { mut proc: Proc, heap: *mut heap::Heap, git: GitDir, args: [][]u8 } -> ![]u8 {
+        let mut argv = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &argv }
+        try list::push{ list = &argv, item = "git" }
+        for a in args { try list::push{ list = &argv, item = a } }
+        let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options = proc::Options{ env = git.env[..], dir = git.dir, stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, .. } }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        if let pipe = child.stdout {
+            let mut chunk: [16384]u8
+            while true {
+                let n = try proc::read{ &proc, pipe, into = chunk[..] }
+                if n == 0 { break }
+                try diffview::push_bytes{ list = &out, bytes = chunk[..n] }
+            }
+        }
+        let code = try proc::wait{ &proc, &child }
+        if code != 0 { return git_failed{ code } }
+        return try list::take{ list = &out }
+    }
+
+    fn remove_all { mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } {
+        let names = fs::list{ &fs, heap, realloc = heap::alloc, path = dir } iferr { return }
+        for n in names {
+            let path = join_text{ heap, parts = [dir, "/", n] } iferr { return }
+            let kind = fs::get_kind{ &fs, path } iferr { continue }
+            if kind == fs::Kind::directory { remove_all{ &fs, heap, dir = path } } else { fs::remove{ &fs, path } iferr {} }
+        }
+        fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    fn put_file { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8, text: ?[]u8 } -> ! {
+        let path = try join_text{ heap, parts = [dir, "/", name] }
+        if let t = text {
+            // Its folder.
+            let mut k = path.len
+            while path[k - 1] != '/' { k = k - 1 }
+            fs::make_dir{ &fs, path = path[..k - 1] } iferr {}
+            _ = try fs::write_all{ &fs, path, bytes = t }
+        } else {
+            fs::remove{ &fs, path } iferr {}
+        }
+    }
+
+    fn get_file { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8 } -> ?[]u8 {
+        let path = join_text{ heap, parts = [dir, "/", name] } iferr { return null }
+        let b = fs::read_all{ &fs, heap, realloc = heap::alloc, path } iferr { return null }
+        return b
+    }
+
+    // `NN/PATH`: a case's own file.
+    fn name_case { heap: *mut heap::Heap, at: usize, path: []u8 } -> ![]u8 {
+        let digits = ['0' + @as(u8, at / 100), '0' + @as(u8, at / 10 % 10), '0' + @as(u8, at % 10)]
+        return try join_text{ heap, parts = [digits[..], "/", path] }
+    }
+
+    // What each case's file is in the index after its picks went forward and back (null: not there).
+    // `made`: the old text with the picks put in by hand, where lines were picked.
+    struct Applied { forward: []mut ?[]u8, back: []mut ?[]u8, made: []mut ?[]u8 }
+
+    // The old text with the picked lines of `doc` in it, worked out with no patch: the old lines between
+    // the hunks, of each hunk the lines both sides have, the picked added ones and the removed ones not
+    // picked. Every line has a line feed but the last, where that one had none.
+    fn put_in { heap: *mut heap::Heap, doc: diffview::DiffDoc, old: []u8 } -> ![]u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        let mut bare = false
+        let mut at: usize = 0
+        let mut number: u32 = 1
+        for i in 0..doc.lines.len + 1 {
+            // The old lines before this one that no hunk has: up to its number, or to the end.
+            let l = if i < doc.lines.len { diffview::get_line{ doc, line = @as(u32, i) } } else { diffview::CodeLine{ .. } }
+            let h = if i < doc.lines.len { list::items{ list = doc.hunks }[l.hunk] } else { diffview::DiffHunk{ old_start = 0, old_count = 0, new_start = 0, new_count = 0, .. } }
+            let stop = if i == doc.lines.len { diffview::NO_LINE } else if i > h.first { number } else if h.old_count == 0 { h.old_start + 1 } else { h.old_start }
+            while number < stop and at < old.len {
+                let mut end = at
+                while end < old.len and old[end] != '\n' { end = end + 1 }
+                try diffview::push_bytes{ list = &out, bytes = old[at..end] }
+                try list::push{ list = &out, item = '\n' }
+                bare = end == old.len
+                at = end + 1
+                number = number + 1
+            }
+            if i == doc.lines.len { break }
+            if l.kind != diffview::LineKind::added {
+                at = at + @as(usize, l.end - l.at) + 1
+                number = number + 1
+            }
+            if l.kind != diffview::LineKind::context and diffview::is_line_picked{ doc, line = @as(u32, i) } != (l.kind == diffview::LineKind::added) { continue }
+            try diffview::push_bytes{ list = &out, bytes = list::items{ list = doc.raw }[l.at..l.end] }
+            try list::push{ list = &out, item = '\n' }
+            bare = l.no_newline
+        }
+        if bare { out.len = out.len - 1 }
+        return list::items{ list = out }
+    }
+
+    // `other`: going back takes the lines that are not picked.
+    fn apply_cases { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, git: GitDir, cases: []PatchCase, other: bool } -> !Applied {
+        let mut forward = list::new(?[]u8){ realloc = heap::alloc, heap }
+        let mut back = list::new(?[]u8){ realloc = heap::alloc, heap }
+        let mut made = list::new(?[]u8){ realloc = heap::alloc, heap }
+        for c at i in cases { try put_file{ &fs, heap, dir = git.dir, name = try name_case{ heap, at = i, path = c.path }, text = c.old } }
+        // A commit with nothing in it but this has no tree to go back to.
+        try put_file{ &fs, heap, dir = git.dir, name = "zzz", text = "kept\n" }
+        _ = try run_git{ &proc, heap, git, args = ["add", "-A"] }
+        _ = try run_git{ &proc, heap, git, args = ["commit", "-q", "-m", "before"] }
+        for c at i in cases { try put_file{ &fs, heap, dir = git.dir, name = try name_case{ heap, at = i, path = c.path }, text = c.new } }
+        _ = try run_git{ &proc, heap, git, args = ["add", "-A"] }
+        let text = try run_git{ &proc, heap, git, args = ["diff", "--cached", "--no-renames"] }
+
+        let mut there = list::new(u8){ realloc = heap::alloc, heap }
+        let mut home = list::new(u8){ realloc = heap::alloc, heap }
+        let mut at: usize = 0
+        for c at i in cases {
+            // This file's part of the diff: git gives them in the names' order, as the cases are.
+            let mut end = at + 1
+            while end < text.len and not (text[end - 1] == '\n' and diffview::starts_with{ s = text[end..], with = "diff --git " }) { end = end + 1 }
+            let mut doc = diffview::make_diff_doc{ heap, path = "", old_path = "" }
+            defer diffview::free_diff_doc{ &doc }
+            try diffview::read_diff_text{ &doc, text = text[at..end] }
+            at = end
+            let path: []u8 = list::items{ list = doc.path }
+            @require(&t, path == try name_case{ heap, at = i, path = c.path })
+            let mut pick = diffview::DiffPick::hunk{ hunk = c.hunk }
+            if let picks = c.picks {
+                pick = diffview::DiffPick::lines
+                pick_changed{ &doc, picks, others = false }
+            }
+            let one = try diffview::make_patch{ doc, pick, reverse = false, heap }
+            try diffview::push_bytes{ list = &there, bytes = list::items{ list = one } }
+            try list::push{ list = &made, item = if c.picks != null { try put_in{ heap, doc, old = c.old ifnull "" } } else { null } }
+            if other { pick_changed{ &doc, picks = c.picks ifnull [], others = true } }
+            // Every line picked: none of the others to take out.
+            let two = diffview::make_patch{ doc, pick, reverse = true, heap } iferr { continue }
+            try diffview::push_bytes{ list = &home, bytes = list::items{ list = two } }
+        }
+        try put_file{ &fs, heap, dir = git.root, name = "forward.patch", text = list::items{ list = there } }
+        try put_file{ &fs, heap, dir = git.root, name = "back.patch", text = list::items{ list = home } }
+        // The index is the new files now.
+        _ = try run_git{ &proc, heap, git, args = ["apply", "--cached", "--check", "--reverse", "--whitespace=nowarn", "../back.patch"] }
+        _ = try run_git{ &proc, heap, git, args = ["apply", "--cached", "--reverse", "--whitespace=nowarn", "../back.patch"] }
+        _ = try run_git{ &proc, heap, git, args = ["checkout-index", "-a", "--prefix=../back/"] }
+        _ = try run_git{ &proc, heap, git, args = ["read-tree", "HEAD"] }
+        _ = try run_git{ &proc, heap, git, args = ["apply", "--cached", "--check", "--whitespace=nowarn", "../forward.patch"] }
+        _ = try run_git{ &proc, heap, git, args = ["apply", "--cached", "--whitespace=nowarn", "../forward.patch"] }
+        _ = try run_git{ &proc, heap, git, args = ["checkout-index", "-a", "--prefix=../forward/"] }
+        for c at i in cases {
+            let name = try name_case{ heap, at = i, path = c.path }
+            try list::push{ list = &forward, item = get_file{ &fs, heap, dir = try join_text{ heap, parts = [git.root, "/forward"] }, name } }
+            try list::push{ list = &back, item = get_file{ &fs, heap, dir = try join_text{ heap, parts = [git.root, "/back"] }, name } }
+        }
+        return Applied{ forward = list::items{ list = forward }, back = list::items{ list = back }, made = list::items{ list = made } }
+    }
+
+    // Picks the changed lines whose places among the changed ones are in `picks`, or the `others`.
+    fn pick_changed { mut doc: diffview::DiffDoc, picks: []usize, others: bool } {
+        diffview::clear_picks{ &doc }
+        let mut n: usize = 0
+        for l at i in list::items{ list = doc.lines } {
+            if l.kind == diffview::LineKind::context { continue }
+            let mut picked = others
+            for p in picks { if p == n { picked = not others } }
+            diffview::pick_line{ &doc, line = @as(u32, i), picked }
+            n = n + 1
+        }
+    }
+
+    const PLAIN_OLD: []u8 = "a\nb\nc\nd\n"
+    const PLAIN_NEW: []u8 = "a\nB\nc\nD\ne\n"          // -b +B -d +D +e
+    const BARE_OLD: []u8 = "a\nb"
+    const BARE_NEW: []u8 = "a\nB\nc"                    // -b +B +c, no line feed after b nor c
+
+    #test
+    fn what_is_picked_applies_forward_and_in_reverse { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let git = try make_git_dir{ &proc, &fs, &clock, heap = &h, name = "picked" } ifnull {
+            test::skip{ &t, why = "no git" }
+            return
+        }
+        defer remove_all{ &fs, heap = &h, dir = git.root }
+        let far_old: []u8 = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n"
+        let far_new: []u8 = "1\ntwo\nand\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\nfifteen\n16\n"
+        let cases = [
+            PatchCase{ path = "plain.txt", old = PLAIN_OLD, new = PLAIN_NEW, picks = [0, 1], forward = "a\nB\nc\nd\n", back = "a\nb\nc\nD\ne\n", .. },
+            PatchCase{ path = "added.txt", old = PLAIN_OLD, new = PLAIN_NEW, picks = [1], forward = "a\nb\nB\nc\nd\n", back = "a\nc\nD\ne\n", .. },
+            PatchCase{ path = "removed.txt", old = PLAIN_OLD, new = PLAIN_NEW, picks = [0], forward = "a\nc\nd\n", back = "a\nb\nB\nc\nD\ne\n", .. },
+            PatchCase{ path = "first hunk.txt", old = far_old, new = far_new, hunk = 0, forward = "1\ntwo\nand\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n", back = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\nfifteen\n16\n", .. },
+            PatchCase{ path = "second hunk.txt", old = far_old, new = far_new, hunk = 1, forward = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\nfifteen\n16\n", back = "1\ntwo\nand\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n", .. },
+            // One line of each hunk: the second's numbers move by the first's.
+            PatchCase{ path = "both.txt", old = far_old, new = far_new, picks = [2, 4], forward = "1\n2\nand\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\nfifteen\n16\n", back = "1\ntwo\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n16\n", .. },
+            PatchCase{ path = "crlf.txt", old = "a\r\nb\r\nc\r\n", new = "a\r\nB\r\nC\r\nc\r\n", picks = [0, 2], forward = "a\r\nC\r\nc\r\n", back = "a\r\nb\r\nB\r\nc\r\n", .. },
+            // Line endings changed: a line's return is its own.
+            PatchCase{ path = "ends.txt", old = "a\r\nb\r\n", new = "a\nb\n", picks = [0, 2], forward = "b\r\na\n", back = "a\r\nb\n", .. },
+            // The end of the file, without a line feed on either side.
+            PatchCase{ path = "bare 1.txt", old = BARE_OLD, new = BARE_NEW, picks = [2], forward = "a\nb\nc", back = "a\nB\n", .. },
+            PatchCase{ path = "bare 2.txt", old = BARE_OLD, new = BARE_NEW, picks = [0], forward = "a\n", back = "a\nb\nB\nc", .. },
+            PatchCase{ path = "bare 3.txt", old = BARE_OLD, new = BARE_NEW, picks = [1], forward = "a\nb\nB\n", back = "a\nc", .. },
+            PatchCase{ path = "bare 4.txt", old = BARE_OLD, new = BARE_NEW, hunk = 0, forward = BARE_NEW, back = BARE_OLD, .. },
+            PatchCase{ path = "bare 5.txt", old = "a\nb", new = "a\nb\n", picks = [0], forward = "a\n", back = "a\nb\nb\n", .. },
+            PatchCase{ path = "bare 6.txt", old = "a\nb\n", new = "a\nb", picks = [1], forward = "a\nb\nb", back = "a\n", .. },
+            // A file made, and one deleted.
+            PatchCase{ path = "new.txt", old = null, new = "one\ntwo\nthree", hunk = 0, forward = "one\ntwo\nthree", back = null, .. },
+            PatchCase{ path = "new part.txt", old = null, new = "one\ntwo\nthree", picks = [0, 2], forward = "one\nthree", back = "two\n", .. },
+            PatchCase{ path = "new start.txt", old = null, new = "one\ntwo\nthree", picks = [0], forward = "one\n", back = "two\nthree", .. },
+            PatchCase{ path = "gone.txt", old = "x\ny\nz\n", new = null, hunk = 0, forward = null, back = "x\ny\nz\n", .. },
+            PatchCase{ path = "gone part.txt", old = "x\ny\nz", new = null, picks = [0, 1], forward = "z", back = "x\ny\n", .. },
+            PatchCase{ path = "emptied.txt", old = "x\n", new = "", hunk = 0, forward = "", back = "x\n", .. },
+            PatchCase{ path = "filled.txt", old = "", new = "x\ny\n", picks = [1], forward = "y\n", back = "x\n", .. },
+            // Names.
+            PatchCase{ path = "a name with spaces.txt", old = PLAIN_OLD, new = PLAIN_NEW, hunk = 0, forward = PLAIN_NEW, back = PLAIN_OLD, .. },
+            PatchCase{ path = "naïve 文字.txt", old = PLAIN_OLD, new = PLAIN_NEW, picks = [4], forward = "a\nb\nc\nd\ne\n", back = "a\nB\nc\nD\n", .. },
+            PatchCase{ path = "新.txt", old = null, new = "x\n", hunk = 0, forward = "x\n", back = null, .. },
+        ]
+        let got = try apply_cases{ &t, &proc, &fs, heap = &h, git, cases = cases[..], other = false }
+        for c at i in cases {
+            // The case's file, forward then back.
+            if got.forward[i] != c.forward or got.back[i] != c.back { @expect(&t, c.path == "applied as it should be") }
+            @expect(&t, got.forward[i] == c.forward)
+            @expect(&t, got.back[i] == c.back)
+        }
+    }
+
+    #test
+    fn lines_put_in_give_what_the_others_taken_out_give { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let git = try make_git_dir{ &proc, &fs, &clock, heap = &h, name = "random" } ifnull {
+            test::skip{ &t, why = "no git" }
+            return
+        }
+        defer remove_all{ &fs, heap = &h, dir = git.root }
+        let mut seed: u32 = 20261228
+        let mut cases = list::new(PatchCase){ realloc = heap::alloc, heap = &h }
+        for _ in 0..150 {
+            // A file of up to 40 lines, and the same with some lines dropped, changed and put in.
+            let mut old = list::new(u8){ realloc = heap::alloc, heap = &h }
+            let mut new = list::new(u8){ realloc = heap::alloc, heap = &h }
+            for _ in 0..1 + roll{ &seed, below = 40 } {
+                let line = ['a' + @as(u8, roll{ &seed, below = 6 }), '\n']
+                let what = roll{ &seed, below = 10 }
+                try diffview::push_bytes{ list = &old, bytes = line[..] }
+                if what == 0 { continue }
+                if what == 1 { try diffview::push_bytes{ list = &new, bytes = "changed\n" } } else { try diffview::push_bytes{ list = &new, bytes = line[..] } }
+                if what == 2 { try diffview::push_bytes{ list = &new, bytes = "put in\n" } }
+            }
+            try diffview::push_bytes{ list = &new, bytes = "tail\n" }
+            // Half of them end without a line feed.
+            if roll{ &seed, below = 2 } == 0 { old.len = old.len - 1 }
+            if roll{ &seed, below = 2 } == 0 { new.len = new.len - 1 }
+            // Some of the lines.
+            let mut picks = list::new(usize){ realloc = heap::alloc, heap = &h }
+            try list::push{ list = &picks, item = 0 }
+            for k in 1..90 { if roll{ &seed, below = 2 } == 0 { try list::push{ list = &picks, item = k } } }
+            try list::push{ list = &cases, item = PatchCase{ path = "file", old = list::items{ list = old }, new = list::items{ list = new }, picks = list::items{ list = picks }, .. } }
+        }
+        let got = try apply_cases{ &t, &proc, &fs, heap = &h, git, cases = list::items{ list = cases }, other = true }
+        let mut wrong: u32 = 0
+        for i in 0..cases.len { if got.forward[i] != got.back[i] or got.forward[i] == null or got.forward[i] != got.made[i] { wrong = wrong + 1 } }
+        @expect(&t, wrong == 0)
+    }
+
+    fn roll { mut seed: u32, below: u32 } -> u32 {
+        seed = seed *% 1664525 +% 1013904223
+        return (seed >> 16) % below
+    }
+
+    // The text itself, without git: the header's names, and the numbers of a part of a hunk.
+    #test
+    fn a_patch_is_written_as_git_writes_one { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = diffview::make_diff_doc{ heap = &h, path = "dir/na\"me\t\\é.txt", old_path = "" }
+        try diffview::read_diff_text{ &doc, text = "@@ -10,3 +10,4 @@ fn main() {\n a\n-b\n+c\n+d\n e\n" }
+        diffview::pick_line{ &doc, line = 2, picked = true }
+        let one = try diffview::make_patch{ doc, pick = diffview::DiffPick::lines, reverse = false, heap = &h }
+        let text: []u8 = list::items{ list = one }
+        @expect(&t, text == "diff --git \"a/dir/na\\\"me\\t\\\\\\303\\251.txt\" \"b/dir/na\\\"me\\t\\\\\\303\\251.txt\"\n--- \"a/dir/na\\\"me\\t\\\\\\303\\251.txt\"\n+++ \"b/dir/na\\\"me\\t\\\\\\303\\251.txt\"\n@@ -10,3 +10,4 @@ fn main() {\n a\n b\n+c\n e\n")
+        let two = try diffview::make_patch{ doc, pick = diffview::DiffPick::lines, reverse = true, heap = &h }
+        let back: []u8 = list::items{ list = two }
+        @expect(&t, ends_with{ s = back, with = "@@ -10,3 +10,4 @@ fn main() {\n a\n+c\n d\n e\n" })
+        // A file made, in part and whole, with the mode it was made with.
+        let mut made = diffview::make_diff_doc{ heap = &h, path = "a b.sh", old_path = "" }
+        try diffview::read_diff_text{ doc = &made, text = "new file mode 100755\n--- /dev/null\n+++ b/a b.sh\t\n@@ -0,0 +1,2 @@\n+x\n+y\n" }
+        diffview::pick_line{ doc = &made, line = 1, picked = true }
+        let part = try diffview::make_patch{ doc = made, pick = diffview::DiffPick::lines, reverse = false, heap = &h }
+        @expect(&t, get_bytes{ list = part } == "diff --git a/a b.sh b/a b.sh\nnew file mode 100755\n--- /dev/null\n+++ b/a b.sh\t\n@@ -0,0 +1,1 @@\n+y\n")
+        // Taken back in part it is a change of the file.
+        let taken = try diffview::make_patch{ doc = made, pick = diffview::DiffPick::lines, reverse = true, heap = &h }
+        @expect(&t, get_bytes{ list = taken } == "diff --git a/a b.sh b/a b.sh\n--- a/a b.sh\t\n+++ b/a b.sh\t\n@@ -1,1 +1,2 @@\n x\n+y\n")
+        diffview::free_diff_doc{ doc = &made }
+        // A renamed file's lines go where they are applied: the index's name forward, the new one back.
+        let mut moved = diffview::make_diff_doc{ heap = &h, path = "new.c", old_path = "old.c" }
+        try diffview::read_diff_text{ doc = &moved, text = "@@ -1 +1 @@\n-x\n+y\n" }
+        let to = try diffview::make_patch{ doc = moved, pick = diffview::DiffPick::hunk{ hunk = 0 }, reverse = false, heap = &h }
+        let from = try diffview::make_patch{ doc = moved, pick = diffview::DiffPick::hunk{ hunk = 0 }, reverse = true, heap = &h }
+        @expect(&t, get_bytes{ list = to } == "diff --git a/old.c b/old.c\n--- a/old.c\n+++ b/old.c\n@@ -1,1 +1,1 @@\n-x\n+y\n")
+        @expect(&t, get_bytes{ list = from } == "diff --git a/new.c b/new.c\n--- a/new.c\n+++ b/new.c\n@@ -1,1 +1,1 @@\n-x\n+y\n")
+        diffview::free_diff_doc{ doc = &moved }
+        // Nothing picked, a context line picked, and a binary file: no patch.
+        diffview::clear_picks{ &doc }
+        diffview::pick_line{ &doc, line = 0, picked = true }
+        @expect(&t, diffview::make_patch{ doc, pick = diffview::DiffPick::lines, reverse = false, heap = &h } is diffview::nothing_picked)
+        doc.facts.binary = true
+        @expect(&t, diffview::make_patch{ doc, pick = diffview::DiffPick::hunk{ hunk = 0 }, reverse = false, heap = &h } is diffview::not_text)
+        diffview::free_diff_doc{ &doc }
+    }
+
+    fn ends_with { s: []u8, with: []u8 } -> bool { return s.len >= with.len and s[s.len - with.len..] == with }
+}

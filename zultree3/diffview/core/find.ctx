@@ -1,0 +1,101 @@
+// Finding words in a diff: every place in the lines shown, in the order they are read, letters'
+// case left out (ASCII's). They are found once, when what is looked for or the rows change.
+// Side by side, a line both sides have counts once, on the new side.
+
+use std::{heap, list}
+
+namespace diffview {
+    const FIND_MOST: usize = 256
+
+    // A place found: its row, side, line, and bytes of the line as drawn.
+    struct DiffMatch { row: u32, side: u32, line: u32, at: u32, end: u32 }
+
+    // What is looked for (`text`, `len` bytes of it, the bar's field), whether the bar is open and is
+    // to take the focus, the places found and for which text and rows, and the one shown (`now`).
+    struct DiffFind {
+        open: bool = false, take_focus: bool = false, text: [FIND_MOST]u8 = [0; FIND_MOST], len: usize = 0,
+        found: list::List(DiffMatch, heap::Heap), now: ?u32 = null, for_text: u64 = 0, for_rows: u32 = 0,
+    }
+
+    fn make_diff_find { heap: *mut heap::Heap } -> DiffFind { return DiffFind{ found = list::new(DiffMatch){ realloc = heap::alloc, heap }, .. } }
+
+    fn free_diff_find { mut find: DiffFind } { list::free{ list = &find.found } }
+
+    // Opens the find bar, the focus in its field.
+    fn open_find { mut doc: DiffDoc } {
+        doc.find.open = true
+        doc.find.take_focus = true
+    }
+
+    fn close_find { mut doc: DiffDoc } {
+        doc.find.open = false
+        doc.find.now = null
+        list::clear{ list = &doc.find.found }
+        doc.find.for_text = 0
+    }
+
+    // The places found made again if the text or the rows changed: whether they were.
+    fn refresh_find { mut doc: DiffDoc } -> bool {
+        let text = doc.find.text[..doc.find.len]
+        let key = @hash(text) | 1
+        if doc.find.for_text == key and doc.find.for_rows == doc.view.made { return false }
+        doc.find.for_text = key
+        doc.find.for_rows = doc.view.made
+        list::clear{ list = &doc.find.found }
+        doc.find.now = null
+        if text.len == 0 { return true }
+        let code: []u8 = list::items{ list = doc.code }
+        let first = to_lower{ c = text[0] }
+        for r at row in list::items{ list = doc.view.rows } {
+            if r.kind != RowKind::line { continue }
+            for side in 0..2 {
+                let line = get_row_line{ row = r, side }
+                if line == NO_LINE or (side == 0 and r.right == line) { continue }
+                let l = get_line{ doc, line }
+                let s = code[l.code..l.code_end]
+                let mut i: usize = 0
+                while i + text.len <= s.len {
+                    if to_lower{ c = s[i] } != first or not is_same_word{ a = s[i..i + text.len], b = text } {
+                        i = i + 1
+                        continue
+                    }
+                    list::push{ list = &doc.find.found, item = DiffMatch{ row = @as(u32, row), side = @as(u32, side), line, at = @as(u32, i), end = @as(u32, i + text.len) } } iferr { return true }
+                    i = i + text.len
+                }
+            }
+        }
+        return true
+    }
+
+    fn is_same_word { a: []u8, b: []u8 } -> bool {
+        for c at i in a { if to_lower{ c } != to_lower{ c = b[i] } { return false } }
+        return true
+    }
+
+    // The place after the one shown (`step` 1) or before it (-1), round the ends; with none shown,
+    // the first at or after row `from`.
+    fn step_find { mut doc: DiffDoc, step: i32, from: u32 } {
+        let n = @as(i64, doc.find.found.len)
+        if n == 0 {
+            doc.find.now = null
+            return
+        }
+        if let now = doc.find.now {
+            doc.find.now = @as(u32, (@as(i64, now) + @as(i64, step) + n) % n)
+        } else {
+            doc.find.now = find_match_from{ doc, row = from } ifnull 0
+        }
+    }
+
+    // The first place found at or after row `row`.
+    fn find_match_from { doc: DiffDoc, row: u32 } -> ?u32 {
+        let found = list::items{ list = doc.find.found }
+        let mut lo: usize = 0
+        let mut hi = found.len
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if found[mid].row < row { lo = mid + 1 } else { hi = mid }
+        }
+        return if lo < found.len { @as(u32, lo) } else { null }
+    }
+}

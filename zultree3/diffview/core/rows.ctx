@@ -1,0 +1,214 @@
+// A diff's lines as rows: what the view shows from top to bottom, one column or side by side, the
+// hidden lines that are open among them; which lines are picked; and moving from change to change.
+// No window: view.ctx measures the rows and draws them.
+//
+// In one column a row is a line. Side by side a row has the old side's line on its left and the new
+// one's on its right: a line both have on both, a removed line beside the added one it is paired
+// with, and nothing beside one that has none.
+//
+// Between hunks is a header row (git's @@ line, how many lines are hidden there, and what opens
+// them), gone once every line there is open; before the first hunk it stays, as its hunk's name,
+// where nothing was hidden.
+//
+// Each side has its text (`plain`): its shown lines as they are in the file, a line feed between
+// two, without signs, numbers or headers. It is what the selection is of, and what a copy gives.
+
+use std::{heap, list}
+
+namespace diffview {
+    enum RowKind: u8 { line, header }
+
+    // A row: a line, `left` in one column, `left` and `right` side by side (NO_LINE: none there), or
+    // a hunk's header (`gap`: which, the hunks' count for the lines after the last). `texts`: where
+    // its lines start in each side's text. Once measured: its top in pixels, how many lines of text
+    // high it is, and the breaks of each side's line (places in DiffView.breaks, `breaks_n` of them).
+    struct ViewRow {
+        kind: RowKind = RowKind::line, left: u32 = NO_LINE, right: u32 = NO_LINE, hunk: u32 = NO_LINE, gap: u32 = 0,
+        texts: [2]u32 = [0, 0], y: i32 = 0, high: u32 = 1, breaks: [2]u32 = [0, 0], breaks_n: [2]u32 = [0, 0],
+    }
+
+    // How a diff is laid out: side by side, long lines wrapped, and every hidden line shown.
+    struct DiffShape { split: bool = false, wrap: bool = false, whole: bool = false }
+
+    // The rows of a hunk: its lines', first to last (not counting the last).
+    struct RowRange { first: u32 = 0, last: u32 = 0 }
+
+    fn get_row_line { row: ViewRow, side: usize } -> u32 { return if side == 0 { row.left } else { row.right } }
+
+    // The rows of `doc` shown as `shape`, made afresh.
+    fn make_rows { mut doc: DiffDoc, shape: DiffShape } -> ! {
+        list::clear{ list = &doc.view.rows }
+        list::clear{ list = &doc.view.hunks }
+        list::clear{ list = &doc.view.plain[0] }
+        list::clear{ list = &doc.view.plain[1] }
+        doc.view.started = [false, false]
+        doc.picks.anchor = null
+        let hunk_count = doc.hunks.len
+        for g in 0..hunk_count + 1 {
+            if g >= doc.open.len { break }
+            let gap = get_gap{ doc, gap = g }
+            let hidden = @max(gap.last - gap.first + 1, 0)
+            let o = list::items{ list = doc.open }[g]
+            let mut top: i64 = 0
+            let mut bottom: i64 = 0
+            if doc.has_text {
+                top = if shape.whole { hidden } else { @min(@as(i64, o.top), hidden) }
+                bottom = @min(@as(i64, o.bottom), hidden - top)
+            }
+            for n in gap.first..gap.first + top { try push_file_row{ &doc, shape, number = n, delta = gap.delta } }
+            let left = hidden - top - bottom
+            let named = g < hunk_count and hidden == 0 and not (shape.whole and doc.has_text)
+            let after = g == hunk_count and not doc.has_text and may_go_on{ doc }
+            if left > 0 or named or after {
+                try push_row{ &doc, row = ViewRow{ kind = RowKind::header, gap = @as(u32, g), hunk = if g < hunk_count { @as(u32, g) } else { NO_LINE }, .. } }
+            }
+            for n in gap.last + 1 - bottom..gap.last + 1 { try push_file_row{ &doc, shape, number = n, delta = gap.delta } }
+            if g == hunk_count { break }
+            let first = @as(u32, doc.view.rows.len)
+            try push_hunk_rows{ &doc, shape, hunk = @as(u32, g) }
+            try list::push{ list = &doc.view.hunks, item = RowRange{ first, last = @as(u32, doc.view.rows.len) } }
+        }
+    }
+
+    // How many lines the header row of gap `gap` stands for that are still hidden; null when that is
+    // not known (the lines after the last hunk, before the file's text came).
+    fn count_hidden { doc: DiffDoc, gap: usize } -> ?i64 {
+        let g = get_gap{ doc, gap }
+        if not g.known { return null }
+        let hidden = @max(g.last - g.first + 1, 0)
+        if not doc.has_text { return hidden }
+        let o = list::items{ list = doc.open }[gap]
+        let top = @min(@as(i64, o.top), hidden)
+        return hidden - top - @min(@as(i64, o.bottom), hidden - top)
+    }
+
+    // Line `number` of the file, which both sides have.
+    fn push_file_row { mut doc: DiffDoc, shape: DiffShape, number: i64, delta: i64 } -> ! {
+        let line = FILE_LINE + @as(u32, number - 1)
+        get_line_at{ doc = &doc, line }.old = @as(u32, @max(number + delta, 0))
+        try push_row{ &doc, row = ViewRow{ left = line, right = if shape.split { line } else { NO_LINE }, .. } }
+    }
+
+    fn push_hunk_rows { mut doc: DiffDoc, shape: DiffShape, hunk: u32 } -> ! {
+        let h = list::items{ list = doc.hunks }[hunk]
+        let mut i = h.first
+        while i < h.last {
+            let l = get_line{ doc, line = i }
+            if not shape.split {
+                try push_row{ &doc, row = ViewRow{ left = i, hunk, .. } }
+                i = i + 1
+                continue
+            }
+            if l.kind == LineKind::context {
+                try push_row{ &doc, row = ViewRow{ left = i, right = i, hunk, .. } }
+                i = i + 1
+                continue
+            }
+            // The removed lines, then the added ones: side by side as far as both go.
+            let removed = i
+            while i < h.last and get_line{ doc, line = i }.kind == LineKind::removed { i = i + 1 }
+            let added = i
+            while i < h.last and get_line{ doc, line = i }.kind == LineKind::added { i = i + 1 }
+            for k in 0..@max(added - removed, i - added) {
+                try push_row{ &doc, row = ViewRow{ left = if removed + k < added { removed + k } else { NO_LINE }, right = if added + k < i { added + k } else { NO_LINE }, hunk, .. } }
+            }
+        }
+    }
+
+    // The next row, its lines added to the sides' texts.
+    fn push_row { mut doc: DiffDoc, row: ViewRow } -> ! {
+        let mut r = row
+        for side in 0..2 {
+            r.texts[side] = @as(u32, doc.view.plain[side].len)
+            let line = get_row_line{ row, side }
+            if line == NO_LINE { continue }
+            if doc.view.started[side] {
+                try list::push{ list = &doc.view.plain[side], item = '\n' }
+                r.texts[side] = r.texts[side] + 1
+            }
+            doc.view.started[side] = true
+            try push_bytes{ list = &doc.view.plain[side], bytes = get_line_text{ doc, line } }
+        }
+        try list::push{ list = &doc.view.rows, item = r }
+    }
+
+    // The row that has line `line`, if one does.
+    fn find_line_row { doc: DiffDoc, line: u32 } -> ?u32 {
+        for r at i in list::items{ list = doc.view.rows } { if r.kind == RowKind::line and (r.left == line or r.right == line) { return @as(u32, i) } }
+        return null
+    }
+
+    fn is_changed_row { doc: DiffDoc, row: ViewRow } -> bool {
+        if row.kind != RowKind::line or row.hunk == NO_LINE { return false }
+        for side in 0..2 {
+            let line = get_row_line{ row, side }
+            if line != NO_LINE and get_line{ doc, line }.kind != LineKind::context { return true }
+        }
+        return false
+    }
+
+    // The first row of the change after row `from` (`step` 1), or of the one before the change `from`
+    // is in or below (-1): a change is a run of rows with added or removed lines.
+    fn find_change { doc: DiffDoc, from: i64, step: i32 } -> ?u32 {
+        let rows = list::items{ list = doc.view.rows }
+        let n = @as(i64, rows.len)
+        let mut i = from + @as(i64, step)
+        while i >= 0 and i < n {
+            let starts = is_changed_row{ doc, row = rows[@as(usize, i)] } and (i == 0 or not is_changed_row{ doc, row = rows[@as(usize, i - 1)] })
+            if starts { return @as(u32, i) }
+            i = i + @as(i64, step)
+        }
+        return null
+    }
+
+    // ---- lines picked
+
+    // The added and removed lines picked, one bool a line of the hunks (`picked`, `count` of them);
+    // while a drag goes on, what was picked when it began (`before`, for Ctrl and a press); the row
+    // and the side the last pick began at; whether a press on the one line picked is to drop it.
+    struct LinePicks {
+        picked: list::List(bool, heap::Heap), count: u32 = 0, before: list::List(bool, heap::Heap),
+        anchor: ?RowSpot = null, unpick: bool = false,
+    }
+    struct RowSpot { row: u32, side: u32 }
+
+    fn make_line_picks { heap: *mut heap::Heap } -> LinePicks {
+        return LinePicks{ picked = list::new(bool){ realloc = heap::alloc, heap }, before = list::new(bool){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn clear_picks { mut doc: DiffDoc } {
+        for &p in list::items{ list = doc.picks.picked } { p = false }
+        doc.picks.count = 0
+    }
+
+    // Whether added or removed line `line` is picked (no other is).
+    fn is_line_picked { doc: DiffDoc, line: u32 } -> bool { return line < doc.picks.picked.len and list::items{ list = doc.picks.picked }[line] }
+
+    fn pick_line { mut doc: DiffDoc, line: u32, picked: bool } {
+        if line >= doc.lines.len or get_line{ doc, line }.kind == LineKind::context { return }
+        let all = list::items{ list = doc.picks.picked }
+        if all[line] == picked { return }
+        all[line] = picked
+        doc.picks.count = if picked { doc.picks.count + 1 } else { doc.picks.count - 1 }
+    }
+
+    // Picks the lines of rows `from` to `to`, either first, of side `side` (side by side: the old
+    // side's removed lines or the new side's added ones; in one column all), and with `add` those
+    // that were picked when the pick began.
+    fn pick_rows { mut doc: DiffDoc, from: u32, to: u32, side: u32, add: bool } {
+        clear_picks{ &doc }
+        if add { for p at i in list::items{ list = doc.picks.before } { if p { pick_line{ &doc, line = @as(u32, i), picked = true } } } }
+        let n = @as(u32, doc.view.rows.len)
+        if n == 0 { return }
+        for i in @min(from, to)..@min(@max(from, to) + 1, n) {
+            let r = list::items{ list = doc.view.rows }[i]
+            if r.kind == RowKind::line and r.hunk != NO_LINE { pick_line{ &doc, line = get_row_line{ row = r, side = @as(usize, side) }, picked = true } }
+        }
+    }
+
+    // What is picked now, for a pick that adds to it.
+    fn keep_picks { mut doc: DiffDoc } {
+        list::clear{ list = &doc.picks.before }
+        for p in list::items{ list = doc.picks.picked } { list::push{ list = &doc.picks.before, item = p } iferr { return } }
+    }
+}

@@ -1,0 +1,261 @@
+// A file's diff read (diff.ctx), its rows (rows.ctx), its changed words (words.ctx) and what is found
+// in it (find.ctx), without a window: git's headers as facts and names, a hunk's lines counted by
+// its header, numbers, tabs and carriage returns, a diff given as lines the same as read from text;
+// the lines between hunks from the whole text, opened down, up and whole; rows in one column and
+// side by side; the words changed; each side's colours; changes stepped through; words found.
+
+use std::{Mem, Test, heap, list}
+
+namespace diffview_tests {
+    const READ_DIFF: []u8 = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,4 @@ fn main() {\n     let a = 1;\r\n-\tlet b = 1; /* open\n+\tlet b = 2;\n+let c = 3;\n let d = 4;\n\\ No newline at end of file\n"
+
+    fn read_doc { heap: *mut heap::Heap, path: []u8, text: []u8 } -> !diffview::DiffDoc {
+        let mut doc = diffview::make_diff_doc{ heap, path, old_path = "" }
+        try diffview::read_diff_text{ &doc, text }
+        return doc
+    }
+
+    fn get_bytes { list: list::List(u8, heap::Heap) } -> []u8 from list { return list::items{ list } }
+
+    fn get_drawn { doc: diffview::DiffDoc, line: u32 } -> []u8 from doc {
+        let l = diffview::get_line{ doc, line }
+        return list::items{ list = doc.code }[l.code..l.code_end]
+    }
+
+    // The role of the span over byte `at` of a line as drawn (plain where none is).
+    fn get_role_at { mut doc: diffview::DiffDoc, line: u32, at: u32 } -> ui::CodeRole {
+        diffview::color_line{ &doc, line }
+        let l = diffview::get_line{ doc, line }
+        for s in list::items{ list = doc.spans }[l.spans..l.spans_end] { if s.start <= l.code + at and l.code + at < s.end { return s.role } }
+        return ui::CodeRole::plain
+    }
+
+    #test
+    fn reads_a_diffs_lines_with_their_numbers { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = try read_doc{ heap = &h, path = "src/a.rs", text = READ_DIFF }
+        let lines = list::items{ list = doc.lines }
+        @require(&t, lines.len == 5 and doc.hunks.len == 1)
+        @expect(&t, diffview::get_hunk_heading{ doc, hunk = 0 } == "fn main() {" and doc.most == 13 and doc.added == 2 and doc.removed == 1)
+        // A context line on both sides, its carriage return kept and not drawn.
+        @expect(&t, lines[0].old == 10 and lines[0].new == 10 and lines[0].cr and get_drawn{ doc, line = 0 } == "    let a = 1;")
+        // The removed line, its tab to the stop of four; the added ones on the new side.
+        @expect(&t, lines[1].kind == diffview::LineKind::removed and lines[1].old == 11 and lines[1].new == 0 and get_drawn{ doc, line = 1 } == "    let b = 1; /* open" and diffview::get_line_text{ doc, line = 1 } == "\tlet b = 1; /* open")
+        @expect(&t, lines[2].new == 11 and lines[2].old == 0 and lines[3].new == 12 and lines[4].old == 12 and lines[4].new == 13)
+        @expect(&t, lines[4].no_newline and not lines[3].no_newline)
+        // The first of the added lines is the removed one's other side.
+        @expect(&t, lines[1].pair == 2 and lines[2].pair == 1 and lines[3].pair == diffview::NO_LINE)
+        // Each side coloured from its own state: the comment opened on the old side is not the new's.
+        @expect(&t, get_role_at{ &doc, line = 1, at = 16 } == ui::CodeRole::comment and get_role_at{ &doc, line = 4, at = 0 } == ui::CodeRole::keyword)
+        diffview::free_diff_doc{ &doc }
+    }
+
+    #test
+    fn a_hunk_is_as_long_as_its_header_says { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        // Lines that look like headers, one that lost its space, then another file.
+        let mut doc = try read_doc{ heap = &h, path = "", text = "--- a/x.sql\n+++ b/x.sql\n@@ -1,3 +1,3 @@\n--- old\n+++ new\n\n @@ -9 +9 @@\n@@ -20 +20,0 @@ @here\n-gone\ndiff --git a/y b/y\n@@ -1 +1 @@\n-no\n+no\n" }
+        @require(&t, doc.lines.len == 5 and doc.hunks.len == 2)
+        @expect(&t, get_drawn{ doc, line = 0 } == "-- old" and get_drawn{ doc, line = 1 } == "++ new" and get_drawn{ doc, line = 2 } == "" and get_drawn{ doc, line = 3 } == "@@ -9 +9 @@")
+        @expect(&t, diffview::get_hunk_heading{ doc, hunk = 1 } == "@here" and get_bytes{ list = doc.path } == "x.sql")
+        diffview::free_diff_doc{ &doc }
+        // Quoted names, a rename, modes; a file made; a binary one; one cut short.
+        let mut renamed = try read_doc{ heap = &h, path = "", text = "old mode 100644\nnew mode 100755\n--- \"a/na\\303\\257ve \\\"x\\\".c\"\n+++ b/with space.c\t\n@@ -1 +1 @@\n-a\n+b\n" }
+        @expect(&t, get_bytes{ list = renamed.old_path } == "naïve \"x\".c" and get_bytes{ list = renamed.path } == "with space.c")
+        @expect(&t, renamed.facts.old_mode == 33188 and renamed.facts.new_mode == 33261 and renamed.lang == syntax::find_lang_for_path{ path = "x.c" })
+        diffview::free_diff_doc{ doc = &renamed }
+        let mut made = try read_doc{ heap = &h, path = "", text = "new file mode 100755\n--- /dev/null\n+++ b/run.sh\n@@ -0,0 +1 @@\n+x\n" }
+        @expect(&t, made.facts.change == diffview::FileChange::created and made.facts.new_mode == 33261 and get_bytes{ list = made.path } == "run.sh" and made.old_path.len == 0)
+        diffview::free_diff_doc{ doc = &made }
+        let mut binary = try read_doc{ heap = &h, path = "a.png", text = "index 1..2\nBinary files a/a.png and b/a.png differ\n" }
+        @expect(&t, binary.facts.binary and binary.lines.len == 0 and not diffview::can_patch{ doc = binary })
+        diffview::free_diff_doc{ doc = &binary }
+        let mut cut = try read_doc{ heap = &h, path = "a", text = "@@ -1,9 +1,9 @@\n a\n-b" }
+        @expect(&t, cut.lines.len == 2)
+        diffview::free_diff_doc{ doc = &cut }
+    }
+
+    #test
+    fn lines_given_are_the_lines_read { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut read = try read_doc{ heap = &h, path = "a.txt", text = "@@ -4,2 +4,2 @@ head\n a\n-b\n+c\n\\ No newline at end of file\n" }
+        let mut given = diffview::make_diff_doc{ heap = &h, path = "a.txt", old_path = "" }
+        // Twice: what was there before goes.
+        for _ in 0..2 {
+            try diffview::set_diff_hunks{ doc = &given, facts = diffview::FileFacts{ .. }, hunks = [diffview::InputHunk{ old_start = 4, old_count = 2, new_start = 4, new_count = 2, heading = "head", lines = [
+                diffview::InputLine{ kind = diffview::LineKind::context, text = "a", .. }, diffview::InputLine{ kind = diffview::LineKind::removed, text = "b", .. }, diffview::InputLine{ kind = diffview::LineKind::added, text = "c", no_newline = true },
+            ] }] }
+        }
+        @expect(&t, list::items{ list = given.lines } == list::items{ list = read.lines } and list::items{ list = given.raw } == list::items{ list = read.raw })
+        diffview::free_diff_doc{ doc = &read }
+        diffview::free_diff_doc{ doc = &given }
+    }
+
+    // The rows as text: `=OLD,NEW` a line both have, `-OLD`, `+NEW`, `.` for none, `@GAP:HIDDEN` a header
+    // (`?` where the count isn't known); side by side, the two halves with a bar between.
+    fn write_rows_text { doc: diffview::DiffDoc, split: bool, heap: *mut heap::Heap } -> ![]u8 {
+        let mut b = std::utf8::builder{ realloc = heap::alloc, heap }
+        for r in list::items{ list = doc.view.rows } {
+            if r.kind == diffview::RowKind::header {
+                if let n = diffview::count_hidden{ doc, gap = @as(usize, r.gap) } { try std::utf8::push_fmt{ &b, text = @fmt("@{}:{} ", r.gap, n) } } else { try std::utf8::push_fmt{ &b, text = @fmt("@{}:? ", r.gap) } }
+                continue
+            }
+            for side in 0..2 {
+                let line = diffview::get_row_line{ row = r, side }
+                if side == 1 { if split { try std::utf8::push_fmt{ &b, text = @fmt("|") } } else { continue } }
+                if line == diffview::NO_LINE {
+                    try std::utf8::push_fmt{ &b, text = @fmt(".") }
+                    continue
+                }
+                let l = diffview::get_line{ doc, line }
+                match l.kind {
+                    context => { try std::utf8::push_fmt{ &b, text = @fmt("={},{}", l.old, l.new) } }
+                    removed => { try std::utf8::push_fmt{ &b, text = @fmt("-{}", l.old) } }
+                    added => { try std::utf8::push_fmt{ &b, text = @fmt("+{}", l.new) } }
+                }
+            }
+            try std::utf8::push_fmt{ &b, text = @fmt(" ") }
+        }
+        return std::utf8::view{ b }.bytes
+    }
+
+    const GAP_DIFF: []u8 = "@@ -3,3 +3,4 @@\n 3\n-4\n+four\n+more\n 5\n@@ -30,3 +31,2 @@\n 30\n-31\n 32\n"
+
+    fn write_gap_text { heap: *mut heap::Heap } -> ![]u8 {
+        let mut b = std::utf8::builder{ realloc = heap::alloc, heap }
+        for n in 1..41 {
+            if n == 31 { continue }
+            if n == 4 { try std::utf8::push_fmt{ &b, text = @fmt("four\nmore\n") } } else { try std::utf8::push_fmt{ &b, text = @fmt("{}\n", n) } }
+        }
+        return std::utf8::view{ b }.bytes
+    }
+
+    #test
+    fn hidden_lines_open_from_the_files_text { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = try read_doc{ heap = &h, path = "a.txt", text = GAP_DIFF }
+        let one = diffview::DiffShape{ .. }
+        try diffview::make_rows{ &doc, shape = one }
+        @expect(&t, try write_rows_text{ doc, split = false, heap = &h } == "@0:2 =3,3 -4 +4 +5 =5,6 @1:24 =30,31 -31 =32,32 ")
+        // Opened before the text is there: nothing shows, and then what was asked for.
+        diffview::open_gap{ &doc, gap = 1, how = diffview::GapOpen::down }
+        try diffview::make_rows{ &doc, shape = one }
+        @expect(&t, doc.view.rows.len == 10)
+        @expect(&t, not try diffview::set_new_text{ &doc, text = "another file\n" } and not doc.has_text)
+        @expect(&t, try diffview::set_new_text{ &doc, text = try write_gap_text{ heap = &h } } and doc.has_text)
+        try diffview::make_rows{ &doc, shape = one }
+        @expect(&t, try write_rows_text{ doc, split = false, heap = &h } == "@0:2 =3,3 -4 +4 +5 =5,6 =6,7 =7,8 =8,9 =9,10 =10,11 =11,12 =12,13 =13,14 =14,15 =15,16 =16,17 =17,18 =18,19 =19,20 =20,21 =21,22 =22,23 =23,24 =24,25 =25,26 @1:4 =30,31 -31 =32,32 @2:8 ")
+        // Up brings the rest, and the header goes; the first gap whole; the last, down.
+        diffview::open_gap{ &doc, gap = 1, how = diffview::GapOpen::up }
+        diffview::open_gap{ &doc, gap = 0, how = diffview::GapOpen::all }
+        try diffview::make_rows{ &doc, shape = one }
+        let rows = list::items{ list = doc.view.rows }
+        @expect(&t, rows.len == 2 + 5 + 24 + 3 + 1 and rows[0].kind == diffview::RowKind::line and rows[rows.len - 1].kind == diffview::RowKind::header)
+        // The whole file, side by side, and shut again.
+        diffview::close_gaps{ &doc }
+        try diffview::make_rows{ &doc, shape = diffview::DiffShape{ split = true, whole = true, .. } }
+        @expect(&t, doc.view.rows.len == 2 + 4 + 24 + 3 + 8)
+        @expect(&t, diffview::starts_with{ s = try write_rows_text{ doc, split = true, heap = &h }, with = "=1,1|=1,1 =2,2|=2,2 =3,3|=3,3 -4|+4 .|+5 =5,6|=5,6 =6,7|=6,7 " })
+        try diffview::make_rows{ &doc, shape = one }
+        @expect(&t, try write_rows_text{ doc, split = false, heap = &h } == "@0:2 =3,3 -4 +4 +5 =5,6 @1:24 =30,31 -31 =32,32 @2:8 ")
+        // Each side's text is its lines, without signs.
+        try diffview::make_rows{ &doc, shape = diffview::DiffShape{ split = true, .. } }
+        @expect(&t, get_bytes{ list = doc.view.plain[0] } == "3\n4\n5\n30\n31\n32" and get_bytes{ list = doc.view.plain[1] } == "3\nfour\nmore\n5\n30\n32")
+        // The changes, and the ends.
+        try diffview::make_rows{ &doc, shape = one }
+        @expect(&t, diffview::find_change{ doc, from = -1, step = 1 } == 2 and diffview::find_change{ doc, from = 2, step = 1 } == 8 and diffview::find_change{ doc, from = 8, step = 1 } == null)
+        @expect(&t, diffview::find_change{ doc, from = 8, step = -1 } == 2 and diffview::find_change{ doc, from = 2, step = -1 } == null)
+        diffview::free_diff_doc{ &doc }
+    }
+
+    // A side with no lines names the line before it: the lines above a pure deletion, and a hunk at the
+    // file's start.
+    #test
+    fn the_gap_above_a_deletion_ends_at_its_line { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = try read_doc{ heap = &h, path = "a.txt", text = "@@ -3,2 +2,0 @@\n-c\n-d\n" }
+        @expect(&t, diffview::get_gap{ doc, gap = 0 } == diffview::DiffGap{ first = 1, last = 2, delta = 0, known = true })
+        @expect(&t, try diffview::set_new_text{ &doc, text = "a\nb\ne\n" })
+        @expect(&t, diffview::get_gap{ doc, gap = 1 } == diffview::DiffGap{ first = 3, last = 3, delta = 2, known = true })
+        diffview::free_diff_doc{ &doc }
+        let mut top = try read_doc{ heap = &h, path = "a.txt", text = "@@ -1,2 +0,0 @@\n-a\n-b\n" }
+        let g = diffview::get_gap{ doc = top, gap = 0 }
+        @expect(&t, g.last < g.first)
+        diffview::free_diff_doc{ doc = &top }
+    }
+
+    // A hunk inside a comment that began above it is a comment once the file's text is known.
+    #test
+    fn the_files_text_gives_a_hunk_its_colours { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = try read_doc{ heap = &h, path = "a.rs", text = "@@ -3,2 +3,2 @@\n let x = 1;\n-let y = 2;\n+let z = 2;\n" }
+        @expect(&t, get_role_at{ &doc, line = 0, at = 0 } == ui::CodeRole::keyword)
+        @require(&t, try diffview::set_new_text{ &doc, text = "/* a\n b\nlet x = 1;\nlet z = 2;\n*/ let w = 3;\n" })
+        for line in 0..3 { @expect(&t, get_role_at{ &doc, line = @as(u32, line), at = 0 } == ui::CodeRole::comment) }
+        @expect(&t, get_role_at{ &doc, line = diffview::FILE_LINE + 4, at = 3 } == ui::CodeRole::keyword)
+        diffview::free_diff_doc{ &doc }
+    }
+
+    // The words of a removed line and of the added one, joined by `|`, the two halves by ` > `.
+    fn write_words { mut doc: diffview::DiffDoc, old: u32, new: u32, heap: *mut heap::Heap } -> ![]u8 {
+        let mut b = std::utf8::builder{ realloc = heap::alloc, heap }
+        for line at k in [old, new] {
+            if k == 1 { try std::utf8::push_fmt{ &b, text = @fmt(" > ") } }
+            for w at i in diffview::get_changed_words{ &doc, line } { try std::utf8::push_fmt{ &b, text = @fmt("{}{}", if i > 0 { "|" } else { "" }, get_drawn{ doc, line }[w.start..w.end]) } }
+        }
+        return std::utf8::view{ b }.bytes
+    }
+
+    #test
+    fn marks_the_words_changed_within_a_line { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = try read_doc{ heap = &h, path = "a.txt", text = "@@ -1,6 +1,6 @@\n-let total = sum(a, b)\n-same start old_name same end\n-nothing alike here\n-naïve\n-\tone two three\n-x = 1\n+let total = add(a, c)\n+same start new_name same end\n+QWERTY 12345 ;;;;;\n+naïvé\n+\tone 2 three\n+x = 1, y\n" }
+        @expect(&t, try write_words{ &doc, old = 0, new = 6, heap = &h } == "sum|b > add|c")
+        // Of a name, the part that is not in both ends.
+        @expect(&t, try write_words{ &doc, old = 1, new = 7, heap = &h } == "old > new")
+        // One line in another's place is no change of a word.
+        @expect(&t, try write_words{ &doc, old = 2, new = 8, heap = &h } == " > ")
+        // Whole characters.
+        @expect(&t, try write_words{ &doc, old = 3, new = 9, heap = &h } == "e > é")
+        @expect(&t, try write_words{ &doc, old = 4, new = 10, heap = &h } == "two > 2")
+        @expect(&t, try write_words{ &doc, old = 5, new = 11, heap = &h } == " > , y")
+        diffview::free_diff_doc{ &doc }
+    }
+
+    #test
+    fn a_place_in_a_line_with_tabs_is_the_same_place_drawn { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = try read_doc{ heap = &h, path = "a.txt", text = "@@ -1 +1 @@\n-a\tb\té\n+x\n" }
+        let l = diffview::get_line{ doc, line = 0 }
+        @expect(&t, get_drawn{ doc, line = 0 } == "a   b   é")
+        for pair in [[0, 0], [1, 1], [2, 4], [3, 5], [4, 8], [6, 10]] {
+            @expect(&t, diffview::to_code_byte{ doc, l, at = @as(u32, pair[0]) } == pair[1])
+            @expect(&t, diffview::to_raw_byte{ doc, l, at = @as(u32, pair[1]) } == pair[0])
+        }
+        // Inside a tab's room, its nearer side.
+        @expect(&t, diffview::to_raw_byte{ doc, l, at = 2 } == 1 and diffview::to_raw_byte{ doc, l, at = 3 } == 2)
+        diffview::free_diff_doc{ &doc }
+    }
+
+    #test
+    fn finds_words_whatever_their_case { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut doc = try read_doc{ heap = &h, path = "a.txt", text = "@@ -1,2 +1,2 @@\n One one\n-one\n+two ONE\n" }
+        try diffview::make_rows{ &doc, shape = diffview::DiffShape{ .. } }
+        doc.view.made = 1
+        for c at i in "oNe" { doc.find.text[i] = c }
+        doc.find.len = 3
+        @expect(&t, diffview::refresh_find{ &doc } and doc.find.found.len == 4 and not diffview::refresh_find{ &doc })
+        diffview::step_find{ &doc, step = 0, from = 2 }
+        @expect(&t, doc.find.now == 2)
+        for _ in 0..2 { diffview::step_find{ &doc, step = 1, from = 0 } }
+        @expect(&t, doc.find.now == 0)
+        diffview::step_find{ &doc, step = -1, from = 0 }
+        @expect(&t, doc.find.now == 3)
+        // Side by side the line both have counts once.
+        try diffview::make_rows{ &doc, shape = diffview::DiffShape{ split = true, .. } }
+        doc.view.made = 2
+        @expect(&t, diffview::refresh_find{ &doc } and doc.find.found.len == 4 and doc.find.now == null)
+        diffview::free_diff_doc{ &doc }
+    }
+}

@@ -1,0 +1,126 @@
+== a line picked
+frame 900x420
+clip 1 526,0 374x249
+clip 2 76,0 374x249
+clip 3 0,0 900x37
+clip 4 0,162 900x37
+rect 0,0 900x420 fill=FFFFFFFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 0,37 48x25 fill=F6F7F9FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 29,40 font=0 size=19 5D6675FF clip=0 "3"
+rect 450,37 48x25 fill=F6F7F9FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 479,40 font=0 size=19 5D6675FF clip=0 "3"
+rect 0,62 450x25 fill=EBD2D6FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 0,62 48x25 fill=6A87D0FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 0,62 5x25 fill=245FCCFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 57,65 font=0 size=19 B42332FF clip=0 "-"
+text 29,65 font=0 size=19 FFFFFFFF clip=0 "4"
+rect 450,62 450x25 fill=CFE0D7FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 450,62 48x25 fill=C0D7CAFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 507,65 font=0 size=19 167038FF clip=0 "+"
+text 479,65 font=0 size=19 5D6675FF clip=0 "4"
+rect 0,87 450x25 fill=EBD2D6FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 0,87 48x25 fill=E7C4C9FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 57,90 font=0 size=19 B42332FF clip=0 "-"
+text 29,90 font=0 size=19 5D6675FF clip=0 "5"
+rect 450,87 450x25 fill=CFE0D7FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 450,87 48x25 fill=C0D7CAFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 507,90 font=0 size=19 167038FF clip=0 "+"
+text 479,90 font=0 size=19 5D6675FF clip=0 "5"
+rect 0,112 450x25 fill=F7F8F8FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 450,112 450x25 fill=CFE0D7FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 450,112 48x25 fill=C0D7CAFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 507,115 font=0 size=19 167038FF clip=0 "+"
+text 479,115 font=0 size=19 5D6675FF clip=0 "6"
+rect 0,137 48x25 fill=F6F7F9FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 29,140 font=0 size=19 5D6675FF clip=0 "6"
+rect 450,137 48x25 fill=F6F7F9FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 479,140 font=0 size=19 5D6675FF clip=0 "7"
+rect 0,199 48x25 fill=F6F7F9FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 20,202 font=0 size=19 5D6675FF clip=0 "30"
+rect 450,199 48x25 fill=F6F7F9FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 470,202 font=0 size=19 5D6675FF clip=0 "31"
+rect 0,224 450x25 fill=EBD2D6FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 0,224 48x25 fill=E7C4C9FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 57,227 font=0 size=19 B42332FF clip=0 "-"
+text 20,227 font=0 size=19 5D6675FF clip=0 "31"
+rect 450,224 450x25 fill=CFE0D7FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 450,224 48x25 fill=C0D7CAFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 507,227 font=0 size=19 167038FF clip=0 "+"
+text 470,227 font=0 size=19 5D6675FF clip=0 "32"
+text 564,40 font=0 size=19 A626A4FF clip=1 "let"
+text 602,40 font=0 size=19 242A35FF clip=1 "a"
+text 621,40 font=0 size=19 017095FF clip=1 "="
+text 640,40 font=0 size=19 A74E00FF clip=1 "1"
+text 650,40 font=0 size=19 505662FF clip=1 ";"
+rect 678,62 29x25 fill=98BEA7FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
+rect 745,62 9x25 fill=98BEA7FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
+text 564,65 font=0 size=19 A626A4FF clip=1 "let"
+text 602,65 font=0 size=19 242A35FF clip=1 "total"
+text 659,65 font=0 size=19 017095FF clip=1 "="
+text 678,65 font=0 size=19 2C61D4FF clip=1 "add"
+text 707,65 font=0 size=19 505662FF clip=1 "("
+text 716,65 font=0 size=19 242A35FF clip=1 "a"
+text 726,65 font=0 size=19 505662FF clip=1 ","
+text 745,65 font=0 size=19 242A35FF clip=1 "c"
+text 754,65 font=0 size=19 505662FF clip=1 ");"
+rect 602,87 38x25 fill=98BEA7FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
+rect 669,87 9x25 fill=98BEA7FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=1
+text 564,90 font=0 size=19 A626A4FF clip=1 "let"
+text 602,90 font=0 size=19 242A35FF clip=1 "more"
+text 650,90 font=0 size=19 017095FF clip=1 "="
+text 669,90 font=0 size=19 A74E00FF clip=1 "2"
+text 678,90 font=0 size=19 505662FF clip=1 ";"
+text 564,115 font=0 size=19 A626A4FF clip=1 "let"
+text 602,115 font=0 size=19 242A35FF clip=1 "last"
+text 650,115 font=0 size=19 017095FF clip=1 "="
+text 669,115 font=0 size=19 A74E00FF clip=1 "3"
+text 678,115 font=0 size=19 505662FF clip=1 ";"
+text 564,140 font=0 size=19 2C61D4FF clip=1 "done"
+text 602,140 font=0 size=19 505662FF clip=1 "();"
+text 526,202 font=0 size=19 242A35FF clip=1 "x"
+text 526,227 font=0 size=19 242A35FF clip=1 "z"
+text 561,228 font=0 size=17 9098A4FF clip=1 "No newline at end of file"
+text 114,40 font=0 size=19 A626A4FF clip=2 "let"
+text 152,40 font=0 size=19 242A35FF clip=2 "a"
+text 171,40 font=0 size=19 017095FF clip=2 "="
+text 190,40 font=0 size=19 A74E00FF clip=2 "1"
+text 200,40 font=0 size=19 505662FF clip=2 ";"
+rect 228,62 29x25 fill=DB9EA5FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+rect 295,62 9x25 fill=DB9EA5FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+text 114,65 font=0 size=19 A626A4FF clip=2 "let"
+text 152,65 font=0 size=19 242A35FF clip=2 "total"
+text 209,65 font=0 size=19 017095FF clip=2 "="
+text 228,65 font=0 size=19 2C61D4FF clip=2 "sum"
+text 257,65 font=0 size=19 505662FF clip=2 "("
+text 266,65 font=0 size=19 242A35FF clip=2 "a"
+text 276,65 font=0 size=19 505662FF clip=2 ","
+text 295,65 font=0 size=19 242A35FF clip=2 "b"
+text 304,65 font=0 size=19 505662FF clip=2 ");"
+rect 152,87 38x25 fill=DB9EA5FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+rect 219,87 9x25 fill=DB9EA5FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=2
+text 114,90 font=0 size=19 A626A4FF clip=2 "let"
+text 152,90 font=0 size=19 242A35FF clip=2 "gone"
+text 200,90 font=0 size=19 017095FF clip=2 "="
+text 219,90 font=0 size=19 A74E00FF clip=2 "1"
+text 228,90 font=0 size=19 505662FF clip=2 ";"
+text 114,140 font=0 size=19 2C61D4FF clip=2 "done"
+text 152,140 font=0 size=19 505662FF clip=2 "();"
+text 76,202 font=0 size=19 242A35FF clip=2 "x"
+text 76,227 font=0 size=19 242A35FF clip=2 "y"
+rect 450,0 2x249 fill=D0D6DEFF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 0,0 900x37 fill=E9EEF8FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 10,7 font=1 size=21 1E58BAFF clip=3 "\xEE\x90\xBE"
+text 48,9 font=0 size=18 5D6675FF clip=3 "@@ -3,4 +3,5 @@"
+text 198,9 font=0 size=18 242A35FF clip=3 "fn main() {"
+text 312,9 font=0 size=18 5D6675FF clip=3 "2 hidden lines"
+rect 0,162 900x37 fill=E9EEF8FF radius=0,0,0,0 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+text 10,169 font=1 size=21 1E58BAFF clip=4 "\xEE\x81\xAD"
+text 43,169 font=1 size=21 1E58BAFF clip=4 "\xEE\x81\xB0"
+text 76,169 font=1 size=21 1E58BAFF clip=4 "\xEE\x90\xBE"
+text 114,171 font=0 size=18 5D6675FF clip=4 "@@ -30,2 +31,2 @@"
+text 282,171 font=0 size=18 5D6675FF clip=4 "23 hidden lines"
+rect 726,24 162x33 fill=F0F2F5FF radius=6,6,6,6 border=0,0,0,0 00000000,00000000,00000000,00000000 clip=0
+rect 726,24 69x33 fill=E7EBF1FF radius=6,6,6,6 border=2,2,2,2 BBC3CFFF,BBC3CFFF,BBC3CFFF,BBC3CFFF clip=0
+text 738,31 font=0 size=18 242A35FF clip=0 "Stage"
+rect 801,24 87x33 fill=E7EBF1FF radius=6,6,6,6 border=2,2,2,2 BBC3CFFF,BBC3CFFF,BBC3CFFF,BBC3CFFF clip=0
+text 813,31 font=0 size=18 B42332FF clip=0 "Discard"

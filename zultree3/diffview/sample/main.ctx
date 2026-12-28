@@ -1,0 +1,219 @@
+// The diff view and the files' list in a window of their own.
+//
+//   kotor/tools/ctxc run zultree3/diffview/sample                                a window
+//   kotor/tools/ctxc run zultree3/diffview/sample -- --headless --shot ui/out/diffview.png
+//   kotor/tools/ctxc run zultree3/diffview/sample -- --headless --script zultree3/diffview/sample/tour.txt
+//
+//   --diff PATH       a unified diff (default: demo.diff beside this file, from the repository's root)
+//   --text PATH       the file's new text, for its hidden lines (default: demo.txt)
+//   --lines N         in place of a file, a diff of N made-up lines
+//   --files N         how many made-up files the list has (default 40)
+//   --split, --wrap, --whole    1 to begin so
+//   and ui/desk's: --theme, --scale, --size, --script, --shot, --headless, --frames, --font, --lang
+//
+// An action pressed is shown at the bottom with the patch it would be. Nothing is changed.
+
+use std::{Args, Clock, Fs, Io, Mem, arena, clock, fs, heap, io, list, mem, utf8}
+
+const PROGRAM: []u8 = "diffview_sample"
+const STAGE: u32 = 1
+const DISCARD: u32 = 2
+
+struct Options { host: ui_desk::Options, diff: []u8 = "zultree3/diffview/sample/demo.diff", text: []u8 = "zultree3/diffview/sample/demo.txt", lines: u32 = 0, files: u32 = 40, shape: diffview::DiffShape = diffview::DiffShape{ .. } }
+
+struct Sample {
+    heap: *mut heap::Heap, doc: diffview::DiffDoc, text: []u8, shape: diffview::DiffShape,
+    files: list::List(diffview::ChangeFile, heap::Heap), tree: diffview::ChangeTree, as_tree: bool = true,
+    said: list::List(u8, heap::Heap), sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = 300.0 }, ui::SplitSize::share{ fraction = 1.0 }],
+    dark: bool = true, slowest: u64 = 0, first: u64 = 0, frames: u32 = 0,
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, mut clock: Clock, args: Args } -> i32 {
+    let opts = read_options{ &io, args } ifnull { return 2 }
+    let buf = mem::reserve{ &mem, size = 268435456 } ifnull { return 1 }
+    let mut arena = arena::new{ buf }
+    let mut lib = ui_fonts::open{ &fonts, realloc = arena::alloc, heap = &arena, cap = ui_fonts::Capacity{ .. } } iferr { return 1 }
+    defer ui_fonts::close{ &lib }
+    let font = ui_fonts::add_text_face{ &lib, path = opts.host.font }
+    let face = font.face ifnull {
+        io::println{ &io, s = utf8::from_literal{ "diffview_sample: no font (pass --font PATH)" } }
+        return 1
+    }
+    let lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { ui_sdl::get_preferred_languages{ &sdl } }
+    _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
+    let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
+    let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
+    let mut log: [16384]u8
+    let mut h = heap::new{ &mem }
+    let code = run{ &io, &fs, &sdl, &clock, &lib, face, icons, styles, &arena, heap = &h, opts, lang, log = log[..] } iferr err{ error } {
+        ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
+        return 1
+    }
+    io::flush{ &io }
+    return code
+}
+
+fn read_options { mut io: Io, args: Args } -> ?Options {
+    let mut o = Options{ host = ui_desk::make_options{ width = 1280.0, height = 800.0, theme = ui::ThemeChoice::dark }, .. }
+    let mut i: usize = 0
+    while i < args.len {
+        match ui_desk::read_option{ &io, program = PROGRAM, args, at = i, opts = &o.host } {
+            taken{ next } => {
+                i = next
+                continue
+            }
+            bad => { return null }
+            other => {}
+        }
+        let v = ui_desk::get_value{ &io, program = PROGRAM, args, at = i } ifnull { return null }
+        let name = args[i]
+        let number = @as(u32, ui_test::parse_int{ s = v } ifnull 0)
+        if name == "--diff" { o.diff = v } else if name == "--text" { o.text = v } else if name == "--lines" { o.lines = number } else if name == "--files" { o.files = number } else if name == "--split" { o.shape.split = number == 1 } else if name == "--wrap" { o.shape.wrap = number == 1 } else if name == "--whole" { o.shape.whole = number == 1 } else {
+            ui_desk::say_unknown{ &io, program = PROGRAM, option = name }
+            return null
+        }
+        i = i + 2
+    }
+    ui_desk::finish_options{ opts = &o.host }
+    return o
+}
+
+// A diff of `count` lines in one hunk, a third of them changed in pairs.
+fn write_long_diff { mut b: utf8::Builder(heap::Heap), count: u32 } -> ! {
+    let body = count / 3 * 3
+    try utf8::push_fmt{ &b, text = @fmt("--- a/long.ctx\n+++ b/long.ctx\n@@ -1,{} +1,{} @@\n", body / 3 * 2, body / 3 * 2) }
+    for i in 0..body / 3 { try utf8::push_fmt{ &b, text = @fmt("     let total_{} = add_up{{ first = {}, second = {} }} // what both sides have\n-    let old_name_{} = 1\n+    let new_name_{} = 1\n", i, i, i * 2, i, i) } }
+}
+
+fn make_files { mut s: Sample, count: u32 } -> ! {
+    let folders: [6][]u8 = ["ui/widgets", "ui/core", "zultree3/git", "zultree3/diffview/core", "ctxlang/std", "docs"]
+    for i in 0..count {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = s.heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/{}file_{}.ctx", folders[i % 6], if i % 4 == 3 { "more/" } else { "" }, i) }
+        let status = match i % 9 { 0 => diffview::FileStatus::added, 1 => diffview::FileStatus::deleted, 2 => diffview::FileStatus::renamed, 3 => diffview::FileStatus::type_changed, 4 => diffview::FileStatus::untracked, 5 => diffview::FileStatus::conflicted, else => diffview::FileStatus::modified }
+        try list::push{ list = &s.files, item = diffview::ChangeFile{ path = utf8::view{ b }.bytes, added = i * 7 % 50, removed = i * 3 % 20, status, .. } }
+    }
+}
+
+fn run {
+    mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut clock: Clock, mut lib: ui_fonts::Library, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut arena: arena::Arena,
+    heap: *mut heap::Heap, opts: Options, lang: l10n::Lang, log: []mut u8,
+} -> !i32 {
+    let mut s = Sample{ heap, doc = diffview::make_diff_doc{ heap, path = "", old_path = "" }, text = "", shape = opts.shape, files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap },
+        tree = diffview::make_change_tree{ heap }, said = list::new(u8){ realloc = heap::alloc, heap }, .. }
+    if opts.lines > 0 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try write_long_diff{ &b, count = opts.lines }
+        let made = clock::read_monotonic{ &clock }
+        try diffview::read_diff_text{ doc = &s.doc, text = utf8::view{ b }.bytes }
+        io::print_fmt{ &io, text = @fmt("read {} lines in {} ms\n", s.doc.lines.len, (clock::read_monotonic{ &clock } - made) / 1000000) }
+    } else {
+        try diffview::read_diff_text{ doc = &s.doc, text = try fs::read_all{ &fs, heap, realloc = heap::alloc, path = opts.diff } }
+        s.text = try fs::read_all{ &fs, heap, realloc = heap::alloc, path = opts.text }
+    }
+    try make_files{ &s, count = opts.files }
+    s.dark = opts.host.theme != ui::ThemeChoice::light
+
+    let mut desk = try ui_desk::open{ &sdl, realloc = arena::alloc, heap = &arena, program = PROGRAM, title = "Diff view", opts = opts.host, least_width = 400.0, least_height = 300.0, log }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut ui = try ui_fonts::make_text_ui{ &lib, heap = &arena, face, icons, styles, lang, cap = ui::Capacity{ .. } }
+    ui::give_heap{ &ui, heap }
+    ui::set_theme{ &ui, theme = pick_theme{ ui, dark = s.dark } }
+    desk.provider = ui_fonts::get_provider{ lib = &lib }
+    let mut uis: [1]ui::Ui = [ui]
+    let failed = ui_desk::run{ &desk, &sdl, &io, &fs, heap = &arena, uis = uis[..], opts = opts.host, program = take_turn{ &s, &clock, _ } }
+    io::print_fmt{ &io, text = @fmt("diffview_sample: {} frames, {} not well formed; first {} us, slowest after it {} us; {} rows\n", desk.frames, desk.unclean, s.first / 1000, s.slowest / 1000, s.doc.view.rows.len) }
+    return if ui_desk::is_clean{ desk } and failed == 0 { 0 } else { 1 }
+}
+
+fn pick_theme { ui: ui::Ui, dark: bool } -> ui::Theme {
+    let mut t = if dark { ui::make_dark_theme{} } else { ui::make_light_theme{} }
+    t.font = ui.theme.font
+    t.icons = ui.theme.icons
+    t.styles = ui.theme.styles
+    return t
+}
+
+fn take_turn { mut s: Sample, mut clock: Clock, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+    match turn {
+        frame => {
+            let from = clock::read_monotonic{ &clock }
+            let changed = show_sample{ &ui, &s }
+            let took = clock::read_monotonic{ &clock } - from
+            // Laying out is the first frames': one for the width, one for the bar beside it.
+            if s.frames < 3 { s.first = @max(s.first, took) } else { s.slowest = @max(s.slowest, took) }
+            s.frames = s.frames + 1
+            return ui_desk::Reply{ changed, .. }
+        }
+        else => {}
+    }
+    return ui_desk::Reply{ .. }
+}
+
+// The window: the files at the left, the diff with its switches at the right, what was asked below.
+fn show_sample { mut ui: ui::Ui, mut s: Sample } -> bool {
+    let t = ui.theme
+    let mut changed = false
+    let page = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, fill = t.background, .. }, .. } }
+    let mut split = ui::begin_split{ &ui, id = "sample", axis = ui::Axis::row, sizes = s.sizes[..], opts = ui::SplitOpts{ least = [120.0, 200.0], box = ui::Box{ height = ui::GROW, .. }, .. } }
+    let actions = [diffview::DiffAction{ id = STAGE, label = "Stage", icon = ui::lucide::plus, .. }, diffview::DiffAction{ id = DISCARD, label = "Discard", icon = ui::lucide::undo_2, danger = true, .. }]
+    while ui::next_split_part{ &ui, split = &split } {
+        if split.part == 0 {
+            let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 6.0 }, .. }, .. } }
+            _ = ui::add_checkbox{ &ui, label = "Tree", value = &s.as_tree, opts = ui::Opts{ .. } }
+            ui::end{ &ui, scope = head }
+            let files = list::items{ list = s.files }
+            let ask = diffview::show_change_files{ &ui, id = "files", tree = &s.tree, from = diffview::RowsFrom{ version = 1, files = files.len, count = @as(u64, files.len), tree = s.as_tree }, files, opts = diffview::FilesOpts{ actions = [diffview::DiffAction{ id = STAGE, label = "Stage", .. }], .. } }
+            if ask is action {
+                let mut chosen = list::new(u32){ realloc = heap::alloc, heap = s.heap }
+                diffview::list_chosen_files{ tree = s.tree, files, into = &chosen } iferr {}
+                let mut b = utf8::builder{ realloc = heap::alloc, heap = s.heap }
+                utf8::push_fmt{ &b, text = @fmt("Stage {} files", chosen.len) } iferr {}
+                say{ &s, text = utf8::view{ b }.bytes }
+                utf8::free{ b = &b }
+                list::free{ list = &chosen }
+                changed = true
+            }
+            continue
+        }
+        let head = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 6.0 }, gap = 12.0, align_y = ui::Align::center, .. }, .. } }
+        ui::add_label{ &ui, text = list::items{ list = s.doc.path }, opts = ui::Opts{ .. } }
+        diffview::add_line_counts{ &ui, file = diffview::ChangeFile{ path = "", added = s.doc.added, removed = s.doc.removed, .. }, size = t.font_size }
+        ui::add_spacer{ &ui }
+        _ = ui::add_checkbox{ &ui, label = "Side by side", value = &s.shape.split, opts = ui::Opts{ .. } }
+        _ = ui::add_checkbox{ &ui, label = "Wrap", value = &s.shape.wrap, opts = ui::Opts{ .. } }
+        _ = ui::add_checkbox{ &ui, label = "Whole file", value = &s.shape.whole, opts = ui::Opts{ .. } }
+        if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "previous", icon = ui::lucide::arrow_up, .. } } { _ = diffview::go_to_change{ doc = &s.doc, step = -1 } }
+        if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "next", icon = ui::lucide::arrow_down, .. } } { _ = diffview::go_to_change{ doc = &s.doc, step = 1 } }
+        if ui::add_button{ &ui, label = "", opts = ui::Opts{ id = "find", icon = ui::lucide::search, .. } } { diffview::open_find{ doc = &s.doc } }
+        ui::end{ &ui, scope = head }
+        let ask = diffview::show_diff{ &ui, id = "diff", doc = &s.doc, opts = diffview::DiffOpts{ shape = s.shape, can_open = s.text.len > 0, hunk_actions = actions[..], line_actions = actions[..], .. } }
+        match ask {
+            none => {}
+            text => {
+                if not (diffview::set_new_text{ doc = &s.doc, text = s.text } iferr { false }) { say{ &s, text = "The text is not the diff's." } }
+                changed = true
+            }
+            action{ id, pick } => {
+                // Staged forward; discarded from the new side, in reverse.
+                let mut patch = diffview::make_patch{ doc = s.doc, pick, reverse = id == DISCARD, heap = s.heap } iferr { continue }
+                say{ &s, text = list::items{ list = patch } }
+                list::free{ list = &patch }
+                changed = true
+            }
+        }
+    }
+    ui::end{ &ui, scope = split.scope }
+    if s.said.len > 0 {
+        let foot = ui::begin_scroll{ &ui, id = "said", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 170.0 }, padding = ui::inset{ by = 8.0 }, fill = t.surface, .. }, .. } }
+        ui::add_text{ &ui, text = list::items{ list = s.said }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }, size = t.font_size * 0.85, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = foot }
+    }
+    ui::end{ &ui, scope = page }
+    return changed
+}
+
+fn say { mut s: Sample, text: []u8 } {
+    list::clear{ list = &s.said }
+    diffview::push_bytes{ list = &s.said, bytes = text } iferr {}
+}

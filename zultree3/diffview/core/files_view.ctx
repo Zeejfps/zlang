@@ -1,0 +1,174 @@
+// The changed files drawn (`show_change_files`): change_tree.ctx's rows as a list several of whose
+// rows are selected (ui/widgets/row_selection.ctx), and what its user asked for, handed back
+// (`FilesAsk`). Only the rows in view are recorded, however many files there are.
+//
+//  - A click selects a row as the list does; on a folder it selects what shows of the folder too, so
+//    what is acted on is what is seen selected. A folded folder stands for every file under it.
+//  - A click on a folder's chevron folds or unfolds it, as Enter and a double click do, Left (which
+//    on a folded folder, or a file, goes to the folder above) and Right.
+//  - Enter or a double click on a file is `opened`, a right press `menu`, about what is selected.
+//  - `actions` are buttons at the end of the row under the pointer. One pressed on a row that is
+//    selected is of all that is selected, else of that row, which it selects.
+//
+// `list_chosen_files` says which files are selected, those in a selected folder that is folded too.
+
+use std::{heap, list}
+
+namespace diffview {
+    // What the user asked. `picked`: the row the keys or a click came to is now this file's (show its
+    // diff); `opened`: open it; `menu`: a context menu for the files selected, at the pointer
+    // (`target`: the row's element); `action`: do it to the files selected.
+    union FilesAsk { none, picked{ file: u32 }, opened{ file: u32 }, menu{ target: ui::Id }, action{ id: u32 } }
+
+    struct FilesOpts { actions: []DiffAction = [], row_height: f32 = 24.0, box: ui::Box = ui::Box{ .. }, enabled: bool = true }
+
+    // The files `files`, the rows made from `from` (change_tree.ctx).
+    fn show_change_files { mut ui: ui::Ui, id: []u8, mut tree: ChangeTree, from: RowsFrom, files: []ChangeFile, opts: FilesOpts } -> FilesAsk {
+        let t = ui.theme
+        let mut ask = FilesAsk::none
+        _ = make_change_rows{ &tree, from, files } iferr { false }
+        if let key = tree.spread {
+            tree.spread = null
+            if ui::is_row_selected{ select = tree.select, key } { select_folder_rows{ &tree, key } }
+        }
+        let keys = list::items{ list = tree.keys }
+        let list_id = ui::make_id{ ui, name = id }
+        if opts.enabled and ui::is_focused{ ui, id = list_id } { take_fold_keys{ &ui, &tree } }
+        let shown = ui::begin_select_list{ &ui, id, keys, select = &tree.select, row_height = opts.row_height, opts = ui::Opts{ box = opts.box, enabled = opts.enabled, .. } }
+        let mut fold: ?u64 = null
+        let mut spread: ?u64 = null
+        for i in shown.first..shown.last {
+            let r = list::items{ list = tree.rows }[i]
+            let row = ui::begin_select_list_row{ &ui, list = shown, index = i, keys, select = &tree.select }
+            let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, align_y = ui::Align::center, .. } }
+            ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, .. } }
+            match r.kind {
+                file => {
+                    show_file{ &ui, f = files[r.file], r, tree = from.tree }
+                    if row.activated { ask = FilesAsk::opened{ file = r.file } } else if row.clicked { ask = FilesAsk::picked{ file = r.file } }
+                }
+                folder => {
+                    if show_folder{ &ui, path = files[r.file].path, r } or row.activated {
+                        fold = r.key
+                    } else if row.clicked and not r.folded and (ui::get_mods{ ui } & ui::MOD_SHIFT) == 0 {
+                        spread = r.key
+                    }
+                }
+                more => { ui::add_text{ &ui, text = tr::files_more{ lang = ui.lang }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
+            }
+            if row.context and r.kind != ChangeRowKind::more { ask = FilesAsk::menu{ target = row.id } }
+            // Over the row or a button in it.
+            if ui::is_pointer_over{ ui, id = row.id } and opts.actions.len > 0 and r.kind != ChangeRowKind::more {
+                if let action = add_actions{ &ui, actions = opts.actions } {
+                    if not ui::is_row_selected{ select = tree.select, key = r.key } {
+                        ui::select_row{ select = &tree.select, keys, at = i }
+                        if r.kind == ChangeRowKind::folder and not r.folded { select_folder_rows{ &tree, key = r.key } }
+                    }
+                    ask = FilesAsk::action{ id = action }
+                }
+            }
+            ui::end{ &ui, scope = line }
+            ui::end{ &ui, scope = row.scope }
+        }
+        ui::end{ &ui, scope = shown.scope }
+        if let key = spread { select_folder_rows{ &tree, key } }
+        if let key = fold {
+            toggle_fold{ &tree, key }
+            ui::set_animating{ &ui }
+        }
+        return ask
+    }
+
+    // Folds or unfolds a folder; what shows once it is unfolded is selected if it was.
+    fn toggle_fold { mut tree: ChangeTree, key: u64 } {
+        let folded = is_change_folded{ tree, key }
+        fold_change_folder{ &tree, key, folded = not folded }
+        if folded { tree.spread = key }
+    }
+
+    // The rows under the folder with `key` selected or not as its own row is.
+    fn select_folder_rows { mut tree: ChangeTree, key: u64 } {
+        let rows = list::items{ list = tree.rows }
+        let on = ui::is_row_selected{ select = tree.select, key }
+        let at = find_key_row{ tree, key } ifnull { return }
+        for i in at + 1..@as(u32, rows.len) {
+            if rows[i].depth <= rows[at].depth { break }
+            if ui::is_row_selected{ select = tree.select, key = rows[i].key } == on { continue }
+            ui::set_row_selected{ select = &tree.select, key = rows[i].key, selected = on }
+        }
+    }
+
+    fn find_key_row { tree: ChangeTree, key: u64 } -> ?u32 {
+        for k at i in list::items{ list = tree.keys } { if k == key { return @as(u32, i) } }
+        return null
+    }
+
+    // Left and Right on the cursor's row: a folder folded or unfolded, else Left goes to the folder
+    // above.
+    fn take_fold_keys { mut ui: ui::Ui, mut tree: ChangeTree } {
+        let keys = list::items{ list = tree.keys }
+        let at = ui::find_row_mark{ keys, mark = tree.select.cursor } ifnull { return }
+        let r = list::items{ list = tree.rows }[at]
+        if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } {
+            if r.kind == ChangeRowKind::folder and r.folded { toggle_fold{ &tree, key = r.key } }
+        }
+        if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } {
+            if r.kind == ChangeRowKind::folder and not r.folded { toggle_fold{ &tree, key = r.key } } else if let up = find_parent_row{ tree, at } { ui::select_row{ select = &tree.select, keys, at = up } }
+        }
+        ui::set_animating{ &ui }
+    }
+
+    // The files selected, in the order given: those whose rows are, and those anywhere under a folder
+    // that is selected and folded. `into` is emptied first.
+    fn list_chosen_files { tree: ChangeTree, files: []ChangeFile, mut into: list::List(u32, heap::Heap) } -> ! {
+        list::clear{ list = &into }
+        if ui::count_selected_rows{ select = tree.select } == 0 { return }
+        for f at i in files {
+            let mut chosen = ui::is_row_selected{ select = tree.select, key = make_file_key{ file = f } }
+            if not chosen and tree.made.from.tree {
+                let mut h = FOLDER_HASH
+                for c in f.path {
+                    if c == '/' {
+                        let key = (h & (FOLDER_ROW_BIT - 1)) | FOLDER_ROW_BIT
+                        if is_change_folded{ tree, key } and ui::is_row_selected{ select = tree.select, key } { chosen = true }
+                    }
+                    h = step_folder_hash{ h, c }
+                }
+            }
+            if chosen { try list::push{ list = &into, item = @as(u32, i) } }
+        }
+    }
+
+    // A file: its status's icon, its name, in the list its folder, its lines added and removed (a
+    // binary file's icon instead).
+    fn show_file { mut ui: ui::Ui, f: ChangeFile, r: ChangeRow, tree: bool } {
+        let t = ui.theme
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, padding = ui::Insets{ right = 4.0, .. }, .. } }
+        let look = get_status_look{ theme = t, file = f }
+        ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
+        let cut = if tree { @as(usize, r.from) } else { find_name_start{ path = f.path } }
+        let ink = if f.status == FileStatus::deleted { t.text_muted } else { t.text }
+        ui::add_text{ &ui, text = f.path[cut..], style = ui::TextStyle{ color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let folder = if cut > 0 and not tree { f.path[..cut - 1] } else { "" }
+        ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if f.binary { ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.9, color = t.text_muted } } else { add_line_counts{ &ui, file = f, size = t.font_size * 0.85 } }
+        ui::end{ &ui, scope = line }
+    }
+
+    // A folder: its chevron, its name (with the folders it alone holds). Whether the chevron was
+    // clicked.
+    fn show_folder { mut ui: ui::Ui, path: []u8, r: ChangeRow } -> bool {
+        let t = ui.theme
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 4.0, align_y = ui::Align::center, .. } }
+        let id = ui::make_id{ ui, name = "fold" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let mark = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 16.0 }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon = if r.folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = t.font_size * 0.9, color = if it.hovered { t.text } else { t.text_muted } }
+        ui::end{ &ui, scope = mark }
+        ui::describe{ &ui, id, role = ui::Role::button, label = "fold", value = @as(f32, @as(i32, not r.folded)), flags = 0 }
+        ui::add_icon{ &ui, icon = if r.folded { ui::lucide::folder } else { ui::lucide::folder_open }, size = t.font_size, color = t.text_muted }
+        ui::add_text{ &ui, text = path[r.from..r.to], style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = line }
+        return it.clicked
+    }
+}

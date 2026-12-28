@@ -1,0 +1,210 @@
+// The patch for a part of a diff: whole hunks, or lines picked in them (`make_patch`), as text that
+// `git apply` takes. A pure function of the diff and what is picked: running git, and how (its
+// flags, its line endings), is the caller's.
+//
+// Which way. `git apply` changes the diff's old side into its new one, `git apply --reverse` the new
+// one back into the old. The patch must fit the text it is applied to, which is the old side going
+// forward (staging: the index has it) and the new side going back (unstaging: the index has it;
+// discarding: the file on disk has it). So of the lines that are not picked:
+//
+//             forward                         in reverse
+//   removed   the old side still has it:      the new side never had it:
+//             a context line                  left out
+//   added     the old side never had it:      the new side has it:
+//             left out                        a context line
+//
+// The hunk's counts are of the lines written. The side it is applied to keeps its numbers from the
+// diff; the other's are moved by what the hunks before put in and took out.
+//
+// The file's end. "\ No newline at end of file" goes after a line that is the last of a side and has
+// no line feed there. A line kept or put before others by a part picked is the last no more: it
+// gets its line feed, and where it is a line of both sides that is a change of it, written as one
+// (the line taken out without a line feed and put back with one).
+//
+// The file. A diff that makes a file and is applied forward makes it with the lines picked; going
+// back it takes the file away only when every line is picked, else it is a change of the file, as a
+// part of a deleted file is going forward. A renamed file's lines are applied under the name the
+// side it is applied to has. The mode a diff changes is not in the patch: it is not a line's.
+//
+// Names are written as git writes them: quoted, with octal escapes, where they have a quote, a
+// backslash, a control character or a byte past ASCII, and with a tab after an unquoted one that
+// has a space.
+
+use std::{heap, list, utf8}
+
+namespace diffview {
+    // A part of a diff: a hunk, or the lines picked (DiffDoc.picks).
+    union DiffPick { hunk{ hunk: u32 }, lines }
+
+    error nothing_picked            // no added or removed line is
+    error not_text                  // a binary file, or a diff with no lines
+
+    enum PatchSide: u8 { both, base, result }
+
+    // A line as it is written: on both sides, on the one the patch is applied to alone (it is taken
+    // away) or on the other alone (it is put in).
+    struct PatchLine { line: u32, side: PatchSide }
+
+    fn can_patch { doc: DiffDoc } -> bool { return not doc.facts.binary and doc.hunks.len > 0 }
+
+    // The patch of `pick`, on `heap`, the caller's to free. `reverse`: for `git apply --reverse`.
+    fn make_patch { doc: DiffDoc, pick: DiffPick, reverse: bool, heap: *mut heap::Heap } -> !list::List(u8, heap::Heap) {
+        if not can_patch{ doc } { return not_text }
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        fill_patch{ doc, pick, reverse, out = &out } iferr err{ error } {
+            list::free{ list = &out }
+            return error
+        }
+        return out
+    }
+
+    fn fill_patch { doc: DiffDoc, pick: DiffPick, reverse: bool, mut out: list::List(u8, heap::Heap) } -> ! {
+        let heap = out.heap
+        let mut body = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &body }
+        let mut shown = list::new(PatchLine){ realloc = heap::alloc, heap }
+        defer list::free{ list = &shown }
+        // How many more lines the result has than the base after the hunks written.
+        let mut moved: i64 = 0
+        let mut wrote = false
+        // Whether some hunk has lines on the base, on the result.
+        let mut base_lines = false
+        let mut result_lines = false
+        for h at i in list::items{ list = doc.hunks } {
+            if pick is hunk{ hunk } { if hunk != i { continue } }
+            list::clear{ list = &shown }
+            let mut any = false
+            for at in h.first..h.last {
+                let l = get_line{ doc, line = at }
+                if l.kind == LineKind::context {
+                    try list::push{ list = &shown, item = PatchLine{ line = at, side = PatchSide::both } }
+                    continue
+                }
+                let on_base = (l.kind == LineKind::removed) != reverse
+                let picked = match pick { hunk => true, lines => list::items{ list = doc.picks.picked }[at] }
+                if picked {
+                    any = true
+                    try list::push{ list = &shown, item = PatchLine{ line = at, side = if on_base { PatchSide::base } else { PatchSide::result } } }
+                } else if on_base {
+                    try list::push{ list = &shown, item = PatchLine{ line = at, side = PatchSide::both } }
+                }
+            }
+            if not any { continue }
+            wrote = true
+            let counts = try write_hunk{ doc, h, shown = list::items{ list = shown }, reverse, moved, body = &body }
+            moved = moved + counts.result - counts.base
+            if counts.base > 0 { base_lines = true }
+            if counts.result > 0 { result_lines = true }
+        }
+        if not wrote { return nothing_picked }
+        let mut head = utf8::builder{ realloc = heap::alloc, heap }
+        defer utf8::free{ b = &head }
+        // In the diff's own direction: whether its old side has lines, and its new one.
+        try write_file_header{ doc, reverse, old_lines = if reverse { result_lines } else { base_lines }, new_lines = if reverse { base_lines } else { result_lines }, b = &head }
+        try push_bytes{ list = &out, bytes = utf8::view{ b = head }.bytes }
+        try push_bytes{ list = &out, bytes = utf8::view{ b = body }.bytes }
+    }
+
+    struct PatchCounts { base: i64 = 0, result: i64 = 0 }
+
+    // A hunk's header and its lines, in the diff's own direction (git turns it round itself).
+    fn write_hunk { doc: DiffDoc, h: DiffHunk, shown: []PatchLine, reverse: bool, moved: i64, mut body: utf8::Builder(heap::Heap) } -> !PatchCounts {
+        // The last line of the result: any other has a line feed there.
+        let mut last_result: usize = shown.len
+        let mut counts = PatchCounts{ .. }
+        for s at k in shown {
+            if s.side != PatchSide::result { counts.base = counts.base + 1 }
+            if s.side != PatchSide::base {
+                counts.result = counts.result + 1
+                last_result = k
+            }
+        }
+        // A side with no lines names the line before its place.
+        let base_count = @as(i64, if reverse { h.new_count } else { h.old_count })
+        let base_start = @as(i64, if reverse { h.new_start } else { h.old_start })
+        let first = if base_count == 0 { base_start + 1 } else { base_start }
+        let result_first = first + moved
+        let result_start = if counts.result == 0 { result_first - 1 } else { result_first }
+        let old = if reverse { result_start } else { base_start }
+        let old_count = if reverse { counts.result } else { counts.base }
+        let new = if reverse { base_start } else { result_start }
+        let new_count = if reverse { counts.base } else { counts.result }
+        try utf8::push_fmt{ b = &body, text = @fmt("@@ -{},{} +{},{} @@", old, old_count, new, new_count) }
+        let heading = list::items{ list = doc.raw }[h.heading..h.heading_end]
+        if heading.len > 0 { try utf8::push_fmt{ b = &body, text = @fmt(" {}", heading) } }
+        try utf8::push_fmt{ b = &body, text = @fmt("\n") }
+        let base_mark: u8 = if reverse { '+' } else { '-' }
+        let result_mark: u8 = if reverse { '-' } else { '+' }
+        for s at k in shown {
+            let l = get_line{ doc, line = s.line }
+            let text = list::items{ list = doc.raw }[l.at..l.end]
+            let ends = l.no_newline and k == last_result
+            match s.side {
+                base => { try write_patch_line{ mark = base_mark, text, no_newline = l.no_newline, &body } }
+                result => { try write_patch_line{ mark = result_mark, text, no_newline = ends, &body } }
+                both => {
+                    if l.no_newline and not ends {
+                        // It gets a line feed. git reads the removed line first.
+                        try write_patch_line{ mark = '-', text, no_newline = not reverse, &body }
+                        try write_patch_line{ mark = '+', text, no_newline = reverse, &body }
+                    } else {
+                        try write_patch_line{ mark = ' ', text, no_newline = ends, &body }
+                    }
+                }
+            }
+        }
+        return counts
+    }
+
+    fn write_patch_line { mark: u8, text: []u8, no_newline: bool, mut body: utf8::Builder(heap::Heap) } -> ! {
+        let marks = [mark]
+        try utf8::push_fmt{ b = &body, text = @fmt("{}{}\n{}", marks[..], text, if no_newline { "\\ No newline at end of file\n" } else { "" }) }
+    }
+
+    const PLAIN_MODE: u32 = 33188       // 100644
+
+    fn write_file_header { doc: DiffDoc, reverse: bool, old_lines: bool, new_lines: bool, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let path: []u8 = if not reverse and doc.old_path.len > 0 { list::items{ list = doc.old_path } } else { list::items{ list = doc.path } }
+        let created = doc.facts.change == FileChange::created and not old_lines
+        let deleted = doc.facts.change == FileChange::deleted and not new_lines
+        try utf8::push_fmt{ &b, text = @fmt("diff --git ") }
+        try write_name{ prefix = "a/", path, tab = false, &b }
+        try utf8::push_fmt{ &b, text = @fmt(" ") }
+        try write_name{ prefix = "b/", path, tab = false, &b }
+        try utf8::push_fmt{ &b, text = @fmt("\n") }
+        if created { try utf8::push_fmt{ &b, text = @fmt("new file mode {:06o}\n", if doc.facts.new_mode > 0 { doc.facts.new_mode } else { PLAIN_MODE }) } }
+        if deleted { try utf8::push_fmt{ &b, text = @fmt("deleted file mode {:06o}\n", if doc.facts.old_mode > 0 { doc.facts.old_mode } else { PLAIN_MODE }) } }
+        try utf8::push_fmt{ &b, text = @fmt("--- ") }
+        if created { try utf8::push_fmt{ &b, text = @fmt("/dev/null") } } else { try write_name{ prefix = "a/", path, tab = true, &b } }
+        try utf8::push_fmt{ &b, text = @fmt("\n+++ ") }
+        if deleted { try utf8::push_fmt{ &b, text = @fmt("/dev/null") } } else { try write_name{ prefix = "b/", path, tab = true, &b } }
+        try utf8::push_fmt{ &b, text = @fmt("\n") }
+    }
+
+    // A name as git writes it; `tab`: on a line of its own, where one with a space needs its end shown.
+    fn write_name { prefix: []u8, path: []u8, tab: bool, mut b: utf8::Builder(heap::Heap) } -> ! {
+        let mut quoted = false
+        let mut spaced = false
+        for c in path {
+            if c < 0x20 or c >= 0x7F or c == '"' or c == '\\' { quoted = true }
+            if c == ' ' { spaced = true }
+        }
+        if not quoted {
+            try utf8::push_fmt{ &b, text = @fmt("{}{}{}", prefix, path, if tab and spaced { "\t" } else { "" }) }
+            return
+        }
+        try utf8::push_fmt{ &b, text = @fmt("\"{}", prefix) }
+        for c in path {
+            let named: u8 = match c { 7 => 'a', 8 => 'b', 9 => 't', 10 => 'n', 11 => 'v', 12 => 'f', 13 => 'r', '"' => '"', '\\' => '\\', else => 0 }
+            let one = [if named != 0 { named } else { c }]
+            if named != 0 {
+                try utf8::push_fmt{ &b, text = @fmt("\\{}", one[..]) }
+            } else if c < 0x20 or c >= 0x7F {
+                try utf8::push_fmt{ &b, text = @fmt("\\{:03o}", c) }
+            } else {
+                try utf8::push_fmt{ &b, text = @fmt("{}", one[..]) }
+            }
+        }
+        try utf8::push_fmt{ &b, text = @fmt("\"") }
+    }
+}
