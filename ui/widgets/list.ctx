@@ -34,6 +34,9 @@
 //  - A row's look: the selection colour while `selected` (or picked this frame), a faint wash while
 //    hovered, the row's content laid out across it, the theme's padding at each end.
 //
+// Several rows selected at once, by the program's keys, is row_selection.ctx's: the same list with
+// other keys and clicks.
+//
 // The keys move from the row the list knows: when the application selects a row that is out of
 // view, the list learns it the next time that row is recorded.
 namespace ui {
@@ -49,7 +52,13 @@ namespace ui {
         count: u32 = 0, row: i32 = 0,
         focused: bool = false, enabled: bool = true,
         cursor: i64 = -1, picked: i64 = -1, activated: bool = false,
+        many: bool = false,             // over a RowSelection: the cursor is the selection's, not learned from rows
     }
+
+    // What this frame's keys did to a list over a RowSelection (take_select_keys): the cursor's row
+    // (-1 for none), the row they selected (-1 for none), whether Enter was pressed, and whether
+    // the cursor's row is to be scrolled into view.
+    struct ListKeys { cursor: i64 = -1, picked: i64 = -1, activated: bool = false, reveal: bool = false }
 
     // A row being recorded, and what happened to it. `scope` is closed by `ui::end`. `id`: the
     // row's element, the target a context menu takes (`begin_context_menu`). `clicked`: a click, or
@@ -97,6 +106,12 @@ namespace ui {
     // The scroll region of a list named `name` in the id scope open now, laid out by `box`, with its
     // keys handled and its rows found. `node`: it describes itself as a list.
     fn open_list { mut ui: Ui, name: []u8, count: u32, row_height: f32, box: Box, enabled: bool, tab_stop: bool, node: bool } -> List {
+        return open_list_at{ &ui, name, count, row_height, box, enabled, tab_stop, node, taken = null }
+    }
+
+    // open_list, with what the keys did when that is known already (`taken`: a list over a
+    // RowSelection); else they move the list's own cursor.
+    fn open_list_at { mut ui: Ui, name: []u8, count: u32, row_height: f32, box: Box, enabled: bool, tab_stop: bool, node: bool, taken: ?ListKeys } -> List {
         let region = make_id{ ui, name }
         let key = make_part_id{ id = region, part = "\x00list" }
         let row = pick_max_i32{ a = 1, b = to_pixels{ ui, length = row_height } }
@@ -108,7 +123,13 @@ namespace ui {
         let view = get_scroll{ ui, id = region }
         let mut list = List{ id = region, state_id = key, count, row, focused, enabled, .. }
 
-        if focused and count > 0 {
+        if let k = taken {
+            cursor = k.cursor
+            list.many = true
+            list.picked = k.picked
+            list.activated = k.activated
+            reveal = reveal or k.reveal
+        } else if focused and count > 0 {
             let page: i64 = if let v = view { @as(i64, pick_max_i32{ a = 1, b = v.view_h / row }) } else { 1 }
             let last = @as(i64, count) - 1
             let mut moved = false
@@ -212,7 +233,7 @@ namespace ui {
         let clicked = it.clicked or list.picked == at
         let activated = (it.pressed and it.clicks == 2) or (list.activated and list.cursor == at)
         let pointed = it.clicked or menu.pressed
-        if pointed or (selected and list.cursor != at and list.picked < 0) { note_list_row{ &ui, list, index = at, reveal = pointed } }
+        if pointed or (not list.many and selected and list.cursor != at and list.picked < 0) { note_list_row{ &ui, list, index = at, reveal = pointed } }
         let shown = selected or clicked
         let fill = if shown { t.selection } else if it.hovered or menu.hovered { get_row_hover_color{ theme = t } } else { Color{ a = 0, .. } }
         _ = begin_element{ &ui, id, axis = Axis::row, box = Box{

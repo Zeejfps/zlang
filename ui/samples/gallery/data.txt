@@ -1,0 +1,13 @@
+# The data page's history table (ui/PLAN.md section 12.21), photographed: run with --page Data.
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Data --script ui/samples/gallery/data.txt
+frames 3
+# The divider between Commit and Author dragged; rows picked with Shift and with Ctrl.
+drag commits/Commit/.divider -60 0
+click commits/#1/Author
+hold shift
+click commits/#3/Author
+hold ctrl
+click commits/#6/Author
+hold
+frames 2
+shot ui/out/gallery-Data-history.png

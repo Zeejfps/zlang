@@ -44,6 +44,7 @@ namespace ui_stage {
         half_width: f32, color: u32, kind: u32, clip: u32, color2: u32, flags: u32,
     }
     const SHAPE_LINE: u32 = 2
+    const SHAPE_CURVE: u32 = 4
     // The clip uniform block's three rows for one entry: (left, bottom, right, top), the rounded rectangle, its radius.
     struct ClipSlot { left: f32, bottom: f32, right: f32, top: f32, round_left: f32, round_bottom: f32, round_right: f32, round_top: f32, radius: f32 }
     enum Kind: u8 { rect, glyph, image, shape }

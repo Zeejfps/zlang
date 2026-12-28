@@ -210,7 +210,8 @@ The plan keeps that structure, ports the shaders, and cuts the set where a cut h
 | `DrawText` (shaped) | **kept**: `text`, one run | Staged to one glyph instance per glyph from the atlas, as ZGF does. |
 | `DrawGlyphRun` (monospace grid) | dropped | A terminal's primitive; no widget here needs it. |
 | `DrawBoxShadow` | dropped | A fifth instance kind: a pipeline, an instance buffer and an upload path in each GPU backend, one more kind for the batcher to interleave, and nothing kotor's renderer could draw. |
-| `DrawBezier`, `DrawCubicBezier`, dashes, line gradients | not exposed | The code comes with the ported shape shader, but no widget draws them. |
+| `DrawBezier`, `DrawCubicBezier`, dashes | `curve` (section 12.21) | A stroke of four points with a cap and dashes, one shape of this package's own (type 4). ZGF's quadratic always has round ends, and two of them for an S overlap at the join; its shader code stays, unused. |
+| line gradients | not exposed | The code comes with the ported shape shader, but no widget draws them. |
 | `PushClip` as a table index, with the rounded clip | **both kept** | The ported shaders already test both in every kind; the rounded clip costs two more rows in the uniform block. ZGF's rule is kept too: one rounded level at a time. |
 | `PushOpacity` | **kept in the core** | Baked into colours at emit, as ZGF bakes it at staging. |
 | `PushTranslation`, `PushScale` | dropped as stacks; an element's `Box.transform` (section 11.2) moves and scales a subtree at emit, onto whole-pixel rectangles | The core has no transform stack. The shaders' edge-fading path for off-grid edges stays in the port, but nothing the core draws triggers it: rectangles, image shapes and every glyph of a glyph table (KOTOR's fonts included) are whole pixels, and the path is for unrotated quads only. |
@@ -639,6 +640,7 @@ namespace ui {
         image{ rect: Rect, image: Image, uv: Uv, tint: Color, quarter: u8, angle: f32, radius: Corners, blend: Blend, clip: u16 },
         text{ font: Font, size: i32, x: i32, y: i32, text: Span, color: Color, clip: u16 },
         line{ x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, cap: Cap, clip: u16 },
+        curve{ points: [4]CurvePoint, width: f32, color: Color, cap: Cap, dash: Dash, clip: u16 },      // section 12.21
         host{ slot: u32, rect: Rect },
     }
     // A piece of a picture: how a sprite or an atlas entry is named; its size in texels.
@@ -5495,6 +5497,39 @@ it, where it starts and what the folder is for are the program's.
   only through the tests and the scripted runs here.
   Not run here: macOS and Linux (checked by ctxc's front end and C emission, and Linux's messages
   against jeepney's).
+
+### 12.21 Resized columns, several rows selected, curves
+
+Asked for by zultree3 (its History is a table with a graph in one cell), made for any program.
+
+- **Columns.** `ui::begin_sized_table{ &ui, id, columns, widths, count, row_height, look, opts }` takes
+  the columns' widths as the program's data: logical units it may save, 0 for the column's own.
+  `begin_table` is as it was. A divider in the header moves with the pointer, and only the two
+  columns beside it change: a fixed one is set, one that grows takes the room or gives it. Where no
+  column grows, those after the divider move, and the last one has a divider too. A double click
+  puts the column back to its own width. It does not fit the column to its text: a frame knows
+  only the rows in view, so the width would depend on where the list is scrolled. `Table.changed`
+  and `released` say when to save. The input is the splitter's (`move_split_bar`).
+- **Rows.** `ui::RowSelection` is the program's, on its heap: the keys of the rows selected, the
+  anchor and the cursor. `begin_select_list` and `begin_select_table` take it with the keys of all the
+  rows, in order. Click, Ctrl and click, Shift and click, Shift and the keys that move, Ctrl and
+  those keys (the cursor alone) and Ctrl+Space, Ctrl+A, Escape, and a right press, which leaves a
+  selection it is inside of; the top of `row_selection.ctx` has each. `sync_row_selection` is
+  called when the rows change: what is gone is forgotten, and a cursor whose row is gone goes to
+  the one in its place. A frame costs the rows in view, of a hundred or of a hundred thousand.
+- **A cell painted by the program.** `TableRow.height` is the row's pixels, the cell's too, and rows
+  stand edge to edge. What was missing was the stroke: a line's shader takes the derivative of a
+  distance that jumps at the line's end, so its edges are a few levels softer there and rows of
+  lines show their joints; and there was no curve. `ui::paint_curve{ &ui, points, width, color, cap, dash }`
+  strokes a quadratic B-spline of four points in one shape (`Cmd::curve`, `SHAPE_CURVE`), with butt,
+  square or round ends and dashes that fade over a pixel. Its ends are a coverage of their own,
+  outside the derivative.
+- **A backend.** `canvas_shape`'s type 4 is this package's. A port of that shader (the engine's Slang
+  one in `engine/render_vk`) draws a curve only once it has the branch.
+- **Tests.** `ui/tests/widgets/rows.ctx`; `ui/tests/shots/curve.ctx` reads the pixels of lanes across rows
+  at scales 1, 1.25, 1.5 and 2 in a translucent colour: a straight lane's rows are all the same,
+  an S is nowhere darker than one stroke; `stages_a_curve_as_one_shape` in `ui/tests/stage`. The gallery's
+  Data page has the table; a script holds modifiers for its clicks with `hold`.
 
 ---
 

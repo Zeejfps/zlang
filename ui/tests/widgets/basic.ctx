@@ -586,6 +586,7 @@ fn is_moved { a: ui::Cmd, b: ui::Cmd, dx: i32 } -> bool {
             let text{ x = bx, y = by, size = bs } = b else { return false }
             return bx == x + dx and by == y and bs == size
         }
+        curve{ points } => { return b is curve{ points == points } }
         line{ x0, y0, x1, y1, width } => {
             let line{ x0 = bx0, y0 = by0, x1 = bx1, y1 = by1, width = bw } = b else { return false }
             let f = @as(f32, dx)

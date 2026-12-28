@@ -121,6 +121,51 @@ float bezierArcLength(vec2 A, vec2 B, vec2 C, float t) {
     return total;
 }
 
+// How much of the pixel at p is on the stroke's side of its end `at`, which it leaves along `along`:
+// the end is cut square over a pixel. Far from the end it is 1 (a curve may come back behind its
+// own end).
+float endCoverage(vec2 p, vec2 at, vec2 along, float reach) {
+    vec2 rel = p - at;
+    if (dot(rel, rel) > reach * reach) return 1.0;
+    float len = length(along);
+    return len < 1e-4 ? 1.0 : clamp(0.5 + dot(rel, along / len), 0.0, 1.0);
+}
+
+// sdBezier, but a curve that bends less than a 50th of a pixel is its chord: the cubic loses its
+// precision there, and a straight stroke would break up.
+vec2 sdBend(vec2 p, vec2 A, vec2 B, vec2 C) {
+    vec2 b = A - 2.0 * B + C;
+    if (dot(b, b) >= 0.0064) return sdBezier(p, A, B, C);
+    vec2 ac = C - A;
+    return vec2(sdSegment(p, A, C), clamp(dot(p - A, ac) / max(dot(ac, ac), 1e-6), 0.0, 1.0));
+}
+
+// A stroke along four points (ui::paint_curve): two quadratics, P0 P1 M and M P2 P3, that meet with
+// one direction at M, halfway from P1 to P2. One distance for both, so no joint shows. Returns the
+// distance to the stroke's edge, how far along it the nearest point is, and how much its cut ends
+// leave of the pixel. The ends are not in the distance: its fwidth would jump there and soften the
+// edges beside them, which shows where two strokes meet.
+vec3 sdCurve(vec2 p, vec2 P0, vec2 P1, vec2 P2, vec2 P3, float hw, uint cap, bool lengths) {
+    vec2 M = (P1 + P2) * 0.5;
+    vec2 first = sdBend(p, P0, P1, M);
+    vec2 second = sdBend(p, M, P2, P3);
+    bool near = first.x <= second.x;
+    float d = near ? first.x : second.x;
+    float s = 0.0;
+    if (lengths) s = near ? bezierArcLength(P0, P1, M, first.y) : bezierArcLength(P0, P1, M, 1.0) + bezierArcLength(M, P2, P3, second.y);
+    if (cap == 0u) return vec3(d - hw, s, 1.0);
+    vec2 into0 = distance(P0, P1) > 1e-3 ? P1 - P0 : P3 - P0;
+    vec2 into3 = distance(P3, P2) > 1e-3 ? P2 - P3 : P0 - P3;
+    // The stroke goes straight on past its ends, and is cut there: at its points (butt) or half its
+    // width on (square).
+    float ext = cap == 2u ? hw : 0.0;
+    vec2 on0 = normalize(into0 + vec2(0.0, 1e-9));
+    vec2 on3 = normalize(into3 + vec2(0.0, 1e-9));
+    d = min(d, min(sdSegment(p, P0, P0 - on0 * (ext + 2.0)), sdSegment(p, P3, P3 - on3 * (ext + 2.0))));
+    float reach = 2.0 * hw + ext + 4.0;
+    return vec3(d - hw, s, endCoverage(p, P0 - on0 * ext, into0, reach) * endCoverage(p, P3 - on3 * ext, into3, reach));
+}
+
 // How much of the pixel at p the clip's rounded rect covers: 1 inside it, 0 outside, and between over
 // the device pixel its edge crosses. Always 1 for a clip that is not rounded.
 float clipCoverage(vec2 p, uint index) {
@@ -142,7 +187,20 @@ void main() {
     float d;
     float bezierT = 0.0;
     bool gap = false;
-    if (v_shapeType == 3u) {
+    float strokeCover = 1.0;    // what a curve's ends and dashes leave of the pixel
+    if (v_shapeType == 4u) {
+        bool dashed = (v_flags & 4u) != 0u;
+        vec3 c = sdCurve(v_pixelPos, v_shapeData.xy, v_shapeData.zw, v_shapeData2.xy, v_shapeData2.zw, v_halfWidth, v_flags & 3u, dashed);
+        d = c.x;
+        strokeCover = c.z;
+        if (dashed) {
+            // Each dash's ends fade over a pixel, as the stroke's edges do.
+            float on = float(v_color2 & 0xFFFFu) / 32.0;
+            float period = on + float(v_color2 >> 16) / 32.0;
+            float s = mod(c.y - on * 0.5 + period * 0.5, period) - period * 0.5;
+            strokeCover *= clamp(0.5 + on * 0.5 - abs(s), 0.0, 1.0);
+        }
+    } else if (v_shapeType == 3u) {
         // quadratic bezier stroke (round caps/joins)
         vec2 bz = sdBezier(v_pixelPos, v_shapeData.xy, v_shapeData.zw, v_shapeData2.xy);
         d = bz.x - v_halfWidth;
@@ -184,7 +242,7 @@ void main() {
     if (clipCover <= 0.0) discard;
     if (gap) discard;
 
-    float coverage = clamp(0.5 - d / aa, 0.0, 1.0);
+    float coverage = clamp(0.5 - d / aa, 0.0, 1.0) * strokeCover;
     if (coverage <= 0.0) discard;
 
     vec4 rgba = unpackARGB(v_color);

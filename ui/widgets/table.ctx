@@ -3,7 +3,28 @@
 //
 // A table is a header row of column titles over a virtual list of rows (list.ctx): the rows in
 // view are recorded, a row is selected, clicked, activated and worked from the keyboard exactly as
-// a list's, and a row is cells side by side. Columns are not resized or sorted (plan section 5).
+// a list's, and a row is cells side by side. Columns are not sorted.
+//
+// Resizing. `begin_sized_table` and `begin_select_table` (rows over a RowSelection,
+// row_selection.ctx) take the columns' widths as the program's data, `widths`, logical units it may
+// save: 0 is the column's own (`Column.width`, or its share when it grows). A divider in the header,
+// between each two columns, is dragged, or moved with Left and Right while it has the focus:
+//
+//  - It moves with the pointer, to the pixel, and nothing but the two columns beside it changes
+//    where some column grows: a fixed one's width is set, a growing one takes or gives the room.
+//    Two that grow side by side become the left one set and the right one growing. A last column
+//    that would be set and growing at once stays growing.
+//  - Where no column grows, the column left of the divider is set and those right of it move; the
+//    last column has a divider at its right edge too.
+//  - Neither column is made narrower than its least width (`TableLook.least`).
+//  - A double click puts the column left of the divider back to its own width (the column right of
+//    it when the left one grows), rather than fitting it to its text: only the rows in view are
+//    recorded, so a fit would change with the scroll.
+//
+// `TableLook.lines` rules the columns apart down the rows too. A cell the program draws itself is a
+// next_cell and paints in it: the cell is as high as its row (`TableRow.height`, pixels) with
+// nothing between two rows, so strokes from its top (0) to its bottom go on from row to row
+// (`ui::paint_curve`, a graph's lanes).
 //
 // Units, and how header and rows line up. The layout gives two grow children with different
 // content different widths (plan section 2.4), so the table does not leave its columns to it: it
@@ -35,6 +56,12 @@ namespace ui {
     // least it takes of what the fixed columns leave.
     struct Column { title: []u8 = "", width: f32 = 0.0, grow: bool = false }
 
+    // How a table looks and is resized beyond its columns: `lines`, the columns ruled apart down
+    // the rows; `header`, its header's height in logical units (0: a row's); `least`, the least
+    // width a divider leaves each column (a column past its end: LEAST_COLUMN).
+    struct TableLook { lines: bool = false, header: f32 = 0.0, least: []f32 = [] }
+    const LEAST_COLUMN: f32 = 32.0
+
     const MAX_COLUMNS: usize = 16
 
     // A table being recorded: closed with `ui::end` on `scope`. `first` up to but not including
@@ -45,22 +72,49 @@ namespace ui {
         list: List = List{ .. },
         columns: []Column = [], count: u32 = 0,
         widths: [16]i32 = [0; 16],
+        changed: bool = false,          // a divider moved this frame, and `widths` the program gave with it
+        released: bool = false,         // and was let go: the time to save them
+        lines: bool = false,
     }
 
     // A row being recorded: what happened to it (as a list row's), and its cells so far. Its
     // cells are opened with `next_cell`; `scope` closes the row and its last cell.
     struct TableRow {
-        scope: Scope = Scope{ .. },
+        scope: Scope = Scope{ .. }, id: Id = NO_ID,
         clicked: bool = false, activated: bool = false, context: bool = false,
         hovered: bool = false, selected: bool = false,
         columns: []Column = [], count: u32 = 0, widths: [16]i32 = [0; 16],
         cell: u32 = 0, cell_scope: Scope = Scope{ .. },
+        height: i32 = 0, lines: bool = false,       // the row's height in pixels, its cells' too
     }
 
     // A table named `id` with `columns`, of `count` rows `row_height` logical units high: a field
     // with a border that grows in its parent unless `opts.box` sizes it. Its header cells' paths are
     // `id/title`, its rows' `id/#index` and their cells' `id/#index/title`.
     fn begin_table { mut ui: Ui, id: []u8, columns: []Column, count: u32, row_height: f32, opts: Opts } -> Table {
+        let mut none: [0]f32 = []
+        return open_table{ &ui, id, columns, widths = none[..], count, row_height, look = TableLook{ .. }, opts, taken = null }
+    }
+
+    // begin_table with columns the user resizes (the top of this file): `widths`, one a column, are
+    // the program's, changed here. Their dividers' paths are `id/title/.divider`.
+    fn begin_sized_table { mut ui: Ui, id: []u8, columns: []Column, widths: []mut f32, count: u32, row_height: f32, look: TableLook, opts: Opts } -> Table {
+        return open_table{ &ui, id, columns, widths, count, row_height, look, opts, taken = null }
+    }
+
+    // begin_sized_table over the program's rows `keys` and the selection `select` (row_selection.ctx).
+    // `widths` may be empty: columns that are not resized. Its rows are begin_select_table_row's.
+    fn begin_select_table { mut ui: Ui, id: []u8, columns: []Column, widths: []mut f32, keys: []u64, mut select: RowSelection, row_height: f32, look: TableLook, opts: Opts } -> Table {
+        let outer = push_id{ &ui, name = id }
+        let taken = take_select_keys{ &ui, name = TABLE_ROWS, keys, &select, row_height, opts }
+        end{ &ui, scope = outer }
+        return open_table{ &ui, id, columns, widths, count = @as(u32, keys.len), row_height, look, opts, taken }
+    }
+
+    const TABLE_ROWS: []u8 = "#rows"
+    const DIVIDER: []u8 = ".divider"
+
+    fn open_table { mut ui: Ui, id: []u8, columns: []Column, widths: []mut f32, count: u32, row_height: f32, look: TableLook, opts: Opts, taken: ?ListKeys } -> Table {
         let t = ui.theme
         let table_id = make_id{ ui, name = id }
         let mut n = columns.len
@@ -78,14 +132,18 @@ namespace ui {
         _ = push_id{ &ui, name = id }
 
         // The widths, from the rows' view in the last frame.
-        let rows_name = "#rows"
-        let room: ?i32 = if let v = get_scroll{ ui, id = make_id{ ui, name = rows_name } } { v.view_w } else { null }
-        let mut table = Table{ columns = columns[..n], count = @as(u32, n), .. }
-        share_columns{ ui, columns = columns[..n], room, widths = table.widths[..] }
+        let room: ?i32 = if let v = get_scroll{ ui, id = make_id{ ui, name = TABLE_ROWS } } { v.view_w } else { null }
+        let mut table = Table{ columns = columns[..n], count = @as(u32, n), lines = look.lines, .. }
+        let sized = widths[..@min(widths.len, n)]
+        share_columns{ ui, columns = columns[..n], sized, room, widths = table.widths[..] }
+        // The dividers, before anything is recorded, so the columns are drawn where they moved to.
+        let mut looks: [16]u8 = [0; 16]
+        if sized.len == n and n > 0 { move_dividers{ &ui, &table, sized, room, looks = looks[..], look, opts } }
+        let header_units = if look.header > 0.0 { look.header } else { row_height }
 
         // The header: each title in a cell of its column's width, over a rule.
         let header = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{
-            width = take{ part = 1.0 }, height = fix{ size = row_height }, fill = t.surface,
+            width = take{ part = 1.0 }, height = fix{ size = header_units }, fill = t.surface,
             border = color_sides{ color = t.border }, border_width = Insets{ bottom = t.border_width, .. }, ..
         } }
         for k in 0..n {
@@ -96,9 +154,11 @@ namespace ui {
             end{ &ui, scope = cell }
             describe{ &ui, id = cid, role = Role::cell, label = title, value = @as(f32, k), flags = 0 }
         }
+        // Over the cells, so a divider takes the pointer on both sides of its edge.
+        if sized.len == n { add_dividers{ &ui, table, last = count_growing{ table, sized } == 0, height = sub_pixels{ a = to_pixels{ ui, length = header_units }, b = to_pixels{ ui, length = t.border_width } }, looks = looks[..], opts } }
         end{ &ui, scope = header }
 
-        table.list = open_list{ &ui, name = rows_name, count, row_height, box = Box{ width = take{ part = 1.0 }, height = GROW, .. }, enabled = opts.enabled, tab_stop = opts.tab_stop, node = false }
+        table.list = open_list_at{ &ui, name = TABLE_ROWS, count, row_height, box = Box{ width = take{ part = 1.0 }, height = GROW, .. }, enabled = opts.enabled, tab_stop = opts.tab_stop, node = false, taken }
         table.first = table.list.first
         table.last = table.list.last
         // The table's scope closes the rows' region, which is inside it.
@@ -106,13 +166,119 @@ namespace ui {
         return table
     }
 
+    // ---- the dividers
+
+    // The id scope of the divider at the right edge of column `k`: its title's, or for one with no
+    // title its place's.
+    fn push_divider { mut ui: Ui, columns: []Column, k: usize } -> Scope {
+        return if columns[k].title.len > 0 { push_id{ &ui, name = columns[k].title } } else { push_key{ &ui, key = @as(u64, k) } }
+    }
+
+    // Whether column `k` takes a share of the room: it grows and the program's width of it is unset.
+    fn is_column_growing { table: Table, sized: []f32, k: usize } -> bool {
+        return table.columns[k].grow and not (k < sized.len and sized[k] > 0.0)
+    }
+
+    fn count_growing { table: Table, sized: []f32 } -> usize {
+        let mut n: usize = 0
+        for k in 0..table.columns.len { if is_column_growing{ table, sized, k } { n = n + 1 } }
+        return n
+    }
+
+    // This frame's moves of the dividers, into `sized` and the table's pixels; each one's look.
+    fn move_dividers { mut ui: Ui, mut table: Table, sized: []mut f32, room: ?i32, looks: []mut u8, look: TableLook, opts: Opts } {
+        let n = table.columns.len
+        let scale = hold_scale{ scale = get_scale{ ui } }
+        for k in 0..n {
+            let grows = count_growing{ table, sized }
+            if k + 1 == n and grows > 0 { continue }
+            let named = push_divider{ &ui, columns = table.columns, k }
+            let id = make_id{ ui, name = DIVIDER }
+            end{ &ui, scope = named }
+            let move = move_split_bar{ &ui, id, axis = Axis::row, position = table.widths[k], enabled = opts.enabled, tab_stop = false }
+            looks[k] = move.look
+            if move.released { table.released = true }
+            if move.reset {
+                let at = if is_column_growing{ table, sized, k } and k + 1 < n { k + 1 } else { k }
+                sized[at] = 0.0
+                table.changed = true
+            } else if let wanted = move.to {
+                let least = pick_max_i32{ a = 1, b = to_pixels{ ui, length = get_least_column{ look, k } } }
+                if grows == 0 {
+                    // Nothing makes room: the columns after it move.
+                    let w = hold_pixels{ v = pick_max_i64{ a = wanted, b = least } }
+                    if w == table.widths[k] { continue }
+                    sized[k] = @as(f32, w) / scale
+                } else {
+                    // The room of the two, shared where the pointer is.
+                    let least_next = pick_max_i32{ a = 1, b = to_pixels{ ui, length = get_least_column{ look, k = k + 1 } } }
+                    let pair = @as(i64, table.widths[k]) + @as(i64, table.widths[k + 1])
+                    if pair < @as(i64, least) + @as(i64, least_next) { continue }
+                    let w = hold_pixels{ v = @clamp(wanted, @as(i64, least), pair - @as(i64, least_next)) }
+                    if w == table.widths[k] { continue }
+                    let left_grows = is_column_growing{ table, sized, k }
+                    let right_grows = is_column_growing{ table, sized, k = k + 1 }
+                    if left_grows and right_grows {
+                        // Those before them that grow keep their widths, so only this edge moves.
+                        for j in 0..k { if is_column_growing{ table, sized, k = j } { sized[j] = @as(f32, table.widths[j]) / scale } }
+                    }
+                    if not left_grows or right_grows { sized[k] = @as(f32, w) / scale }
+                    if not right_grows { sized[k + 1] = @as(f32, hold_pixels{ v = pair - @as(i64, w) }) / scale }
+                }
+                table.changed = true
+            }
+            if table.changed { share_columns{ ui, columns = table.columns, sized, room, widths = table.widths[..] } }
+        }
+    }
+
+    // The dividers over the header's cells: a rule at each column's right edge, thicker and in the
+    // splitter's colours under the pointer and while dragged, taking the pointer over SPLIT_GRAB
+    // more units on each side. `last`: the last column has one too (nothing grows up to the edge).
+    fn add_dividers { mut ui: Ui, table: Table, last: bool, height: i32, looks: []u8, opts: Opts } {
+        let t = ui.theme
+        let bar = to_pixels{ ui, length = SPLIT_BAR }
+        let rule = to_pixels{ ui, length = pick_max_f32{ a = 1.0, b = t.border_width } }
+        let mut x: i32 = 0
+        for k in 0..table.columns.len {
+            x = add_pixels{ a = x, b = table.widths[k] }
+            let look = looks[k]
+            let held = (look & SPLIT_HELD) != 0
+            let hovered = (look & SPLIT_HOVERED) != 0
+            if k + 1 == table.columns.len and not last { continue }
+            let named = push_divider{ &ui, columns = table.columns, k }
+            let id = make_id{ ui, name = DIVIDER }
+            let el = begin_element{ &ui, id, axis = Axis::row, box = Box{
+                pixels = Rect{ x = sub_pixels{ a = x, b = bar - bar / 2 }, y = 0, w = bar, h = pick_max_i32{ a = 1, b = height } },
+                hit_outset = Insets{ left = SPLIT_GRAB, right = SPLIT_GRAB, .. }, ..
+            } }
+            let strong = held or hovered
+            let fill = if held { t.accent } else if hovered { get_border_strong{ theme = t } } else { get_rule_color{ theme = t } }
+            // The rule is the last pixels of its column, as the rows' (TableLook.lines) are.
+            let at = bar - bar / 2 - rule
+            paint_rect{ &ui, rect = Rect{ x = if strong { at - rule } else { at }, y = 0, w = if strong { rule * 3 } else { rule }, h = height }, style = RectStyle{ fill, .. } }
+            end{ &ui, scope = el }
+            describe{ &ui, id, role = Role::separator, label = DIVIDER, value = @as(f32, table.widths[k]), flags = (if held { NODE_PRESSED } else { 0 }) | (if opts.enabled { 0 } else { NODE_DISABLED }) }
+            end{ &ui, scope = named }
+        }
+    }
+
+    fn get_least_column { look: TableLook, k: usize } -> f32 { return if k < look.least.len { look.least[k] } else { LEAST_COLUMN } }
+
     // Row `index` of `table`, drawn selected when `selected`. Record its cells with `next_cell`.
     fn begin_table_row { mut ui: Ui, table: Table, index: u32, selected: bool } -> TableRow {
-        let r = open_list_row{ &ui, list = table.list, index, selected, padding = 0.0, gap = 0.0, parts = table.columns }
+        return make_table_row{ table, r = open_list_row{ &ui, list = table.list, index, selected, padding = 0.0, gap = 0.0, parts = table.columns } }
+    }
+
+    // Row `index` of a begin_select_table's, with the `keys` and the `select` it was begun with.
+    fn begin_select_table_row { mut ui: Ui, table: Table, index: u32, keys: []u64, mut select: RowSelection } -> TableRow {
+        return make_table_row{ table, r = open_select_row{ &ui, list = table.list, index, keys, &select, padding = 0.0, gap = 0.0, parts = table.columns } }
+    }
+
+    fn make_table_row { table: Table, r: ListRow } -> TableRow {
         return TableRow{
-            scope = r.scope, clicked = r.clicked, activated = r.activated, context = r.context,
+            scope = r.scope, id = r.id, clicked = r.clicked, activated = r.activated, context = r.context,
             hovered = r.hovered, selected = r.selected,
-            columns = table.columns, count = table.count, widths = table.widths, ..
+            columns = table.columns, count = table.count, widths = table.widths, height = table.list.row, lines = table.lines, ..
         }
     }
 
@@ -129,6 +295,10 @@ namespace ui {
         let id = make_id{ ui, name = title }
         let mut box = get_cell_box{ theme = ui.theme, width }
         if k >= row.count { box.clip = true }
+        if row.lines and k < row.count {
+            box.border = color_sides{ color = get_rule_color{ theme = ui.theme } }
+            box.border_width = Insets{ right = pick_max_f32{ a = 1.0, b = ui.theme.border_width }, .. }
+        }
         row.cell_scope = begin_element{ &ui, id, axis = Axis::row, box }
         if id != NO_ID { describe{ &ui, id, role = Role::cell, label = title, value = @as(f32, k), flags = 0 } }
     }
@@ -150,13 +320,15 @@ namespace ui {
     }
 
     // Each column's width in pixels, into `widths`: fixed ones by the length rule, grow ones sharing
-    // what is left of `room` (null: no room known, each grow column its least).
-    fn share_columns { ui: Ui, columns: []Column, room: ?i32, widths: []mut i32 } {
+    // what is left of `room` (null: no room known, each grow column its least). `sized` (0: unset,
+    // or past its end) are the widths a program keeps, which a column that has one is fixed at.
+    fn share_columns { ui: Ui, columns: []Column, sized: []f32, room: ?i32, widths: []mut i32 } {
         let mut fixed: i64 = 0
         let mut grow: i64 = 0
         for c at k in columns {
-            widths[k] = pick_max_i32{ a = 0, b = to_pixels{ ui, length = c.width } }
-            if c.grow { grow = grow + 1 } else { fixed = fixed + @as(i64, widths[k]) }
+            let own = k < sized.len and sized[k] > 0.0
+            widths[k] = pick_max_i32{ a = 0, b = to_pixels{ ui, length = if own { sized[k] } else { c.width } } }
+            if c.grow and not own { grow = grow + 1 } else { fixed = fixed + @as(i64, widths[k]) }
         }
         let r = room ifnull { return }
         if grow == 0 { return }
@@ -164,7 +336,7 @@ namespace ui {
         let share = spare / grow
         let mut extra = spare % grow
         for c at k in columns {
-            if not c.grow { continue }
+            if not c.grow or (k < sized.len and sized[k] > 0.0) { continue }
             let mut w = share
             if extra > 0 {
                 w = w + 1

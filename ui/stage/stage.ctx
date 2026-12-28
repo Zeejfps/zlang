@@ -18,6 +18,9 @@
 //   line    one ShapeInstance of type 2, as RenderedCanvasBase.DrawLine builds it: the bounding box
 //           padded by half the width and 1.5 (and half the width again for a square cap), the end
 //           points, the half width, the cap in flags bits 0 and 1.
+//   curve   one ShapeInstance of type 4: the box of its four points padded as a line's, the points,
+//           the half width, the cap in flags bits 0 and 1 and its dashes behind bit 2. ZGF has no
+//           such shape: it is this package's own.
 //   host    ends a pass.
 //
 // The canvas is the list's surface: `width` by `height` device pixels (at least 1 by 1), one canvas
@@ -170,6 +173,13 @@ namespace ui_stage {
                 }
                 add_line{ &out, x0, y0, x1, y1, width, color, cap, clip }
             }
+            curve{ points, width, color, cap, dash, clip } => {
+                if not has_clip{ out, clip } {
+                    out.dropped = out.dropped + 1
+                    return
+                }
+                add_curve{ &out, points, width, color, cap, dash, clip }
+            }
             host{ slot, rect } => {
                 if out.front.host_count >= out.front.hosts.len {
                     out.dropped = out.dropped + 1
@@ -272,6 +282,38 @@ namespace ui_stage {
             x = min_x, y = min_y, w = max_x - min_x, h = max_y - min_y,
             data = [x0, ay, x1, by], data2 = [0.0, 0.0, 0.0, 0.0],
             half_width = half, color = packed, kind = SHAPE_LINE, clip = clip, color2 = packed, flags = @as(u32, cap),
+        }
+        out.front.shape_count = n + 1
+        push_item{ &out, kind = Kind::shape, index = n, image = 0, blend = ui::Blend::alpha }
+    }
+
+    // A curve is one ShapeInstance of type 4: its four points in the two data blocks, and its dashes,
+    // each a u16 of 32nds of a pixel, where a gradient's second colour would be.
+    fn add_curve { mut out: Staged, points: [4]ui::CurvePoint, width: f32, color: ui::Color, cap: ui::Cap, dash: ui::Dash, clip: u16 } {
+        let n = out.front.shape_count
+        if n >= out.front.shapes.len {
+            out.dropped = out.dropped + 1
+            return
+        }
+        let top = @as(f32, out.front.height)
+        let half = ui::pick_max_f32{ a = width, b = 0.0 } * 0.5
+        let mut pad = half + 1.5
+        if cap == ui::Cap::square { pad = pad + half }
+        let mut lo = ui::CurvePoint{ x = points[0].x, y = top - points[0].y }
+        let mut hi = lo
+        for p in points {
+            lo = ui::CurvePoint{ x = ui::pick_min_f32{ a = lo.x, b = p.x }, y = ui::pick_min_f32{ a = lo.y, b = top - p.y } }
+            hi = ui::CurvePoint{ x = ui::pick_max_f32{ a = hi.x, b = p.x }, y = ui::pick_max_f32{ a = hi.y, b = top - p.y } }
+        }
+        let dashed = dash.on > 0.0 and dash.off > 0.0
+        let on = @as(u32, ui::pick_max_u32{ a = 1, b = @as(u32, @round_saturate(u16, dash.on * 32.0)) })
+        let off = @as(u32, @round_saturate(u16, dash.off * 32.0))
+        out.front.shapes[n] = ShapeInstance{
+            x = lo.x - pad, y = lo.y - pad, w = hi.x - lo.x + 2.0 * pad, h = hi.y - lo.y + 2.0 * pad,
+            data = [points[0].x, top - points[0].y, points[1].x, top - points[1].y],
+            data2 = [points[2].x, top - points[2].y, points[3].x, top - points[3].y],
+            half_width = half, color = pack_color{ color }, kind = SHAPE_CURVE, clip = clip,
+            color2 = if dashed { on | (off << 16) } else { 0 }, flags = @as(u32, cap) | (if dashed { 4 } else { 0 }),
         }
         out.front.shape_count = n + 1
         push_item{ &out, kind = Kind::shape, index = n, image = 0, blend = ui::Blend::alpha }

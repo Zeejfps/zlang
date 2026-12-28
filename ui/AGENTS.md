@@ -94,6 +94,14 @@ What follows from it, and what a reviewer checks:
   heap; a frame records only the rows and lines in view, so its buffers never grow with the
   content. Never record a long transcript or log into a plain `begin_scroll`. A test steps frames
   until one asks for no other (`Requests.animating`): a list measures what it drew in the next frame.
+- What is selected in a list is the program's, by its rows' own keys (`RowSelection`, PLAN.md
+  section 12.21), never by their places: it is told when the rows change (`sync_row_selection`) and
+  a frame looks up only the rows it records. A column's width the user set is the program's too, in
+  logical units, 0 for the column's own.
+- Strokes that go on from one another (a graph's lanes from row to row) are `paint_curve`s with butt
+  ends on whole pixels: each is one shape, cut square exactly at its ends. A `paint_line`'s edges
+  soften beside its ends, so two of them show where they meet. A shape added to `Cmd` is matched in
+  emit, the staged level and the dump, and its shader kind in every port of `canvas_shape`.
 - Selectable text (PLAN.md section 12.12) keeps its ends as the program's places, a row's key, a
   text of the row (`part`) and a byte (`ui::TextSpot`), in a `TextSelection` the program owns, never
   as pixels or elements, so a selection lives through scrolling, rows added and rows never recorded.
@@ -260,6 +268,7 @@ kotor/tools/ctxc run ui/samples/tasks -- --headless --script ui/samples/tasks/to
 kotor/tools/ctxc run ui/samples/tasks -- --headless --lang en-XA --shot ui/out/tasks-en-XA.png   # in the test language (PLAN.md section 12.2)
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --lang en-XA --page Data --shot ui/out/gallery-Data-en-XA.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Split --scale 1.5 --shot ui/out/gallery-Split-1.5x.png   # the splitter (PLAN.md section 12.3)
+kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Data --script ui/samples/gallery/data.txt   # columns resized, rows selected, a graph painted in a cell (PLAN.md section 12.21): ui/out/gallery-Data-history.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page List --script ui/samples/gallery/list.txt   # the row list (PLAN.md section 12.11): ui/out/gallery-List-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Editor --script ui/samples/gallery/editor.txt   # the multi-line editor (PLAN.md section 12.13): ui/out/gallery-Editor-*.png
 kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Markdown --script ui/samples/gallery/markdown.txt   # markdown and its code (PLAN.md sections 12.14, 12.15): ui/out/gallery-Markdown-*.png
@@ -608,11 +617,17 @@ ui/
     drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), follow_drag (a drag without its ghost),
                 begin_drag_card and place_drag_card (the ghost where its source draws it), accept_drop, is_dragging,
                 has_dragged (a release that ends a drag is no click), find_drag (the drag on wherever the pointer is)
-    list.ctx    begin_list, begin_list_row; make_part_id
+    list.ctx    begin_list, begin_list_row; make_part_id; open_list_at (its keys taken elsewhere: ListKeys)
+    row_selection.ctx  several rows selected in a list or a table (12.21): RowSelection (the program's, by its rows' keys;
+                make_row_selection, sync_row_selection when the rows change, select_row, toggle_row, select_row_range,
+                select_all_rows, set_row_selected, clear_row_selection, is_row_selected, count_selected_rows),
+                begin_select_list, begin_select_list_row; take_select_keys and open_select_row, the table's too
     tree.ctx    begin_tree_node; TreeGuides, add_tree_guides (a tree drawn as rows: a guide line a level, an elbow at a last child,
                 with `tick` a branch into each other row), add_tree_indent (beside a row's details: the lines that go on)
     tabs.ctx    begin_tabs, begin_tab
-    table.ctx   begin_table, begin_table_row, next_cell, add_cell_text
+    table.ctx   begin_table, begin_table_row, next_cell, add_cell_text; columns the user resizes (12.21): begin_sized_table
+                (the program's `widths`), begin_select_table and begin_select_table_row (over a RowSelection), TableLook
+                (lines down the rows, the header's height, least widths); move_dividers, add_dividers
     plot.ctx    add_plot
     color.ctx   add_color_edit (its channel letters are messages, in a column as wide as the widest)
     nine.ctx    NineLooks, begin_nine_panel, add_nine_button: widgets framed by a 9-slice, a frame a state

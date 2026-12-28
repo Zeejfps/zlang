@@ -238,6 +238,19 @@ data-long-message = A message long enough that its cell cuts it short with dots
 # @arg number: i64
 data-event = Event { $number } handled
 data-plot = A line plot of 64 values, three of them NaN
+data-history = 100,000 rows of a graph: drag the header's dividers; Ctrl, Shift, Ctrl+A to select
+data-commit = Commit
+data-author = Author
+data-hash = Hash
+data-age = Age
+# @arg number: i64
+data-change = Change { $number }
+# @arg count: i64
+# @arg number: i64
+data-picked = { $count ->
+    [one] { $count } row selected
+   *[other] { $count } rows selected
+}, last picked { $number }
 data-colour = Colour: type hex and press Enter, or drag a channel
 
 ## The frames page.

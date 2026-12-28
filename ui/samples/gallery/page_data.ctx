@@ -1,8 +1,11 @@
 // gallery: the data page (stage 12): a virtual list of ten thousand rows, a tree, tabs whose pages
 // keep their state while hidden, a table of a thousand rows with a fixed column and two that grow,
-// a line plot with a gap, and the colour editor, in two columns of panels.
+// a line plot with a gap, and the colour editor, in two columns of panels; and across both, where
+// the program gave the page memory (`give_data_memory`), a table of a hundred thousand rows whose
+// columns are resized, whose rows are selected many at a time, and whose first cell the page paints:
+// a graph's lanes, going on from row to row.
 
-use std::math as libm
+use std::{heap, list, math as libm}
 
 namespace gallery {
     const DATA_PAGE_TITLE: []u8 = "Data"
@@ -16,13 +19,28 @@ namespace gallery {
         row: i64,
         samples: [64]f32,
         color: ui::Color,
+        history: ?DataHistory = null,
+    }
+
+    // The history table's rows (their keys), which are selected, its columns' widths as the user
+    // left them, and the row picked last.
+    struct DataHistory { keys: list::List(u64, heap::Heap), select: ui::RowSelection, widths: [4]f32 = [0.0; 4], picked: i64 = 0 }
+
+    const HISTORY_ROWS: u64 = 100000
+
+    // The history table's rows on `heap`, which must outlive the page.
+    fn give_data_memory { mut page: DataPage, heap: *mut heap::Heap } -> ! {
+        let mut keys = list::new(u64){ realloc = heap::alloc, heap }
+        try list::reserve{ list = &keys, extra = @as(usize, HISTORY_ROWS) }
+        for i in 0..HISTORY_ROWS { try list::push{ list = &keys, item = i + 1 } }
+        page.history = DataHistory{ keys, select = ui::make_row_selection{ heap }, .. }
     }
 
     // The plot's series: a sine and a slower one, with three values missing (NaN) in the middle.
     fn make_data_page {} -> DataPage {
         let mut page = DataPage{
             selected = 2, activated = -1, context = -1, tab = 0, row = -1,
-            samples = [0.0; 64], color = ui::Color{ r = 53, g = 111, b = 224, a = 255 },
+            samples = [0.0; 64], color = ui::Color{ r = 53, g = 111, b = 224, a = 255 }, ..
         }
         let nan: f32 = 0.0 / 0.0
         for i in 0..DATA_SAMPLES {
@@ -34,6 +52,9 @@ namespace gallery {
 
     fn show_data_page { mut ui: ui::Ui, mut page: DataPage } {
         let t = ui.theme
+        let whole = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
+        defer ui::end{ &ui, scope = whole }
+        if page.history != null { show_data_history{ &ui, &page } }
         let columns = ui::begin_row{ &ui, opts = ui::Opts{ id = "data", box = ui::Box{ width = ui::GROW, align_y = ui::Align::start, gap = t.gap * 2.0, .. }, .. } }
         {
             let left = ui::begin_column{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, gap = t.gap * 2.0, .. }, .. } }
@@ -175,6 +196,75 @@ namespace gallery {
         }
         ui::end{ &ui, scope = table.scope }
         ui::end{ &ui, scope = panel }
+    }
+
+    // A made-up history of a hundred thousand rows: its graph and its words in the first column,
+    // which grows, and three the user resizes.
+    fn show_data_history { mut ui: ui::Ui, mut page: DataPage } {
+        let mut h = page.history ifnull { return }
+        let lang = ui.lang
+        let t = ui.theme
+        let panel = begin_section{ &ui, id = "history", title = tr::data_history{ lang } }
+        let keys = list::items{ list = h.keys }
+        let columns = [
+            ui::Column{ title = tr::data_commit{ lang }, width = 160.0, grow = true }, ui::Column{ title = tr::data_author{ lang }, width = 150.0, .. },
+            ui::Column{ title = tr::data_hash{ lang }, width = 90.0, .. }, ui::Column{ title = tr::data_age{ lang }, width = 80.0, .. },
+        ]
+        let table = ui::begin_select_table{ &ui, id = "commits", columns = columns[..], widths = h.widths[..], keys, select = &h.select, row_height = t.row_height, look = ui::TableLook{ lines = true, .. },
+            opts = ui::Opts{ box = ui::Box{ height = ui::fix{ size = t.row_height * 9.0 + 2.0 * t.border_width }, .. }, .. } }
+        for i in table.first..table.last {
+            let mut row = ui::begin_select_table_row{ &ui, table, index = i, keys, select = &h.select }
+            if row.clicked { h.picked = @as(i64, i) + 1 }
+            ui::next_cell{ &ui, row = &row }
+            show_history_lanes{ &ui, index = i, height = row.height }
+            ui::write_fmt{ &ui, text = tr::data_change{ lang, number = @as(i64, i + 1), _ } }
+            let subject = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = subject, style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_cell_text{ &ui, row = &row, text = if i % 5 == 2 { "Ada" } else { "Grace" } }
+            ui::write_fmt{ &ui, text = @fmt("{:07x}", (@as(u64, i) + 1) *% 11400714819323198485 >> 36) }
+            let hash = ui::take_text{ &ui }
+            ui::add_cell_text{ &ui, row = &row, text = hash }
+            ui::write_fmt{ &ui, text = @fmt("{}d", i / 9) }
+            let age = ui::take_text{ &ui }
+            ui::add_cell_text{ &ui, row = &row, text = age }
+            ui::end{ &ui, scope = row.scope }
+        }
+        ui::end{ &ui, scope = table.scope }
+        ui::write_fmt{ &ui, text = tr::data_picked{ lang, count = @as(i64, ui::count_selected_rows{ select = h.select }), number = h.picked, _ } }
+        let picked = ui::take_text{ &ui }
+        ui::add_label{ &ui, text = picked, opts = ui::Opts{ enabled = false, .. } }
+        ui::end{ &ui, scope = panel }
+        page.history = h
+    }
+
+    // Row `index`'s part of the graph: a lane down the left, and out of every seven rows a branch
+    // that leaves it below the first, runs, dashed on its way back, and joins it at the last; a
+    // dot on the row's own lane. Every stroke runs from the row's top to its bottom, to the pixel.
+    fn show_history_lanes { mut ui: ui::Ui, index: u32, height: i32 } {
+        let t = ui.theme
+        let cell = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 36.0 }, height = ui::GROW, .. } }
+        let h = @as(f32, height)
+        let width = ui::to_pixels_f32{ ui, length = 2.0 }
+        let near = ui::to_pixels_f32{ ui, length = 8.0 }
+        let far = ui::to_pixels_f32{ ui, length = 24.0 }
+        let step = index % 7
+        let whole = ui::Dash{ .. }
+        let branch = t.success
+        paint_lane{ &ui, x0 = near, y0 = 0.0, x1 = near, y1 = h, width, color = t.accent, dash = whole }
+        if step == 1 { paint_lane{ &ui, x0 = near, y0 = 0.0, x1 = far, y1 = h, width, color = branch, dash = whole } }
+        if step > 1 and step < 5 { paint_lane{ &ui, x0 = far, y0 = 0.0, x1 = far, y1 = h, width, color = branch, dash = whole } }
+        if step == 5 { paint_lane{ &ui, x0 = far, y0 = 0.0, x1 = near, y1 = h, width, color = branch, dash = ui::Dash{ on = width * 2.0, off = width * 1.5 } } }
+        let on_branch = step > 1 and step < 5
+        let r = ui::to_pixels{ ui, length = 4.0 }
+        let x = @round(i32, if on_branch { far } else { near })
+        ui::paint_rect{ &ui, rect = ui::Rect{ x = x - r, y = height / 2 - r, w = r * 2, h = r * 2 }, style = ui::RectStyle{ fill = if on_branch { branch } else { t.accent }, radius = ui::round{ radius = @as(f32, r) }, .. } }
+        ui::end{ &ui, scope = cell }
+    }
+
+    fn paint_lane { mut ui: ui::Ui, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: ui::Color, dash: ui::Dash } {
+        let middle = (y0 + y1) * 0.5
+        ui::paint_curve{ &ui, points = [ui::CurvePoint{ x = x0, y = y0 }, ui::CurvePoint{ x = x0, y = middle }, ui::CurvePoint{ x = x1, y = middle }, ui::CurvePoint{ x = x1, y = y1 }],
+            width, color, cap = ui::Cap::butt, dash }
     }
 
     fn show_data_plot { mut ui: ui::Ui, mut page: DataPage } {

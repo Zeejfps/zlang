@@ -1,0 +1,259 @@
+// ui: several rows selected in a list or a table: `RowSelection`, the program's, and the list over
+// it, `begin_select_list` and `begin_select_list_row` (list.ctx has the list itself, table.ctx the
+// table over the same rows: `begin_select_table`, `begin_select_table_row`).
+//
+// The program owns the selection and keeps it by its rows' own keys (a file's, a commit's), never
+// by their places, so it means the same rows after the program's rows are sorted, filtered or
+// refreshed. Each frame it gives the list the keys of all its rows in order (`keys`: a slice the
+// program keeps, made when its rows change). When rows come or go it calls `sync_row_selection`
+// once, which forgets the rows that are gone and puts the keyboard's row at the one that took the
+// place of its own.
+//
+// Two rows of it are marked: the cursor, the row the keyboard is at (the focus ring's), and the
+// anchor, where a range begins.
+//
+//  - A click selects the row alone; Ctrl and a click adds the row or takes it out; Shift and a click
+//    selects from the anchor to the row, and with Ctrl too adds that range to what is selected. A
+//    plain click and a Ctrl click move the anchor to the row, a Shift click leaves it.
+//  - A right press on a selected row leaves the selection as it is, on another row selects it alone,
+//    so a context menu is always about what is seen selected.
+//  - Up, Down, PageUp, PageDown, Home and End move the cursor and select its row alone; with Shift
+//    they select from the anchor to it; with Ctrl they only move it, and Ctrl+Space then adds its
+//    row or takes it out. Ctrl+A selects every row, Escape none (and is left for others when none
+//    is). Enter activates the cursor's row, as a double click does.
+//  - A row's call says `clicked` when a click or a key made it the cursor's row with the selection
+//    changed: what shows one row's details shows this one's.
+//
+// A frame costs the rows in view: whether a row is selected is one look in a map, and a row's place
+// is kept beside its key and looked for among the keys only when the rows moved. A range and Ctrl+A
+// cost the rows they select, once.
+
+use std::{heap, map}
+
+namespace ui {
+    // A row by its key, and where it was among the rows when last seen.
+    struct RowMark { key: u64 = 0, at: u32 = 0 }
+
+    // The rows selected, by key, on the program's heap; the anchor and the cursor; and `version`,
+    // which counts the changes to what is selected. Where memory runs out a row is left out.
+    struct RowSelection {
+        chosen: map::Map(u64, bool, heap::Heap),
+        anchor: ?RowMark = null, cursor: ?RowMark = null,
+        version: u32 = 0,
+    }
+
+    // Nothing selected, on `heap`, which must outlive it.
+    fn make_row_selection { heap: *mut heap::Heap } -> RowSelection {
+        return RowSelection{ chosen = map::make(u64, bool){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn free_row_selection { mut select: RowSelection } { map::free{ m = &select.chosen } }
+
+    fn is_row_selected { select: RowSelection, key: u64 } -> bool { return map::has{ m = select.chosen, key } }
+
+    fn count_selected_rows { select: RowSelection } -> usize { return map::len{ m = select.chosen } }
+
+    // Selects none. The cursor and the anchor stay where they are.
+    fn clear_row_selection { mut select: RowSelection } {
+        if map::len{ m = select.chosen } == 0 { return }
+        map::clear{ m = &select.chosen }
+        select.version = select.version +% 1
+    }
+
+    // Selects the row `keys[at]` alone, the cursor and the anchor on it.
+    fn select_row { mut select: RowSelection, keys: []u64, at: u32 } {
+        if at >= keys.len { return }
+        map::clear{ m = &select.chosen }
+        add_selected_row{ &select, key = keys[at] }
+        select.cursor = RowMark{ key = keys[at], at }
+        select.anchor = select.cursor
+        select.version = select.version +% 1
+    }
+
+    // Adds the row `keys[at]` to the selection or takes it out, the cursor and the anchor on it.
+    fn toggle_row { mut select: RowSelection, keys: []u64, at: u32 } {
+        if at >= keys.len { return }
+        if map::remove{ m = &select.chosen, key = keys[at] } == null { add_selected_row{ &select, key = keys[at] } }
+        select.cursor = RowMark{ key = keys[at], at }
+        select.anchor = select.cursor
+        select.version = select.version +% 1
+    }
+
+    // Selects the rows from the anchor to `at` (from `at` alone without one), and with `add` those
+    // that were selected too. The cursor goes to `at`, the anchor stays.
+    fn select_row_range { mut select: RowSelection, keys: []u64, at: u32, add: bool } {
+        if at >= keys.len { return }
+        let from = find_row_mark{ keys, mark = select.anchor } ifnull at
+        if not add { map::clear{ m = &select.chosen } }
+        for i in @min(from, at)..@max(from, at) + 1 { add_selected_row{ &select, key = keys[i] } }
+        select.anchor = RowMark{ key = keys[from], at = from }
+        select.cursor = RowMark{ key = keys[at], at }
+        select.version = select.version +% 1
+    }
+
+    // Adds the row with `key` to the selection or takes it out, the cursor and the anchor as they are:
+    // what a program does of its own (the rows under a tree's folder, with the folder's).
+    fn set_row_selected { mut select: RowSelection, key: u64, selected: bool } {
+        if is_row_selected{ select, key } == selected { return }
+        if selected { add_selected_row{ &select, key } } else { _ = map::remove{ m = &select.chosen, key } }
+        select.version = select.version +% 1
+    }
+
+    fn select_all_rows { mut select: RowSelection, keys: []u64 } {
+        for k in keys { add_selected_row{ &select, key = k } }
+        select.version = select.version +% 1
+    }
+
+    // The program's rows are now `keys`: rows that are gone are selected no more, and a cursor or an
+    // anchor whose row is gone goes to the row in its place (the last, past the end). Called when
+    // the rows change; it costs a look at each row.
+    fn sync_row_selection { mut select: RowSelection, keys: []u64 } {
+        let before = map::len{ m = select.chosen }
+        if before > 0 {
+            // Marked while there, then the unmarked taken out.
+            for k in keys { if let there = map::at{ m = select.chosen, key = k } { there.* = true } }
+            let mut slot: usize = 0
+            let mut gone: usize = 0
+            while true {
+                let e = map::next{ m = select.chosen, cursor = &slot } ifnull { break }
+                if not e.value { gone = gone + 1 }
+            }
+            if gone > 0 {
+                let mut kept = map::make(u64, bool){ realloc = select.chosen.realloc, heap = select.chosen.heap }
+                for k in keys { if map::has{ m = select.chosen, key = k } { map::put{ m = &kept, key = k, value = false } iferr {} } }
+                map::free{ m = &select.chosen }
+                select.chosen = kept
+                select.version = select.version +% 1
+            } else {
+                for k in keys { if let there = map::at{ m = select.chosen, key = k } { there.* = false } }
+            }
+        }
+        select.cursor = move_row_mark{ keys, mark = select.cursor }
+        select.anchor = move_row_mark{ keys, mark = select.anchor }
+    }
+
+    // A list of the program's rows `keys`, `row_height` logical units high, over `select`:
+    // begin_list's, but the selection is the list's to change (the top of this file). Record its
+    // rows with begin_select_list_row.
+    fn begin_select_list { mut ui: Ui, id: []u8, keys: []u64, mut select: RowSelection, row_height: f32, opts: Opts } -> List {
+        let t = ui.theme
+        let base = Box{
+            width = GROW, height = GROW, fill = t.field,
+            border = color_sides{ color = t.border }, border_width = inset{ by = t.border_width },
+            padding = inset{ by = t.border_width }, ..
+        }
+        let taken = take_select_keys{ &ui, name = id, keys, &select, row_height, opts }
+        let list = open_list_at{ &ui, name = id, count = @as(u32, keys.len), row_height, box = merge_box{ box = opts.box, base }, enabled = opts.enabled, tab_stop = opts.tab_stop, node = true, taken }
+        _ = push_id{ &ui, name = id }
+        return list
+    }
+
+    // Row `index` of `list`, one of begin_select_list's: `keys` and `select` are those it was begun
+    // with. Its content is the caller's, which ends `scope`.
+    fn begin_select_list_row { mut ui: Ui, list: List, index: u32, keys: []u64, mut select: RowSelection } -> ListRow {
+        let t = ui.theme
+        return open_select_row{ &ui, list, index, keys, &select, padding = t.padding, gap = t.gap, parts = [] }
+    }
+
+    // ---- what the list and the table share
+
+    // A row of a list over a selection: what a click or a right press on it does to the selection.
+    fn open_select_row { mut ui: Ui, list: List, index: u32, keys: []u64, mut select: RowSelection, padding: f32, gap: f32, parts: []Column } -> ListRow {
+        let key = if index < keys.len { keys[index] } else { 0 }
+        let mut r = open_list_row{ &ui, list, index, selected = index < keys.len and is_row_selected{ select, key }, padding, gap, parts }
+        if r.context and not is_row_selected{ select, key } {
+            select_row{ &select, keys, at = index }
+            set_animating{ &ui }
+        }
+        // A key's move is in the selection already (take_select_keys).
+        if r.clicked and list.picked != @as(i64, index) {
+            let mods = get_mods{ ui }
+            let ctrl = (mods & MOD_CTRL) != 0
+            if (mods & MOD_SHIFT) != 0 {
+                select_row_range{ &select, keys, at = index, add = ctrl }
+            } else if ctrl {
+                toggle_row{ &select, keys, at = index }
+            } else {
+                select_row{ &select, keys, at = index }
+            }
+            // The rows before this one are drawn already as they were.
+            set_animating{ &ui }
+            r.selected = is_row_selected{ select, key }
+        }
+        return r
+    }
+
+    // What the keys of a list named `name` did to `select` this frame, for open_list_at.
+    fn take_select_keys { mut ui: Ui, name: []u8, keys: []u64, mut select: RowSelection, row_height: f32, opts: Opts } -> ListKeys {
+        let region = make_id{ ui, name }
+        let count = @as(i64, keys.len)
+        if let c = find_row_mark{ keys, mark = select.cursor } { select.cursor = RowMark{ key = keys[c], at = c } } else { select.cursor = null }
+        let mut taken = ListKeys{ cursor = if let c = select.cursor { @as(i64, c.at) } else { -1 }, .. }
+        if not opts.enabled or not is_focused{ ui, id = region } or count == 0 { return taken }
+        let row = pick_max_i32{ a = 1, b = to_pixels{ ui, length = row_height } }
+        let page: i64 = if let v = get_scroll{ ui, id = region } { @as(i64, pick_max_i32{ a = 1, b = v.view_h / row }) } else { 1 }
+        let mut i: usize = 0
+        while i < get_keys{ ui }.len {
+            let k = get_keys{ ui }[i]
+            let at = if let c = select.cursor { @as(i64, c.at) } else { -1 }
+            let plain = k.mods == 0
+            let shift = k.mods == MOD_SHIFT
+            let ctrl = k.mods == MOD_CTRL
+            let mut to: ?i64 = null
+            if plain or shift or ctrl {
+                match k.key {
+                    up => { to = if at < 0 { 0 } else { at - 1 } }
+                    down => { to = at + 1 }
+                    page_up => { to = if at < 0 { 0 } else { at - page } }
+                    page_down => { to = pick_max_i64{ a = at, b = 0 } + page }
+                    home => { to = 0 }
+                    end => { to = count - 1 }
+                    else => {}
+                }
+            }
+            if let n = to {
+                let row_at = @as(u32, @clamp(n, 0, count - 1))
+                if ctrl {
+                    select.cursor = RowMark{ key = keys[row_at], at = row_at }
+                } else {
+                    if shift { select_row_range{ &select, keys, at = row_at, add = false } } else { select_row{ &select, keys, at = row_at } }
+                    taken.picked = row_at
+                }
+                taken.reveal = true
+            } else if ctrl and k.key == Key::a {
+                select_all_rows{ &select, keys }
+            } else if ctrl and k.key == Key::space and at >= 0 {
+                toggle_row{ &select, keys, at = @as(u32, at) }
+            } else if plain and k.key == Key::escape and count_selected_rows{ select } > 0 {
+                clear_row_selection{ &select }
+            } else if plain and k.key == Key::enter and at >= 0 {
+                taken.activated = true
+                taken.reveal = true
+            } else {
+                i = i + 1
+                continue
+            }
+            take_key_at{ &ui, index = i }
+        }
+        if let c = select.cursor { taken.cursor = c.at }
+        if taken.reveal { set_focus_visible{ &ui, visible = true } }
+        return taken
+    }
+
+    fn add_selected_row { mut select: RowSelection, key: u64 } { map::put{ m = &select.chosen, key, value = false } iferr {} }
+
+    // Where `mark`'s row is among `keys`: where it was, else looked for; null when it is gone.
+    fn find_row_mark { keys: []u64, mark: ?RowMark } -> ?u32 {
+        let m = mark ifnull { return null }
+        if m.at < keys.len and keys[m.at] == m.key { return m.at }
+        for k at i in keys { if k == m.key { return @as(u32, i) } }
+        return null
+    }
+
+    fn move_row_mark { keys: []u64, mark: ?RowMark } -> ?RowMark {
+        let m = mark ifnull { return null }
+        if keys.len == 0 { return null }
+        let at = find_row_mark{ keys, mark } ifnull @min(m.at, @as(u32, keys.len - 1))
+        return RowMark{ key = keys[at], at }
+    }
+}

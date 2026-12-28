@@ -1,0 +1,135 @@
+// Curves (ui::paint_curve) as a graph's lanes draw them: strokes a row high, each ending where the
+// next row's begins, at scales 1, 1.25, 1.5 and 2, in a translucent colour, so that a gap between
+// two rows or an overlap at a joint would show as a lighter or a darker pixel.
+//
+//  - Lane A goes straight down through every row, as four points on a line. Every row of pixels of
+//    it is the same. (Lane B is the same as a `paint_line` with a butt cap, to look at: that one's
+//    edges soften by a few levels in the pixels beside its ends, where the shader's derivative
+//    jumps, so what must meet without a trace is a curve.)
+//  - Lanes C and D leave A's column for another and come back, an S each way: their colour along
+//    the middle is one level, the join of the S's two halves included, and their strokes meet the
+//    straight ones on the rows' edges.
+//  - A dashed curve has as many dashes as its length says.
+//
+// Writes curves-gl-1x.png, -1.25x, -1.5x and -2x beside the other pictures.
+
+use std::{Fs, Io, Mem, Proc, Test, alloc, arena, fs, math as libm}
+
+const LANE_ROWS: i32 = 6
+const LANE_INK: ui::Color = ui::Color{ r = 255, g = 255, b = 255, a = 128 }
+
+#test
+fn joins_a_graphs_lanes_from_row_to_row_at_four_scales { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    skip_without_gl_window{ &t, &sdl, &heap }
+    let mut log: [16384]u8
+    let mut out_buf: [1024]u8
+    shoot_curves{ &io, &fs, &sdl, &t, &heap, out_dir = get_out_dir{ &t, &proc, buf = out_buf[..] }, log = log[..] } iferr err{ error } {
+        say_gl_error{ &io, &sdl, error, log = log[..] }
+        return error
+    }
+}
+
+fn shoot_curves { mut io: Io, mut fs: Fs, mut sdl: ui_sdl::Sdl, mut t: Test, mut heap: arena::Arena, out_dir: []u8, log: []mut u8 } -> ! {
+    try ui_sdl::init{ &sdl }
+    defer ui_sdl::quit{ &sdl }
+    let mut host = try ui_sdl::open_gl_window{ &sdl, realloc = arena::alloc, &heap, title = "ui curves", width = 200, height = 200, hidden = true, resizable = false, clipboard = 64 }
+    defer ui_sdl::close_window{ &sdl, &host }
+    let mut dev = try ui_gl::open{ get_proc = ui_sdl::get_gl_proc{ &sdl, _ }, realloc = arena::alloc, &heap, options = ui_gl::Options{ .. }, log }
+    defer ui_gl::close{ &dev }
+    let mut staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ .. } }
+    let mut list = try ui::draw::make{ realloc = arena::alloc, &heap, cmds = 256, text = 64, clips = 4, fonts = 1 }
+    _ = fs::make_dir{ &fs, path = out_dir }
+    let names: [4][]u8 = ["curves-gl-1x", "curves-gl-1.25x", "curves-gl-1.5x", "curves-gl-2x"]
+    for scale at k in [1.0, 1.25, 1.5, 2.0] {
+        try shoot_curve_scale{ &io, &fs, &t, &heap, &dev, &staged, &list, scale = @as(f32, scale), name = names[k], out_dir }
+    }
+}
+
+// A row's lane from (`x0`, `top`) to (`x1`, `bottom`), straight down at both ends.
+fn add_lane { mut list: ui::DrawList, x0: f32, x1: f32, top: f32, bottom: f32, width: f32, dash: ui::Dash } {
+    let pull = (bottom - top) * 0.5
+    ui::draw::add_curve{ &list, points = [ui::CurvePoint{ x = x0, y = top }, ui::CurvePoint{ x = x0, y = top + pull }, ui::CurvePoint{ x = x1, y = bottom - pull }, ui::CurvePoint{ x = x1, y = bottom }],
+        width, color = LANE_INK, cap = ui::Cap::butt, dash, clip = 0 }
+}
+
+fn shoot_curve_scale { mut io: Io, mut fs: Fs, mut t: Test, mut heap: arena::Arena, mut dev: ui_gl::Device, mut staged: ui_stage::Staged, mut list: ui::DrawList, scale: f32, name: []u8, out_dir: []u8 } -> ! {
+    let row = ui::scale_length{ length = 22.0, scale }
+    let width = 2.0 * scale
+    let w = ui::scale_length{ length = 160.0, scale }
+    let h = row * LANE_ROWS
+    try ui_gl::make_target{ &dev, width = @as(u32, w), height = @as(u32, h) }
+    ui::draw::reset{ &list, width = w, height = h }
+    let whole = ui::Dash{ .. }
+    // The columns, each off the pixel grid by its own part of a pixel.
+    let a = 20.3 * scale
+    let b = 40.0 * scale
+    let c = 60.0 * scale
+    let d = 84.0 * scale
+    for i in 0..LANE_ROWS {
+        let top = @as(f32, i * row)
+        let bottom = @as(f32, (i + 1) * row)
+        add_lane{ &list, x0 = a, x1 = a, top, bottom, width, dash = whole }
+        ui::draw::add_line{ &list, x0 = b, y0 = top, x1 = b, y1 = bottom, width, color = LANE_INK, cap = ui::Cap::butt, clip = 0 }
+        // Row 1 goes from C to D, row 3 back.
+        let from = if i == 2 or i == 3 { d } else { c }
+        let to = if i == 1 or i == 2 { d } else { c }
+        add_lane{ &list, x0 = from, x1 = to, top, bottom, width, dash = whole }
+    }
+    // Dashes, straight: on 6, off 4, over the whole height.
+    add_lane{ &list, x0 = 120.0 * scale, x1 = 120.0 * scale, top = 0.0, bottom = @as(f32, h), width, dash = ui::Dash{ on = 6.0 * scale, off = 4.0 * scale } }
+    add_lane{ &list, x0 = 132.0 * scale, x1 = 150.0 * scale, top = 0.0, bottom = @as(f32, h), width, dash = ui::Dash{ on = 6.0 * scale, off = 4.0 * scale } }
+    @expect(&t, list.dropped == 0)
+
+    ui_stage::stage{ out = &staged, list = &list, provider = null }
+    @expect(&t, staged.dropped == 0)
+    ui_gl::clear{ &dev, color = ui::Color{ .. } }
+    try ui_gl::render{ &dev, staged = &staged }
+    let pixels = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = @as(usize, w) * @as(usize, h) * 4 }
+    try ui_gl::read_pixels{ &dev, into = pixels }
+    let shot = Shot{ pixels, width = @as(u32, w), height = @as(u32, h) }
+    try write_shot{ &io, &fs, &heap, shot, name, out_dir }
+
+    // The straight lanes: every pixel row is the first inner one.
+    let split = @as(i32, 30.0 * scale)
+    @expect(&t, count_uneven{ shot, from = 0, to = split, row } == 0)
+    // The two that wander: nowhere lighter than one stroke's 128, and each row's ink (the stroke's
+    // width across, more where it leans) never less than the straight one's.
+    let mut most: u8 = 0
+    let mut thin: u32 = 0
+    let straight = sum_row{ shot, y = row / 2, from = @as(i32, 50.0 * scale), to = @as(i32, 100.0 * scale) }
+    for y in 0..h {
+        for x in @as(i32, 50.0 * scale)..@as(i32, 100.0 * scale) { most = @max(most, get_red{ shot, x, y }) }
+        if sum_row{ shot, y, from = @as(i32, 50.0 * scale), to = @as(i32, 100.0 * scale) } + 6 < straight { thin = thin + 1 }
+    }
+    @expect(&t, most <= 129)
+    @expect(&t, thin == 0)
+    // The straight dashes: a dash starts every 10 units.
+    let x = @as(i32, libm::floorf{ x = 120.0 * scale })
+    let mut starts: i32 = 0
+    let mut on = false
+    for y in 0..h {
+        let ink = get_red{ shot, x, y } > 64
+        if ink and not on { starts = starts + 1 }
+        on = ink
+    }
+    let want = @as(i32, libm::ceilf{ x = @as(f32, h) / (10.0 * scale) })
+    @expect(&t, starts == want)
+}
+
+fn get_red { shot: Shot, x: i32, y: i32 } -> u8 { return shot.pixels[(@as(usize, y) * @as(usize, shot.width) + @as(usize, x)) * 4] }
+
+// How many pixels of columns `from` to `to` differ from the one in the middle of the first row.
+fn count_uneven { shot: Shot, from: i32, to: i32, row: i32 } -> u32 {
+    let mut uneven: u32 = 0
+    for y in 0..@as(i32, shot.height) {
+        for x in from..to { if not is_near{ a = get_red{ shot, x, y }, b = get_red{ shot, x, y = row / 2 }, slack = 1 } { uneven = uneven + 1 } }
+    }
+    return uneven
+}
+
+fn sum_row { shot: Shot, y: i32, from: i32, to: i32 } -> u32 {
+    let mut sum: u32 = 0
+    for x in from..to { sum = sum + get_red{ shot, x, y } }
+    return sum
+}

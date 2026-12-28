@@ -186,6 +186,13 @@ namespace ui_rec {
                 write_fmt{ &sink, text = @fmt("line {},{} {},{} width={} cap={} {} clip={}\n", write_number{ v = x0, _ }, write_number{ v = y0, _ },
                     write_number{ v = x1, _ }, write_number{ v = y1, _ }, write_number{ v = width, _ }, name_cap{ cap }, write_color{ color, _ }, clip) }
             }
+            curve{ points, width, color, cap, dash, clip } => {
+                write_fmt{ &sink, text = @fmt("curve") }
+                for p in points { write_fmt{ &sink, text = @fmt(" {},{}", write_number{ v = p.x, _ }, write_number{ v = p.y, _ }) } }
+                write_fmt{ &sink, text = @fmt(" width={} cap={}", write_number{ v = width, _ }, name_cap{ cap }) }
+                if dash != ui::Dash{ .. } { write_fmt{ &sink, text = @fmt(" dash={},{}", write_number{ v = dash.on, _ }, write_number{ v = dash.off, _ }) } }
+                write_fmt{ &sink, text = @fmt(" {} clip={}\n", write_color{ color, _ }, clip) }
+            }
             host{ slot, rect } => {
                 write_fmt{ &sink, text = @fmt("host {} {}\n", slot, write_rect{ rect, _ }) }
             }

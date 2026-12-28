@@ -104,6 +104,15 @@ namespace ui {
             add{ &list, cmd = Cmd::line{ x0, y0, x1, y1, width, color, cap, clip } }
         }
 
+        // A stroke along a curve (ui::paint_curve says which), its points and width in pixels.
+        fn add_curve { mut list: DrawList, points: [4]CurvePoint, width: f32, color: Color, cap: Cap, dash: Dash, clip: u16 } {
+            if not has_clip{ list, clip } {
+                list.dropped = list.dropped + 1
+                return
+            }
+            add{ &list, cmd = Cmd::curve{ points, width, color, cap, dash, clip } }
+        }
+
         // One line of `text` at `size` (the line height wanted, in pixels) with its line box's top
         // left at the pixel (`x`, `y`). Copies `text` into the list's text arena, so the caller's
         // bytes need not outlive the call. A text that does not fit in the arena drops the whole shape.

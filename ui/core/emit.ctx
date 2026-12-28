@@ -329,6 +329,22 @@ namespace ui {
                         put_shape{ &ui, level, cmd = Cmd::line{ x0 = ax, y0 = ay, x1 = bx, y1 = by, width = wide, color = faded, cap, clip = level.clip } }
                     }
                 }
+                curve{ points, width, color, cap, dash } => {
+                    let faded = fade_color{ c = map_color{ m, c = color }, opacity = level.opacity }
+                    let mut p = points
+                    for i in 0..4 { p[i] = CurvePoint{ x = map_fx{ m, v = @as(f32, ox) + points[i].x }, y = map_fy{ m, v = @as(f32, oy) + points[i].y } } }
+                    let wide = map_f32{ m, v = width }
+                    // The curve is inside the box of its points; a cap reaches half the width past.
+                    let mut lo = p[0]
+                    let mut hi = p[0]
+                    for q in p {
+                        lo = CurvePoint{ x = pick_min_f32{ a = lo.x, b = q.x }, y = pick_min_f32{ a = lo.y, b = q.y } }
+                        hi = CurvePoint{ x = pick_max_f32{ a = hi.x, b = q.x }, y = pick_max_f32{ a = hi.y, b = q.y } }
+                    }
+                    if wide > 0.0 and faded.a > 0 and is_box_shown{ clip = level.rect, lo_x = lo.x - wide, lo_y = lo.y - wide, hi_x = hi.x + wide, hi_y = hi.y + wide } {
+                        put_shape{ &ui, level, cmd = Cmd::curve{ points = p, width = wide, color = faded, cap, dash = Dash{ on = map_f32{ m, v = dash.on }, off = map_f32{ m, v = dash.off } }, clip = level.clip } }
+                    }
+                }
                 host => {}
             }
         }

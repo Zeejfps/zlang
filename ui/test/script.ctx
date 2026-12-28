@@ -18,6 +18,7 @@
 //                            the letters a to z, digit_0 to digit_9, f1 to f12, minus, equals, ...;
 //                            `key alt` is Alt pressed and released alone (as a host sends it);
 //                            modifiers shift, ctrl, alt
+//   hold [MOD ...]           the modifiers held from here on (none: let go), for the clicks after it
 //   type TEXT                typed text
 //   wheel DY                 the wheel turned DY notches (positive is away from the user)
 //   drop X Y PATH ...        files dropped at the pixel (X, Y), as a host sends them (plan section
@@ -116,6 +117,14 @@ namespace ui_test {
             let dx = parse_int{ s = words[2] } ifnull { return false }
             let dy = parse_int{ s = words[3] } ifnull { return false }
             return drag_script{ &ui, &run, host, path = words[1], dx, dy, moves = true }
+        }
+        if is_word{ a = verb, b = "hold" } {
+            let mut mods: u8 = 0
+            for w in words[1..] {
+                mods = mods | (if is_word{ a = w, b = "shift" } { ui::MOD_SHIFT } else if is_word{ a = w, b = "ctrl" } { ui::MOD_CTRL } else if is_word{ a = w, b = "alt" } { ui::MOD_ALT } else { return false })
+            }
+            _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = mods != 0, repeat = false, mods } }
+            return true
         }
         if is_word{ a = verb, b = "key" } and words.len >= 2 {
             let key = find_key{ name = words[1] } ifnull { return false }

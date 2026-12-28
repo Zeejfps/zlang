@@ -187,6 +187,32 @@ fn stages_every_field_of_the_stage_0_list { mut t: Test, mut io: Io, mut fs: Fs,
     try dump{ &io, &fs, &t, &heap, staged = &staged, name = "list" }
 }
 
+// A curve is one instance: its four points, flipped, in a box padded as a line's, and its dashes as
+// 32nds of a pixel; the draw list's dump says all of it.
+#test
+fn stages_a_curve_as_one_shape { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let font = try ui_test::make_test_font{ realloc = arena::alloc, &heap }
+    let mut list = try make_list{ &heap, font, width = 100, height = 100, cmds = 8 }
+    let mut staged = try make_small{ &heap }
+    let points = [ui::CurvePoint{ x = 10.0, y = 20.0 }, ui::CurvePoint{ x = 10.0, y = 30.5 }, ui::CurvePoint{ x = 40.0, y = 30.5 }, ui::CurvePoint{ x = 40.0, y = 50.0 }]
+    ui::draw::add_curve{ &list, points, width = 2.0, color = ui::Color{ r = 1, .. }, cap = ui::Cap::butt, dash = ui::Dash{ .. }, clip = 0 }
+    ui::draw::add_curve{ &list, points, width = 2.0, color = ui::Color{ r = 1, .. }, cap = ui::Cap::round, dash = ui::Dash{ on = 3.0, off = 1.5 }, clip = 0 }
+    ui::draw::add_curve{ &list, points, width = 2.0, color = ui::Color{ .. }, cap = ui::Cap::round, dash = ui::Dash{ .. }, clip = 9 }
+    ui_stage::stage{ out = &staged, list = &list, provider = null }
+    @require(&t, staged.shape_count == 2 and list.dropped == 1)
+    let s = staged.shapes[0]
+    @expect(&t, s.kind == ui_stage::SHAPE_CURVE and s.data == [10.0, 80.0, 10.0, 69.5] and s.data2 == [40.0, 69.5, 40.0, 50.0])
+    @expect(&t, s.x == 7.5 and s.y == 47.5 and s.w == 35.0 and s.h == 35.0 and s.half_width == 1.0 and s.flags == 1 and s.color2 == 0)
+    let d = staged.shapes[1]
+    @expect(&t, d.flags == 4 and d.color2 == (96 | (48 << 16)))
+    let out = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 1024 }
+    let mut sink = ui_rec::make_sink{ bytes = out }
+    try ui_rec::write_list{ &sink, list = &list }
+    let said: []u8 = ui_rec::get_text{ sink }
+    @expect(&t, said == "frame 100x100\ncurve 10,20 10,30.5 40,30.5 40,50 width=2 cap=butt 010000FF clip=0\ncurve 10,20 10,30.5 40,30.5 40,50 width=2 cap=round dash=3,1.5 010000FF clip=0\ndropped 1\n")
+}
+
 // A rectangle at the top left of a 100-high list has canvas y 90; a line's ends flip the same way.
 #test
 fn flips_into_canvas_space { mut t: Test, mut io: Io, mut mem: Mem } -> ! {

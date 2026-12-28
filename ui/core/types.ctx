@@ -54,6 +54,12 @@ namespace ui {
     }
     enum Cap: u8 { round, butt, square }
 
+    // A point of a curve, in pixels, fractional as a line's ends are.
+    struct CurvePoint { x: f32 = 0.0, y: f32 = 0.0 }
+    // A stroke's dashes: `on` pixels drawn, `off` pixels left out, along the stroke from its
+    // start. Whole where either is 0. Both are kept to a 32nd of a pixel, up to 2047.
+    struct Dash { on: f32 = 0.0, off: f32 = 0.0 }
+
     // How a text is drawn round its fill (plan section 2.7, "Distance fields"): an outline
     // `outline` wide outside the glyphs' edge, under the fill; and a glow, or a soft shadow, under
     // both: `glow_color` fading out over `glow` from the outline's edge (the glyphs' edge without
@@ -74,6 +80,7 @@ namespace ui {
         image{ rect: Rect, image: Image, uv: Uv, tint: Color, quarter: u8, angle: f32, radius: Corners, blend: Blend, clip: u16 },
         text{ font: Font, size: i32, x: i32, y: i32, text: Span, color: Color, clip: u16, effect: TextEffect },
         line{ x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, cap: Cap, clip: u16 },
+        curve{ points: [4]CurvePoint, width: f32, color: Color, cap: Cap, dash: Dash, clip: u16 },
         host{ slot: u32, rect: Rect },
     }
     // A piece of a picture: how a sprite or an atlas entry is named. `width` and `height` are the

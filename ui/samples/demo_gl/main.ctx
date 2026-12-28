@@ -149,6 +149,7 @@ fn run {
     let mut g = gallery::make_gallery{ picture }
     g.frames.frame = frame
     g.title_font = ui_fonts::make_font{ &lib, &ui, face = titles }
+    try gallery::give_data_memory{ page = &g.data, heap = rows_heap }
     try gallery::give_list_memory{ page = &g.list, heap = rows_heap }
     try gallery::give_editor_memory{ page = &g.editor, heap = rows_heap }
     try gallery::give_markdown_memory{ page = &g.markdown, heap = rows_heap }

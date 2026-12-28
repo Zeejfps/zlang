@@ -1,0 +1,340 @@
+// Columns the user resizes (table.ctx) and several rows selected (row_selection.ctx), and a cell
+// the program paints itself.
+//
+//  - Resizing: a divider follows the pointer to the pixel at scales 1 and 1.5, the columns not
+//    beside it stay; least widths; a table with no column that grows; two that grow; a double
+//    click back to the column's own width; widths saved are the widths shown.
+//  - Selecting, in the table and in the list: clicks with Ctrl and Shift, the keys, Escape, a right
+//    press inside and outside the selection, rows added, removed and moved under it.
+//  - A hundred thousand rows record what a hundred do.
+//  - Lanes painted in a cell go on from row to row: each row's strokes end where the next's begin.
+
+use std::{Mem, Test, arena, heap, list}
+
+const COMMIT_COLUMNS: [4]ui::Column = [
+    ui::Column{ title = "Commit", width = 120.0, grow = true }, ui::Column{ title = "Author", width = 80.0, .. },
+    ui::Column{ title = "Hash", width = 60.0, .. }, ui::Column{ title = "Date", width = 50.0, .. },
+]
+const PLAIN_COLUMNS: [2]ui::Column = [ui::Column{ title = "Name", width = 100.0, .. }, ui::Column{ title = "Size", width = 60.0, .. }]
+const GROW_COLUMNS: [3]ui::Column = [ui::Column{ title = "One", width = 40.0, grow = true }, ui::Column{ title = "Two", width = 40.0, grow = true }, ui::Column{ title = "Three", width = 40.0, grow = true }]
+
+struct RowsScene {
+    columns: []ui::Column, widths: [4]f32 = [0.0; 4], as_list: bool = false,
+    keys: list::List(u64, heap::Heap), select: ui::RowSelection,
+    changed: u32 = 0, released: u32 = 0, clicked: i64 = -1, activated: i64 = -1, context: i64 = -1,
+    recorded: u32 = 0,
+}
+
+// Keys 100, 101, ...
+fn make_rows_scene { heap: *mut heap::Heap, columns: []ui::Column, count: u64 } -> !RowsScene {
+    let mut s = RowsScene{ columns, keys = list::new(u64){ realloc = heap::alloc, heap }, select = ui::make_row_selection{ heap }, .. }
+    for i in 0..count { try list::push{ list = &s.keys, item = 100 + i } }
+    return s
+}
+
+fn free_rows_scene { mut s: RowsScene } {
+    list::free{ list = &s.keys }
+    ui::free_row_selection{ select = &s.select }
+}
+
+fn show_rows_scene { mut ui: ui::Ui, mut s: RowsScene } {
+    let mut box = ui::place{ x = 10.0, y = 10.0, w = 402.0, h = 146.0 }
+    box.gap = 0.0
+    let keys = list::items{ list = s.keys }
+    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box }
+    s.recorded = 0
+    if s.as_list {
+        let l = ui::begin_select_list{ &ui, id = "log", keys, &s.select, row_height = 24.0, opts = ui::Opts{ .. } }
+        for i in l.first..l.last {
+            let r = ui::begin_select_list_row{ &ui, list = l, index = i, keys, &s.select }
+            if r.clicked { s.clicked = @as(i64, i) }
+            s.recorded = s.recorded + 1
+            ui::end{ &ui, scope = r.scope }
+        }
+        ui::end{ &ui, scope = l.scope }
+    } else {
+        let t = ui::begin_select_table{ &ui, id = "log", columns = s.columns, widths = s.widths[..s.columns.len], keys, &s.select, row_height = 24.0, look = ui::TableLook{ lines = true, least = [50.0, 40.0], .. }, opts = ui::Opts{ .. } }
+        if t.changed { s.changed = s.changed + 1 }
+        if t.released { s.released = s.released + 1 }
+        for i in t.first..t.last {
+            let mut r = ui::begin_select_table_row{ &ui, table = t, index = i, keys, &s.select }
+            if r.clicked { s.clicked = @as(i64, i) }
+            if r.activated { s.activated = @as(i64, i) }
+            if r.context { s.context = @as(i64, i) }
+            s.recorded = s.recorded + 1
+            // A lane across the row, top to bottom.
+            ui::next_cell{ &ui, row = &r }
+            let h = @as(f32, r.height)
+            let x0 = if i % 2 == 0 { 8.0 } else { 20.0 }
+            let x1 = 28.0 - x0
+            ui::paint_curve{ &ui, points = [ui::CurvePoint{ x = x0, y = 0.0 }, ui::CurvePoint{ x = x0, y = h * 0.5 }, ui::CurvePoint{ x = x1, y = h * 0.5 }, ui::CurvePoint{ x = x1, y = h }],
+                width = 2.0, color = ui.theme.accent, cap = ui::Cap::butt, dash = ui::Dash{ .. } }
+            for _ in 1..s.columns.len { ui::add_cell_text{ &ui, row = &r, text = "x" } }
+            ui::end{ &ui, scope = r.scope }
+        }
+        ui::end{ &ui, scope = t.scope }
+    }
+    ui::end{ &ui, scope = col }
+}
+
+struct RowsRig { ui: ui::Ui, d: ui_test::Driver }
+
+fn make_rows_rig { mut heap: arena::Arena, mut s: RowsScene, scale: f32 } -> !RowsRig {
+    let ui = try make_ui{ &heap, dark = true }
+    let mut r = RowsRig{ ui, d = try make_driver{ &heap, width = 640, height = 480, scale } }
+    step_rows{ rig = &r, &s, count = 3 }
+    return r
+}
+
+fn step_rows { mut rig: RowsRig, mut s: RowsScene, count: u32 } { ui_test::step_frames{ d = &rig.d, ui = &rig.ui, show = show_rows_scene{ &s, _ }, count } }
+
+// With the list at its top: a click on row `index` with `mods` held, or a right press.
+fn click_row { mut rig: RowsRig, mut s: RowsScene, index: u32, mods: u8, button: u8 } {
+    let r = find_rect{ ui = rig.ui, path = "log" }
+    let top = if s.as_list { 1 } else { 25 }
+    let y = r.y + top + @as(i32, index) * 24 + 12
+    _ = ui::push_event{ ui = &rig.ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods } }
+    _ = ui_test::move_pointer{ ui = &rig.ui, x = r.x + 40, y }
+    step_rows{ &rig, &s, count = 1 }
+    _ = ui_test::push_button{ ui = &rig.ui, button, down = true, clicks = 1 }
+    step_rows{ &rig, &s, count = 1 }
+    _ = ui_test::push_button{ ui = &rig.ui, button, down = false, clicks = 1 }
+    step_rows{ &rig, &s, count = 1 }
+    _ = ui::push_event{ ui = &rig.ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    step_rows{ &rig, &s, count = 2 }
+}
+
+fn tap_rows { mut rig: RowsRig, mut s: RowsScene, key: ui::Key, mods: u8 } {
+    _ = ui_test::tap_key{ ui = &rig.ui, key, mods }
+    step_rows{ &rig, &s, count = 2 }
+}
+
+// Whether exactly the rows with `keys` are selected.
+fn has_selected { s: RowsScene, keys: []u64 } -> bool {
+    for k in keys { if not ui::is_row_selected{ select = s.select, key = k } { return false } }
+    return ui::count_selected_rows{ select = s.select } == keys.len
+}
+
+fn get_width { rig: RowsRig, title: []u8 } -> i32 {
+    let node = ui::find_node{ ui = rig.ui, path = title } ifnull { return -1 }
+    return node.rect.w
+}
+
+// The divider at the right edge of the column `title`.
+fn find_divider { rig: RowsRig, title: []u8 } -> ?ui::Rect {
+    let mut path: [64]u8
+    let n = ui_check::join_path{ dir = "log", name = title, suffix = "/.divider", out = path[..] }
+    if let node = ui::find_node{ ui = rig.ui, path = path[..n] } { return node.rect }
+    return null
+}
+
+fn drag_edge { mut rig: RowsRig, mut s: RowsScene, title: []u8, dx: i32, clicks: u8 } {
+    let r = find_divider{ rig, title } ifnull { @panic("no divider") }
+    let x = r.x + r.w / 2
+    let y = r.y + r.h / 2
+    _ = ui_test::move_pointer{ ui = &rig.ui, x, y }
+    step_rows{ &rig, &s, count = 1 }
+    _ = ui_test::push_button{ ui = &rig.ui, button = 0, down = true, clicks }
+    step_rows{ &rig, &s, count = 1 }
+    _ = ui_test::move_pointer{ ui = &rig.ui, x = x + dx, y }
+    step_rows{ &rig, &s, count = 1 }
+    _ = ui_test::push_button{ ui = &rig.ui, button = 0, down = false, clicks }
+    step_rows{ &rig, &s, count = 2 }
+}
+
+#test
+fn a_divider_follows_the_pointer_and_moves_only_the_columns_beside_it { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    for scale in [1.0, 1.5] {
+        let mut s = try make_rows_scene{ heap = &h, columns = COMMIT_COLUMNS[..], count = 40 }
+        let mut rig = try make_rows_rig{ &heap, &s, scale = @as(f32, scale) }
+        let commit = get_width{ rig, title = "log/Commit" }
+        let author = get_width{ rig, title = "log/Author" }
+        let hash = get_width{ rig, title = "log/Hash" }
+        let date = get_width{ rig, title = "log/Date" }
+        // Between a column that grows and a fixed one: the fixed one gives what the other gets.
+        let before = find_divider{ rig, title = "Commit" } ifnull ui::Rect{ .. }
+        drag_edge{ rig = &rig, &s, title = "Commit", dx = 13, clicks = 1 }
+        @expect(&t, get_width{ rig, title = "log/Commit" } == commit + 13 and get_width{ rig, title = "log/Author" } == author - 13)
+        @expect(&t, get_width{ rig, title = "log/Hash" } == hash and get_width{ rig, title = "log/Date" } == date)
+        let after = find_divider{ rig, title = "Commit" } ifnull ui::Rect{ .. }
+        @expect(&t, after.x == before.x + 13 and s.released == 1 and s.changed > 0)
+        @expect(&t, s.widths[0] == 0.0 and s.widths[1] > 0.0 and s.widths[2] == 0.0)
+        // Between two fixed ones: the room of the two, the one that grows as it was.
+        drag_edge{ rig = &rig, &s, title = "Author", dx = -7, clicks = 1 }
+        @expect(&t, get_width{ rig, title = "log/Commit" } == commit + 13 and get_width{ rig, title = "log/Author" } == author - 20 and get_width{ rig, title = "log/Hash" } == hash + 7)
+        // The rows' cells are the header's columns.
+        @expect(&t, get_width{ rig, title = "log/#0/Author" } == author - 20)
+        // Held to the least widths.
+        drag_edge{ rig = &rig, &s, title = "Commit", dx = 500, clicks = 1 }
+        @expect(&t, get_width{ rig, title = "log/Author" } == ui::to_pixels{ ui = rig.ui, length = 40.0 })
+        // A double click: the columns' own widths.
+        drag_edge{ rig = &rig, &s, title = "Commit", dx = 0, clicks = 2 }
+        drag_edge{ rig = &rig, &s, title = "Hash", dx = 0, clicks = 2 }
+        @expect(&t, get_width{ rig, title = "log/Author" } == author and get_width{ rig, title = "log/Hash" } == hash and s.widths == [0.0, 0.0, 0.0, 0.0])
+        // Nothing after the last column, which the table's edge ends.
+        @expect(&t, find_divider{ rig, title = "Date" } == null)
+        @expect(&t, rig.d.unclean == 0)
+        free_rows_scene{ &s }
+    }
+}
+
+#test
+fn columns_that_do_not_grow_move_those_after_them { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut s = try make_rows_scene{ heap = &h, columns = PLAIN_COLUMNS[..], count = 4 }
+    let mut rig = try make_rows_rig{ &heap, &s, scale = 1.0 }
+    drag_edge{ rig = &rig, &s, title = "Name", dx = 25, clicks = 1 }
+    @expect(&t, s.widths[0] == 125.0 and s.widths[1] == 0.0 and get_width{ rig, title = "log/Size" } == 60)
+    drag_edge{ rig = &rig, &s, title = "Size", dx = -100, clicks = 1 }
+    @expect(&t, get_width{ rig, title = "log/Size" } == 40 and get_width{ rig, title = "log/Name" } == 125)
+    free_rows_scene{ &s }
+
+    // Three that grow: the middle divider moves alone, one goes on growing.
+    let mut g = try make_rows_scene{ heap = &h, columns = GROW_COLUMNS[..], count = 4 }
+    let mut grow = try make_rows_rig{ &heap, s = &g, scale = 1.0 }
+    let one = get_width{ rig = grow, title = "log/One" }
+    let two = get_width{ rig = grow, title = "log/Two" }
+    let three = get_width{ rig = grow, title = "log/Three" }
+    drag_edge{ rig = &grow, s = &g, title = "Two", dx = 10, clicks = 1 }
+    @expect(&t, get_width{ rig = grow, title = "log/One" } == one and get_width{ rig = grow, title = "log/Two" } == two + 10 and get_width{ rig = grow, title = "log/Three" } == three - 10)
+    @expect(&t, g.widths[2] == 0.0 and rig.d.unclean == 0 and grow.d.unclean == 0)
+    free_rows_scene{ s = &g }
+}
+
+fn check_selecting { mut t: Test, mut mem: Mem, as_list: bool } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut s = try make_rows_scene{ heap = &h, columns = COMMIT_COLUMNS[..], count = 40 }
+    s.as_list = as_list
+    let mut rig = try make_rows_rig{ &heap, &s, scale = 1.0 }
+    let r = &rig
+    click_row{ rig = r, &s, index = 1, mods = 0, button = 0 }
+    @expect(&t, has_selected{ s, keys = [101] } and s.clicked == 1)
+    click_row{ rig = r, &s, index = 3, mods = ui::MOD_CTRL, button = 0 }
+    @expect(&t, has_selected{ s, keys = [101, 103] })
+    click_row{ rig = r, &s, index = 1, mods = ui::MOD_CTRL, button = 0 }
+    @expect(&t, has_selected{ s, keys = [103] })
+    // Shift from the anchor (row 1, the last Ctrl click).
+    click_row{ rig = r, &s, index = 3, mods = ui::MOD_SHIFT, button = 0 }
+    @expect(&t, has_selected{ s, keys = [101, 102, 103] })
+    click_row{ rig = r, &s, index = 0, mods = ui::MOD_SHIFT, button = 0 }
+    @expect(&t, has_selected{ s, keys = [100, 101] })
+    // A right press inside keeps it, outside selects the row alone.
+    click_row{ rig = r, &s, index = 0, mods = 0, button = 1 }
+    @expect(&t, has_selected{ s, keys = [100, 101] })
+    click_row{ rig = r, &s, index = 3, mods = 0, button = 1 }
+    @expect(&t, has_selected{ s, keys = [103] })
+    // The keys.
+    tap_rows{ rig = r, &s, key = ui::Key::down, mods = 0 }
+    @expect(&t, has_selected{ s, keys = [104] } and s.clicked == 4)
+    tap_rows{ rig = r, &s, key = ui::Key::down, mods = ui::MOD_SHIFT }
+    tap_rows{ rig = r, &s, key = ui::Key::down, mods = ui::MOD_SHIFT }
+    @expect(&t, has_selected{ s, keys = [104, 105, 106] })
+    tap_rows{ rig = r, &s, key = ui::Key::up, mods = ui::MOD_SHIFT }
+    @expect(&t, has_selected{ s, keys = [104, 105] })
+    // Ctrl moves the cursor alone; Ctrl+Space adds its row.
+    tap_rows{ rig = r, &s, key = ui::Key::down, mods = ui::MOD_CTRL }
+    tap_rows{ rig = r, &s, key = ui::Key::down, mods = ui::MOD_CTRL }
+    @expect(&t, has_selected{ s, keys = [104, 105] })
+    tap_rows{ rig = r, &s, key = ui::Key::space, mods = ui::MOD_CTRL }
+    @expect(&t, has_selected{ s, keys = [104, 105, 107] })
+    // The cursor's row is in view.
+    tap_rows{ rig = r, &s, key = ui::Key::end, mods = 0 }
+    @expect(&t, has_selected{ s, keys = [139] } and has_node{ ui = rig.ui, path = "log/#39" } and not has_node{ ui = rig.ui, path = "log/#0" })
+    tap_rows{ rig = r, &s, key = ui::Key::a, mods = ui::MOD_CTRL }
+    @expect(&t, ui::count_selected_rows{ select = s.select } == 40)
+    tap_rows{ rig = r, &s, key = ui::Key::escape, mods = 0 }
+    @expect(&t, ui::count_selected_rows{ select = s.select } == 0)
+    @expect(&t, rig.d.unclean == 0)
+    free_rows_scene{ &s }
+}
+
+#test
+fn selects_several_rows_of_a_table { mut t: Test, mut mem: Mem } -> ! { try check_selecting{ &t, &mem, as_list = false } }
+
+#test
+fn selects_several_rows_of_a_list { mut t: Test, mut mem: Mem } -> ! { try check_selecting{ &t, &mem, as_list = true } }
+
+// Rows put in above, taken out and turned round: the same rows stay selected; the ones gone are
+// forgotten, and the cursor goes to the row in its place.
+#test
+fn a_selection_stays_on_its_rows_when_they_change { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut s = try make_rows_scene{ heap = &h, columns = COMMIT_COLUMNS[..], count = 10 }
+    let mut rig = try make_rows_rig{ &heap, &s, scale = 1.0 }
+    click_row{ rig = &rig, &s, index = 1, mods = 0, button = 0 }
+    click_row{ rig = &rig, &s, index = 3, mods = ui::MOD_SHIFT, button = 0 }
+    // Two new rows on top.
+    list::clear{ list = &s.keys }
+    for k in [7, 8, 100, 101, 102, 103, 104] { try list::push{ list = &s.keys, item = @as(u64, k) } }
+    ui::sync_row_selection{ select = &s.select, keys = list::items{ list = s.keys } }
+    step_rows{ rig = &rig, &s, count = 2 }
+    @expect(&t, has_selected{ s, keys = [101, 102, 103] })
+    // The anchor moved with its row: Shift+Down goes on from it.
+    tap_rows{ rig = &rig, &s, key = ui::Key::down, mods = ui::MOD_SHIFT }
+    @expect(&t, has_selected{ s, keys = [101, 102, 103, 104] })
+    // Two of them gone, the cursor's row too.
+    list::clear{ list = &s.keys }
+    for k in [103, 101, 7] { try list::push{ list = &s.keys, item = @as(u64, k) } }
+    let version = s.select.version
+    ui::sync_row_selection{ select = &s.select, keys = list::items{ list = s.keys } }
+    @expect(&t, has_selected{ s, keys = [101, 103] } and s.select.version != version)
+    @expect(&t, s.select.cursor == ui::RowMark{ key = 7, at = 2 } and s.select.anchor == ui::RowMark{ key = 101, at = 1 })
+    // Nothing changed: nothing counted.
+    let same = s.select.version
+    ui::sync_row_selection{ select = &s.select, keys = list::items{ list = s.keys } }
+    @expect(&t, s.select.version == same and has_selected{ s, keys = [101, 103] })
+    // No rows at all.
+    list::clear{ list = &s.keys }
+    ui::sync_row_selection{ select = &s.select, keys = list::items{ list = s.keys } }
+    step_rows{ rig = &rig, &s, count = 2 }
+    @expect(&t, has_selected{ s, keys = [] } and s.select.cursor == null and rig.d.unclean == 0)
+    free_rows_scene{ &s }
+}
+
+#test
+fn a_hundred_thousand_rows_record_what_a_hundred_do { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut cmds: [2]u32 = [0, 0]
+    let mut rows: [2]u32 = [0, 0]
+    for count at k in [100, 100000] {
+        let mut s = try make_rows_scene{ heap = &h, columns = COMMIT_COLUMNS[..], count = @as(u64, count) }
+        let mut rig = try make_rows_rig{ &heap, &s, scale = 1.0 }
+        ui::select_all_rows{ select = &s.select, keys = list::items{ list = s.keys } }
+        step_rows{ rig = &rig, &s, count = 2 }
+        cmds[k] = rig.ui.draw.count
+        rows[k] = s.recorded
+        @expect(&t, rig.d.unclean == 0)
+        free_rows_scene{ &s }
+    }
+    @expect(&t, cmds[0] == cmds[1] and rows[0] == rows[1] and rows[0] <= 7)
+}
+
+// At each scale a row's lane ends on the pixel edge the next row's begins at, in the same place
+// across.
+#test
+fn lanes_painted_in_a_cell_go_on_from_row_to_row { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let mut s = try make_rows_scene{ heap = &h, columns = COMMIT_COLUMNS[..], count = 40 }
+        let mut rig = try make_rows_rig{ &heap, &s, scale = @as(f32, scale) }
+        let mut last: ?ui::CurvePoint = null
+        let mut joined: u32 = 0
+        let mut apart: u32 = 0
+        for c in rig.ui.draw.cmds[..@as(usize, rig.ui.draw.count)] {
+            if c is curve{ points } {
+                if let e = last { if e == points[0] { joined = joined + 1 } else { apart = apart + 1 } }
+                @expect(&t, points[0].y == @as(f32, @round(i32, points[0].y)))
+                last = points[3]
+            }
+        }
+        @expect(&t, joined >= 4 and apart == 0)
+        free_rows_scene{ &s }
+    }
+}

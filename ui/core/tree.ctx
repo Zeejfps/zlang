@@ -227,9 +227,24 @@ namespace ui {
     }
 
     // A straight segment. Its end points and width are pixels and may be fractional: a line is
-    // antialiased where it lies, and is the one shape that is not on the pixel grid.
+    // antialiased where it lies, and is, with a curve, the shape that is not on the pixel grid.
+    // Strokes that go on from one another without a trace are curves (`paint_curve`): a line's
+    // edges soften by a few levels right beside its ends.
     fn paint_line { mut ui: Ui, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, cap: Cap } {
         tree::add_paint{ &ui, cmd = Cmd::line{ x0, y0, x1, y1, width, color, cap, clip = 0 } }
+    }
+
+    // A smooth stroke from `points[0]` to `points[3]`, pulled towards the two between: it leaves
+    // the first point towards the second and arrives at the last from the third (a quadratic
+    // B-spline: two quadratic curves that meet, with one direction, halfway between the middle
+    // points). So an S between two columns has its middle points straight below the first and
+    // straight above the last; four points on a line are a straight stroke, which this dashes.
+    // It is one shape: no joint shows in it, translucent or not. A `Cap::butt` end is cut square
+    // exactly at its point, so strokes that meet at a whole pixel with one direction there (a
+    // graph's lanes, from row to row) neither overlap nor leave a gap, at any width.
+    // Points, width and dashes are pixels and may be fractional.
+    fn paint_curve { mut ui: Ui, points: [4]CurvePoint, width: f32, color: Color, cap: Cap, dash: Dash } {
+        tree::add_paint{ &ui, cmd = Cmd::curve{ points, width, color, cap, dash, clip = 0 } }
     }
 
     namespace tree {
