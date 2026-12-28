@@ -30,10 +30,10 @@ Two allocators cover the game's lifetimes, both std `alloc::Fn`s:
 - **`heap::Heap`** (std's `heap`): the platform's general-purpose heap (HeapAlloc on Windows,
   the C library's calloc and realloc on Linux and macOS), holding the `Mem` capability. For
   memory whose lifetime isn't one arena's: the resource manager's index, tables loaded at
-  start-up and kept, a module's data that lives until the module is left. Every Heap counts into std's
-  process-wide counters, read with `heap::count_live{ mem }` (bytes and blocks live, peak
-  bytes), so a leak shows as a number that grows; fmtcheck mounts and unmounts every module and
-  checks it comes back to the same count. Any Heap frees a block another gave out; a block is
+  start-up and kept, a module's data that lives until the module is left. It counts nothing: a leak
+  check gives the code it checks std's `counting` over it instead, whose bytes and blocks show a
+  leak as a number that grows. fmtcheck opens the resource manager over one (`res::open_over`),
+  mounts and unmounts every module, and checks it comes back to the same count. Any Heap frees a block another gave out; a block is
   resized and freed with the alignment it was made with.
 
   ```

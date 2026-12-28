@@ -16,7 +16,7 @@
 //
 // NAME is a file in GAME/movies (`legal`, `01a`). Exit status 1 if it can't be opened.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, mem, slice, utf8}
+use std::{Args, Fs, Io, Mem, alloc, arena, counting, fs, heap, io, mem, slice, utf8}
 
 const WIDTH: i32 = 800
 const HEIGHT: i32 = 600
@@ -89,8 +89,8 @@ fn run { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut 
 // Opens the movie, runs it to its end (or a skip), and prints what happened.
 fn play { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut frame: render::Frame, mut heap: heap::Heap,
           mut tables: bink_tables::Tables, mixer: ?*mut mix::Mixer, adev: ?*mut audio::Device, rate: u32, pixels: []mut u8, o: Options } -> ! {
-    let baseline = heap::count_live{ mem = heap.mem }.bytes
-    let mut p = try movie::open{ &fs, &dev, realloc = heap::alloc, &heap, tables = &tables, mixer, game = o.game, name = o.name }
+    let mut counted = counting::new{ realloc = heap::alloc, &heap }
+    let mut p = try movie::open{ &fs, &dev, realloc = counting::alloc(heap::Heap), heap = &counted, tables = &tables, mixer, game = o.game, name = o.name }
     let head = p.movie.header
     let sound_rate = p.movie.audio_rate
     let sound_channels = p.movie.audio_channels
@@ -156,7 +156,7 @@ fn play { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut f
     let clock = p.time
     let failed = p.failed
     let failed_at = p.failed_at
-    movie::close{ &fs, &dev, realloc = heap::alloc, &heap, &p }
+    movie::close{ &fs, &dev, realloc = counting::alloc(heap::Heap), heap = &counted, &p }
     io::print_fmt{ &io, text = @fmt("frames: {} decoded, {} shown, {} dropped\n", stats.decoded, stats.shown, stats.dropped) }
     if sound_rate != 0 {
         io::print_fmt{ &io, text = @fmt("sound: {} frames fed = {} s of {} s, {} dropped\n", stats.audio_fed, @as(f64, stats.audio_fed) / @as(f64, sound_rate), duration, stats.audio_dropped) }
@@ -165,7 +165,7 @@ fn play { mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut f
     }
     io::print_fmt{ &io, text = @fmt("time: clock {} s in {} updates ({} s each); ended by itself: {}; skipped: {}; failed: {} at frame {}\n",
         clock, updates, o.dt, ended, skipped, failed, failed_at) }
-    io::print_fmt{ &io, text = @fmt("memory: {} bytes live before open, {} after close\n", baseline, heap::count_live{ mem = heap.mem }.bytes) }
+    io::print_fmt{ &io, text = @fmt("memory: {} bytes at most, {} live after close\n", counted.peak, counted.bytes) }
 }
 
 // Keeps the sound going: the device's queue topped up (--show), or, headless, the mixer rendered

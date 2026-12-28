@@ -4,7 +4,7 @@
 // The 2DA parser's checks on tables made by hand are `#test` fns beside it now
 // (lib/formats/twoda_test.ctx), run by `kotor/tools/ctxc test kotor/tools/fmttest`.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, heap, io, mem, slice}
+use std::{Args, Fs, Io, Mem, alloc, arena, counting, heap, io, mem, slice}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -13,9 +13,9 @@ struct Tally { run: u32, failed: u32 }
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     let game: []u8 = if args.len >= 2 and slice::eq_bytes{ a = args[0], b = "--game" } { args[1] } else { DEFAULT_GAME }
     let mut t = Tally{ run = 0, failed = 0 }
-    // What std's heap held before the checks: they must give back all they take.
-    let start = heap::count_live{ mem }
+    // Counts what the checks take from std's heap: they must give it all back.
     let mut heap = heap::new{ &mem }
+    let mut counted = counting::new{ realloc = heap::alloc, &heap }
     let pages = mem::pages{ &mem, size = 16777216 } ifnull { return 1 }
     let mut scratch = arena::new{ buf = pages }
     check_gff_builder{ &io, &t, &scratch }
@@ -26,8 +26,8 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     arena::reset{ heap = &scratch }
     check_vis{ &io, &t, &scratch }
     arena::reset{ heap = &scratch }
-    check_real_tables{ &io, &fs, &t, &heap, &scratch, game }
-    let left = heap::count_live{ mem }.bytes -% start.bytes
+    check_real_tables{ &io, &fs, &t, heap = &counted, &scratch, game }
+    let left = counted.bytes
     io::print_fmt{ &io, text = @fmt("fmttest: {} checks, {} failed; heap {} bytes live\n", t.run, t.failed, left) }
     io::flush{ &io }
     return if t.failed == 0 and left == 0 { 0 } else { 1 }
@@ -183,8 +183,8 @@ fn check_malformed { mut io: Io, mut t: Tally, mut scratch: arena::Arena } {
 }
 
 // Values docs/formats/2da.md and resources.md give for the shipped tables.
-fn check_real_tables { mut io: Io, mut fs: Fs, mut t: Tally, mut heap: heap::Heap, mut scratch: arena::Arena, game: []u8 } {
-    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
+fn check_real_tables { mut io: Io, mut fs: Fs, mut t: Tally, mut heap: counting::Counting(heap::Heap), mut scratch: arena::Arena, game: []u8 } {
+    let mut rm = res::open_over{ &fs, realloc = counting::alloc(heap::Heap), &heap, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("FAIL: res::open: {}\n", error) }
         t.failed = t.failed + 1
         return
@@ -219,7 +219,7 @@ fn check_real_tables { mut io: Io, mut fs: Fs, mut t: Tally, mut heap: heap::Hea
     expect{ &io, &t, ok = skills != null and skills.class == res::Class::erf1, what = "skills.2da comes from patch.erf" }
 }
 
-fn load_table { mut fs: Fs, rm: res::Manager, mut scratch: arena::Arena, name: []u8 } -> ?twoda::Table {
+fn load_table { mut fs: Fs, rm: res::ManagerOver(counting::Counting(heap::Heap)), mut scratch: arena::Arena, name: []u8 } -> ?twoda::Table {
     let data = res::load{ &fs, rm, name, kind = restype::Type::twoda, realloc = arena::alloc, heap = &scratch } iferr { return null }
     let d = data ifnull { return null }
     return twoda::parse{ data = d, realloc = arena::alloc, heap = &scratch } iferr { null }
