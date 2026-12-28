@@ -3,12 +3,13 @@
 // The whole list is one allocation, which free_interfaces gives back. Without memory the call fails.
 //# interp: cannot run
 //# stdout:
+//| allocations: 1
 //| loopback: up, 127.0.0.1, indexed
 //| names and indexes differ: true
 //| live after free: 0
 //| no memory: std::alloc::out_of_memory
 
-use std::{Io, Mem, Net, fixed, heap, io, net}
+use std::{Io, Mem, Net, counting, fixed, heap, io, net}
 
 fn has_ip { it: net::Interface, ip: net::Ip } -> bool {
     for a in it.addresses { if a == ip { return true } }
@@ -17,8 +18,9 @@ fn has_ip { it: net::Interface, ip: net::Ip } -> bool {
 
 fn main { mut io: Io, mut net: Net, mut mem: Mem } -> !i32 {
     let mut heap = heap::new{ &mem }
-    let before = heap::count_live{ mem }.blocks
-    let all = try net::list_interfaces{ &net, &heap, realloc = heap::alloc }
+    let mut counted = counting::new{ realloc = heap::alloc, &heap }
+    let all = try net::list_interfaces{ &net, heap = &counted, realloc = counting::alloc(heap::Heap) }
+    io::print_fmt{ &io, text = @fmt("allocations: {}\n", counted.blocks) }
     let mut differ = true
     for a at i in all {
         if a.name.len == 0 { differ = false }
@@ -28,8 +30,8 @@ fn main { mut io: Io, mut net: Net, mut mem: Mem } -> !i32 {
         }
     }
     io::print_fmt{ &io, text = @fmt("names and indexes differ: {}\n", differ) }
-    net::free_interfaces{ &heap, realloc = heap::alloc, interfaces = all }
-    io::print_fmt{ &io, text = @fmt("live after free: {}\n", heap::count_live{ mem }.blocks - before) }
+    net::free_interfaces{ heap = &counted, realloc = counting::alloc(heap::Heap), interfaces = all }
+    io::print_fmt{ &io, text = @fmt("live after free: {}\n", counted.blocks) }
     let mut small: [16]u8
     let mut none = fixed::new{ buf = small[..] }
     _ = net::list_interfaces{ &net, heap = &none, realloc = fixed::alloc } iferr err{ error } {
