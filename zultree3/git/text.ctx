@@ -1,0 +1,197 @@
+// Text as git writes it, and hashes: what the package's readers share.
+//
+//   Span, view, add_text        a piece of a result's text, kept as its place in it
+//   Oid, read_oid, format_oid   a commit's or an object's hash, SHA-1 or SHA-256
+//   Fields, next_field          NUL-ended fields one after another
+//   split_words                 a record's words and what is left of it
+//
+// A result (a Status, a Log, a Diff) keeps the bytes git wrote in one list, `text`, and its records
+// say where in it their names are. So a record is small, holds no pointer, and a result is freed in
+// a few calls.
+
+use std::{alloc, fmt, heap, list, slice, utf8}
+
+namespace git {
+    // A list of bytes on the heap.
+    type Text = list::List(u8, heap::Heap)
+
+    // A piece of a Text: `view` gives it.
+    struct Span { at: usize, len: usize }
+
+    // `span`'s bytes, until the text next grows.
+    fn view { text: Text, span: Span } -> []u8 from text {
+        return list::items{ list = text }[span.at..span.at + span.len]
+    }
+
+    fn make_text { heap: *mut heap::Heap } -> Text {
+        return list::new(u8){ realloc = heap::alloc, heap }
+    }
+
+    // `bytes` added to the end of `text`: where they are.
+    fn add_text { mut text: Text, bytes: []u8 } -> !Span {
+        try list::reserve{ list = &text, extra = bytes.len }
+        let at = text.len
+        slice::copy(u8){ dst = text.items[at..at + bytes.len], src = bytes }
+        text.len = at + bytes.len
+        return Span{ at, len = bytes.len }
+    }
+
+    // `span` without its first `count` bytes.
+    fn skip { span: Span, count: usize } -> Span {
+        return Span{ at = span.at + count, len = span.len - count }
+    }
+
+    fn starts_with { text: []u8, prefix: []u8 } -> bool {
+        return text.len >= prefix.len and text[..prefix.len] == prefix
+    }
+
+    fn ends_with { text: []u8, suffix: []u8 } -> bool {
+        return text.len >= suffix.len and text[text.len - suffix.len..] == suffix
+    }
+
+    fn find_byte { text: []u8, byte: u8 } -> ?usize {
+        for c at i in text { if c == byte { return i } }
+        return null
+    }
+
+    fn find_last_byte { text: []u8, byte: u8 } -> ?usize {
+        for i in 0..text.len { if text[text.len - 1 - i] == byte { return text.len - 1 - i } }
+        return null
+    }
+
+    fn find_text { text: []u8, part: []u8 } -> ?usize {
+        if part.len > text.len { return null }
+        for i in 0..text.len - part.len + 1 {
+            if text[i..i + part.len] == part { return i }
+        }
+        return null
+    }
+
+    // `text` without the line breaks and blanks at its end.
+    fn trim_end { text: []u8 } -> []u8 from text {
+        let mut n = text.len
+        while n > 0 and (text[n - 1] == '\n' or text[n - 1] == '\r' or text[n - 1] == ' ' or text[n - 1] == '\t') { n = n - 1 }
+        return text[..n]
+    }
+
+    // `text` without the blanks and line breaks around it.
+    fn trim { text: []u8 } -> []u8 from text {
+        let mut from: usize = 0
+        while from < text.len and (text[from] == ' ' or text[from] == '\t' or text[from] == '\r' or text[from] == '\n') { from = from + 1 }
+        return trim_end{ text = text[from..] }
+    }
+
+    // `text`'s first line, without its line break.
+    fn get_first_line { text: []u8 } -> []u8 from text {
+        return trim_end{ text = text[..find_byte{ text, byte = '\n' } ifnull text.len] }
+    }
+
+    // The number `text` is; null for anything but decimal digits, or one past u64.
+    fn read_number { text: []u8 } -> ?u64 {
+        if text.len == 0 { return null }
+        let mut n: u64 = 0
+        for c in text {
+            if c < '0' or c > '9' { return null }
+            n = n * 10 + @as(u64, c - '0') ifoverflow { return null }
+        }
+        return n
+    }
+
+    // A count git wrote, kept within u32; 0 for what isn't one.
+    fn read_count { text: []u8 } -> u32 {
+        return @saturate(u32, read_number{ text } ifnull 0)
+    }
+
+    // Seconds since 1970, before it with a `-`; 0 for what isn't a number.
+    fn read_time { text: []u8 } -> i64 {
+        if text.len > 0 and text[0] == '-' { return 0 - @saturate(i64, read_number{ text = text[1..] } ifnull 0) }
+        return @saturate(i64, read_number{ text } ifnull 0)
+    }
+
+    // A file's mode, octal; 0 for what isn't one.
+    fn read_mode { text: []u8 } -> u32 {
+        let mut n: u32 = 0
+        for c in text {
+            if c < '0' or c > '7' or n > 0x0FFFFFFF { return 0 }
+            n = n * 8 + @as(u32, c - '0')
+        }
+        return n
+    }
+
+    // `text` written at the end of `into`.
+    fn push_fmt { mut into: Text, text: fmt::Writer(alloc::Error) } -> ! {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = into.heap }
+        defer utf8::free{ &b }
+        try utf8::push_fmt{ &b, text }
+        _ = try add_text{ text = &into, bytes = utf8::view{ b }.bytes }
+    }
+
+    // ---- hashes
+
+    // An object's hash: 20 bytes (SHA-1) or 32 (SHA-256). The rest is zero, so equal hashes are
+    // equal values.
+    struct Oid { bytes: [32]u8 = [0; 32], len: u8 = 20 }
+
+    // The longest hash in hex.
+    const HEX_MOST: usize = 64
+
+    // The hash `text` is, all of it; null for anything else, and for git's all-zero one, which
+    // stands for no object.
+    fn read_oid { text: []u8 } -> ?Oid {
+        if text.len != 40 and text.len != 64 { return null }
+        let mut oid = Oid{ len = @as(u8, text.len / 2), .. }
+        let mut any: u8 = 0
+        for i in 0..text.len / 2 {
+            let hi = read_hex{ c = text[2 * i] } ifnull { return null }
+            let lo = read_hex{ c = text[2 * i + 1] } ifnull { return null }
+            oid.bytes[i] = hi * 16 + lo
+            any = any | oid.bytes[i]
+        }
+        if any == 0 { return null }
+        return oid
+    }
+
+    fn read_hex { c: u8 } -> ?u8 {
+        if c >= '0' and c <= '9' { return c - '0' }
+        if c >= 'a' and c <= 'f' { return c - 'a' + 10 }
+        if c >= 'A' and c <= 'F' { return c - 'A' + 10 }
+        return null
+    }
+
+    // `oid` in hex, in `into` (HEX_MOST bytes). A short one is its start: `format_oid{ ... }[..8]`.
+    fn format_oid { oid: Oid, into: []mut u8 } -> []u8 from into {
+        let digits: []u8 = "0123456789abcdef"
+        for i in 0..@as(usize, oid.len) {
+            into[2 * i] = digits[oid.bytes[i] / 16]
+            into[2 * i + 1] = digits[oid.bytes[i] % 16]
+        }
+        return into[..2 * @as(usize, oid.len)]
+    }
+
+    // ---- fields
+
+    // NUL-ended fields, read in order from `at`.
+    struct Fields { text: []u8, at: usize = 0 }
+
+    // The next field's place in the text; null at its end. A last field without its NUL counts.
+    fn next_field { mut fields: Fields } -> ?Span {
+        if fields.at >= fields.text.len { return null }
+        let at = fields.at
+        let len = find_byte{ text = fields.text[at..], byte = 0 } ifnull (fields.text.len - at)
+        fields.at = at + len + 1
+        return Span{ at, len }
+    }
+
+    // The words of `span` (in `text`), a space between each, into `words`: its last takes all that
+    // is left, spaces included, so a path is whole. False if there are fewer.
+    fn split_words { text: []u8, span: Span, words: []mut Span } -> bool {
+        let mut left = span
+        for i in 0..words.len - 1 {
+            let n = find_byte{ text = text[left.at..left.at + left.len], byte = ' ' } ifnull { return false }
+            words[i] = Span{ at = left.at, len = n }
+            left = skip{ span = left, count = n + 1 }
+        }
+        words[words.len - 1] = left
+        return true
+    }
+}

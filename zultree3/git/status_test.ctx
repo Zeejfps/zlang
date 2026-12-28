@@ -1,0 +1,80 @@
+// A real git's status: the staged and the unstaged side apart with their lines, and conflicts.
+
+use std::{Fs, Mem, Proc, Test, fs, heap, list}
+
+namespace git_status_tests {
+    fn find { status: git::Status, files: []git::File, path: []u8 } -> ?git::File {
+        for f in files { if git::view{ text = status.text, span = f.path } == path { return f } }
+        return null
+    }
+
+    fn has_lines { file: ?git::File, added: u32, removed: u32 } -> bool {
+        if file == null { return false }
+        return file.lines == git::Lines::text{ added, removed }
+    }
+
+    #test
+    fn both_sides_and_their_lines { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "sides" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a b.txt", bytes = "1\n2\n3\n", message = "a" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "old é.txt", bytes = "1\n2\n3\n4\n5\n6\n7\n8\n", message = "b" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "gone", bytes = "x\n", message = "c" }
+        try scene::write{ &fs, &s, path = "a b.txt", bytes = "1\n2\n3\n4\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "a b.txt"] }
+        try scene::write{ &fs, &s, path = "a b.txt", bytes = "1\n2\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["mv", "old é.txt", "new é.txt"] }
+        try scene::write{ &fs, &s, path = "new é.txt", bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-A", "new é.txt"] }
+        try fs::remove{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "gone" } }
+        try scene::write{ &fs, &s, path = "deep/er/u.txt", bytes = "1\n2" }
+        try scene::write{ &fs, &s, path = "u.bin", bytes = "a\0b" }
+
+        let mut status = git::make_status{ heap = &h }
+        try git::read_status{ &proc, &fs, said = &s.said, dir = s.dir, &status }
+        try git::count_lines{ &proc, &fs, said = &s.said, dir = s.dir, &status }
+        let staged = list::items{ list = status.staged }
+        let unstaged = list::items{ list = status.unstaged }
+        @require(&t, staged.len == 2 and unstaged.len == 4)
+        @expect(&t, has_lines{ file = find{ status, files = staged, path = "a b.txt" }, added = 1, removed = 0 })
+        let renamed = find{ status, files = staged, path = "new é.txt" }
+        @require(&t, renamed != null)
+        @require(&t, renamed.change is renamed)
+        if renamed.change is renamed{ from } { @expect(&t, git::view{ text = status.text, span = from } == "old é.txt") }
+        @expect(&t, has_lines{ file = renamed, added = 1, removed = 0 })
+        @expect(&t, has_lines{ file = find{ status, files = unstaged, path = "a b.txt" }, added = 0, removed = 2 })
+        @expect(&t, has_lines{ file = find{ status, files = unstaged, path = "gone" }, added = 0, removed = 1 })
+        @expect(&t, has_lines{ file = find{ status, files = unstaged, path = "deep/er/u.txt" }, added = 2, removed = 0 })
+        let binary = find{ status, files = unstaged, path = "u.bin" }
+        @require(&t, binary != null)
+        @expect(&t, binary.change is untracked and binary.lines is binary)
+    }
+
+    #test
+    fn conflicts_have_their_kind { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "conflicts" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "both", bytes = "0\n", message = "a" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "deleted", bytes = "0\n", message = "b" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "both", bytes = "other\n", message = "c" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "deleted", bytes = "other\n", message = "d" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "added", bytes = "other\n", message = "e" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "both", bytes = "main\n", message = "f" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "added", bytes = "main\n", message = "g" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["rm", "-q", "deleted"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "h"] }
+        @require(&t, try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["merge", "-q", "other"] } == 1)
+        let mut status = git::make_status{ heap = &h }
+        try git::read_status{ &proc, &fs, said = &s.said, dir = s.dir, &status }
+        let all = list::items{ list = status.conflicts }
+        @require(&t, all.len == 3)
+        @expect(&t, git::view{ text = status.text, span = all[0].path } == "added" and all[0].kind == git::ConflictKind::both_added and all[0].base == null)
+        @expect(&t, all[1].kind == git::ConflictKind::both_modified)
+        @expect(&t, all[2].kind == git::ConflictKind::deleted_by_us and all[2].ours == null and all[2].theirs != null)
+        @expect(&t, status.staged.len == 0 and status.unstaged.len == 0)
+    }
+}

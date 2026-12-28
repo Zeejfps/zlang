@@ -1,0 +1,47 @@
+// What makes a branch's or a tag's name one git won't take (git check-ref-format's rules). Pure.
+
+namespace git {
+    // What is wrong with a name; `none` if nothing is. `empty` and `ends_with_slash` are also a
+    // name still being typed.
+    enum NameProblem: u8 {
+        none,
+        empty,
+        ends_with_slash,
+        has_space,              // a blank or a line break
+        has_control,            // a control character
+        has_sign,               // one of ~ ^ : ? * [ \
+        has_double_dot,
+        has_at_brace,           // @{
+        has_empty_part,         // a / at its start, or two together
+        starts_with_dash,
+        part_starts_with_dot,
+        ends_with_dot,
+        part_ends_with_lock,    // .lock
+        is_reserved,            // HEAD, or @ alone
+    }
+
+    fn check_ref_name { name: []u8 } -> NameProblem {
+        if name.len == 0 { return NameProblem::empty }
+        for c in name {
+            if c == ' ' or c >= 9 and c <= 13 { return NameProblem::has_space }
+            if c < 32 or c == 127 { return NameProblem::has_control }
+            if find_byte{ text = "~^:?*[\\", byte = c } != null { return NameProblem::has_sign }
+        }
+        if name[0] == '-' { return NameProblem::starts_with_dash }
+        if name == "HEAD" or name == "@" { return NameProblem::is_reserved }
+        if find_text{ text = name, part = ".." } != null { return NameProblem::has_double_dot }
+        if find_text{ text = name, part = "@{" } != null { return NameProblem::has_at_brace }
+        if name[0] == '/' or find_text{ text = name, part = "//" } != null { return NameProblem::has_empty_part }
+        let mut from: usize = 0
+        for i in 0..name.len + 1 {
+            if i < name.len and name[i] != '/' { continue }
+            let part = name[from..i]
+            from = i + 1
+            if part.len > 0 and part[0] == '.' { return NameProblem::part_starts_with_dot }
+            if ends_with{ text = part, suffix = ".lock" } { return NameProblem::part_ends_with_lock }
+        }
+        if name[name.len - 1] == '/' { return NameProblem::ends_with_slash }
+        if name[name.len - 1] == '.' { return NameProblem::ends_with_dot }
+        return NameProblem::none
+    }
+}

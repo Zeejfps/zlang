@@ -1,0 +1,145 @@
+// The lanes against a plain rewriting of GitBench's LaneAssigner, over random histories, and in
+// pages against the whole.
+
+use std::{Clock, Mem, Test, clock, heap, list}
+
+namespace git_lanes_tests {
+    fn make_oid { n: usize } -> git::Oid {
+        let mut oid = git::Oid{ .. }
+        for i in 0..4 { oid.bytes[i] = @trunc(u8, (n + 1) >> (8 * i)) }
+        // The last bytes too, so that hashes alike in their start are told apart.
+        oid.bytes[19] = @trunc(u8, n)
+        return oid
+    }
+
+    fn step { mut seed: u32 } -> u32 {
+        seed = seed ^ (seed <<% 13)
+        seed = seed ^ (seed >> 17)
+        seed = seed ^ (seed <<% 5)
+        return seed
+    }
+
+    // `count` commits, each with parents among the next `reach`: one mostly, two or three at times,
+    // none now and then; some are auxiliary.
+    fn make_history { mut log: git::Log, count: usize, reach: u32, mut seed: u32 } -> ! {
+        for i in 0..count {
+            let first_parent = log.parents.len
+            let dice = step{ &seed } % 20
+            let want: usize = if dice == 0 { 0 } else if dice < 5 { 2 } else if dice == 5 { 3 } else { 1 }
+            for _ in 0..want {
+                let to = i + 1 + @as(usize, step{ &seed } % reach)
+                let parent = make_oid{ n = to }
+                let mut twice = false
+                for p in list::items{ list = log.parents }[first_parent..] { if p == parent { twice = true } }
+                if to < count and not twice { try list::push{ list = &log.parents, item = parent } }
+            }
+            let none = git::Span{ at = 0, len = 0 }
+            try list::push{ list = &log.commits, item = git::Commit{ oid = make_oid{ n = i }, first_parent, parent_count = @as(u32, log.parents.len - first_parent), author = none, email = none, subject = none, author_time = 0, commit_time = 0, remote_only = step{ &seed } % 4 == 0, stash = false } }
+        }
+    }
+
+    // LaneAssigner, as it is written there: lanes that are never dropped, looked through each time.
+    struct Slow { waits: ?git::Oid, dashed: bool }
+
+    fn check_against_slow { mut t: Test, heap: *mut heap::Heap, log: git::Log, graph: git::Graph } -> ! {
+        let mut lanes = list::new(Slow){ realloc = heap::alloc, heap }
+        defer list::free{ list = &lanes }
+        for c at i in list::items{ list = log.commits } {
+            let row = list::items{ list = graph.rows }[i]
+            let mut lane: ?usize = null
+            let mut seen: usize = 0
+            let incoming = git::get_incoming{ graph, row }
+            for &l at k in list::items{ list = lanes } {
+                if l.waits != c.oid { continue }
+                l.waits = null
+                if lane == null {
+                    lane = k
+                    @require(&t, row.joined and row.joined_dashed == l.dashed)
+                } else {
+                    @require(&t, seen < incoming.len and incoming[seen].lane == k and incoming[seen].dashed == l.dashed)
+                    seen = seen + 1
+                }
+            }
+            @require(&t, seen == incoming.len and row.joined == (lane != null))
+            let own = lane ifnull (try find_free{ &lanes })
+            @require(&t, row.lane == own)
+            let passing = git::get_passing{ graph, row }
+            seen = 0
+            for l at k in list::items{ list = lanes } {
+                if l.waits == null { continue }
+                @require(&t, seen < passing.len and passing[seen].lane == k and passing[seen].dashed == l.dashed)
+                seen = seen + 1
+            }
+            @require(&t, seen == passing.len)
+            let lines = git::get_parent_lines{ graph, row }
+            let parents = git::get_parents{ log, commit = c }
+            @require(&t, lines.len == parents.len)
+            for p at j in parents {
+                let mut to = own
+                let mut opens = j == 0
+                if j > 0 {
+                    let mut found: ?usize = null
+                    for l at k in list::items{ list = lanes } { if found == null and l.waits == p { found = k } }
+                    opens = found == null
+                    to = found ifnull (try find_free{ &lanes })
+                }
+                if opens { list::at{ list = lanes, i = to }.* = Slow{ waits = p, dashed = c.remote_only } }
+                @require(&t, lines[j].lane == to and lines[j].parent == j and lines[j].dashed == c.remote_only)
+            }
+        }
+        @expect(&t, graph.width == lanes.len)
+    }
+
+    fn find_free { mut lanes: list::List(Slow, heap::Heap) } -> !usize {
+        for l at i in list::items{ list = lanes } { if l.waits == null { return i } }
+        try list::push{ list = &lanes, item = Slow{ waits = null, dashed = false } }
+        return lanes.len - 1
+    }
+
+    #test
+    fn lanes_are_gitbenchs_whole_and_in_pages { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        for round in 0..30 {
+            let mut seed: u32 = @as(u32, round) * 7919 + 1
+            let mut log = git::make_log{ heap = &h }
+            defer git::free_log{ &log }
+            try make_history{ &log, count = 300, reach = @as(u32, 2 + round * 2), &seed }
+            let commits = list::items{ list = log.commits }
+            let mut whole = git::make_graph{ heap = &h }
+            defer git::free_graph{ graph = &whole }
+            let mut lanes = git::make_lanes{ heap = &h }
+            defer git::free_lanes{ &lanes }
+            try git::assign_lanes{ &lanes, graph = &whole, log, commits }
+            try check_against_slow{ &t, heap = &h, log, graph = whole }
+
+            let mut paged = git::make_graph{ heap = &h }
+            defer git::free_graph{ graph = &paged }
+            let mut kept = git::make_lanes{ heap = &h }
+            defer git::free_lanes{ lanes = &kept }
+            let mut at: usize = 0
+            while at < commits.len {
+                let to = @min(commits.len, at + 1 + @as(usize, step{ &seed } % 50))
+                try git::assign_lanes{ lanes = &kept, graph = &paged, log, commits = commits[at..to] }
+                at = to
+            }
+            @require(&t, list::items{ list = paged.rows } == list::items{ list = whole.rows })
+            @require(&t, list::items{ list = paged.lines } == list::items{ list = whole.lines })
+            @expect(&t, paged.width == whole.width)
+        }
+    }
+
+    // 100,000 commits, unoptimised: a fraction of a second.
+    #test
+    fn a_long_history_is_fast { mut t: Test, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut seed: u32 = 5
+        let mut log = git::make_log{ heap = &h }
+        try make_history{ &log, count = 100000, reach = 12, &seed }
+        let mut graph = git::make_graph{ heap = &h }
+        let mut lanes = git::make_lanes{ heap = &h }
+        let began = clock::read_monotonic{ &clock }
+        try git::assign_lanes{ &lanes, &graph, log, commits = list::items{ list = log.commits } }
+        @expect(&t, clock::read_monotonic{ &clock } - began < 3000000000)
+        @expect(&t, graph.rows.len == 100000)
+    }
+}

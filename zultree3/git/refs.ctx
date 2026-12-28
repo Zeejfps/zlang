@@ -1,0 +1,281 @@
+// Branches, tags, stashes and remotes.
+//
+//   read_refs       all of them, and where HEAD is
+//   list_refs_at    the refs on a commit
+//
+// Local branches come with their upstream and how they stand to it, their last commit, and the
+// worktree that has them checked out; remote branches with their remote; tags with the commit they
+// name, an annotated one's too. All are in git's order, by name; stashes the newest first.
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // What a local branch follows: a remote's branch, a branch of this repository, or one that is
+    // set up and isn't there (`gone`, its whole name without `refs/remotes/` or `refs/heads/`).
+    union Tracking { none, gone{ name: Span }, remote{ remote: u32, branch: Span, ahead: u32, behind: u32 }, local{ branch: Span, ahead: u32, behind: u32 } }
+
+    // `worktree` is the folder of the worktree that has it checked out, this one's too.
+    struct Branch { name: Span, tip: Oid, tracking: Tracking, current: bool, worktree: ?Span }
+
+    // A remote's branch, as last fetched: `name` is its name on the remote (`main`), `full` the
+    // repository's for it (`origin/main`). `remote` is its place in Refs.remotes.
+    struct RemoteBranch { remote: u32, name: Span, full: Span, tip: Oid }
+
+    // `target` is the commit it names; null for a tag of anything else.
+    struct Tag { name: Span, object: Oid, target: ?Oid, annotated: bool }
+
+    // A stash, `stash@{INDEX}` by its place in the list. `branch` is the one it was made on, null
+    // when git's text doesn't say. `base` is the commit it was made on, `snapshots` the commits git
+    // keeps its index and its untracked files in.
+    struct Stash { oid: Oid, message: Span, branch: ?Span, time: i64, base: ?Oid, snapshots: [2]?Oid }
+
+    // A remote. Its URLs are as git uses them (after the user's `insteadOf`); empty for branches
+    // left of a remote that isn't set up any more. `main` is the branch its HEAD is on.
+    struct Remote { name: Span, fetch_url: Span, push_url: Span, main: ?Span }
+
+    struct Refs {
+        text: Text,
+        head: Head,
+        branches: list::List(Branch, heap::Heap),
+        remotes: list::List(Remote, heap::Heap),
+        remote_branches: list::List(RemoteBranch, heap::Heap),
+        tags: list::List(Tag, heap::Heap),
+        stashes: list::List(Stash, heap::Heap),
+    }
+
+    fn make_refs { heap: *mut heap::Heap } -> Refs {
+        return Refs{
+            text = make_text{ heap },
+            head = Head::unborn{ name = Span{ at = 0, len = 0 } },
+            branches = list::new(Branch){ realloc = heap::alloc, heap },
+            remotes = list::new(Remote){ realloc = heap::alloc, heap },
+            remote_branches = list::new(RemoteBranch){ realloc = heap::alloc, heap },
+            tags = list::new(Tag){ realloc = heap::alloc, heap },
+            stashes = list::new(Stash){ realloc = heap::alloc, heap },
+        }
+    }
+
+    fn free_refs { mut refs: Refs } {
+        list::free{ list = &refs.text }
+        list::free{ list = &refs.branches }
+        list::free{ list = &refs.remotes }
+        list::free{ list = &refs.remote_branches }
+        list::free{ list = &refs.tags }
+        list::free{ list = &refs.stashes }
+    }
+
+    const REF_FORMAT: []u8 = "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(upstream)%00%(upstream:track,nobracket)%00%(worktreepath)%00%(symref)%00"
+    const REF_FIELDS: usize = 10
+
+    // The refs of the repository at `dir`, into `refs` (emptied first). Three gits run side by side.
+    fn read_refs { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut refs: Refs } -> ! {
+        list::clear{ list = &refs.text }
+        list::clear{ list = &refs.branches }
+        list::clear{ list = &refs.remotes }
+        list::clear{ list = &refs.remote_branches }
+        list::clear{ list = &refs.tags }
+        list::clear{ list = &refs.stashes }
+
+        let calls: [3]Call = [
+            Call{ args = ["remote", "-v"], .. },
+            Call{ args = ["for-each-ref", REF_FORMAT, "refs/heads", "refs/remotes", "refs/tags"], .. },
+            Call{ args = ["stash", "list", "-z", "--format=%H%x00%P%x00%ct%x00%gs"], .. },
+        ]
+        let mut ends: [3]RunEnd
+        try run_together{ &proc, &fs, &said, dir, calls = calls[..], ends = ends[..], out = &refs.text }
+        if ends[0].code != 0 { return git_failed{ step = "list the remotes" } }
+        if ends[1].code != 0 { return git_failed{ step = "list the branches and tags" } }
+        if ends[2].code != 0 { return git_failed{ step = "list the stashes" } }
+
+        try parse_remotes{ &refs, from = 0, to = ends[0].to }
+        try parse_refs{ &refs, from = ends[0].to, to = ends[1].to }
+        try parse_stashes{ &refs, from = ends[1].to, to = ends[2].to }
+        for b in list::items{ list = refs.branches } {
+            if b.current {
+                refs.head = Head::branch{ name = b.name, commit = b.tip }
+                return
+            }
+        }
+        refs.head = try read_head{ &proc, &fs, &said, dir, text = &refs.text }
+    }
+
+    // `git remote -v`: `NAME TAB URL (fetch)` and `NAME TAB URL (push)`, a line each.
+    fn parse_remotes { mut refs: Refs, from: usize, to: usize } -> ! {
+        let mut at = from
+        while at < to {
+            let line = next_line{ text = list::items{ list = refs.text }[..to], &at }
+            let bytes = view{ text = refs.text, span = line }
+            if bytes.len == 0 { continue }
+            let tab = find_byte{ text = bytes, byte = '\t' } ifnull bytes.len
+            let name = Span{ at = line.at, len = tab }
+            let index = try add_remote{ &refs, name }
+            // The word in brackets is the last ` (` but for a partial clone's ` [filter]`.
+            let fetch = find_last_text{ text = bytes, part = " (fetch)" }
+            let push = find_last_text{ text = bytes, part = " (push)" }
+            let remote = list::at{ list = refs.remotes, i = index }
+            if let end = fetch { if end > tab { remote.fetch_url = Span{ at = line.at + tab + 1, len = end - tab - 1 } } }
+            if let end = push { if end > tab and remote.push_url.len == 0 { remote.push_url = Span{ at = line.at + tab + 1, len = end - tab - 1 } } }
+        }
+    }
+
+    fn find_last_text { text: []u8, part: []u8 } -> ?usize {
+        if part.len > text.len { return null }
+        for i in 0..text.len - part.len + 1 {
+            let at = text.len - part.len - i
+            if text[at..at + part.len] == part { return at }
+        }
+        return null
+    }
+
+    // The line at `at`, which goes to the next.
+    fn next_line { text: []u8, mut at: usize } -> Span {
+        let from = at
+        let len = find_byte{ text = text[from..], byte = '\n' } ifnull (text.len - from)
+        at = from + len + 1
+        return Span{ at = from, len }
+    }
+
+    // The place of the remote `name`, added if it isn't there.
+    fn add_remote { mut refs: Refs, name: Span } -> !usize {
+        for r at i in list::items{ list = refs.remotes } {
+            if view{ text = refs.text, span = r.name } == view{ text = refs.text, span = name } { return i }
+        }
+        let none = Span{ at = 0, len = 0 }
+        try list::push{ list = &refs.remotes, item = Remote{ name, fetch_url = none, push_url = none, main = null } }
+        return refs.remotes.len - 1
+    }
+
+    // A remote-tracking name (`origin/fix/a`) taken apart: a remote's own name may have a `/`, so
+    // the longest remote set up that starts it is its remote, else what is before the first `/`.
+    struct Parted { remote: Span, branch: Span }
+
+    fn part_name { refs: Refs, full: Span } -> ?Parted {
+        let bytes = view{ text = refs.text, span = full }
+        let mut best: usize = 0
+        for r in list::items{ list = refs.remotes } {
+            let name = view{ text = refs.text, span = r.name }
+            if name.len > best and bytes.len > name.len + 1 and bytes[name.len] == '/' and bytes[..name.len] == name { best = name.len }
+        }
+        if best == 0 { best = find_byte{ text = bytes, byte = '/' } ifnull { return null } }
+        if best == 0 or best + 1 >= bytes.len { return null }
+        return Parted{ remote = Span{ at = full.at, len = best }, branch = skip{ span = full, count = best + 1 } }
+    }
+
+    fn parse_refs { mut refs: Refs, from: usize, to: usize } -> ! {
+        let mut fields = Fields{ text = list::items{ list = refs.text }[..to], at = from }
+        let mut f: [REF_FIELDS]Span
+        while true {
+            // A line break follows each record's last NUL.
+            if fields.at < to and fields.text[fields.at] == '\n' { fields.at = fields.at + 1 }
+            for i in 0..REF_FIELDS { f[i] = next_field{ &fields } ifnull { return } }
+            let text = fields.text
+            let name = cut{ text, span = f[1] }
+            let heads: []u8 = "refs/heads/"
+            let remotes: []u8 = "refs/remotes/"
+            let tags: []u8 = "refs/tags/"
+            let object = read_oid{ text = cut{ text, span = f[2] } } ifnull { continue }
+            if starts_with{ text = name, prefix = heads } {
+                let track = read_track{ text = cut{ text, span = f[7] } }
+                let worktree: ?Span = if f[8].len > 0 { f[8] } else { null }
+                try list::push{ list = &refs.branches, item = Branch{ name = skip{ span = f[1], count = heads.len }, tip = object, tracking = try read_tracking{ &refs, upstream = f[6], track }, current = cut{ text, span = f[0] } == "*", worktree } }
+            } else if starts_with{ text = name, prefix = remotes } {
+                let full = skip{ span = f[1], count = remotes.len }
+                let parts = part_name{ refs, full } ifnull { continue }
+                let remote = try add_remote{ &refs, name = parts.remote }
+                if f[9].len > 0 {
+                    // origin/HEAD: not a branch, it says which is the remote's main one.
+                    if starts_with{ text = cut{ text, span = f[9] }, prefix = remotes } {
+                        if let to_main = part_name{ refs, full = skip{ span = f[9], count = remotes.len } } { list::at{ list = refs.remotes, i = remote }.main = to_main.branch }
+                    }
+                    continue
+                }
+                try list::push{ list = &refs.remote_branches, item = RemoteBranch{ remote = @as(u32, remote), name = parts.branch, full, tip = object } }
+            } else if starts_with{ text = name, prefix = tags } {
+                let annotated = cut{ text, span = f[3] } == "tag"
+                let kind = cut{ text, span = if annotated { f[5] } else { f[3] } }
+                let target = if kind != "commit" { null } else if annotated { read_oid{ text = cut{ text, span = f[4] } } } else { object }
+                try list::push{ list = &refs.tags, item = Tag{ name = skip{ span = f[1], count = tags.len }, object, target, annotated } }
+            }
+        }
+    }
+
+    fn read_tracking { mut refs: Refs, upstream: Span, track: Track } -> !Tracking {
+        if upstream.len == 0 { return Tracking::none }
+        let text: []u8 = list::items{ list = refs.text }
+        let name = cut{ text, span = upstream }
+        let remotes: []u8 = "refs/remotes/"
+        let heads: []u8 = "refs/heads/"
+        if starts_with{ text = name, prefix = heads } {
+            let branch = skip{ span = upstream, count = heads.len }
+            if track.gone { return Tracking::gone{ name = branch } }
+            return Tracking::local{ branch, ahead = track.ahead, behind = track.behind }
+        }
+        if not starts_with{ text = name, prefix = remotes } { return Tracking::none }
+        let full = skip{ span = upstream, count = remotes.len }
+        if track.gone { return Tracking::gone{ name = full } }
+        let parts = part_name{ refs, full } ifnull { return Tracking::none }
+        let remote = try add_remote{ &refs, name = parts.remote }
+        return Tracking::remote{ remote = @as(u32, remote), branch = parts.branch, ahead = track.ahead, behind = track.behind }
+    }
+
+    // `git stash list -z`: hash, parents, time and git's text for it, a field each.
+    fn parse_stashes { mut refs: Refs, from: usize, to: usize } -> ! {
+        let mut fields = Fields{ text = list::items{ list = refs.text }[..to], at = from }
+        while true {
+            let hash = next_field{ &fields } ifnull { return }
+            let parents = next_field{ &fields } ifnull { return }
+            let time = next_field{ &fields } ifnull { return }
+            let said = next_field{ &fields } ifnull { return }
+            let text = fields.text
+            let oid = read_oid{ text = cut{ text, span = hash } } ifnull { return bad_output{ step = "list the stashes" } }
+            let mut stash = Stash{ oid, message = said, branch = null, time = read_time{ text = cut{ text, span = time } }, base = null, snapshots = [null, null] }
+            let mut at: usize = 0
+            let names = cut{ text, span = parents }
+            for i in 0..3 {
+                if at >= names.len { break }
+                let len = find_byte{ text = names[at..], byte = ' ' } ifnull (names.len - at)
+                let parent = read_oid{ text = names[at..at + len] }
+                if i == 0 { stash.base = parent } else { stash.snapshots[i - 1] = parent }
+                at = at + len + 1
+            }
+            // `On BRANCH: MESSAGE` or `WIP on BRANCH: HASH SUBJECT`; a branch's name has no colon.
+            let bytes = cut{ text, span = said }
+            let before: usize = if starts_with{ text = bytes, prefix = "On " } { 3 } else if starts_with{ text = bytes, prefix = "WIP on " } { 7 } else { 0 }
+            if before > 0 {
+                if let colon = find_text{ text = bytes, part = ": " } {
+                    stash.message = skip{ span = said, count = colon + 2 }
+                    if colon > before and bytes[before] != '(' { stash.branch = Span{ at = said.at + before, len = colon - before } }
+                }
+            }
+            try list::push{ list = &refs.stashes, item = stash }
+        }
+    }
+
+    // ---- what refers to a commit
+
+    // A ref, by its place in its list of Refs; `head` is a detached HEAD.
+    union Ref { head, branch{ index: usize }, remote_branch{ index: usize }, tag{ index: usize }, stash{ index: usize } }
+
+    // A ref and the commit it is on.
+    struct RefAt { commit: Oid, on: Ref }
+
+    // Every ref that is on a commit, added to `into`: a detached HEAD, then branches, remote
+    // branches, tags and stashes. To look many commits up, put them in a map once.
+    fn list_refs { refs: Refs, mut into: list::List(RefAt, heap::Heap) } -> ! {
+        if refs.head is detached{ commit } { try list::push{ list = &into, item = RefAt{ commit, on = Ref::head } } }
+        for b at index in list::items{ list = refs.branches } { try list::push{ list = &into, item = RefAt{ commit = b.tip, on = Ref::branch{ index } } } }
+        for b at index in list::items{ list = refs.remote_branches } { try list::push{ list = &into, item = RefAt{ commit = b.tip, on = Ref::remote_branch{ index } } } }
+        for t at index in list::items{ list = refs.tags } {
+            if let commit = t.target { try list::push{ list = &into, item = RefAt{ commit, on = Ref::tag{ index } } } }
+        }
+        for s at index in list::items{ list = refs.stashes } { try list::push{ list = &into, item = RefAt{ commit = s.oid, on = Ref::stash{ index } } } }
+    }
+
+    // The refs on `commit`, added to `into`, in list_refs' order.
+    fn list_refs_at { refs: Refs, commit: Oid, mut into: list::List(Ref, heap::Heap) } -> ! {
+        let mut all = list::new(RefAt){ realloc = heap::alloc, heap = into.heap }
+        defer list::free{ list = &all }
+        try list_refs{ refs, into = &all }
+        for r in list::items{ list = all } { if r.commit == commit { try list::push{ list = &into, item = r.on } } }
+    }
+}

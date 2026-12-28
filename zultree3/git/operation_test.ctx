@@ -1,0 +1,124 @@
+// What a repository is in the middle of, and a conflicted file's versions and diffs.
+
+use std::{Fs, Mem, Proc, Test, heap, list}
+
+namespace git_operation_tests {
+    // `main` and `other`, two commits each since they parted, all of which change `f`.
+    fn start { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
+        let mut s = try scene::start{ &proc, &fs, &t, heap, name } ifnull { return null }
+        try scene::commit{ &proc, &fs, &t, &s, path = "f", bytes = "0\n", message = "base" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "f", bytes = "other 1\n", message = "other 1" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "f", bytes = "other 2\n", message = "other 2" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "f", bytes = "main 1\n", message = "main 1" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "f", bytes = "main 2\n", message = "main 2" }
+        return s
+    }
+
+    fn read { mut proc: Proc, mut fs: Fs, mut s: scene::Scene } -> !git::Operation {
+        return try git::read_operation{ &proc, &fs, said = &s.said, dir = s.dir, git_dir = try scene::join{ heap = s.heap, a = s.dir, b = ".git" } }
+    }
+
+    fn is_about { operation: git::Operation, about: ?git::About, name: []u8, subject: []u8 } -> bool {
+        if about == null { return false }
+        let on = if let n = about.name { git::view{ text = operation.text, span = n } } else { "" }
+        return on == name and git::view{ text = operation.text, span = about.subject } == subject
+    }
+
+    #test
+    fn merges_and_versions { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "merging" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let git_dir = try scene::join{ heap = &h, a = s.dir, b = ".git" }
+        let mut into = git::make_text{ heap = &h }
+        let calm = try read{ &proc, &fs, &s }
+        @expect(&t, calm.doing is nothing and calm.conflicts == 0)
+        @expect(&t, try git::read_merge_message{ &fs, git_dir, &into } == null)
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["merge", "other"] }
+        let merging = try read{ &proc, &fs, &s }
+        @expect(&t, merging.conflicts == 1)
+        @require(&t, merging.doing is merge)
+        if merging.doing is merge{ commit } { @expect(&t, is_about{ operation = merging, about = commit, name = "other", subject = "other 2" }) }
+        let message = try git::read_merge_message{ &fs, git_dir, &into }
+        @require(&t, message != null)
+        @expect(&t, git::view{ text = into, span = message } == "Merge branch 'other'")
+
+        let versions = try git::read_versions{ &proc, &fs, said = &s.said, dir = s.dir, path = "f", most = 100, &into }
+        @require(&t, versions != null)
+        @require(&t, versions.base is bytes and versions.ours is bytes and versions.theirs is bytes)
+        if versions.base is bytes{ span } { @expect(&t, git::view{ text = into, span } == "0\n") }
+        if versions.ours is bytes{ span } { @expect(&t, git::view{ text = into, span } == "main 2\n") }
+        if versions.theirs is bytes{ span } { @expect(&t, git::view{ text = into, span } == "other 2\n") }
+        let mut d = git::make_diff{ heap = &h }
+        for stage in [git::Stage::base, git::Stage::ours, git::Stage::theirs] {
+            try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::conflicted{ stage }, path = "f", from = null, options = git::DiffOptions{ .. }, diff = &d }
+            // The markers' three lines and both sides, but for the side that is there already.
+            let mut added: usize = 0
+            for l in list::items{ list = d.lines } { if l.kind == git::LineKind::added { added = added + 1 } }
+            @expect(&t, added == if stage == git::Stage::base { 5 } else { 4 })
+        }
+        // A stash that doesn't apply leaves conflicts and no operation.
+        try scene::git{ &proc, &fs, &t, &s, args = ["merge", "--abort"] }
+        try scene::write{ &fs, &s, path = "f", bytes = "stashed\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["stash", "-q"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "f", bytes = "main 3\n", message = "main 3" }
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["stash", "apply"] }
+        let left = try read{ &proc, &fs, &s }
+        @expect(&t, left.doing is nothing and left.conflicts == 1)
+    }
+
+    #test
+    fn rebases_and_patches { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "rebasing" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        for how in ["--merge", "--apply"] {
+            _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["rebase", how, "other"] }
+            let o = try read{ &proc, &fs, &s }
+            @require(&t, o.doing is rebase)
+            if o.doing is rebase{ branch, onto, step, total, stopped } {
+                @require(&t, branch != null)
+                @expect(&t, git::view{ text = o.text, span = branch } == "main")
+                @expect(&t, is_about{ operation = o, about = onto, name = "other", subject = "other 2" })
+                @expect(&t, step == 1 and total == 2)
+                @expect(&t, is_about{ operation = o, about = stopped, name = "", subject = "main 1" })
+            }
+            @expect(&t, o.conflicts == 1)
+            try scene::git{ &proc, &fs, &t, &s, args = ["rebase", "--abort"] }
+        }
+        let patches = try scene::join{ heap = &h, a = s.root, b = "patches" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["format-patch", "-q", "-o", patches, "main..other"] }
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["am", "-q", try scene::join{ heap = &h, a = patches, b = "0001-other-1.patch" }] }
+        let o = try read{ &proc, &fs, &s }
+        @require(&t, o.doing is am)
+        if o.doing is am{ step, total, subject } { @expect(&t, step == 1 and total == 1 and git::view{ text = o.text, span = subject } == "other 1") }
+    }
+
+    #test
+    fn picks_reverts_and_bisects { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "picking" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["cherry-pick", "other"] }
+        let one = try read{ &proc, &fs, &s }
+        @require(&t, one.doing is cherry_pick)
+        if one.doing is cherry_pick{ commit, left } { @expect(&t, left == 1 and is_about{ operation = one, about = commit, name = "other", subject = "other 2" }) }
+        try scene::git{ &proc, &fs, &t, &s, args = ["cherry-pick", "--abort"] }
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["cherry-pick", "main..other"] }
+        // The first committed by hand: git goes on once asked.
+        try scene::commit{ &proc, &fs, &t, &s, path = "f", bytes = "mine\n", message = "by hand" }
+        let two = try read{ &proc, &fs, &s }
+        @require(&t, two.doing is cherry_pick)
+        if two.doing is cherry_pick{ commit } { @expect(&t, commit == null) }
+        try scene::git{ &proc, &fs, &t, &s, args = ["cherry-pick", "--quit"] }
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["revert", "--no-edit", "HEAD~2"] }
+        let three = try read{ &proc, &fs, &s }
+        @expect(&t, three.doing is revert)
+        try scene::git{ &proc, &fs, &t, &s, args = ["revert", "--abort"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["bisect", "start"] }
+        let four = try read{ &proc, &fs, &s }
+        @expect(&t, four.doing is bisect)
+    }
+}

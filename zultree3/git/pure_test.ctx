@@ -1,0 +1,200 @@
+// The package's pure fns, on bytes: names, URLs, LFS pointers, hashes, and each reader's git output,
+// with what a real git gives rarely.
+
+use std::{Mem, Test, heap, list}
+
+namespace git_pure_tests {
+    fn fill { mut text: git::Text, bytes: []u8 } -> ! {
+        _ = try git::add_text{ &text, bytes }
+    }
+
+    const A: []u8 = "1111111111111111111111111111111111111111"
+    const B: []u8 = "2222222222222222222222222222222222222222"
+
+    #test
+    fn ref_names_are_checked { mut t: Test } {
+        for good in ["main", "feature/a-b_c", "v1.0", "café", "a@b", "x.y/z"] { @expect(&t, git::check_ref_name{ name = good } == git::NameProblem::none) }
+        @expect(&t, git::check_ref_name{ name = "" } == git::NameProblem::empty)
+        @expect(&t, git::check_ref_name{ name = "a/" } == git::NameProblem::ends_with_slash)
+        @expect(&t, git::check_ref_name{ name = "a b" } == git::NameProblem::has_space)
+        @expect(&t, git::check_ref_name{ name = "a\x01" } == git::NameProblem::has_control)
+        @expect(&t, git::check_ref_name{ name = "a:b" } == git::NameProblem::has_sign)
+        @expect(&t, git::check_ref_name{ name = "a\\b" } == git::NameProblem::has_sign)
+        @expect(&t, git::check_ref_name{ name = "a..b" } == git::NameProblem::has_double_dot)
+        @expect(&t, git::check_ref_name{ name = "a@{b" } == git::NameProblem::has_at_brace)
+        @expect(&t, git::check_ref_name{ name = "a//b" } == git::NameProblem::has_empty_part)
+        @expect(&t, git::check_ref_name{ name = "/a" } == git::NameProblem::has_empty_part)
+        @expect(&t, git::check_ref_name{ name = "-a" } == git::NameProblem::starts_with_dash)
+        @expect(&t, git::check_ref_name{ name = "a/.b" } == git::NameProblem::part_starts_with_dot)
+        @expect(&t, git::check_ref_name{ name = "a." } == git::NameProblem::ends_with_dot)
+        @expect(&t, git::check_ref_name{ name = "a.lock/b" } == git::NameProblem::part_ends_with_lock)
+        @expect(&t, git::check_ref_name{ name = "HEAD" } == git::NameProblem::is_reserved)
+    }
+
+    fn expect_web { mut t: Test, heap: *mut heap::Heap, url: []u8, web: []u8 } -> ! {
+        let mut into = git::make_text{ heap }
+        defer list::free{ list = &into }
+        let span = try git::write_web_url{ url, &into }
+        let got: []u8 = if span == null { "" } else { list::items{ list = into } }
+        @expect(&t, got == web)
+    }
+
+    #test
+    fn remote_urls_give_their_page { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let pairs: [_][2][]u8 = [
+            ["https://github.com/user/repo.git", "https://github.com/user/repo"],
+            ["https://github.com/user/repo/", "https://github.com/user/repo"],
+            ["http://git.internal:8080/team/repo.git", "http://git.internal:8080/team/repo"],
+            ["https://user:token@gitlab.com/group/repo.git", "https://gitlab.com/group/repo"],
+            ["git@github.com:user/repo.git", "https://github.com/user/repo"],
+            ["git@gitlab.com:group/sub/repo.git", "https://gitlab.com/group/sub/repo"],
+            ["git@myhost:repo.git", "https://myhost/repo"],
+            ["github.com:user/repo.git", "https://github.com/user/repo"],
+            ["ssh://git@gitlab.com:2222/group/repo.git", "https://gitlab.com/group/repo"],
+            ["git://github.com/user/repo.git", "https://github.com/user/repo"],
+            ["", ""], ["   ", ""], ["C:/repos/project", ""], ["C:\\repos\\project", ""],
+            ["/srv/git/project.git", ""], ["../relative/repo", ""], ["file:///srv/git/project.git", ""],
+        ]
+        for p in pairs { try expect_web{ &t, heap = &h, url = p[0], web = p[1] } }
+        let url = git::part_url{ url = "ssh://me@host.org:22/owner/repo.git" }
+        @require(&t, url != null)
+        @expect(&t, url.user == "me")
+        @expect(&t, url.host == "host.org")
+        @expect(&t, url.port == "22")
+        @expect(&t, git::get_owner{ url } == "owner")
+    }
+
+    #test
+    fn lfs_pointers_are_recognised { mut t: Test } {
+        let good: []u8 = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n"
+        let pointer = git::read_lfs_pointer{ bytes = good }
+        @require(&t, pointer != null)
+        @expect(&t, pointer.size == 12345)
+        @expect(&t, pointer.hash[..4] == "4d7a")
+        for bad in ["", "hello", "version https://git-lfs.github.com/spec/v1\n", "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a\nsize 1\n", "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize -1\n"] {
+            @expect(&t, git::read_lfs_pointer{ bytes = bad } == null)
+        }
+    }
+
+    #test
+    fn hashes_are_read_and_written { mut t: Test } {
+        let mut hex: [git::HEX_MOST]u8
+        let long: []u8 = "00000000000000000000000000000000000000000000000000000000deadbeef"
+        let oid = git::read_oid{ text = long }
+        @require(&t, oid != null)
+        @expect(&t, git::format_oid{ oid, into = hex[..] } == long)
+        @expect(&t, git::read_oid{ text = "0000000000000000000000000000000000000000" } == null)
+        @expect(&t, git::read_oid{ text = "11" } == null)
+        @expect(&t, git::read_oid{ text = A } != git::read_oid{ text = B })
+    }
+
+    // Every kind of record: a file staged and changed again, a rename whose old path has a space
+    // and a quote, a submodule, an untracked path that isn't UTF-8, and a conflict.
+    #test
+    fn a_status_is_parsed { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = git::make_status{ heap = &h }
+        defer git::free_status{ status = &s }
+        for part in [
+            "# branch.oid ", A, "\0# branch.head fix/a\0# branch.upstream origin/fix/a\0# branch.ab +2 -3\0# stash 4\0",
+            "1 MM N... 100644 100755 100644 ", A, " ", B, " a file.txt\0",
+            "2 R. N... 100644 100644 100644 ", A, " ", A, " R100 new\nname\0old \"name\"\0",
+            "1 .M SC.U 160000 160000 160000 ", A, " ", A, " lib\0",
+            "u UD N... 100644 100644 000000 100644 ", A, " ", B, " 0000000000000000000000000000000000000000 both\0",
+            "? \xFF\xFE\0",
+        ] { try fill{ text = &s.text, bytes = part } }
+        try git::parse_status{ status = &s }
+        @require(&t, s.head is branch)
+        if s.head is branch{ name } { @expect(&t, git::view{ text = s.text, span = name } == "fix/a") }
+        @require(&t, s.upstream is there)
+        if s.upstream is there{ ahead, behind } { @expect(&t, ahead == 2 and behind == 3) }
+        @expect(&t, s.stashes == 4)
+        let staged = list::items{ list = s.staged }
+        @require(&t, staged.len == 2)
+        @expect(&t, git::view{ text = s.text, span = staged[0].path } == "a file.txt")
+        @expect(&t, staged[0].old_mode == 33188 and staged[0].new_mode == 33261)
+        @expect(&t, git::view{ text = s.text, span = staged[1].path } == "new\nname")
+        @require(&t, staged[1].change is renamed)
+        if staged[1].change is renamed{ from } { @expect(&t, git::view{ text = s.text, span = from } == "old \"name\"") }
+        let unstaged = list::items{ list = s.unstaged }
+        @require(&t, unstaged.len == 3)
+        @expect(&t, git::is_submodule{ file = unstaged[1] } and unstaged[1].drift.moved and not unstaged[1].drift.changed and unstaged[1].drift.untracked)
+        @expect(&t, unstaged[2].change is untracked)
+        @expect(&t, git::view{ text = s.text, span = unstaged[2].path } == "\xFF\xFE")
+        let conflicts = list::items{ list = s.conflicts }
+        @require(&t, conflicts.len == 1)
+        @expect(&t, conflicts[0].kind == git::ConflictKind::deleted_by_them)
+        @expect(&t, conflicts[0].base != null and conflicts[0].ours != null and conflicts[0].theirs == null)
+    }
+
+    // An upstream without a branch.ab is gone; no commit is an unborn branch.
+    #test
+    fn a_status_without_commits_or_upstream { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = git::make_status{ heap = &h }
+        try fill{ text = &s.text, bytes = "# branch.oid (initial)\0# branch.head main\0# branch.upstream origin/main\0" }
+        try git::parse_status{ status = &s }
+        @expect(&t, s.head is unborn)
+        @expect(&t, s.upstream is gone)
+    }
+
+    // A hunk's length is what its numbers say: lines of the file that look like a patch's are its
+    // own; both sides without a last line break; a carriage return kept; an empty context line.
+    #test
+    fn a_patch_is_parsed { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut d = git::make_diff{ heap = &h }
+        defer git::free_diff{ diff = &d }
+        for part in [":100644 100755 ", A, " ", B, " M\0f\0\0", "diff --git a/f b/f\nold mode 100644\nnew mode 100755\nindex ", A, "..", B, "\n--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n one\r\n--- a/x\n+++ b/x\n\n-end\n\\ No newline at end of file\n+End\n\\ No newline at end of file\n@@ -20,0 +21 @@ fn main {}\n+@@ -1 +1 @@\n"] { try fill{ text = &d.text, bytes = part } }
+        try git::parse_diff{ diff = &d, path = "f", cut_short = false }
+        let hunks = list::items{ list = d.hunks }
+        @require(&t, hunks.len == 2)
+        let lines = git::get_hunk_lines{ diff = d, hunk = hunks[0] }
+        @require(&t, lines.len == 6)
+        @expect(&t, git::view{ text = d.text, span = lines[0].text } == "one\r")
+        @expect(&t, lines[1].kind == git::LineKind::removed and lines[1].old == 2 and lines[1].new == 0)
+        @expect(&t, git::view{ text = d.text, span = lines[1].text } == "-- a/x")
+        @expect(&t, lines[2].kind == git::LineKind::added and lines[2].new == 2)
+        @expect(&t, lines[3].kind == git::LineKind::context and lines[3].old == 3 and lines[3].new == 3 and lines[3].text.len == 0)
+        @expect(&t, lines[4].no_newline and lines[5].no_newline and not lines[3].no_newline)
+        @expect(&t, git::view{ text = d.text, span = hunks[1].title } == "fn main {}")
+        let last = git::get_hunk_lines{ diff = d, hunk = hunks[1] }
+        @require(&t, last.len == 1)
+        @expect(&t, last[0].new == 21 and git::view{ text = d.text, span = last[0].text } == "@@ -1 +1 @@")
+        let file = d.file
+        @require(&t, file != null)
+        @expect(&t, file.old_mode == 33188 and file.new_mode == 33261)
+    }
+
+    #test
+    fn a_merge_message_loses_its_list_of_conflicts { mut t: Test } {
+        @expect(&t, git::trim_conflicts{ message = "Merge branch 'x'\n\n# Conflicts:\n#\ta.txt\n#\tb.txt\n" } == "Merge branch 'x'")
+        @expect(&t, git::trim_conflicts{ message = "Merge\n\n# Conflicts:\n#\ta\nmine\n" } == "Merge\n\n# Conflicts:\n#\ta\nmine")
+        @expect(&t, git::trim_conflicts{ message = "Merge\n\n#1 fixed\n" } == "Merge\n\n#1 fixed")
+    }
+
+    #test
+    fn worktree_reasons_are_parsed { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut w = git::make_worktrees{ heap = &h }
+        for part in ["worktree /r.git\0bare\0\0worktree /a b\0HEAD ", A, "\0branch refs/heads/x/y\0locked\0\0worktree /c\0HEAD ", B, "\0detached\0locked on a stick\0prunable gone\0\0"] { try fill{ text = &w.text, bytes = part } }
+        try git::parse_worktrees{ worktrees = &w }
+        let all = list::items{ list = w.all }
+        @require(&t, all.len == 3)
+        @expect(&t, all[0].main and all[0].checkout is bare and not all[1].main)
+        @expect(&t, git::view{ text = w.text, span = all[1].path } == "/a b")
+        @require(&t, all[1].checkout is branch)
+        if all[1].checkout is branch{ name } { @expect(&t, git::view{ text = w.text, span = name } == "x/y") }
+        let empty = all[1].locked
+        @require(&t, empty != null)
+        @expect(&t, empty.len == 0)
+        @expect(&t, all[2].checkout is detached)
+        let reason = all[2].locked
+        @require(&t, reason != null)
+        @expect(&t, git::view{ text = w.text, span = reason } == "on a stick")
+        @expect(&t, all[2].prunable != null)
+        @expect(&t, git::is_same_path{ a = "C:\\Dev\\x\\", b = "c:/dev/X", windows = true })
+        @expect(&t, not git::is_same_path{ a = "/dev/x", b = "/dev/X", windows = false })
+    }
+}

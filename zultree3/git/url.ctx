@@ -1,0 +1,91 @@
+// A remote's URL taken apart, and its page on the web. Pure.
+//
+//   part_url         host, user and path of `https://host/path`, `ssh://user@host:22/path`,
+//                    `git://host/path` and `user@host:path`; null for a folder or a file
+//   write_web_url    the page a browser opens for it
+//   get_owner        the path's first part: the user or the group it belongs to
+
+use std::ascii
+
+namespace git {
+    enum UrlKind: u8 { http, https, ssh, git }
+
+    // `port` is empty where the URL gives none; `path` has no `/` at its start.
+    struct Url { kind: UrlKind, user: []u8, host: []u8, port: []u8, path: []u8 }
+
+    fn part_url { url: []u8 } -> ?Url from url {
+        let text = trim{ text = url }
+        let kinds: [4]UrlKind = [UrlKind::http, UrlKind::https, UrlKind::ssh, UrlKind::git]
+        let schemes: [4][]u8 = ["http://", "https://", "ssh://", "git://"]
+        for scheme at i in schemes {
+            if not starts_with_any_case{ text, prefix = scheme } { continue }
+            let rest = text[scheme.len..]
+            let slash = find_byte{ text = rest, byte = '/' } ifnull rest.len
+            let path = trim_slashes{ text = rest[slash..] }
+            let mut host = rest[..slash]
+            let mut user = host[..0]
+            if let at = find_last_byte{ text = host, byte = '@' } {
+                user = host[..at]
+                host = host[at + 1..]
+            }
+            // A colon inside [::1] is the address's.
+            let mut port = host[host.len..]
+            let close = find_last_byte{ text = host, byte = ']' } ifnull 0
+            if let colon = find_last_byte{ text = host, byte = ':' } {
+                if colon >= close {
+                    port = host[colon + 1..]
+                    host = host[..colon]
+                }
+            }
+            if host.len == 0 { return null }
+            return Url{ kind = kinds[i], user, host, port, path }
+        }
+        // user@host:path. A folder of Windows (`C:/x`, `C:\x`) looks like it: a host without a user
+        // has a dot in it.
+        if find_text{ text, part = "://" } != null or find_byte{ text, byte = '\\' } != null { return null }
+        let colon = find_byte{ text, byte = ':' } ifnull { return null }
+        let mut host = text[..colon]
+        if find_byte{ text = host, byte = '/' } != null { return null }
+        let mut user = host[..0]
+        if let at = find_last_byte{ text = host, byte = '@' } {
+            user = host[..at]
+            host = host[at + 1..]
+        } else if find_byte{ text = host, byte = '.' } == null { return null }
+        let path = trim_slashes{ text = text[colon + 1..] }
+        if host.len == 0 or path.len == 0 { return null }
+        return Url{ kind = UrlKind::ssh, user, host, port = host[host.len..], path }
+    }
+
+    fn starts_with_any_case { text: []u8, prefix: []u8 } -> bool {
+        if text.len < prefix.len { return false }
+        for c at i in prefix { if ascii::to_lower{ c = text[i] } != c { return false } }
+        return true
+    }
+
+    fn trim_slashes { text: []u8 } -> []u8 from text {
+        let mut from: usize = 0
+        let mut to = text.len
+        while from < to and text[from] == '/' { from = from + 1 }
+        while to > from and text[to - 1] == '/' { to = to - 1 }
+        return text[from..to]
+    }
+
+    fn get_owner { url: Url } -> []u8 from url {
+        return url.path[..find_byte{ text = url.path, byte = '/' } ifnull url.path.len]
+    }
+
+    // The address of the page of the remote at `url`, added to `into`: no name or password, no
+    // `.git`, and https but where the remote is http itself. Null where there is none: a folder.
+    fn write_web_url { url: []u8, mut into: Text } -> !?Span {
+        let parts = part_url{ url } ifnull { return null }
+        let mut path = parts.path
+        if path.len >= 4 and starts_with_any_case{ text = path[path.len - 4..], prefix = ".git" } { path = trim_slashes{ text = path[..path.len - 4] } }
+        let at = into.len
+        // An ssh port is ssh's; a web server's is part of its address.
+        let web = parts.kind == UrlKind::http or parts.kind == UrlKind::https
+        try push_fmt{ &into, text = @fmt("{}://{}", if parts.kind == UrlKind::http { "http" } else { "https" }, parts.host) }
+        if web and parts.port.len > 0 { try push_fmt{ &into, text = @fmt(":{}", parts.port) } }
+        if path.len > 0 { try push_fmt{ &into, text = @fmt("/{}", path) } }
+        return Span{ at, len = into.len - at }
+    }
+}

@@ -1,0 +1,130 @@
+// The commit graph's lanes: which column each commit is in, and the lines that pass it. Pure.
+//
+//   assign_lanes    a page of commits, added to a Graph
+//
+// Commits come in display order, children first. A lane waits for one commit; that commit takes the
+// first lane that waits for it, or the first free one, and the others that wait for it end there.
+// Its first parent goes on in its lane; each other parent joins the lane that already waits for it,
+// or opens the first free one. A line is dashed when the commit that opened its lane is a stash or
+// is on a remote only.
+//
+// What the next page needs is in Lanes, which the caller keeps: pages give the rows the whole would.
+// A row's lines are in one list all rows share, so no commit has memory of its own.
+
+use std::{heap, list}
+
+namespace git {
+    // A line at a row: the lane it is in and, for one to a parent, which parent of the commit's.
+    struct Line { lane: u32, parent: u32 = 0, dashed: bool }
+
+    // A commit's row: its lane, and its lines from lines[first] on, `incoming`, then `passing`,
+    // then `parents` of them. Incoming ones come down their lanes and end in the commit's dot;
+    // passing ones go by; a parent's goes from the dot to its lane. `joined`: a line comes down the
+    // commit's own lane too.
+    struct Row { lane: u32, incoming: u32, passing: u32, parents: u32, first: usize, joined: bool, joined_dashed: bool }
+
+    // `width` is the most lanes in use at any row.
+    struct Graph { rows: list::List(Row, heap::Heap), lines: list::List(Line, heap::Heap), width: u32 }
+
+    // A lane: the commit it waits for; `key` is that hash's start, compared first. Free ones wait
+    // for none.
+    struct Lane { waits: ?Oid, key: u64, dashed: bool }
+
+    // The lanes after the last row; none before the first.
+    struct Lanes { lanes: list::List(Lane, heap::Heap) }
+
+    fn make_graph { heap: *mut heap::Heap } -> Graph {
+        return Graph{ rows = list::new(Row){ realloc = heap::alloc, heap }, lines = list::new(Line){ realloc = heap::alloc, heap }, width = 0 }
+    }
+
+    fn free_graph { mut graph: Graph } {
+        list::free{ list = &graph.rows }
+        list::free{ list = &graph.lines }
+    }
+
+    fn make_lanes { heap: *mut heap::Heap } -> Lanes {
+        return Lanes{ lanes = list::new(Lane){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_lanes { mut lanes: Lanes } {
+        list::free{ list = &lanes.lanes }
+    }
+
+    fn get_incoming { graph: Graph, row: Row } -> []Line from graph {
+        return list::items{ list = graph.lines }[row.first..row.first + @as(usize, row.incoming)]
+    }
+
+    fn get_passing { graph: Graph, row: Row } -> []Line from graph {
+        let from = row.first + @as(usize, row.incoming)
+        return list::items{ list = graph.lines }[from..from + @as(usize, row.passing)]
+    }
+
+    fn get_parent_lines { graph: Graph, row: Row } -> []Line from graph {
+        let from = row.first + @as(usize, row.incoming) + @as(usize, row.passing)
+        return list::items{ list = graph.lines }[from..from + @as(usize, row.parents)]
+    }
+
+    fn get_key { oid: Oid } -> u64 {
+        let mut key: u64 = 0
+        for i in 0..8 { key = key * 256 + @as(u64, oid.bytes[i]) }
+        return key
+    }
+
+    // The rows of `commits` (of `log`, whose parents they name), added to `graph`. Every parent a
+    // commit names is taken to come, on this page or a later one.
+    fn assign_lanes { mut lanes: Lanes, mut graph: Graph, log: Log, commits: []Commit } -> ! {
+        for c in commits { try assign_lane{ &lanes, &graph, oid = c.oid, parents = get_parents{ log, commit = c }, dashed = c.remote_only or c.stash } }
+    }
+
+    fn assign_lane { mut lanes: Lanes, mut graph: Graph, oid: Oid, parents: []Oid, dashed: bool } -> ! {
+        let first = graph.lines.len
+        let key = get_key{ oid }
+        let mut own: ?usize = null
+        let mut joined_dashed = false
+        let mut incoming: u32 = 0
+        for &l at i in list::items{ list = lanes.lanes } {
+            if l.key != key or l.waits != oid { continue }
+            let line_dashed = l.dashed
+            l = Lane{ waits = null, key = 0, dashed = false }
+            if own == null {
+                own = i
+                joined_dashed = line_dashed
+            } else {
+                incoming = incoming + 1
+                try list::push{ list = &graph.lines, item = Line{ lane = @as(u32, i), dashed = line_dashed, .. } }
+            }
+        }
+        let lane = own ifnull (try find_free_lane{ &lanes })
+        let mut passing: u32 = 0
+        for l at i in list::items{ list = lanes.lanes } {
+            if l.waits == null { continue }
+            passing = passing + 1
+            try list::push{ list = &graph.lines, item = Line{ lane = @as(u32, i), dashed = l.dashed, .. } }
+        }
+        for parent at j in parents {
+            let parent_key = get_key{ oid = parent }
+            let mut to = lane
+            if j > 0 {
+                to = find_waiting_lane{ lanes, oid = parent, key = parent_key } ifnull (try find_free_lane{ &lanes })
+            }
+            let l = list::at{ list = lanes.lanes, i = to }
+            if l.waits == null { l.* = Lane{ waits = parent, key = parent_key, dashed } }
+            try list::push{ list = &graph.lines, item = Line{ lane = @as(u32, to), parent = @as(u32, j), dashed } }
+        }
+        graph.width = @max(graph.width, @as(u32, lanes.lanes.len))
+        try list::push{ list = &graph.rows, item = Row{ lane = @as(u32, lane), incoming, passing, parents = @as(u32, parents.len), first, joined = own != null, joined_dashed } }
+        // Free lanes at the end are dropped, so that a wide stretch doesn't slow what follows.
+        while lanes.lanes.len > 0 and lanes.lanes.items[lanes.lanes.len - 1].waits == null { lanes.lanes.len = lanes.lanes.len - 1 }
+    }
+
+    fn find_waiting_lane { lanes: Lanes, oid: Oid, key: u64 } -> ?usize {
+        for l at i in list::items{ list = lanes.lanes } { if l.key == key and l.waits == oid { return i } }
+        return null
+    }
+
+    fn find_free_lane { mut lanes: Lanes } -> !usize {
+        for l at i in list::items{ list = lanes.lanes } { if l.waits == null { return i } }
+        try list::push{ list = &lanes.lanes, item = Lane{ waits = null, key = 0, dashed = false } }
+        return lanes.lanes.len - 1
+    }
+}

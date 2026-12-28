@@ -1,0 +1,335 @@
+// History, a page at a time.
+//
+//   start_walk      a walk over the commits the choice asks for, or the ones it finds
+//   read_page       its next commits, added to a Log
+//
+// Commits come in display order: no commit before one of its children, and by commit time where
+// that leaves a choice (git's --date-order: --topo-order would fill the first pages with one busy
+// branch).
+//
+// How pages follow on. A walk of everything keeps the commits that are known and not shown yet: at
+// first the tips, then the parents of what was shown. No commit is shown before all its children, so
+// nothing shown can be reached from those, and what can be reached from them is exactly what is
+// left. The next page is a `git log` from them: git never walks what was shown again, no git and no
+// file stay open between pages, and refs that move meanwhile change nothing in a walk already
+// begun. With a commit-graph file git stops a page after its last commit; without one it reads what
+// is left of the history for each page, as it must to order it.
+//
+// A search shows only some of the commits it walks, so what it has passed isn't known: each of its
+// pages starts over from the tips and skips what was given. Ask for big pages there.
+
+use std::{Fs, Proc, heap, list, map}
+
+namespace git {
+    // A commit of a Log; its parents are parents[first_parent..first_parent + parent_count] there.
+    // Times are seconds since 1970. `remote_only`: only a remote's branches lead to it. `stash`: it
+    // is one; its parents are then only the commit it was made on.
+    struct Commit {
+        oid: Oid,
+        first_parent: usize, parent_count: u32,
+        author: Span, email: Span, subject: Span,
+        author_time: i64, commit_time: i64,
+        remote_only: bool, stash: bool,
+    }
+
+    // The commits read so far, page after page. Their author, email and subject are in `text`.
+    struct Log { text: Text, parents: list::List(Oid, heap::Heap), commits: list::List(Commit, heap::Heap) }
+
+    fn make_log { heap: *mut heap::Heap } -> Log {
+        return Log{ text = make_text{ heap }, parents = list::new(Oid){ realloc = heap::alloc, heap }, commits = list::new(Commit){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_log { mut log: Log } {
+        list::free{ list = &log.text }
+        list::free{ list = &log.parents }
+        list::free{ list = &log.commits }
+    }
+
+    fn clear_log { mut log: Log } {
+        list::clear{ list = &log.text }
+        list::clear{ list = &log.parents }
+        list::clear{ list = &log.commits }
+    }
+
+    fn get_parents { log: Log, commit: Commit } -> []Oid from log {
+        return list::items{ list = log.parents }[commit.first_parent..commit.first_parent + @as(usize, commit.parent_count)]
+    }
+
+    // Which commits a walk is over: everything the refs lead to, HEAD, local branches and tags
+    // always, or what some commits lead to. A remote's branch that a local one follows, or shares
+    // its name with, isn't remote-only: `remote_only` false leaves out the others.
+    union Choice { all{ remote_only: bool, stashes: bool }, only{ tips: []Oid } }
+
+    // What a walk finds, letters of either case. `author` is looked for in names and emails;
+    // `hash` is a hash's start, of 4 letters or more, in every commit the repository has; `path` is
+    // a file or a folder; `path_part` a piece of a path.
+    union Find { everything, message{ text: []u8 }, author{ text: []u8 }, hash{ text: []u8 }, path{ path: []u8 }, path_part{ text: []u8 } }
+
+    // What is known of a commit before it is shown.
+    struct Mark { local: bool = false, stash: bool = false, snapshot: bool = false }
+
+    // A walk between its pages: a value the caller keeps, and frees with free_walk. `given` counts
+    // the commits git has given it.
+    struct Walk { heap: *mut heap::Heap, find: Find, words: Text, waiting: map::Map(Oid, Mark, heap::Heap), given: usize, ended: bool }
+
+    fn free_walk { mut walk: Walk } {
+        list::free{ list = &walk.words }
+        map::free{ m = &walk.waiting }
+    }
+
+    // A walk of `choice` in the repository `refs` are of. It keeps nothing of `refs`, `choice` or
+    // `find`.
+    fn start_walk { heap: *mut heap::Heap, refs: Refs, choice: Choice, find: Find } -> !Walk {
+        let mut walk = Walk{ heap, find = Find::everything, words = make_text{ heap }, waiting = map::make(Oid, Mark){ realloc = heap::alloc, heap }, given = 0, ended = false }
+        fill_walk{ &walk, refs, choice, find } iferr err{ error } {
+            free_walk{ &walk }
+            return error
+        }
+        return walk
+    }
+
+    fn fill_walk { mut walk: Walk, refs: Refs, choice: Choice, find: Find } -> ! {
+        let words: []u8 = match find {
+            everything => ""
+            message{ text } => text
+            author{ text } => text
+            hash{ text } => text
+            path{ path } => path
+            path_part{ text } => text
+        }
+        _ = try add_text{ text = &walk.words, bytes = words }
+        walk.find = match find {
+            everything => Find::everything
+            message => Find::message{ text = "" }
+            author => Find::author{ text = "" }
+            hash => Find::hash{ text = "" }
+            path => Find::path{ path = "" }
+            path_part => Find::path_part{ text = "" }
+        }
+        match choice {
+            only{ tips } => {
+                for oid in tips { try mark{ &walk, oid, with = Mark{ local = true, .. } } }
+            }
+            all{ remote_only, stashes } => {
+                if refs.head is detached{ commit } { try mark{ &walk, oid = commit, with = Mark{ local = true, .. } } }
+                for b in list::items{ list = refs.branches } { try mark{ &walk, oid = b.tip, with = Mark{ local = true, .. } } }
+                for t in list::items{ list = refs.tags } {
+                    if let oid = t.target { try mark{ &walk, oid, with = Mark{ local = true, .. } } }
+                }
+                if stashes {
+                    for s in list::items{ list = refs.stashes } {
+                        try mark{ &walk, oid = s.oid, with = Mark{ local = true, stash = true, .. } }
+                        for snapshot in s.snapshots { if let oid = snapshot { try mark{ &walk, oid, with = Mark{ snapshot = true, .. } } } }
+                    }
+                }
+                try mark_remote_branches{ &walk, refs, remote_only }
+            }
+        }
+        if walk.waiting.len == 0 and not (walk.find is hash) { walk.ended = true }
+    }
+
+    fn mark_remote_branches { mut walk: Walk, refs: Refs, remote_only: bool } -> ! {
+        // The names a local branch answers for: its own, on any remote, and what it follows.
+        let mut names = map::make([]u8, bool){ realloc = heap::alloc, heap = walk.heap }
+        defer map::free{ m = &names }
+        let mut followed = map::make(Followed, bool){ realloc = heap::alloc, heap = walk.heap }
+        defer map::free{ m = &followed }
+        for b in list::items{ list = refs.branches } {
+            try map::put{ m = &names, key = view{ text = refs.text, span = b.name }, value = true }
+            if b.tracking is remote{ remote, branch } { try map::put{ m = &followed, key = Followed{ remote, branch = view{ text = refs.text, span = branch } }, value = true } }
+        }
+        for b in list::items{ list = refs.remote_branches } {
+            let name = view{ text = refs.text, span = b.name }
+            if remote_only or map::has{ m = names, key = name } or map::has{ m = followed, key = Followed{ remote = b.remote, branch = name } } {
+                try mark{ &walk, oid = b.tip, with = Mark{ .. } }
+            }
+        }
+    }
+
+    struct Followed { remote: u32, branch: []u8 }
+
+    // `oid` is still to be shown, with what `with` adds to what is known of it.
+    fn mark { mut walk: Walk, oid: Oid, with: Mark } -> ! {
+        let old = map::get{ m = walk.waiting, key = oid } ifnull with
+        try map::put{ m = &walk.waiting, key = oid, value = Mark{ local = old.local or with.local, stash = old.stash or with.stash, snapshot = old.snapshot or with.snapshot } }
+    }
+
+    const LOG_FORMAT: []u8 = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%ct%x00%s"
+
+    // The walk's next commits, at most `count`, added to `log`: how many. `walk.ended` says there
+    // are no more. When git fails or is cancelled the walk and the log are as they were, and the page
+    // can be asked for again; after bad_output or out_of_memory the walk is of no more use.
+    fn read_page { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut walk: Walk, count: usize, mut log: Log } -> !usize {
+        if walk.ended or count == 0 { return 0 }
+        let heap = said.heap
+        let mut tips = make_text{ heap }
+        defer list::free{ list = &tips }
+        let mut args = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &args }
+        let mut words = make_text{ heap }
+        defer list::free{ list = &words }
+        let whole = walk.find is everything
+        for a in ["log", "--stdin", "-z", LOG_FORMAT] { try list::push{ list = &args, item = a } }
+
+        if walk.find is hash {
+            try list_hashes{ &proc, &fs, &said, dir, start = list::items{ list = walk.words }, into = &tips }
+            if tips.len == 0 {
+                walk.ended = true
+                return 0
+            }
+            try list::push{ list = &args, item = "--no-walk" }
+        } else {
+            let mut cursor: usize = 0
+            while true {
+                let waiting = map::next{ m = walk.waiting, &cursor } ifnull { break }
+                if waiting.value.snapshot { continue }
+                let mut hex: [HEX_MOST]u8
+                _ = try add_text{ text = &tips, bytes = format_oid{ oid = waiting.key, into = hex[..] } }
+                _ = try add_text{ text = &tips, bytes = "\n" }
+            }
+            // Nothing is left: git would start from HEAD.
+            if tips.len == 0 {
+                walk.ended = true
+                return 0
+            }
+            let option = match walk.find {
+                message => try add_word{ into = &words, option = "--grep=", text = list::items{ list = walk.words } }
+                author => try add_word{ into = &words, option = "--author=", text = list::items{ list = walk.words } }
+                else => Span{ at = 0, len = 0 }
+            }
+            let most = try add_number{ into = &words, option = "--max-count=", number = count }
+            let skipped = try add_number{ into = &words, option = "--skip=", number = walk.given }
+            // `words` grows no more but for a path, which is added before any is looked at.
+            let mut path = Span{ at = 0, len = 0 }
+            if walk.find is path {
+                let mut own = make_text{ heap }
+                defer list::free{ list = &own }
+                path = try add_text{ text = &words, bytes = try make_git_path{ &proc, path = list::items{ list = walk.words }, into = &own } }
+            }
+            if walk.find is path_part { path = try add_pattern{ into = &words, text = list::items{ list = walk.words }, windows = is_windows{ &proc } } }
+            try list::push{ list = &args, item = "--date-order" }
+            try list::push{ list = &args, item = view{ text = words, span = most } }
+            if not whole { try list::push{ list = &args, item = view{ text = words, span = skipped } } }
+            if option.len > 0 { for a in ["--fixed-strings", "--regexp-ignore-case", view{ text = words, span = option }] { try list::push{ list = &args, item = a } } }
+            if path.len > 0 { for a in ["--", view{ text = words, span = path }] { try list::push{ list = &args, item = a } } }
+        }
+
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "read the history", call = Call{ args = list::items{ list = args }, stdin = list::items{ list = tips }, literal = not (walk.find is path_part), .. }, &out }
+
+        let before = log.commits.len
+        let texts = log.text.len
+        let parents = log.parents.len
+        let got = add_commits{ &walk, &log, text = list::items{ list = out }, whole } iferr err{ error } {
+            log.commits.len = before
+            log.text.len = texts
+            log.parents.len = parents
+            return error
+        }
+        walk.given = walk.given + got
+        // The commits of a hash come at once, however many are asked for.
+        if got < count or walk.find is hash { walk.ended = true }
+        return log.commits.len - before
+    }
+
+    fn add_word { mut into: Text, option: []u8, text: []u8 } -> !Span {
+        let at = into.len
+        _ = try add_text{ text = &into, bytes = option }
+        // A line break would part it in two, either of which is found.
+        _ = try add_text{ text = &into, bytes = get_first_line{ text } }
+        return Span{ at, len = into.len - at }
+    }
+
+    fn add_number { mut into: Text, option: []u8, number: usize } -> !Span {
+        let at = into.len
+        try push_fmt{ &into, text = @fmt("{}{}", option, number) }
+        return Span{ at, len = into.len - at }
+    }
+
+    // A pattern for every path with `text` in it, its letters of either case. git's own signs in
+    // `text` stand for themselves; on Windows a `\` is a `/`.
+    fn add_pattern { mut into: Text, text: []u8, windows: bool } -> !Span {
+        let at = into.len
+        _ = try add_text{ text = &into, bytes = ":(top,icase)*" }
+        for given in text {
+            let c: u8 = if windows and given == '\\' { '/' } else { given }
+            if c == '*' or c == '?' or c == '[' or c == '\\' { _ = try add_text{ text = &into, bytes = "\\" } }
+            let one: [1]u8 = [c]
+            _ = try add_text{ text = &into, bytes = one[..] }
+        }
+        _ = try add_text{ text = &into, bytes = "*" }
+        return Span{ at, len = into.len - at }
+    }
+
+    // The commits whose hash starts with `start`, a line each.
+    fn list_hashes { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, start: []u8, mut into: Text } -> ! {
+        let digits = trim{ text = start }
+        if digits.len < 4 or digits.len > HEX_MOST { return }
+        for c in digits { if read_hex{ c } == null { return } }
+        let mut option = make_text{ heap = said.heap }
+        defer list::free{ list = &option }
+        try push_fmt{ into = &option, text = @fmt("--disambiguate={}", digits) }
+        let mut found = make_text{ heap = said.heap }
+        defer list::free{ list = &found }
+        try run{ &proc, &fs, &said, dir, doing = "look for the hash", call = Call{ args = ["rev-parse", list::items{ list = option }], .. }, out = &found }
+        if found.len == 0 { return }
+        let mut kinds = make_text{ heap = said.heap }
+        defer list::free{ list = &kinds }
+        try run{ &proc, &fs, &said, dir, doing = "look for the hash", call = Call{ args = ["cat-file", "--batch-check=%(objecttype) %(objectname)"], stdin = list::items{ list = found }, .. }, out = &kinds }
+        let text = list::items{ list = kinds }
+        let mut at: usize = 0
+        while at < text.len {
+            let line = cut{ text, span = next_line{ text, &at } }
+            let commit: []u8 = "commit "
+            if starts_with{ text = line, prefix = commit } {
+                _ = try add_text{ text = &into, bytes = line[commit.len..] }
+                _ = try add_text{ text = &into, bytes = "\n" }
+            }
+        }
+    }
+
+    // git log's records in `text` added to `log`, and to what `walk` knows when it is over
+    // everything (`whole`): how many there were, a stash's snapshots, which aren't added, too.
+    fn add_commits { mut walk: Walk, mut log: Log, text: []u8, whole: bool } -> !usize {
+        let bad = bad_output{ step = "read the history" }
+        let mut fields = Fields{ text, .. }
+        let mut got: usize = 0
+        // One author's commits often follow each other: the name is kept once then.
+        let mut last_author = Span{ at = 0, len = 0 }
+        let mut last_email = Span{ at = 0, len = 0 }
+        let mut f: [7]Span
+        while true {
+            f[0] = next_field{ &fields } ifnull { return got }
+            for i in 1..7 { f[i] = next_field{ &fields } ifnull { return bad } }
+            let oid = read_oid{ text = cut{ text, span = f[0] } } ifnull { return bad }
+            got = got + 1
+            let known = map::get{ m = walk.waiting, key = oid } ifnull Mark{ local = not whole, .. }
+            if whole { _ = map::remove{ m = &walk.waiting, key = oid } }
+            if known.snapshot { continue }
+            let author = cut{ text, span = f[2] }
+            let email = cut{ text, span = f[3] }
+            if view{ text = log.text, span = last_author } != author or last_author.len == 0 { last_author = try add_text{ text = &log.text, bytes = author } }
+            if view{ text = log.text, span = last_email } != email or last_email.len == 0 { last_email = try add_text{ text = &log.text, bytes = email } }
+            let subject = try add_text{ text = &log.text, bytes = cut{ text, span = f[6] } }
+            let first_parent = log.parents.len
+            let names = cut{ text, span = f[1] }
+            let mut at: usize = 0
+            while at < names.len {
+                let len = find_byte{ text = names[at..], byte = ' ' } ifnull (names.len - at)
+                let parent = read_oid{ text = names[at..at + len] } ifnull { return bad }
+                at = at + len + 1
+                try list::push{ list = &log.parents, item = parent }
+                if whole { try mark{ &walk, oid = parent, with = Mark{ local = known.local, .. } } }
+                if known.stash { break }
+            }
+            try list::push{ list = &log.commits, item = Commit{
+                oid, first_parent, parent_count = @as(u32, log.parents.len - first_parent),
+                author = last_author, email = last_email, subject,
+                author_time = read_time{ text = cut{ text, span = f[4] } }, commit_time = read_time{ text = cut{ text, span = f[5] } },
+                remote_only = not known.local, stash = known.stash,
+            } }
+        }
+        return got
+    }
+}

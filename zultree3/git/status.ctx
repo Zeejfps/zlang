@@ -1,0 +1,330 @@
+// What has changed in a working tree.
+//
+//   read_status     HEAD, its upstream, the stashes' count, the staged and unstaged files apart, and
+//                   the conflicted ones, from one `git status`
+//   count_lines     the added and removed lines of a status' files, each side against its own base
+//   read_summary    whether anything has changed, and where HEAD is: for a repository that is only
+//                   listed. An untracked folder isn't looked through.
+//
+// A submodule counts as changed when its commit has moved. What has changed inside it is
+// read_submodules' to say: git would run a whole status in each one, and one that fails would take
+// this one's files with it.
+//
+// File, Change and Lines are what a commit's files are too (commit.ctx).
+
+use std::{Fs, Proc, fs, heap, list, map}
+
+namespace git {
+    // What became of a file. `from` is its path before.
+    union Change { modified, added, deleted, renamed{ from: Span }, copied{ from: Span }, type_changed, untracked }
+
+    // Its lines added and removed: unknown until counted, and for what has no lines to count (a
+    // folder with a repository of its own, a very large untracked file).
+    union Lines { unknown, binary, text{ added: u32, removed: u32 } }
+
+    // How a submodule differs: its commit moved, its files changed, it has untracked files.
+    struct Drift { moved: bool = false, changed: bool = false, untracked: bool = false }
+
+    // A changed file: its path from the top folder, with `/`; its mode before and after (0: not
+    // there) and its content's hashes, null where git gives none (a file not staged).
+    struct File { path: Span, change: Change, old_mode: u32 = 0, new_mode: u32 = 0, old_oid: ?Oid = null, new_oid: ?Oid = null, drift: Drift = Drift{ .. }, lines: Lines = Lines::unknown }
+
+    // The mode of a submodule's entry (160000), and of a symbolic link (120000).
+    const MODE_SUBMODULE: u32 = 0xE000
+    const MODE_LINK: u32 = 0xA000
+
+    fn is_submodule { file: File } -> bool {
+        return file.old_mode == MODE_SUBMODULE or file.new_mode == MODE_SUBMODULE
+    }
+
+    // What the two sides did to a conflicted file; `us` is HEAD's side.
+    enum ConflictKind: u8 { both_modified, both_added, both_deleted, added_by_us, added_by_them, deleted_by_us, deleted_by_them }
+
+    // A side of a conflict, or its base: the file as it is there.
+    struct Version { mode: u32, oid: Oid }
+
+    struct Conflict { path: Span, kind: ConflictKind, base: ?Version, ours: ?Version, theirs: ?Version, drift: Drift }
+
+    struct Status {
+        text: Text,
+        head: Head,
+        upstream: Upstream,
+        stashes: u32,
+        staged: list::List(File, heap::Heap),
+        unstaged: list::List(File, heap::Heap),         // the untracked ones last
+        conflicts: list::List(Conflict, heap::Heap),    // in neither of the two above
+    }
+
+    fn make_status { heap: *mut heap::Heap } -> Status {
+        return Status{
+            text = make_text{ heap },
+            head = Head::unborn{ name = Span{ at = 0, len = 0 } },
+            upstream = Upstream::none,
+            stashes = 0,
+            staged = list::new(File){ realloc = heap::alloc, heap },
+            unstaged = list::new(File){ realloc = heap::alloc, heap },
+            conflicts = list::new(Conflict){ realloc = heap::alloc, heap },
+        }
+    }
+
+    fn free_status { mut status: Status } {
+        list::free{ list = &status.text }
+        list::free{ list = &status.staged }
+        list::free{ list = &status.unstaged }
+        list::free{ list = &status.conflicts }
+    }
+
+    // The working tree at `dir`, into `status` (emptied first), its lines not counted.
+    fn read_status { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut status: Status } -> ! {
+        clear_status{ &status }
+        try run{ &proc, &fs, &said, dir, doing = "read the status", call = Call{ args = ["status", "--porcelain=v2", "--branch", "-z", "--show-stash", "--ahead-behind", "--untracked-files=all", "--ignored=no", "--ignore-submodules=dirty", "--find-renames"], .. }, out = &status.text }
+        try parse_status{ &status }
+    }
+
+    fn clear_status { mut status: Status } {
+        list::clear{ list = &status.text }
+        list::clear{ list = &status.staged }
+        list::clear{ list = &status.unstaged }
+        list::clear{ list = &status.conflicts }
+        status.stashes = 0
+        status.head = Head::unborn{ name = Span{ at = 0, len = 0 } }
+        status.upstream = Upstream::none
+    }
+
+    // Reads `status.text`, git's output, into the rest of `status`.
+    fn parse_status { mut status: Status } -> ! {
+        let text: []u8 = list::items{ list = status.text }
+        let mut fields = Fields{ text, .. }
+        let mut commit: ?Oid = null
+        while true {
+            let record = next_field{ &fields } ifnull { break }
+            if record.len < 2 { continue }
+            let kind = text[record.at]
+            if kind == '#' {
+                read_header{ text, record, &commit, head = &status.head, upstream = &status.upstream, stashes = &status.stashes }
+            } else if kind == '?' {
+                try list::push{ list = &status.unstaged, item = File{ path = skip{ span = record, count = 2 }, change = Change::untracked, .. } }
+            } else if kind == '1' {
+                // 1 XY sub mH mI mW hH hI path
+                let mut w: [9]Span
+                if not split_words{ text, span = record, words = w[..] } { return bad_output{ step = "read the status" } }
+                try push_sides{ &status, text, words = w[..8], path = w[8], from = w[8] }
+            } else if kind == '2' {
+                // 2 XY sub mH mI mW hH hI Xscore path, then the path before in a field of its own
+                let mut w: [10]Span
+                if not split_words{ text, span = record, words = w[..] } { return bad_output{ step = "read the status" } }
+                let from = next_field{ &fields } ifnull { return bad_output{ step = "read the status" } }
+                try push_sides{ &status, text, words = w[..8], path = w[9], from }
+            } else if kind == 'u' {
+                // u XY sub m1 m2 m3 mW h1 h2 h3 path
+                let mut w: [11]Span
+                if not split_words{ text, span = record, words = w[..] } or w[1].len != 2 { return bad_output{ step = "read the status" } }
+                try list::push{ list = &status.conflicts, item = Conflict{
+                    path = w[10],
+                    kind = read_conflict_kind{ x = text[w[1].at], y = text[w[1].at + 1] },
+                    base = read_version{ text, mode = w[3], oid = w[7] },
+                    ours = read_version{ text, mode = w[4], oid = w[8] },
+                    theirs = read_version{ text, mode = w[5], oid = w[9] },
+                    drift = read_drift{ word = cut{ text, span = w[2] } },
+                } }
+            }
+        }
+    }
+
+    fn cut { text: []u8, span: Span } -> []u8 from text {
+        return text[span.at..span.at + span.len]
+    }
+
+    // A `# ` record of git status: HEAD's commit comes first, then its branch, the upstream, and
+    // how they stand, which is missing when the upstream is gone.
+    fn read_header { text: []u8, record: Span, mut commit: ?Oid, mut head: Head, mut upstream: Upstream, mut stashes: u32 } {
+        let mut w: [3]Span
+        if not split_words{ text, span = record, words = w[..] } { return }
+        let key = cut{ text, span = w[1] }
+        let value = cut{ text, span = w[2] }
+        if key == "branch.oid" {
+            commit = read_oid{ text = value }
+        } else if key == "branch.head" {
+            if let oid = commit {
+                head = if value == "(detached)" { Head::detached{ commit = oid } } else { Head::branch{ name = w[2], commit = oid } }
+            } else {
+                head = Head::unborn{ name = w[2] }
+            }
+        } else if key == "branch.upstream" {
+            upstream = Upstream::gone{ name = w[2] }
+        } else if key == "branch.ab" {
+            let space = find_byte{ text = value, byte = ' ' } ifnull { return }
+            if space < 2 or value.len < space + 3 { return }
+            if upstream is gone{ name } {
+                upstream = Upstream::there{ name, ahead = read_count{ text = value[1..space] }, behind = read_count{ text = value[space + 2..] } }
+            }
+        } else if key == "stash" {
+            stashes = read_count{ text = value }
+        }
+    }
+
+    // A changed record's staged side and unstaged side, each a File where that side has a change.
+    // `words` are the record's up to its hashes.
+    fn push_sides { mut status: Status, text: []u8, words: []Span, path: Span, from: Span } -> ! {
+        if words[1].len != 2 { return bad_output{ step = "read the status" } }
+        let head_mode = read_mode{ text = cut{ text, span = words[3] } }
+        let index_mode = read_mode{ text = cut{ text, span = words[4] } }
+        let disk_mode = read_mode{ text = cut{ text, span = words[5] } }
+        let head_oid = read_oid{ text = cut{ text, span = words[6] } }
+        let index_oid = read_oid{ text = cut{ text, span = words[7] } }
+        if let change = read_change{ letter = text[words[1].at], from } {
+            try list::push{ list = &status.staged, item = File{ path, change, old_mode = head_mode, new_mode = index_mode, old_oid = head_oid, new_oid = index_oid, .. } }
+        }
+        if let change = read_change{ letter = text[words[1].at + 1], from } {
+            try list::push{ list = &status.unstaged, item = File{ path, change, old_mode = index_mode, new_mode = disk_mode, old_oid = index_oid, drift = read_drift{ word = cut{ text, span = words[2] } }, .. } }
+        }
+    }
+
+    // git's letter for a change; null for `.`, no change.
+    fn read_change { letter: u8, from: Span } -> ?Change {
+        return match letter {
+            'M' => Change::modified,
+            'A' => Change::added,
+            'D' => Change::deleted,
+            'R' => Change::renamed{ from },
+            'C' => Change::copied{ from },
+            'T' => Change::type_changed,
+            else => null,
+        }
+    }
+
+    fn read_conflict_kind { x: u8, y: u8 } -> ConflictKind {
+        if x == 'D' and y == 'D' { return ConflictKind::both_deleted }
+        if x == 'A' and y == 'A' { return ConflictKind::both_added }
+        if x == 'A' { return ConflictKind::added_by_us }
+        if y == 'A' { return ConflictKind::added_by_them }
+        if x == 'D' { return ConflictKind::deleted_by_us }
+        if y == 'D' { return ConflictKind::deleted_by_them }
+        return ConflictKind::both_modified
+    }
+
+    fn read_version { text: []u8, mode: Span, oid: Span } -> ?Version {
+        let found = read_oid{ text = cut{ text, span = oid } } ifnull { return null }
+        return Version{ mode = read_mode{ text = cut{ text, span = mode } }, oid = found }
+    }
+
+    // The submodule word: `N...`, or `S` and a letter or a dot for each of the three.
+    fn read_drift { word: []u8 } -> Drift {
+        if word.len != 4 or word[0] != 'S' { return Drift{ .. } }
+        return Drift{ moved = word[1] == 'C', changed = word[2] == 'M', untracked = word[3] == 'U' }
+    }
+
+    // ---- the summary
+
+    // Whether the working tree at `dir` has any change, and where HEAD is, into `at` (emptied
+    // first).
+    fn read_summary { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut at: Where } -> !bool {
+        list::clear{ list = &at.text }
+        at.head = Head::unborn{ name = Span{ at = 0, len = 0 } }
+        at.upstream = Upstream::none
+        try run{ &proc, &fs, &said, dir, doing = "read the status", call = Call{ args = ["status", "--porcelain=v2", "--branch", "-z", "--ahead-behind", "--untracked-files=normal", "--ignored=no", "--ignore-submodules=dirty", "--no-renames"], .. }, out = &at.text }
+        let text: []u8 = list::items{ list = at.text }
+        let mut fields = Fields{ text, .. }
+        let mut commit: ?Oid = null
+        let mut stashes: u32 = 0
+        while true {
+            let record = next_field{ &fields } ifnull { return false }
+            if record.len == 0 { continue }
+            if text[record.at] != '#' { return true }
+            read_header{ text, record, &commit, head = &at.head, upstream = &at.upstream, &stashes }
+        }
+        return false
+    }
+
+    // ---- the lines
+
+    // An untracked file past this isn't read to count its lines.
+    const COUNT_MOST: u64 = 0x1000000
+    // git takes a file with a NUL in its first 8000 bytes for a binary one.
+    const BINARY_PEEK: usize = 8000
+
+    // The lines of each of `status`' files, put in them. A file that has changed since the status
+    // was read may stay `unknown`.
+    fn count_lines { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut status: Status } -> ! {
+        let text: []u8 = list::items{ list = status.text }
+        if status.staged.len > 0 {
+            try count_side{ &proc, &fs, &said, dir, args = ["diff", "--cached", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"], text, files = list::items{ list = status.staged } }
+        }
+        let unstaged = list::items{ list = status.unstaged }
+        let mut tracked: usize = 0
+        while tracked < unstaged.len and not (unstaged[tracked].change is untracked) { tracked = tracked + 1 }
+        if tracked > 0 {
+            try count_side{ &proc, &fs, &said, dir, args = ["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"], text, files = unstaged[..tracked] }
+        }
+        let mut path = make_text{ heap = said.heap }
+        defer list::free{ list = &path }
+        for &file in unstaged[tracked..] {
+            list::clear{ list = &path }
+            try push_fmt{ into = &path, text = @fmt("{}/{}", trim_separators{ path = dir }, cut{ text, span = file.path }) }
+            file.lines = try count_file{ &fs, path = list::items{ list = path } }
+        }
+    }
+
+    fn count_side { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, text: []u8, files: []mut File } -> ! {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "count the changed lines", call = Call{ args, .. }, &out }
+        let mut places = map::make([]u8, usize){ realloc = heap::alloc, heap = said.heap }
+        defer map::free{ m = &places }
+        for file at i in files { try map::put{ m = &places, key = cut{ text, span = file.path }, value = i } }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let count = next_count{ &fields } ifnull { break }
+            if let i = map::get{ m = places, key = cut{ text = fields.text, span = count.path } } { files[i].lines = count.lines }
+        }
+    }
+
+    // A record of --numstat -z: a file's path and its lines.
+    struct Count { path: Span, lines: Lines }
+
+    // The next record, `ADDED TAB REMOVED TAB PATH`, or for a renamed file an empty PATH and two
+    // more fields, the path before and after; null at the end.
+    fn next_count { mut fields: Fields } -> ?Count {
+        let field = next_field{ &fields } ifnull { return null }
+        let bytes = cut{ text = fields.text, span = field }
+        let one = find_byte{ text = bytes, byte = '\t' } ifnull { return null }
+        let two = one + 1 + (find_byte{ text = bytes[one + 1..], byte = '\t' } ifnull { return null })
+        let mut path = skip{ span = field, count = two + 1 }
+        if path.len == 0 {
+            _ = next_field{ &fields } ifnull { return null }
+            path = next_field{ &fields } ifnull { return null }
+        }
+        if bytes[..one] == "-" { return Count{ path, lines = Lines::binary } }
+        return Count{ path, lines = Lines::text{ added = read_count{ text = bytes[..one] }, removed = read_count{ text = bytes[one + 1..two] } } }
+    }
+
+    // The lines of the file at `path`, all of them added; a last one without its line break counts.
+    fn count_file { mut fs: Fs, path: []u8 } -> !Lines {
+        let kind = fs::get_kind{ &fs, path } iferr err{ error } { return try forgive{ error } }
+        if kind != fs::Kind::file { return Lines::unknown }
+        let size = fs::size{ &fs, path } iferr err{ error } { return try forgive{ error } }
+        if size > COUNT_MOST { return Lines::unknown }
+        let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr err{ error } { return try forgive{ error } }
+        defer _ = fs::close{ &fs, file } iferr {}
+        let mut chunk: [32768]u8
+        let mut seen: usize = 0
+        let mut lines: u32 = 0
+        let mut last: u8 = '\n'
+        while true {
+            let n = fs::read{ &fs, file, into = chunk[..] } iferr err{ error } { return try forgive{ error } }
+            if n == 0 { break }
+            if seen < BINARY_PEEK and find_byte{ text = chunk[..@min(n, BINARY_PEEK - seen)], byte = 0 } != null { return Lines::binary }
+            for c in chunk[..n] { if c == '\n' { lines = lines + 1 } }
+            seen = seen + n
+            last = chunk[n - 1]
+        }
+        if last != '\n' { lines = lines + 1 }
+        return Lines::text{ added = lines, removed = 0 }
+    }
+
+    // A file that is gone or closed to us has no count; a task asked to stop stops.
+    fn forgive { error: error } -> !Lines {
+        if error is std::task::cancelled | std::task::deadline_passed { return error }
+        return Lines::unknown
+    }
+}

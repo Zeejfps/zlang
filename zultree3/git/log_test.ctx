@@ -1,0 +1,138 @@
+// History in pages: together what one read gives, each commit once; stashes without their
+// snapshots; remote-only branches marked or hidden; and what each search finds.
+
+use std::{Fs, Mem, Proc, Test, heap, list}
+
+namespace git_log_tests {
+    fn find_subject { log: git::Log, subject: []u8 } -> ?git::Commit {
+        for c in list::items{ list = log.commits } { if git::view{ text = log.text, span = c.subject } == subject { return c } }
+        return null
+    }
+
+    fn read_all { mut proc: Proc, mut fs: Fs, mut s: scene::Scene, refs: git::Refs, choice: git::Choice, find: git::Find, count: usize, mut log: git::Log } -> ! {
+        git::clear_log{ &log }
+        let mut walk = try git::start_walk{ heap = s.heap, refs, choice, find }
+        defer git::free_walk{ &walk }
+        while not walk.ended { _ = try git::read_page{ &proc, &fs, said = &s.said, dir = s.dir, &walk, count, &log } }
+    }
+
+    const ALL: git::Choice = git::Choice::all{ remote_only = true, stashes = true }
+
+    #test
+    fn pages_are_the_whole { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "pages" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut refs = git::make_refs{ heap = &h }
+        try git::read_refs{ &proc, &fs, said = &s.said, dir = s.dir, &refs }
+        let mut whole = git::make_log{ heap = &h }
+        try read_all{ &proc, &fs, &s, refs, choice = ALL, find = git::Find::everything, count = 10, log = &whole }
+        @expect(&t, whole.commits.len == 0)
+
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "root" }
+        for name in ["one", "two", "three"] {
+            try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", name, "main"] }
+            for k in 0..3 {
+                let mut message = git::make_text{ heap = &h }
+                try git::push_fmt{ into = &message, text = @fmt("{} {}", name, k) }
+                try scene::commit{ &proc, &fs, &t, &s, path = name, bytes = list::items{ list = message }, message = list::items{ list = message } }
+            }
+            try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+            try scene::set_time{ &s }
+            try scene::git{ &proc, &fs, &t, &s, args = ["merge", "-q", "--no-ff", "-m", "merge", name] }
+        }
+        try scene::write{ &fs, &s, path = "a", bytes = "stashed\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["stash", "push", "-q", "-m", "kept"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "last\n", message = "last" }
+        try git::read_refs{ &proc, &fs, said = &s.said, dir = s.dir, &refs }
+
+        try read_all{ &proc, &fs, &s, refs, choice = ALL, find = git::Find::everything, count = 1000, log = &whole }
+        // root, 9 on branches, 3 merges, the last and the stash
+        @require(&t, whole.commits.len == 15)
+        let commits = list::items{ list = whole.commits }
+        @expect(&t, git::view{ text = whole.text, span = commits[0].subject } == "last")
+        @expect(&t, git::view{ text = whole.text, span = commits[0].author } == "Ann Example" and git::view{ text = whole.text, span = commits[0].email } == "ann@example.com")
+        let stash = find_subject{ log = whole, subject = "On main: kept" }
+        @require(&t, stash != null)
+        @expect(&t, stash.stash and stash.parent_count == 1)
+        let root = find_subject{ log = whole, subject = "root" }
+        @require(&t, root != null)
+        @expect(&t, root.author_time == 1600000060 and root.commit_time == 1600000060 and root.parent_count == 0)
+        // No parent comes before its child.
+        for c at i in commits { for p in git::get_parents{ log = whole, commit = c } { for before in commits[..i] { @require(&t, before.oid != p) } } }
+
+        for count in 1..6 {
+            let mut paged = git::make_log{ heap = &h }
+            defer git::free_log{ log = &paged }
+            try read_all{ &proc, &fs, &s, refs, choice = ALL, find = git::Find::everything, count, log = &paged }
+            @require(&t, paged.commits.len == commits.len)
+            for c at i in list::items{ list = paged.commits } {
+                @expect(&t, c.oid == commits[i].oid and c.stash == commits[i].stash)
+                @expect(&t, git::get_parents{ log = paged, commit = c } == git::get_parents{ log = whole, commit = commits[i] })
+            }
+        }
+        try read_all{ &proc, &fs, &s, refs, choice = git::Choice::all{ remote_only = true, stashes = false }, find = git::Find::everything, count = 4, log = &whole }
+        @expect(&t, whole.commits.len == 14)
+        let two = try scene::find{ &proc, &fs, &t, &s, name = "two" }
+        let tips: [1]git::Oid = [two]
+        try read_all{ &proc, &fs, &s, refs, choice = git::Choice::only{ tips = tips[..] }, find = git::Find::everything, count = 4, log = &whole }
+        @expect(&t, whole.commits.len == 4 + 4)
+    }
+
+    #test
+    fn remote_only_branches_are_marked_or_hidden { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "remoteonly" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "shared" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "1\n", message = "not pulled" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["update-ref", "refs/remotes/origin/main", "HEAD"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["reset", "-q", "--hard", "HEAD~"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "b", bytes = "1\n", message = "theirs" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["update-ref", "refs/remotes/origin/other", "HEAD"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["reset", "-q", "--hard", "HEAD~"] }
+        let mut refs = git::make_refs{ heap = &h }
+        try git::read_refs{ &proc, &fs, said = &s.said, dir = s.dir, &refs }
+        let mut log = git::make_log{ heap = &h }
+        try read_all{ &proc, &fs, &s, refs, choice = ALL, find = git::Find::everything, count = 1, &log }
+        @require(&t, log.commits.len == 3)
+        for c in list::items{ list = log.commits } { @expect(&t, c.remote_only == (git::view{ text = log.text, span = c.subject } != "shared")) }
+        try read_all{ &proc, &fs, &s, refs, choice = git::Choice::all{ remote_only = false, stashes = true }, find = git::Find::everything, count = 1, &log }
+        @expect(&t, log.commits.len == 2 and find_subject{ log, subject = "theirs" } == null)
+    }
+
+    #test
+    fn searches_find { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "search" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "src/main.c", bytes = "0\n", message = "Start [x]" }
+        _ = scene::commit{ &proc, &fs, &t, &s, path = "src/a*b.c", bytes = "0\n", message = "second\n\nwith a Body" } iferr {
+            // Windows has no such name.
+            try scene::commit{ &proc, &fs, &t, &s, path = "src/a+b.c", bytes = "0\n", message = "second\n\nwith a Body" }
+        }
+        try scene::commit{ &proc, &fs, &t, &s, path = "readme", bytes = "0\n", message = "third" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "src/main.c", bytes = "1\n", message = "fourth" }
+        let mut refs = git::make_refs{ heap = &h }
+        try git::read_refs{ &proc, &fs, said = &s.said, dir = s.dir, &refs }
+        let mut hex: [git::HEX_MOST]u8
+        let third = try scene::find{ &proc, &fs, &t, &s, name = "HEAD~" }
+        let hash: []u8 = git::format_oid{ oid = third, into = hex[..] }
+        let finds: [_]git::Find = [
+            git::Find::message{ text = "start [X]" }, git::Find::message{ text = "with a body" }, git::Find::message{ text = "--all" },
+            git::Find::author{ text = "ANN@example" }, git::Find::author{ text = "nobody" },
+            git::Find::path{ path = "src/main.c" }, git::Find::path{ path = "src" }, git::Find::path{ path = "main.c" },
+            git::Find::path_part{ text = "MAIN" }, git::Find::path_part{ text = "rc/m" }, git::Find::path_part{ text = "*" },
+            git::Find::hash{ text = hash[..6] }, git::Find::hash{ text = "zz" },
+        ]
+        let counts: [_]usize = [1, 1, 0, 4, 0, 2, 3, 0, 2, 2, 0, 1, 0]
+        let mut log = git::make_log{ heap = &h }
+        for find at i in finds {
+            try read_all{ &proc, &fs, &s, refs, choice = ALL, find, count = 1, &log }
+            if i != 10 or git::is_windows{ &proc } { @expect(&t, log.commits.len == counts[i]) }
+        }
+        let folder = git::Find::path{ path = if git::is_windows{ &proc } { "src\\main.c" } else { "src/main.c" } }
+        try read_all{ &proc, &fs, &s, refs, choice = ALL, find = folder, count = 10, &log }
+        @expect(&t, log.commits.len == 2)
+    }
+}

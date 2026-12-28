@@ -1,0 +1,237 @@
+// What a repository is in the middle of.
+//
+//   read_operation  a merge, a rebase, patches being applied, a cherry-pick, a revert or a bisect,
+//                   how far it is, what it is of, and how many files are in conflict
+//   read_merge_message   the message git has prepared for a merge's commit
+//
+// It is what git's own files say (MERGE_HEAD, rebase-merge/, ...), which `git status` goes by too.
+// They are in the worktree's own git folder (Repo.git_dir).
+//
+// Files can be in conflict with no operation: a stash that didn't apply leaves them so.
+
+use std::{Fs, Proc, fs, heap, list}
+
+namespace git {
+    // A commit an operation is about: `name` is a branch on it, null when there is none.
+    struct About { oid: Oid, name: ?Span, subject: Span }
+
+    // `step` of `total`, from 1; 0 where git doesn't say. `branch` is the branch that is rebased,
+    // null for a detached HEAD. `stopped` is the commit it stands at, null between two.
+    // An am has no commit yet: `subject` is its patch's. A cherry-pick or a revert of several
+    // commits has `left` still to do, this one too; `commit` is null once it is committed and the
+    // rest is still to do.
+    union Doing {
+        nothing,
+        merge{ commit: About },
+        rebase{ branch: ?Span, onto: ?About, step: u32, total: u32, stopped: ?About },
+        am{ step: u32, total: u32, subject: Span },
+        cherry_pick{ commit: ?About, left: u32 },
+        revert{ commit: ?About, left: u32 },
+        bisect,
+    }
+
+    struct Operation { text: Text, doing: Doing, conflicts: u32 }
+
+    fn free_operation { mut operation: Operation } {
+        list::free{ list = &operation.text }
+    }
+
+    // What the working tree at `dir`, whose git folder is `git_dir`, is in the middle of; free it
+    // with free_operation.
+    fn read_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, git_dir: []u8 } -> !Operation {
+        let mut operation = Operation{ text = make_text{ heap = said.heap }, doing = Doing::nothing, conflicts = 0 }
+        fill_operation{ &proc, &fs, &said, dir, git_dir, &operation } iferr err{ error } {
+            free_operation{ &operation }
+            return error
+        }
+        return operation
+    }
+
+    fn fill_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, git_dir: []u8, mut operation: Operation } -> ! {
+        operation.conflicts = try count_conflicts{ &proc, &fs, &said, dir }
+        let mut note = make_text{ heap = said.heap }
+        defer list::free{ list = &note }
+        // `git am` keeps its state where a rebase by patches does, with a file of its own in it.
+        if try has_note{ &fs, heap = said.heap, git_dir, name = "rebase-apply" } {
+            let step = try read_note_count{ &fs, git_dir, name = "rebase-apply/next", &note }
+            let total = try read_note_count{ &fs, git_dir, name = "rebase-apply/last", &note }
+            if try has_note{ &fs, heap = said.heap, git_dir, name = "rebase-apply/applying" } {
+                let mut subject = Span{ at = 0, len = 0 }
+                if try read_note{ &fs, git_dir, name = "rebase-apply/final-commit", into = &note } { subject = try add_text{ text = &operation.text, bytes = get_first_line{ text = list::items{ list = note } } } }
+                operation.doing = Doing::am{ step, total, subject }
+                return
+            }
+            let branch = try read_rebased{ &fs, git_dir, name = "rebase-apply/head-name", &note, into = &operation.text }
+            let onto = try read_about{ &proc, &fs, &said, dir, git_dir, name = "rebase-apply/onto", &note, into = &operation.text }
+            let stopped = try read_about{ &proc, &fs, &said, dir, git_dir, name = "rebase-apply/original-commit", &note, into = &operation.text }
+            operation.doing = Doing::rebase{ branch, onto, step, total, stopped }
+            return
+        }
+        if try has_note{ &fs, heap = said.heap, git_dir, name = "rebase-merge" } {
+            let step = try read_note_count{ &fs, git_dir, name = "rebase-merge/msgnum", &note }
+            let total = try read_note_count{ &fs, git_dir, name = "rebase-merge/end", &note }
+            let branch = try read_rebased{ &fs, git_dir, name = "rebase-merge/head-name", &note, into = &operation.text }
+            let onto = try read_about{ &proc, &fs, &said, dir, git_dir, name = "rebase-merge/onto", &note, into = &operation.text }
+            let stopped = try read_about{ &proc, &fs, &said, dir, git_dir, name = "rebase-merge/stopped-sha", &note, into = &operation.text }
+            operation.doing = Doing::rebase{ branch, onto, step, total, stopped }
+            return
+        }
+        // Of several commits: what is left is a line each, this one's first. One that was
+        // committed by hand leaves the list and no CHERRY_PICK_HEAD.
+        let mut left: u32 = 0
+        let mut reverts = false
+        if try read_note{ &fs, git_dir, name = "sequencer/todo", into = &note } {
+            let text: []u8 = list::items{ list = note }
+            let mut at: usize = 0
+            while at < text.len {
+                let line = trim{ text = cut{ text, span = next_line{ text, &at } } }
+                if line.len == 0 or line[0] == '#' { continue }
+                if left == 0 { reverts = starts_with{ text = line, prefix = "revert" } }
+                left = left + 1
+            }
+        }
+        let picked = try read_about{ &proc, &fs, &said, dir, git_dir, name = "CHERRY_PICK_HEAD", &note, into = &operation.text }
+        if picked != null or left > 0 and not reverts {
+            operation.doing = Doing::cherry_pick{ commit = picked, left = @max(left, 1) }
+            return
+        }
+        let reverted = try read_about{ &proc, &fs, &said, dir, git_dir, name = "REVERT_HEAD", &note, into = &operation.text }
+        if reverted != null or left > 0 {
+            operation.doing = Doing::revert{ commit = reverted, left = @max(left, 1) }
+            return
+        }
+        if let commit = try read_about{ &proc, &fs, &said, dir, git_dir, name = "MERGE_HEAD", &note, into = &operation.text } {
+            operation.doing = Doing::merge{ commit }
+            return
+        }
+        if try has_note{ &fs, heap = said.heap, git_dir, name = "BISECT_LOG" } { operation.doing = Doing::bisect }
+    }
+
+    // The files in conflict: `git ls-files -u` has a record for each version of one.
+    fn count_conflicts { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !u32 {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "look for conflicts", call = Call{ args = ["ls-files", "--unmerged", "-z"], .. }, &out }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        let mut last: []u8 = ""
+        let mut count: u32 = 0
+        while true {
+            let field = next_field{ &fields } ifnull { return count }
+            let bytes = cut{ text = fields.text, span = field }
+            let tab = find_byte{ text = bytes, byte = '\t' } ifnull { continue }
+            if bytes[tab + 1..] != last { count = count + 1 }
+            last = bytes[tab + 1..]
+        }
+        return count
+    }
+
+    // ---- git's files
+
+    fn make_note_path { git_dir: []u8, name: []u8, mut into: Text } -> ! {
+        list::clear{ list = &into }
+        try push_fmt{ &into, text = @fmt("{}/{}", trim_separators{ path = git_dir }, name) }
+    }
+
+    fn has_note { mut fs: Fs, heap: *mut heap::Heap, git_dir: []u8, name: []u8 } -> !bool {
+        let mut path = make_text{ heap }
+        defer list::free{ list = &path }
+        try make_note_path{ git_dir, name, into = &path }
+        _ = fs::get_kind{ &fs, path = list::items{ list = path } } iferr err{ error } {
+            if error is fs::not_found | fs::not_directory { return false }
+            return error
+        }
+        return true
+    }
+
+    // The file `name` of the git folder into `into` (emptied first): false when it isn't there.
+    fn read_note { mut fs: Fs, git_dir: []u8, name: []u8, mut into: Text } -> !bool {
+        let mut path = make_text{ heap = into.heap }
+        defer list::free{ list = &path }
+        try make_note_path{ git_dir, name, into = &path }
+        list::clear{ list = &into }
+        return try read_disk{ &fs, path = list::items{ list = path }, most = NOTE_MOST, &into } is bytes
+    }
+
+    // The most bytes of one of git's own files read: a message, or a list of commits to do.
+    const NOTE_MOST: usize = 0x4000000
+
+    fn read_note_count { mut fs: Fs, git_dir: []u8, name: []u8, mut note: Text } -> !u32 {
+        if not try read_note{ &fs, git_dir, name, into = &note } { return 0 }
+        return read_count{ text = trim{ text = list::items{ list = note } } }
+    }
+
+    // The branch a rebase is of, from `refs/heads/NAME`; null for `detached HEAD`.
+    fn read_rebased { mut fs: Fs, git_dir: []u8, name: []u8, mut note: Text, mut into: Text } -> !?Span {
+        if not try read_note{ &fs, git_dir, name, into = &note } { return null }
+        let line = get_first_line{ text = list::items{ list = note } }
+        let heads: []u8 = "refs/heads/"
+        if not starts_with{ text = line, prefix = heads } { return null }
+        return try add_text{ text = &into, bytes = line[heads.len..] }
+    }
+
+    // The commit whose hash, or its start, is in the git folder's file `name`: its first line's, as a
+    // merge of several has more. Null when the file or the commit isn't there.
+    fn read_about { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, git_dir: []u8, name: []u8, mut note: Text, mut into: Text } -> !?About {
+        if not try read_note{ &fs, git_dir, name, into = &note } {
+            // A repository with reftable refs keeps some of these among them.
+            if not ends_with{ text = name, suffix = "_HEAD" } or not try has_note{ &fs, heap = said.heap, git_dir, name = "reftable" } { return null }
+            let oid = try find_commit{ &proc, &fs, &said, dir, name } ifnull { return null }
+            let mut hex: [HEX_MOST]u8
+            list::clear{ list = &note }
+            _ = try add_text{ text = &note, bytes = format_oid{ oid, into = hex[..] } }
+        }
+        let start = get_first_line{ text = list::items{ list = note } }
+        if start.len < 4 { return null }
+        for c in start { if read_hex{ c } == null { return null } }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = ["log", "-1", "-z", "--format=%H%x00%s", start, "--"], .. }, &out, most = NO_MOST }
+        if end.code != 0 { return null }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        let hash = next_field{ &fields } ifnull { return null }
+        let oid = read_oid{ text = cut{ text = fields.text, span = hash } } ifnull { return null }
+        let line = next_field{ &fields } ifnull Span{ at = 0, len = 0 }
+        let subject = try add_text{ text = &into, bytes = cut{ text = fields.text, span = line } }
+        return About{ oid, name = try find_branch_at{ &proc, &fs, &said, dir, oid, &into }, subject }
+    }
+
+    // A branch on `oid`, a local one before a remote's; its name added to `into`.
+    fn find_branch_at { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, mut into: Text } -> !?Span {
+        let mut hex: [HEX_MOST]u8
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "look for the commit's branch", call = Call{ args = ["for-each-ref", "--count=1", "--format=%(refname:lstrip=2)", "--points-at", format_oid{ oid, into = hex[..] }, "refs/heads", "refs/remotes"], .. }, &out }
+        let line = get_first_line{ text = list::items{ list = out } }
+        if line.len == 0 { return null }
+        return try add_text{ text = &into, bytes = line }
+    }
+
+    // The message git has prepared for the merge in progress, added to `into`, without the list of
+    // conflicts that git puts after it as a comment; null when no merge is in progress.
+    fn read_merge_message { mut fs: Fs, git_dir: []u8, mut into: Text } -> !?Span {
+        if not try has_note{ &fs, heap = into.heap, git_dir, name = "MERGE_HEAD" } { return null }
+        let mut note = make_text{ heap = into.heap }
+        defer list::free{ list = &note }
+        _ = try read_note{ &fs, git_dir, name = "MERGE_MSG", into = &note }
+        return try add_text{ text = &into, bytes = trim_conflicts{ message = list::items{ list = note } } }
+    }
+
+    // `message` without its last lines from `# Conflicts:` on, when a comment's sign, whichever the
+    // user has set, starts them all.
+    fn trim_conflicts { message: []u8 } -> []u8 from message {
+        let mut at: usize = 0
+        while at < message.len {
+            let from = at
+            let line = cut{ text = message, span = next_line{ text = message, &at } }
+            if line.len < 2 or trim_end{ text = line[1..] } != " Conflicts:" { continue }
+            let mut rest = at
+            let mut all = true
+            while rest < message.len {
+                let next = next_line{ text = message, at = &rest }
+                if next.len > 0 and message[next.at] != line[0] { all = false }
+            }
+            if all { return trim_end{ text = message[..from] } }
+        }
+        return trim_end{ text = message }
+    }
+}

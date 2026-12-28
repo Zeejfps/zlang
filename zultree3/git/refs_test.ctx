@@ -1,0 +1,93 @@
+// Branches, remotes, tags and stashes of a real repository, and the refs on a commit.
+
+use std::{Fs, Mem, Proc, Test, heap, list}
+
+namespace git_refs_tests {
+    #test
+    fn refs_are_read { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "refs" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut refs = git::make_refs{ heap = &h }
+        defer git::free_refs{ &refs }
+        try git::read_refs{ &proc, &fs, said = &s.said, dir = s.dir, &refs }
+        @expect(&t, refs.head is unborn and refs.branches.len == 0 and refs.stashes.len == 0)
+
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "1\n", message = "one" }
+        // A remote whose own name has a slash in it, and a branch that has too.
+        let remote = try scene::join{ heap = &h, a = s.root, b = "origin.git" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["init", "-q", "--bare", remote] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "team/hub", remote] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "web", "git@github.com:me/it.git"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "set-url", "--push", "web", "https://github.com/me/it"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["push", "-q", "-u", "team/hub", "main:fix/one"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["symbolic-ref", "refs/remotes/team/hub/HEAD", "refs/remotes/team/hub/fix/one"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "-q", "--track", "local", "main"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["push", "-q", "-u", "team/hub", "local:lost"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "-q", "--track", "gone", "team/hub/lost"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["update-ref", "-d", "refs/remotes/team/hub/lost"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "-q", "-u", "main", "local"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["tag", "light"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["tag", "-a", "-m", "words", "v1"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["tag", "tree", "HEAD^{tree}"] }
+        let first = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "2\n", message = "two" }
+        try scene::write{ &fs, &s, path = "a", bytes = "3\n" }
+        try scene::write{ &fs, &s, path = "u", bytes = "u\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["stash", "push", "-q", "-u", "-m", "on: hold"] }
+        try scene::write{ &fs, &s, path = "a", bytes = "4\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["stash", "-q"] }
+
+        try git::read_refs{ &proc, &fs, said = &s.said, dir = s.dir, &refs }
+        let text = refs.text
+        let remotes = list::items{ list = refs.remotes }
+        @require(&t, remotes.len == 2)
+        @expect(&t, git::view{ text, span = remotes[0].name } == "team/hub")
+        let main_of = remotes[0].main
+        @require(&t, main_of != null)
+        @expect(&t, git::view{ text, span = main_of } == "fix/one")
+        @expect(&t, git::view{ text, span = remotes[1].fetch_url } == "git@github.com:me/it.git")
+        @expect(&t, git::view{ text, span = remotes[1].push_url } == "https://github.com/me/it")
+
+        let branches = list::items{ list = refs.branches }
+        @require(&t, branches.len == 3)
+        @expect(&t, git::view{ text, span = branches[0].name } == "gone" and branches[0].tracking is gone)
+        @require(&t, branches[1].tracking is local)
+        if branches[1].tracking is local{ behind } { @expect(&t, behind == 1) }
+        @expect(&t, branches[1].worktree == null)
+        @expect(&t, branches[2].current and branches[2].worktree != null)
+        @require(&t, branches[2].tracking is remote)
+        if branches[2].tracking is remote{ remote, branch, ahead } { @expect(&t, remote == 0 and ahead == 1 and git::view{ text, span = branch } == "fix/one") }
+        @require(&t, refs.head is branch)
+        if refs.head is branch{ commit } { @expect(&t, commit == branches[2].tip) }
+
+        let theirs = list::items{ list = refs.remote_branches }
+        @require(&t, theirs.len == 1)
+        @expect(&t, git::view{ text, span = theirs[0].name } == "fix/one" and git::view{ text, span = theirs[0].full } == "team/hub/fix/one" and theirs[0].tip == first)
+
+        let tags = list::items{ list = refs.tags }
+        @require(&t, tags.len == 3)
+        @expect(&t, not tags[0].annotated and tags[0].target == first)
+        @expect(&t, tags[1].target == null)
+        @expect(&t, tags[2].annotated and tags[2].target == first and tags[2].object != first)
+
+        let stashes = list::items{ list = refs.stashes }
+        @require(&t, stashes.len == 2)
+        @expect(&t, git::starts_with{ text = git::view{ text, span = stashes[0].message }, prefix = "WIP on" } == false)
+        @expect(&t, git::ends_with{ text = git::view{ text, span = stashes[0].message }, suffix = " two" })
+        @expect(&t, git::view{ text, span = stashes[1].message } == "on: hold")
+        let on = stashes[1].branch
+        @require(&t, on != null)
+        @expect(&t, git::view{ text, span = on } == "main")
+        @expect(&t, stashes[1].base == branches[2].tip and stashes[1].snapshots[1] != null and stashes[0].snapshots[1] == null)
+
+        let mut at = list::new(git::Ref){ realloc = heap::alloc, heap = &h }
+        try git::list_refs_at{ refs, commit = first, into = &at }
+        // gone, local, team/hub/fix/one, light and v1
+        @expect(&t, at.len == 5)
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "--detach"] }
+        try git::read_refs{ &proc, &fs, said = &s.said, dir = s.dir, &refs }
+        @expect(&t, refs.head is detached)
+    }
+
+}

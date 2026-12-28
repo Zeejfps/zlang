@@ -1,0 +1,232 @@
+// A whole file, on either side of a diff.
+//
+//   read_side        the file at a Place: the disk, the index, HEAD, a commit, its first parent, a
+//                    hash; up to a most, for pictures and for the lines a diff leaves out
+//   read_versions    a conflicted file's base, ours and theirs, in one git
+//   read_lfs_pointer whether a file's bytes are a Git LFS pointer, and to what
+//   read_lfs_object  what a pointer stands for, where git-lfs has fetched it already
+//
+// Bytes are as they are: a text's start may be a byte order mark (skip_mark), its lines may end in
+// `\r\n`, and is_binary says whether git would take it for text.
+
+use std::{Fs, Proc, alloc, fs, list}
+
+namespace git {
+    // Where a file is read. `parent` is the first parent of a commit.
+    union Place { disk, index, head, commit{ oid: Oid }, parent{ oid: Oid }, blob{ oid: Oid }, stage{ stage: Stage } }
+
+    // What was there: `missing`, nothing, or no file (a folder, a submodule); `link`, on the disk, a
+    // symbolic link, whose target std can't read.
+    union Found { missing, link, too_large{ size: u64 }, bytes{ span: Span } }
+
+    // The file at `path` (from the top folder) in `place`, added to `into`, if it is `most` bytes or
+    // fewer.
+    fn read_side { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, place: Place, path: []u8, most: usize, mut into: Text } -> !Found {
+        let mut own = make_text{ heap = said.heap }
+        defer list::free{ list = &own }
+        let name = try make_git_path{ &proc, path, into = &own }
+        if place is disk {
+            let mut full = make_text{ heap = said.heap }
+            defer list::free{ list = &full }
+            try push_fmt{ into = &full, text = @fmt("{}/{}", trim_separators{ path = dir }, name) }
+            return try read_disk{ &fs, path = list::items{ list = full }, most, &into }
+        }
+        let places: [1]Place = [place]
+        let mut found: [1]Found = [Found::missing]
+        try read_blobs{ &proc, &fs, &said, dir, places = places[..], name, most, &into, found = found[..] }
+        return found[0]
+    }
+
+    // A conflicted file's versions; one that is missing was not there on that side.
+    struct Versions { base: Found, ours: Found, theirs: Found }
+
+    // The versions of the file at `path`, added to `into`, each if it is `most` bytes or fewer; null
+    // when it isn't in conflict.
+    fn read_versions { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, most: usize, mut into: Text } -> !?Versions {
+        let mut own = make_text{ heap = said.heap }
+        defer list::free{ list = &own }
+        let name = try make_git_path{ &proc, path, into = &own }
+        let places: [3]Place = [Place::stage{ stage = Stage::base }, Place::stage{ stage = Stage::ours }, Place::stage{ stage = Stage::theirs }]
+        let mut found: [3]Found = [Found::missing, Found::missing, Found::missing]
+        try read_blobs{ &proc, &fs, &said, dir, places = places[..], name, most, &into, found = found[..] }
+        if found[0] is missing and found[1] is missing and found[2] is missing { return null }
+        return Versions{ base = found[0], ours = found[1], theirs = found[2] }
+    }
+
+    fn read_disk { mut fs: Fs, path: []u8, most: usize, mut into: Text } -> !Found {
+        let kind = fs::get_kind{ &fs, path } iferr err{ error } {
+            if error is fs::not_found | fs::not_directory { return Found::missing }
+            return error
+        }
+        match kind { file => {} link => { return Found::link } else => { return Found::missing } }
+        let size = try fs::size{ &fs, path }
+        if size > most { return Found::too_large{ size } }
+        let file = try fs::open{ &fs, path, mode = fs::Mode::read }
+        defer _ = fs::close{ &fs, file } iferr {}
+        let at = into.len
+        // It may grow meanwhile: no more than `most` is read.
+        while into.len - at < most {
+            try list::reserve{ list = &into, extra = @min(65536, most - (into.len - at)) }
+            let room = @min(into.items.len - into.len, most - (into.len - at))
+            let n = try fs::read{ &fs, file, into = into.items[into.len..into.len + room] }
+            if n == 0 { break }
+            into.len = into.len + n
+        }
+        return Found::bytes{ span = Span{ at, len = into.len - at } }
+    }
+
+    // The files at `places`, from one `git cat-file --batch`, which answers each with a line, `HASH
+    // KIND SIZE` or `... missing`, then the content and a line feed.
+    fn read_blobs { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, places: []Place, name: []u8, most: usize, mut into: Text, found: []mut Found } -> ! {
+        // Asked for a line each; a path with a line break needs -z, git 2.38's.
+        let ends_lines = find_byte{ text = name, byte = '\n' } == null
+        let mut asked = make_text{ heap = said.heap }
+        defer list::free{ list = &asked }
+        for place in places {
+            let mut hex: [HEX_MOST]u8
+            match place {
+                disk => { @panic("git: read_blobs has no disk") }
+                index => { try push_fmt{ into = &asked, text = @fmt(":0:{}", name) } }
+                head => { try push_fmt{ into = &asked, text = @fmt("HEAD:{}", name) } }
+                commit{ oid } => { try push_fmt{ into = &asked, text = @fmt("{}:{}", format_oid{ oid, into = hex[..] }, name) } }
+                parent{ oid } => { try push_fmt{ into = &asked, text = @fmt("{}^1:{}", format_oid{ oid, into = hex[..] }, name) } }
+                blob{ oid } => { _ = try add_text{ text = &asked, bytes = format_oid{ oid, into = hex[..] } } }
+                stage{ stage } => { try push_fmt{ into = &asked, text = @fmt(":{}:{}", @as(u8, stage), name) } }
+            }
+            _ = try add_text{ text = &asked, bytes = if ends_lines { "\n" } else { "\0" } }
+        }
+        let mut line = make_text{ heap = said.heap }
+        defer list::free{ list = &line }
+        let mut batch = Batch{ index = 0, left = 0, keep = false, in_content = false, broken = Broken::no }
+        let stdin: []u8 = list::items{ list = asked }
+        let end = if ends_lines {
+            try run_streaming{ &proc, &fs, &said, dir, call = Call{ args = ["cat-file", "--batch"], stdin, .. }, each = take_blobs{ &batch, &line, &into, found, most, _ } }
+        } else {
+            try run_streaming{ &proc, &fs, &said, dir, call = Call{ args = ["cat-file", "--batch", "-z"], stdin, .. }, each = take_blobs{ &batch, &line, &into, found, most, _ } }
+        }
+        match batch.broken { no => {} memory => { return alloc::out_of_memory } output => { return bad_output{ step = "read the file" } } }
+        if end.code != 0 { return git_failed{ step = "read the file" } }
+    }
+
+    // Where the reading of a batch is: the place whose answer it is in, and the bytes of its content
+    // still to come, its line feed too.
+    struct Batch { index: usize, left: u64, keep: bool, in_content: bool, broken: Broken }
+
+    // Why a batch's reading stopped.
+    enum Broken: u8 { no, memory, output }
+
+    fn take_blobs { mut batch: Batch, mut line: Text, mut into: Text, found: []mut Found, most: usize, bytes: []u8 } -> bool {
+        read_batch{ &batch, &line, &into, found, most, bytes } iferr err{ error } {
+            batch.broken = if error is alloc::out_of_memory { Broken::memory } else { Broken::output }
+            return false
+        }
+        return true
+    }
+
+    fn read_batch { mut batch: Batch, mut line: Text, mut into: Text, found: []mut Found, most: usize, bytes: []u8 } -> ! {
+        let mut at: usize = 0
+        while at < bytes.len {
+            if batch.in_content {
+                let n = @as(usize, @min(batch.left, @as(u64, bytes.len - at)))
+                // The last byte left is the line feed after the content.
+                let content = if @as(u64, n) == batch.left { n - 1 } else { n }
+                if batch.keep { _ = try add_text{ text = &into, bytes = bytes[at..at + content] } }
+                batch.left = batch.left - @as(u64, n)
+                at = at + n
+                if batch.left == 0 {
+                    batch.in_content = false
+                    batch.index = batch.index + 1
+                }
+                continue
+            }
+            let n = find_byte{ text = bytes[at..], byte = '\n' } ifnull {
+                _ = try add_text{ text = &line, bytes = bytes[at..] }
+                return
+            }
+            _ = try add_text{ text = &line, bytes = bytes[at..at + n] }
+            at = at + n + 1
+            let whole = list::items{ list = line }
+            line.len = 0
+            if batch.index >= found.len { return bad_output{ step = "read the file" } }
+            let mut w: [3]Span
+            let answer = split_words{ text = whole, span = Span{ at = 0, len = whole.len }, words = w[..] }
+            let size = if answer and read_oid{ text = cut{ text = whole, span = w[0] } } != null { read_number{ text = cut{ text = whole, span = w[2] } } } else { null }
+            if let s = size {
+                let is_file = cut{ text = whole, span = w[1] } == "blob"
+                batch.keep = is_file and s <= most
+                batch.left = s + 1
+                batch.in_content = true
+                if batch.keep {
+                    found[batch.index] = Found::bytes{ span = Span{ at = into.len, len = @as(usize, s) } }
+                } else if is_file {
+                    found[batch.index] = Found::too_large{ size = s }
+                }
+            } else if ends_with{ text = whole, suffix = " missing" } {
+                batch.index = batch.index + 1
+            }
+        }
+    }
+
+    // Whether git takes `bytes` for a binary file: a NUL near its start.
+    fn is_binary { bytes: []u8 } -> bool {
+        return find_byte{ text = bytes[..@min(bytes.len, BINARY_PEEK)], byte = 0 } != null
+    }
+
+    // `bytes` without the UTF-8 byte order mark at its start.
+    fn skip_mark { bytes: []u8 } -> []u8 from bytes {
+        return if starts_with{ text = bytes, prefix = "\xEF\xBB\xBF" } { bytes[3..] } else { bytes }
+    }
+
+    // ---- Git LFS
+
+    // What git keeps in place of a large file: its content's SHA-256, in hex, and its size.
+    struct LfsPointer { hash: [64]u8, size: u64 }
+
+    // A longer file is no pointer.
+    const LFS_MOST: usize = 1024
+
+    fn read_lfs_pointer { bytes: []u8 } -> ?LfsPointer {
+        if bytes.len > LFS_MOST or not starts_with{ text = bytes, prefix = "version https://git-lfs.github.com/spec/v1" } { return null }
+        let mut hash: ?[64]u8 = null
+        let mut size: ?u64 = null
+        let mut at: usize = 0
+        while at < bytes.len {
+            let line = trim_end{ text = cut{ text = bytes, span = next_line{ text = bytes, &at } } }
+            let sum: []u8 = "oid sha256:"
+            if starts_with{ text = line, prefix = sum } {
+                let digits = line[sum.len..]
+                if digits.len != 64 { return null }
+                let mut own: [64]u8
+                for c at i in digits {
+                    if not (c >= '0' and c <= '9' or c >= 'a' and c <= 'f') { return null }
+                    own[i] = c
+                }
+                hash = own
+            } else if starts_with{ text = line, prefix = "size " } {
+                size = read_number{ text = line[5..] }
+            }
+        }
+        return LfsPointer{ hash = hash ifnull { return null }, size = size ifnull { return null } }
+    }
+
+    // The content `pointer` stands for, added to `into`, from what git-lfs keeps under the common git
+    // folder (find_repo's), so a linked worktree finds what the main one has. `missing` when it
+    // isn't fetched: fetching it is an action, on the network.
+    fn read_lfs_object { mut fs: Fs, common_dir: []u8, pointer: LfsPointer, most: usize, mut into: Text } -> !Found {
+        if pointer.size > most { return Found::too_large{ size = pointer.size } }
+        let mut path = make_text{ heap = into.heap }
+        defer list::free{ list = &path }
+        let hash: []u8 = pointer.hash[..]
+        try push_fmt{ into = &path, text = @fmt("{}/lfs/objects/{}/{}/{}", trim_separators{ path = common_dir }, hash[..2], hash[2..4], hash) }
+        let at = into.len
+        let found = try read_disk{ &fs, path = list::items{ list = path }, most, &into }
+        // One still being written is no object yet.
+        if found is bytes{ span } {
+            if @as(u64, span.len) != pointer.size {
+                into.len = at
+                return Found::missing
+            }
+        }
+        return found
+    }
+}

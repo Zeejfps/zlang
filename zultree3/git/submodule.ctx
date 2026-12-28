@@ -1,0 +1,199 @@
+// A repository's submodules.
+//
+//   read_submodules    those .gitmodules lists: path, name, URL, the commit recorded and the one
+//                      checked out, and what is in the way
+//   read_pointer_log   the commits between two of a submodule's: what a changed pointer brings
+//
+// A commit's submodule changes are its files for which is_submodule holds, whose hashes are the
+// commits; the working tree's are the submodules here whose commits differ. A diff of one has them
+// too (Diff.pointer).
+
+use std::{Fs, Proc, fs, heap, list, map}
+
+namespace git {
+    // `conflicted`: the commits of both sides are recorded, and one is to be chosen. `there`: it is
+    // checked out at `commit` (null: it has none yet), which is changed when `recorded` is another;
+    // `drift` says so too, and whether its files are changed.
+    union SubmoduleState { not_initialised, conflicted, there{ commit: ?Oid, drift: Drift } }
+
+    // `recorded` is the commit the index has for it; null when it is listed and not added. `branch`
+    // is the one it is set to follow.
+    struct Submodule { path: Span, name: Span, url: Span, branch: ?Span, recorded: ?Oid, state: SubmoduleState }
+
+    struct Submodules { text: Text, all: list::List(Submodule, heap::Heap) }
+
+    fn make_submodules { heap: *mut heap::Heap } -> Submodules {
+        return Submodules{ text = make_text{ heap }, all = list::new(Submodule){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_submodules { mut submodules: Submodules } {
+        list::free{ list = &submodules.text }
+        list::free{ list = &submodules.all }
+    }
+
+    // The most bytes of paths given to one git: Windows takes 32767 characters of arguments. More
+    // paths than that are not given, and git answers for the whole repository.
+    const PATHS_MOST: usize = 16000
+
+    // The submodules of the repository at `dir`, into `submodules` (emptied first). git looks into
+    // each one for changes, so this is slower than a status, and fails if one of them is broken.
+    fn read_submodules { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut submodules: Submodules } -> ! {
+        list::clear{ list = &submodules.text }
+        list::clear{ list = &submodules.all }
+        if not try has_note{ &fs, heap = said.heap, git_dir = dir, name = ".gitmodules" } { return }
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = ["config", "--file", ".gitmodules", "-z", "--get-regexp", "^submodule\\..*\\.(path|url|branch)$"], .. }, out = &submodules.text, most = NO_MOST }
+        // 1: the file lists none.
+        if end.code == 1 { return }
+        if end.code != 0 { return git_failed{ step = "list the submodules" } }
+        try parse_modules{ &submodules }
+        if submodules.all.len == 0 { return }
+
+        let heap = said.heap
+        let text = list::items{ list = submodules.text }
+        let all = list::items{ list = submodules.all }
+        let mut places = map::make([]u8, usize){ realloc = heap::alloc, heap }
+        defer map::free{ m = &places }
+        let mut size: usize = 0
+        for s at i in all {
+            try map::put{ m = &places, key = cut{ text, span = s.path }, value = i }
+            size = size + s.path.len + 3
+        }
+        let mut args = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &args }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+
+        // What the index records: `MODE HASH STAGE TAB PATH`.
+        for a in ["ls-files", "--stage", "-z", "--"] { try list::push{ list = &args, item = a } }
+        if size < PATHS_MOST { for s in all { try list::push{ list = &args, item = cut{ text, span = s.path } } } }
+        try run{ &proc, &fs, &said, dir, doing = "read the submodules' commits", call = Call{ args = list::items{ list = args }, .. }, &out }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let field = next_field{ &fields } ifnull { break }
+            let bytes = cut{ text = fields.text, span = field }
+            if not starts_with{ text = bytes, prefix = "160000 " } { continue }
+            let tab = find_byte{ text = bytes, byte = '\t' } ifnull { continue }
+            let i = map::get{ m = places, key = bytes[tab + 1..] } ifnull { continue }
+            let space = 7 + (find_byte{ text = bytes[7..], byte = ' ' } ifnull { continue })
+            if bytes[tab - 1] != '0' { all[i].state = SubmoduleState::conflicted } else { all[i].recorded = read_oid{ text = bytes[7..space] } }
+        }
+
+        // What is checked out: the HEAD of each.
+        let mut any = false
+        for &s in all {
+            if s.state is conflicted { continue }
+            let mut full = make_text{ heap }
+            defer list::free{ list = &full }
+            try push_fmt{ into = &full, text = @fmt("{}/{}", trim_separators{ path = dir }, cut{ text, span = s.path }) }
+            let folder = list::items{ list = full }
+            let mut link = make_text{ heap }
+            defer list::free{ list = &link }
+            let own = try read_git_link{ &fs, dir = folder, into = &link } ifnull { continue }
+            any = true
+            s.state = SubmoduleState::there{ commit = try read_checked_out{ &proc, &fs, &said, dir = folder, git_dir = view{ text = link, span = own } }, drift = Drift{ .. } }
+        }
+        if not any { return }
+
+        list::clear{ list = &args }
+        list::clear{ list = &out }
+        for a in ["status", "--porcelain=v2", "-z", "--untracked-files=no", "--ignore-submodules=none", "--no-renames", "--"] { try list::push{ list = &args, item = a } }
+        if size < PATHS_MOST { for s in all { try list::push{ list = &args, item = cut{ text, span = s.path } } } }
+        try run{ &proc, &fs, &said, dir, doing = "look for changes in the submodules", call = Call{ args = list::items{ list = args }, .. }, &out }
+        fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let field = next_field{ &fields } ifnull { break }
+            let mut w: [9]Span
+            if field.len == 0 or fields.text[field.at] != '1' or not split_words{ text = fields.text, span = field, words = w[..] } { continue }
+            let i = map::get{ m = places, key = cut{ text = fields.text, span = w[8] } } ifnull { continue }
+            if all[i].state is there{ commit } { all[i].state = SubmoduleState::there{ commit, drift = read_drift{ word = cut{ text = fields.text, span = w[2] } } } }
+        }
+    }
+
+    // The commit the checkout at `dir` is at. A submodule's HEAD is a hash most often, which its
+    // file says without a git run for each.
+    fn read_checked_out { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, git_dir: []u8 } -> !?Oid {
+        let mut note = make_text{ heap = said.heap }
+        defer list::free{ list = &note }
+        if try read_note{ &fs, git_dir, name = "HEAD", into = &note } {
+            if let oid = read_oid{ text = get_first_line{ text = list::items{ list = note } } } { return oid }
+        }
+        return try find_commit{ &proc, &fs, &said, dir, name = "HEAD" }
+    }
+
+    // `git config -z` records, `submodule.NAME.KEY` LF `VALUE`; a name may have dots in it.
+    fn parse_modules { mut submodules: Submodules } -> ! {
+        let text: []u8 = list::items{ list = submodules.text }
+        let mut fields = Fields{ text, .. }
+        let none = Span{ at = 0, len = 0 }
+        while true {
+            let field = next_field{ &fields } ifnull { break }
+            let bytes = cut{ text, span = field }
+            let start: []u8 = "submodule."
+            let end = find_byte{ text = bytes, byte = '\n' } ifnull { continue }
+            let dot = find_last_byte{ text = bytes[..end], byte = '.' } ifnull { continue }
+            if not starts_with{ text = bytes, prefix = start } or dot <= start.len { continue }
+            let name = Span{ at = field.at + start.len, len = dot - start.len }
+            let value = skip{ span = field, count = end + 1 }
+            let mut index = submodules.all.len
+            for s at i in list::items{ list = submodules.all } { if cut{ text, span = s.name } == cut{ text, span = name } { index = i } }
+            if index == submodules.all.len { try list::push{ list = &submodules.all, item = Submodule{ path = none, name, url = none, branch = null, recorded = null, state = SubmoduleState::not_initialised } } }
+            let s = list::at{ list = submodules.all, i = index }
+            let key = bytes[dot + 1..end]
+            if key == "path" { s.path = value } else if key == "url" { s.url = value } else { s.branch = value }
+        }
+        // One without a path is no submodule, nor one whose path leaves the repository.
+        let mut kept: usize = 0
+        let all = list::items{ list = submodules.all }
+        for i in 0..all.len {
+            let path = cut{ text, span = all[i].path }
+            if path.len == 0 or fs::has_root{ path } or path == ".." or starts_with{ text = path, prefix = "../" } or find_text{ text = path, part = "/../" } != null { continue }
+            all[kept] = all[i]
+            kept = kept + 1
+        }
+        submodules.all.len = kept
+    }
+
+    // ---- a changed pointer
+
+    // A commit between two of a submodule's; `added` when the new one brings it, else it is left.
+    struct PointerCommit { oid: Oid, subject: Span, added: bool }
+
+    struct PointerLog { text: Text, commits: list::List(PointerCommit, heap::Heap), added: u32, removed: u32 }
+
+    fn make_pointer_log { heap: *mut heap::Heap } -> PointerLog {
+        return PointerLog{ text = make_text{ heap }, commits = list::new(PointerCommit){ realloc = heap::alloc, heap }, added = 0, removed = 0 }
+    }
+
+    fn free_pointer_log { mut log: PointerLog } {
+        list::free{ list = &log.text }
+        list::free{ list = &log.commits }
+    }
+
+    // What moving the submodule at `dir` from commit `old` to `new` brings and leaves, into `log`
+    // (emptied first): how many commits of each, and the newest `most` of them. git_failed when the
+    // submodule doesn't have both, as before a fetch.
+    fn read_pointer_log { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, old: Oid, new: Oid, most: usize, mut log: PointerLog } -> ! {
+        list::clear{ list = &log.text }
+        list::clear{ list = &log.commits }
+        log.added = 0
+        log.removed = 0
+        let mut a: [HEX_MOST]u8
+        let mut b: [HEX_MOST]u8
+        let mut range = make_text{ heap = said.heap }
+        defer list::free{ list = &range }
+        try push_fmt{ into = &range, text = @fmt("{}...{}", format_oid{ oid = old, into = a[..] }, format_oid{ oid = new, into = b[..] }) }
+        try run{ &proc, &fs, &said, dir, doing = "read the submodule's history", call = Call{ args = ["log", "-z", "--date-order", "--left-right", "--format=%m%x00%H%x00%s", list::items{ list = range }, "--"], .. }, out = &log.text }
+        let text: []u8 = list::items{ list = log.text }
+        let mut fields = Fields{ text, .. }
+        while true {
+            let sign = next_field{ &fields } ifnull { break }
+            let hash = next_field{ &fields } ifnull { break }
+            let subject = next_field{ &fields } ifnull { break }
+            let added = cut{ text, span = sign } == ">"
+            if added { log.added = log.added + 1 } else { log.removed = log.removed + 1 }
+            if log.commits.len >= most { continue }
+            let oid = read_oid{ text = cut{ text, span = hash } } ifnull { return bad_output{ step = "read the submodule's history" } }
+            try list::push{ list = &log.commits, item = PointerCommit{ oid, subject, added } }
+        }
+    }
+}

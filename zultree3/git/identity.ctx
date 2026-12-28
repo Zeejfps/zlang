@@ -1,0 +1,92 @@
+// Who git would commit as.
+//
+//   read_identity   the name, the email, the SSH command and the signing key in effect, each with
+//                   where it is set
+
+use std::{Fs, Proc, list, proc}
+
+namespace git {
+    // Where a setting comes from, what wins last: `repository` is the repository's own config,
+    // `worktree` that of one of its worktrees, `environment` a variable of this program's.
+    enum Origin: u8 { system, user, repository, worktree, command, environment }
+
+    // `place` is the file it is in as git names it, or the variable.
+    struct Setting { value: Span, origin: Origin, place: Span }
+
+    // Each is null where it isn't set: git then makes up a name or refuses to commit.
+    struct Identity { text: Text, name: ?Setting, email: ?Setting, ssh_command: ?Setting, signing_key: ?Setting, signs: bool }
+
+    fn free_identity { mut identity: Identity } {
+        list::free{ list = &identity.text }
+    }
+
+    // The identity in effect in the repository at `dir`; free it with free_identity.
+    fn read_identity { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !Identity {
+        let mut identity = Identity{ text = make_text{ heap = said.heap }, name = null, email = null, ssh_command = null, signing_key = null, signs = false }
+        fill_identity{ &proc, &fs, &said, dir, &identity } iferr err{ error } {
+            free_identity{ &identity }
+            return error
+        }
+        return identity
+    }
+
+    fn fill_identity { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut identity: Identity } -> ! {
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = ["config", "-z", "--show-scope", "--show-origin", "--get-regexp", "^(user\\.(name|email|signingkey)|author\\.(name|email)|core\\.sshcommand|commit\\.gpgsign)$"], .. }, out = &identity.text, most = NO_MOST }
+        // 1: none is set.
+        if end.code != 0 and end.code != 1 { return git_failed{ step = "read the identity" } }
+        parse_identity{ &identity }
+        let names: [5][]u8 = ["EMAIL", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_SSH", "GIT_SSH_COMMAND"]
+        for name in names {
+            let value = proc::env{ &proc, name } ifnull { continue }
+            if value.len == 0 { continue }
+            // $EMAIL is git's last resort, and so is $GIT_SSH where a command is set.
+            if name == "EMAIL" and identity.email != null or name == "GIT_SSH" and identity.ssh_command != null { continue }
+            let own = try add_text{ text = &identity.text, bytes = value }
+            let setting = Setting{ value = own, origin = Origin::environment, place = try add_text{ text = &identity.text, bytes = name } }
+            if name == "GIT_AUTHOR_NAME" { identity.name = setting } else if name == "EMAIL" or name == "GIT_AUTHOR_EMAIL" { identity.email = setting } else { identity.ssh_command = setting }
+        }
+    }
+
+    // `git config -z --show-scope --show-origin` records: scope, origin (`file:PATH`), then `KEY` LF
+    // `VALUE`. The last of a key wins; `author.` wins over `user.`.
+    fn parse_identity { mut identity: Identity } {
+        let text: []u8 = list::items{ list = identity.text }
+        let mut fields = Fields{ text, .. }
+        let mut author_name: ?Setting = null
+        let mut author_email: ?Setting = null
+        while true {
+            let scope = next_field{ &fields } ifnull { break }
+            let from = next_field{ &fields } ifnull { break }
+            let field = next_field{ &fields } ifnull { break }
+            let bytes = cut{ text, span = field }
+            // A key without a value is `true`.
+            let end = find_byte{ text = bytes, byte = '\n' } ifnull bytes.len
+            let key = bytes[..end]
+            let file: []u8 = "file:"
+            let place = if starts_with{ text = cut{ text, span = from }, prefix = file } { skip{ span = from, count = file.len } } else { from }
+            let setting = Setting{ value = skip{ span = field, count = @min(end + 1, bytes.len) }, origin = read_origin{ scope = cut{ text, span = scope } }, place }
+            if key == "commit.gpgsign" {
+                let value = cut{ text, span = setting.value }
+                identity.signs = end == bytes.len or value == "true" or value == "yes" or value == "on" or value == "1"
+            }
+            // An empty value unsets what came before.
+            let kept: ?Setting = if setting.value.len > 0 { setting } else { null }
+            if key == "author.name" { author_name = kept }
+            if key == "author.email" { author_email = kept }
+            if key == "user.name" { identity.name = kept }
+            if key == "user.email" { identity.email = kept }
+            if key == "core.sshcommand" { identity.ssh_command = kept }
+            if key == "user.signingkey" { identity.signing_key = kept }
+        }
+        if author_name != null { identity.name = author_name }
+        if author_email != null { identity.email = author_email }
+    }
+
+    fn read_origin { scope: []u8 } -> Origin {
+        if scope == "system" { return Origin::system }
+        if scope == "global" { return Origin::user }
+        if scope == "worktree" { return Origin::worktree }
+        if scope == "command" { return Origin::command }
+        return Origin::repository
+    }
+}

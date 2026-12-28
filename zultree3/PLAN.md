@@ -123,7 +123,7 @@ Changes outside `zultree3/`:
 
 Each step ends with its tests passing and one local commit on the branch `zultree3`.
 
-- [ ] 1. `git/` reads: status, refs, history in pages, lanes, commit details, diffs, the operation in
+- [x] 1. `git/` reads: status, refs, history in pages, lanes, commit details, diffs, the operation in
       progress, conflicts, stashes, remotes, worktrees, submodules, identity.
 - [ ] 2. `ui/` table: resized columns, several rows selected. `diffview/`: hunk and line picking,
       changed words, side by side, hidden lines, the patch of what is picked.

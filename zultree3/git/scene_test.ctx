@@ -1,0 +1,125 @@
+// The small repositories the package's tests make: a folder of the system's temporary one, named
+// after the test, cleared before and after, with a git that reads none of the user's settings and
+// commits at times a minute apart.
+//
+//   let mut h = heap::new{ &mem }
+//   let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "refs" } ifnull { return }
+//   defer scene::end{ &fs, &s }
+//   try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+
+use std::{Fs, Proc, Test, fs, heap, list, proc, test}
+
+namespace scene {
+    // `root` holds `dir`, the repository, and whatever else the test makes beside it. `said` is the
+    // one the test's own calls take too, so that they run the same git.
+    struct Scene { heap: *mut heap::Heap, root: []u8, dir: []u8, said: git::Said, minute: u32 }
+
+    // An empty repository on `main`; null, the test skipped, where there is no git.
+    fn start { mut proc: Proc, mut fs: Fs, mut t: Test, heap: *mut heap::Heap, name: []u8 } -> !?Scene {
+        let temp: []u8 = proc::env{ &proc, name = if git::is_windows{ &proc } { "TEMP" } else { "TMPDIR" } } ifnull "/tmp"
+        let base = try join{ heap, a = temp, b = "zultree3-git-test-" }
+        for &c in base { if c == '\\' { c = '/' } }
+        let mut root = git::make_text{ heap }
+        try git::push_fmt{ into = &root, text = @fmt("{}{}", base, name) }
+        let folder = try list::take{ list = &root }
+        let mut s = Scene{ heap, root = folder, dir = try join{ heap, a = folder, b = "repo" }, said = git::make_said{ heap }, minute = 0 }
+        remove_tree{ &fs, heap, dir = s.root }
+        try fs::make_dir{ &fs, path = s.root }
+        try fs::make_dir{ &fs, path = s.dir }
+        _ = try fs::write_all{ &fs, path = try join{ heap, a = s.root, b = "user.config" }, bytes = "[user]\n\tname = Ann Example\n\temail = ann@example.com\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n[core]\n\tautocrlf = false\n[commit]\n\tgpgSign = false\n" }
+        try set_time{ &s }
+        run_in{ &proc, &fs, &t, &s, dir = s.dir, args = ["init", "-q"] } iferr err{ error } {
+            if error is proc::not_found {
+                test::skip{ &t, why = "needs git on PATH" }
+                return null
+            }
+            return error
+        }
+        return s
+    }
+
+    fn end { mut fs: Fs, mut s: Scene } {
+        remove_tree{ &fs, heap = s.heap, dir = s.root }
+    }
+
+    // The next commit's time, a minute after the last one's: 2020-09-13 12:26:40 UTC is the first.
+    fn set_time { mut s: Scene } -> ! {
+        let when = 1600000000 + 60 * s.minute
+        s.minute = s.minute + 1
+        let mut env = list::new([]u8){ realloc = heap::alloc, heap = s.heap }
+        let mut author = git::make_text{ heap = s.heap }
+        try git::push_fmt{ into = &author, text = @fmt("GIT_AUTHOR_DATE={} +0200", when) }
+        let mut committer = git::make_text{ heap = s.heap }
+        try git::push_fmt{ into = &committer, text = @fmt("GIT_COMMITTER_DATE={} -0330", when) }
+        let mut config = git::make_text{ heap = s.heap }
+        try git::push_fmt{ into = &config, text = @fmt("GIT_CONFIG_GLOBAL={}/user.config", s.root) }
+        try list::push{ list = &env, item = try list::take{ list = &author } }
+        try list::push{ list = &env, item = try list::take{ list = &committer } }
+        try list::push{ list = &env, item = try list::take{ list = &config } }
+        for fixed in ["GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true"] { try list::push{ list = &env, item = fixed } }
+        s.said.env = try list::take{ list = &env }
+    }
+
+    // git in the repository; it must succeed.
+    fn git { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, args: [][]u8 } -> ! {
+        try run_in{ &proc, &fs, &t, &s, dir = s.dir, args }
+    }
+
+    fn run_in { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, dir: []u8, args: [][]u8 } -> ! {
+        if try try_in{ &proc, &fs, &s, dir, args } != 0 {
+            @expect(&t, git::get_message{ said = s.said } == "")
+            @require(&t, false)
+        }
+    }
+
+    // git in `dir`, which may fail: its exit code.
+    fn try_in { mut proc: Proc, mut fs: Fs, mut s: Scene, dir: []u8, args: [][]u8 } -> !i32 {
+        let mut out = git::make_text{ heap = s.heap }
+        defer list::free{ list = &out }
+        let end = try git::run_git{ &proc, &fs, said = &s.said, dir, call = git::Call{ args, .. }, &out, most = git::NO_MOST }
+        return end.code
+    }
+
+    // The file at `path` of the repository, its folder made if it isn't there.
+    fn write { mut fs: Fs, mut s: Scene, path: []u8, bytes: []u8 } -> ! {
+        for c at i in path {
+            if c == '/' { fs::make_dir{ &fs, path = try join{ heap = s.heap, a = s.dir, b = path[..i] } } iferr err{ error } { if not (error is fs::exists) { return error } } }
+        }
+        _ = try fs::write_all{ &fs, path = try join{ heap = s.heap, a = s.dir, b = path }, bytes }
+    }
+
+    // `bytes` written to `path`, added, and committed with everything else that is staged.
+    fn commit { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, path: []u8, bytes: []u8, message: []u8 } -> ! {
+        try write{ &fs, &s, path, bytes }
+        try git{ &proc, &fs, &t, &s, args = ["add", "--", path] }
+        try set_time{ &s }
+        try git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", message] }
+    }
+
+    // The commit `name` means, which must be there.
+    fn find { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, name: []u8 } -> !git::Oid {
+        let oid = try git::find_commit{ &proc, &fs, said = &s.said, dir = s.dir, name }
+        @require(&t, oid != null)
+        return oid
+    }
+
+    // `a/b`, on the heap.
+    fn join { heap: *mut heap::Heap, a: []u8, b: []u8 } -> ![]mut u8 {
+        let mut text = git::make_text{ heap }
+        try git::push_fmt{ into = &text, text = @fmt("{}/{}", a, b) }
+        return try list::take{ list = &text }
+    }
+
+    fn remove_tree { mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } {
+        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            let path = join{ heap, a = dir, b = e.name } iferr { return }
+            match e.kind {
+                directory => { remove_tree{ &fs, heap, dir = path } }
+                else => { _ = fs::remove{ &fs, path } iferr {} }
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+}

@@ -1,0 +1,85 @@
+// A repository's worktrees.
+//
+//   read_worktrees  each one's folder, HEAD, whether it is locked or can be pruned, and why; the main
+//                   one first
+//
+// is_same_path compares folders as the platform does.
+
+use std::{Fs, Proc, ascii, heap, list}
+
+namespace git {
+    // What a worktree has checked out; a bare repository's main one has nothing.
+    union Checkout { bare, branch{ name: Span, commit: ?Oid }, detached{ commit: Oid } }
+
+    // `locked` and `prunable` are git's reason, which for a lock may be empty; null when it isn't.
+    struct Worktree { path: Span, main: bool, checkout: Checkout, locked: ?Span, prunable: ?Span }
+
+    struct Worktrees { text: Text, all: list::List(Worktree, heap::Heap) }
+
+    fn make_worktrees { heap: *mut heap::Heap } -> Worktrees {
+        return Worktrees{ text = make_text{ heap }, all = list::new(Worktree){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_worktrees { mut worktrees: Worktrees } {
+        list::free{ list = &worktrees.text }
+        list::free{ list = &worktrees.all }
+    }
+
+    // The worktrees of the repository `dir` is in, into `worktrees` (emptied first).
+    fn read_worktrees { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut worktrees: Worktrees } -> ! {
+        list::clear{ list = &worktrees.text }
+        list::clear{ list = &worktrees.all }
+        try run{ &proc, &fs, &said, dir, doing = "list the worktrees", call = Call{ args = ["worktree", "list", "--porcelain", "-z"], .. }, out = &worktrees.text }
+        try parse_worktrees{ &worktrees }
+    }
+
+    // Reads `worktrees.text`: fields `worktree PATH`, `HEAD HASH`, `branch REF`, `detached`, `bare`,
+    // `locked REASON`, `prunable REASON`, and an empty one after each worktree.
+    fn parse_worktrees { mut worktrees: Worktrees } -> ! {
+        let text: []u8 = list::items{ list = worktrees.text }
+        let mut fields = Fields{ text, .. }
+        let mut commit: ?Oid = null
+        while true {
+            let field = next_field{ &fields } ifnull { return }
+            let bytes = cut{ text, span = field }
+            let space = find_byte{ text = bytes, byte = ' ' } ifnull bytes.len
+            let key = bytes[..space]
+            let value = skip{ span = field, count = @min(space + 1, bytes.len) }
+            if key == "worktree" {
+                commit = null
+                try list::push{ list = &worktrees.all, item = Worktree{ path = value, main = worktrees.all.len == 0, checkout = Checkout::bare, locked = null, prunable = null } }
+                continue
+            }
+            if worktrees.all.len == 0 { continue }
+            let tree = list::at{ list = worktrees.all, i = worktrees.all.len - 1 }
+            if key == "HEAD" {
+                commit = read_oid{ text = cut{ text, span = value } }
+            } else if key == "branch" {
+                let heads: []u8 = "refs/heads/"
+                let name = if starts_with{ text = cut{ text, span = value }, prefix = heads } { skip{ span = value, count = heads.len } } else { value }
+                tree.checkout = Checkout::branch{ name, commit }
+            } else if key == "detached" {
+                if let oid = commit { tree.checkout = Checkout::detached{ commit = oid } }
+            } else if key == "locked" {
+                tree.locked = value
+            } else if key == "prunable" {
+                tree.prunable = value
+            }
+        }
+    }
+
+    // Whether `a` and `b` name one folder as written: `/` and `\` are alike and letters of either
+    // case on Windows, and separators at the end don't count. Links aren't followed.
+    fn is_same_path { a: []u8, b: []u8, windows: bool } -> bool {
+        let x = trim_separators{ path = a }
+        let y = trim_separators{ path = b }
+        if x.len != y.len { return false }
+        if not windows { return x == y }
+        for c at i in x {
+            let p = if c == '\\' { '/' } else { ascii::to_lower{ c } }
+            let q = if y[i] == '\\' { '/' } else { ascii::to_lower{ c = y[i] } }
+            if p != q { return false }
+        }
+        return true
+    }
+}

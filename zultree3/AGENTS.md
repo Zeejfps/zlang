@@ -1,0 +1,62 @@
+# Working on zultree3
+
+[PLAN.md](PLAN.md) says what is built, the rules it keeps and the steps. This file is how to work.
+
+## Read first
+
+1. `ctxlang/docs/quickref.md`: the language. `ctxlang/docs/spec.md` for what it leaves out.
+2. `kotor/AGENTS.md`: the building and style rules.
+3. `ui/AGENTS.md`, for anything that draws. Its rules hold here: units, verbs for function names,
+   words as messages, no parsing of ctxlang outside the compiler.
+4. The package you change, and zultree2's version of it where there is one.
+
+GitBench (`G:/Dev/C#/GitBench`) is the reference for behaviour: `zdev/Zdev.Git/` is its git code,
+`GitBench/Features/` its screens, `GitBench/Localization/Strings/en.json` its words. Its comments
+record bugs that were hit: read them and keep the fix. Its structure is C#'s; do not copy that.
+
+## Where
+
+- Work only in the worktree `G:/Dev/zlang-zultree3`. `G:/Dev/zlang` is the owner's checkout: never
+  write there.
+- Change only the folders your step names. Never change `zultree/`, `zultree2/` or GitBench. Code
+  taken from them is copied.
+- A bug in the compiler or std: write the smallest program that shows it in your scratch folder,
+  work around it, and report it.
+- Do not commit, switch branches, stash or reset in this repository. Other agents may be working in
+  the same tree: leave files you did not make alone. The coordinator commits.
+
+## Commands
+
+In Git Bash, from the worktree's root:
+
+```
+kotor/tools/ctxc check zultree3/git            # every error, nothing built: use it while writing
+kotor/tools/ctxc test zultree3/git             # a package's tests
+kotor/tools/ctxc test zultree3/git lanes       # the tests whose names contain a word
+```
+
+- Search with `git grep`, never `grep -r` from the root: the tree holds very large untracked files.
+- Run independent slow commands side by side. Any one test should finish in seconds.
+- Test what you changed. Do not run other packages' suites unless your change can break them.
+
+## Tests
+
+- Tests that need a repository make a small one in a temporary folder, with its own name, email and
+  dates, and never read or write the user's git settings. They never use a real repository for
+  anything that writes, and never the network: a remote is a bare repository in a folder.
+- A test skips, and says why, when `git` is not there.
+- What draws is tested by script and golden as `ui/tests` does, and by looking at a picture at scale
+  1 and 1.5, dark and light.
+
+## Writing
+
+- Solve a problem or leave it out and say why. No "for now" or "later" in code or comments.
+- Raise a bound that is in the way rather than squeezing under it. Text and lists that depend on the
+  repository (paths, messages, file counts, commits) have no fixed most: they are on the heap.
+- A state that can't happen can't be written down: an `enum` with fields, not a bag of optionals.
+- Git's output is read once, where it comes in, into a type. Nothing after that parses text.
+
+## Reporting
+
+End with: what was built (the public functions, briefly), what was tested with the test command's
+last line, anything in the step not done and why, and any language, std or `ui/` problem met.

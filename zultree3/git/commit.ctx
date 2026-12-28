@@ -1,0 +1,130 @@
+// One commit in full.
+//
+//   read_commit     its message, its people, its parents and the files it changed, each with its
+//                   status and lines: against its first parent, so a merge shows what it brought to
+//                   its branch, and against nothing for a first commit
+//
+// The refs on it are list_refs_at's (refs.ctx), from the refs already read.
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // When something was done: seconds since 1970, and the minutes its place was ahead of UTC.
+    struct Moment { seconds: i64, zone: i32 }
+
+    struct Person { name: Span, email: Span, at: Moment }
+
+    // `message` is the whole of it, without the line breaks at its end; its first line is its
+    // subject.
+    struct Details {
+        text: Text,
+        oid: Oid,
+        parents: list::List(Oid, heap::Heap),
+        author: Person,
+        committer: Person,
+        message: Span,
+        files: list::List(File, heap::Heap),
+    }
+
+    fn make_details { heap: *mut heap::Heap } -> Details {
+        let none = Span{ at = 0, len = 0 }
+        let nobody = Person{ name = none, email = none, at = Moment{ seconds = 0, zone = 0 } }
+        return Details{ text = make_text{ heap }, oid = Oid{ .. }, parents = list::new(Oid){ realloc = heap::alloc, heap }, author = nobody, committer = nobody, message = none, files = list::new(File){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_details { mut details: Details } {
+        list::free{ list = &details.text }
+        list::free{ list = &details.parents }
+        list::free{ list = &details.files }
+    }
+
+    // The commit `oid`, into `details` (emptied first).
+    fn read_commit { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, mut details: Details } -> ! {
+        list::clear{ list = &details.text }
+        list::clear{ list = &details.parents }
+        list::clear{ list = &details.files }
+        let mut hex: [HEX_MOST]u8
+        try run{ &proc, &fs, &said, dir, doing = "read the commit", call = Call{ args = ["show", "-z", "--format=%H%x00%P%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B%x00", "--date=raw", "--raw", "--numstat", "--abbrev=64", "-M", "--diff-merges=first-parent", "--root", "--no-ext-diff", "--no-textconv", format_oid{ oid, into = hex[..] }, "--"], .. }, out = &details.text }
+        try parse_commit{ &details }
+    }
+
+    // Reads `details.text`, git's output, into the rest of `details`.
+    fn parse_commit { mut details: Details } -> ! {
+        let bad = bad_output{ step = "read the commit" }
+        let text: []u8 = list::items{ list = details.text }
+        let mut fields = Fields{ text, .. }
+        let mut f: [9]Span
+        for i in 0..9 { f[i] = next_field{ &fields } ifnull { return bad } }
+        details.oid = read_oid{ text = cut{ text, span = f[0] } } ifnull { return bad }
+        let names = cut{ text, span = f[1] }
+        let mut at: usize = 0
+        while at < names.len {
+            let len = find_byte{ text = names[at..], byte = ' ' } ifnull (names.len - at)
+            try list::push{ list = &details.parents, item = read_oid{ text = names[at..at + len] } ifnull { return bad } }
+            at = at + len + 1
+        }
+        details.author = Person{ name = f[2], email = f[3], at = read_moment{ text = cut{ text, span = f[4] } } }
+        details.committer = Person{ name = f[5], email = f[6], at = read_moment{ text = cut{ text, span = f[7] } } }
+        details.message = Span{ at = f[8].at, len = trim_end{ text = cut{ text, span = f[8] } }.len }
+        while fields.at < text.len and (text[fields.at] == 0 or text[fields.at] == '\n') { fields.at = fields.at + 1 }
+        try read_files{ &fields, files = &details.files }
+    }
+
+    // `SECONDS +HHMM`, git's raw date.
+    fn read_moment { text: []u8 } -> Moment {
+        let space = find_byte{ text, byte = ' ' } ifnull text.len
+        let mut moment = Moment{ seconds = read_time{ text = text[..space] }, zone = 0 }
+        if text.len == space + 6 {
+            let hours = @as(i32, read_count{ text = text[space + 2..space + 4] })
+            let minutes = @as(i32, read_count{ text = text[space + 4..] })
+            moment.zone = if text[space + 1] == '-' { 0 - hours * 60 - minutes } else { hours * 60 + minutes }
+        }
+        return moment
+    }
+
+    // The records of `--raw --numstat -z` added to `files`: a file each, then their lines, in the
+    // same order.
+    fn read_files { mut fields: Fields, mut files: list::List(File, heap::Heap) } -> ! {
+        while true {
+            let raw = next_raw{ &fields } ifnull { break }
+            try list::push{ list = &files, item = raw.file }
+        }
+        let all = list::items{ list = files }
+        let mut next: usize = 0
+        while true {
+            let count = next_count{ &fields } ifnull { break }
+            for i in next..all.len {
+                if cut{ text = fields.text, span = all[i].path } != cut{ text = fields.text, span = count.path } { continue }
+                all[i].lines = count.lines
+                next = i + 1
+                break
+            }
+        }
+    }
+
+    // A record of --raw -z. `unmerged`: it only says that the file is in conflict.
+    struct Raw { file: File, unmerged: bool }
+
+    // The next record, `:OLDMODE NEWMODE OLD NEW LETTER` and its path, or for a rename or a copy the
+    // path before and after; null, nothing read, where the records end.
+    fn next_raw { mut fields: Fields } -> ?Raw {
+        let from = fields.at
+        let text = fields.text
+        if from >= text.len or text[from] != ':' { return null }
+        let mut w: [5]Span
+        let record = next_field{ &fields } ifnull { return null }
+        if not split_words{ text, span = skip{ span = record, count = 1 }, words = w[..] } or w[4].len == 0 { return null }
+        let letter = text[w[4].at]
+        let first = next_field{ &fields } ifnull { return null }
+        let path = if letter == 'R' or letter == 'C' { next_field{ &fields } ifnull { return null } } else { first }
+        let change = read_change{ letter, from = first }
+        return Raw{
+            file = File{
+                path, change = change ifnull Change::modified,
+                old_mode = read_mode{ text = cut{ text, span = w[0] } }, new_mode = read_mode{ text = cut{ text, span = w[1] } },
+                old_oid = read_oid{ text = cut{ text, span = w[2] } }, new_oid = read_oid{ text = cut{ text, span = w[3] } }, ..
+            },
+            unmerged = change == null,
+        }
+    }
+}

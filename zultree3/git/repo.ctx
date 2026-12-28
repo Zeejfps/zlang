@@ -1,0 +1,193 @@
+// The repository a folder is in, and where its HEAD is.
+//
+//   find_repo       the repository a folder is in: its top folder and its real git folders; null
+//                   where there is none
+//   read_where      the branch HEAD is on and how it stands to its upstream, from the refs alone:
+//                   what a fetch changes, without looking at a file
+//   find_commit     the commit a name or a short hash means
+//   read_git_link   where a `.git` file (a linked worktree's, a submodule's) points
+//
+// Every other fn's `dir` is a repository's top folder, or the repository itself where it is bare.
+
+use std::{Fs, Proc, fs, heap, list}
+
+namespace git {
+    // A repository: absolute paths with `/`. `git_dir` is the folder's own (HEAD, the index and an
+    // operation in progress are in it), `common_dir` the one a linked worktree shares with its main
+    // one (refs, objects and config): the same folder but for a linked worktree.
+    struct Repo { text: Text, top: Top, git_dir: Span, common_dir: Span }
+
+    union Top { folder{ path: Span }, bare }
+
+    fn free_repo { mut repo: Repo } {
+        list::free{ list = &repo.text }
+    }
+
+    // The repository `dir` is in; free it with free_repo.
+    fn find_repo { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !?Repo {
+        let mut out = make_text{ heap = said.heap }
+        let repo = find_repo_into{ &proc, &fs, &said, dir, &out } iferr err{ error } {
+            list::free{ list = &out }
+            return error
+        }
+        if repo == null { list::free{ list = &out } }
+        return repo
+    }
+
+    fn find_repo_into { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut out: Text } -> !?Repo {
+        // The answers to true or false stand between the paths, so a path with a line break in it
+        // is still whole. --show-toplevel is last: a bare repository has none, and git fails there,
+        // after the others.
+        let step: strlit = "look for the repository"
+        let call = Call{ args = ["rev-parse", "--absolute-git-dir", "--is-bare-repository", "--path-format=absolute", "--git-common-dir", "--is-inside-work-tree", "--show-toplevel"], english = true, .. }
+        let end = try run_git{ &proc, &fs, &said, dir, call, &out, most = NO_MOST }
+        if end.code != 0 and find_text{ text = get_message{ said }, part = "not a git repository" } != null { return null }
+        let text: []u8 = list::items{ list = out }
+        let first = find_answer{ text, from = 0 } ifnull { return git_failed{ step } }
+        let second = find_answer{ text, from = first.end } ifnull { return git_failed{ step } }
+        let git_dir = Span{ at = 0, len = first.at }
+        let common_dir = Span{ at = first.end, len = second.at - first.end }
+        if not second.yes { return Repo{ text = out, top = Top::bare, git_dir, common_dir } }
+        if end.code != 0 { return git_failed{ step } }
+        let mut len = text.len - second.end
+        if len > 0 and text[text.len - 1] == '\n' { len = len - 1 }
+        return Repo{ text = out, top = Top::folder{ path = Span{ at = second.end, len } }, git_dir, common_dir }
+    }
+
+    // A line `true` or `false` in rev-parse's output: where the line before it ends, where the next
+    // starts, and which it is.
+    struct Answer { at: usize, end: usize, yes: bool }
+
+    fn find_answer { text: []u8, from: usize } -> ?Answer {
+        for i in from..text.len {
+            if text[i] != '\n' { continue }
+            let rest = text[i + 1..]
+            if starts_with{ text = rest, prefix = "true\n" } { return Answer{ at = i, end = i + 6, yes = true } }
+            if starts_with{ text = rest, prefix = "false\n" } { return Answer{ at = i, end = i + 7, yes = false } }
+        }
+        return null
+    }
+
+    // ---- HEAD
+
+    // Where HEAD is: on a branch, on a commit of its own, or on a branch without a commit yet.
+    union Head { branch{ name: Span, commit: Oid }, detached{ commit: Oid }, unborn{ name: Span } }
+
+    // The branch HEAD's branch follows (`origin/main`): `gone` is set up, and isn't there.
+    union Upstream { none, gone{ name: Span }, there{ name: Span, ahead: u32, behind: u32 } }
+
+    struct Where { text: Text, head: Head, upstream: Upstream }
+
+    fn make_where { heap: *mut heap::Heap } -> Where {
+        return Where{ text = make_text{ heap }, head = Head::unborn{ name = Span{ at = 0, len = 0 } }, upstream = Upstream::none }
+    }
+
+    fn free_where { mut at: Where } {
+        list::free{ list = &at.text }
+    }
+
+    // Where HEAD is, into `at` (emptied first).
+    fn read_where { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut at: Where } -> ! {
+        list::clear{ list = &at.text }
+        at.upstream = Upstream::none
+        at.head = try read_head{ &proc, &fs, &said, dir, text = &at.text }
+        let branch{ name } = at.head else { return }
+        let mut pattern = make_text{ heap = said.heap }
+        defer list::free{ list = &pattern }
+        try push_fmt{ into = &pattern, text = @fmt("refs/heads/{}", view{ text = at.text, span = name }) }
+        let from = at.text.len
+        // A branch `a` has no branch `a/b` beside it, so the pattern, which matches both, is one
+        // branch.
+        let call = Call{ args = ["for-each-ref", "--format=%(upstream:short)%00%(upstream:track,nobracket)", list::items{ list = pattern }], .. }
+        try run{ &proc, &fs, &said, dir, doing = "read the branch's upstream", call, out = &at.text }
+        let line = trim_end{ text = list::items{ list = at.text }[from..] }
+        let nul = find_byte{ text = line, byte = 0 } ifnull { return }
+        if nul == 0 { return }
+        let upstream = Span{ at = from, len = nul }
+        let track = read_track{ text = line[nul + 1..] }
+        at.upstream = if track.gone { Upstream::gone{ name = upstream } } else { Upstream::there{ name = upstream, ahead = track.ahead, behind = track.behind } }
+    }
+
+    // Where HEAD is, its branch's name added to `text`.
+    fn read_head { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut text: Text } -> !Head {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let doing: strlit = "read HEAD"
+        let calls: [2]Call = [
+            Call{ args = ["symbolic-ref", "--quiet", "HEAD"], may_fail = true, .. },
+            Call{ args = ["rev-parse", "--quiet", "--verify", "HEAD^{commit}"], may_fail = true, .. },
+        ]
+        let mut ends: [2]RunEnd
+        try run_together{ &proc, &fs, &said, dir, calls = calls[..], ends = ends[..], &out }
+        let on = ends[0]
+        let at = ends[1]
+        if on.code != 0 and on.code != 1 { return git_failed{ step = doing } }
+        let line: []u8 = trim_end{ text = list::items{ list = out }[..on.to] }
+        let heads: []u8 = "refs/heads/"
+        let name = try add_text{ &text, bytes = if starts_with{ text = line, prefix = heads } { line[heads.len..] } else { line } }
+        let commit = read_oid{ text = trim_end{ text = list::items{ list = out }[on.to..] } }
+        if let oid = commit {
+            if on.code == 1 { return Head::detached{ commit = oid } }
+            return Head::branch{ name, commit = oid }
+        }
+        if on.code == 1 or at.code > 1 { return git_failed{ step = doing } }
+        return Head::unborn{ name }
+    }
+
+    // How a branch stands to its upstream, as %(upstream:track,nobracket) says: `gone`, empty for
+    // level with it, or `ahead 1, behind 2` with either alone.
+    struct Track { gone: bool = false, ahead: u32 = 0, behind: u32 = 0 }
+
+    fn read_track { text: []u8 } -> Track {
+        let mut track = Track{ gone = text == "gone", .. }
+        let mut from: usize = 0
+        for i in 0..text.len + 1 {
+            if i < text.len and text[i] != ',' { continue }
+            let part = trim{ text = text[from..i] }
+            from = i + 1
+            if starts_with{ text = part, prefix = "ahead " } { track.ahead = read_count{ text = part[6..] } }
+            if starts_with{ text = part, prefix = "behind " } { track.behind = read_count{ text = part[7..] } }
+        }
+        return track
+    }
+
+    // The commit `name` means (a ref, a hash or its start, `HEAD~2`); null when it means none.
+    fn find_commit { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> !?Oid {
+        if name.len == 0 or name[0] == '-' or find_byte{ text = name, byte = 0 } != null { return null }
+        let mut rev = make_text{ heap = said.heap }
+        defer list::free{ list = &rev }
+        try push_fmt{ into = &rev, text = @fmt("{}^{{commit}}", name) }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = ["rev-parse", "--quiet", "--verify", list::items{ list = rev }], .. }, &out, most = NO_MOST }
+        if end.code == 0 { return read_oid{ text = trim_end{ text = list::items{ list = out } } } }
+        if end.code == 1 { return null }
+        return git_failed{ step = "look for the commit" }
+    }
+
+    // The git folder of the checkout at `dir` (a submodule's, a worktree's), added to `into`: its
+    // `.git`, or where that points when it is a file. Null where there is no `.git`, or one that
+    // says nothing. `dir` must not be in `into`, which moves as it grows.
+    fn read_git_link { mut fs: Fs, dir: []u8, mut into: Text } -> !?Span {
+        let from = into.len
+        try push_fmt{ &into, text = @fmt("{}/.git", trim_separators{ path = dir }) }
+        let own = Span{ at = from, len = into.len - from }
+        let kind = fs::get_kind{ &fs, path = view{ text = into, span = own } } iferr err{ error } {
+            if error is fs::not_found | fs::not_directory { return null }
+            return error
+        }
+        if kind != fs::Kind::file { return own }
+        let bytes = try fs::read_all{ &fs, heap = into.heap, realloc = heap::alloc, path = view{ text = into, span = own } }
+        defer _ = heap::alloc{ heap = into.heap, mem = bytes, new = 0, align = 1 }
+        let line = get_first_line{ text = bytes }
+        let key: []u8 = "gitdir:"
+        if not starts_with{ text = line, prefix = key } { return null }
+        let target = trim{ text = line[key.len..] }
+        if target.len == 0 { return null }
+        // A submodule's is relative to its folder; a worktree's is absolute.
+        let at = into.len
+        if fs::has_root{ path = target } { return try add_text{ text = &into, bytes = target } }
+        try push_fmt{ &into, text = @fmt("{}/{}", trim_separators{ path = dir }, target) }
+        return Span{ at, len = into.len - at }
+    }
+}

@@ -1,0 +1,275 @@
+// One file's diff.
+//
+//   read_diff       in hunks and lines, each line with its number on both sides
+//
+// Of what (Source): the file on disk against the index, the index against HEAD, a commit against its
+// first parent, two commits, an untracked file against nothing, or a conflicted file on disk
+// against one of its three versions.
+//
+// The diff's text is git's, kept whole; a line's is a piece of it, without its sign and its line
+// feed. A carriage return at its end is the file's and is kept.
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // A conflicted file's versions, as git numbers them.
+    enum Stage: u8 { base = 1, ours = 2, theirs = 3 }
+
+    union Source { unstaged, staged, commit{ oid: Oid }, between{ old: Oid, new: Oid }, untracked, conflicted{ stage: Stage } }
+
+    // What a diff takes for a change: `amount` leaves out blanks that only grew or shrank, `all`
+    // every blank.
+    enum Spaces: u8 { exact, amount, all }
+
+    // `context`: the lines shown around a change. `most`: the most bytes of a diff that is read.
+    struct DiffOptions { context: u32 = 3, spaces: Spaces = Spaces::exact, most: usize = 0x4000000 }
+
+    // `nothing`: git has no difference to show, but maybe the file's mode or name (`file`).
+    union Body { nothing, text, binary, too_large }
+
+    enum LineKind: u8 { context, added, removed }
+
+    // `old` and `new` are the line's numbers, from 1; 0 on the side it isn't on. `no_newline`: the
+    // file ends with it, without a line break.
+    struct DiffLine { kind: LineKind, old: u32, new: u32, text: Span, no_newline: bool }
+
+    // Lines lines[first..first + count] of the diff. `title` is what git writes after the numbers,
+    // the function the hunk is in.
+    struct Hunk { old_start: u32, old_count: u32, new_start: u32, new_count: u32, title: Span, first: usize, count: usize }
+
+    // A submodule's commit before and after; `dirty` when files in it have changed too.
+    struct Pointer { old: ?Oid, new: ?Oid, dirty: bool }
+
+    // `file` says how the file changed, with its modes and its content's hashes; null when it
+    // didn't. `old_lfs` and `new_lfs` are set where that side is a Git LFS pointer: the diff is then
+    // of pointers, not of what the file is. `pointer` is a submodule's.
+    struct Diff {
+        text: Text,
+        file: ?File,
+        body: Body,
+        hunks: list::List(Hunk, heap::Heap),
+        lines: list::List(DiffLine, heap::Heap),
+        old_lfs: ?LfsPointer,
+        new_lfs: ?LfsPointer,
+        pointer: ?Pointer,
+    }
+
+    fn make_diff { heap: *mut heap::Heap } -> Diff {
+        return Diff{ text = make_text{ heap }, file = null, body = Body::nothing, hunks = list::new(Hunk){ realloc = heap::alloc, heap }, lines = list::new(DiffLine){ realloc = heap::alloc, heap }, old_lfs = null, new_lfs = null, pointer = null }
+    }
+
+    fn free_diff { mut diff: Diff } {
+        list::free{ list = &diff.text }
+        list::free{ list = &diff.hunks }
+        list::free{ list = &diff.lines }
+    }
+
+    fn get_hunk_lines { diff: Diff, hunk: Hunk } -> []DiffLine from diff {
+        return list::items{ list = diff.lines }[hunk.first..hunk.first + hunk.count]
+    }
+
+    // The diff of the file at `path` (from the top folder), into `diff` (emptied first). `from` is a
+    // renamed file's path before: without it the file is shown as a new one.
+    fn read_diff { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, source: Source, path: []u8, from: ?[]u8, options: DiffOptions, mut diff: Diff } -> ! {
+        clear_diff{ &diff }
+        let heap = said.heap
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        let name = try make_git_path{ &proc, path, into = &own }
+        let mut before = make_text{ heap }
+        defer list::free{ list = &before }
+        let mut dotted = make_text{ heap }
+        defer list::free{ list = &dotted }
+        let mut context = make_text{ heap }
+        defer list::free{ list = &context }
+        try push_fmt{ into = &context, text = @fmt("--unified={}", options.context) }
+        let mut a: [HEX_MOST]u8
+        let mut b: [HEX_MOST]u8
+        let mut args = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &args }
+
+        let no_index = source is untracked
+        let shows = source is commit
+        try list::push{ list = &args, item = if shows { "show" } else { "diff" } }
+        for x in ["--raw", "-z", "--patch", "--abbrev=64", "--find-renames", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=none", list::items{ list = context }] { try list::push{ list = &args, item = x } }
+        match options.spaces {
+            exact => {}
+            amount => { try list::push{ list = &args, item = "--ignore-space-change" } }
+            all => { try list::push{ list = &args, item = "--ignore-all-space" } }
+        }
+        match source {
+            unstaged => {}
+            staged => { try list::push{ list = &args, item = "--cached" } }
+            commit{ oid } => { for x in ["--format=", "--diff-merges=first-parent", "--root", format_oid{ oid, into = a[..] }] { try list::push{ list = &args, item = x } } }
+            between{ old, new } => { for x in [format_oid{ oid = old, into = a[..] }, format_oid{ oid = new, into = b[..] }] { try list::push{ list = &args, item = x } } }
+            untracked => { try list::push{ list = &args, item = "--no-index" } }
+            conflicted{ stage } => { try list::push{ list = &args, item = match stage { base => "--base", ours => "--ours", theirs => "--theirs" } } }
+        }
+        try list::push{ list = &args, item = "--" }
+        if no_index {
+            // A file named `-` would be git's standard input.
+            try push_fmt{ into = &dotted, text = @fmt("./{}", name) }
+            try list::push{ list = &args, item = "/dev/null" }
+            try list::push{ list = &args, item = list::items{ list = dotted } }
+        } else {
+            if let f = from { try list::push{ list = &args, item = try make_git_path{ &proc, path = f, into = &before } } }
+            try list::push{ list = &args, item = name }
+        }
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, .. }, out = &diff.text, most = options.most }
+        // --no-index answers 1 when the files differ, as they do.
+        if end.code != 0 and not (no_index and end.code == 1) { return git_failed{ step = "read the diff" } }
+        try parse_diff{ &diff, path = name, cut_short = end.cut }
+    }
+
+    fn clear_diff { mut diff: Diff } {
+        list::clear{ list = &diff.text }
+        list::clear{ list = &diff.hunks }
+        list::clear{ list = &diff.lines }
+        diff.file = null
+        diff.body = Body::nothing
+        diff.old_lfs = null
+        diff.new_lfs = null
+        diff.pointer = null
+    }
+
+    // Reads `diff.text`, git's --raw -z records and their patch, into the rest of `diff`: the part
+    // that is the file at `path`. `cut_short`: the text was too long, and ends anywhere.
+    fn parse_diff { mut diff: Diff, path: []u8, cut_short: bool } -> ! {
+        let text: []u8 = list::items{ list = diff.text }
+        let mut fields = Fields{ text, .. }
+        let mut others = list::new(File){ realloc = heap::alloc, heap = diff.text.heap }
+        defer list::free{ list = &others }
+        while true {
+            let raw = next_raw{ &fields } ifnull { break }
+            if raw.unmerged { continue }
+            let mut file = raw.file
+            if starts_with{ text = cut{ text, span = file.path }, prefix = "./" } { file.path = skip{ span = file.path, count = 2 } }
+            if cut{ text, span = file.path } == path { diff.file = file } else { try list::push{ list = &others, item = file } }
+        }
+        let file = diff.file ifnull { return }
+        if cut_short {
+            diff.body = Body::too_large
+            return
+        }
+        let mut at = fields.at
+        let mut mine = true
+        while at < text.len {
+            let line = next_line{ text, &at }
+            let bytes = cut{ text, span = line }
+            if starts_with{ text = bytes, prefix = "diff --git " } {
+                mine = true
+            } else if starts_with{ text = bytes, prefix = "index " } {
+                // A renamed file's old path may have changed too: that patch isn't this file's.
+                for o in list::items{ list = others } { if is_patch_of{ index = bytes[6..], file = o } and not is_patch_of{ index = bytes[6..], file } { mine = false } }
+            } else if starts_with{ text = bytes, prefix = "Binary files " } {
+                if mine { diff.body = Body::binary }
+            } else if starts_with{ text = bytes, prefix = "@@ -" } {
+                try read_hunk{ &diff, text, line, &at, keep = mine }
+            }
+        }
+        if is_submodule{ file } { diff.pointer = read_pointer{ diff } }
+        diff.old_lfs = try read_lfs_side{ diff, side = LineKind::removed }
+        diff.new_lfs = try read_lfs_side{ diff, side = LineKind::added }
+    }
+
+    // Whether a patch's `index OLD..NEW` line has `file`'s hashes, those it has.
+    fn is_patch_of { index: []u8, file: File } -> bool {
+        let dots = find_text{ text = index, part = ".." } ifnull { return false }
+        let rest = index[dots + 2..]
+        let new = read_oid{ text = rest[..find_byte{ text = rest, byte = ' ' } ifnull rest.len] }
+        if read_oid{ text = index[..dots] } != file.old_oid { return false }
+        return file.new_oid == null or new == file.new_oid
+    }
+
+    // The hunk whose first line is `line`; `at` is its next line, and goes past its last. Its length
+    // is what its numbers say, so a line of the file that looks like a patch's isn't one.
+    fn read_hunk { mut diff: Diff, text: []u8, line: Span, mut at: usize, keep: bool } -> ! {
+        let bad = bad_output{ step = "read the diff" }
+        let bytes = cut{ text, span = line }
+        let close = 3 + (find_text{ text = bytes[3..], part = " @@" } ifnull { return bad })
+        let ranges = bytes[3..close]
+        let space = find_byte{ text = ranges, byte = ' ' } ifnull { return bad }
+        let old = read_range{ text = ranges[1..space] }
+        let new = read_range{ text = ranges[@min(space + 2, ranges.len)..] }
+        let mut title = skip{ span = line, count = close + 3 }
+        if title.len > 0 and text[title.at] == ' ' { title = skip{ span = title, count = 1 } }
+        let first = diff.lines.len
+        let mut old_left = old.count
+        let mut new_left = new.count
+        let mut old_at = old.start
+        let mut new_at = new.start
+        while at < text.len {
+            // The mark for a missing line break comes after the line it is about, the last too.
+            if text[at] == '\\' {
+                _ = next_line{ text, &at }
+                if diff.lines.len > first { list::at{ list = diff.lines, i = diff.lines.len - 1 }.no_newline = true }
+                continue
+            }
+            if old_left == 0 and new_left == 0 { break }
+            let body = next_line{ text, &at }
+            let sign: u8 = if body.len == 0 { ' ' } else { text[body.at] }
+            let words = if body.len == 0 { body } else { skip{ span = body, count = 1 } }
+            let mut item = DiffLine{ kind = LineKind::context, old = 0, new = 0, text = words, no_newline = false }
+            if sign == '+' { item.kind = LineKind::added } else if sign == '-' { item.kind = LineKind::removed } else if sign != ' ' { return bad }
+            if sign != '+' {
+                if old_left == 0 { return bad }
+                item.old = old_at
+                old_at = old_at + 1
+                old_left = old_left - 1
+            }
+            if sign != '-' {
+                if new_left == 0 { return bad }
+                item.new = new_at
+                new_at = new_at + 1
+                new_left = new_left - 1
+            }
+            try list::push{ list = &diff.lines, item }
+        }
+        if not keep {
+            diff.lines.len = first
+            return
+        }
+        diff.body = Body::text
+        try list::push{ list = &diff.hunks, item = Hunk{ old_start = old.start, old_count = old.count, new_start = new.start, new_count = new.count, title, first, count = diff.lines.len - first } }
+    }
+
+    // `START,COUNT`, or `START` for one line.
+    struct Range { start: u32, count: u32 }
+
+    fn read_range { text: []u8 } -> Range {
+        let comma = find_byte{ text, byte = ',' } ifnull { return Range{ start = read_count{ text }, count = 1 } }
+        return Range{ start = read_count{ text = text[..comma] }, count = read_count{ text = text[comma + 1..] } }
+    }
+
+    // A submodule's diff is a line `Subproject commit HASH`, with `-dirty` after it, for each side.
+    fn read_pointer { diff: Diff } -> Pointer {
+        let mut pointer = Pointer{ old = null, new = null, dirty = false }
+        let words: []u8 = "Subproject commit "
+        for l in list::items{ list = diff.lines } {
+            let bytes = view{ text = diff.text, span = l.text }
+            if not starts_with{ text = bytes, prefix = words } { continue }
+            let hash = bytes[words.len..]
+            let dash = find_byte{ text = hash, byte = '-' } ifnull hash.len
+            let oid = read_oid{ text = hash[..dash] }
+            if l.kind != LineKind::added { pointer.old = oid }
+            if l.kind != LineKind::removed {
+                pointer.new = oid
+                pointer.dirty = dash < hash.len
+            }
+        }
+        return pointer
+    }
+
+    // The LFS pointer a side of the diff is, from its lines: context and those of `side`.
+    fn read_lfs_side { diff: Diff, side: LineKind } -> !?LfsPointer {
+        if diff.hunks.len != 1 or diff.lines.len > 32 { return null }
+        let mut whole = make_text{ heap = diff.text.heap }
+        defer list::free{ list = &whole }
+        for l in list::items{ list = diff.lines } {
+            if l.kind != LineKind::context and l.kind != side { continue }
+            _ = try add_text{ text = &whole, bytes = view{ text = diff.text, span = l.text } }
+            _ = try add_text{ text = &whole, bytes = "\n" }
+        }
+        return read_lfs_pointer{ bytes = list::items{ list = whole } }
+    }
+}
