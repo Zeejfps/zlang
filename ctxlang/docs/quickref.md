@@ -413,7 +413,7 @@ unchecked way is a pointer taken before the start, `let p: *mut Shared = &shared
 use under a mutex or with atomics (`run = bump{ shared = p, _ }`); an array through a slice of
 it. Places through a pointer or a slice aren't checked (§15, Tasks, rule 9).
 A group's first failure cancels the others; `let mut g = task::Group{ failures =
-task::Failures::keep, .. }` keeps them instead, on std's heap, at most `kept` at once (0 for 64),
+task::Failures::keep, .. }` keeps them instead, at most `kept` at once (0 for 64),
 for `task::wait_failure{ &threads, group = &g }` (the oldest, or null once the group is empty) and
 `task::wait_all_failures(S){ &threads, group = &g, realloc, &heap }` (all of them, in a slice the
 caller frees); `task::count_dropped` counts those past the bound.

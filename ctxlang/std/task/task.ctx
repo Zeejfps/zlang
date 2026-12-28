@@ -176,7 +176,7 @@ namespace std {
         // task returns `!`. In a `Failures::stop` group, the first of its tasks to fail cancels the
         // others, and `wait_all` returns that error. In a `Failures::keep` group a failure cancels
         // nothing: the group holds a copy of its error, in order of failure, for wait_failure and
-        // wait_all_failures, at most `kept` at once (KEPT for 0), on std's heap; a failure past that,
+        // wait_all_failures, at most `kept` at once (KEPT for 0), in the table's memory; a failure past that,
         // or one there is no memory for, is counted (count_dropped) and dropped. The oldest are kept,
         // so what the group holds is its first failures. A task run at once fails into its group the
         // same way. A group being cancelled starts its new tasks cancelled.
@@ -271,7 +271,7 @@ namespace std {
             _ = await_group{ &threads, t, g = &group, nanoseconds = FOREVER }
             group.failed = false
             group.cancelling = false
-            free_held{ &threads, g = &group }
+            free_held{ t, g = &group }
             group.dropped = 0
         }
 
@@ -334,7 +334,7 @@ namespace std {
                 out[i] = take_failure{ g = &group }
                 i = i + 1
             }
-            free_held{ &threads, g = &group }
+            free_held{ t, g = &group }
             return out
         }
 
@@ -856,7 +856,7 @@ namespace std {
         // waits for one (wait_failure), since a task run at once ends without `ended`.
         fn failed { mut threads: Threads, t: *mut Table, g: *mut Group, r: ! } {
             if g.failures == Failures::keep {
-                if r is err{ error } { hold{ &threads, g, e = error } }
+                if r is err{ error } { hold{ &threads, t, g, e = error } }
                 condition::broadcast{ condition = &t.groups }
                 return
             }
@@ -867,11 +867,11 @@ namespace std {
         }
 
         // Adds e to the failures keep group g holds, after the others, under the table's mutex; it
-        // is counted as dropped when g holds its most already, or std's heap has no room for it.
+        // is counted as dropped when g holds its most already, or there is no memory for it.
         // The error is copied as any value is: a payload's pointers point where the task's did.
-        fn hold { mut threads: Threads, g: *mut Group, e: error } {
+        fn hold { mut threads: Threads, t: *mut Table, g: *mut Group, e: error } {
             let most = if g.kept == 0 { KEPT } else { g.kept }
-            if g.count >= most or (g.count == g.held.len and not grow_held{ &threads, g, most }) {
+            if g.count >= most or (g.count == g.held.len and not grow_held{ &threads, t, g, most }) {
                 g.dropped = g.dropped + 1
                 return
             }
@@ -879,15 +879,19 @@ namespace std {
             g.count = g.count + 1
         }
 
-        // Makes the ring of keep group g, which is full, larger: twice, from 4, up to `most`.
-        // False if std's heap has no room, the ring as it was. The failures from the oldest to the
-        // ring's old end move to the new end, so the ring stays in order.
-        fn grow_held { mut threads: Threads, g: *mut Group, most: u32 } -> bool {
+        // Makes the ring of keep group g, which is full, larger: twice, from 4, up to `most`, in
+        // another of the table's records, under its mutex. False if there is no memory, the ring
+        // as it was. The failures from the oldest to the ring's old end move to the new end, so the
+        // ring stays in order.
+        fn grow_held { mut threads: Threads, t: *mut Table, g: *mut Group, most: u32 } -> bool {
             let old = g.held.len
             let want: usize = if old == 0 { 4 } else { old * 2 }
             let n = @min(want, @as(usize, most))
-            let mut h = heap::new{ mem = &threads }
-            g.held = alloc::resize(error, heap::Heap){ realloc = heap::alloc, heap = &h, mem = g.held, count = n } iferr { return false }
+            let rec = new_record{ &threads, t, size = n * @size_of(error) } ifnull { return false }
+            let held = @slice(@cast(*mut error, &rec[0]), n)
+            slice::copy{ dst = held[..old], src = g.held }
+            if old > 0 { free_record{ t, rec = record_of{ held = g.held } } }
+            g.held = held
             if g.count > 0 and g.oldest > 0 {
                 let tail = old - @as(usize, g.oldest)
                 let mut i: usize = 0
@@ -908,11 +912,16 @@ namespace std {
             return e
         }
 
+        // The record whose start `held`, a keep group's ring, is: whole, as new_record gave it.
+        fn record_of { held: []mut error } -> []mut u8 {
+            return @slice(@cast(*mut u8, &held[0]), @as(usize, 64) << class_of{ size = held.len * @size_of(error) })
+        }
+
         // Drops the failures keep group g holds and frees their ring, under the table's mutex.
-        fn free_held { mut threads: Threads, g: *mut Group } {
+        fn free_held { t: *mut Table, g: *mut Group } {
             if g.held.len > 0 {
-                let mut h = heap::new{ mem = &threads }
-                g.held = alloc::resize(error, heap::Heap){ realloc = heap::alloc, heap = &h, mem = g.held, count = 0 } iferr { return }
+                free_record{ t, rec = record_of{ held = g.held } }
+                g.held = slice::empty(error){}
             }
             g.oldest = 0
             g.count = 0
