@@ -1,0 +1,63 @@
+// std's counting (std/counting.ctx) over std's heap: bytes and blocks live and the most bytes
+// there have been follow an allocate, a resize either way and a free by what was asked, an
+// over-aligned block too; a list and a map over it give all back; one never freed shows; blocks
+// taken from the heap beside it don't.
+
+use std::{Io, Mem, alloc, counting, heap, io, list, map, slice}
+
+fn show { mut io: Io, counted: counting::Counting(heap::Heap), what: strlit } {
+    io::print_fmt{ &io, text = @fmt("{}: {} bytes, {} blocks, peak {}\n", what, counted.bytes, counted.blocks, counted.peak) }
+}
+
+fn main { mut io: Io, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut counted = counting::new{ realloc = heap::alloc, heap = &h }
+    let a = counting::alloc{ heap = &counted, mem = slice::empty(u8){}, new = 100, align = 8 } ifnull slice::empty(u8){}
+    show{ &io, counted, what = "allocated 100" }
+    a[99] = 7
+    let b = counting::alloc{ heap = &counted, mem = a, new = 250, align = 8 } ifnull slice::empty(u8){}
+    show{ &io, counted, what = "grown to 250" }
+    io::print_fmt{ &io, text = @fmt("kept {}, and past it {}\n", b[99], b[249]) }
+    let c = counting::alloc{ heap = &counted, mem = b, new = 40, align = 8 } ifnull slice::empty(u8){}
+    show{ &io, counted, what = "shrunk to 40" }
+    let big = counting::alloc{ heap = &counted, mem = slice::empty(u8){}, new = 100, align = 4096 } ifnull slice::empty(u8){}
+    show{ &io, counted, what = "and 100 aligned to 4096" }
+    io::print_fmt{ &io, text = @fmt("aligned: {}\n", @addr(big.ptr) % 4096 == 0) }
+
+    // Taken from the heap itself: none of its business.
+    let beside = try alloc::make(u8){ realloc = heap::alloc, heap = &h, count = 5000 }
+    show{ &io, counted, what = "5000 beside it" }
+    _ = alloc::resize(u8){ realloc = heap::alloc, heap = &h, mem = beside, count = 0 }
+
+    _ = counting::alloc{ heap = &counted, mem = c, new = 0, align = 8 }
+    _ = counting::alloc{ heap = &counted, mem = big, new = 0, align = 4096 }
+    show{ &io, counted, what = "both freed" }
+    _ = counting::alloc{ heap = &counted, mem = slice::empty(u8){}, new = 0, align = 8 }
+    show{ &io, counted, what = "nothing freed" }
+
+    let mut xs = list::new(u32){ realloc = counting::alloc(heap::Heap), heap = &counted }
+    for i in 0..1000 { try list::push{ list = &xs, item = @as(u32, i) } }
+    let mut m = map::make(u32, u32){ realloc = counting::alloc(heap::Heap), heap = &counted }
+    for i in 0..1000 { try map::put{ &m, key = @as(u32, i), value = 1 } }
+    io::print_fmt{ &io, text = @fmt("a list and a map: at least 4000 bytes {}\n", counted.bytes >= 4000) }
+    list::free{ list = &xs }
+    map::free{ &m }
+    io::print_fmt{ &io, text = @fmt("freed: {} bytes, {} blocks\n", counted.bytes, counted.blocks) }
+
+    let leaked = try alloc::make(u64){ realloc = counting::alloc(heap::Heap), heap = &counted, count = 3 }
+    io::print_fmt{ &io, text = @fmt("never freed, {} long: {} bytes, {} blocks\n", leaked.len, counted.bytes, counted.blocks) }
+}
+
+//# stdout:
+//| allocated 100: 100 bytes, 1 blocks, peak 100
+//| grown to 250: 250 bytes, 1 blocks, peak 250
+//| kept 7, and past it 0
+//| shrunk to 40: 40 bytes, 1 blocks, peak 250
+//| and 100 aligned to 4096: 140 bytes, 2 blocks, peak 250
+//| aligned: true
+//| 5000 beside it: 140 bytes, 2 blocks, peak 250
+//| both freed: 0 bytes, 0 blocks, peak 250
+//| nothing freed: 0 bytes, 0 blocks, peak 250
+//| a list and a map: at least 4000 bytes true
+//| freed: 0 bytes, 0 blocks
+//| never freed, 3 long: 24 bytes, 1 blocks

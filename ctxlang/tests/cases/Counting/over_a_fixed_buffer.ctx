@@ -1,0 +1,26 @@
+// std's counting (std/counting.ctx) over other allocators: a request that the one below refuses is
+// null and counts nothing, the block as it was; and one counts what another counted already.
+
+use std::{Io, alloc, counting, fixed, io}
+
+type Inner = counting::Counting(fixed::Fixed)
+
+fn main { mut io: Io } -> ! {
+    let mut buffer: [64]u8
+    let mut f = fixed::new{ buf = buffer[..] }
+    let mut inner = counting::new{ realloc = fixed::alloc, heap = &f }
+    let mut outer = counting::new{ realloc = counting::alloc(fixed::Fixed), heap = &inner }
+    let a = try alloc::make(u8){ realloc = counting::alloc(Inner), heap = &outer, count = 40 }
+    a[39] = 9
+    let more = alloc::resize(u8){ realloc = counting::alloc(Inner), heap = &outer, mem = a, count = 65 }
+    let second = alloc::make(u8){ realloc = counting::alloc(Inner), heap = &outer, count = 1 }
+    io::print_fmt{ &io, text = @fmt("refused: {} {}, still {}\n", more is alloc::out_of_memory, second is alloc::out_of_memory, a[39]) }
+    io::print_fmt{ &io, text = @fmt("outer {} {} {}, inner {} {} {}\n", outer.bytes, outer.blocks, outer.peak, inner.bytes, inner.blocks, inner.peak) }
+    _ = alloc::resize(u8){ realloc = counting::alloc(Inner), heap = &outer, mem = a, count = 0 }
+    io::print_fmt{ &io, text = @fmt("outer {} {} {}, inner {} {} {}\n", outer.bytes, outer.blocks, outer.peak, inner.bytes, inner.blocks, inner.peak) }
+}
+
+//# stdout:
+//| refused: true true, still 9
+//| outer 40 1 40, inner 40 1 40
+//| outer 0 0 40, inner 0 0 40

@@ -1,0 +1,49 @@
+// std: counting. An allocator that counts what goes through it, over any other: for a leak check
+// around some work, or to see how much memory a part of a program takes. Only what is given one
+// pays for the counting.
+//
+//   let mut h = heap::new{ &mem }
+//   let mut counted = counting::new{ realloc = heap::alloc, heap = &h }
+//   let mut xs = list::new(u32){ realloc = counting::alloc(heap::Heap), heap = &counted }
+//   ...
+//   list::free{ list = &xs }
+//   if counted.blocks != 0 { ... }                       // a leak: counted.bytes of them
+//
+// It counts what callers ask for: a block's requested size, not what the allocator below rounds
+// it up to. It counts only what goes through it, so blocks that others take from the same heap
+// meanwhile, in other parts of the program or on other threads, don't show.
+//
+// As every allocator but the heap, it is one thread's at a time, whatever it is over: a task or a
+// thread that counts has one of its own. A block that it gave out is resized and freed through it
+// too, or its counts are wrong.
+
+namespace std {
+    namespace counting {
+        // Over the allocator `realloc` with its state `heap`, which must outlive it.
+        struct Counting(S) {
+            realloc: alloc::Fn(S),
+            heap: *mut S,
+            bytes: usize,           // live: the sizes asked for and not freed
+            blocks: usize,          // live
+            peak: usize,            // the most `bytes` has been
+        }
+
+        fn new(S) { realloc: alloc::Fn(S), mut heap: S } -> Counting(S) {
+            return Counting(S){ realloc, &heap, bytes = 0, blocks = 0, peak = 0 }
+        }
+
+        // Has type alloc::Fn(Counting(S)). `mem` must be empty or a block this gave out, at the
+        // length it was given out with. Null, with nothing counted, where the allocator below gives
+        // null.
+        fn alloc(S) { mut heap: Counting(S), mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes fresh from heap and mem {
+            if mem.len > heap.bytes { @panic("counting::alloc: a block that this didn't give out") }
+            let realloc = heap.realloc
+            let out = realloc{ heap = heap.heap, mem, new, align } ifnull { return null }
+            if mem.len == 0 and new > 0 { heap.blocks = heap.blocks + 1 }
+            if mem.len > 0 and new == 0 { heap.blocks = heap.blocks - 1 }
+            heap.bytes = heap.bytes - mem.len + new
+            heap.peak = @max(heap.peak, heap.bytes)
+            return out
+        }
+    }
+}
