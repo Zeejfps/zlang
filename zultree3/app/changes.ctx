@@ -153,7 +153,7 @@ namespace zultree3 {
                     pane.side = side
                     note_menu_path{ pane, side }
                 }
-                action | none => {}
+                action | check | check_chosen | none => {}
             }
             // The room below the rows: a click there selects nothing, and it has a menu too.
             if ui::press{ &ui, id = region, opts = ui::PressOpts{ .. } }.pressed and ui::count_selected_rows{ select = s.tree.select } > 0 { ui::clear_row_selection{ select = &s.tree.select } }

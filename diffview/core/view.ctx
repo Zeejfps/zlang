@@ -2,10 +2,11 @@
 // for. It does nothing itself: an action pressed, or the file's text wanted to open hidden lines, is
 // handed back (`DiffAsk`) for the program to do.
 //
-// Rows (rows.ctx) are laid out once for a shape, a font size and a width: each line measured, wrapped
-// ones broken, every row given its top. A frame finds the first row in view by halving and draws
-// from there to the view's end, so it costs what shows, whatever the diff's length; a line of a
-// megabyte costs the part of it in view, found from marks made when it was measured.
+// Rows (rows.ctx) are laid out once for a shape, a font size and a width, by how many characters their
+// lines have: a sum for each, no text measured. A frame finds the first row in view by halving, measures
+// the lines from there to the view's end and breaks the wrapped ones (`settle_rows`), moves what is
+// below by what a guess was wrong, and draws them. So it costs what shows, whatever the diff's length; a
+// line of a megabyte costs the part of it in view, found from marks made when it was measured.
 //
 // Looks. A gutter of line numbers and signs, on the row's own fill, then the code; side by side, two
 // halves of each. In a changed line that has a counterpart the words changed are on a stronger fill.
@@ -40,7 +41,9 @@ namespace diffview {
 
     // What a program lets its user do to a hunk or to the lines picked: `id` is the program's. `most`: the
     // widest its label is, in logical units, cut with dots there; 0 for as wide as it needs.
-    struct DiffAction { id: u32, label: []u8, icon: ?ui::Icon = null, tip: []u8 = "", danger: bool = false, most: f32 = 0.0 }
+    // `of`: which hunks and lines it is for, by what the program has said of them (DiffMarks).
+    struct DiffAction { id: u32, label: []u8, icon: ?ui::Icon = null, tip: []u8 = "", danger: bool = false, most: f32 = 0.0, of: ActionOf = ActionOf::any }
+    enum ActionOf: u8 { any, off, on }
 
     // An item of the program's own in the code's menu, under Copy and Select all: `checked` for one that
     // is on or off, `keys` the shortcut it shows, which the program works.
@@ -85,6 +88,7 @@ namespace diffview {
         breaks: list::List(u32, heap::Heap), marks: list::List(LineMark, heap::Heap),
         made: u32 = 0, shape: DiffShape = DiffShape{ .. }, doc_shape: u32 = 0, laid: LaidFor = LaidFor{ .. }, layouts: u32 = 0,
         line_h: i32 = 1, text_h: i32 = 1, header_h: i32 = 1, total: i32 = 0, widest: i32 = 0, advance: f32 = 0.0,
+        cells: u32 = 0, note_cells: u32 = 0,        // of the widest line shown, and of one with a note after it
         y: i32 = 0, view_h: i32 = 0, go_to: ?u32 = null, go_to_hunk: ?u32 = null, keep: ?KeptPlace = null,
         select: [2]ui::TextSelection = [ui::TextSelection{ .. }, ui::TextSelection{ .. }], side: u32 = 1,
     }
@@ -134,17 +138,24 @@ namespace diffview {
         return c
     }
 
+    // How the rows are to be laid out, besides their shape.
+    struct Laying { shape: DiffShape, columns: Columns, font: ui::Font, size: i32 }
+
     // Rows made and laid out if anything they come from changed. Where the view then belongs, so that
     // its first line stays where it was (null: nothing moved).
-    fn lay_out_diff { mut ui: ui::Ui, mut doc: DiffDoc, shape: DiffShape, columns: Columns, font: ui::Font, size: i32 } -> ?i32 {
+    fn lay_out_diff { mut ui: ui::Ui, mut doc: DiffDoc, laying: Laying } -> ?i32 {
+        let shape = laying.shape
+        let columns = laying.columns
+        let font = laying.font
+        let size = laying.size
         let same_rows = doc.view.made > 0 and doc.view.doc_shape == doc.shape and doc.view.shape == shape
         let width = if shape.wrap { columns.sides[0].code_w } else { 0 }
-        let want = LaidFor{ made = doc.view.made, width, font, size, row_room = ui::to_pixels{ ui, length = LINE_ROOM } }
-        if same_rows and doc.view.laid == want { return null }
-        let first = doc.view.made == 0
+        let row_room = ui::to_pixels{ ui, length = LINE_ROOM }
+        if same_rows and doc.view.layouts > 0 and doc.view.laid == (LaidFor{ made = doc.view.made, width, font, size, row_room }) { return null }
+        let first = doc.view.layouts == 0
         let place = doc.view.keep
         doc.view.keep = null
-        let top = if place == null { note_top{ doc } } else { null }
+        let top = if place == null and not first { note_top{ doc } } else { null }
         if not same_rows {
             make_rows{ &doc, shape } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
             doc.view.made = doc.view.made + 1
@@ -153,16 +164,15 @@ namespace diffview {
             // The selection's places were of the texts before.
             for &s in doc.view.select { ui::clear_selection{ select = &s } }
         }
-        if doc.view.laid.font != font or doc.view.laid.size != size or doc.view.layouts == 0 {
+        if doc.view.laid.font != font or doc.view.laid.size != size or first {
             for &l in list::items{ list = doc.lines } { l.width = -1 }
             for &l in list::items{ list = doc.file } { l.width = -1 }
             list::clear{ list = &doc.view.marks }
             doc.view.advance = find_advance{ &ui, font, size }
         }
-        measure_rows{ &ui, &doc, shape, columns, font, size } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
-        doc.view.laid = LaidFor{ made = doc.view.made, width, font, size, row_room = want.row_room }
+        guess_rows{ &ui, &doc, laying }
+        doc.view.laid = LaidFor{ made = doc.view.made, width, font, size, row_room }
         doc.view.layouts = doc.view.layouts + 1
-        if first { return null }
         if let p = place { return find_place_y{ doc, place = p } }
         let t = top ifnull { return null }
         let row = find_line_row{ doc, line = t.line } ifnull { return null }
@@ -183,16 +193,19 @@ namespace diffview {
         return ui::text::sum_text{ cache = &ui.cache, list = ui.draw, provider = ui.provider, font, size, text }
     }
 
-    struct TopLine { line: u32, offset: i32 }
+    struct TopLine { line: u32, offset: i32, row: u32 = 0 }
 
     // The first line in view as the rows were last laid out, and how far below the view's top its row
     // begins.
-    fn note_top { doc: DiffDoc } -> ?TopLine {
+    fn note_top { doc: DiffDoc } -> ?TopLine { return note_line_at{ doc, y = doc.view.y } }
+
+    // The same for the line at pixel `y` of the rows.
+    fn note_line_at { doc: DiffDoc, y: i32 } -> ?TopLine {
         let rows = list::items{ list = doc.view.rows }
-        let mut i = find_row_at{ rows, y = doc.view.y }
+        let mut i = find_row_at{ rows, y }
         while i < rows.len {
             let r = rows[i]
-            if r.kind == RowKind::line { return TopLine{ line = if r.left != NO_LINE { r.left } else { r.right }, offset = r.y - doc.view.y } }
+            if r.kind == RowKind::line { return TopLine{ line = if r.left != NO_LINE { r.left } else { r.right }, offset = r.y - y, row = @as(u32, i) } }
             i = i + 1
         }
         return null
@@ -209,40 +222,97 @@ namespace diffview {
         return lo
     }
 
-    fn measure_rows { mut ui: ui::Ui, mut doc: DiffDoc, shape: DiffShape, columns: Columns, font: ui::Font, size: i32 } -> ! {
-        doc.view.text_h = ui::measure_line{ &ui, font, size }.height
-        doc.view.line_h = doc.view.text_h + ui::to_pixels{ ui, length = LINE_ROOM }
-        doc.view.header_h = doc.view.line_h + ui::to_pixels{ ui, length = HEADER_ROOM }
-        doc.view.widest = 0
+    // The heights of what every diff has, as the theme is.
+    struct Heights { text: i32, line: i32, header: i32 }
+
+    fn get_heights { mut ui: ui::Ui, font: ui::Font, size: i32 } -> Heights {
+        let text = ui::measure_line{ &ui, font, size }.height
+        let line = text + ui::to_pixels{ ui, length = LINE_ROOM }
+        return Heights{ text, line, header = line + ui::to_pixels{ ui, length = HEADER_ROOM } }
+    }
+
+    // Every row's top, its height by how many characters its lines have.
+    fn guess_rows { mut ui: ui::Ui, mut doc: DiffDoc, laying: Laying } {
+        let heights = get_heights{ &ui, font = laying.font, size = laying.size }
+        doc.view.text_h = heights.text
+        doc.view.line_h = heights.line
+        doc.view.header_h = heights.header
         list::clear{ list = &doc.view.breaks }
+        // In a font whose characters differ a digit goes as far as most.
+        let cell = if doc.view.advance > 0.0 { doc.view.advance } else { @as(f32, ui::measure_text{ &ui, font = laying.font, size = laying.size, text = "0" }) }
+        doc.view.widest = @max(ui::text::ceil_width{ v = cell * @as(f32, doc.view.cells) }, if doc.view.note_cells > 0 { ui::add_pixels{ a = ui::text::ceil_width{ v = cell * @as(f32, doc.view.note_cells - 1) }, b = measure_note{ &ui, line_h = heights.line } } } else { 0 })
+        let room = @max(@as(f32, laying.columns.sides[0].code_w) / @max(cell, 1.0), 1.0)
+        let wraps = laying.shape.wrap and @as(f32, doc.view.cells) > room
         let mut y: i64 = 0
-        for i in 0..doc.view.rows.len {
-            let mut r = list::items{ list = doc.view.rows }[i]
+        for &r in list::items{ list = doc.view.rows } {
             r.y = ui::hold_pixels{ v = y }
             r.high = 1
-            r.breaks_n = [0, 0]
+            r.settled = false
             if r.kind == RowKind::header {
-                y = y + @as(i64, doc.view.header_h)
-            } else {
+                y = y + @as(i64, heights.header)
+                continue
+            }
+            r.breaks_n = [0, 0]
+            if wraps {
+                for side in 0..laying.columns.count {
+                    let line = get_row_line{ row = r, side }
+                    if line != NO_LINE { r.high = @max(r.high, @saturate(u32, std::math::ceilf{ x = @as(f32, get_line{ doc, line }.cells) / room })) }
+                }
+            }
+            y = y + @as(i64, r.high) * @as(i64, heights.line)
+        }
+        doc.view.total = ui::hold_pixels{ v = y }
+    }
+
+    // How far the note after a file's last line goes, with the room before it.
+    fn measure_note { mut ui: ui::Ui, line_h: i32 } -> i32 {
+        return line_h + ui::measure_text{ &ui, font = ui.theme.font, size = ui::to_font_size{ ui, size = ui.theme.font_size * 0.8 }, text = tr::diff_no_newline{ lang = ui.lang } }
+    }
+
+    // The rows from pixel `lo` to `hi` measured and broken, and those below moved by what that changes: how
+    // much lower the row at pixel `at` is for it.
+    fn settle_rows { mut ui: ui::Ui, mut doc: DiffDoc, laying: Laying, lo: i32, hi: i32, at: i32 } -> i32 {
+        let shape = laying.shape
+        let columns = laying.columns
+        let font = laying.font
+        let size = laying.size
+        let n = doc.view.rows.len
+        let mut i = find_row_at{ rows = list::items{ list = doc.view.rows }, y = lo }
+        let still = find_row_at{ rows = list::items{ list = doc.view.rows }, y = at }
+        let mut moved: i32 = 0
+        let mut above: i32 = 0
+        while i < n {
+            let mut r = list::items{ list = doc.view.rows }[i]
+            r.y = ui::add_pixels{ a = r.y, b = moved }
+            if i == still { above = moved }
+            if r.y >= hi and i >= still { break }
+            if r.kind == RowKind::line and not r.settled {
+                let was = r.high
+                r.settled = true
+                r.high = 1
+                r.breaks_n = [0, 0]
                 for side in 0..columns.count {
                     let line = get_row_line{ row = r, side }
                     if line == NO_LINE { continue }
-                    let w = try measure_code_line{ &ui, &doc, line, font, size }
+                    let w = measure_code_line{ &ui, &doc, line, font, size } iferr { break }
+                    let note = if get_line{ doc, line }.no_newline { measure_note{ &ui, line_h = doc.view.line_h } } else { 0 }
                     // The note after a file's last line is to be reached by scrolling too.
-                    let note = if get_line{ doc, line }.no_newline { doc.view.line_h + ui::measure_text{ &ui, font = ui.theme.font, size = ui::to_font_size{ ui, size = ui.theme.font_size * 0.8 }, text = tr::diff_no_newline{ lang = ui.lang } } } else { 0 }
                     doc.view.widest = @max(doc.view.widest, ui::add_pixels{ a = w, b = note })
-                    if shape.wrap and w > columns.sides[side].code_w {
-                        r.breaks[side] = @as(u32, doc.view.breaks.len)
-                        try break_code_line{ &ui, &doc, line, width = columns.sides[side].code_w, font, size }
-                        r.breaks_n[side] = @as(u32, doc.view.breaks.len) - r.breaks[side]
-                        r.high = @max(r.high, r.breaks_n[side])
-                    }
+                    if not shape.wrap or w <= columns.sides[side].code_w { continue }
+                    r.breaks[side] = @as(u32, doc.view.breaks.len)
+                    break_code_line{ &ui, &doc, line, width = columns.sides[side].code_w, font, size } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
+                    r.breaks_n[side] = @as(u32, doc.view.breaks.len) - r.breaks[side]
+                    r.high = @max(r.high, r.breaks_n[side])
                 }
-                y = y + @as(i64, r.high) * @as(i64, doc.view.line_h)
+                moved = moved + (@as(i32, r.high) - @as(i32, was)) * doc.view.line_h
             }
             list::items{ list = doc.view.rows }[i] = r
+            i = i + 1
         }
-        doc.view.total = ui::hold_pixels{ v = y }
+        if moved == 0 { return above }
+        for &r in list::items{ list = doc.view.rows }[i..] { r.y = ui::add_pixels{ a = r.y, b = moved } }
+        doc.view.total = ui::add_pixels{ a = doc.view.total, b = moved }
+        return above
     }
 
     // A line's width, and a long one's marks, the first time.
@@ -366,9 +436,10 @@ namespace diffview {
         let last = ui::get_scroll{ ui, id = view_id }
         if last == null { ui::set_animating{ &ui } }
         let seen = last ifnull ui::ScrollView{ view_w = ui.draw.width, view_h = ui.draw.height, .. }
-        let columns = make_columns{ &ui, doc, split = opts.shape.split, width = seen.view_w, font, size }
+        let laying = Laying{ shape = opts.shape, columns = make_columns{ &ui, doc, split = opts.shape.split, width = seen.view_w, font, size }, font, size }
+        let columns = laying.columns
         let mut y = if let v = ui::get_scroll_now{ ui, id = view_id } { v.y } else { 0 }
-        if let to = lay_out_diff{ &ui, &doc, shape = opts.shape, columns, font, size } { y = to }
+        if let to = lay_out_diff{ &ui, &doc, laying } { y = to }
         // The frame after shows the width the bar left.
         if seen.view_w != doc.view_w {
             doc.view_w = seen.view_w
@@ -381,97 +452,132 @@ namespace diffview {
         let focused = ui::is_focused{ ui, id = view_id }
         doc.view.view_h = seen.view_h
         doc.view.y = y
+        y = ui::add_pixels{ a = y, b = settle_rows{ &ui, &doc, laying, lo = y, hi = ui::add_pixels{ a = y, b = seen.view_h }, at = y } }
+        doc.view.y = y
         let widest = doc.view.widest + ui::to_pixels{ ui, length = 24.0 }
         let shift = if opts.shape.wrap { 0 } else { ui::text_lines::take_shift{ &ui, own = body_id, keys = view_id, widest, width = columns.sides[0].code_w } }
         let bar = not opts.shape.wrap and doc.view.rows.len > 0 and widest > columns.sides[0].code_w
         let bar_h = if bar { ui::scroll::get_thickness{ ui } } else { 0 }
-        let total = ui::add_pixels{ a = doc.view.total, b = bar_h }
         if focused { y = take_scroll_keys{ &ui, &doc, y } }
         let rows_n = doc.view.rows.len
-        if let to = doc.view.go_to {
-            doc.view.go_to = null
-            if @as(usize, to) < rows_n { y = list::items{ list = doc.view.rows }[to].y - seen.view_h / 4 }
+        // Twice: what the lines on the way there are measured to moves the place gone to.
+        let to_row = doc.view.go_to
+        let to_hunk = doc.view.go_to_hunk
+        doc.view.go_to = null
+        doc.view.go_to_hunk = null
+        for _ in 0..2 {
+            if let to = to_row { if to < rows_n { y = list::items{ list = doc.view.rows }[to].y - seen.view_h / 4 } }
+            if let hunk = to_hunk { y = find_hunk_y{ doc, hunk, y } }
+            y = @clamp(y, 0, @max(ui::add_pixels{ a = doc.view.total, b = bar_h } - seen.view_h, 0))
+            y = ui::add_pixels{ a = y, b = settle_rows{ &ui, &doc, laying, lo = @max(y - seen.view_h, 0), hi = ui::add_pixels{ a = y, b = seen.view_h * 2 }, at = y } }
         }
-        if let hunk = doc.view.go_to_hunk {
-            doc.view.go_to_hunk = null
-            y = find_hunk_y{ doc, hunk, y }
-        }
+        let total = ui::add_pixels{ a = doc.view.total, b = bar_h }
         y = @clamp(y, 0, @max(total - seen.view_h, 0))
         ui::set_scroll{ &ui, id = view_id, x = 0, y }
         doc.view.y = y
 
         let body = ui::begin_element{ &ui, id = body_id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = @max(total, 1) }, .. } }
         // A view more each way than shows, so a turn of the wheel meets rows that are there.
-        let lo = @max(y - seen.view_h, 0)
-        let hi = ui::add_pixels{ a = y, b = seen.view_h * 2 }
-        let pointed = find_pointed_row{ ui, doc, view_id, body_id }
-        paint_rows{ &ui, &doc, columns, lo, hi, font, size }
-        take_gutters{ &ui, &doc, columns, view_id, opts }
-        if let id = show_code{ &ui, &doc, columns, view_id, lo, hi, shift, font, size, menu = opts.menu } { ask = DiffAsk::menu{ id } }
-        if columns.count == 2 { ui::paint_rect{ &ui, rect = ui::Rect{ x = columns.sides[1].x, y = lo, w = ui::to_pixels{ ui, length = 1.0 }, h = @min(hi, doc.view.total) - lo }, style = ui::RectStyle{ fill = ui::get_rule_color{ theme = t }, .. } } }
-
-        // The headers in view, and the actions.
-        let rows = list::items{ list = doc.view.rows }
-        let hovered: ?u32 = if doc.picks.count > 0 { null } else { find_pointed_hunk{ rows, pointed } }
-        let mut at = find_row_at{ rows, y = lo }
-        let mut shown_in_header = false
-        while at < rows_n and rows[at].y < hi {
-            let r = rows[at]
-            if r.kind == RowKind::header {
-                let on = hovered != null and r.hunk == hovered and r.y >= y
-                if on { shown_in_header = true }
-                let asked = if r.title { show_title{ &ui, doc, r, width = seen.view_w, opts } } else { show_header{ &ui, &doc, r, width = seen.view_w, actions = if on { opts.hunk_actions } else { [] }, opts } }
-                if asked is none {} else { ask = asked }
-            }
-            at = at + 1
-        }
-        if let h = hovered {
-            if not shown_in_header and opts.hunk_actions.len > 0 {
-                let range = list::items{ list = doc.view.hunks }[h]
-                let top = @max(list::items{ list = doc.view.rows }[range.first].y, y)
-                if let action = show_actions{ &ui, name = "hunk actions", actions = opts.hunk_actions, y = top + ui::to_pixels{ ui, length = 3.0 }, width = seen.view_w } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = h } } }
-            }
-        }
-        if doc.picks.count > 0 {
-            if let first = find_first_picked{ doc, from = y } {
-                let height = ui::to_pixels{ ui, length = ACTIONS_HEIGHT }
-                let gap = ui::to_pixels{ ui, length = 3.0 }
-                let top = @clamp(list::items{ list = doc.view.rows }[first].y - height - gap, y + gap, @max(y + seen.view_h - height - gap - bar_h, y + gap))
-                if let action = show_actions{ &ui, name = "line actions", actions = opts.line_actions, y = top, width = seen.view_w } { ask = DiffAsk::action{ id = action, pick = DiffPick::lines } }
-            }
-        }
-        if bar {
-            // One bar under both sides: as long as the view, its thumb the part of the widest line
-            // that shows.
-            let w = seen.view_w
-            let part = @as(f64, w) / @as(f64, columns.sides[0].code_w)
-            let long = ui::text_lines::Long{ font, size, color = t.text, effect = ui::TextEffect{ .. }, align = ui::Align::start, lh = 1, across = true, own = body_id,
-                place = ui::LongPlace{ width = w, .. }, widest = @saturate(i32, @as(f64, widest) * part), shift = @saturate(i32, @as(f64, shift) * part) }
-            ui::text_lines::add_across_bar{ &ui, long, bottom = @as(i64, @min(y + seen.view_h, total)), bar_h }
-        }
+        let at = BodyPlace{ view_id, laying, width = seen.view_w, lo = @max(y - seen.view_h, 0), hi = ui::add_pixels{ a = y, b = seen.view_h * 2 }, top = y, bottom = ui::add_pixels{ a = y, b = seen.view_h - bar_h }, shift, over = true, held = true }
+        ask = show_diff_body{ &ui, &doc, at, opts }
+        if bar { add_side_bar{ &ui, own = body_id, laying, widest, code_w = columns.sides[0].code_w, shift, width = seen.view_w, bottom = @min(ui::add_pixels{ a = y, b = seen.view_h }, total), bar_h } }
         ui::end{ &ui, scope = body }
         ui::end{ &ui, scope = region }
         if focused and ui::is_focus_visible{ ui } { ui::add_focus_ring{ &ui, radius = 0.0 } }
 
         if focused {
             if ui::take_key{ &ui, key = ui::Key::f, mods = ui::MOD_CTRL } { open_find{ &doc } }
-            if doc.picks.count > 0 or ui::has_selection{ select = doc.view.select[0] } or ui::has_selection{ select = doc.view.select[1] } {
-                if ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } {
-                    if doc.picks.count > 0 { clear_picks{ &doc } } else { for &s in doc.view.select { ui::clear_selection{ select = &s } } }
-                    ui::set_animating{ &ui }
-                }
-            }
+            _ = take_escape{ &ui, &doc }
         }
         if doc.find.open { show_find_bar{ &ui, &doc, view_id } }
         ui::end{ &ui, scope = named }
         ui::end{ &ui, scope = frame }
         // The file's text, wanted for lines that are to be open.
-        let wants = opts.shape.whole or doc.wants_text
-        if wants and not doc.has_text and not doc.asked_text and opts.can_open and doc.facts.change != FileChange::deleted {
+        if is_text_wanted{ doc, opts } and not doc.asked_text {
             doc.asked_text = true
             if ask is none { ask = DiffAsk::text }
         }
         return ask
+    }
+
+    // Whether lines are to be open that only the file's text has, which isn't there.
+    fn is_text_wanted { doc: DiffDoc, opts: DiffOpts } -> bool {
+        return (opts.shape.whole or doc.wants_text) and not doc.has_text and opts.can_open and doc.facts.change != FileChange::deleted and doc.hunks.len > 0
+    }
+
+    // Escape drops the lines picked, else the selection.
+    fn take_escape { mut ui: ui::Ui, mut doc: DiffDoc } -> bool {
+        if doc.picks.count == 0 and not has_any_selection{ doc } { return false }
+        if not ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } { return false }
+        if doc.picks.count > 0 { clear_picks{ &doc } } else { clear_selections{ &doc } }
+        ui::set_animating{ &ui }
+        return true
+    }
+
+    fn has_any_selection { doc: DiffDoc } -> bool { return ui::has_selection{ select = doc.view.select[0] } or ui::has_selection{ select = doc.view.select[1] } }
+
+    fn clear_selections { mut doc: DiffDoc } { for &s in doc.view.select { ui::clear_selection{ select = &s } } }
+
+    // Where a diff's rows are drawn: in an element of their own whose top is the first row's, in the scroll
+    // region `view_id`, whose focus the keys go by. In the rows' pixels: those to draw are `lo` to `hi`,
+    // those that show from `top` to `bottom`; `width` is all there is across, `shift` how far the code is
+    // scrolled sideways. `over`: the pointer is on them, if it is on the region; `held`: a press on them may
+    // be going on.
+    struct BodyPlace { view_id: ui::Id, laying: Laying, width: i32, lo: i32, hi: i32, top: i32, bottom: i32, shift: i32, over: bool, held: bool }
+
+    // The rows of `doc`, laid out and settled, in the element open now: the lines, the hunks' headers and
+    // their actions, those of the lines picked, and the code's menu.
+    fn show_diff_body { mut ui: ui::Ui, mut doc: DiffDoc, at: BodyPlace, opts: DiffOpts } -> DiffAsk {
+        let t = ui.theme
+        let mut ask = DiffAsk::none
+        let laying = at.laying
+        let columns = laying.columns
+        let pointed = if at.over { find_pointed_row{ ui, doc, view_id = at.view_id } } else { null }
+        paint_rows{ &ui, &doc, columns, lo = at.lo, hi = at.hi, font = laying.font, size = laying.size }
+        if at.held { take_gutters{ &ui, &doc, columns, view_id = at.view_id, opts } }
+        if let id = show_code{ &ui, &doc, columns, view_id = at.view_id, lo = at.lo, hi = at.hi, shift = at.shift, font = laying.font, size = laying.size, menu = opts.menu } { ask = DiffAsk::menu{ id } }
+        if columns.count == 2 { ui::paint_rect{ &ui, rect = ui::Rect{ x = columns.sides[1].x, y = 0, w = ui::to_pixels{ ui, length = 1.0 }, h = doc.view.total }, style = ui::RectStyle{ fill = ui::get_rule_color{ theme = t }, .. } } }
+
+        // The headers in view, and the actions.
+        let rows = list::items{ list = doc.view.rows }
+        let hovered: ?u32 = if doc.picks.count > 0 { null } else { find_pointed_hunk{ rows, pointed } }
+        let marks = if let h = hovered { get_hunk_marks{ doc, hunk = h } } else { OnOff{ .. } }
+        let mut i = find_row_at{ rows, y = at.lo }
+        let mut shown_in_header = false
+        while i < rows.len and rows[i].y < at.hi {
+            let r = rows[i]
+            i = i + 1
+            if r.kind != RowKind::header { continue }
+            let on = hovered != null and r.hunk == hovered and r.y >= at.top
+            if on { shown_in_header = true }
+            let asked = if r.title { show_title{ &ui, doc, r, width = at.width, opts } } else { show_header{ &ui, &doc, r, width = at.width, actions = if on { opts.hunk_actions } else { [] }, marks, opts } }
+            if asked is none {} else { ask = asked }
+        }
+        if let h = hovered {
+            if not shown_in_header and opts.hunk_actions.len > 0 {
+                let range = list::items{ list = doc.view.hunks }[h]
+                let top = @max(rows[range.first].y, at.top)
+                if let action = show_actions{ &ui, name = "hunk actions", actions = opts.hunk_actions, marks, y = top + ui::to_pixels{ ui, length = 3.0 }, width = at.width } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = h } } }
+            }
+        }
+        if doc.picks.count > 0 {
+            if let first = find_first_picked{ doc, from = at.top } {
+                let height = ui::to_pixels{ ui, length = ACTIONS_HEIGHT }
+                let gap = ui::to_pixels{ ui, length = 3.0 }
+                let top = @clamp(rows[first].y - height - gap, at.top + gap, @max(at.bottom - height - gap, at.top + gap))
+                if let action = show_actions{ &ui, name = "line actions", actions = opts.line_actions, marks = get_picked_marks{ doc }, y = top, width = at.width } { ask = DiffAsk::action{ id = action, pick = DiffPick::lines } }
+            }
+        }
+        return ask
+    }
+
+    // One bar under both sides: as long as the view, its thumb the part of the widest line that shows.
+    // `bottom`: where it ends, in the element open now, whose id is `own`.
+    fn add_side_bar { mut ui: ui::Ui, own: ui::Id, laying: Laying, widest: i32, code_w: i32, shift: i32, width: i32, bottom: i32, bar_h: i32 } {
+        let part = @as(f64, width) / @as(f64, @max(code_w, 1))
+        let long = ui::text_lines::Long{ font = laying.font, size = laying.size, color = ui.theme.text, effect = ui::TextEffect{ .. }, align = ui::Align::start, lh = 1, across = true, own,
+            place = ui::LongPlace{ width, .. }, widest = @saturate(i32, @as(f64, widest) * part), shift = @saturate(i32, @as(f64, shift) * part) }
+        ui::text_lines::add_across_bar{ &ui, long, bottom = @as(i64, bottom), bar_h }
     }
 
     fn take_scroll_keys { mut ui: ui::Ui, mut doc: DiffDoc, y: i32 } -> i32 {
@@ -507,17 +613,23 @@ namespace diffview {
 
     // The row the pointer is over, or level with outside the view while something is dragged; null
     // when it is elsewhere.
-    fn find_pointed_row { ui: ui::Ui, doc: DiffDoc, view_id: ui::Id, body_id: ui::Id } -> ?u32 {
+    fn find_pointed_row { ui: ui::Ui, doc: DiffDoc, view_id: ui::Id } -> ?u32 {
         if doc.view.rows.len == 0 or not ui::is_pointer_over{ ui, id = view_id } { return null }
-        return get_level_row{ ui, doc, view_id }
+        let y = get_level_y{ ui, doc, view_id } ifnull { return null }
+        if y < 0 or y >= doc.view.total { return null }
+        return @as(u32, find_row_at{ rows = list::items{ list = doc.view.rows }, y })
     }
 
-    // The row level with the pointer.
-    fn get_level_row { ui: ui::Ui, doc: DiffDoc, view_id: ui::Id } -> ?u32 {
+    // How far down the rows the pointer is, level with it at the view's edge while it is outside.
+    fn get_level_y { ui: ui::Ui, doc: DiffDoc, view_id: ui::Id } -> ?i32 {
         let r = ui::get_rect{ ui, id = view_id } ifnull { return null }
-        let into = @clamp(ui::sub_pixels{ a = ui::get_pointer{ ui }.y, b = r.y }, 0, @max(doc.view.view_h - 1, 0))
-        let y = ui::add_pixels{ a = into, b = doc.view.y }
-        if y >= doc.view.total { return null }
+        return ui::add_pixels{ a = @clamp(ui::sub_pixels{ a = ui::get_pointer{ ui }.y, b = r.y }, 0, @max(doc.view.view_h - 1, 0)), b = doc.view.y }
+    }
+
+    // The row level with the pointer, or the one nearest to it.
+    fn get_level_row { ui: ui::Ui, doc: DiffDoc, view_id: ui::Id } -> ?u32 {
+        let y = get_level_y{ ui, doc, view_id } ifnull { return null }
+        if doc.view.rows.len == 0 { return null }
         return @as(u32, find_row_at{ rows = list::items{ list = doc.view.rows }, y })
     }
 
@@ -870,7 +982,7 @@ namespace diffview {
 
     // A hunk's header: what opens the lines hidden there, git's numbers and words, how many lines are
     // hidden, and, at its right end, `actions`.
-    fn show_header { mut ui: ui::Ui, mut doc: DiffDoc, r: ViewRow, width: i32, actions: []DiffAction, opts: DiffOpts } -> DiffAsk {
+    fn show_header { mut ui: ui::Ui, mut doc: DiffDoc, r: ViewRow, width: i32, actions: []DiffAction, marks: OnOff, opts: DiffOpts } -> DiffAsk {
         let t = ui.theme
         let lang = ui.lang
         let mut ask = DiffAsk::none
@@ -907,7 +1019,7 @@ namespace diffview {
             ui::add_text{ &ui, text = count, style = ui::TextStyle{ size = small, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         }
         ui::end{ &ui, scope = words }
-        if let action = add_actions{ &ui, actions } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = r.hunk } } }
+        if let action = add_actions{ &ui, actions, marks } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = r.hunk } } }
         ui::end{ &ui, scope = el }
         ui::end{ &ui, scope }
         return ask
@@ -931,7 +1043,7 @@ namespace diffview {
         ui::add_icon{ &ui, icon = if done { ui::lucide::check } else { ui::lucide::triangle_alert }, size = t.font_size, color = if done { t.success } else { t.warning } }
         ui::add_text{ &ui, text = title.text, style = ui::TextStyle{ size = t.font_size * 0.85, color = if done { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         ui::add_spacer{ &ui }
-        if let action = add_actions{ &ui, actions = match title.state { open => opts.open_actions, done => opts.done_actions, stuck => [] } } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = r.hunk } } }
+        if let action = add_actions{ &ui, actions = match title.state { open => opts.open_actions, done => opts.done_actions, stuck => [] }, marks = OnOff{ .. } } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = r.hunk } } }
         ui::end{ &ui, scope = el }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "title", value = @as(f32, r.hunk), flags = if done { ui::NODE_CHECKED } else { 0 }, text = title.text }
         ui::end{ &ui, scope }
@@ -959,26 +1071,36 @@ namespace diffview {
     }
 
     // The actions in a row of their own over the code, at `y`, against the view's right edge.
-    fn show_actions { mut ui: ui::Ui, name: []u8, actions: []DiffAction, y: i32, width: i32 } -> ?u32 {
+    fn show_actions { mut ui: ui::Ui, name: []u8, actions: []DiffAction, marks: OnOff, y: i32, width: i32 } -> ?u32 {
         let t = ui.theme
+        if not has_actions{ actions, marks } { return null }
         let scope = ui::push_id{ &ui, name }
         // As wide as the view, so what is in it can stand at its right end; only the buttons' own
         // plate takes the pointer.
         let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ pixels = ui::Rect{ x = 0, y, w = width, h = ui::to_pixels{ ui, length = ACTIONS_HEIGHT } }, padding = ui::Insets{ right = 8.0, .. }, .. } }
         ui::add_spacer{ &ui }
         let plate = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "plate" }, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, fill = t.surface, radius = ui::round{ radius = t.radius }, .. } }
-        let action = add_actions{ &ui, actions }
+        let action = add_actions{ &ui, actions, marks }
         ui::end{ &ui, scope = plate }
         ui::end{ &ui, scope = line }
         ui::end{ &ui, scope }
         return action
     }
 
-    fn add_actions { mut ui: ui::Ui, actions: []DiffAction } -> ?u32 {
+    fn is_action_for { action: DiffAction, marks: OnOff } -> bool { return match action.of { any => true, on => marks.on, off => marks.off } }
+
+    fn has_actions { actions: []DiffAction, marks: OnOff } -> bool {
+        for a in actions { if is_action_for{ action = a, marks } { return true } }
+        return false
+    }
+
+    // Those that are for what `marks` says is there.
+    fn add_actions { mut ui: ui::Ui, actions: []DiffAction, marks: OnOff } -> ?u32 {
         let t = ui.theme
         let mut action: ?u32 = null
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ gap = 4.0, align_y = ui::Align::center, .. }, .. } }
         for a in actions {
+            if not is_action_for{ action = a, marks } { continue }
             let id = ui::make_id{ ui, name = a.label }
             let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
             let ink = if a.danger { t.danger } else { t.text }
@@ -998,55 +1120,71 @@ namespace diffview {
 
     // ---- the find bar
 
-    // The bar at the view's top right: a field, which place of how many is shown, previous, next,
-    // close. Typing goes to the first place at or below the view's top.
-    fn show_find_bar { mut ui: ui::Ui, mut doc: DiffDoc, view_id: ui::Id } {
+    // What the find bar says: which place is shown (null: none), of how many, and whether there may be
+    // more that weren't looked for yet.
+    struct FindSays { now: ?i64, count: i64, more: bool = false }
+
+    // What was asked of it: the places after (1) or before (-1), or that it goes.
+    struct FindAsk { step: i32 = 0, close: bool = false }
+
+    // The bar at the top right of the element open now: a field, which place of how many is shown,
+    // previous, next, close.
+    fn add_find_bar { mut ui: ui::Ui, text: []mut u8, mut len: usize, mut take_focus: bool, says: FindSays } -> FindAsk {
         let t = ui.theme
         let lang = ui.lang
-        let changed = refresh_find{ &doc }
-        let top_row = @as(u32, find_row_at{ rows = list::items{ list = doc.view.rows }, y = doc.view.y })
-        let mut step: i32 = 0
-        if changed and doc.find.len > 0 { step_find{ &doc, step = 0, from = top_row } }
+        let mut ask = FindAsk{ .. }
         let scope = ui::push_id{ &ui, name = "find" }
         let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ .. }, width = ui::take{ part = 1.0 }, padding = ui::Insets{ top = 6.0, right = 20.0, .. }, .. } }
         ui::add_spacer{ &ui }
         let bar = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "bar" }, axis = ui::Axis::row, box = ui::Box{ padding = ui::inset{ by = 4.0 }, gap = 4.0, align_y = ui::Align::center, fill = t.surface,
             border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
         let field_id = ui::make_id{ ui, name = "text" }
-        if doc.find.take_focus {
-            doc.find.take_focus = false
+        if take_focus {
+            take_focus = false
             ui::set_focus{ &ui, id = field_id }
         }
-        let typing = ui::is_focused{ ui, id = field_id }
-        let mut close = false
-        if typing {
-            if ui::take_key{ &ui, key = ui::Key::enter, mods = ui::MOD_SHIFT } { step = -1 }
-            if ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } { close = true }
+        if ui::is_focused{ ui, id = field_id } {
+            if ui::take_key{ &ui, key = ui::Key::enter, mods = ui::MOD_SHIFT } { ask.step = -1 }
+            if ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } { ask.close = true }
         }
-        let mut text = ui::TextBuf{ bytes = doc.find.text[..], len = doc.find.len }
-        if ui::add_text_field{ &ui, label = "text", &text, rules = ui::TextRules{ hint = tr::find_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 180.0 }, .. }, .. } } { step = 1 }
-        if text.len != doc.find.len { ui::set_animating{ &ui } }
-        doc.find.len = text.len
+        let mut buf = ui::TextBuf{ bytes = text, len }
+        if ui::add_text_field{ &ui, label = "text", text = &buf, rules = ui::TextRules{ hint = tr::find_hint{ lang }, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 180.0 }, .. }, .. } } { ask.step = 1 }
+        if buf.len != len { ui::set_animating{ &ui } }
+        len = buf.len
         // As wide whatever it says, so the buttons stay where they are.
-        if doc.find.len == 0 {
+        if len == 0 {
             ui::write_fmt{ &ui, text = @fmt("") }
-        } else if doc.find.now == null {
-            ui::write_fmt{ &ui, text = @fmt("{}", tr::find_none{ lang }) }
+        } else if says.count == 0 {
+            ui::write_fmt{ &ui, text = @fmt("{}", if says.more { tr::find_looking{ lang } } else { tr::find_none{ lang } }) }
+        } else if says.more {
+            ui::write_fmt{ &ui, text = tr::find_count_so_far{ lang, now = (says.now ifnull -1) + 1, count = says.count, _ } }
         } else {
-            let now = (doc.find.now ifnull 0) + 1
-            ui::write_fmt{ &ui, text = tr::find_count{ lang, now, count = @as(i64, doc.find.found.len), _ } }
+            ui::write_fmt{ &ui, text = tr::find_count{ lang, now = (says.now ifnull -1) + 1, count = says.count, _ } }
         }
         let count = ui::take_text{ &ui }
         ui::add_text{ &ui, text = count, style = ui::TextStyle{ size = t.font_size * 0.85, color = t.text_muted, align = ui::Align::center, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::fix{ size = 90.0 }, .. } }
-        if add_small_button{ &ui, name = "previous", icon = ui::lucide::chevron_up, tip = tr::find_previous_tip{ lang } } { step = -1 }
-        if add_small_button{ &ui, name = "next", icon = ui::lucide::chevron_down, tip = tr::find_next_tip{ lang } } { step = 1 }
-        if add_small_button{ &ui, name = "close", icon = ui::lucide::x, tip = tr::find_close_tip{ lang } } { close = true }
+        if add_small_button{ &ui, name = "previous", icon = ui::lucide::chevron_up, tip = tr::find_previous_tip{ lang } } { ask.step = -1 }
+        if add_small_button{ &ui, name = "next", icon = ui::lucide::chevron_down, tip = tr::find_next_tip{ lang } } { ask.step = 1 }
+        if add_small_button{ &ui, name = "close", icon = ui::lucide::x, tip = tr::find_close_tip{ lang } } { ask.close = true }
         ui::end{ &ui, scope = bar }
         ui::end{ &ui, scope = line }
         ui::end{ &ui, scope }
-        if step != 0 { step_find{ &doc, step, from = top_row } }
-        if step != 0 or changed { if let now = doc.find.now { show_match{ &ui, &doc, found = list::items{ list = doc.find.found }[now] } } }
-        if close {
+        return ask
+    }
+
+    // Finding in the one diff. Typing goes to the first place at or below the view's top.
+    fn show_find_bar { mut ui: ui::Ui, mut doc: DiffDoc, view_id: ui::Id } {
+        let changed = refresh_find{ &doc, most = FIND_STEP }
+        let more = not is_found{ doc }
+        if more { ui::set_animating{ &ui } }
+        let top_row = @as(u32, find_row_at{ rows = list::items{ list = doc.view.rows }, y = doc.view.y })
+        let before = doc.find.now
+        if changed and doc.find.len > 0 and before == null and (not more or find_match_from{ doc, row = top_row } != null) { step_find{ &doc, step = 0, from = top_row } }
+        let says = FindSays{ now = if let now = doc.find.now { @as(i64, now) } else { null }, count = @as(i64, doc.find.found.len), more }
+        let ask = add_find_bar{ &ui, text = doc.find.text[..], len = &doc.find.len, take_focus = &doc.find.take_focus, says }
+        if ask.step != 0 { step_find{ &doc, step = ask.step, from = top_row } }
+        if ask.step != 0 or before != doc.find.now { if let now = doc.find.now { show_match{ &ui, &doc, found = list::items{ list = doc.find.found }[now] } } }
+        if ask.close {
             close_find{ &doc }
             ui::set_focus{ &ui, id = view_id }
             ui::set_animating{ &ui }

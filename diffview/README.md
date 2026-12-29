@@ -1,24 +1,34 @@
 # diffview
 
-A diff and a list of changed files, for a program on `ui/`. Namespace `diffview`. It draws what it is given: no git, no files.
+A diff, a list of changed files, and all files of a change under each other, for a program on `ui/`. Namespace `diffview`. It draws what it is given: no git, no files.
 
 ## Files
 
 - `core/`: the package. `diff.ctx` reads a unified diff; `view.ctx` shows it, in one column or side by side; `patch.ctx`
   writes the patch of the lines picked; `change_tree.ctx` and `files_view.ctx` are the list of files; `refresh.ctx` keeps
-  places and picks when a diff changes.
+  places and picks when a diff changes; `stack.ctx` is all files of a change in one scroll, each a header over its diff.
 - `core/strings/en.ftl`: its words (Fluent). `core/strings.ctx` is made from them and checked in. After an edit:
 
   ```
   kotor/tools/ctxc run l10n/tools/strings -- diffview/core/strings diffview/core/strings.ctx diffview::tr
   ```
 
-- `sample/`: both in a window of their own; how to run it is at the top of its `main.ctx`.
+- `sample/`: all of it in a window of its own, with a made-up change; how to run it is at the top of its `main.ctx`.
 
 ## In a program
 
 `build.ctx` adds `diffview/core`, and what it is over: `ui/core`, `ui/widgets`, `ui/code`, `l10n/runtime`, `syntax/core`.
 It writes nothing on disk and has no name to be given.
+
+The files of a change (`stack.ctx`, whose top has the loop):
+
+- The view asks for what it is short of: after a frame `list_wanted` has the files whose diffs are wanted, the nearest
+  first. `put_file_diff` gives one, `put_file_other` a height for a file that isn't lines, which the program draws.
+- It starts no tasks. A diff is read and made ready away from the window's thread: `make_diff_doc`, `read_diff_text` or
+  `set_diff_hunks`, `set_new_text` where the file's text was asked for, then `prepare_diff`, all on a DiffDoc that the task
+  hands over whole.
+- Give the files in the order of the tree beside it, if there is one.
+- `set_diff_marks` says which hunks and lines are on (staged); actions go by it (`DiffAction.of`).
 
 ## Tests
 

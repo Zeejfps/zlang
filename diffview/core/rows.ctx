@@ -26,9 +26,10 @@ namespace diffview {
     // (`title`), where they have one. `texts`: where
     // its lines start in each side's text. Once measured: its top in pixels, how many lines of text
     // high it is, and the breaks of each side's line (places in DiffView.breaks, `breaks_n` of them).
+    // `settled`: its lines are measured, and its height so is true and no guess (view.ctx).
     struct ViewRow {
         kind: RowKind = RowKind::line, left: u32 = NO_LINE, right: u32 = NO_LINE, hunk: u32 = NO_LINE, gap: u32 = 0, title: bool = false,
-        texts: [2]u32 = [0, 0], y: i32 = 0, high: u32 = 1, breaks: [2]u32 = [0, 0], breaks_n: [2]u32 = [0, 0],
+        texts: [2]u32 = [0, 0], y: i32 = 0, high: u32 = 1, breaks: [2]u32 = [0, 0], breaks_n: [2]u32 = [0, 0], settled: bool = false,
     }
 
     // How a diff is laid out: side by side, long lines wrapped, every hidden line shown, and hunks with
@@ -47,6 +48,8 @@ namespace diffview {
         list::clear{ list = &doc.view.plain[0] }
         list::clear{ list = &doc.view.plain[1] }
         doc.view.started = [false, false]
+        doc.view.cells = 0
+        doc.view.note_cells = 0
         doc.picks.anchor = null
         let hunk_count = doc.hunks.len
         for g in 0..hunk_count + 1 {
@@ -133,6 +136,9 @@ namespace diffview {
                 r.texts[side] = r.texts[side] + 1
             }
             doc.view.started[side] = true
+            let l = get_line{ doc, line }
+            doc.view.cells = @max(doc.view.cells, l.cells)
+            if l.no_newline { doc.view.note_cells = @max(doc.view.note_cells, l.cells + 1) }
             try push_bytes{ list = &doc.view.plain[side], bytes = get_line_text{ doc, line } }
         }
         try list::push{ list = &doc.view.rows, item = r }
@@ -165,6 +171,25 @@ namespace diffview {
             i = i + @as(i64, step)
         }
         return null
+    }
+
+    // ---- what is on (DiffMarks)
+
+    // Whether some of hunk `hunk` is on, and some off: both where nothing was said of it.
+    struct OnOff { on: bool = true, off: bool = true }
+
+    fn get_hunk_marks { doc: DiffDoc, hunk: u32 } -> OnOff {
+        if hunk >= doc.marks.hunks.len { return OnOff{ .. } }
+        return match list::items{ list = doc.marks.hunks }[hunk] { on => OnOff{ on = true, off = false }, off => OnOff{ on = false, off = true }, none | part => OnOff{ .. } }
+    }
+
+    // The same of the lines picked.
+    fn get_picked_marks { doc: DiffDoc } -> OnOff {
+        if doc.marks.lines.len != doc.lines.len { return OnOff{ .. } }
+        let marks = list::items{ list = doc.marks.lines }
+        let mut out = OnOff{ on = false, off = false }
+        for p at i in list::items{ list = doc.picks.picked } { if p { if marks[i] { out.on = true } else { out.off = true } } }
+        return out
     }
 
     // ---- lines picked

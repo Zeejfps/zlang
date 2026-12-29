@@ -1,0 +1,671 @@
+// Parts of a file staged, unstaged and discarded (part.ctx).
+//
+//  - Without git, thousands of made-up files: HEAD's, the disk's, and an index that has a random part of the
+//    changes, or something of its own; few different lines, so that many are alike. What is said to be
+//    staged gives the index's file again; after a move the index has exactly the lines it had and those
+//    picked, and nothing else moved; all hunks staged one by one, in any order, come to the disk's file, and
+//    unstaged to HEAD's.
+//  - With git as the judge: hunks moved one after another against `git apply --cached` of git's own patch of
+//    the same hunks on HEAD's file, against `git add -p`, and at the end `git add` and `git reset`.
+//  - What a part is of: new, deleted, renamed and promised files, line endings, a file taken out of the index;
+//    what has changed since is refused, and nothing is done.
+//
+// More rounds, and others, for each number (a minute is some 20): `kotor/tools/ctxc test git a_part -- 20`.
+
+use std::{Fs, Mem, Proc, Test, fs, heap, list, test}
+
+namespace git_part_tests {
+    const HUNK: u32 = 3
+
+    fn roll { mut seed: u64, below: u32 } -> u32 {
+        seed = seed ^ (seed <<% 13)
+        seed = seed ^ (seed >> 7)
+        seed = seed ^ (seed <<% 17)
+        return @as(u32, (seed >> 11) % @as(u64, below))
+    }
+
+    // One of `kinds` lines.
+    fn push_line { mut into: git::Text, mut seed: u64, kinds: u32 } -> ! {
+        let n = roll{ &seed, below = kinds }
+        if n == 0 { _ = try git::add_text{ text = &into, bytes = "\n" } } else if n == 1 { _ = try git::add_text{ text = &into, bytes = "}\n" } } else { try git::push_fmt{ &into, text = @fmt("line {}\n", n) } }
+    }
+
+    // `text` with some of its lines changed, taken out, and others put in, so many in a hundred; with
+    // its last line feed or without.
+    fn change_text { heap: *mut heap::Heap, text: []u8, mut seed: u64, kinds: u32, share: u32 } -> !git::Text {
+        let mut out = git::make_text{ heap }
+        let mut at: usize = 0
+        while at < text.len {
+            let line = git::next_text{ text, &at }
+            let what = roll{ &seed, below = 100 }
+            if what >= share {
+                _ = try git::add_text{ text = &out, bytes = line }
+                _ = try git::add_text{ text = &out, bytes = "\n" }
+                if roll{ &seed, below = 100 } < share / 3 { try push_line{ into = &out, &seed, kinds } }
+            } else if what % 3 != 0 {
+                for _ in 0..1 + roll{ &seed, below = 3 } { try push_line{ into = &out, &seed, kinds } }
+            }
+        }
+        if out.len > 1 and roll{ &seed, below = 5 } == 0 and list::items{ list = out }[out.len - 2] != '\n' { out.len = out.len - 1 }
+        return out
+    }
+
+    fn make_text { heap: *mut heap::Heap, mut seed: u64, kinds: u32, lines: u32 } -> !git::Text {
+        let mut out = git::make_text{ heap }
+        for _ in 0..roll{ &seed, below = lines + 1 } { try push_line{ into = &out, &seed, kinds } }
+        if out.len > 1 and roll{ &seed, below = 5 } == 0 and list::items{ list = out }[out.len - 2] != '\n' { out.len = out.len - 1 }
+        return out
+    }
+
+    // The diff of two texts, as git writes one: made by comparing them, three lines around a change.
+    fn compare_texts { heap: *mut heap::Heap, old: []u8, new: []u8 } -> !git::Diff {
+        let mut a = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &a }
+        let mut b = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &b }
+        let mut at: usize = 0
+        while at < old.len { try list::push{ list = &a, item = git::next_text{ text = old, &at } } }
+        at = 0
+        while at < new.len { try list::push{ list = &b, item = git::next_text{ text = new, &at } } }
+        let x = list::items{ list = a }
+        let y = list::items{ list = b }
+        let n = x.len
+        let m = y.len
+        // The last lines are the same only if both have their line feed, or neither.
+        let bare_x = not git::ends_line{ text = old }
+        let bare_y = not git::ends_line{ text = new }
+        let w = m + 1
+        let table = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = (n + 1) * w }
+        defer _ = std::alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = table, count = 0 } iferr {}
+        for i_back in 0..n {
+            let i = n - 1 - i_back
+            for j_back in 0..m {
+                let j = m - 1 - j_back
+                table[i * w + j] = if x[i] == y[j] and (bare_x and i + 1 == n) == (bare_y and j + 1 == m) { table[(i + 1) * w + j + 1] + 1 } else { @max(table[(i + 1) * w + j], table[i * w + j + 1]) }
+            }
+        }
+        // All lines, then cut into hunks.
+        let mut d = git::make_diff{ heap }
+        let mut all = list::new(git::DiffLine){ realloc = heap::alloc, heap }
+        defer list::free{ list = &all }
+        let mut i: usize = 0
+        let mut j: usize = 0
+        while i < n or j < m {
+            let same = i < n and j < m and x[i] == y[j] and (bare_x and i + 1 == n) == (bare_y and j + 1 == m)
+            let mut l = git::DiffLine{ kind = git::LineKind::context, old = @as(u32, i) + 1, new = @as(u32, j) + 1, text = git::Span{ at = 0, len = 0 }, no_newline = false }
+            if same {
+                l.text = try git::add_text{ text = &d.text, bytes = x[i] }
+                l.no_newline = bare_x and i + 1 == n
+                i = i + 1
+                j = j + 1
+            } else if i < n and (j == m or table[(i + 1) * w + j] >= table[i * w + j + 1]) {
+                l.kind = git::LineKind::removed
+                l.new = 0
+                l.text = try git::add_text{ text = &d.text, bytes = x[i] }
+                l.no_newline = bare_x and i + 1 == n
+                i = i + 1
+            } else {
+                l.kind = git::LineKind::added
+                l.old = 0
+                l.text = try git::add_text{ text = &d.text, bytes = y[j] }
+                l.no_newline = bare_y and j + 1 == m
+                j = j + 1
+            }
+            try list::push{ list = &all, item = l }
+        }
+        let lines = list::items{ list = all }
+        let mut from: usize = 0
+        while true {
+            while from < lines.len and lines[from].kind == git::LineKind::context { from = from + 1 }
+            if from == lines.len { break }
+            let first = from - @min(from, 3)
+            let mut last = from
+            let mut k = from
+            while k < lines.len and k <= last + 6 {
+                if lines[k].kind != git::LineKind::context { last = k }
+                k = k + 1
+            }
+            let end = @min(last + 4, lines.len)
+            let mut h = git::Hunk{ old_start = 0, old_count = 0, new_start = 0, new_count = 0, title = git::Span{ at = 0, len = 0 }, first = d.lines.len, count = end - first }
+            for l in lines[..first] {
+                if l.old > 0 { h.old_start = h.old_start + 1 }
+                if l.new > 0 { h.new_start = h.new_start + 1 }
+            }
+            for l in lines[first..end] {
+                if l.old > 0 { h.old_count = h.old_count + 1 }
+                if l.new > 0 { h.new_count = h.new_count + 1 }
+                try list::push{ list = &d.lines, item = l }
+            }
+            if h.old_count > 0 { h.old_start = h.old_start + 1 }
+            if h.new_count > 0 { h.new_start = h.new_start + 1 }
+            try list::push{ list = &d.hunks, item = h }
+            from = end
+        }
+        return d
+    }
+
+    // HEAD's file with the changes `on` made to it, a bool a line of the diff: what the index has with just
+    // those staged. By nothing of part.ctx.
+    fn apply_lines { heap: *mut heap::Heap, head: []u8, disk: []u8, diff: git::Diff, on: []bool } -> !git::Text {
+        let mut out = git::make_text{ heap }
+        let mut at: usize = 0
+        let mut line: u32 = 1
+        let mut bare = false
+        for h in list::items{ list = diff.hunks } {
+            let start = if h.old_count == 0 { h.old_start + 1 } else { h.old_start }
+            while line < start {
+                _ = try git::add_text{ text = &out, bytes = git::next_text{ text = head, &at } }
+                _ = try git::add_text{ text = &out, bytes = "\n" }
+                line = line + 1
+            }
+            for i in h.first..h.first + h.count {
+                let l = list::items{ list = diff.lines }[i]
+                if l.kind != git::LineKind::added {
+                    _ = git::next_text{ text = head, &at }
+                    line = line + 1
+                }
+                if (l.kind == git::LineKind::added and not on[i]) or (l.kind == git::LineKind::removed and on[i]) { continue }
+                _ = try git::add_text{ text = &out, bytes = git::view{ text = diff.text, span = l.text } }
+                _ = try git::add_text{ text = &out, bytes = "\n" }
+                bare = l.no_newline
+            }
+        }
+        while at < head.len {
+            _ = try git::add_text{ text = &out, bytes = git::next_text{ text = head, &at } }
+            _ = try git::add_text{ text = &out, bytes = "\n" }
+            bare = at >= head.len and not git::ends_line{ text = head }
+        }
+        if bare { out.len = out.len - 1 }
+        return out
+    }
+
+    fn write_version { heap: *mut heap::Heap, w: git::Weave, had: []bool, to: u8, from: u8 } -> !git::Text {
+        // What the patch makes: its lines but those taken out.
+        let mut patch = git::make_text{ heap }
+        defer list::free{ list = &patch }
+        try git::write_part{ into = &patch, w, had, to, from, path = "f", made = 0, deleted = 0 }
+        let mut out = git::make_text{ heap }
+        let text: []u8 = list::items{ list = patch }
+        let mut at = (git::find_text{ text, part = " @@\n" } ifnull 0) + 4
+        let mut kept = false
+        while at < text.len {
+            let line = git::next_text{ text, &at }
+            if line[0] == '\\' {
+                if kept { out.len = out.len - 1 }
+                continue
+            }
+            kept = line[0] != '-'
+            if not kept { continue }
+            _ = try git::add_text{ text = &out, bytes = line[1..] }
+            _ = try git::add_text{ text = &out, bytes = "\n" }
+        }
+        return out
+    }
+
+    // `index` after the lines `picked` are moved to `to` from `from`.
+    fn move_text { heap: *mut heap::Heap, head: []u8, index: []u8, diff: git::Diff, picked: []bool, to: u8, from: u8 } -> !git::Text {
+        let mut w = (try git::weave_diff{ heap, head, diff }) ifnull { return git::bad_output{ step = "weave" } }
+        defer list::free{ list = &w.lines }
+        try git::mark_index{ &w, index }
+        let mut had = try git::list_had{ w, of = to }
+        defer list::free{ list = &had }
+        _ = try git::move_lines{ &w, picked, to, from, hunks_whole = to != git::DISK_HAS }
+        return try write_version{ heap, w, had = list::items{ list = had }, to, from }
+    }
+
+    fn mark_text { heap: *mut heap::Heap, head: []u8, index: []u8, diff: git::Diff, mut marks: git::Marks } -> ! {
+        let mut w = (try git::weave_diff{ heap, head, diff }) ifnull { return git::bad_output{ step = "weave" } }
+        defer list::free{ list = &w.lines }
+        try git::mark_index{ &w, index }
+        try git::fill_marks{ w, count = diff.lines.len, &marks }
+    }
+
+    fn pick_some { mut picked: list::List(bool, heap::Heap), diff: git::Diff, mut seed: u64, share: u32 } -> ! {
+        list::clear{ list = &picked }
+        for l in list::items{ list = diff.lines } { try list::push{ list = &picked, item = l.kind != git::LineKind::context and roll{ &seed, below = 100 } < share } }
+    }
+
+    fn pick_hunk { mut picked: list::List(bool, heap::Heap), diff: git::Diff, hunk: usize } -> ! {
+        list::clear{ list = &picked }
+        let h = list::items{ list = diff.hunks }[hunk]
+        for i in 0..diff.lines.len { try list::push{ list = &picked, item = i >= h.first and i < h.first + h.count } }
+    }
+
+    fn is_text { text: git::Text, other: []u8 } -> bool {
+        let own: []u8 = list::items{ list = text }
+        return own == other
+    }
+
+    #test
+    fn a_part_is_exact_whatever_is_staged { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut seed: u64 = 88172645463325252
+        let mut picked = list::new(bool){ realloc = heap::alloc, heap = &h }
+        let mut on = list::new(bool){ realloc = heap::alloc, heap = &h }
+        let mut marks = git::make_marks{ heap = &h }
+        let mut own_ones: u32 = 0
+        for round in 0..1500 {
+            let kinds = 3 + roll{ &seed, below = 12 }
+            let mut head = try make_text{ heap = &h, &seed, kinds, lines = 40 }
+            let mut disk = try change_text{ heap = &h, text = list::items{ list = head }, &seed, kinds, share = 5 + roll{ &seed, below = 50 } }
+            let mut diff = try compare_texts{ heap = &h, old = list::items{ list = head }, new = list::items{ list = disk } }
+            defer {
+                list::free{ list = &head }
+                list::free{ list = &disk }
+                git::free_diff{ &diff }
+            }
+            let a = list::items{ list = head }
+            let d = list::items{ list = disk }
+            if diff.lines.len == 0 { continue }
+            // The judge judges itself: all changes made are the disk's file.
+            try pick_some{ picked = &on, diff, &seed, share = 100 }
+            let mut whole = try apply_lines{ heap = &h, head = a, disk = d, diff, on = list::items{ list = on } }
+            @require(&t, is_text{ text = whole, other = d })
+            list::free{ list = &whole }
+
+            // Some of the changes staged, then more, or fewer.
+            try pick_some{ picked = &on, diff, &seed, share = [0, 30, 60, 100][roll{ &seed, below = 4 }] }
+            let mut index = try apply_lines{ heap = &h, head = a, disk = d, diff, on = list::items{ list = on } }
+            for turn in 0..4 {
+                try mark_text{ heap = &h, head = a, index = list::items{ list = index }, diff, &marks }
+                // Which of two like lines is staged can't be told from the file: what is said is one of the
+                // ways it can be, and gives the same file.
+                let mut again = try apply_lines{ heap = &h, head = a, disk = d, diff, on = list::items{ list = marks.lines } }
+                @require(&t, is_text{ text = again, other = list::items{ list = index } } and not marks.beside)
+                list::free{ list = &again }
+                try pick_some{ &picked, diff, &seed, share = 40 }
+                let stages = turn % 2 == 0
+                let mut next = try move_text{ heap = &h, head = a, index = list::items{ list = index }, diff, picked = list::items{ list = picked }, to = git::INDEX_HAS, from = if stages { git::DISK_HAS } else { git::HEAD_HAS } }
+                for p at i in list::items{ list = picked } { if p { list::items{ list = marks.lines }[i] = stages } }
+                let mut right = try apply_lines{ heap = &h, head = a, disk = d, diff, on = list::items{ list = marks.lines } }
+                @require(&t, is_text{ text = next, other = list::items{ list = right } })
+                list::free{ list = &right }
+                // What is on disk goes back to the index's where it is picked.
+                let mut left = try move_text{ heap = &h, head = a, index = list::items{ list = index }, diff, picked = list::items{ list = picked }, to = git::DISK_HAS, from = git::INDEX_HAS }
+                try mark_text{ heap = &h, head = a, index = list::items{ list = index }, diff, &marks }
+                for p at i in list::items{ list = picked } { if not p { list::items{ list = marks.lines }[i] = true } }
+                let mut kept = try apply_lines{ heap = &h, head = a, disk = d, diff, on = list::items{ list = marks.lines } }
+                @require(&t, is_text{ text = left, other = list::items{ list = kept } })
+                list::free{ list = &kept }
+                list::free{ list = &left }
+                list::free{ list = &index }
+                index = next
+            }
+            list::free{ list = &index }
+
+            // An index with something of its own: staged, and changed again since.
+            index = try change_text{ heap = &h, text = if round % 2 == 0 { a } else { d }, &seed, kinds = kinds + 4, share = 25 }
+            try mark_text{ heap = &h, head = a, index = list::items{ list = index }, diff, &marks }
+            let beside = marks.beside
+            if beside { own_ones = own_ones + 1 }
+            for stages in [true, false] {
+                let mut now = git::make_text{ heap = &h }
+                _ = try git::add_text{ text = &now, bytes = list::items{ list = index } }
+                // Hunk by hunk, the last first or the first first.
+                for k in 0..diff.hunks.len {
+                    let hunk = if round % 3 == 0 { k } else { diff.hunks.len - 1 - k }
+                    try pick_hunk{ &picked, diff, hunk }
+                    for &p at i in list::items{ list = picked } { if list::items{ list = diff.lines }[i].kind == git::LineKind::context { p = false } }
+                    let next = try move_text{ heap = &h, head = a, index = list::items{ list = now }, diff, picked = list::items{ list = picked }, to = git::INDEX_HAS, from = if stages { git::DISK_HAS } else { git::HEAD_HAS } }
+                    list::free{ list = &now }
+                    now = next
+                }
+                if not beside { @require(&t, is_text{ text = now, other = if stages { d } else { a } }) }
+                list::free{ list = &now }
+            }
+            list::free{ list = &index }
+        }
+        @expect(&t, own_ones > 100)
+    }
+
+    // A large one: matched in passing, and staged exactly.
+    #test
+    fn a_part_of_a_large_file { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut head = git::make_text{ heap = &h }
+        let mut disk = git::make_text{ heap = &h }
+        let mut index = git::make_text{ heap = &h }
+        let mut d = git::make_diff{ heap = &h }
+        let mut own = git::make_text{ heap = &h }
+        // Every line another on disk, the first half staged; and in `own` some lines besides.
+        let count: u32 = 20000
+        try list::push{ list = &d.hunks, item = git::Hunk{ old_start = 1, old_count = count, new_start = 1, new_count = count, title = git::Span{ at = 0, len = 0 }, first = 0, count = @as(usize, count) * 2 } }
+        for side in 0..2 {
+            for i in 0..count {
+                let from = d.text.len
+                try git::push_fmt{ into = &d.text, text = @fmt("{} {}", if side == 0 { "old" } else { "new" }, i % 5000) }
+                let span = git::Span{ at = from, len = d.text.len - from }
+                try list::push{ list = &d.lines, item = git::DiffLine{ kind = if side == 0 { git::LineKind::removed } else { git::LineKind::added }, old = 0, new = 0, text = span, no_newline = false } }
+                let text = git::view{ text = d.text, span }
+                try git::push_fmt{ into = if side == 0 { &head } else { &disk }, text = @fmt("{}\n", text) }
+            }
+        }
+        for i in 0..count / 2 { try git::push_fmt{ into = &index, text = @fmt("old {}\n", (i + count / 2) % 5000) } }
+        for i in 0..count / 2 { try git::push_fmt{ into = &index, text = @fmt("new {}\n", i % 5000) } }
+        for i in 0..count { if i % 7 != 0 { try git::push_fmt{ into = &own, text = @fmt("{} {}\n", if i % 11 == 0 { "mine" } else { "old" }, i) } } }
+        let mut picked = list::new(bool){ realloc = heap::alloc, heap = &h }
+        try pick_hunk{ &picked, diff = d, hunk = 0 }
+        for from in [&index, &own] {
+            for stages in [true, false] {
+                let now = try move_text{ heap = &h, head = list::items{ list = head }, index = list::items{ list = from.* }, diff = d, picked = list::items{ list = picked }, to = git::INDEX_HAS, from = if stages { git::DISK_HAS } else { git::HEAD_HAS } }
+                @expect(&t, is_text{ text = now, other = list::items{ list = if stages { disk } else { head } } })
+            }
+        }
+        let mut marks = git::make_marks{ heap = &h }
+        try mark_text{ heap = &h, head = list::items{ list = head }, index = list::items{ list = index }, diff = d, &marks }
+        let again = try apply_lines{ heap = &h, head = list::items{ list = head }, disk = "", diff = d, on = list::items{ list = marks.lines } }
+        @expect(&t, is_text{ text = again, other = list::items{ list = index } } and list::items{ list = marks.hunks }[0] == git::Staged::part)
+    }
+
+    // ---- git as the judge
+
+    struct Judge { s: scene::Scene, file: git::DiffFile, diff: git::Diff, picked: list::List(git::LineRun, heap::Heap) }
+
+    fn read_shown { mut proc: Proc, mut fs: Fs, mut j: Judge } -> ! {
+        let files: [1]git::DiffFile = [j.file]
+        let mut one: [1]git::Diff = [j.diff]
+        defer j.diff = one[0]
+        try git::read_diffs{ &proc, &fs, said = &j.s.said, dir = j.s.dir, source = git::Source::uncommitted, files = files[..], options = git::DiffOptions{ .. }, diffs = one[..] }
+    }
+
+    fn move_hunk { mut proc: Proc, mut fs: Fs, mut j: Judge, hunk: usize, how: git::PartMove } -> !git::PartMoved {
+        let h = list::items{ list = j.diff.hunks }[hunk]
+        let runs: [1]git::LineRun = [git::LineRun{ first = @as(u32, h.first), count = @as(u32, h.count) }]
+        return try git::move_part{ &proc, &fs, said = &j.s.said, dir = j.s.dir, part = git::Part{ file = j.file, options = git::DiffOptions{ .. }, shown = git::hash_diff{ diff = j.diff }, picked = runs[..] }, how }
+    }
+
+    fn move_line { mut proc: Proc, mut fs: Fs, mut j: Judge, line: usize, how: git::PartMove } -> !git::PartMoved {
+        let runs: [1]git::LineRun = [git::LineRun{ first = @as(u32, line), count = 1 }]
+        return try git::move_part{ &proc, &fs, said = &j.s.said, dir = j.s.dir, part = git::Part{ file = j.file, options = git::DiffOptions{ .. }, shown = git::hash_diff{ diff = j.diff }, picked = runs[..] }, how }
+    }
+
+    // The hash of what the index has of `path`, or "".
+    fn get_staged { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: scene::Scene, path: []u8 } -> ![]u8 { return try scene::ask{ &proc, &fs, &t, &s, args = ["ls-files", "--stage", "--", path] } }
+
+    // git run with `input`; its exit code.
+    fn feed { mut proc: Proc, mut fs: Fs, mut s: scene::Scene, args: [][]u8, input: []u8 } -> !i32 {
+        let mut out = git::make_text{ heap = s.heap }
+        defer list::free{ list = &out }
+        return (try git::run_git{ &proc, &fs, said = &s.said, dir = s.dir, call = git::Call{ args, stdin = input, .. }, &out, most = git::NO_MOST }).code
+    }
+
+    // git's own patch of some hunks of the diff read: its lines before the first hunk, and those hunks as
+    // they are.
+    fn cut_patch { heap: *mut heap::Heap, diff: git::Diff, on: []bool } -> ![]u8 {
+        let text: []u8 = list::items{ list = diff.text }
+        let mut out = git::make_text{ heap }
+        let mut at = diff.patch
+        let mut hunk: usize = 0
+        let mut taken = true
+        while at < text.len {
+            let from = at
+            let line = git::next_text{ text, &at }
+            if git::starts_with{ text = line, prefix = "@@ -" } {
+                taken = on[hunk]
+                hunk = hunk + 1
+            }
+            if taken { _ = try git::add_text{ text = &out, bytes = text[from..@min(at, text.len)] } }
+        }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn a_part_against_git_apply_and_add_p { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "part" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let args = test::args{ &t }
+        let rounds = if args.len > 0 { git::read_number{ text = args[0] } ifnull 5 } else { 5 }
+        let mut seed: u64 = 362436069362436069 + rounds
+        let mut j = Judge{ s, file = git::DiffFile{ path = "d/f x.txt", .. }, diff = git::make_diff{ heap = &h }, picked = list::new(git::LineRun){ realloc = heap::alloc, heap = &h } }
+        let path = j.file.path
+        for round in 0..rounds {
+            // Half of the time with Windows' line ends on disk, which git takes off.
+            let crlf = round % 2 == 1
+            try scene::git{ &proc, &fs, &t, s = &j.s, args = ["config", "core.autocrlf", if crlf { "true" } else { "false" }] }
+            let kinds = 4 + roll{ &seed, below = 30 }
+            let mut head = try make_text{ heap = &h, &seed, kinds, lines = 120 }
+            if head.len == 0 { try push_line{ into = &head, &seed, kinds } }
+            try write_ends{ &fs, s = &j.s, path, text = list::items{ list = head }, crlf }
+            try scene::git{ &proc, &fs, &t, s = &j.s, args = ["add", "-A"] }
+            _ = try scene::try_in{ &proc, &fs, s = &j.s, dir = j.s.dir, args = ["commit", "-q", "--allow-empty", "-m", "head"] }
+            let disk = try change_text{ heap = &h, text = list::items{ list = head }, &seed, kinds, share = 12 }
+            if disk.len == 0 { continue }
+            try write_ends{ &fs, s = &j.s, path, text = list::items{ list = disk }, crlf }
+            try read_shown{ &proc, &fs, &j }
+            let hunks = j.diff.hunks.len
+            if hunks == 0 { continue }
+            let mut on = list::new(bool){ realloc = heap::alloc, heap = &h }
+            for _ in 0..hunks { try list::push{ list = &on, item = false } }
+            let was = try scene::read{ &fs, s = &j.s, path }
+            for turn in 0..6 {
+                let k = roll{ &seed, below = @as(u32, hunks) }
+                let stages = turn < 3
+                let done = try move_hunk{ &proc, &fs, &j, hunk = k, how = if stages { git::PartMove::stage } else { git::PartMove::unstage } }
+                @require(&t, (done is done) == (list::items{ list = on }[k] != stages) and (done is done or done is nothing))
+                list::items{ list = on }[k] = stages
+                let ours = try get_staged{ &proc, &fs, &t, s = &j.s, path }
+                // The judge's: the same hunks of git's patch on HEAD's file.
+                let patch = try cut_patch{ heap = &h, diff = j.diff, on = list::items{ list = on } }
+                let tree = try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["write-tree"] }
+                try scene::git{ &proc, &fs, &t, s = &j.s, args = ["read-tree", "HEAD"] }
+                let mut any = false
+                for o in list::items{ list = on } { if o { any = true } }
+                if any { @require(&t, try feed{ &proc, &fs, s = &j.s, args = ["apply", "--cached", "--whitespace=nowarn", "-"], input = patch } == 0) }
+                @require(&t, try get_staged{ &proc, &fs, &t, s = &j.s, path } == ours)
+                try scene::git{ &proc, &fs, &t, s = &j.s, args = ["read-tree", tree] }
+                // And what is said of them.
+                let mut marks = git::make_marks{ heap = &h }
+                try git::read_marks{ &proc, &fs, said = &j.s.said, dir = j.s.dir, file = j.file, diff = j.diff, most = git::NO_MOST, &marks }
+                for m at i in list::items{ list = marks.hunks } { @require(&t, m == (if list::items{ list = on }[i] { git::Staged::all } else { git::Staged::none })) }
+            }
+            // `git add -p`, told the same hunks.
+            try scene::git{ &proc, &fs, &t, s = &j.s, args = ["reset", "-q"] }
+            let mut words = git::make_text{ heap = &h }
+            for &o in list::items{ list = on } {
+                o = roll{ &seed, below = 2 } == 0
+                _ = try git::add_text{ text = &words, bytes = if o { "y\n" } else { "n\n" } }
+            }
+            _ = try feed{ &proc, &fs, s = &j.s, args = ["add", "-p", "--", path], input = list::items{ list = words } }
+            let theirs = try get_staged{ &proc, &fs, &t, s = &j.s, path }
+            try scene::git{ &proc, &fs, &t, s = &j.s, args = ["reset", "-q"] }
+            for o at k in list::items{ list = on } { if o { @require(&t, try move_hunk{ &proc, &fs, &j, hunk = k, how = git::PartMove::stage } is done) } }
+            @require(&t, try get_staged{ &proc, &fs, &t, s = &j.s, path } == theirs)
+            // Something else staged meanwhile, then every hunk staged, or unstaged, or discarded.
+            let other = try change_text{ heap = &h, text = list::items{ list = disk }, &seed, kinds = kinds + 3, share = 10 }
+            if other.len == 0 { continue }
+            try write_ends{ &fs, s = &j.s, path, text = list::items{ list = other }, crlf }
+            try scene::git{ &proc, &fs, &t, s = &j.s, args = ["add", "--", path] }
+            try scene::write{ &fs, s = &j.s, path, bytes = was }
+            let mut marks = git::make_marks{ heap = &h }
+            try git::read_marks{ &proc, &fs, said = &j.s.said, dir = j.s.dir, file = j.file, diff = j.diff, most = git::NO_MOST, &marks }
+            let stages = round % 3 != 0
+            for k in 0..hunks { _ = try move_hunk{ &proc, &fs, &j, hunk = hunks - 1 - k, how = if stages { git::PartMove::stage } else { git::PartMove::unstage } } }
+            let ours = try get_staged{ &proc, &fs, &t, s = &j.s, path }
+            try scene::git{ &proc, &fs, &t, s = &j.s, args = if stages { ["add", "--", path] } else { ["reset", "-q", "--", path] } }
+            if not marks.beside { @require(&t, try get_staged{ &proc, &fs, &t, s = &j.s, path } == ours) }
+            @require(&t, try scene::read{ &fs, s = &j.s, path } == was)
+            // Discarded all, one by one, with nothing staged: HEAD's file, its line ends as they were.
+            try scene::git{ &proc, &fs, &t, s = &j.s, args = ["reset", "-q"] }
+            while true {
+                try read_shown{ &proc, &fs, &j }
+                if j.diff.hunks.len == 0 { break }
+                @require(&t, try move_hunk{ &proc, &fs, &j, hunk = roll{ &seed, below = @as(u32, j.diff.hunks.len) }, how = git::PartMove::discard } is done)
+            }
+            @require(&t, try scene::status{ &proc, &fs, &t, s = &j.s } == "")
+        }
+    }
+
+    // `text` on disk, with `\r\n` where `crlf`.
+    fn write_ends { mut fs: Fs, mut s: scene::Scene, path: []u8, text: []u8, crlf: bool } -> ! {
+        let mut out = git::make_text{ heap = s.heap }
+        defer list::free{ list = &out }
+        for c in text {
+            if c == '\n' and crlf { try list::push{ list = &out, item = '\r' } }
+            try list::push{ list = &out, item = c }
+        }
+        try scene::write{ &fs, &s, path, bytes = list::items{ list = out } }
+    }
+
+    #test
+    fn a_part_of_every_sort_of_file { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "part-sorts" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut j = Judge{ s, file = git::DiffFile{ path = "a", .. }, diff = git::make_diff{ heap = &h }, picked = list::new(git::LineRun){ realloc = heap::alloc, heap = &h } }
+        for path in ["a", "gone", "old", "out"] { try scene::write{ &fs, s = &j.s, path, bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n" } }
+        try scene::write{ &fs, s = &j.s, path = "old", bytes = "the first line\nthe second line\nthe third line\nthe fourth line\n" }
+        try scene::git{ &proc, &fs, &t, s = &j.s, args = ["add", "."] }
+        try scene::git{ &proc, &fs, &t, s = &j.s, args = ["commit", "-q", "-m", "first"] }
+
+        // New: a line of it staged makes it the index's, and the last one unstaged takes it out again.
+        try scene::write{ &fs, s = &j.s, path = "new", bytes = "x\ny\nz" }
+        j.file = git::DiffFile{ path = "new", kept = git::Kept::untracked, .. }
+        try read_shown{ &proc, &fs, &j }
+        @require(&t, j.diff.lines.len == 3)
+        @expect(&t, try move_line{ &proc, &fs, &j, line = 1, how = git::PartMove::stage } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["show", ":new"] } == "y")
+        j.file.kept = git::Kept::there
+        try read_shown{ &proc, &fs, &j }
+        @expect(&t, try move_line{ &proc, &fs, &j, line = 2, how = git::PartMove::stage } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["cat-file", "-s", ":new"] } == "3")
+        @expect(&t, try move_line{ &proc, &fs, &j, line = 2, how = git::PartMove::stage } is nothing)
+        // Of what is staged nothing is discarded, and all else is.
+        @expect(&t, try move_hunk{ &proc, &fs, &j, hunk = 0, how = git::PartMove::discard } is done)
+        @expect(&t, try scene::read{ &fs, s = &j.s, path = "new" } == "y\nz")
+        try read_shown{ &proc, &fs, &j }
+        @expect(&t, try move_hunk{ &proc, &fs, &j, hunk = 0, how = git::PartMove::unstage } is done)
+        @expect(&t, try get_staged{ &proc, &fs, &t, s = &j.s, path = "new" } == "")
+        // All of a file git doesn't have is for the caller to throw away.
+        j.file.kept = git::Kept::untracked
+        try read_shown{ &proc, &fs, &j }
+        @expect(&t, try move_hunk{ &proc, &fs, &j, hunk = 0, how = git::PartMove::discard } is whole)
+        @expect(&t, try scene::read{ &fs, s = &j.s, path = "new" } == "y\nz")
+        // Only promised to the index, it is staged as a new one.
+        try scene::git{ &proc, &fs, &t, s = &j.s, args = ["add", "-N", "new"] }
+        j.file.kept = git::Kept::there
+        try read_shown{ &proc, &fs, &j }
+        @expect(&t, try move_line{ &proc, &fs, &j, line = 0, how = git::PartMove::stage } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["show", ":new"] } == "y")
+
+        // Deleted: in parts, and then wholly.
+        try fs::remove{ &fs, path = try scene::join{ heap = &h, a = j.s.dir, b = "gone" } }
+        j.file = git::DiffFile{ path = "gone", .. }
+        try read_shown{ &proc, &fs, &j }
+        @expect(&t, try move_line{ &proc, &fs, &j, line = 0, how = git::PartMove::stage } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["show", ":gone"] } == "2\n3\n4\n5\n6\n7\n8\n9")
+        @expect(&t, try move_hunk{ &proc, &fs, &j, hunk = 0, how = git::PartMove::stage } is done)
+        @expect(&t, try get_staged{ &proc, &fs, &t, s = &j.s, path = "gone" } == "")
+        @expect(&t, try move_line{ &proc, &fs, &j, line = 4, how = git::PartMove::unstage } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["show", ":gone"] } == "5")
+        @expect(&t, try move_hunk{ &proc, &fs, &j, hunk = 0, how = git::PartMove::discard } is done)
+        @expect(&t, try scene::read{ &fs, s = &j.s, path = "gone" } == "5\n")
+
+        // Renamed and changed: under its new name, against what the old one was.
+        try scene::git{ &proc, &fs, &t, s = &j.s, args = ["mv", "old", "new name"] }
+        try scene::write{ &fs, s = &j.s, path = "new name", bytes = "the first line\n2\nthe third line\nthe fourth line\nten\n" }
+        j.file = git::DiffFile{ path = "new name", from = "old", .. }
+        try read_shown{ &proc, &fs, &j }
+        @require(&t, j.diff.file != null and j.diff.hunks.len == 1)
+        let mut last: usize = 0
+        for l at i in list::items{ list = j.diff.lines } { if l.kind == git::LineKind::added { last = i } }
+        @expect(&t, try move_line{ &proc, &fs, &j, line = last, how = git::PartMove::stage } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["show", ":new name"] } == "the first line\nthe second line\nthe third line\nthe fourth line\nten")
+        @expect(&t, try move_hunk{ &proc, &fs, &j, hunk = 0, how = git::PartMove::unstage } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["show", ":new name"] } == "the first line\nthe second line\nthe third line\nthe fourth line")
+
+        // Its deletion staged, and there all the same: shown against HEAD, and moved whole or not at all.
+        try scene::git{ &proc, &fs, &t, s = &j.s, args = ["rm", "-q", "--cached", "out"] }
+        try scene::write{ &fs, s = &j.s, path = "out", bytes = "1\n2\n3\n4\n5\n6\n7\n8\nnine\n" }
+        j.file = git::DiffFile{ path = "out", kept = git::Kept::taken_out, .. }
+        try read_shown{ &proc, &fs, &j }
+        @expect(&t, j.diff.hunks.len == 1 and j.diff.lines.len == 5)
+        @expect(&t, try move_hunk{ &proc, &fs, &j, hunk = 0, how = git::PartMove::stage } is whole)
+
+        // A diff that isn't of a file's lines: a Git LFS pointer.
+        try scene::write{ &fs, s = &j.s, path = "big", bytes = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n" }
+        j.file = git::DiffFile{ path = "big", kept = git::Kept::untracked, .. }
+        try read_shown{ &proc, &fs, &j }
+        @expect(&t, j.diff.new_lfs != null and try move_line{ &proc, &fs, &j, line = 1, how = git::PartMove::stage } is whole)
+
+        // Changed since it was shown.
+        try scene::write{ &fs, s = &j.s, path = "a", bytes = "one\n2\n3\n4\n5\n6\n7\n8\n9\n" }
+        j.file = git::DiffFile{ path = "a", .. }
+        try read_shown{ &proc, &fs, &j }
+        try scene::write{ &fs, s = &j.s, path = "a", bytes = "one\n2\n3\n4\n5\n6\n7\n8\nnine\n" }
+        for how in [git::PartMove::stage, git::PartMove::unstage, git::PartMove::discard] { @expect(&t, try move_hunk{ &proc, &fs, &j, hunk = 0, how } is no_match) }
+        @expect(&t, try scene::read{ &fs, s = &j.s, path = "a" } == "one\n2\n3\n4\n5\n6\n7\n8\nnine\n")
+        @expect(&t, try scene::ask{ &proc, &fs, &t, s = &j.s, args = ["diff", "--cached", "--name-only", "--", "a"] } == "")
+    }
+
+    fn is_renamed { diff: git::Diff } -> bool { return if let f = diff.file { f.change is renamed } else { false } }
+
+    #test
+    fn uncommitted_files_are_each_there_once { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "uncommitted" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut status = git::make_status{ heap = &h }
+        let mut files = list::new(git::Uncommitted){ realloc = heap::alloc, heap = &h }
+        // Without a commit: all is new, staged or not.
+        for path in ["a", "b", "c d", "e", "f", "g", "h/i", "quo'te"] { try scene::write{ &fs, &s, path, bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n" } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "a"] }
+        try scene::write{ &fs, &s, path = "a", bytes = "1\n" }
+        let first: [2]git::DiffFile = [git::DiffFile{ path = "a", .. }, git::DiffFile{ path = "b", kept = git::Kept::untracked, .. }]
+        let mut diffs: [9]git::Diff = [git::make_diff{ heap = &h }, git::make_diff{ heap = &h }, git::make_diff{ heap = &h }, git::make_diff{ heap = &h }, git::make_diff{ heap = &h }, git::make_diff{ heap = &h }, git::make_diff{ heap = &h }, git::make_diff{ heap = &h }, git::make_diff{ heap = &h }]
+        try git::read_diffs{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::uncommitted, files = first[..], options = git::DiffOptions{ .. }, diffs = diffs[..2] }
+        @expect(&t, diffs[0].lines.len == 1 and diffs[1].lines.len == 9)
+        try scene::write{ &fs, &s, path = "a", bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "."] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "first"] }
+
+        try scene::write{ &fs, &s, path = "a", bytes = "1\nx\n2\n" }                                  // staged and changed since
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "a"] }
+        try scene::write{ &fs, &s, path = "a", bytes = "1\nx\ny\n2\n" }
+        try scene::write{ &fs, &s, path = "b", bytes = "1\n2\n3\n4\n5\n6\n7\n8\n" }                         // not staged
+        try scene::git{ &proc, &fs, &t, &s, args = ["mv", "c d", "c e"] }                               // renamed, staged
+        try scene::write{ &fs, &s, path = "c e", bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n" }                 // and changed since
+        try scene::git{ &proc, &fs, &t, &s, args = ["rm", "-q", "--cached", "e"] }                       // taken out
+        try scene::write{ &fs, &s, path = "e", bytes = "1\n" }
+        try fs::remove{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "f" } }                      // deleted, staged
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-u", "f"] }
+        try scene::write{ &fs, &s, path = "g", bytes = "1\n2\n" }                                      // as HEAD again on disk
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "g"] }
+        try scene::write{ &fs, &s, path = "g", bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n" }
+        try scene::write{ &fs, &s, path = "new", bytes = "1\n2" }
+        try scene::write{ &fs, &s, path = "h/bin", bytes = "\0" }
+        try git::read_status{ &proc, &fs, said = &s.said, dir = s.dir, &status }
+        try git::count_lines{ &proc, &fs, said = &s.said, dir = s.dir, &status }
+        try git::list_uncommitted{ status, into = &files }
+        let mut text = git::make_text{ heap = &h }
+        for f in list::items{ list = files } {
+            try git::push_fmt{ into = &text, text = @fmt("{} {} {}", git::view{ text = status.text, span = f.path }, match f.staged { none => "none", part => "part", all => "all" }, match f.kept { there => "", untracked => "untracked ", taken_out => "out " }) }
+            match f.lines { unknown => { try git::push_fmt{ into = &text, text = @fmt("?\n") } } binary => { try git::push_fmt{ into = &text, text = @fmt("binary\n") } } text{ added, removed } => { try git::push_fmt{ into = &text, text = @fmt("+{} -{}\n", added, removed) } } }
+        }
+        let said: []u8 = list::items{ list = text }
+        @expect(&t, said == "a part +2 -7\nb none +0 -1\nc e part +1 -0\ne part out ?\nf all +0 -9\ng part +0 -0\nh/bin none untracked binary\nnew none untracked +2 -0\n")
+
+        // All of their diffs, together: each as by itself.
+        let mut asked = list::new(git::DiffFile){ realloc = heap::alloc, heap = &h }
+        for f in list::items{ list = files } { try list::push{ list = &asked, item = git::DiffFile{ path = git::view{ text = status.text, span = f.path }, from = if f.change is renamed{ from } { git::view{ text = status.text, span = from } } else { null }, kept = f.kept } } }
+        try git::read_diffs{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::uncommitted, files = list::items{ list = asked }, options = git::DiffOptions{ .. }, diffs = diffs[..files.len] }
+        for f at i in list::items{ list = asked } {
+            let mut one: [1]git::Diff = [git::make_diff{ heap = &h }]
+            let alone: [1]git::DiffFile = [f]
+            try git::read_diffs{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::uncommitted, files = alone[..], options = git::DiffOptions{ .. }, diffs = one[..] }
+            let mine: []u8 = list::items{ list = diffs[i].text }
+            let theirs: []u8 = list::items{ list = one[0].text }
+            @expect(&t, mine == theirs and diffs[i].lines.len == one[0].lines.len and diffs[i].body == one[0].body)
+        }
+        @expect(&t, diffs[0].lines.len == 11 and is_renamed{ diff = diffs[2] } and diffs[3].lines.len > 0 and diffs[5].body is nothing and diffs[6].body is binary)
+        // One of them too long, the others not.
+        try git::read_diffs{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::uncommitted, files = list::items{ list = asked }, options = git::DiffOptions{ most = 170, .. }, diffs = diffs[..files.len] }
+        @expect(&t, diffs[0].body is too_large and diffs[0].hunks.len == 0 and diffs[1].body is text)
+        // The same is read for a commit.
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-A"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "second"] }
+        let oid = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        try git::read_diffs{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::commit{ oid }, files = list::items{ list = asked }, options = git::DiffOptions{ .. }, diffs = diffs[..files.len] }
+        @expect(&t, diffs[0].lines.len == 11 and is_renamed{ diff = diffs[2] } and diffs[4].lines.len == 9 and diffs[7].lines.len == 2)
+    }
+}

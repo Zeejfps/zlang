@@ -36,7 +36,7 @@ namespace zultree3 {
             }
             diff{ source, path } => {
                 let of = match source {
-                    unstaged | untracked => tr::diff_of_unstaged{ lang }, staged => tr::diff_of_staged{ lang }, conflicted => tr::diff_of_conflict{ lang },
+                    unstaged | untracked | uncommitted => tr::diff_of_unstaged{ lang }, staged => tr::diff_of_staged{ lang }, conflicted => tr::diff_of_conflict{ lang },
                     commit{ oid } | between{ new = oid } => git::format_oid{ oid, into = hex[..] }[..7],
                 }
                 ui::write_fmt{ &ui, text = @fmt("{}\n{}, {}", path, of, repo) }

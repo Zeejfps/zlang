@@ -1,0 +1,1172 @@
+// The files of a change, one under the other in a single scroll: each a header over its diff. The
+// program gives the files (ChangeFile), is told which diffs are wanted, and gives those when it has
+// them; what its user asks for comes back as a StackAsk.
+//
+//   let mut stack = diffview::make_file_stack{ heap }                              // kept from frame to frame
+//   ...
+//   let mut frame = diffview::begin_file_stack{ &ui, id = "files", &stack, version, files, opts }
+//   while true {
+//       match diffview::next_stack_slot{ &ui, &stack, &frame } ifnull { break } {
+//           buttons{ file } => { ... }           // small buttons at the header's right end
+//           body{ file, width } => { ... }       // a file that isn't lines, in the height it was given
+//       }
+//   }
+//   let ask = diffview::end_file_stack{ &ui, &stack, &frame }
+//   for want in diffview::list_wanted{ stack } { ... }                             // the nearest first
+//   ...
+//   try diffview::put_file_diff{ &stack, path, doc }                               // when it has been read
+//
+// What a frame costs. Only the files in view are recorded, and of a diff only the rows in view
+// (view.ctx). Of the others a frame adds up heights, which is a sum for each file.
+//
+// Heights. A file whose diff isn't there has a height guessed from its line counts, and one whose diff
+// was there the height it had. A diff is laid out when it comes near the view. Whenever a height changes,
+// what is being read stays where it is: the line at the top of the view, or, where the top is in a file
+// that isn't there yet, the header below it.
+//
+// A file's header is at the top of the view for as long as its lines are there, and goes up with the last
+// of them.
+//
+// By a file's path are kept, whatever comes and goes in the list: whether it is folded, its diff, what is
+// selected in it and the lines picked. One file at a time has a selection, and one has lines picked.
+//
+// Long lines scroll sideways for all files together, by one bar at the bottom.
+//
+// The pointer and the keys, besides those of a diff (view.ctx):
+//  - A click on a header, or its arrow, folds or unfolds the file; on its box asks for it to be checked or
+//    not. A right press on the header asks for the program's menu.
+//  - With the focus: J and K go to the next and the previous file, Enter folds or unfolds the one being
+//    read, Space is its box, Alt+Down and Alt+Up go from change to change through all files, Ctrl+F finds
+//    in all of them: for that every file's diff is wanted.
+
+use std::{heap, list, map}
+
+namespace diffview {
+    // In logical units: how far the files are from the view's sides (`margin`) and from each other
+    // (`gap`), and how high a header is.
+    struct StackLook { margin: f32 = 12.0, gap: f32 = 12.0, header: f32 = 38.0 }
+
+    // For a narrow view of files that are folded at first: they are its list.
+    const LIST_LOOK: StackLook = StackLook{ margin = 0.0, gap = 0.0, header = 28.0 }
+
+    // Diffs within so much of the view are wanted, in logical units.
+    const WANT_ROOM: f32 = 1600.0
+    // How high a file is that has nothing to show, or whose diff isn't there and nothing is known of.
+    const MESSAGE_ROOM: f32 = 44.0
+    // How long a diff may take before the view says that it is loading, in seconds.
+    const LOADING_AFTER: f32 = 0.4
+
+    // `folded`: how a file is that comes to the list. `fold_checked`: a file that becomes checked is
+    // folded, and one that no longer is unfolded; one that is checked when it comes is folded. `room`: how
+    // wide the view is, in pixels, for its first frame, where the program knows. `keep`: how many bytes of
+    // diffs out of view are kept; past that they are wanted again when they come near. The others are
+    // DiffOpts', for every file.
+    struct StackOpts {
+        shape: DiffShape = DiffShape{ .. }, can_open: bool = false, folded: bool = false, fold_checked: bool = false,
+        hunk_actions: []DiffAction = [], line_actions: []DiffAction = [], menu: []DiffMenuItem = [],
+        look: StackLook = StackLook{ .. }, box: ui::Box = ui::Box{ .. }, room: ?i32 = null, keep: usize = 0x10000000,
+    }
+
+    // `file` is a place among the files given.
+    //
+    //   check          its box was pressed: it is to be on, or off
+    //   action, menu   as DiffAsk's, in that file
+    //   file_menu      a right press on its header, whose element is `target`
+    union StackAsk { none, check{ file: u32, on: bool }, action{ file: u32, id: u32, pick: DiffPick }, menu{ file: u32, id: u32 }, file_menu{ file: u32, target: ui::Id } }
+
+    // What the program draws itself. `body`: a file it has given a height for (put_file_other), `width`
+    // pixels wide.
+    union StackSlot { buttons{ file: u32 }, body{ file: u32, width: i32 } }
+
+    // A file near the view, whose diff the program is to have read. `has`: the view has one, which is to be
+    // kept up with the file. `text`: with the file's whole new text (set_new_text), for hidden lines.
+    struct WantedFile { file: u32, has: bool, text: bool }
+
+    // What the view keeps of a file. `other`: it isn't lines, and is so high, in logical units. `high`:
+    // how high it was when last laid out, in pixels, -1 for never. `check`: its box, in the last frame.
+    // `asked_at`: since when its diff is wanted, 0 for not yet. `found`: in how many places what is looked
+    // for is, for the text `found_for`.
+    struct StackFile {
+        key: u64, folded: bool, check: Check = Check::none, doc: ?*mut DiffDoc = null, other: ?f32 = null, high: i32 = -1,
+        asked_at: f32 = 0.0, found: u32 = 0, found_for: u64 = 0,
+    }
+
+    // What the top of the view is at: `offset` pixels below the header's top of the file `key`; or, with
+    // `line`, at that line of it.
+    struct StackPlace { key: u64 = 0, offset: i32 = 0, line: ?TopLine = null, made: u32 = 0 }
+
+    // What a frame is to go to: a file's header; a file's first or last change (`step` 1 or -1), once its
+    // diff is there; the place found that is shown now, once its file's is.
+    union StackGo { nowhere, file{ key: u64 }, change{ key: u64, step: i32 }, found }
+
+    struct StackFound { key: u64, at: u32 }
+
+    // The change gone to last: its row in the file `key`, whose rows were `made` then, and where the view was.
+    struct StackChange { key: u64, row: u32, made: u32, y: i32 }
+
+    struct FileStack {
+        heap: *mut heap::Heap, files: list::List(StackFile, heap::Heap), places: map::Map(u64, u32, heap::Heap),
+        tops: list::List(i32, heap::Heap), wanted: list::List(WantedFile, heap::Heap),
+        version: u64 = 0, listed: bool = false, boxes: bool = false,
+        place: StackPlace = StackPlace{ .. }, y: i32 = 0, view_h: i32 = 0, width: i32 = 0, total: i32 = 0, end: i32 = 0,
+        reading: ?u64 = null, used: ?u64 = null, go: StackGo = StackGo::nowhere, moved: bool = false, at_change: ?StackChange = null,
+        measures: StackMeasures = StackMeasures{ .. },
+        find_open: bool = false, find_focus: bool = false, find_text: [FIND_MOST]u8 = [0; FIND_MOST], find_len: usize = 0, find_now: ?StackFound = null,
+    }
+
+    // In pixels, as the frame has them.
+    struct StackMeasures { margin: i32 = 0, gap: i32 = 0, header: i32 = 0, line: i32 = 1, hunk: i32 = 1, message: i32 = 0, unit: f32 = 1.0, split: bool = false }
+
+    fn make_file_stack { heap: *mut heap::Heap } -> FileStack {
+        return FileStack{ heap, files = list::new(StackFile){ realloc = heap::alloc, heap }, places = map::make(u64, u32){ realloc = heap::alloc, heap },
+            tops = list::new(i32){ realloc = heap::alloc, heap }, wanted = list::new(WantedFile){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn free_file_stack { mut stack: FileStack } {
+        for f in list::items{ list = stack.files } { free_file_doc{ heap = stack.heap, doc = f.doc } }
+        list::free{ list = &stack.files }
+        map::free{ m = &stack.places }
+        list::free{ list = &stack.tops }
+        list::free{ list = &stack.wanted }
+    }
+
+    fn free_file_doc { heap: *mut heap::Heap, doc: ?*mut DiffDoc } {
+        let own = doc ifnull { return }
+        free_diff_doc{ doc = own }
+        std::alloc::free(DiffDoc, heap::Heap){ realloc = heap::alloc, heap, p = own }
+    }
+
+    // Another change is to be shown: nothing of this one's is kept.
+    fn clear_file_stack { mut stack: FileStack } {
+        for f in list::items{ list = stack.files } { free_file_doc{ heap = stack.heap, doc = f.doc } }
+        list::clear{ list = &stack.files }
+        list::clear{ list = &stack.tops }
+        list::clear{ list = &stack.wanted }
+        map::free{ m = &stack.places }
+        stack.places = map::make(u64, u32){ realloc = heap::alloc, heap = stack.heap }
+        stack.listed = false
+        stack.place = StackPlace{ .. }
+        stack.reading = null
+        stack.used = null
+        stack.go = StackGo::nowhere
+        stack.find_now = null
+        stack.moved = true
+    }
+
+    // ---- what the program gives
+
+    fn hash_stack_path { path: []u8 } -> u64 { return hash_folder{ path } }
+
+    fn find_stack_file { stack: FileStack, key: u64 } -> ?u32 { return map::get{ m = stack.places, key } }
+
+    fn get_stack_file { stack: FileStack, path: []u8 } -> ?*mut StackFile {
+        let i = find_stack_file{ stack, key = hash_stack_path{ path } } ifnull { return null }
+        return list::at{ list = stack.files, i }
+    }
+
+    // The diff of the file at `path`, which is the view's from here on: made by std::alloc::new on the
+    // stack's heap, prepared (prepare_diff) by the task that read it. In the place of one there was, what
+    // is being read, open and selected stays. One of a file that is no longer in the list is freed.
+    fn put_file_diff { mut stack: FileStack, path: []u8, doc: *mut DiffDoc } -> ! {
+        let f = get_stack_file{ stack, path } ifnull {
+            free_file_doc{ heap = stack.heap, doc }
+            return
+        }
+        let old = f.doc
+        f.doc = doc
+        f.other = null
+        f.asked_at = 0.0
+        f.found_for = 0
+        stack.moved = true
+        let before = old ifnull { return }
+        defer free_file_doc{ heap = stack.heap, doc = before }
+        let top = if stack.place.key == f.key { stack.place.offset } else { 0 }
+        // The old side is the last commit, or the parent's: it doesn't change. A new file has none.
+        let still = if doc.facts.change == FileChange::created { DiffSide::new } else { DiffSide::old }
+        try take_over{ doc, old = before.*, still, y = top }
+        doc.view.y = top
+        if stack.place.key == f.key { stack.place.line = null }
+    }
+
+    // The file at `path` isn't lines (a picture, a binary file, a submodule), or couldn't be read: the
+    // program draws it, in `height` logical units (StackSlot::body).
+    fn put_file_other { mut stack: FileStack, path: []u8, height: f32 } {
+        let f = get_stack_file{ stack, path } ifnull { return }
+        if f.doc == null and f.other == height { return }
+        free_file_doc{ heap = stack.heap, doc = f.doc }
+        f.doc = null
+        f.other = height
+        f.asked_at = 0.0
+        f.found = 0
+        stack.moved = true
+    }
+
+    // The diff of the file at `path` as the view has it; null while it has none.
+    fn get_file_diff { stack: FileStack, path: []u8 } -> ?*mut DiffDoc { return (get_stack_file{ stack, path } ifnull { return null }).doc }
+
+    // ---- what it can be asked for
+
+    // The files near the view, the nearest first: their diffs are to be read, or kept up. One that isn't
+    // among them is no longer wanted.
+    fn list_wanted { stack: FileStack } -> []WantedFile { return list::items{ list = stack.wanted } }
+
+    // The file at `path` with its header at the view's top, unfolded.
+    fn go_to_file { mut stack: FileStack, path: []u8 } { stack.go = StackGo::file{ key = hash_stack_path{ path } } }
+
+    // The next file (`step` 1) or the previous (-1).
+    fn go_to_next_file { mut stack: FileStack, step: i32 } {
+        let at = get_reading{ stack } ifnull { return }
+        let mut to = @as(i64, at) + @as(i64, step)
+        // The start of the one being read comes before the previous.
+        if step < 0 and list::items{ list = stack.tops }[at] < stack.y { to = @as(i64, at) }
+        if to < 0 or to >= @as(i64, stack.files.len) { return }
+        let f = list::items{ list = stack.files }[to]
+        // The files that are folded stay so on the way through them.
+        stack.go = StackGo::file{ key = f.key }
+        if f.folded { stack.go = StackGo::change{ key = f.key, step = 0 } }
+    }
+
+    // The change after (`step` 1) or before (-1) where the view is, in the files that aren't folded.
+    fn go_to_next_change { mut stack: FileStack, step: i32 } {
+        let at = get_reading{ stack } ifnull { return }
+        let files = list::items{ list = stack.files }
+        if not files[at].folded {
+            if let doc = files[at].doc {
+                let rows = list::items{ list = doc.view.rows }
+                let y = stack.y - list::items{ list = stack.tops }[at]
+                if rows.len > 0 {
+                    // From the change gone to last, if the view is still there; else from the first line in view.
+                    let mut from = if y <= 0 { @as(i64, -1) } else { @as(i64, find_row_at{ rows, y }) }
+                    if let c = stack.at_change { if c.key == files[at].key and c.y == stack.y and c.made == doc.view.made { from = @as(i64, c.row) } }
+                    if from >= 0 or step > 0 { if let row = find_change{ doc = doc.*, from, step } {
+                        doc.view.go_to = row
+                        stack.go = StackGo::change{ key = files[at].key, step = 0 }
+                        return
+                    } }
+                }
+            }
+        }
+        let mut i = @as(i64, at) + @as(i64, step)
+        while i >= 0 and i < @as(i64, files.len) {
+            if not files[i].folded {
+                stack.go = StackGo::change{ key = files[i].key, step }
+                return
+            }
+            i = i + @as(i64, step)
+        }
+    }
+
+    // The file being read: the one gone to or clicked last, and once the view was scrolled the one at its top.
+    fn get_reading { stack: FileStack } -> ?u32 { return find_stack_file{ stack, key = stack.reading ifnull { return null } } }
+
+    fn is_file_folded { stack: FileStack, path: []u8 } -> bool { return if let f = get_stack_file{ stack, path } { f.folded } else { false } }
+
+    fn fold_file { mut stack: FileStack, path: []u8, folded: bool } {
+        let f = get_stack_file{ stack, path } ifnull { return }
+        f.folded = folded
+        stack.moved = true
+    }
+
+    fn fold_every_file { mut stack: FileStack, folded: bool } {
+        for &f in list::items{ list = stack.files } { f.folded = folded }
+        stack.moved = true
+    }
+
+    fn open_stack_find { mut stack: FileStack } {
+        stack.find_open = true
+        stack.find_focus = true
+    }
+
+    fn close_stack_find { mut stack: FileStack } {
+        stack.find_open = false
+        stack.find_now = null
+        for f in list::items{ list = stack.files } { if let doc = f.doc { close_find{ doc } } }
+    }
+
+    // ---- the list
+
+    // The files of the last list that are still there keep what the view has of them.
+    fn take_file_list { mut stack: FileStack, version: u64, files: []ChangeFile, opts: StackOpts } -> ! {
+        if stack.listed and stack.version == version and stack.files.len == files.len {
+            follow_checks{ &stack, files, opts }
+            return
+        }
+        let mut next = list::new(StackFile){ realloc = heap::alloc, heap = stack.heap }
+        defer list::free{ list = &next }
+        try list::reserve{ list = &next, extra = files.len }
+        let mut places = map::make(u64, u32){ realloc = heap::alloc, heap = stack.heap }
+        defer map::free{ m = &places }
+        let old = list::items{ list = stack.files }
+        for f at i in files {
+            let key = hash_stack_path{ path = f.path }
+            try map::put{ m = &places, key, value = @as(u32, i) }
+            let mut own = StackFile{ key, folded = opts.folded or (opts.fold_checked and f.check == Check::on), check = f.check, .. }
+            if let k = map::get{ m = stack.places, key } {
+                if old[k].key == key {
+                    own = old[k]
+                    // A path that is there twice has it once.
+                    old[k].key = 0
+                    old[k].doc = null
+                }
+            }
+            try list::push{ list = &next, item = own }
+        }
+        // What was being read may be gone: then what came after it.
+        if stack.listed and not map::has{ m = places, key = stack.place.key } {
+            let mut k = @as(usize, map::get{ m = stack.places, key = stack.place.key } ifnull 0)
+            while k < old.len and old[k].key != 0 { k = k + 1 }
+            // One that is still there has given its key up: it is found by its place.
+            stack.place = StackPlace{ .. }
+            if k < old.len { for f in files { if let was = map::get{ m = stack.places, key = hash_stack_path{ path = f.path } } { if was == k { stack.place.key = hash_stack_path{ path = f.path } } } } } else if next.len > 0 { stack.place.key = list::items{ list = next }[next.len - 1].key }
+        }
+        for f in old { free_file_doc{ heap = stack.heap, doc = f.doc } }
+        let held = stack.files
+        stack.files = next
+        next = held
+        let were = stack.places
+        stack.places = places
+        places = were
+        stack.version = version
+        stack.listed = true
+        stack.boxes = false
+        for f in files { if f.check != Check::none { stack.boxes = true } }
+        stack.moved = true
+        follow_checks{ &stack, files, opts }
+    }
+
+    fn follow_checks { mut stack: FileStack, files: []ChangeFile, opts: StackOpts } {
+        for &f at i in list::items{ list = stack.files } {
+            if f.check == files[i].check { continue }
+            if opts.fold_checked and (f.check == Check::on or files[i].check == Check::on) {
+                f.folded = files[i].check == Check::on
+                stack.moved = true
+            }
+            f.check = files[i].check
+        }
+    }
+
+    // ---- heights
+
+    fn get_body_high { stack: FileStack, file: StackFile, of: ChangeFile } -> i32 {
+        if file.folded { return 0 }
+        if let height = file.other { return @max(ui::round_pixels{ v = height * stack.measures.unit }, 0) }
+        if let doc = file.doc {
+            if doc.lines.len == 0 { return stack.measures.message }
+            if doc.view.layouts > 0 { return doc.view.total }
+        }
+        if file.high >= 0 { return file.high }
+        let added = @as(i64, of.added)
+        let removed = @as(i64, of.removed)
+        if of.binary or added + removed == 0 { return stack.measures.message }
+        let whole = of.status == FileStatus::added or of.status == FileStatus::untracked or of.status == FileStatus::deleted
+        // Three lines of context around a change of some ten lines.
+        let hunks = if whole { 1 } else { @clamp((added + removed) / 10, 1, 200) }
+        let lines = (if stack.measures.split { @max(added, removed) } else { added + removed }) + (if whole { 0 } else { hunks * 6 })
+        return ui::hold_pixels{ v = lines * @as(i64, stack.measures.line) + hunks * @as(i64, stack.measures.hunk) }
+    }
+
+    // Each file's top, and how high all are. After the last there is room, so that its header can be
+    // brought to the view's top as any other's, unless all of them are in view as it is.
+    fn sum_heights { mut stack: FileStack, files: []ChangeFile } {
+        let m = stack.measures
+        list::clear{ list = &stack.tops }
+        let mut y: i32 = 0
+        let mut last: i32 = 0
+        for f at i in list::items{ list = stack.files } {
+            last = y
+            list::push{ list = &stack.tops, item = y } iferr { break }
+            y = ui::add_pixels{ a = y, b = m.header + get_body_high{ stack, file = f, of = files[i] } + m.gap }
+        }
+        let end = y
+        stack.end = @max(y - m.gap, 0)
+        stack.total = if end > stack.view_h { @max(end, ui::add_pixels{ a = last, b = stack.view_h }) } else { end }
+    }
+
+    // The last file whose top is at or above `y`.
+    fn find_file_at { stack: FileStack, y: i32 } -> usize {
+        let tops = list::items{ list = stack.tops }
+        let mut lo: usize = 0
+        let mut hi = tops.len
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if tops[mid] <= y { lo = mid } else { hi = mid }
+        }
+        return lo
+    }
+
+    fn get_file_end { stack: FileStack, at: usize } -> i32 {
+        return if at + 1 < stack.tops.len { list::items{ list = stack.tops }[at + 1] - stack.measures.gap } else { stack.end }
+    }
+
+    // What the view's top is at when it is at `y`.
+    fn note_place { stack: FileStack, y: i32 } -> StackPlace {
+        if stack.files.len == 0 { return StackPlace{ .. } }
+        let tops = list::items{ list = stack.tops }
+        let files = list::items{ list = stack.files }
+        let i = find_file_at{ stack, y }
+        let into = y - tops[i]
+        let next = i + 1 < files.len and tops[i + 1] < ui::add_pixels{ a = y, b = stack.view_h }
+        if into <= 0 { return StackPlace{ key = files[i].key, offset = into, .. } }
+        let unread = not files[i].folded and files[i].doc == null and files[i].other == null
+        if next and (unread or y >= get_file_end{ stack, at = i }) { return StackPlace{ key = files[i + 1].key, offset = y - tops[i + 1], .. } }
+        if let doc = files[i].doc {
+            if not files[i].folded and doc.view.layouts > 0 and into < doc.view.total {
+                if let line = note_line_at{ doc = doc.*, y = into } { return StackPlace{ key = files[i].key, offset = into, line, made = doc.view.made } }
+            }
+        }
+        return StackPlace{ key = files[i].key, offset = into, .. }
+    }
+
+    // Where that is now.
+    fn find_place { stack: FileStack, place: StackPlace } -> i32 {
+        let i = find_stack_file{ stack, key = place.key } ifnull { return 0 }
+        let top = list::items{ list = stack.tops }[i]
+        if place.offset <= 0 { return ui::add_pixels{ a = top, b = place.offset } }
+        let f = list::items{ list = stack.files }[i]
+        if f.folded { return top }
+        if let doc = f.doc {
+            if let line = place.line {
+                let rows = list::items{ list = doc.view.rows }
+                let row = if place.made == doc.view.made and line.row < rows.len { line.row } else { find_line_row{ doc = doc.*, line = line.line } }
+                if let r = row { return ui::add_pixels{ a = top, b = @max(rows[r].y - line.offset, 0) } }
+            }
+        }
+        return ui::add_pixels{ a = top, b = @min(place.offset, @max(get_file_end{ stack, at = i } - top, 0)) }
+    }
+
+    fn hold_y { stack: FileStack, y: i32, bar_h: i32 } -> i32 { return @clamp(y, 0, @max(ui::add_pixels{ a = stack.total, b = bar_h } - stack.view_h, 0)) }
+
+    // ---- laying out
+
+    // What every file's diff is laid out for.
+    struct StackLaying { shape: DiffShape, width: i32, font: ui::Font, size: i32 }
+
+    fn get_file_laying { mut ui: ui::Ui, doc: DiffDoc, with: StackLaying } -> Laying {
+        return Laying{ shape = with.shape, columns = make_columns{ &ui, doc, split = with.shape.split, width = with.width, font = with.font, size = with.size }, font = with.font, size = with.size }
+    }
+
+    // The diffs near `y` laid out, and the lines in view measured, with `place`, what is to be there: where
+    // the view belongs then.
+    fn settle_stack { mut ui: ui::Ui, mut stack: FileStack, files: []ChangeFile, with: StackLaying, y: i32, place: StackPlace } -> i32 {
+        let mut at = y
+        let mut keep = place
+        if stack.files.len == 0 { return 0 }
+        let near = ui::to_pixels{ ui, length = WANT_ROOM }
+        for _ in 0..8 {
+            let mut any = false
+            let lo = ui::sub_pixels{ a = at, b = near }
+            let hi = ui::add_pixels{ a = at, b = stack.view_h + near }
+            for i in find_file_at{ stack, y = lo }..stack.files.len {
+                let top = list::items{ list = stack.tops }[i]
+                if top >= hi { break }
+                let f = list::at{ list = stack.files, i }
+                if f.folded { continue }
+                let doc = f.doc ifnull { continue }
+                if doc.lines.len == 0 { continue }
+                let laying = get_file_laying{ &ui, doc = doc.*, with }
+                let layouts = doc.view.layouts
+                let total = doc.view.total
+                // What is at the view's top stays there: of a diff that takes another's place it was noted then,
+                // and the view may have been scrolled since.
+                let here = keep.key == f.key and keep.offset > 0
+                let since = if here and doc.view.keep != null { keep.offset - doc.view.y } else { 0 }
+                if here and since == 0 { doc.view.y = keep.offset }
+                if let to = lay_out_diff{ &ui, doc, laying } {
+                    if here { keep = StackPlace{ key = f.key, offset = @max(to + since, 1), line = note_line_at{ doc = doc.*, y = to + since }, made = doc.view.made } }
+                }
+                // Those in view, true: each line is measured once.
+                let into = ui::sub_pixels{ a = at, b = top }
+                if ui::add_pixels{ a = into, b = stack.view_h } > 0 and into < ui::add_pixels{ a = doc.view.total, b = stack.measures.header } {
+                    _ = settle_rows{ &ui, doc, laying, lo = @max(into - stack.measures.header, 0), hi = @max(ui::add_pixels{ a = into, b = stack.view_h }, 0), at = @max(into, 0) }
+                }
+                f.high = doc.view.total
+                if doc.view.layouts != layouts or doc.view.total != total { any = true }
+            }
+            if not any { break }
+            sum_heights{ &stack, files }
+            at = find_place{ stack, place = keep }
+        }
+        return at
+    }
+
+    // ---- a frame
+
+    // What goes on between begin_file_stack and end_file_stack. `at`: the file being drawn, and which of
+    // its parts was given last (`part`).
+    struct StackFrame {
+        files: []ChangeFile, opts: StackOpts, with: StackLaying, frame: ui::Scope, named: ui::Scope, region: ui::Scope, body: ui::Scope,
+        view_id: ui::Id, body_id: ui::Id, card: i32, y: i32, shift: i32, widest: i32, bar_h: i32, focused: bool,
+        at: usize = 0, part: u8 = 0, file: ui::Scope, open: ui::Scope, header: ui::Scope, header_id: ui::Id = 0, checked: bool = false, ask: StackAsk = StackAsk::none, seen_used: bool = false,
+    }
+
+    // Begins the view named `id` of `files`, whose `version` is another whenever they are. Then come its slots
+    // (next_stack_slot) and its end.
+    fn begin_file_stack { mut ui: ui::Ui, id: []u8, mut stack: FileStack, version: u64, files: []ChangeFile, opts: StackOpts } -> StackFrame {
+        let t = ui.theme
+        let mut held = opts
+        held.shape.titled = false
+        let frame = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::merge_box{ box = opts.box, base = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.surface, clip = true, padding = ui::Insets{ top = opts.look.margin, .. }, .. } } }
+        let named = ui::push_id{ &ui, name = id }
+        let view_id = ui::make_id{ ui, name = "view" }
+        let body_id = ui::make_id{ ui, name = "body" }
+        let region = ui::begin_scroll_with{ &ui, id = "view", axes = ui::ScrollAxes::vertical, axis = ui::Axis::column, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, .. }, .. } }
+        take_file_list{ &stack, version, files, opts } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
+        // Without memory for the list there are as many as were there before.
+        let shown = if stack.files.len == files.len { files } else { files[..0] }
+
+        // The room: as the last frame left it, or in the first what the program knows of it.
+        let font = get_code_font{ ui }
+        let size = ui::to_font_size{ ui, size = t.font_size * CODE_SIZE }
+        let heights = get_heights{ &ui, font, size }
+        let last = ui::get_scroll{ ui, id = view_id }
+        let measures = StackMeasures{ margin = ui::to_pixels{ ui, length = opts.look.margin }, gap = ui::to_pixels{ ui, length = opts.look.gap }, header = ui::to_pixels{ ui, length = opts.look.header },
+            line = heights.line, hunk = heights.header, message = ui::to_pixels{ ui, length = MESSAGE_ROOM }, unit = @as(f32, ui::to_pixels{ ui, length = 1000.0 }) / 1000.0, split = opts.shape.split }
+        if stack.measures != measures {
+            stack.measures = measures
+            stack.moved = true
+        }
+        let mut width = if stack.width > 0 { stack.width } else { opts.room ifnull ui.draw.width }
+        if let v = last {
+            width = v.view_w
+            stack.view_h = v.view_h
+        } else {
+            stack.view_h = ui.draw.height
+            sum_heights{ &stack, files = shown }
+            // Its bar takes room as soon as there is more than shows.
+            if stack.width <= 0 and stack.total > stack.view_h and t.scrollbar_mode == ui::ScrollbarMode::classic { width = width - ui::scroll::get_thickness{ ui } }
+            ui::set_animating{ &ui }
+        }
+        if stack.width != width {
+            stack.width = width
+            ui::set_animating{ &ui }
+        }
+        let card = @max(width - measures.margin * 2, 1)
+        let with = StackLaying{ shape = held.shape, width = card, font, size }
+
+        // Where the view is: where it was, and as far on as it was scrolled since.
+        let mut turned: i32 = 0
+        // Where the region isn't where this one's files were left, others were shown in it.
+        if let v = last { if v.y == stack.y { if let now = ui::get_scroll_now{ ui, id = view_id } { turned = ui::sub_pixels{ a = now.y, b = v.y } } } }
+        sum_heights{ &stack, files = shown }
+        let mut place = stack.place
+        let mut y = if stack.moved { ui::add_pixels{ a = find_place{ stack, place }, b = turned } } else { ui::add_pixels{ a = stack.y, b = turned } }
+        if turned != 0 or not stack.moved {
+            y = hold_y{ stack, y, bar_h = 0 }
+            place = note_place{ stack, y }
+        }
+        stack.moved = false
+        y = settle_stack{ &ui, &stack, files = shown, with, y, place }
+        if turned != 0 {
+            stack.reading = null
+            // Scrolled away from what was still to come.
+            stack.go = StackGo::nowhere
+        }
+
+        _ = ui::press{ &ui, id = view_id, opts = ui::PressOpts{ .. } }
+        if ui::is_pressed{ ui, button = 0 } and ui::is_pointer_over{ ui, id = view_id } { ui::claim_focus{ &ui, id = view_id } }
+        let focused = ui::is_focused{ ui, id = view_id }
+        stack.y = y
+        let mut asked = StackAsk::none
+        if focused { asked = take_stack_keys{ &ui, &stack, files = shown, &y } }
+        if stack.y != y { y = settle_stack{ &ui, &stack, files = shown, with, y, place = note_place{ stack, y = hold_y{ stack, y, bar_h = 0 } } } }
+        find_in_stack{ &ui, &stack, files = shown }
+        y = go_in_stack{ &ui, &stack, files = shown, with, y }
+
+        // Sideways: as far as the widest line of any goes past the room its file has for code.
+        let mut over: i32 = 0
+        if not held.shape.wrap {
+            for f in list::items{ list = stack.files } {
+                let doc = f.doc ifnull { continue }
+                if f.folded or doc.view.layouts == 0 or doc.lines.len == 0 { continue }
+                over = @max(over, doc.view.widest + ui::to_pixels{ ui, length = 24.0 } - get_file_laying{ &ui, doc = doc.*, with }.columns.sides[0].code_w)
+            }
+        }
+        let widest = ui::add_pixels{ a = card, b = over }
+        let shift = if held.shape.wrap { 0 } else { ui::text_lines::take_shift{ &ui, own = body_id, keys = view_id, widest, width = card } }
+        let bar_h = if over > 0 { ui::scroll::get_thickness{ ui } } else { 0 }
+        y = hold_y{ stack, y, bar_h }
+        ui::set_scroll{ &ui, id = view_id, x = 0, y }
+        stack.y = y
+        stack.place = note_place{ stack, y }
+        if stack.files.len > 0 and get_reading{ stack } == null { stack.reading = list::items{ list = stack.files }[find_file_at{ stack, y = ui::add_pixels{ a = y, b = ui::to_pixels{ ui, length = 8.0 } } }].key }
+
+        let body = ui::begin_element{ &ui, id = body_id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::fix_pixels{ size = @max(ui::add_pixels{ a = stack.total, b = bar_h }, 1) }, .. } }
+        // A little more than shows is recorded, so that a turn of the wheel meets files that are there.
+        let from = if stack.files.len == 0 { 0 } else { find_file_at{ stack, y = ui::sub_pixels{ a = y, b = stack.view_h / 2 } } }
+        return StackFrame{ files = shown, opts = held, with, frame, named, region, body, view_id, body_id, card, y, shift, widest, bar_h, focused, at = from, ask = asked, file = ui::Scope{ .. }, open = ui::Scope{ .. }, header = ui::Scope{ .. }, .. }
+    }
+
+    // The next thing for the program to draw, in the element open then; null once there is none.
+    fn next_stack_slot { mut ui: ui::Ui, mut stack: FileStack, mut frame: StackFrame } -> ?StackSlot {
+        while true {
+            match frame.part {
+                0 => {
+                    if frame.at >= stack.files.len or list::items{ list = stack.tops }[frame.at] >= ui::add_pixels{ a = frame.y, b = stack.view_h + stack.view_h / 2 } { return null }
+                    frame.file = ui::push_id{ &ui, name = frame.files[frame.at].path }
+                    frame.header_id = ui::make_id{ ui, name = "header" }
+                    frame.part = 2
+                    if show_stack_body{ &ui, &stack, &frame } {
+                        frame.part = 1
+                        return StackSlot::body{ file = @as(u32, frame.at), width = frame.card }
+                    }
+                }
+                1 => {
+                    ui::end{ &ui, scope = frame.open }
+                    frame.part = 2
+                }
+                2 => {
+                    begin_stack_header{ &ui, &stack, &frame }
+                    frame.part = 3
+                    return StackSlot::buttons{ file = @as(u32, frame.at) }
+                }
+                else => {
+                    ui::end{ &ui, scope = frame.header }
+                    ui::end{ &ui, scope = frame.file }
+                    frame.part = 0
+                    frame.at = frame.at + 1
+                }
+            }
+        }
+        return null
+    }
+
+    fn end_file_stack { mut ui: ui::Ui, mut stack: FileStack, mut frame: StackFrame } -> StackAsk {
+        // What the program left out.
+        while next_stack_slot{ &ui, &stack, &frame } != null {}
+        if frame.bar_h > 0 {
+            let across = @max(stack.width, 1)
+            add_side_bar{ &ui, own = frame.body_id, laying = Laying{ shape = frame.with.shape, columns = Columns{ .. }, font = frame.with.font, size = frame.with.size }, widest = frame.widest, code_w = frame.card, shift = frame.shift, width = across,
+                bottom = @min(ui::add_pixels{ a = frame.y, b = stack.view_h }, ui::add_pixels{ a = stack.total, b = frame.bar_h }), bar_h = frame.bar_h }
+        }
+        ui::end{ &ui, scope = frame.body }
+        ui::end{ &ui, scope = frame.region }
+        if frame.focused and ui::is_focus_visible{ ui } { ui::add_focus_ring{ &ui, radius = 0.0 } }
+        if frame.focused { copy_unseen{ &ui, &stack, seen = frame.seen_used } }
+        if stack.find_open { show_stack_find{ &ui, &stack, view_id = frame.view_id } }
+        ui::end{ &ui, scope = frame.named }
+        ui::end{ &ui, scope = frame.frame }
+        list_near_files{ &ui, &stack, frame } iferr { ui::report_drop{ &ui, kind = ui::ProblemKind::lines_full } }
+        drop_far_docs{ &stack, keep = frame.opts.keep }
+        if stack.moved or not (stack.go is nowhere) { ui::set_animating{ &ui } }
+        return frame.ask
+    }
+
+    // ---- a file
+
+    // The file's card, and what is under its header: true where that is the program's to draw, in the
+    // element then open.
+    fn show_stack_body { mut ui: ui::Ui, mut stack: FileStack, mut frame: StackFrame } -> bool {
+        let t = ui.theme
+        let m = stack.measures
+        let i = frame.at
+        let f = list::at{ list = stack.files, i }
+        let top = list::items{ list = stack.tops }[i]
+        let high = get_body_high{ stack, file = f.*, of = frame.files[i] }
+        if high == 0 { return false }
+        let y = ui::add_pixels{ a = top, b = m.header }
+        ui::paint_rect{ &ui, rect = ui::Rect{ x = m.margin, y, w = frame.card, h = high }, style = ui::RectStyle{ fill = t.field, .. } }
+        let place = ui::Box{ pixels = ui::Rect{ x = m.margin, y, w = frame.card, h = high }, clip = true, .. }
+        if f.other != null {
+            frame.open = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "other" }, axis = ui::Axis::column, box = place }
+            return true
+        }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = place }
+        if let doc = f.doc {
+            if doc.lines.len > 0 { show_stack_diff{ &ui, &stack, &frame, doc, y } } else { add_stack_message{ &ui, text = tr::stack_no_changes{ lang = ui.lang } } }
+        } else if f.asked_at > 0.0 {
+            // Said only of one that takes long, so that nothing flickers.
+            let left = f.asked_at + LOADING_AFTER - ui::get_time{ ui }
+            if left <= 0.0 { add_stack_message{ &ui, text = tr::stack_loading{ lang = ui.lang } } } else { ui::ask_wake{ &ui, after = left } }
+        }
+        ui::end{ &ui, scope = el }
+        return false
+    }
+
+    fn add_stack_message { mut ui: ui::Ui, text: []u8 } {
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = MESSAGE_ROOM }, padding = ui::Insets{ left = 20.0, right = 20.0, .. }, align_y = ui::Align::center, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ui.theme.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // The diff's rows in the element open now, whose top is at pixel `y` of the files.
+    fn show_stack_diff { mut ui: ui::Ui, mut stack: FileStack, mut frame: StackFrame, doc: *mut DiffDoc, y: i32 } {
+        let f = list::items{ list = stack.files }[frame.at]
+        let laying = get_file_laying{ &ui, doc = doc.*, with = frame.with }
+        doc.view.view_h = stack.view_h
+        doc.view.y = ui::sub_pixels{ a = frame.y, b = y }
+        let top = @max(ui::add_pixels{ a = doc.view.y, b = stack.measures.header }, 0)
+        let bottom = @min(ui::add_pixels{ a = doc.view.y, b = stack.view_h - frame.bar_h }, doc.view.total)
+        // A header is over the rows, as it is over the pointer.
+        let under = ui::is_pointer_over{ ui, id = frame.header_id }
+        let room = stack.view_h / 4
+        let at = BodyPlace{ view_id = frame.view_id, laying, width = frame.card, lo = @clamp(ui::sub_pixels{ a = doc.view.y, b = room }, 0, doc.view.total), hi = @clamp(ui::add_pixels{ a = doc.view.y, b = stack.view_h + room }, 0, doc.view.total),
+            top, bottom, shift = frame.shift, over = not under, held = true }
+        let select = doc.view.select
+        let picks = doc.picks.count
+        let opts = DiffOpts{ shape = frame.opts.shape, can_open = frame.opts.can_open, hunk_actions = frame.opts.hunk_actions, line_actions = frame.opts.line_actions, menu = frame.opts.menu, .. }
+        let ask = show_diff_body{ &ui, doc, at, opts }
+        match ask {
+            action{ id, pick } => { frame.ask = StackAsk::action{ file = @as(u32, frame.at), id, pick } }
+            menu{ id } => { frame.ask = StackAsk::menu{ file = @as(u32, frame.at), id } }
+            none | text => {}
+        }
+        if frame.focused and take_escape{ &ui, doc } { stack.used = null }
+        let mut used = doc.picks.count != picks and doc.picks.count > 0
+        for s at side in doc.view.select { if s.placed and (s.anchor != select[side].anchor or s.caret != select[side].caret) { used = true } }
+        if used and stack.used != f.key {
+            // One file at a time.
+            for other in list::items{ list = stack.files } {
+                if other.key == f.key { continue }
+                if let d = other.doc {
+                    clear_selections{ doc = d }
+                    if d.picks.count > 0 { clear_picks{ doc = d } }
+                }
+            }
+            stack.used = f.key
+            ui::set_animating{ &ui }
+        }
+        if used { stack.reading = f.key }
+        if stack.used == f.key { frame.seen_used = true }
+    }
+
+    // The header up to where the program's buttons go, left open. It is the last of its file to be
+    // recorded, so it is over the rows that go by under it.
+    fn begin_stack_header { mut ui: ui::Ui, mut stack: FileStack, mut frame: StackFrame } {
+        let t = ui.theme
+        let m = stack.measures
+        let i = frame.at
+        let of = frame.files[i]
+        let f = list::at{ list = stack.files, i }
+        let top = list::items{ list = stack.tops }[i]
+        let high = get_body_high{ stack, file = f.*, of }
+        let y = @clamp(frame.y, top, ui::add_pixels{ a = top, b = high })
+        let id = frame.header_id
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let current = stack.reading == f.key and stack.files.len > 1
+        let base = if current { ui::mix_color{ a = t.surface, b = t.accent, amount = 0.14 } } else { ui::get_chrome{ theme = t } }
+        let fill = if it.hovered { ui::mix_color{ a = base, b = t.text, amount = 0.06 } } else { base }
+        // The card's outline: its sides beside the rows, its foot under them, and all round the header.
+        let line = @max(ui::to_pixels{ ui, length = t.border_width }, 1)
+        let boxed = m.margin > 0
+        if high > 0 {
+            let from = ui::add_pixels{ a = top, b = m.header }
+            if boxed { for x in [m.margin, m.margin + frame.card - line] { ui::paint_rect{ &ui, rect = ui::Rect{ x, y = from, w = line, h = high }, style = ui::RectStyle{ fill = t.border, .. } } } }
+            ui::paint_rect{ &ui, rect = ui::Rect{ x = m.margin, y = from + high - line, w = frame.card, h = line }, style = ui::RectStyle{ fill = t.border, .. } }
+        }
+        let thin = t.border_width
+        frame.header = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            pixels = ui::Rect{ x = m.margin, y, w = frame.card, h = m.header }, clip = true, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center, fill,
+            border = ui::color_sides{ color = t.border }, border_width = if boxed { ui::inset{ by = thin } } else { ui::Insets{ bottom = thin, .. } }, ..
+        } }
+        if current { ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = ui::to_pixels{ ui, length = 3.0 }, h = m.header }, style = ui::RectStyle{ fill = t.accent, .. } } }
+        // The arrow is a part of its own to hit, and does what the header does.
+        let fold_id = ui::make_id{ ui, name = "fold" }
+        let arrow = ui::press{ &ui, id = fold_id, opts = ui::PressOpts{ focusable = false, .. } }
+        let mark = ui::begin_element{ &ui, id = fold_id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = ARROW }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon = if f.folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = t.font_size, color = if arrow.hovered { t.text } else { t.text_muted } }
+        ui::end{ &ui, scope = mark }
+        ui::describe{ &ui, id = fold_id, role = ui::Role::button, label = "fold", value = @as(f32, @as(i32, not f.folded)), flags = 0 }
+        ui::add_tooltip{ &ui, anchor = fold_id, text = tr::stack_fold_tip{ lang = ui.lang } }
+        if of.check != Check::none {
+            if add_check_box{ &ui, name = "check", check = of.check } {
+                frame.ask = StackAsk::check{ file = @as(u32, i), on = of.check != Check::on }
+                stack.reading = f.key
+            }
+        } else if stack.boxes {
+            add_check_room{ &ui }
+        }
+        let look = get_status_look{ theme = t, file = of }
+        ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
+        add_stack_path{ &ui, of }
+        if of.binary { ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.9, color = t.text_muted } } else { add_line_counts{ &ui, file = of, size = t.font_size * 0.85 } }
+        ui::add_spacer{ &ui }
+        ui::describe_text{ &ui, id, role = ui::Role::button, label = "header", value = @as(f32, @as(i32, not f.folded)), flags = if current { ui::NODE_SELECTED } else { 0 }, text = of.path }
+        if it.clicked or arrow.clicked {
+            f.folded = not f.folded
+            stack.moved = true
+            stack.reading = f.key
+            ui::set_animating{ &ui }
+        }
+        if ui::is_pressed{ ui, button = 1 } and ui::is_pointer_over{ ui, id } { frame.ask = StackAsk::file_menu{ file = @as(u32, i), target = id } }
+    }
+
+    // The path before, the folder, the name. What is too long loses its folder's end first.
+    fn add_stack_path { mut ui: ui::Ui, of: ChangeFile } {
+        let t = ui.theme
+        let muted = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }
+        if of.from.len > 0 {
+            ui::write_fmt{ &ui, text = @fmt("{} →", of.from) }
+            let before = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = before, style = muted, box = ui::Box{ .. } }
+        }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 0.0, align_y = ui::Align::center, .. } }
+        let cut = find_name_start{ path = of.path }
+        if cut > 0 { ui::add_text{ &ui, text = of.path[..cut], style = muted, box = ui::Box{ .. } } }
+        ui::add_text{ &ui, text = of.path[cut..], style = ui::TextStyle{ color = if of.status == FileStatus::deleted { t.text_muted } else { t.text }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // The room of a box, in a row that has none among others that do.
+    fn add_check_room { mut ui: ui::Ui } {
+        let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = ui::get_mark_size{ theme = ui.theme } + 6.0 }, .. } }
+        ui::end{ &ui, scope = room }
+    }
+
+    // A box of a row: whether it was pressed.
+    fn add_check_box { mut ui: ui::Ui, name: []u8, check: Check } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let on = check == Check::on or check == Check::part
+        let look = ui::get_mark_look{ theme = t, on, enabled = true, it }
+        let side = ui::get_mark_size{ theme = t }
+        // As high as the row, and wider than the mark: easier to hit.
+        let hit = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = side + 6.0 }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        let mark = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = side }, height = ui::fix{ size = side }, align_x = ui::Align::center, align_y = ui::Align::center, fill = look.fill,
+            border = ui::color_sides{ color = look.border }, border_width = ui::inset{ by = look.border_width }, radius = ui::round{ radius = t.radius * 0.5 }, .. } }
+        if on { ui::add_icon{ &ui, icon = if check == Check::on { ui::lucide::check } else { ui::lucide::minus }, size = side * 0.9, color = look.ink } }
+        ui::end{ &ui, scope = mark }
+        ui::end{ &ui, scope = hit }
+        ui::describe{ &ui, id, role = ui::Role::checkbox, label = name, value = match check { on => 1.0, part => 0.5, off | none => 0.0 }, flags = if check == Check::on { ui::NODE_CHECKED } else { 0 } }
+        return it.clicked
+    }
+
+    // ---- the keys
+
+    fn take_stack_keys { mut ui: ui::Ui, mut stack: FileStack, files: []ChangeFile, mut y: i32 } -> StackAsk {
+        let mut ask = StackAsk::none
+        let line = stack.measures.line * 2
+        let page = @max(stack.view_h - stack.measures.header - stack.measures.line, stack.measures.line)
+        let mut i: usize = 0
+        while i < ui::get_keys{ ui }.len {
+            let k = ui::get_keys{ ui }[i]
+            let before = y
+            let mut taken = true
+            if k.mods == ui::MOD_ALT and (k.key == ui::Key::down or k.key == ui::Key::up) {
+                go_to_next_change{ &stack, step = if k.key == ui::Key::down { 1 } else { -1 } }
+            } else if k.mods == ui::MOD_CTRL and k.key == ui::Key::f {
+                open_stack_find{ &stack }
+            } else if k.mods == ui::MOD_CTRL and k.key == ui::Key::a {
+                select_whole_file{ &stack }
+            } else if k.mods != 0 {
+                taken = false
+            } else {
+                match k.key {
+                    down => { y = ui::add_pixels{ a = y, b = line } }
+                    up => { y = ui::sub_pixels{ a = y, b = line } }
+                    page_down => { y = ui::add_pixels{ a = y, b = page } }
+                    page_up => { y = ui::sub_pixels{ a = y, b = page } }
+                    home => { y = 0 }
+                    end => { y = @max(stack.total - stack.view_h, 0) }
+                    j => { go_to_next_file{ &stack, step = 1 } }
+                    k => { go_to_next_file{ &stack, step = -1 } }
+                    enter => {
+                        if let at = get_reading{ stack } {
+                            let f = list::at{ list = stack.files, i = @as(usize, at) }
+                            f.folded = not f.folded
+                            stack.go = StackGo::change{ key = f.key, step = 0 }
+                            stack.moved = true
+                        }
+                    }
+                    space => { if let at = get_reading{ stack } { if files[at].check != Check::none { ask = StackAsk::check{ file = at, on = files[at].check != Check::on } } } }
+                    else => { taken = false }
+                }
+            }
+            if before != y { stack.reading = null }
+            if taken { ui::take_key_at{ &ui, index = i } } else { i = i + 1 }
+        }
+        y = hold_y{ stack, y, bar_h = 0 }
+        return ask
+    }
+
+    // All of the file whose text was used last, or of the one being read.
+    fn select_whole_file { mut stack: FileStack } {
+        let key = stack.used ifnull (stack.reading ifnull { return })
+        let at = find_stack_file{ stack, key } ifnull { return }
+        for f at i in list::items{ list = stack.files } {
+            let doc = f.doc ifnull { continue }
+            clear_selections{ doc }
+            if i == at { ui::select_all{ select = &doc.view.select[if doc.view.shape.split { doc.view.side } else { 0 }], rows = null } }
+        }
+        stack.used = key
+    }
+
+    // Ctrl+C for a selection in a file that is out of view: its texts weren't recorded to take it.
+    fn copy_unseen { mut ui: ui::Ui, mut stack: FileStack, seen: bool } {
+        if seen { return }
+        let at = find_stack_file{ stack, key = stack.used ifnull { return } } ifnull { return }
+        let doc = list::items{ list = stack.files }[at].doc ifnull { return }
+        for side in 0..2 {
+            if not ui::has_selection{ select = doc.view.select[side] } { continue }
+            if not ui::take_key{ &ui, key = ui::Key::c, mods = ui::MOD_CTRL } { return }
+            let rows: [1]u64 = [0]
+            // Its one text: the place its ends are at has no other.
+            let mut select = doc.view.select[side]
+            if select.anchor.key != 0 { select.anchor.key = 0 }
+            if select.caret.key != 0 { select.caret.key = 0 }
+            ui::copy_selection{ &ui, &select, rows = rows[..], text_of = get_side_text{ text = list::items{ list = doc.view.plain[side] }, _ } }
+            return
+        }
+    }
+
+    // ---- going somewhere
+
+    // Where the view is to be, if something was asked for: the diffs on the way are laid out first.
+    fn go_in_stack { mut ui: ui::Ui, mut stack: FileStack, files: []ChangeFile, with: StackLaying, y: i32 } -> i32 {
+        let go = stack.go
+        if go is nowhere { return y }
+        let key = match go { nowhere => return y, file{ key } => key, change{ key } => key, found => (stack.find_now ifnull { StackFound{ key = 0, at = 0 } }).key }
+        let i = find_stack_file{ stack, key } ifnull {
+            stack.go = StackGo::nowhere
+            return y
+        }
+        let f = list::at{ list = stack.files, i }
+        if f.folded and (go is file or go is found) {
+            f.folded = false
+            sum_heights{ &stack, files }
+        }
+        stack.reading = f.key
+        if go is change{ step } { if step == 0 {
+            // A row of a diff that is there, or, folded or without one, its header.
+            let row = if let doc = f.doc { doc.view.go_to } else { null }
+            stack.go = StackGo::nowhere
+            if let doc = f.doc { doc.view.go_to = null }
+            if row == null or f.folded { return bring_header{ &ui, &stack, files, with, at = i, y } }
+            return go_to_stack_row{ &ui, &stack, files, with, at = i, row = row }
+        } }
+        if go is file { stack.go = StackGo::nowhere }
+        let head = settle_stack{ &ui, &stack, files, with, y = hold_y{ stack, y = list::items{ list = stack.tops }[i], bar_h = 0 }, place = StackPlace{ key, offset = 0, .. } }
+        if go is file { return hold_y{ stack, y = head, bar_h = 0 } }
+        if f.other != null { stack.go = StackGo::nowhere }
+        let doc = f.doc ifnull { return hold_y{ stack, y = head, bar_h = 0 } }
+        if go is found {
+            if not is_found{ doc = doc.* } { return hold_y{ stack, y = head, bar_h = 0 } }
+            stack.go = StackGo::nowhere
+            let at = (stack.find_now ifnull { return head }).at
+            if at >= doc.find.found.len { return head }
+            doc.find.now = at
+            let row = list::items{ list = doc.find.found }[at].row
+            // Where it is in view already nothing moves.
+            let there = list::items{ list = stack.tops }[i] + stack.measures.header + list::items{ list = doc.view.rows }[row].y
+            if there >= y + stack.measures.header + stack.measures.line and there + stack.measures.line * 2 <= y + stack.view_h { return settle_stack{ &ui, &stack, files, with, y, place = note_place{ stack, y } } }
+            return go_to_stack_row{ &ui, &stack, files, with, at = i, row }
+        }
+        stack.go = StackGo::nowhere
+        let step = if go is change{ step } { step } else { 1 }
+        let row = find_change{ doc = doc.*, from = if step > 0 { @as(i64, -1) } else { @as(i64, doc.view.rows.len) }, step } ifnull { return hold_y{ stack, y = head, bar_h = 0 } }
+        return go_to_stack_row{ &ui, &stack, files, with, at = i, row }
+    }
+
+    // A row of the file `at` a quarter down the view.
+    fn go_to_stack_row { mut ui: ui::Ui, mut stack: FileStack, files: []ChangeFile, with: StackLaying, at: u32, row: u32 } -> i32 {
+        let key = list::items{ list = stack.files }[at].key
+        let mut y: i32 = 0
+        // Twice: what the lines on the way there are measured to moves it.
+        for _ in 0..2 {
+            let doc = list::items{ list = stack.files }[at].doc ifnull { return y }
+            if row >= doc.view.rows.len { return y }
+            let there = list::items{ list = doc.view.rows }[row].y - (stack.view_h - stack.measures.header) / 4
+            y = hold_y{ stack, y = ui::add_pixels{ a = list::items{ list = stack.tops }[at], b = @max(there, 0) }, bar_h = 0 }
+            let settled = settle_stack{ &ui, &stack, files, with, y, place = note_place{ stack, y } }
+            y = hold_y{ stack, y = settled, bar_h = 0 }
+        }
+        stack.reading = key
+        if let doc = list::items{ list = stack.files }[at].doc { stack.at_change = StackChange{ key, row, made = doc.view.made, y } }
+        return y
+    }
+
+    // The file's header in view, as near as it is.
+    fn bring_header { mut ui: ui::Ui, mut stack: FileStack, files: []ChangeFile, with: StackLaying, at: u32, y: i32 } -> i32 {
+        let top = list::items{ list = stack.tops }[at]
+        let to = if top < y { top } else if top + stack.measures.header > y + stack.view_h { top + stack.measures.header - stack.view_h } else { y }
+        let held = hold_y{ stack, y = to, bar_h = 0 }
+        return settle_stack{ &ui, &stack, files, with, y = held, place = note_place{ stack, y = held } }
+    }
+
+    // ---- finding in all of them
+
+    // The places found in each file that is there, some of them in a frame.
+    fn find_in_stack { mut ui: ui::Ui, mut stack: FileStack, files: []ChangeFile } {
+        if not stack.find_open { return }
+        let key = hash_find{ text = stack.find_text[..stack.find_len] }
+        let mut left = FIND_STEP
+        for &f in list::items{ list = stack.files } {
+            if f.other != null {
+                f.found = 0
+                f.found_for = key
+            }
+            let doc = f.doc ifnull { continue }
+            if doc.view.made == 0 {
+                // Its rows are made when it is laid out, which one that is folded or far isn't.
+                make_rows{ doc, shape = doc.view.shape } iferr { continue }
+                doc.view.made = 1
+                doc.view.doc_shape = doc.shape
+            }
+            doc.find.open = true
+            if doc.find.len != stack.find_len or f.found_for != key {
+                doc.find.text = stack.find_text
+                doc.find.len = stack.find_len
+            }
+            if left > 0 and not is_found{ doc = doc.* } {
+                let before = doc.find.next
+                _ = refresh_find{ doc, most = left }
+                left = left - @min(left, 1 + @as(usize, @max(doc.find.next, before) - before) * 40)
+                ui::set_animating{ &ui }
+            }
+            if is_found{ doc = doc.* } {
+                f.found = @as(u32, doc.find.found.len)
+                f.found_for = key
+            }
+            doc.find.now = if let now = stack.find_now { if now.key == f.key { now.at } else { null } } else { null }
+        }
+    }
+
+    // How many places are known, those before the one shown, and whether some files weren't looked in.
+    fn count_found { stack: FileStack } -> FindSays {
+        let key = hash_find{ text = stack.find_text[..stack.find_len] }
+        let mut says = FindSays{ now = null, count = 0, .. }
+        for f in list::items{ list = stack.files } {
+            if f.found_for != key {
+                says.more = true
+                continue
+            }
+            if let now = stack.find_now { if now.key == f.key { says.now = says.count + @as(i64, now.at) } }
+            says.count = says.count + @as(i64, f.found)
+        }
+        return says
+    }
+
+    // The place after the one shown (`step` 1), before it (-1), or, with none shown, the first from what is
+    // being read on; round the ends. False where none is known.
+    fn step_stack_find { mut stack: FileStack, step: i32 } -> bool {
+        let key = hash_find{ text = stack.find_text[..stack.find_len] }
+        let files = list::items{ list = stack.files }
+        let n = files.len
+        if n == 0 { return false }
+        let mut at = @as(usize, get_reading{ stack } ifnull 0)
+        if let now = stack.find_now {
+            if let i = find_stack_file{ stack, key = now.key } {
+                at = i
+                let next = @as(i64, now.at) + @as(i64, step)
+                if step == 0 or (next >= 0 and next < @as(i64, files[i].found)) {
+                    stack.find_now = StackFound{ key = now.key, at = @as(u32, next) }
+                    stack.go = StackGo::found
+                    return true
+                }
+                at = if step < 0 { (i + n - 1) % n } else { (i + 1) % n }
+            }
+        } else if files[at].found_for == key and files[at].found > 0 {
+            if let doc = files[at].doc {
+                let row = find_row_at{ rows = list::items{ list = doc.view.rows }, y = @max(stack.y - list::items{ list = stack.tops }[at], 0) }
+                if let k = find_match_from{ doc = doc.*, row = @as(u32, row) } {
+                    stack.find_now = StackFound{ key = files[at].key, at = k }
+                    stack.go = StackGo::found
+                    return true
+                }
+            }
+            at = (at + 1) % n
+        }
+        for k in 0..n {
+            let i = if step < 0 { (at + n - k) % n } else { (at + k) % n }
+            if files[i].found_for != key or files[i].found == 0 { continue }
+            stack.find_now = StackFound{ key = files[i].key, at = if step < 0 { files[i].found - 1 } else { 0 } }
+            stack.go = StackGo::found
+            return true
+        }
+        return false
+    }
+
+    fn show_stack_find { mut ui: ui::Ui, mut stack: FileStack, view_id: ui::Id } {
+        let before = hash_find{ text = stack.find_text[..stack.find_len] }
+        let says = count_found{ stack }
+        // Typing goes to the first place there is; those of files that come later are found as they do.
+        if stack.find_len > 0 and stack.find_now == null and says.count > 0 { if step_stack_find{ &stack, step = 0 } { ui::set_animating{ &ui } } }
+        let ask = add_find_bar{ &ui, text = stack.find_text[..], len = &stack.find_len, take_focus = &stack.find_focus, says }
+        if hash_find{ text = stack.find_text[..stack.find_len] } != before {
+            stack.find_now = null
+            ui::set_animating{ &ui }
+        } else if ask.step != 0 {
+            _ = step_stack_find{ &stack, step = ask.step }
+            ui::set_animating{ &ui }
+        }
+        if ask.close {
+            close_stack_find{ &stack }
+            ui::set_focus{ &ui, id = view_id }
+            ui::set_animating{ &ui }
+        }
+    }
+
+    // ---- which diffs
+
+    // What is wanted, the nearest first: what is in view from its top on, then what is below and above by
+    // how far it is, below before above. While something is looked for, then all that was not looked in.
+    fn list_near_files { mut ui: ui::Ui, mut stack: FileStack, frame: StackFrame } -> ! {
+        list::clear{ list = &stack.wanted }
+        if stack.files.len == 0 { return }
+        let near = ui::to_pixels{ ui, length = WANT_ROOM }
+        let now = ui::get_time{ ui }
+        let y = stack.y
+        let first = find_file_at{ stack, y }
+        let end = ui::add_pixels{ a = y, b = stack.view_h }
+        let mut up = @as(i64, first) - 1
+        let mut down = first
+        while true {
+            let below = if down < stack.files.len { list::items{ list = stack.tops }[down] - end } else { near }
+            let above = if up >= 0 { y - get_file_end{ stack, at = @as(usize, up) } } else { near }
+            if below >= near and above >= near { break }
+            if below <= above {
+                try want_file{ &stack, at = down, now, opts = frame.opts }
+                down = down + 1
+            } else {
+                try want_file{ &stack, at = @as(usize, up), now, opts = frame.opts }
+                up = up - 1
+            }
+        }
+        let going = match stack.go { file{ key } | change{ key } => key, found => (stack.find_now ifnull { StackFound{ key = 0, at = 0 } }).key, nowhere => 0 }
+        if going != 0 { if let i = find_stack_file{ stack, key = going } { if i < up + 1 or i >= down { try want_file{ &stack, at = i, now, opts = frame.opts } } } }
+        if not stack.find_open or stack.find_len == 0 { return }
+        let key = hash_find{ text = stack.find_text[..stack.find_len] }
+        for f at i in list::items{ list = stack.files } {
+            if f.found_for == key or f.doc != null or f.other != null { continue }
+            let near_too = i > up and i < down and not f.folded
+            if not near_too { try list::push{ list = &stack.wanted, item = WantedFile{ file = @as(u32, i), has = false, text = false } } }
+        }
+    }
+
+    fn want_file { mut stack: FileStack, at: usize, now: f32, opts: StackOpts } -> ! {
+        let f = list::at{ list = stack.files, i = at }
+        if f.folded { return }
+        let has = f.doc != null or f.other != null
+        if not has and f.asked_at <= 0.0 { f.asked_at = @max(now, 0.001) }
+        let text = if let doc = f.doc { doc.has_text or is_text_wanted{ doc = doc.*, opts = DiffOpts{ shape = opts.shape, can_open = opts.can_open, .. } } } else { opts.shape.whole and opts.can_open }
+        try list::push{ list = &stack.wanted, item = WantedFile{ file = @as(u32, at), has, text } }
+    }
+
+    // Diffs past what is kept go, the farthest first: but for one with something picked, selected or open.
+    fn drop_far_docs { mut stack: FileStack, keep: usize } {
+        let mut bytes: usize = 0
+        for f in list::items{ list = stack.files } { if let doc = f.doc { bytes = bytes + measure_doc{ doc = doc.* } } }
+        while bytes > keep {
+            let mut far: i64 = 0
+            let mut pick: ?usize = null
+            for f at i in list::items{ list = stack.files } {
+                let doc = f.doc ifnull { continue }
+                if doc.picks.count > 0 or doc.has_text or has_any_selection{ doc = doc.* } { continue }
+                let mut near = false
+                for w in list::items{ list = stack.wanted } { if w.file == i { near = true } }
+                if near { continue }
+                let off = @as(i64, list::items{ list = stack.tops }[i]) - @as(i64, stack.y)
+                let away = if off < 0 { 0 - off } else { off } + 1
+                if away > far {
+                    far = away
+                    pick = i
+                }
+            }
+            let i = pick ifnull { return }
+            let f = list::at{ list = stack.files, i }
+            if let doc = f.doc { bytes = bytes - @min(bytes, measure_doc{ doc = doc.* }) }
+            free_file_doc{ heap = stack.heap, doc = f.doc }
+            f.doc = null
+        }
+    }
+}

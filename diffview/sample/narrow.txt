@@ -1,0 +1,14 @@
+# The narrow look: the files folded, one opened by its arrow, one by its header.
+#   kotor/tools/ctxc run diffview/sample -- --view narrow --size 460x760 --headless --script diffview/sample/narrow.txt
+frames 6
+shot ui/out/change-narrow.png
+click "names.ctx/fold"
+frames 6
+value "names.ctx/fold" 1
+shot ui/out/change-narrow-open.png
+click "names.ctx/fold"
+frames 3
+value "names.ctx/fold" 0
+click "useHoverTime.ts/header"
+frames 6
+value "useHoverTime.ts/fold" 1

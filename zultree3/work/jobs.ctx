@@ -15,7 +15,7 @@ use std::{Clock, Fs, Proc, Threads, clock, fs, heap, list, sync, task}
 
 namespace work {
     // What a job reads, or does. The first are a repo's parts, each with a Head.
-    enum Kind: u8 { find, ignores, summary, status, refs, operation, worktrees, submodules, identity, search, more, ask, act, look, accounts, watch_files, watch_shared, wait_back }
+    enum Kind: u8 { find, ignores, summary, status, refs, operation, worktrees, submodules, identity, search, more, ask, diffs, act, look, accounts, watch_files, watch_shared, wait_back }
 
     // The kinds that have a Head.
     const PARTS: [_]Kind = [Kind::find, Kind::ignores, Kind::summary, Kind::status, Kind::refs, Kind::operation, Kind::worktrees, Kind::submodules, Kind::identity, Kind::search]
@@ -36,6 +36,7 @@ namespace work {
         search{ find: git::Find, remote_only: bool, stashes: bool, count: usize },
         more{ cursor: Cursor, first: usize, count: usize, of_search: bool },
         ask{ ask: Ask },
+        diffs{ of: DiffsOf, files: []DiffToRead },
         act{ ticket: u64, action: Action, as: As, quietly: bool, accept: []git::Accepted },
         look{ paths: [][]u8 },
         accounts{ host: []u8 },
@@ -63,6 +64,7 @@ namespace work {
         env: [][]u8,
         signs: sync::Guarded(Signs),
         asked: ?*mut Asked = null,
+        set: u64 = 0,                   // the DiffSet a `diffs` is for
         local: bool = false,            // an action that touches the index or the files: `quit` lets it finish
         brief: bool = false,            // and talks to no remote: reads wait for it
         background: bool = false,       // a fetch the user didn't ask for
@@ -135,6 +137,7 @@ namespace work {
         search{ history: History },
         more{ page: ?Page, cursor: Cursor, ended: bool, why: ?Failure },
         answer{ answer: Answer },
+        diff{ file: u32, read: ?*mut ReadDiff, given: GivenDiff },     // `read` null: it is as the view has it
         progress{ progress: git::Progress },
         ended{ outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, left_over: git::Text },
         gone{ which: []mut bool },              // of a look's paths
@@ -205,6 +208,7 @@ namespace work {
                 let mut own = answer
                 free_answer{ answer = &own }
             }
+            diff{ read } => { if let r = read { drop_read_diff{ heap, read = r } } }
             ended{ outcome, words, lock, left_over } => {
                 let mut own = outcome
                 free_outcome{ outcome = &own }
@@ -374,6 +378,7 @@ namespace work {
                 post{ line, wake, errand, out = Out::search{ history = try read_history{ &proc, &fs, &said, dir, refs, choice = git::Choice::all{ remote_only, stashes }, find, count } } }
             }
             ask{ ask } => { post{ line, wake, errand, out = Out::answer{ answer = try find_answer{ &proc, &fs, &said, dir, common_dir = errand.common_dir, ask } } } }
+            diffs{ of, files } => { try read_diff_batch{ &proc, &fs, &said, line, wake, errand, of, files } }
             look{ paths } => {
                 let which = try std::alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = paths.len }
                 for path at i in paths { which[i] = is_gone{ &fs, path } }
@@ -509,6 +514,7 @@ namespace work {
         try copy_list{ from = from.staged, into = &into.staged }
         try copy_list{ from = from.unstaged, into = &into.unstaged }
         try copy_list{ from = from.conflicts, into = &into.conflicts }
+        try copy_list{ from = from.both, into = &into.both }
     }
 
     fn copy_refs { from: git::Refs, mut into: git::Refs } -> ! {

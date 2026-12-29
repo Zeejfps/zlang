@@ -1,0 +1,84 @@
+# The files of a change, walked through and photographed: sizes are those of --scale 1.
+#   kotor/tools/ctxc run diffview/sample -- --headless --script diffview/sample/change.txt
+frames 6
+shot ui/out/change-first.png
+# A hunk under the pointer, then its button.
+move 800 440
+frames 3
+shot ui/out/change-hunk.png
+click "names.ctx/#1/Stage"
+frames 3
+expect "names.ctx/check" checked
+shot ui/out/change-staged.png
+# Its box unstages the whole of it and unfolds it again.
+click "names.ctx/check"
+frames 3
+expect "names.ctx/check" unchecked
+value "names.ctx/fold" 1
+# The arrow alone, and the header beside it.
+click "names.ctx/fold"
+frames 3
+value "names.ctx/fold" 0
+click "names.ctx/header"
+frames 3
+value "names.ctx/fold" 1
+click "names.ctx/open"
+frames 2
+value "names.ctx/fold" 1
+# From the tree: the file's header at the top, and beside it that it is read.
+click "files/#0/fold"
+frames 3
+click "files/#0/fold"
+frames 3
+# Lines picked over the numbers.
+move 340 200
+down
+frames 1
+move 340 262
+frames 1
+up
+frames 3
+shot ui/out/change-picked.png
+key escape
+frames 2
+# A file's header held at the top while its lines go by.
+move 800 440
+wheel -9
+frames 3
+shot ui/out/change-held.png
+# From change to change through all files, and from file to file.
+key down alt
+frames 2
+key down alt
+frames 2
+key j
+frames 3
+shot ui/out/change-next.png
+# Finding in all of them.
+key f ctrl
+frames 3
+type "name"
+frames 6
+key enter
+frames 3
+key enter
+frames 3
+shot ui/out/change-find.png
+key escape
+frames 2
+click "Side by side"
+frames 4
+shot ui/out/change-split.png
+click "Side by side"
+frames 4
+# The keys are the view's again once it is pressed on.
+move 1100 500
+down
+frames 1
+up
+frames 2
+key home
+frames 3
+key end
+frames 3
+shot ui/out/change-end.png

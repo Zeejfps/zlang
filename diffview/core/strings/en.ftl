@@ -21,10 +21,20 @@ find-hint = Find
 # @arg now: i64
 # @arg count: i64
 find-count = { $now } of { $count }
+# While some of the files weren't looked in yet.
+# @arg now: i64
+# @arg count: i64
+find-count-so-far = { $now } of { $count }…
+find-looking = Finding…
 find-none = No results
 find-next-tip = Next (Enter)
 find-previous-tip = Previous (Shift+Enter)
 find-close-tip = Close (Esc)
+
+## The files under each other.
+stack-loading = Loading…
+stack-no-changes = No changes
+stack-fold-tip = Show or hide the changes
 
 ## The files' list.
 files-more = More files to come

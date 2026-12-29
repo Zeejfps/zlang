@@ -85,6 +85,7 @@ namespace zultree3 {
                 return make_wrong{ line = list::items{ list = text }, words = "" }
             }
             applied{ how } => { return match how { done => End::quiet, no_match => make_wrong{ line = tr::patch_no_match{ lang }, words } } }
+            part_moved{ how } => { return match how { done | nothing => End::quiet, no_match => make_wrong{ line = tr::patch_no_match{ lang }, words }, whole => make_wrong{ line = tr::diff_no_patch{ lang }, words } } }
             aborted{ how } => {
                 return match how {
                     done => End::quiet,

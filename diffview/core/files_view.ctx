@@ -9,6 +9,8 @@
 //  - Enter or a double click on a file is `opened`, a right press `menu`, about what is selected.
 //  - `actions` are buttons at the end of the row under the pointer. One pressed on a row that is
 //    selected is of all that is selected, else of that row, which it selects.
+//  - With `checks` a row has a box, a folder's by all that is under it. Pressed it is of that row alone,
+//    whatever is selected, and selects nothing; Space is of all that is selected.
 //
 // `list_chosen_files` says which files are selected, those in a selected folder that is folded too.
 
@@ -18,9 +20,12 @@ namespace diffview {
     // What the user asked. `picked`: the row the keys or a click came to is now this file's (show its
     // diff); `opened`: open it; `menu`: a context menu for the files selected, at the pointer
     // (`target`: the row's element) or, asked for by the Menu key (`keyed`), at that row; `action`: do it to the files selected.
-    union FilesAsk { none, picked{ file: u32 }, opened{ file: u32 }, menu{ target: ui::Id, keyed: bool }, action{ id: u32 } }
+    // `check`: the file is to be on or off, or all files of the folder whose path is the first `folder`
+    // bytes of this one's (list_folder_files); `check_chosen`: the files selected are.
+    union FilesAsk { none, picked{ file: u32 }, opened{ file: u32 }, menu{ target: ui::Id, keyed: bool }, action{ id: u32 }, check{ file: u32, folder: ?u32, on: bool }, check_chosen{ on: bool } }
 
-    struct FilesOpts { actions: []DiffAction = [], row_height: f32 = 24.0, box: ui::Box = ui::Box{ .. }, enabled: bool = true }
+    // `current`: the file being read beside the list, which is marked, or the folded folder it is in.
+    struct FilesOpts { checks: bool = false, current: ?u32 = null, actions: []DiffAction = [], row_height: f32 = 24.0, box: ui::Box = ui::Box{ .. }, enabled: bool = true }
 
     // The room of a folder's arrow, and what is between it and the icon.
     const ARROW: f32 = 16.0
@@ -37,7 +42,10 @@ namespace diffview {
         }
         let keys = list::items{ list = tree.keys }
         let list_id = ui::make_id{ ui, name = id }
-        if opts.enabled and ui::is_focused{ ui, id = list_id } { take_fold_keys{ &ui, &tree } }
+        if opts.enabled and ui::is_focused{ ui, id = list_id } {
+            take_fold_keys{ &ui, &tree }
+            if opts.checks and ui::count_selected_rows{ select = tree.select } > 0 and ui::take_key{ &ui, key = ui::Key::space, mods = 0 } { ask = FilesAsk::check_chosen{ on = not is_chosen_checked{ tree } } }
+        }
         let shown = ui::begin_select_list{ &ui, id, keys, select = &tree.select, row_height = opts.row_height, opts = ui::Opts{ box = opts.box, enabled = opts.enabled, .. } }
         let mut fold: ?u64 = null
         let mut spread: ?u64 = null
@@ -45,6 +53,7 @@ namespace diffview {
             let r = list::items{ list = tree.rows }[i]
             let row = ui::begin_select_list_row{ &ui, list = shown, index = i, keys, select = &tree.select }
             let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, align_y = ui::Align::center, .. } }
+            if let c = opts.current { if is_row_of{ row = r, files, file = c } { ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = ui::to_pixels{ ui, length = 3.0 }, h = ui::to_pixels{ ui, length = opts.row_height } }, style = ui::RectStyle{ fill = t.accent, .. } } } }
             // In a tree what isn't a folder begins below the folders' icons, not below their arrows.
             let more = if from.tree and r.kind != ChangeRowKind::folder { ARROW + ARROW_GAP } else { 0.0 }
             ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, more, .. } }
@@ -54,11 +63,14 @@ namespace diffview {
             }
             match r.kind {
                 file => {
+                    if opts.checks and r.check == Check::none { add_check_room{ &ui } } else if opts.checks { if add_check_box{ &ui, name = "check", check = r.check } { ask = FilesAsk::check{ file = r.file, folder = null, on = r.check != Check::on } } }
                     show_file{ &ui, f = files[r.file], r, tree = from.tree }
-                    if row.activated { ask = FilesAsk::opened{ file = r.file } } else if row.clicked { ask = FilesAsk::picked{ file = r.file } }
+                    if ask is check {} else if row.activated { ask = FilesAsk::opened{ file = r.file } } else if row.clicked { ask = FilesAsk::picked{ file = r.file } }
                 }
                 folder => {
-                    if show_folder{ &ui, path = files[r.file].path, r } or row.activated {
+                    let done = show_folder{ &ui, path = files[r.file].path, r, checks = opts.checks }
+                    if done.checked { ask = FilesAsk::check{ file = r.file, folder = r.to, on = r.check != Check::on } }
+                    if done.folded or row.activated {
                         fold = r.key
                     } else if row.clicked and not r.folded and (ui::get_mods{ ui } & ui::MOD_SHIFT) == 0 {
                         spread = r.key
@@ -73,7 +85,7 @@ namespace diffview {
             }
             // Over the row or a button in it.
             if ui::is_pointer_over{ ui, id = row.id } and opts.actions.len > 0 and r.kind != ChangeRowKind::more {
-                if let action = add_actions{ &ui, actions = opts.actions } {
+                if let action = add_actions{ &ui, actions = opts.actions, marks = OnOff{ .. } } {
                     if not ui::is_row_selected{ select = tree.select, key = r.key } {
                         ui::select_row{ select = &tree.select, keys, at = i }
                         if r.kind == ChangeRowKind::folder and not r.folded { select_folder_rows{ &tree, key = r.key } }
@@ -91,6 +103,27 @@ namespace diffview {
             ui::set_animating{ &ui }
         }
         return ask
+    }
+
+    fn is_row_of { row: ChangeRow, files: []ChangeFile, file: u32 } -> bool {
+        if row.kind == ChangeRowKind::file { return row.file == file }
+        if row.kind != ChangeRowKind::folder or not row.folded or file >= files.len { return false }
+        return is_in_folder{ path = files[file].path, folder = files[row.file].path[..row.to] }
+    }
+
+    fn is_in_folder { path: []u8, folder: []u8 } -> bool { return path.len > folder.len and path[folder.len] == '/' and path[..folder.len] == folder }
+
+    // The files under the folder that is the first `folder` bytes of the path of `file`. `into` is emptied
+    // first.
+    fn list_folder_files { files: []ChangeFile, file: u32, folder: u32, mut into: list::List(u32, heap::Heap) } -> ! {
+        list::clear{ list = &into }
+        for f at i in files { if is_in_folder{ path = f.path, folder = files[file].path[..folder] } { try list::push{ list = &into, item = @as(u32, i) } } }
+    }
+
+    // Whether every row selected that has a box is on.
+    fn is_chosen_checked { tree: ChangeTree } -> bool {
+        for r in list::items{ list = tree.rows } { if r.check != Check::none and r.check != Check::on and ui::is_row_selected{ select = tree.select, key = r.key } { return false } }
+        return true
     }
 
     // Folds or unfolds a folder; what shows once it is unfolded is selected if it was.
@@ -175,9 +208,11 @@ namespace diffview {
         ui::end{ &ui, scope = line }
     }
 
-    // A folder: its chevron, its name (with the folders it alone holds). Whether the chevron was
-    // clicked.
-    fn show_folder { mut ui: ui::Ui, path: []u8, r: ChangeRow } -> bool {
+    struct FolderAsk { folded: bool = false, checked: bool = false }
+
+    // A folder: its chevron, its box, its name (with the folders it alone holds). Whether the chevron, or
+    // the box, was clicked.
+    fn show_folder { mut ui: ui::Ui, path: []u8, r: ChangeRow, checks: bool } -> FolderAsk {
         let t = ui.theme
         let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = ARROW_GAP, align_y = ui::Align::center, .. } }
         let id = ui::make_id{ ui, name = "fold" }
@@ -186,9 +221,10 @@ namespace diffview {
         ui::add_icon{ &ui, icon = if r.folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = t.font_size * 0.9, color = if it.hovered { t.text } else { t.text_muted } }
         ui::end{ &ui, scope = mark }
         ui::describe{ &ui, id, role = ui::Role::button, label = "fold", value = @as(f32, @as(i32, not r.folded)), flags = 0 }
+        let checked = checks and r.check != Check::none and add_check_box{ &ui, name = "check", check = r.check }
         ui::add_icon{ &ui, icon = if r.folded { ui::lucide::folder } else { ui::lucide::folder_open }, size = t.font_size, color = t.text_muted }
         ui::add_text{ &ui, text = path[r.from..r.to], style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::end{ &ui, scope = line }
-        return it.clicked
+        return FolderAsk{ folded = it.clicked, checked }
     }
 }

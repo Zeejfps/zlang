@@ -1,20 +1,23 @@
 // Finding words in a diff: every place in the lines shown, in the order they are read, letters'
-// case left out (ASCII's). They are found once, when what is looked for or the rows change.
+// case left out (ASCII's). They are found once, when what is looked for or the rows change; in a large
+// diff over several frames, so many bytes in each (FIND_STEP).
 // Side by side, a line both sides have counts once, on the new side.
 
 use std::{heap, list}
 
 namespace diffview {
     const FIND_MOST: usize = 256
+    const FIND_STEP: usize = 2000000
 
     // A place found: its row, side, line, and bytes of the line as drawn.
     struct DiffMatch { row: u32, side: u32, line: u32, at: u32, end: u32 }
 
     // What is looked for (`text`, `len` bytes of it, the bar's field), whether the bar is open and is
-    // to take the focus, the places found and for which text and rows, and the one shown (`now`).
+    // to take the focus, the places found and for which text and rows, the row to look in next (`next`: all
+    // of them were looked in once it is past the last), and the one shown (`now`).
     struct DiffFind {
         open: bool = false, take_focus: bool = false, text: [FIND_MOST]u8 = [0; FIND_MOST], len: usize = 0,
-        found: list::List(DiffMatch, heap::Heap), now: ?u32 = null, for_text: u64 = 0, for_rows: u32 = 0,
+        found: list::List(DiffMatch, heap::Heap), now: ?u32 = null, for_text: u64 = 0, for_rows: u32 = 0, next: u32 = 0,
     }
 
     fn make_diff_find { heap: *mut heap::Heap } -> DiffFind { return DiffFind{ found = list::new(DiffMatch){ realloc = heap::alloc, heap }, .. } }
@@ -34,25 +37,43 @@ namespace diffview {
         doc.find.for_text = 0
     }
 
-    // The places found made again if the text or the rows changed: whether they were.
-    fn refresh_find { mut doc: DiffDoc } -> bool {
+    // Whether every row was looked in for what is looked for now.
+    fn is_found { doc: DiffDoc } -> bool {
+        return doc.find.for_text == hash_find{ text = doc.find.text[..doc.find.len] } and doc.find.for_rows == doc.view.made and doc.find.next >= doc.view.rows.len
+    }
+
+    fn hash_find { text: []u8 } -> u64 { return @hash(text) | 1 }
+
+    // The places found made again if the text or the rows changed, `most` bytes looked in at the most:
+    // whether anything is another than it was.
+    fn refresh_find { mut doc: DiffDoc, most: usize } -> bool {
         let text = doc.find.text[..doc.find.len]
-        let key = @hash(text) | 1
-        if doc.find.for_text == key and doc.find.for_rows == doc.view.made { return false }
-        doc.find.for_text = key
-        doc.find.for_rows = doc.view.made
-        list::clear{ list = &doc.find.found }
-        doc.find.now = null
-        if text.len == 0 { return true }
+        let key = hash_find{ text }
+        let rows = list::items{ list = doc.view.rows }
+        if doc.find.for_text != key or doc.find.for_rows != doc.view.made {
+            doc.find.for_text = key
+            doc.find.for_rows = doc.view.made
+            list::clear{ list = &doc.find.found }
+            doc.find.now = null
+            doc.find.next = if text.len == 0 { @as(u32, rows.len) } else { 0 }
+            if text.len == 0 { return true }
+        } else if doc.find.next >= rows.len {
+            return false
+        }
         let code: []u8 = list::items{ list = doc.code }
         let first = to_lower{ c = text[0] }
-        for r at row in list::items{ list = doc.view.rows } {
+        let mut left = most
+        for row in @as(usize, doc.find.next)..rows.len {
+            let r = rows[row]
+            if left == 0 { return true }
+            doc.find.next = @as(u32, row) + 1
             if r.kind != RowKind::line { continue }
             for side in 0..2 {
                 let line = get_row_line{ row = r, side }
                 if line == NO_LINE or (side == 0 and r.right == line) { continue }
                 let l = get_line{ doc, line }
                 let s = code[l.code..l.code_end]
+                left = left - @min(left, s.len + 1)
                 let mut i: usize = 0
                 while i + text.len <= s.len {
                     if to_lower{ c = s[i] } != first or not is_same_word{ a = s[i..i + text.len], b = text } {

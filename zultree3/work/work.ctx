@@ -31,6 +31,8 @@
 //   Signs    a value under a lock for each job: whether it is to stop and whether it has finished; and
 //            for a watch, how long to wait for quiet, and the folders to say nothing of, which are the
 //            task's once it has taken them.
+//   DiffSet  the window's: the diffs a view of many files wants, and those read for it until it takes
+//            them (diffs.ctx).
 //   Box      between the two, a value under a lock (sync::Guarded), held only to add one or to take the
 //            whole list: finds on their way to the window, jobs on their way to the tasks. A find is a
 //            value that is moved: the lists in it are never copied.
@@ -104,6 +106,7 @@ namespace work {
         active: u64 = 0,
         asked: list::List(*mut Asked, heap::Heap),
         seats: list::List(Seat, heap::Heap),
+        sets: list::List(*mut DiffSet, heap::Heap),
         waiting: list::List(*mut Job, heap::Heap),          // actions not started, in order
         jobs: list::List(*mut Job, heap::Heap),             // ordered or handed over, and not over yet
         orders: list::List(*mut Job, heap::Heap),           // of those, the ones the next hand-over takes
@@ -193,6 +196,7 @@ namespace work {
             repos = list::new(*mut Entry){ realloc = heap::alloc, heap },
             asked = list::new(*mut Asked){ realloc = heap::alloc, heap },
             seats = list::new(Seat){ realloc = heap::alloc, heap },
+            sets = list::new(*mut DiffSet){ realloc = heap::alloc, heap },
             waiting = list::new(*mut Job){ realloc = heap::alloc, heap },
             jobs = list::new(*mut Job){ realloc = heap::alloc, heap },
             orders = list::new(*mut Job){ realloc = heap::alloc, heap },
@@ -212,6 +216,7 @@ namespace work {
         for j in list::items{ list = work.waiting } { free_job{ job = j } }
         for j in list::items{ list = work.jobs } { free_job{ job = j } }
         for a in list::items{ list = work.asked } { free_asked{ heap = work.heap, asked = a } }
+        for s in list::items{ list = work.sets } { free_set{ heap = work.heap, set = s } }
         for e in list::items{ list = work.repos } { free_entry{ heap = work.heap, entry = e } }
         list::free{ list = &work.reports }
         list::free{ list = &work.waiting }
@@ -219,6 +224,7 @@ namespace work {
         list::free{ list = &work.orders }
         list::free{ list = &work.asked }
         list::free{ list = &work.seats }
+        list::free{ list = &work.sets }
         list::free{ list = &work.repos }
         free_keep{ keep = &work.profile_keep }
         git::free_accounts{ accounts = &work.accounts.data }
@@ -311,6 +317,8 @@ namespace work {
             let a = list::items{ list = work.asked }[i]
             if a.repo == repo { drop_asked{ &work, at = i } } else { i = i + 1 }
         }
+        i = 0
+        while i < work.sets.len { if list::items{ list = work.sets }[i].repo == repo { drop_set{ &work, at = i } } else { i = i + 1 } }
         i = 0
         while i < work.waiting.len {
             let j = list::items{ list = work.waiting }[i]

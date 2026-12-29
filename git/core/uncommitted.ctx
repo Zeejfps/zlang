@@ -1,0 +1,127 @@
+// Each file that isn't as the last commit has it, once: what became of it from that commit to the disk,
+// and what of that is staged.
+//
+//   list_uncommitted    all of them, made of a Status without a git
+//   read_stages         how a few of them stand in the index now
+
+use std::{Fs, Proc, heap, list, map}
+
+namespace git {
+    // How much of what has changed in a file is staged. `part`: some of it, or something else than what is on
+    // disk.
+    enum Staged: u8 { none, part, all }
+
+    // `change`, the modes and `lines` are of HEAD against the disk. `kept`: what read_diffs is to know of it.
+    // `conflicted`: in a conflict, whose own view shows it.
+    struct Uncommitted { path: Span, change: Change, old_mode: u32, new_mode: u32, lines: Lines, staged: Staged, kept: Kept = Kept::there, conflicted: bool = false, drift: Drift = Drift{ .. } }
+
+    // The files of `status`, whose text the paths are of, into `into` (emptied first), in the order of
+    // their paths' bytes.
+    fn list_uncommitted { status: Status, mut into: list::List(Uncommitted, heap::Heap) } -> ! {
+        list::clear{ list = &into }
+        let text: []u8 = list::items{ list = status.text }
+        let mut places = map::make([]u8, usize){ realloc = heap::alloc, heap = into.heap }
+        defer map::free{ m = &places }
+        for f in list::items{ list = status.staged } {
+            try map::put{ m = &places, key = cut{ text, span = f.path }, value = into.len }
+            try list::push{ list = &into, item = Uncommitted{ path = f.path, change = f.change, old_mode = f.old_mode, new_mode = f.new_mode, lines = f.lines, staged = Staged::all, drift = f.drift, .. } }
+        }
+        for f in list::items{ list = status.unstaged } {
+            let i = map::get{ m = places, key = cut{ text, span = f.path } } ifnull {
+                try list::push{ list = &into, item = Uncommitted{ path = f.path, change = f.change, old_mode = f.old_mode, new_mode = f.new_mode, lines = f.lines, staged = Staged::none, kept = if f.change is untracked { Kept::untracked } else { Kept::there }, drift = f.drift, .. } }
+                continue
+            }
+            let u = list::at{ list = into, i }
+            u.staged = Staged::part
+            u.drift = f.drift
+            u.new_mode = f.new_mode
+            u.lines = Lines::unknown
+            if f.change is untracked {
+                u.kept = Kept::taken_out
+                u.change = Change::modified
+            } else if f.change is deleted {
+                // Added in the index alone it is nowhere now; renamed there, its old path is gone.
+                u.change = Change::deleted
+            } else if f.change is type_changed and u.change is modified {
+                u.change = Change::type_changed
+            }
+        }
+        for b in list::items{ list = status.both } { if let i = map::get{ m = places, key = cut{ text, span = b.path } } { list::at{ list = into, i }.lines = b.lines } }
+        for c in list::items{ list = status.conflicts } {
+            let mode = if let v = c.ours { v.mode } else if let v = c.theirs { v.mode } else { 0 }
+            try list::push{ list = &into, item = Uncommitted{ path = c.path, change = Change::modified, old_mode = mode, new_mode = mode, lines = Lines::unknown, staged = Staged::none, conflicted = true, drift = c.drift, .. } }
+        }
+        try sort_uncommitted{ text, files = list::items{ list = into }, heap = into.heap }
+    }
+
+    // How files stand in the index: `staged[i]` how much of the changes of files[i], and `kept[i]`.
+    fn read_stages { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, files: []DiffFile, staged: []mut Staged, kept: []mut Kept } -> ! {
+        let heap = said.heap
+        let mut names = make_text{ heap }
+        defer list::free{ list = &names }
+        let mut spans = list::new(Span){ realloc = heap::alloc, heap }
+        defer list::free{ list = &spans }
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        for f in files { try list::push{ list = &spans, item = try add_text{ text = &names, bytes = try make_git_path{ &proc, path = f.path, into = &own } } } }
+        let mut status = make_status{ heap }
+        defer free_status{ &status }
+        let mut paths = make_args{ heap }
+        defer list::free{ list = &paths }
+        for s in list::items{ list = spans } { try list::push{ list = &paths, item = view{ text = names, span = s } } }
+        let mut places = map::make([]u8, usize){ realloc = heap::alloc, heap }
+        defer map::free{ m = &places }
+        for p at i in list::items{ list = paths } { try map::put{ m = &places, key = p, value = i } }
+        let mut from: usize = 0
+        while from < paths.len {
+            let to = find_batch{ paths = list::items{ list = paths }, from }
+            let mut args = make_args{ heap }
+            defer list::free{ list = &args }
+            try add_args{ &args, more = ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=no", "--ignore-submodules=dirty", "--no-renames", "--"] }
+            try add_args{ &args, more = list::items{ list = paths }[from..to] }
+            clear_status{ &status }
+            try run{ &proc, &fs, &said, dir, doing = "read the status", call = Call{ args = list::items{ list = args }, .. }, out = &status.text }
+            try parse_status{ &status }
+            for i in from..to {
+                staged[i] = Staged::none
+                kept[i] = Kept::there
+            }
+            for f in list::items{ list = status.staged } { if let i = map::get{ m = places, key = view{ text = status.text, span = f.path } } { staged[i] = Staged::all } }
+            for f in list::items{ list = status.unstaged } {
+                let i = map::get{ m = places, key = view{ text = status.text, span = f.path } } ifnull { continue }
+                if f.change is untracked { kept[i] = if staged[i] == Staged::none { Kept::untracked } else { Kept::taken_out } }
+                staged[i] = if staged[i] == Staged::none { Staged::none } else { Staged::part }
+            }
+            from = to
+        }
+    }
+
+    // A merge sort: each list git gives is in order already.
+    fn sort_uncommitted { text: []u8, files: []mut Uncommitted, heap: *mut heap::Heap } -> ! {
+        let spare = try std::alloc::make(Uncommitted, heap::Heap){ realloc = heap::alloc, heap, count = files.len }
+        defer _ = std::alloc::resize(Uncommitted, heap::Heap){ realloc = heap::alloc, heap, mem = spare, count = 0 } iferr {}
+        let mut width: usize = 1
+        while width < files.len {
+            let mut lo: usize = 0
+            while lo < files.len {
+                let mid = @min(lo + width, files.len)
+                let hi = @min(lo + width * 2, files.len)
+                let mut i = lo
+                let mut j = mid
+                for k in lo..hi {
+                    let left = j >= hi or (i < mid and not is_before{ a = cut{ text, span = files[j].path }, b = cut{ text, span = files[i].path } })
+                    spare[k] = if left { files[i] } else { files[j] }
+                    if left { i = i + 1 } else { j = j + 1 }
+                }
+                lo = hi
+            }
+            for f at i in spare { files[i] = f }
+            width = width * 2
+        }
+    }
+
+    fn is_before { a: []u8, b: []u8 } -> bool {
+        for i in 0..@min(a.len, b.len) { if a[i] != b[i] { return a[i] < b[i] } }
+        return a.len < b.len
+    }
+}

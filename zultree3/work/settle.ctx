@@ -163,6 +163,17 @@ namespace work {
             take_answer{ &work, job, out }
             return
         }
+        if job.kind == Kind::diffs {
+            match out {
+                diff{ file, read, given } => { take_read_diff{ &work, job, file, read, given } }
+                failed{ why } => {
+                    end_diffs{ &work, job, why }
+                    free_out{ heap = work.heap, out = &own }
+                }
+                else => { free_out{ heap = work.heap, out = &own } }
+            }
+            return
+        }
         if job.kind == Kind::accounts {
             match out {
                 accounts{ accounts } => { take_part(git::Accounts){ &work, part = &work.accounts, job, fresh = accounts, same = is_same_accounts, free = drop_accounts } }
@@ -219,7 +230,7 @@ namespace work {
                 }
                 free_out{ heap = work.heap, out = &own }
             }
-            answer | progress | ended | gone | accounts => { free_out{ heap = work.heap, out = &own } }
+            answer | diff | progress | ended | gone | accounts => { free_out{ heap = work.heap, out = &own } }
         }
         work.unsettled = true
     }
@@ -325,6 +336,7 @@ namespace work {
             break
         }
         if let asked = job.asked { end_read{ &work, head = &asked.part.head, job } }
+        if job.kind == Kind::diffs { end_diffs{ &work, job, why = null } }
         if job.kind == Kind::accounts { end_read{ &work, head = &work.accounts.head, job } }
         if job.kind == Kind::act {
             work.changed = true
@@ -616,6 +628,7 @@ namespace work {
         for a in list::items{ list = work.asked } {
             if a.repo == entry.id { touch{ head = &a.part.head, at = get_ask_time{ ask = a.ask, changes }, by_action } }
         }
+        mark_sets{ &work, repo = entry.id, changes, by_action }
         work.unsettled = true
     }
 
@@ -971,6 +984,7 @@ namespace work {
             try start_ask{ &work, entry, asked = a }
             return true
         }
+        if try start_diffs{ &work, entry, held } { return true }
         let bare = entry.repo.data.top is bare
         for kind in get_kinds{ level = get_level{ work, entry } } {
             let head{ head } = get_head{ entry, kind } else { continue }

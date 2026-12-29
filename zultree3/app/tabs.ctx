@@ -258,7 +258,7 @@ namespace zultree3 {
                     out.path = path
                     out.from = from
                     match source {
-                        unstaged => { out.source = SavedSource::unstaged }
+                        unstaged | uncommitted => { out.source = SavedSource::unstaged }
                         staged => { out.source = SavedSource::staged }
                         untracked => { out.source = SavedSource::untracked }
                         commit{ oid } => { out.old = git::format_oid{ oid, into = a[..] } }

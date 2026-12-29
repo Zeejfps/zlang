@@ -8,6 +8,8 @@
 // What each does, and what its fields and its results are, is said at the fn of the same name in
 // git/core.
 
+use std::slice
+
 namespace work {
     union Action {
         // Files
@@ -15,6 +17,7 @@ namespace work {
         unstage{ paths: [][]u8, base: git::Base },
         discard{ paths: [][]u8 },                       // untracked ones go to the system's trash
         apply_patch{ patch: []u8, to: git::Target, reverse: bool },
+        move_part{ part: git::Part, how: git::PartMove },       // of a diff of Source::uncommitted
         commit{ message: []u8, options: git::CommitOptions },
         // Branches
         create_branch{ name: []u8, start: []u8, checkout: bool },
@@ -106,6 +109,7 @@ namespace work {
         committed{ how: git::Committed },
         discarded{ how: git::Discarded },
         applied{ how: git::Applied },
+        part_moved{ how: git::PartMoved },
         merged{ how: git::Merged },
         pulled{ how: git::Pulled },
         pushed{ how: git::Pushed },
@@ -151,6 +155,7 @@ namespace work {
             unstage{ paths, base } => Action::unstage{ paths = try keep_texts{ keep, texts = paths }, base },
             discard{ paths } => Action::discard{ paths = try keep_texts{ keep, texts = paths } },
             apply_patch{ patch, to, reverse } => Action::apply_patch{ patch = try keep_text{ keep, text = patch }, to, reverse },
+            move_part{ part, how } => Action::move_part{ part = try keep_part{ keep, part }, how },
             commit{ message, options } => Action::commit{ message = try keep_text{ keep, text = message }, options },
             create_branch{ name, start, checkout } => Action::create_branch{ name = try keep_text{ keep, text = name }, start = try keep_text{ keep, text = start }, checkout },
             checkout_branch{ name } => Action::checkout_branch{ name = try keep_text{ keep, text = name } },
@@ -215,6 +220,12 @@ namespace work {
         }
     }
 
+    fn keep_part { keep: *mut Keep, part: git::Part } -> !git::Part {
+        let picked = try keep_room(git::LineRun){ keep, count = part.picked.len }
+        slice::copy(git::LineRun){ dst = picked, src = part.picked }
+        return git::Part{ file = git::DiffFile{ path = try keep_text{ keep, text = part.file.path }, from = try keep_from{ keep, from = part.file.from }, kept = part.file.kept }, options = part.options, shown = part.shown, picked }
+    }
+
     fn keep_follow { keep: *mut Keep, follow: git::Follow } -> !git::Follow {
         return match follow {
             nothing => git::Follow::nothing,
@@ -258,6 +269,7 @@ namespace work {
             stage | unstage | stage_submodule => { note_each{ changes = &e.stale, sorts = [Sort::index], at = now } }
             discard => { note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::submodules], at = now } }
             apply_patch{ to } => { note_each{ changes = &e.stale, sorts = [if to == git::Target::index { Sort::index } else { Sort::files }], at = now } }
+            move_part{ how } => { note_each{ changes = &e.stale, sorts = [if how == git::PartMove::discard { Sort::files } else { Sort::index }], at = now } }
             commit | cherry_pick | revert => {
                 e.named = true
                 note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::operation], at = now }

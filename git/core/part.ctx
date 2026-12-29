@@ -1,0 +1,775 @@
+// A part of a file's changes staged, unstaged or discarded: hunks, or lines picked, of its diff from the
+// last commit to the disk (Source::uncommitted), whatever of it is staged already.
+//
+//   read_marks       which of the diff's lines and hunks are staged
+//   move_part        stages, unstages or discards some of them
+//
+// Why not a patch of the lines picked. Such a patch is made from the last commit's file, and the index's
+// may be another by then: git would look for a place where the lines around a hunk are found, and there may
+// be a wrong one, or none. So the part is worked out from what the three versions are, each line known in all
+// of them; what comes out is what the index is to have, and the patch git is given is from what the index
+// has to that, with the whole file as its context. It fits exactly that file, or git refuses it and
+// nothing is done.
+//
+// The lines (Weave). The diff says of each line which of HEAD and the disk has it. The index's lines are
+// found among them (`match_index`): where it has a part of the changes and nothing else, as after staging
+// parts, exactly; else as many as can be matched, those of its lines that are in neither HEAD nor on the
+// disk being its alone (staged, and then changed again). An added line is staged if the index has it, a
+// removed one if it hasn't.
+//
+// To move a part is to give one version, for the lines picked, what another has:
+//
+//   stage       the index gets the disk's       unstage     the index gets HEAD's
+//   discard     the disk gets the index's: what is staged stays
+//
+// Lines that are the index's alone aren't shown in the diff, so they can't be picked. They go, or come back,
+// with the change they are in the place of: once every line of a run of changed ones has what was asked
+// for, so has all of the run. And once a whole hunk has, so has all between its first and last line, for
+// staging and unstaging. Whatever is outside of that stays as it is. So staging every hunk, one after
+// another in any order, comes to what staging the file does, but for what the index alone has between hunks
+// (Marks.beside).
+//
+// Nothing is lost that `git add`, `git reset` and `git checkout` on the file wouldn't lose; a part that
+// comes to deleting a file that git doesn't have is refused (`whole`): that is discard's to do.
+
+use std::{Fs, Proc, heap, list, map, slice}
+
+namespace git {
+    // Of the diff's lines: whether each change is staged (false for a line both have). Of its hunks: how
+    // much. `beside`: the index has something of its own outside the hunks. `whole`: no part can be moved
+    // alone, only the file (its deletion is staged and it is there, or its diff isn't of a plain file's lines).
+    struct Marks { lines: list::List(bool, heap::Heap), hunks: list::List(Staged, heap::Heap), beside: bool = false, whole: bool = false }
+
+    fn make_marks { heap: *mut heap::Heap } -> Marks {
+        return Marks{ lines = list::new(bool){ realloc = heap::alloc, heap }, hunks = list::new(Staged){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn free_marks { mut marks: Marks } {
+        list::free{ list = &marks.lines }
+        list::free{ list = &marks.hunks }
+    }
+
+    // Lines first..first + count of a diff.
+    struct LineRun { first: u32, count: u32 }
+
+    enum PartMove: u8 { stage, unstage, discard }
+
+    // Changed lines `picked` of the diff of `file` that read_diffs gives with `options`. `shown`: hash_diff
+    // of the diff they were picked in.
+    struct Part { file: DiffFile, options: DiffOptions, shown: u64, picked: []LineRun }
+
+    // `nothing`: the lines are so already. `no_match`: the file, or what is staged of it, is no longer what
+    // was shown, and nothing was done. `whole`: this can't be done to a part (Marks.whole), or would delete
+    // a file that git doesn't have: nothing was done.
+    union PartMoved { done, nothing, no_match, whole }
+
+    // ---- the lines of all versions
+
+    const HEAD_HAS: u8 = 1
+    const INDEX_HAS: u8 = 2
+    const DISK_HAS: u8 = 4
+    const NO_PLACE: u32 = 4294967295
+
+    // A line of any of the three: its bytes without its line feed; `has`, whose it is; its place in the
+    // diff, the run of changed lines and the hunk it is in, each NO_PLACE for none.
+    struct WeaveLine { text: []u8, has: u8, shown: u32 = NO_PLACE, run: u32 = NO_PLACE, hunk: u32 = NO_PLACE }
+
+    // `ends`: whether the last line of HEAD's, the index's and the disk's ends with a line feed.
+    struct Weave { lines: list::List(WeaveLine, heap::Heap), hunks: u32 = 0, runs: u32 = 0, ends: [3]bool = [true, true, true] }
+
+    fn ends_line { text: []u8 } -> bool { return text.len == 0 or text[text.len - 1] == '\n' }
+
+    // The lines of HEAD's file, `head`, and of the disk's, as `diff` says, of the index's none yet. Null where the
+    // diff isn't of `head`.
+    fn weave_diff { heap: *mut heap::Heap, head: []u8, diff: Diff } -> !?Weave {
+        let mut w = Weave{ lines = list::new(WeaveLine){ realloc = heap::alloc, heap }, .. }
+        let fits = fill_weave{ &w, head, diff } iferr err{ error } {
+            list::free{ list = &w.lines }
+            return error
+        }
+        if fits { return w }
+        list::free{ list = &w.lines }
+        return null
+    }
+
+    fn fill_weave { mut w: Weave, head: []u8, diff: Diff } -> !bool {
+        let mut at: usize = 0
+        let mut line: u32 = 0
+        w.ends[0] = ends_line{ text = head }
+        // The disk's last line is HEAD's, unless a hunk goes to the end.
+        w.ends[2] = w.ends[0]
+        for h at k in list::items{ list = diff.hunks } {
+            // A side with no lines names the line before.
+            let first = if h.old_count == 0 { h.old_start } else { h.old_start - 1 }
+            while line < first and at < head.len {
+                try list::push{ list = &w.lines, item = WeaveLine{ text = next_text{ text = head, &at }, has = HEAD_HAS | DISK_HAS, .. } }
+                line = line + 1
+            }
+            if line != first { return false }
+            let mut open = false
+            for i in h.first..h.first + h.count {
+                let l = list::items{ list = diff.lines }[i]
+                let text = view{ text = diff.text, span = l.text }
+                if l.kind != LineKind::added {
+                    if at >= head.len or next_text{ text = head, &at } != text { return false }
+                    line = line + 1
+                    if l.no_newline != (at >= head.len and not w.ends[0]) { return false }
+                }
+                if l.kind != LineKind::removed { w.ends[2] = not l.no_newline }
+                if l.kind == LineKind::context { open = false } else if not open {
+                    open = true
+                    w.runs = w.runs + 1
+                }
+                try list::push{ list = &w.lines, item = WeaveLine{ text, has = match l.kind { context => HEAD_HAS | DISK_HAS, added => DISK_HAS, removed => HEAD_HAS }, shown = @as(u32, i), run = if open { w.runs - 1 } else { NO_PLACE }, hunk = @as(u32, k) } }
+            }
+        }
+        w.hunks = @as(u32, diff.hunks.len)
+        if at < head.len { w.ends[2] = w.ends[0] }
+        while at < head.len { try list::push{ list = &w.lines, item = WeaveLine{ text = next_text{ text = head, &at }, has = HEAD_HAS | DISK_HAS, .. } } }
+        return true
+    }
+
+    fn next_text { text: []u8, mut at: usize } -> []u8 {
+        let from = at
+        let len = find_byte{ text = text[from..], byte = '\n' } ifnull (text.len - from)
+        at = from + len + 1
+        return text[from..from + len]
+    }
+
+    // ---- the index's lines among them
+
+    fn mark_index { mut w: Weave, index: []u8 } -> ! {
+        w.ends[1] = ends_line{ text = index }
+        let heap = w.lines.heap
+        let lines = list::items{ list = w.lines }
+        // As HEAD has it, or the disk: that is known at a look, and there is but one way to match them.
+        for of in [HEAD_HAS, DISK_HAS] {
+            if not is_version{ w, of, text = index } { continue }
+            for &l in lines { if (l.has & of) != 0 { l.has = l.has | INDEX_HAS } }
+            return
+        }
+        let mut own = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &own }
+        let mut at: usize = 0
+        while at < index.len { try list::push{ list = &own, item = next_text{ text = index, &at } } }
+        let mut m = try number_lines{ w, own = list::items{ list = own } }
+        defer free_matching{ &m }
+        if not try match_index{ w, &m } { try match_best{ w, &m, lo = 0, hi = lines.len, from = 0, to = own.len, depth = 0 } }
+        try put_index{ &w, m, own = list::items{ list = own } }
+    }
+
+    fn is_version { w: Weave, of: u8, text: []u8 } -> bool {
+        let mut at: usize = 0
+        for l in list::items{ list = w.lines } {
+            if (l.has & of) == 0 { continue }
+            if at >= text.len or next_text{ text, &at } != l.text { return false }
+        }
+        return at >= text.len and (text.len == 0 or w.ends[1] == w.ends[if of == HEAD_HAS { 0 } else { 2 }])
+    }
+
+    // Lines by number, one for all that are equal: `all` of the weave's, `own` of the index's; where each
+    // number is in the weave (`places`, those of number n from `first[n]` on); and for each of the index's
+    // the weave's line it is, NO_PLACE for none (`at`). The last line without a line feed is another than
+    // with one: `bare`, the numbers of those.
+    struct Matching { all: []mut u32, own: []mut u32, first: []mut u32, places: []mut u32, at: []mut u32, last_bare: [2]u32, own_bare: bool, heap: *mut heap::Heap }
+
+    fn free_matching { mut m: Matching } {
+        for s in [m.all, m.own, m.first, m.places, m.at] { _ = std::alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap = m.heap, mem = s, count = 0 } iferr {} }
+    }
+
+    fn number_lines { w: Weave, own: [][]u8 } -> !Matching {
+        let heap = w.lines.heap
+        let lines = list::items{ list = w.lines }
+        let mut m = Matching{ all = slice::empty(u32){}, own = slice::empty(u32){}, first = slice::empty(u32){}, places = slice::empty(u32){}, at = slice::empty(u32){}, last_bare = [NO_PLACE, NO_PLACE], own_bare = not w.ends[1], heap }
+        fill_matching{ &m, w, lines, own } iferr err{ error } {
+            free_matching{ &m }
+            return error
+        }
+        return m
+    }
+
+    fn fill_matching { mut m: Matching, w: Weave, lines: []WeaveLine, own: [][]u8 } -> ! {
+        let heap = m.heap
+        m.all = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = lines.len }
+        m.own = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = own.len }
+        m.at = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = own.len }
+        m.places = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = lines.len }
+        let mut numbers = map::make([]u8, u32){ realloc = heap::alloc, heap }
+        defer map::free{ m = &numbers }
+        let mut count: u32 = 0
+        for l at i in lines {
+            m.all[i] = map::get{ m = numbers, key = l.text } ifnull {
+                try map::put{ m = &numbers, key = l.text, value = count }
+                count = count + 1
+                count - 1
+            }
+            // The last of HEAD's, and of the disk's, where it has no line feed.
+            if (l.has & HEAD_HAS) != 0 { m.last_bare[0] = @as(u32, i) }
+            if (l.has & DISK_HAS) != 0 { m.last_bare[1] = @as(u32, i) }
+        }
+        if w.ends[0] { m.last_bare[0] = NO_PLACE }
+        if w.ends[2] { m.last_bare[1] = NO_PLACE }
+        for text at i in own {
+            m.own[i] = map::get{ m = numbers, key = text } ifnull NO_PLACE
+            m.at[i] = NO_PLACE
+        }
+        m.first = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = @as(usize, count) + 1 }
+        for n in m.all { m.first[n + 1] = m.first[n + 1] + 1 }
+        for n in 0..count { m.first[n + 1] = m.first[n + 1] + m.first[n] }
+        let mut next = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = @as(usize, count) }
+        defer _ = std::alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = next, count = 0 } iferr {}
+        for n at i in m.all {
+            m.places[m.first[n] + next[n]] = @as(u32, i)
+            next[n] = next[n] + 1
+        }
+    }
+
+    // Whether line `i` of the index's can be the weave's line `k`, which has the same bytes: but for the
+    // last line of a file without a line feed, which is not the one that has it. In the middle of the index
+    // such a line has got one.
+    fn may_be { m: Matching, i: usize, k: u32 } -> bool {
+        if i + 1 < m.own.len { return true }
+        return (k == m.last_bare[0] or k == m.last_bare[1]) == m.own_bare
+    }
+
+    // The first place at or after `from` and before `to` of the weave that line `i` of the index's can be.
+    fn find_line { m: Matching, i: usize, from: u32, to: u32 } -> ?u32 {
+        let n = m.own[i]
+        if n == NO_PLACE { return null }
+        let all = m.places[m.first[n]..m.first[n + 1]]
+        let mut lo: usize = 0
+        let mut hi = all.len
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if all[mid] < from { lo = mid + 1 } else { hi = mid }
+        }
+        while lo < all.len and all[lo] < to {
+            if may_be{ m, i, k = all[lo] } { return all[lo] }
+            lo = lo + 1
+        }
+        return null
+    }
+
+    // A way the index's lines may have been matched so far: the next of the weave's that is free, and the
+    // step it came by.
+    struct MatchWay { next: u32, step: u32 }
+    struct MatchStep { place: u32, before: u32 }
+    const WAYS_MOST: usize = 64
+
+    // Matches the index's lines where it has every line that both others have, and of the changed ones
+    // some, and nothing else: whether that is so. Each step goes on from every place the lines before can
+    // have come to. Of two in one run of changed lines the earlier can do all that the later can, so there are
+    // seldom more than a few.
+    fn match_index { w: Weave, mut m: Matching } -> !bool {
+        let heap = m.heap
+        let lines = list::items{ list = w.lines }
+        // For each line the first at or after it that both others have, which can't be gone past.
+        let kept = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = lines.len + 1 }
+        defer _ = std::alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = kept, count = 0 } iferr {}
+        kept[lines.len] = @as(u32, lines.len)
+        for back in 0..lines.len {
+            let i = lines.len - 1 - back
+            kept[i] = if lines[i].has == HEAD_HAS | DISK_HAS { @as(u32, i) } else { kept[i + 1] }
+        }
+        let mut steps = list::new(MatchStep){ realloc = heap::alloc, heap }
+        defer list::free{ list = &steps }
+        let mut ways: [WAYS_MOST]MatchWay = [MatchWay{ next = 0, step = NO_PLACE }; WAYS_MOST]
+        let mut count: usize = 1
+        for i in 0..m.own.len {
+            let mut next: [WAYS_MOST]MatchWay = [MatchWay{ next = 0, step = NO_PLACE }; WAYS_MOST]
+            let mut n: usize = 0
+            for way in ways[..count] {
+                let stop = kept[way.next]
+                let mut to: [2]?u32 = [find_line{ m, i, from = way.next, to = stop }, null]
+                if stop < lines.len and m.all[stop] == m.own[i] and may_be{ m, i, k = stop } { to[1] = stop }
+                for t in to {
+                    let place = t ifnull { continue }
+                    let mut known = false
+                    for &other in next[..n] {
+                        if kept[other.next] != kept[place + 1] { continue }
+                        known = true
+                        if other.next > place + 1 {
+                            other = MatchWay{ next = place + 1, step = @as(u32, steps.len) }
+                            try list::push{ list = &steps, item = MatchStep{ place, before = way.step } }
+                        }
+                    }
+                    if known { continue }
+                    if n == WAYS_MOST { return false }
+                    next[n] = MatchWay{ next = place + 1, step = @as(u32, steps.len) }
+                    n = n + 1
+                    try list::push{ list = &steps, item = MatchStep{ place, before = way.step } }
+                }
+            }
+            if n == 0 { return false }
+            ways = next
+            count = n
+        }
+        for way in ways[..count] {
+            if kept[way.next] != lines.len { continue }
+            let mut step = way.step
+            let mut i = m.own.len
+            while step != NO_PLACE {
+                i = i - 1
+                let s = list::items{ list = steps }[step]
+                m.at[i] = s.place
+                step = s.before
+            }
+            return true
+        }
+        return false
+    }
+
+    // The most lines compared one by one, as a product of both sides.
+    const COMPARE_MOST: usize = 4000000
+
+    // Matches the index's lines `from` to `to` with the weave's `lo` to `hi` as well as can be: what they
+    // begin and end with alike; between, by comparing each with each, or, where they are too many, around the
+    // lines there is only one of on both sides.
+    fn match_best { w: Weave, mut m: Matching, lo: usize, hi: usize, from: usize, to: usize, depth: u32 } -> ! {
+        let mut a = lo
+        let mut b = hi
+        let mut c = from
+        let mut d = to
+        while a < b and c < d and m.all[a] == m.own[c] and may_be{ m, i = c, k = @as(u32, a) } {
+            m.at[c] = @as(u32, a)
+            a = a + 1
+            c = c + 1
+        }
+        while a < b and c < d and m.all[b - 1] == m.own[d - 1] and may_be{ m, i = d - 1, k = @as(u32, b - 1) } {
+            b = b - 1
+            d = d - 1
+            m.at[d] = @as(u32, b)
+        }
+        if a == b or c == d { return }
+        if (b - a + 1) * (d - c + 1) <= COMPARE_MOST { return try compare_lines{ w, &m, lo = a, hi = b, from = c, to = d } }
+        if depth > 40 { return }
+        // The one-of-a-kind lines that come in the same order on both sides: the longest run of them.
+        let heap = m.heap
+        let mut pairs = list::new(LinePair){ realloc = heap::alloc, heap }
+        defer list::free{ list = &pairs }
+        let mut seen = map::make(u32, u32){ realloc = heap::alloc, heap }
+        defer map::free{ m = &seen }
+        for i in c..d { if m.own[i] != NO_PLACE { try map::put{ m = &seen, key = m.own[i], value = (map::get{ m = seen, key = m.own[i] } ifnull 0) + 1 } } }
+        for i in c..d {
+            let n = m.own[i]
+            if n == NO_PLACE or map::get{ m = seen, key = n } != 1 { continue }
+            let k = find_line{ m, i, from = @as(u32, a), to = @as(u32, b) } ifnull { continue }
+            if find_line{ m, i, from = k + 1, to = @as(u32, b) } != null { continue }
+            try list::push{ list = &pairs, item = LinePair{ own = @as(u32, i), place = k, .. } }
+        }
+        let all = list::items{ list = pairs }
+        // Patience: piles whose tops rise; each knows the top of the pile before when it was put.
+        let mut piles = list::new(u32){ realloc = heap::alloc, heap }
+        defer list::free{ list = &piles }
+        for &p at i in all {
+            let tops = list::items{ list = piles }
+            let mut l: usize = 0
+            let mut r = tops.len
+            while l < r {
+                let mid = (l + r) / 2
+                if all[tops[mid]].place < p.place { l = mid + 1 } else { r = mid }
+            }
+            if l > 0 { p.before = tops[l - 1] }
+            if l == tops.len { try list::push{ list = &piles, item = @as(u32, i) } } else { tops[l] = @as(u32, i) }
+        }
+        if piles.len == 0 { return }
+        let mut at = list::items{ list = piles }[piles.len - 1]
+        let mut b2 = b
+        let mut d2 = d
+        while at != NO_PLACE {
+            let p = all[at]
+            m.at[p.own] = p.place
+            try match_best{ w, &m, lo = @as(usize, p.place) + 1, hi = b2, from = @as(usize, p.own) + 1, to = d2, depth = depth + 1 }
+            b2 = @as(usize, p.place)
+            d2 = @as(usize, p.own)
+            at = p.before
+        }
+        try match_best{ w, &m, lo = a, hi = b2, from = c, to = d2, depth = depth + 1 }
+    }
+
+    struct LinePair { own: u32, place: u32, before: u32 = NO_PLACE }
+
+    // The most lines that match in order, one that both others have before one that is changed.
+    fn compare_lines { w: Weave, mut m: Matching, lo: usize, hi: usize, from: usize, to: usize } -> ! {
+        let heap = m.heap
+        let rows = to - from
+        let wide = hi - lo + 1
+        let table = try std::alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap, count = (rows + 1) * wide }
+        defer _ = std::alloc::resize(u32, heap::Heap){ realloc = heap::alloc, heap, mem = table, count = 0 } iferr {}
+        let lines = list::items{ list = w.lines }
+        for i_back in 0..rows {
+            let i = rows - 1 - i_back
+            for k_back in 0..wide - 1 {
+                let k = wide - 2 - k_back
+                let mut best = @max(table[(i + 1) * wide + k], table[i * wide + k + 1])
+                if m.own[from + i] == m.all[lo + k] and may_be{ m, i = from + i, k = @as(u32, lo + k) } { best = @max(best, table[(i + 1) * wide + k + 1] + weigh_line{ line = lines[lo + k] }) }
+                table[i * wide + k] = best
+            }
+        }
+        let mut i: usize = 0
+        let mut k: usize = 0
+        while i < rows and k < wide - 1 {
+            let here = table[i * wide + k]
+            if m.own[from + i] == m.all[lo + k] and may_be{ m, i = from + i, k = @as(u32, lo + k) } and here == table[(i + 1) * wide + k + 1] + weigh_line{ line = lines[lo + k] } {
+                m.at[from + i] = @as(u32, lo + k)
+                i = i + 1
+                k = k + 1
+            } else if here == table[i * wide + k + 1] {
+                k = k + 1
+            } else {
+                i = i + 1
+            }
+        }
+    }
+
+    fn weigh_line { line: WeaveLine } -> u32 { return if line.has == HEAD_HAS | DISK_HAS { 5 } else { 4 } }
+
+    // The matched lines are the index's too, and those of its that are nobody else's get a place: right after
+    // the line before them, in the run of changed lines that is there.
+    fn put_index { mut w: Weave, m: Matching, own: [][]u8 } -> ! {
+        let heap = w.lines.heap
+        let mut out = list::new(WeaveLine){ realloc = heap::alloc, heap }
+        defer list::free{ list = &out }
+        let lines = list::items{ list = w.lines }
+        try list::reserve{ list = &out, extra = lines.len }
+        let mut i: usize = 0
+        let mut next: usize = 0
+        while true {
+            // Those before the next that is matched.
+            let from = i
+            while i < own.len and m.at[i] == NO_PLACE { i = i + 1 }
+            let to = if i < own.len { @as(usize, m.at[i]) } else { lines.len }
+            if i > from {
+                let place = find_run{ lines, next, to }
+                for text in own[from..i] { try list::push{ list = &out, item = WeaveLine{ text, has = INDEX_HAS, run = place.run, hunk = place.hunk, .. } } }
+            }
+            for k in next..to { try list::push{ list = &out, item = lines[k] } }
+            if i >= own.len { break }
+            let mut l = lines[to]
+            l.has = l.has | INDEX_HAS
+            try list::push{ list = &out, item = l }
+            next = to + 1
+            i = i + 1
+        }
+        let held = w.lines
+        w.lines = out
+        out = held
+    }
+
+    struct RunPlace { run: u32 = NO_PLACE, hunk: u32 = NO_PLACE }
+
+    // The run that lines between `next - 1` and `to` are in: that of the line before, else the first run on
+    // the way to the line after, or of that one. Without a run, the hunk around them.
+    fn find_run { lines: []WeaveLine, next: usize, to: usize } -> RunPlace {
+        if next > 0 and lines[next - 1].run != NO_PLACE { return RunPlace{ run = lines[next - 1].run, hunk = lines[next - 1].hunk } }
+        for k in next..@min(to + 1, lines.len) { if lines[k].run != NO_PLACE { return RunPlace{ run = lines[k].run, hunk = lines[k].hunk } } }
+        if next > 0 and to < lines.len and lines[next - 1].hunk == lines[to].hunk { return RunPlace{ hunk = lines[to].hunk, .. } }
+        return RunPlace{ .. }
+    }
+
+    // ---- what is staged
+
+    fn has_line { l: WeaveLine, of: u8 } -> bool { return (l.has & of) != 0 }
+
+    fn fill_marks { w: Weave, count: usize, mut marks: Marks } -> ! {
+        list::clear{ list = &marks.lines }
+        list::clear{ list = &marks.hunks }
+        marks.beside = false
+        for _ in 0..count { try list::push{ list = &marks.lines, item = false } }
+        let mut on = list::new(bool){ realloc = heap::alloc, heap = marks.lines.heap }
+        defer list::free{ list = &on }
+        let mut off = list::new(bool){ realloc = heap::alloc, heap = marks.lines.heap }
+        defer list::free{ list = &off }
+        for _ in 0..w.hunks {
+            try list::push{ list = &on, item = false }
+            try list::push{ list = &off, item = false }
+        }
+        for l in list::items{ list = w.lines } {
+            let staged = has_line{ l, of = INDEX_HAS } == has_line{ l, of = DISK_HAS }
+            let kept = has_line{ l, of = INDEX_HAS } == has_line{ l, of = HEAD_HAS }
+            if l.run != NO_PLACE and l.shown != NO_PLACE { list::items{ list = marks.lines }[l.shown] = staged }
+            if l.hunk == NO_PLACE {
+                if not staged { marks.beside = true }
+                continue
+            }
+            // What is the index's alone is neither.
+            if not kept { list::items{ list = on }[l.hunk] = true }
+            if not staged { list::items{ list = off }[l.hunk] = true }
+        }
+        for k in 0..w.hunks { try list::push{ list = &marks.hunks, item = if not list::items{ list = off }[k] { Staged::all } else if list::items{ list = on }[k] { Staged::part } else { Staged::none } } }
+    }
+
+    // Whether parts of the diff can be moved: it is of the lines of a plain file on both sides, not of a link, a
+    // submodule or a Git LFS pointer.
+    fn has_parts { diff: Diff } -> bool {
+        let f = diff.file ifnull { return false }
+        for mode in [f.old_mode, f.new_mode] { if mode != 0 and (mode & 0xF000) != (MODE_FILE & 0xF000) { return false } }
+        return diff.hunks.len > 0 and diff.pointer == null and diff.old_lfs == null and diff.new_lfs == null
+    }
+
+    // Marks for a file none or all of whose changes are staged.
+    fn mark_evenly { diff: Diff, staged: bool, mut marks: Marks } -> ! {
+        list::clear{ list = &marks.lines }
+        list::clear{ list = &marks.hunks }
+        marks.beside = false
+        marks.whole = not has_parts{ diff }
+        for l in list::items{ list = diff.lines } { try list::push{ list = &marks.lines, item = staged and l.kind != LineKind::context } }
+        for _ in 0..diff.hunks.len { try list::push{ list = &marks.hunks, item = if staged { Staged::all } else { Staged::none } } }
+    }
+
+    // What HEAD and the index have of a file, in `text`. `mode` is the index's, 0 where it hasn't it.
+    struct PartVersions { head: ?Span = null, index: ?Span = null, mode: u32 = 0, conflicted: bool = false }
+
+    fn read_part_versions { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, file: DiffFile, most: usize, mut text: Text } -> !PartVersions {
+        let heap = said.heap
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        let path = try make_git_path{ &proc, path = file.path, into = &own }
+        let mut before = make_text{ heap }
+        defer list::free{ list = &before }
+        let from = try make_git_path{ &proc, path = file.from ifnull file.path, into = &before }
+        let mut v = PartVersions{ .. }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, said = &aside, dir, doing = "look for the file in the index", call = Call{ args = ["ls-files", "--stage", "-z", "--", path], .. }, &out }
+        let mut entry: ?Oid = null
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            // `MODE HASH STAGE<TAB>PATH`, and the files under it, if it is a folder.
+            let field = cut{ text = fields.text, span = next_field{ &fields } ifnull { break } }
+            let tab = find_byte{ text = field, byte = '\t' } ifnull { continue }
+            if field[tab + 1..] != path { continue }
+            let space = find_byte{ text = field, byte = ' ' } ifnull { continue }
+            if tab < space + 3 { continue }
+            if field[tab - 1] != '0' {
+                v.conflicted = true
+                return v
+            }
+            v.mode = read_mode{ text = field[..space] }
+            entry = read_oid{ text = field[space + 1..tab - 2] }
+        }
+        let mut hex: [HEX_MOST]u8
+        if let oid = entry {
+            // One that is only promised to the index (`add -N`) has an entry with nothing in it, which git
+            // doesn't take for staged.
+            if is_hollow_hash{ hash = format_oid{ oid, into = hex[..] } } {
+                list::clear{ list = &out }
+                try run{ &proc, &fs, said = &aside, dir, doing = "look for the file in the index", call = Call{ args = ["diff-files", "--diff-filter=A", "--name-only", "-z", "--", path], .. }, &out }
+                if out.len > 0 {
+                    v.mode = 0
+                    entry = null
+                }
+            }
+        }
+        // Both by one git: HEAD's under its name before.
+        let mut asked = make_text{ heap }
+        defer list::free{ list = &asked }
+        try push_fmt{ into = &asked, text = @fmt("HEAD:{}", from) }
+        for name in [path, from] { if find_byte{ text = name, byte = '\n' } != null { return bad_path } }
+        _ = try add_text{ text = &asked, bytes = "\n" }
+        if let oid = entry {
+            _ = try add_text{ text = &asked, bytes = format_oid{ oid, into = hex[..] } }
+            _ = try add_text{ text = &asked, bytes = "\n" }
+        }
+        let mut found: [2]Found = [Found::missing, Found::missing]
+        let mut line = make_text{ heap }
+        defer list::free{ list = &line }
+        let mut batch = Batch{ index = 0, left = 0, keep = false, in_content = false, broken = Broken::no }
+        let end = try run_streaming{ &proc, &fs, said = &aside, dir, call = Call{ args = ["cat-file", "--batch"], stdin = list::items{ list = asked }, .. }, each = take_blobs{ &batch, &line, into = &text, found = found[..], most, _ } }
+        if end.code != 0 or not (batch.broken is no) { return git_failed{ step = "read the file" } }
+        for f in found { if f is too_large { return git_failed{ step = "read the file" } } }
+        if found[0] is bytes{ span } { v.head = span }
+        if found[1] is bytes{ span } { v.index = span }
+        return v
+    }
+
+    // Which lines and hunks of `diff`, the uncommitted one of `file`, are staged, for a file whose changes are
+    // staged in part.
+    fn read_marks { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, file: DiffFile, diff: Diff, most: usize, mut marks: Marks } -> ! {
+        try mark_evenly{ diff, staged = false, &marks }
+        if marks.whole { return }
+        if file.kept == Kept::taken_out {
+            marks.whole = true
+            return
+        }
+        let mut text = make_text{ heap = said.heap }
+        defer list::free{ list = &text }
+        let v = try read_part_versions{ &proc, &fs, said, dir, file, most, &text }
+        let mut w = (try weave_diff{ heap = said.heap, head = get_span{ text, span = v.head }, diff }) ifnull {
+            // HEAD has moved since the diff was read, which is read again then.
+            marks.whole = true
+            return
+        }
+        defer list::free{ list = &w.lines }
+        try mark_index{ &w, index = get_span{ text, span = v.index } }
+        try fill_marks{ w, count = diff.lines.len, &marks }
+        if v.conflicted { marks.whole = true }
+    }
+
+    fn get_span { text: Text, span: ?Span } -> []u8 { return if let s = span { view{ text, span = s } } else { "" } }
+
+    // ---- moving
+
+    // Gives, for the picked lines (a bool a line of the diff), the version `to` what the version `from` has.
+    // Whether anything is another for it.
+    fn move_lines { mut w: Weave, picked: []bool, to: u8, from: u8, hunks_whole: bool } -> !bool {
+        let heap = w.lines.heap
+        let lines = list::items{ list = w.lines }
+        // Of each run and each hunk: whether a line of it is picked, and whether all of its changed lines are
+        // as they are to be.
+        let mut state = list::new(u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &state }
+        for _ in 0..w.runs + w.hunks { try list::push{ list = &state, item = 2 } }
+        let of = list::items{ list = state }
+        let mut changed = false
+        for &l in lines {
+            if l.run == NO_PLACE or l.shown == NO_PLACE { continue }
+            let want = has_line{ l, of = from }
+            if picked[l.shown] {
+                of[l.run] = of[l.run] | 1
+                of[w.runs + l.hunk] = of[w.runs + l.hunk] | 1
+                if has_line{ l, of = to } != want {
+                    l.has = l.has ^ to
+                    changed = true
+                }
+            }
+            if has_line{ l, of = to } != want {
+                of[l.run] = of[l.run] & 1
+                of[w.runs + l.hunk] = of[w.runs + l.hunk] & 1
+            }
+        }
+        for &l in lines {
+            let mut whole = l.run != NO_PLACE and of[l.run] == 3
+            if hunks_whole and l.hunk != NO_PLACE and of[w.runs + l.hunk] == 3 { whole = true }
+            if not whole or has_line{ l, of = to } == has_line{ l, of = from } { continue }
+            l.has = l.has ^ to
+            changed = true
+        }
+        return changed
+    }
+
+    fn move_part { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, part: Part, how: PartMove } -> !PartMoved {
+        if part.options.spaces != Spaces::exact or part.file.kept == Kept::taken_out { return PartMoved::whole }
+        let heap = said.heap
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        let path = try make_git_path{ &proc, path = part.file.path, into = &own }
+        let mut one: [1]Diff = [make_diff{ heap }]
+        defer free_diff{ diff = &one[0] }
+        let files: [1]DiffFile = [part.file]
+        try read_diffs{ &proc, &fs, &said, dir, source = Source::uncommitted, files = files[..], options = part.options, diffs = one[..] }
+        let diff = &one[0]
+        if hash_diff{ diff = diff.* } != part.shown { return PartMoved::no_match }
+        let facts = diff.file ifnull { return PartMoved::no_match }
+        if not has_parts{ diff = diff.* } { return PartMoved::whole }
+        let mut picked = list::new(bool){ realloc = heap::alloc, heap }
+        defer list::free{ list = &picked }
+        for _ in 0..diff.lines.len { try list::push{ list = &picked, item = false } }
+        for r in part.picked {
+            if @as(usize, r.first) + @as(usize, r.count) > diff.lines.len { return PartMoved::no_match }
+            for i in r.first..r.first + r.count { list::items{ list = picked }[i] = true }
+        }
+
+        let mut text = make_text{ heap }
+        defer list::free{ list = &text }
+        let v = try read_part_versions{ &proc, &fs, said, dir, file = part.file, most = NO_MOST, &text }
+        if v.conflicted { return PartMoved::whole }
+        // Taken out of the index since it was shown, or put in.
+        if (v.mode == 0) and facts.old_mode != 0 and facts.new_mode != 0 { return PartMoved::whole }
+        let mut w = (try weave_diff{ heap, head = get_span{ text, span = v.head }, diff = diff.* }) ifnull { return PartMoved::no_match }
+        defer list::free{ list = &w.lines }
+        try mark_index{ &w, index = get_span{ text, span = v.index } }
+        let to = if how == PartMove::discard { DISK_HAS } else { INDEX_HAS }
+        let from = match how { stage => DISK_HAS, unstage => HEAD_HAS, discard => INDEX_HAS }
+        let before = try list_had{ w, of = to }
+        let mut had = before
+        defer list::free{ list = &had }
+        // Of the disk only what was picked changes: a line that is seen there and not picked stays.
+        if not try move_lines{ &w, picked = list::items{ list = picked }, to, from, hunks_whole = how != PartMove::discard } { return PartMoved::nothing }
+
+        let mode_to = if how == PartMove::discard { facts.new_mode } else { v.mode }
+        let mode_from = match how { stage => facts.new_mode, unstage => facts.old_mode, discard => v.mode }
+        let mut some = false
+        for l in list::items{ list = w.lines } { if has_line{ l, of = to } { some = true } }
+        // The file goes with its last line where the other hasn't it.
+        let gone = not some and mode_from == 0
+        if gone and how == PartMove::discard { return PartMoved::whole }
+        let mut patch = make_text{ heap }
+        defer list::free{ list = &patch }
+        try write_part{ into = &patch, w, had = list::items{ list = had }, to, from, path, made = if mode_to == 0 { mode_from } else { 0 }, deleted = if gone { mode_to } else { 0 } }
+        return match try apply_patch{ &proc, &fs, &said, dir, patch = list::items{ list = patch }, to = if how == PartMove::discard { Target::disk } else { Target::index }, reverse = false } {
+            done => PartMoved::done,
+            no_match => PartMoved::no_match,
+        }
+    }
+
+    // Whether each line is in the version `of`.
+    fn list_had { w: Weave, of: u8 } -> !list::List(bool, heap::Heap) {
+        let mut had = list::new(bool){ realloc = heap::alloc, heap = w.lines.heap }
+        for l in list::items{ list = w.lines } {
+            list::push{ list = &had, item = has_line{ l, of } } iferr err{ error } {
+                list::free{ list = &had }
+                return error
+            }
+        }
+        return had
+    }
+
+    fn get_version_place { of: u8 } -> usize { return if of == HEAD_HAS { 0 } else if of == INDEX_HAS { 1 } else { 2 } }
+
+    // The patch from what the version `to` had to what it has now, the whole file in one hunk. `made`: the
+    // mode of a file that is new, `deleted` that of one that goes, 0 for neither.
+    fn write_part { mut into: Text, w: Weave, had: []bool, to: u8, from: u8, path: []u8, made: u32, deleted: u32 } -> ! {
+        let lines = list::items{ list = w.lines }
+        let mut counts: [2]u32 = [0, 0]
+        let mut last: [2]usize = [lines.len, lines.len]
+        let mut last_from = lines.len
+        for l at i in lines {
+            if had[i] {
+                counts[0] = counts[0] + 1
+                last[0] = i
+            }
+            if has_line{ l, of = to } {
+                counts[1] = counts[1] + 1
+                last[1] = i
+            }
+            if has_line{ l, of = from } { last_from = i }
+        }
+        // The last line ends as it did, or as the line does where it comes from; one that was a last line and
+        // is no longer gets its line feed.
+        let ended = w.ends[get_version_place{ of = to }]
+        let ends = if last[1] == last[0] { ended } else if last[1] == last_from { w.ends[get_version_place{ of = from }] } else { true }
+        try push_fmt{ &into, text = @fmt("diff --git ") }
+        try push_name{ &into, prefix = "a/", path, line = false }
+        _ = try add_text{ text = &into, bytes = " " }
+        try push_name{ &into, prefix = "b/", path, line = false }
+        _ = try add_text{ text = &into, bytes = "\n" }
+        if made != 0 { try push_fmt{ &into, text = @fmt("new file mode {:06o}\n", made) } }
+        if deleted != 0 { try push_fmt{ &into, text = @fmt("deleted file mode {:06o}\n", deleted) } }
+        _ = try add_text{ text = &into, bytes = "--- " }
+        if made != 0 { _ = try add_text{ text = &into, bytes = "/dev/null" } } else { try push_name{ &into, prefix = "a/", path, line = true } }
+        _ = try add_text{ text = &into, bytes = "\n+++ " }
+        if deleted != 0 { _ = try add_text{ text = &into, bytes = "/dev/null" } } else { try push_name{ &into, prefix = "b/", path, line = true } }
+        try push_fmt{ &into, text = @fmt("\n@@ -{},{} +{},{} @@\n", @min(counts[0], 1), counts[0], @min(counts[1], 1), counts[1]) }
+        for l at i in lines {
+            let now = has_line{ l, of = to }
+            if not had[i] and not now { continue }
+            let old_bare = i == last[0] and not ended
+            let new_bare = i == last[1] and not ends
+            if had[i] and now and old_bare == new_bare {
+                try push_patch_line{ &into, sign = ' ', text = l.text, bare = old_bare }
+                continue
+            }
+            if had[i] { try push_patch_line{ &into, sign = '-', text = l.text, bare = old_bare } }
+            if now { try push_patch_line{ &into, sign = '+', text = l.text, bare = new_bare } }
+        }
+    }
+
+    fn push_patch_line { mut into: Text, sign: u8, text: []u8, bare: bool } -> ! {
+        try list::push{ list = &into, item = sign }
+        _ = try add_text{ text = &into, bytes = text }
+        _ = try add_text{ text = &into, bytes = if bare { "\n\\ No newline at end of file\n" } else { "\n" } }
+    }
+}

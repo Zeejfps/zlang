@@ -192,7 +192,7 @@ namespace zultree3 {
         defer list::free{ list = &open }
         for o in list::items{ list = doc.open } { try list::push{ list = &open, item = o } }
         let same = doc.has_text and doc.hunks.len == hunks.len
-        let place = diffview::find_kept_place{ doc = doc.*, side = diffview::DiffSide::new }
+        let place = diffview::find_kept_place{ doc = doc.*, side = diffview::DiffSide::new, y = doc.view.y }
         try diffview::set_diff_hunks{ doc, facts = diffview::FileFacts{ .. }, hunks = list::items{ list = hunks } }
         doc.sides = true
         if same { doc.view.keep = place }

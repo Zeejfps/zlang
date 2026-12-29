@@ -9,6 +9,10 @@
 // it is read; its colours, and the words changed within it (words.ctx), the first time it is drawn,
 // so a diff of a hundred thousand lines costs its reading and then what is looked at.
 //
+// Or all of it beforehand: `prepare_diff` makes a diff's rows, colours and changed words of what the
+// DiffDoc holds alone, so that a task can read a diff, prepare it and hand the DiffDoc over whole, and
+// the window's thread only shows it.
+//
 // Colours. Each side of a hunk is read by the file's lexer from its own state, a line both sides
 // have by both, so a comment opened on one side does not run into the other. A hunk starts from
 // nothing, or, once the file's text is known, from the state the file is in there.
@@ -48,13 +52,13 @@ namespace diffview {
     // A line: `at` to `end` of the raw text (its carriage return, `cr`, in it), `code` to `code_end`
     // of the drawn one, its numbers (0: not on that side), its hunk, the changed line across from it
     // (NO_LINE: none). `colored` and `worded` once its spans and its changed words are made; `width`
-    // is its drawn width in pixels in the view's font (-1: not measured), `marks` the marks across a
-    // long one (view.ctx).
+    // is its drawn width in pixels in the view's font (-1: not measured), `cells` about how many
+    // characters wide it is, `marks` the marks across a long one (view.ctx).
     struct CodeLine {
         at: u32 = 0, end: u32 = 0, code: u32 = 0, code_end: u32 = 0,
         old: u32 = 0, new: u32 = 0, hunk: u32 = NO_LINE, pair: u32 = NO_LINE,
         spans: u32 = 0, spans_end: u32 = 0, words: u32 = 0, words_end: u32 = 0, marks: u32 = 0, marks_end: u32 = 0,
-        width: i32 = -1, kind: LineKind = LineKind::context,
+        width: i32 = -1, cells: u32 = 0, kind: LineKind = LineKind::context,
         no_newline: bool = false, cr: bool = false, tabs: bool = false, ascii: bool = true, colored: bool = false, worded: bool = false,
     }
 
@@ -91,8 +95,15 @@ namespace diffview {
         next_old: u32 = 0, next_new: u32 = 0,       // the numbers of the line read next
         named: bool = false,            // the names are the diff's own: the program gave none
         shape: u32 = 1, wants_text: bool = false, view_w: i32 = -1, sides: bool = false,
-        picks: LinePicks, view: DiffView, find: DiffFind,
+        picks: LinePicks, marks: DiffMarks, view: DiffView, find: DiffFind,
     }
+
+    // What of something is on: a box to check. `none`: there is no box.
+    enum Check: u8 { none, off, part, on }
+
+    // What the program says of the hunks, and of the changed lines (a bool a line): whether they are on
+    // (in a git client, staged). Which actions they have goes by it (DiffAction.of). Empty: nothing said.
+    struct DiffMarks { hunks: list::List(Check, heap::Heap), lines: list::List(bool, heap::Heap) }
 
     // The diff of the file at `path` (its language by its extension), which was at `old_path` ("" for
     // the same); nothing read yet. With no path, read_diff_text takes the diff's own.
@@ -103,7 +114,7 @@ namespace diffview {
             file = list::new(CodeLine){ realloc = heap::alloc, heap }, open = list::new(OpenGap){ realloc = heap::alloc, heap },
             lang = syntax::find_lang_for_path{ path },
             spans = list::new(ui::CodeSpan){ realloc = heap::alloc, heap }, words = list::new(ui::text::Word){ realloc = heap::alloc, heap },
-            picks = make_line_picks{ heap }, view = make_diff_view{ heap }, find = make_diff_find{ heap }, ..
+            picks = make_line_picks{ heap }, marks = DiffMarks{ hunks = list::new(Check){ realloc = heap::alloc, heap }, lines = list::new(bool){ realloc = heap::alloc, heap } }, view = make_diff_view{ heap }, find = make_diff_find{ heap }, ..
         }
         doc.named = path.len == 0
         push_bytes{ list = &doc.path, bytes = path } iferr {}
@@ -126,6 +137,8 @@ namespace diffview {
         list::free{ list = &doc.words }
         list::free{ list = &doc.picks.picked }
         list::free{ list = &doc.picks.before }
+        list::free{ list = &doc.marks.hunks }
+        list::free{ list = &doc.marks.lines }
         free_diff_view{ view = &doc.view }
         free_diff_find{ find = &doc.find }
     }
@@ -337,6 +350,8 @@ namespace diffview {
         list::clear{ list = &doc.picks.picked }
         doc.picks.count = 0
         doc.picks.anchor = null
+        list::clear{ list = &doc.marks.hunks }
+        list::clear{ list = &doc.marks.lines }
         doc.has_text = false
         doc.asked_text = false
         doc.wants_text = false
@@ -394,6 +409,12 @@ namespace diffview {
         }
         if l.tabs { try push_expanded{ list = &doc.code, bytes = shown } } else { try push_bytes{ list = &doc.code, bytes = shown } }
         l.code_end = @as(u32, doc.code.len)
+        l.cells = l.code_end - l.code
+        if not l.ascii {
+            // A character counts at its first byte; from U+3000 on most are twice as wide.
+            l.cells = 0
+            for c in list::items{ list = doc.code }[l.code..l.code_end] { if (c & 0xC0) != 0x80 { l.cells = l.cells + 1 + @as(u32, c >= 0xE3) } }
+        }
         return l
     }
 
@@ -484,6 +505,53 @@ namespace diffview {
         doc.file_state = syntax::State{ .. }
         doc.shape = doc.shape +% 1
         return true
+    }
+
+    // ---- beforehand
+
+    // Everything the view would make of the diff as it is drawn, made now, as `shape` shows it. It needs
+    // no Ui: for the task that has read the diff.
+    fn prepare_diff { mut doc: DiffDoc, shape: DiffShape } -> ! {
+        for i in 0..doc.lines.len {
+            color_line{ &doc, line = @as(u32, i) }
+            _ = get_changed_words{ &doc, line = @as(u32, i) }
+        }
+        if doc.has_text { color_file{ &doc, count = @as(u32, doc.file.len) } }
+        try make_rows{ &doc, shape }
+        doc.view.made = doc.view.made + 1
+        doc.view.shape = shape
+        doc.view.doc_shape = doc.shape
+        // It is kept for long, and grows no more.
+        try trim_list(u8){ list = &doc.raw }
+        try trim_list(u8){ list = &doc.code }
+        try trim_list(CodeLine){ list = &doc.lines }
+        try trim_list(CodeLine){ list = &doc.file }
+        try trim_list(ui::CodeSpan){ list = &doc.spans }
+        try trim_list(ui::text::Word){ list = &doc.words }
+        try trim_list(ViewRow){ list = &doc.view.rows }
+        try trim_list(u8){ list = &doc.view.plain[0] }
+        try trim_list(u8){ list = &doc.view.plain[1] }
+    }
+
+    fn trim_list(T) { mut list: list::List(T, heap::Heap) } -> ! {
+        list.items = try std::alloc::resize(T, heap::Heap){ realloc = heap::alloc, heap = list.heap, mem = list.items, count = list.len }
+    }
+
+    // Says of each hunk, and of each line, whether it is on (DiffMarks): as many as the diff has, or none.
+    fn set_diff_marks { mut doc: DiffDoc, hunks: []Check, lines: []bool } -> ! {
+        list::clear{ list = &doc.marks.hunks }
+        list::clear{ list = &doc.marks.lines }
+        if hunks.len != doc.hunks.len or lines.len != doc.lines.len { return }
+        for h in hunks { try list::push{ list = &doc.marks.hunks, item = h } }
+        try list::reserve{ list = &doc.marks.lines, extra = lines.len }
+        for l in lines { try list::push{ list = &doc.marks.lines, item = l } }
+    }
+
+    // About how many bytes the doc holds.
+    fn measure_doc { doc: DiffDoc } -> usize {
+        return doc.raw.items.len + doc.code.items.len + (doc.lines.items.len + doc.file.items.len) * @size_of(CodeLine) + doc.spans.items.len * @size_of(ui::CodeSpan)
+            + doc.words.items.len * @size_of(ui::text::Word) + doc.view.rows.items.len * @size_of(ViewRow) + doc.view.plain[0].items.len + doc.view.plain[1].items.len
+            + doc.picks.picked.items.len + doc.marks.lines.items.len + doc.view.breaks.items.len * 4 + doc.find.found.items.len * @size_of(DiffMatch)
     }
 
     fn get_line { doc: DiffDoc, line: u32 } -> CodeLine {

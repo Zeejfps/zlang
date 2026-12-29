@@ -155,7 +155,7 @@ namespace zultree3 {
                 set_file{ pick = &pane.file, file = list::items{ list = pane.whole }[file] }
                 return PaneAsk::opened
             }
-            menu | action | none => { return PaneAsk::none }
+            menu | action | check | check_chosen | none => { return PaneAsk::none }
         }
     }
 }

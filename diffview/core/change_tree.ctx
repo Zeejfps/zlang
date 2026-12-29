@@ -30,8 +30,9 @@ namespace diffview {
 
     // A changed file as a program gives it: its path (with `/`), its lines added and removed, its
     // status, whether it is binary, whether only its mode changed (`mode_only`), whether it is a
-    // submodule, and a renamed file's path before (`from`), whose name is then shown too.
-    struct ChangeFile { path: []u8, from: []u8 = "", submodule: bool = false, added: u64 = 0, removed: u64 = 0, status: FileStatus = FileStatus::modified, binary: bool = false, mode_only: bool = false }
+    // submodule, and a renamed file's path before (`from`), whose name is then shown too. `check`: its box,
+    // where it has one.
+    struct ChangeFile { path: []u8, from: []u8 = "", submodule: bool = false, added: u64 = 0, removed: u64 = 0, status: FileStatus = FileStatus::modified, binary: bool = false, mode_only: bool = false, check: Check = Check::none }
 
     enum ChangeRowKind: u8 { file, folder, more }
 
@@ -39,8 +40,8 @@ namespace diffview {
     // yet. A row's words are bytes `from` to `to` of its file's path (a folder's: of the first
     // file under it, whose path up to `to` is the folder's path); its depth in the tree (0: the
     // top, and every row of the list); its guide lines (as zultree's Threads rows: `last`,
-    // `continues`); whether a folder is folded; its key.
-    struct ChangeRow { kind: ChangeRowKind, file: u32 = 0, from: u32 = 0, to: u32 = 0, depth: u32 = 0, last: bool = true, continues: u64 = 0, folded: bool = false, key: u64 = 0 }
+    // `continues`); whether a folder is folded; its key; its box, a folder's by all that is under it.
+    struct ChangeRow { kind: ChangeRowKind, file: u32 = 0, from: u32 = 0, to: u32 = 0, depth: u32 = 0, last: bool = true, continues: u64 = 0, folded: bool = false, key: u64 = 0, check: Check = Check::none }
 
     // What rows are made from: the program's count of its files' changes (`version`: any number that
     // changes when the files do), how many files it gave, how many there are in all (`count`: a
@@ -98,7 +99,7 @@ namespace diffview {
             try make_tree_rows{ &tree, files }
         } else {
             for i in 0..files.len {
-                try list::push{ list = &tree.rows, item = ChangeRow{ kind = ChangeRowKind::file, file = @as(u32, i), from = 0, to = @as(u32, files[i].path.len), key = make_file_key{ file = files[i] }, .. } }
+                try list::push{ list = &tree.rows, item = ChangeRow{ kind = ChangeRowKind::file, file = @as(u32, i), from = 0, to = @as(u32, files[i].path.len), key = make_file_key{ file = files[i] }, check = files[i].check, .. } }
             }
         }
         if from.count > @as(u64, files.len) { try list::push{ list = &tree.rows, item = ChangeRow{ kind = ChangeRowKind::more, key = MORE_ROW_KEY, .. } } }
@@ -126,7 +127,7 @@ namespace diffview {
         defer list::free{ list = &nodes }
         try list::push{ list = &nodes, item = ChangeNode{ folder = true, file = 0, from = 0, to = 0, .. } }
         for f in list::items{ list = order } { try add_file_node{ &nodes, files, file = f } }
-        try walk_nodes{ &tree, nodes = list::items{ list = nodes }, files, node = 0, depth = 0 }
+        _ = try walk_nodes{ &tree, nodes = list::items{ list = nodes }, files, node = 0, depth = 0, shown = true }
     }
 
     // File `file` put in the tree: its folders, each the last folder its parent has if it is that
@@ -168,8 +169,10 @@ namespace diffview {
     }
 
     // The rows of node `node`'s children at `depth`: a folder's row (as one with the folders
-    // it alone holds), then unless it is folded its children's; a file's row.
-    fn walk_nodes { mut tree: ChangeTree, nodes: []ChangeNode, files: []ChangeFile, node: u32, depth: u32 } -> ! {
+    // it alone holds), then unless it is folded its children's; a file's row. Not `shown`, it makes none.
+    // What of them is checked.
+    fn walk_nodes { mut tree: ChangeTree, nodes: []ChangeNode, files: []ChangeFile, node: u32, depth: u32, shown: bool } -> !Check {
+        let mut all: ?Check = null
         let mut k = nodes[node].first
         while k != NO_NODE {
             let n = nodes[k]
@@ -179,13 +182,25 @@ namespace diffview {
                 let to = nodes[end].to
                 let key = hash_folder{ path = files[n.file].path[..to] } | FOLDER_ROW_BIT
                 let folded = is_change_folded{ tree, key }
-                try list::push{ list = &tree.rows, item = ChangeRow{ kind = ChangeRowKind::folder, file = n.file, from = n.from, to, depth, folded, key, .. } }
-                if not folded { try walk_nodes{ &tree, nodes, files, node = end, depth = depth + 1 } }
+                let row = tree.rows.len
+                if shown { try list::push{ list = &tree.rows, item = ChangeRow{ kind = ChangeRowKind::folder, file = n.file, from = n.from, to, depth, folded, key, .. } } }
+                let check = try walk_nodes{ &tree, nodes, files, node = end, depth = depth + 1, shown = shown and not folded }
+                if shown { list::items{ list = tree.rows }[row].check = check }
+                all = add_check{ all, check }
             } else {
-                try list::push{ list = &tree.rows, item = ChangeRow{ kind = ChangeRowKind::file, file = n.file, from = n.from, to = n.to, depth, key = make_file_key{ file = files[n.file] }, .. } }
+                all = add_check{ all, check = files[n.file].check }
+                if shown { try list::push{ list = &tree.rows, item = ChangeRow{ kind = ChangeRowKind::file, file = n.file, from = n.from, to = n.to, depth, key = make_file_key{ file = files[n.file] }, check = files[n.file].check, .. } } }
             }
             k = n.next
         }
+        return all ifnull Check::none
+    }
+
+    // Boxes under one: those that are none count for nothing.
+    fn add_check { all: ?Check, check: Check } -> ?Check {
+        if check == Check::none { return all }
+        let a = all ifnull { return check }
+        return if a == check { a } else { Check::part }
     }
 
     // ---- the tree's order

@@ -1,5 +1,5 @@
 # The diff view's walk through, photographed: sizes are those of --scale 1.
-#   kotor/tools/ctxc run diffview/sample -- --headless --script diffview/sample/tour.txt
+#   kotor/tools/ctxc run diffview/sample -- --view single --headless --script diffview/sample/tour.txt
 frames 4
 # Lines picked by a drag over the numbers: a removed one to an added one two rows on.
 move 330 370

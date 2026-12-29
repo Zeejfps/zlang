@@ -128,7 +128,7 @@ namespace work {
 
     fn is_same_status { a: *git::Status, b: *git::Status } -> bool {
         // The files' lines aren't in the text.
-        return is_same_text{ a = a.text, b = b.text } and is_same_list{ a = a.staged, b = b.staged } and is_same_list{ a = a.unstaged, b = b.unstaged }
+        return is_same_text{ a = a.text, b = b.text } and is_same_list{ a = a.staged, b = b.staged } and is_same_list{ a = a.unstaged, b = b.unstaged } and is_same_list{ a = a.both, b = b.both }
     }
 
     fn is_same_refs { a: *git::Refs, b: *git::Refs } -> bool {

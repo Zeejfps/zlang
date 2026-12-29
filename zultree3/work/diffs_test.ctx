@@ -1,0 +1,186 @@
+// The diffs a view of many files wants (diffs.ctx), on small repositories, as work_test.ctx's.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, heap, list, sync, task}
+
+namespace work_tests {
+    const VIEW: u64 = 77
+    const CHANGES: work::DiffsOf = work::DiffsOf{ source = git::Source::uncommitted, .. }
+
+    // A view: the files it wants, and what it has been given of each, as diffview's stack keeps it.
+    struct DiffView { heap: *mut heap::Heap, paths: list::List([]u8, heap::Heap), docs: list::List(?*mut diffview::DiffDoc, heap::Heap), facts: list::List(?work::DiffFacts, heap::Heap), given: list::List(u32, heap::Heap), text: bool = false, order: git::Text, same: u32 = 0, failed: u32 = 0 }
+
+    fn make_view { heap: *mut heap::Heap, paths: [][]u8 } -> !DiffView {
+        let mut v = DiffView{ heap, paths = list::new([]u8){ realloc = heap::alloc, heap }, docs = list::new(?*mut diffview::DiffDoc){ realloc = heap::alloc, heap }, facts = list::new(?work::DiffFacts){ realloc = heap::alloc, heap }, given = list::new(u32){ realloc = heap::alloc, heap }, order = git::make_text{ heap }, .. }
+        for p in paths {
+            try list::push{ list = &v.paths, item = p }
+            try list::push{ list = &v.docs, item = null }
+            try list::push{ list = &v.facts, item = null }
+            try list::push{ list = &v.given, item = 0 }
+        }
+        return v
+    }
+
+    fn free_view { mut view: DiffView } {
+        for d in list::items{ list = view.docs } { work::free_doc{ heap = view.heap, doc = d } }
+        list::free{ list = &view.docs }
+        list::free{ list = &view.paths }
+        list::free{ list = &view.facts }
+        list::free{ list = &view.given }
+        list::free{ list = &view.order }
+    }
+
+    // A frame: takes what has come, then says what is wanted, `first` to `last` of its files.
+    fn frame_view { mut view: DiffView, mut work: work::Work, of: work::DiffsOf, first: usize, last: usize } -> ! {
+        while true {
+            let mut read = work::take_diff{ &work, seat = VIEW } ifnull { break }
+            defer work::free_read_diff{ &read }
+            for p at i in list::items{ list = view.paths } {
+                let path: []u8 = read.path
+                if p != path { continue }
+                list::items{ list = view.given }[i] = list::items{ list = view.given }[i] + 1
+                try git::push_fmt{ into = &view.order, text = @fmt("{} ", p) }
+                if read.why != null { view.failed = view.failed + 1 }
+                list::items{ list = view.facts }[i] = read.facts
+                let docs = list::items{ list = view.docs }
+                if read.same {
+                    view.same = view.same + 1
+                    if let doc = docs[i] { try work::mark_doc{ doc, marks = read.marks } }
+                    continue
+                }
+                work::free_doc{ heap = view.heap, doc = docs[i] }
+                docs[i] = read.doc
+                read.doc = null
+            }
+        }
+        let mut wanted = list::new(work::WantedDiff){ realloc = heap::alloc, heap = view.heap }
+        defer list::free{ list = &wanted }
+        for i in first..last { try list::push{ list = &wanted, item = work::WantedDiff{ path = list::items{ list = view.paths }[i], has = list::items{ list = view.given }[i] > 0, text = view.text, lines = 100, .. } } }
+        try work::want_diffs{ &work, seat = VIEW, repo = 7, of, wanted = list::items{ list = wanted } }
+    }
+
+    fn has_ready { work: *work::Work } -> bool {
+        for s in list::items{ list = work.sets } { if s.ready.len > 0 { return true } }
+        return false
+    }
+
+    // Frames until nothing has come for a while.
+    fn run_view { mut threads: Threads, mut clock: Clock, mut view: DiffView, mut work: work::Work, woken: work::Bell, of: work::DiffsOf, first: usize, last: usize } -> ! {
+        while true {
+            try frame_view{ &view, &work, of, first, last }
+            _ = try wait_quiet{ &threads, &clock, &work, woken }
+            if not has_ready{ work = &work } { return }
+        }
+    }
+
+    fn get_mark { view: DiffView, file: usize, hunk: usize } -> diffview::Check {
+        let doc = list::items{ list = view.docs }[file] ifnull { return diffview::Check::none }
+        return if hunk < doc.marks.hunks.len { list::items{ list = doc.marks.hunks }[hunk] } else { diffview::Check::none }
+    }
+
+    #test
+    fn diffs_come_as_they_are_wanted { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-diffs" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut paths = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        for i in 0..60 {
+            let mut path = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &path, text = @fmt("d/f{:02}.rs", i) }
+            try list::push{ list = &paths, item = try list::take{ list = &path } }
+        }
+        let all: [][]u8 = list::items{ list = paths }
+        let old: []u8 = "let a = 1;\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\nlast\n"
+        let new: []u8 = "let a = 2;\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\nat last\n"
+        for p in all[..50] { try scene::write{ &fs, &s, path = p, bytes = old } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "."] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "first"] }
+        for p in all { try scene::write{ &fs, &s, path = p, bytes = new } }
+
+        let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let woken = try sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = work::ring{ bell = woken, _ } }
+        try work::list_repo{ &work, repo = 7, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 7 }
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = is_whole{ repo = 7, _ } })
+        _ = try wait_quiet{ &threads, &clock, &work, woken }
+
+        let mut view = try make_view{ heap = &h, paths = all }
+        // Asked for and at once no longer: nothing of those is read. What is wanted then comes in its order,
+        // from two gits' runs.
+        let before = work.reads
+        try frame_view{ &view, &work, of = CHANGES, first = 0, last = 20 }
+        try run_view{ &threads, &clock, &view, &work, woken, of = CHANGES, first = 30, last = 54 }
+        @expect(&t, work.reads - before == 2)
+        for g at i in list::items{ list = view.given } { @expect(&t, g == @as(u32, i >= 30 and i < 54)) }
+        let order: []u8 = list::items{ list = view.order }
+        @expect(&t, git::find_text{ text = order, part = "d/f30.rs d/f31.rs d/f32.rs " } != null)
+        // Each is ready to be shown: its rows, its colours, its marks.
+        let doc = list::items{ list = view.docs }[30] ifnull { @panic("no diff") }
+        @expect(&t, doc.hunks.len == 2 and doc.view.made == 1 and doc.spans.len > 0 and get_mark{ view, file = 30, hunk = 0 } == diffview::Check::off)
+        // An untracked one is all added.
+        let fresh = list::items{ list = view.docs }[52] ifnull { @panic("no diff") }
+        @expect(&t, fresh.added == 16 and fresh.removed == 0)
+
+        // Nothing has changed: nothing is read, though it is asked for in every frame.
+        let calm = work.reads
+        for _ in 0..5 {
+            try frame_view{ &view, &work, of = CHANGES, first = 30, last = 54 }
+            _ = try work::step{ &work, &clock }
+        }
+        @expect(&t, work.reads == calm)
+
+        // A hunk staged: the diff is the same, and what is staged of it isn't.
+        let mut runs = list::new(git::LineRun){ realloc = heap::alloc, heap = &h }
+        try work::list_picked{ doc = doc.*, pick = diffview::DiffPick::hunk{ hunk = 1 }, into = &runs }
+        let facts = list::items{ list = view.facts }[30] ifnull { @panic("no facts") }
+        let part = git::Part{ file = git::DiffFile{ path = all[30], kept = facts.kept, .. }, options = git::DiffOptions{ .. }, shown = facts.shown, picked = list::items{ list = runs } }
+        _ = try work::act{ &work, repo = 7, action = work::Action::move_part{ part, how = git::PartMove::stage } }
+        try run_view{ &threads, &clock, &view, &work, woken, of = CHANGES, first = 30, last = 34 }
+        let mut report = work::take_report{ &work } ifnull { @panic("no report") }
+        @expect(&t, report.outcome is part_moved{ how == git::PartMoved::done })
+        work::free_report{ &report }
+        @expect(&t, view.same == 1 and list::items{ list = view.docs }[30] == doc)
+        @expect(&t, get_mark{ view, file = 30, hunk = 0 } == diffview::Check::off and get_mark{ view, file = 30, hunk = 1 } == diffview::Check::on)
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } != "")
+
+        // A file saved: only its diff is another, and only of those that are wanted is it read.
+        try scene::write{ &fs, &s, path = all[31], bytes = "let a = 3;\n" }
+        try scene::write{ &fs, &s, path = all[50], bytes = "let a = 3;\n" }
+        _ = try wait_until{ &threads, &clock, &work, woken, check = has_ready{ _ } }
+        try run_view{ &threads, &clock, &view, &work, woken, of = CHANGES, first = 30, last = 34 }
+        let given = list::items{ list = view.given }
+        @expect(&t, given[31] == 2 and given[32] == 1 and given[33] == 1 and given[50] == 1)
+        // The other once it is wanted again.
+        try run_view{ &threads, &clock, &view, &work, woken, of = CHANGES, first = 48, last = 52 }
+        @expect(&t, given[50] == 2 and given[49] == 1)
+
+        // With the file's text, for its hidden lines.
+        view.text = true
+        try run_view{ &threads, &clock, &view, &work, woken, of = CHANGES, first = 32, last = 34 }
+        let whole = list::items{ list = view.docs }[32] ifnull { @panic("no diff") }
+        @expect(&t, whole.has_text and whole.file.len == 16 and given[32] == 2)
+
+        // Of a commit, for which nothing goes stale; a file that isn't in it has no lines, and one it can't be
+        // asked for fails by itself.
+        view.text = false
+        let oid = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        let mut other = try make_view{ heap = &h, paths = ["d/f00.rs", "../out", "d/f55.rs", "d/f01.rs"] }
+        try run_view{ &threads, &clock, view = &other, &work, woken, of = work::DiffsOf{ source = git::Source::commit{ oid }, .. }, first = 0, last = 4 }
+        let from = list::items{ list = other.docs }[0] ifnull { @panic("no diff") }
+        @expect(&t, from.added == 16 and other.failed == 1 and list::items{ list = other.docs }[2] == null and list::items{ list = other.docs }[3] != null)
+        @expect(&t, work.sets.len == 1)
+
+        // The view goes while a read is on.
+        try frame_view{ &view, &work, of = CHANGES, first = 0, last = 16 }
+        _ = try work::step{ &work, &clock }
+        work::leave_diffs{ &work, seat = VIEW }
+        _ = try wait_quiet{ &threads, &clock, &work, woken }
+        @expect(&t, work.sets.len == 0 and is_idle{ work = &work })
+        free_view{ &view }
+        free_view{ view = &other }
+        work::quit{ &work, &threads, &clock, group = &crew }
+        work::free{ &work }
+        sync::free{ guarded = woken }
+    }
+}

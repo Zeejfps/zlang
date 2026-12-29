@@ -224,8 +224,7 @@ namespace git {
             let mut hex: [HEX_MOST]u8
             _ = try add_text{ text = &into, bytes = format_oid{ oid, into = hex[..] } }
         } else {
-            let own = try ask_line{ &proc, &fs, said, dir, args = ["hash-object", "-t", "tree", "--stdin"], &into }
-            if own.len == 0 { return git_failed{ step = "look for the parent" } }
+            _ = try write_nothing{ &proc, &fs, said, dir, &into }
         }
         return list::items{ list = into }
     }

@@ -1,0 +1,539 @@
+// The files of a change under each other (stack.ctx) and their tree's boxes (files_view.ctx), worked by a
+// script without a window:
+//
+//  - Each part that can be clicked, by itself: the arrow, the header, the box, the program's button, a
+//    hunk's action, the tree's boxes.
+//  - What is being read stays where it is when diffs come above it, when a file's diff is another, when
+//    files come and go, and when the shape changes.
+//  - Which diffs are wanted, and in which order; what a frame costs with two thousand files; the first
+//    frame as those after it; the header held at the top.
+//  - The keys, going to a file and to a change, finding in files that aren't there yet, a selection copied
+//    from out of view, diffs let go of.
+
+use std::{Io, Mem, Test, arena, heap, list, utf8}
+
+namespace diffview_tests {
+    // Files `a00.rs` and on, each with `hunks` hunks. A diff is given when it is wanted and `gives`.
+    struct StackScene {
+        heap: *mut heap::Heap, stack: diffview::FileStack, tree: diffview::ChangeTree, files: list::List(diffview::ChangeFile, heap::Heap), version: u64 = 1, hunks: u32 = 3, word: []u8 = "new",
+        opts: diffview::StackOpts, gives: bool = true, others: bool = false, ask: diffview::StackAsk = diffview::StackAsk::none, tree_ask: diffview::FilesAsk = diffview::FilesAsk::none,
+        with_tree: bool = false, pressed: u32 = 0, given: u32 = 0,
+    }
+
+    // `lines_before`: how many lines of the file come before the first hunk.
+    fn write_file_diff { heap: *mut heap::Heap, hunks: u32, word: []u8, from: u32 } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        for h in 0..hunks {
+            try utf8::push_fmt{ &b, text = @fmt("@@ -{},5 +{},6 @@ part {}\n", h * 40 + from, h * 40 + h + from, h) }
+            try utf8::push_fmt{ &b, text = @fmt(" let one = {};\n let two = {};\n-let old = {};\n+let {} = {};\n+let more = {};\n let three = {};\n let four = {};\n", h, h, h, word, h, h, h, h) }
+        }
+        return utf8::view{ b }.bytes
+    }
+
+    fn make_stack_scene { heap: *mut heap::Heap, count: u32 } -> !StackScene {
+        let mut s = StackScene{ heap, stack = diffview::make_file_stack{ heap }, tree = diffview::make_change_tree{ heap }, files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap },
+            opts = diffview::StackOpts{ hunk_actions = VIEW_ACTIONS[..], line_actions = VIEW_ACTIONS[..], .. }, .. }
+        for i in 0..count {
+            let mut b = utf8::builder{ realloc = heap::alloc, heap }
+            try utf8::push_fmt{ &b, text = @fmt("d{}/a{:02}.rs", i % 2, i) }
+            try list::push{ list = &s.files, item = diffview::ChangeFile{ path = utf8::view{ b }.bytes, added = 6, removed = 3, check = diffview::Check::off, .. } }
+        }
+        return s
+    }
+
+    fn free_stack_scene { mut s: StackScene } {
+        diffview::free_file_stack{ stack = &s.stack }
+        diffview::free_change_tree{ tree = &s.tree }
+        list::free{ list = &s.files }
+    }
+
+    fn make_file_doc { heap: *mut heap::Heap, path: []u8, text: []u8, shape: diffview::DiffShape } -> !*mut diffview::DiffDoc {
+        let doc = try std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap, value = diffview::make_diff_doc{ heap, path, old_path = "" } }
+        try diffview::read_diff_text{ doc, text }
+        try diffview::prepare_diff{ doc, shape }
+        return doc
+    }
+
+    fn give_files { mut s: StackScene } -> ! {
+        for want in diffview::list_wanted{ stack = s.stack } {
+            if want.has { continue }
+            s.given = s.given + 1
+            let path = list::items{ list = s.files }[want.file].path
+            if s.others and want.file % 2 == 1 {
+                diffview::put_file_other{ stack = &s.stack, path, height = 60.0 }
+                continue
+            }
+            try diffview::put_file_diff{ stack = &s.stack, path, doc = try make_file_doc{ heap = s.heap, path, text = try write_file_diff{ heap = s.heap, hunks = s.hunks, word = s.word, from = 10 }, shape = s.opts.shape } }
+        }
+    }
+
+    fn show_stack_scene { mut ui: ui::Ui, mut s: StackScene } {
+        let files = list::items{ list = s.files }
+        let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
+        if s.with_tree {
+            let ask = diffview::show_change_files{ &ui, id = "files", tree = &s.tree, from = diffview::RowsFrom{ version = s.version, files = files.len, count = @as(u64, files.len), tree = true }, files,
+                opts = diffview::FilesOpts{ checks = true, current = diffview::get_reading{ stack = s.stack }, box = ui::Box{ width = ui::fix{ size = 200.0 }, .. }, .. } }
+            if ask is none {} else { s.tree_ask = ask }
+        }
+        let mut frame = diffview::begin_file_stack{ &ui, id = "stack", stack = &s.stack, version = s.version, files, opts = s.opts }
+        while true {
+            match diffview::next_stack_slot{ &ui, stack = &s.stack, &frame } ifnull { break } {
+                buttons{ file } => { if diffview::add_small_button{ &ui, name = "open", icon = ui::lucide::x, tip = "" } { s.pressed = file + 1 } }
+                body => { ui::add_label{ &ui, text = "a picture", opts = ui::Opts{ .. } } }
+            }
+        }
+        let ask = diffview::end_file_stack{ &ui, stack = &s.stack, &frame }
+        if ask is none {} else { s.ask = ask }
+        ui::end{ &ui, scope = row }
+        if s.gives { give_files{ &s } iferr {} }
+    }
+
+    fn step_stack { mut rig: ViewRig, mut s: StackScene, count: u32 } { ui_test::step_frames{ d = &rig.d, ui = &rig.ui, show = show_stack_scene{ &s, _ }, count } }
+
+    fn make_stack_rig { mut arena: arena::Arena, heap: *mut heap::Heap, scale: f32, width: i32, height: i32 } -> !ViewRig {
+        let mut ui = try make_ui{ heap = &arena, dark = true }
+        ui::give_heap{ &ui, heap }
+        return ViewRig{ ui, d = try make_driver{ heap = &arena, width, height, scale } }
+    }
+
+    fn click_stack { mut rig: ViewRig, mut s: StackScene, path: []u8 } -> bool {
+        s.ask = diffview::StackAsk::none
+        s.tree_ask = diffview::FilesAsk::none
+        let done = ui_test::click{ d = &rig.d, ui = &rig.ui, path, show = show_stack_scene{ &s, _ } }
+        step_stack{ &rig, &s, count = 2 }
+        return done
+    }
+
+    fn tap_stack { mut rig: ViewRig, mut s: StackScene, key: ui::Key, mods: u8 } {
+        _ = ui_test::tap_key{ ui = &rig.ui, key, mods }
+        step_stack{ &rig, &s, count = 4 }
+    }
+
+    fn turn_stack { mut rig: ViewRig, mut s: StackScene, notches: f32 } {
+        _ = ui_test::turn_wheel{ ui = &rig.ui, dx = 0.0, dy = 0.0 - notches }
+        step_stack{ &rig, &s, count = 3 }
+    }
+
+    fn get_entry { s: StackScene, file: usize } -> diffview::StackFile { return list::items{ list = s.stack.files }[file] }
+    fn get_top { s: StackScene, file: usize } -> i32 { return list::items{ list = s.stack.tops }[file] }
+
+    // Where on the screen, down, the line of file `file` with the number `new` is.
+    fn find_screen_y { s: StackScene, file: usize, new: u32 } -> ?i32 {
+        let doc = get_entry{ s, file }.doc ifnull { return null }
+        for r in list::items{ list = doc.view.rows } {
+            if r.kind != diffview::RowKind::line { continue }
+            for line in [r.left, r.right] { if line != diffview::NO_LINE and diffview::get_line{ doc = doc.*, line }.new == new { return get_top{ s, file } + s.stack.measures.header + r.y - s.stack.y } }
+        }
+        return null
+    }
+
+    fn give_doc { mut s: StackScene, file: usize, text: []u8 } -> ! {
+        let path = list::items{ list = s.files }[file].path
+        try diffview::put_file_diff{ stack = &s.stack, path, doc = try make_file_doc{ heap = s.heap, path, text, shape = s.opts.shape } }
+    }
+
+    // The lines of `text` that have `part` in them.
+    fn keep_lines_with { heap: *mut heap::Heap, text: []u8, part: []u8 } -> ![]u8 {
+        let mut out = list::new(u8){ realloc = heap::alloc, heap }
+        let mut from: usize = 0
+        for c at i in text {
+            if c != '\n' { continue }
+            let line = text[from..i + 1]
+            from = i + 1
+            for k in 0..line.len { if diffview::starts_with{ s = line[k..], with = part } { try diffview::push_bytes{ list = &out, bytes = line } } }
+        }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn each_part_of_a_file_is_clicked_by_itself { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        for scale in [1.0, 1.5] {
+            let mut s = try make_stack_scene{ heap = &h, count = 6 }
+            s.with_tree = true
+            let mut rig = try make_stack_rig{ &arena, heap = &h, scale, width = 1500, height = 700 }
+            step_stack{ &rig, &s, count = 5 }
+            // The arrow.
+            @expect(&t, click_stack{ &rig, &s, path = "a00.rs/fold" } and get_entry{ s, file = 0 }.folded and s.ask is none)
+            @expect(&t, click_stack{ &rig, &s, path = "a00.rs/fold" } and not get_entry{ s, file = 0 }.folded)
+            // The header, at its middle.
+            @expect(&t, click_stack{ &rig, &s, path = "a00.rs/header" } and get_entry{ s, file = 0 }.folded)
+            @expect(&t, click_stack{ &rig, &s, path = "a00.rs/header" } and not get_entry{ s, file = 0 }.folded)
+            // The box, and the program's button: neither folds.
+            @expect(&t, click_stack{ &rig, &s, path = "a00.rs/check" } and s.ask is check{ file == 0, on == true } and not get_entry{ s, file = 0 }.folded)
+            list::items{ list = s.files }[0].check = diffview::Check::on
+            s.version = s.version + 1
+            step_stack{ &rig, &s, count = 1 }
+            @expect(&t, click_stack{ &rig, &s, path = "a00.rs/check" } and s.ask is check{ file == 0, on == false })
+            @expect(&t, click_stack{ &rig, &s, path = "a00.rs/open" } and s.pressed == 1 and not get_entry{ s, file = 0 }.folded)
+            // A hunk's action, with the pointer on the hunk.
+            _ = ui_test::move_pointer{ ui = &rig.ui, x = 900, y = (find_screen_y{ s, file = 0, new = 13 } ifnull 0) + ui::to_pixels{ ui = rig.ui, length = 12.0 } + 4 }
+            step_stack{ &rig, &s, count = 2 }
+            @expect(&t, click_stack{ &rig, &s, path = "a00.rs/#0/Discard" } and s.ask is action{ file == 0, id == DROP })
+            // A right press on the header.
+            let at = ui_test::find_center{ ui = rig.ui, path = "a00.rs/header" } ifnull { @panic("no header") }
+            _ = ui_test::move_pointer{ ui = &rig.ui, x = at.x, y = at.y }
+            step_stack{ &rig, &s, count = 1 }
+            _ = ui_test::push_button{ ui = &rig.ui, button = 1, down = true, clicks = 1 }
+            step_stack{ &rig, &s, count = 1 }
+            _ = ui_test::push_button{ ui = &rig.ui, button = 1, down = false, clicks = 1 }
+            step_stack{ &rig, &s, count = 1 }
+            @expect(&t, s.ask is file_menu{ file == 0 } and not get_entry{ s, file = 0 }.folded)
+
+            // A file without a box keeps its room, there and in the tree.
+            let mut drawn: [2][]u8 = ["", ""]
+            for k in 0..2 {
+                let mut sink = ui_rec::make_sink{ bytes = (try make_dump{ heap = &arena }).out }
+                try write_frame{ &sink, ui = rig.ui, name = "frame" }
+                drawn[k] = try keep_lines_with{ heap = &h, text = ui_rec::get_text{ sink }, part = "\"a01.rs\"" }
+                list::items{ list = s.files }[1].check = diffview::Check::none
+                s.version = s.version + 1
+                step_stack{ &rig, &s, count = 2 }
+            }
+            @expect(&t, drawn[0].len > 0 and drawn[0] == drawn[1] and not has_node{ ui = rig.ui, path = "a01.rs/check" })
+            list::items{ list = s.files }[1].check = diffview::Check::off
+            s.version = s.version + 1
+            step_stack{ &rig, &s, count = 2 }
+
+            // The tree's boxes: a folder's is of all in it, part where they differ, and none selects.
+            let rows = list::items{ list = s.tree.rows }
+            @require(&t, rows.len == 8 and rows[0].kind == diffview::ChangeRowKind::folder)
+            @expect(&t, rows[0].check == diffview::Check::part and rows[1].check == diffview::Check::on and rows[4].check == diffview::Check::off)
+            let mut path = utf8::builder{ realloc = heap::alloc, heap = &h }
+            for click in [0, 1] {
+                utf8::clear{ b = &path }
+                try utf8::push_fmt{ b = &path, text = @fmt("files/#{}/check", click) }
+                @expect(&t, click_stack{ &rig, &s, path = utf8::view{ b = path }.bytes })
+                if s.tree_ask is check{ file, folder, on } {
+                    @expect(&t, file == 0 and (folder != null) == (click == 0) and on == (click == 0))
+                    if let to = folder {
+                        let mut all = list::new(u32){ realloc = heap::alloc, heap = &h }
+                        try diffview::list_folder_files{ files = list::items{ list = s.files }, file, folder = to, into = &all }
+                        @expect(&t, all.len == 3 and list::items{ list = all }[2] == 4)
+                        list::free{ list = &all }
+                    }
+                } else { @expect(&t, false) }
+                @expect(&t, ui::count_selected_rows{ select = s.tree.select } == 0)
+            }
+            // Folded it is still of all in it, and it is marked for the file being read.
+            utf8::clear{ b = &path }
+            try utf8::push_fmt{ b = &path, text = @fmt("files/#0/fold") }
+            @expect(&t, click_stack{ &rig, &s, path = utf8::view{ b = path }.bytes })
+            let folded = list::items{ list = s.tree.rows }
+            @expect(&t, folded.len == 5 and folded[0].check == diffview::Check::part)
+            @expect(&t, diffview::is_row_of{ row = folded[0], files = list::items{ list = s.files }, file = 2 } and not diffview::is_row_of{ row = folded[0], files = list::items{ list = s.files }, file = 1 })
+            // Space is of all that is selected.
+            ui::select_all_rows{ select = &s.tree.select, keys = list::items{ list = s.tree.keys } }
+            ui::set_focus{ ui = &rig.ui, id = (ui::find_node{ ui = rig.ui, path = "files" } ifnull ui::Node{ .. }).id }
+            tap_stack{ &rig, &s, key = ui::Key::space, mods = 0 }
+            @expect(&t, s.tree_ask is check_chosen{ on == true })
+            @expect(&t, rig.d.unclean == 0)
+            free_stack_scene{ &s }
+        }
+    }
+
+    #test
+    fn what_is_read_stays_when_heights_above_change { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        let mut s = try make_stack_scene{ heap = &h, count = 30 }
+        s.gives = false
+        let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 800, height = 500 }
+        step_stack{ &rig, &s, count = 3 }
+        // Only file 5 is there; then those above it come, higher than was guessed.
+        diffview::go_to_file{ stack = &s.stack, path = "d1/a05.rs" }
+        step_stack{ &rig, &s, count = 2 }
+        @expect(&t, s.stack.y == get_top{ s, file = 5 } and diffview::get_reading{ stack = s.stack } == 5)
+        try give_doc{ &s, file = 5, text = try write_file_diff{ heap = &h, hunks = 12, word = "new", from = 10 } }
+        step_stack{ &rig, &s, count = 2 }
+        @expect(&t, s.stack.y == get_top{ s, file = 5 })
+        _ = ui_test::move_pointer{ ui = &rig.ui, x = 500, y = 300 }
+        turn_stack{ &rig, &s, notches = 4.0 }
+        let at = find_screen_y{ s, file = 5, new = 97 } ifnull { @panic("the line isn't there") }
+        let before = s.stack.y
+        for i in 0..5 {
+            try give_doc{ &s, file = i, text = try write_file_diff{ heap = &h, hunks = 9, word = "new", from = 10 } }
+            step_stack{ &rig, &s, count = 1 }
+            @expect(&t, find_screen_y{ s, file = 5, new = 97 } == at)
+        }
+        @expect(&t, s.stack.y > before + 1000)
+        // One of them folded, a picture in another's place.
+        diffview::fold_file{ stack = &s.stack, path = "d1/a03.rs", folded = true }
+        diffview::put_file_other{ stack = &s.stack, path = "d0/a02.rs", height = 300.0 }
+        step_stack{ &rig, &s, count = 1 }
+        @expect(&t, find_screen_y{ s, file = 5, new = 97 } == at)
+        // Files before it that go, and one that comes.
+        for i in 1..s.files.len { list::items{ list = s.files }[i - 1] = list::items{ list = s.files }[i] }
+        s.files.len = s.files.len - 1
+        s.version = 2
+        step_stack{ &rig, &s, count = 1 }
+        @expect(&t, find_screen_y{ s, file = 4, new = 97 } == at and get_entry{ s, file = 2 }.folded)
+        // Its own diff another: a line more in a hunk above what is read, which the last commit's numbers tell.
+        let old = write_file_diff{ heap = &h, hunks = 12, word = "newer", from = 10 } iferr { @panic("no memory") }
+        try give_doc{ &s, file = 4, text = old }
+        step_stack{ &rig, &s, count = 1 }
+        @expect(&t, find_screen_y{ s, file = 4, new = 97 } == at)
+        // Another shape.
+        s.opts.shape.split = true
+        step_stack{ &rig, &s, count = 3 }
+        let there = find_screen_y{ s, file = 4, new = 97 } ifnull 0
+        @expect(&t, there >= at - s.stack.measures.line * 4 and there <= at + s.stack.measures.line * 4)
+        @expect(&t, rig.d.unclean == 0)
+        free_stack_scene{ &s }
+    }
+
+    #test
+    fn diffs_are_wanted_near_the_view_the_nearest_first { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        let mut s = try make_stack_scene{ heap = &h, count = 100 }
+        s.gives = false
+        let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 800, height = 500 }
+        step_stack{ &rig, &s, count = 2 }
+        let first = diffview::list_wanted{ stack = s.stack }
+        @require(&t, first.len > 4 and first.len < 25)
+        for w at i in first { @expect(&t, w.file == i and not w.has) }
+        diffview::go_to_file{ stack = &s.stack, path = "d0/a50.rs" }
+        step_stack{ &rig, &s, count = 2 }
+        let wanted = diffview::list_wanted{ stack = s.stack }
+        @require(&t, wanted.len > 8)
+        @expect(&t, wanted[0].file == 50 and wanted[1].file == 51)
+        let mut above: u32 = 0
+        for w at i in wanted {
+            @expect(&t, w.file > 30 and w.file < 70)
+            if w.file < 50 { above = above + 1 } else { @expect(&t, w.file == 50 + i - above) }
+        }
+        @expect(&t, above > 2)
+        // What is folded isn't; and what is there is still wanted, to be kept up.
+        diffview::fold_file{ stack = &s.stack, path = "d1/a51.rs", folded = true }
+        try give_doc{ &s, file = 50, text = VIEW_DIFF }
+        step_stack{ &rig, &s, count = 1 }
+        let now = diffview::list_wanted{ stack = s.stack }
+        @expect(&t, now[0].file == 50 and now[0].has and now[1].file == 52)
+        // Folded at first nothing is wanted.
+        let mut folded = try make_stack_scene{ heap = &h, count = 100 }
+        folded.opts.folded = true
+        folded.opts.look = diffview::LIST_LOOK
+        step_stack{ &rig, s = &folded, count = 3 }
+        @expect(&t, diffview::list_wanted{ stack = folded.stack }.len == 0 and folded.given == 0)
+        @expect(&t, click_stack{ &rig, s = &folded, path = "a03.rs/fold" })
+        @expect(&t, folded.given == 1 and get_entry{ s = folded, file = 3 }.doc != null)
+        @expect(&t, not get_entry{ s = folded, file = 3 }.folded)
+        @expect(&t, rig.d.unclean == 0)
+        free_stack_scene{ &s }
+        free_stack_scene{ s = &folded }
+    }
+
+    #test
+    fn two_thousand_files_cost_a_frame_what_twenty_do { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        let mut cmds: [2]u32 = [0, 0]
+        for count at k in [20, 2000] {
+            let mut s = try make_stack_scene{ heap = &h, count = @as(u32, count) }
+            s.others = true
+            let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 800, height = 600 }
+            step_stack{ &rig, &s, count = 3 }
+            _ = ui_test::move_pointer{ ui = &rig.ui, x = 500, y = 300 }
+            for _ in 0..10 { turn_stack{ &rig, &s, notches = 2.0 } }
+            cmds[k] = rig.ui.draw.count
+            @expect(&t, rig.d.unclean == 0 and s.given < 30)
+            free_stack_scene{ &s }
+        }
+        @expect(&t, cmds[1] <= cmds[0] + 8)
+    }
+
+    #test
+    fn the_first_frame_is_as_those_after_it { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        for split in [false, true] {
+            let mut s = try make_stack_scene{ heap = &h, count = 8 }
+            s.opts.shape.split = split
+            s.opts.room = 900
+            // The diffs are known before the view is shown.
+            try diffview::take_file_list{ stack = &s.stack, version = 1, files = list::items{ list = s.files }, opts = s.opts }
+            for i in 0..8 { try give_doc{ &s, file = i, text = try write_file_diff{ heap = &h, hunks = 3, word = "new", from = 10 } } }
+            let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 900, height = 500 }
+            let mut frames: [2]ui_rec::Sink
+            for k in 0..2 {
+                step_stack{ &rig, &s, count = if k == 0 { 1 } else { 4 } }
+                frames[k] = ui_rec::make_sink{ bytes = (try make_dump{ heap = &arena }).out }
+                try write_frame{ sink = &frames[k], ui = rig.ui, name = "frame" }
+            }
+            let one: []u8 = ui_rec::get_text{ sink = frames[0] }
+            let two: []u8 = ui_rec::get_text{ sink = frames[1] }
+            @expect(&t, one == two)
+            free_stack_scene{ &s }
+        }
+    }
+
+    #test
+    fn a_header_is_held_at_the_top_until_its_file_ends { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        let mut s = try make_stack_scene{ heap = &h, count = 5 }
+        let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 800, height = 400 }
+        step_stack{ &rig, &s, count = 5 }
+        _ = ui_test::move_pointer{ ui = &rig.ui, x = 500, y = 200 }
+        let top = (find_header{ rig, name = "a00.rs/header" } ifnull ui::Rect{ .. }).y
+        turn_stack{ &rig, &s, notches = 2.0 }
+        @expect(&t, s.stack.y > 50 and (find_header{ rig, name = "a00.rs/header" } ifnull ui::Rect{ .. }).y == top)
+        // It folds there, as anywhere, and is then in view.
+        @expect(&t, click_stack{ &rig, &s, path = "a00.rs/fold" } and get_entry{ s, file = 0 }.folded and s.stack.y == 0)
+        @expect(&t, click_stack{ &rig, &s, path = "a00.rs/fold" })
+        // Pushed out by the end of its lines.
+        diffview::go_to_file{ stack = &s.stack, path = "d1/a01.rs" }
+        step_stack{ &rig, &s, count = 2 }
+        let end = get_top{ s, file = 1 } - s.stack.measures.gap
+        _ = ui_test::move_pointer{ ui = &rig.ui, x = 500, y = 200 }
+        turn_stack{ &rig, &s, notches = -0.9 }
+        let r = find_header{ rig, name = "a00.rs/header" } ifnull { @panic("no header") }
+        @expect(&t, s.stack.y > end - r.h and s.stack.y < end and r.y == top + end - r.h - s.stack.y)
+        // The last file's can be brought there too.
+        diffview::go_to_file{ stack = &s.stack, path = "d0/a04.rs" }
+        step_stack{ &rig, &s, count = 3 }
+        @expect(&t, (find_header{ rig, name = "a04.rs/header" } ifnull ui::Rect{ .. }).y == top)
+        @expect(&t, rig.d.unclean == 0)
+        free_stack_scene{ &s }
+    }
+
+    fn find_header { rig: ViewRig, name: []u8 } -> ?ui::Rect {
+        let c = ui_test::find_center{ ui = rig.ui, path = name } ifnull { return null }
+        return ui::get_rect{ ui = rig.ui, id = ui::get_hit_at{ ui = rig.ui, x = c.x, y = c.y } }
+    }
+
+    #test
+    fn the_keys_go_from_change_to_change_and_from_file_to_file { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        let mut s = try make_stack_scene{ heap = &h, count = 40 }
+        let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 800, height = 400 }
+        step_stack{ &rig, &s, count = 4 }
+        @expect(&t, click_stack{ &rig, &s, path = "a00.rs/header" } and click_stack{ &rig, &s, path = "a00.rs/header" })
+        // Three changes in each file, one of them folded.
+        diffview::fold_file{ stack = &s.stack, path = "d1/a01.rs", folded = true }
+        let mut seen: [8]u32 = [0; 8]
+        for k in 0..8 {
+            tap_stack{ &rig, &s, key = ui::Key::down, mods = ui::MOD_ALT }
+            let at = diffview::get_reading{ stack = s.stack } ifnull 99
+            seen[k] = at
+        }
+        @expect(&t, seen == [0, 0, 0, 2, 2, 2, 3, 3])
+        for k in 0..8 {
+            tap_stack{ &rig, &s, key = ui::Key::up, mods = ui::MOD_ALT }
+            seen[k] = diffview::get_reading{ stack = s.stack } ifnull 99
+        }
+        @expect(&t, seen[0] == 3 and seen[1] == 2 and seen[4] == 0 and seen[7] == 0)
+        for k in 0..3 { tap_stack{ &rig, &s, key = ui::Key::j, mods = 0 } }
+        @expect(&t, diffview::get_reading{ stack = s.stack } == 3 and get_entry{ s, file = 1 }.folded)
+        tap_stack{ &rig, &s, key = ui::Key::k, mods = 0 }
+        @expect(&t, diffview::get_reading{ stack = s.stack } == 2)
+        s.ask = diffview::StackAsk::none
+        tap_stack{ &rig, &s, key = ui::Key::space, mods = 0 }
+        @expect(&t, s.ask is check{ file == 2, on == true })
+        tap_stack{ &rig, &s, key = ui::Key::enter, mods = 0 }
+        @expect(&t, get_entry{ s, file = 2 }.folded)
+        let y = s.stack.y
+        tap_stack{ &rig, &s, key = ui::Key::page_down, mods = 0 }
+        @expect(&t, s.stack.y > y + 200)
+        tap_stack{ &rig, &s, key = ui::Key::end, mods = 0 }
+        tap_stack{ &rig, &s, key = ui::Key::home, mods = 0 }
+        @expect(&t, s.stack.y == 0 and rig.d.unclean == 0)
+        free_stack_scene{ &s }
+    }
+
+    #test
+    fn finds_in_files_that_were_not_there { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        let mut s = try make_stack_scene{ heap = &h, count = 60 }
+        let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 800, height = 400 }
+        step_stack{ &rig, &s, count = 4 }
+        @expect(&t, s.given < 30)
+        diffview::fold_file{ stack = &s.stack, path = "d1/a01.rs", folded = true }
+        diffview::open_stack_find{ stack = &s.stack }
+        step_stack{ &rig, &s, count = 2 }
+        _ = ui_test::type_text{ ui = &rig.ui, text = "OLD = 2" }
+        step_stack{ &rig, &s, count = 12 }
+        // One in each file, the folded one too, which is unfolded on the way.
+        let says = diffview::count_found{ stack = s.stack }
+        @expect(&t, says.count == 60 and says.now == 0 and not says.more and s.given == 60)
+        tap_stack{ &rig, &s, key = ui::Key::enter, mods = 0 }
+        @expect(&t, diffview::count_found{ stack = s.stack }.now == 1 and not get_entry{ s, file = 1 }.folded and diffview::get_reading{ stack = s.stack } == 1)
+        for _ in 0..2 { tap_stack{ &rig, &s, key = ui::Key::enter, mods = ui::MOD_SHIFT } }
+        // Round the start to the last file's, which is brought into view.
+        @expect(&t, diffview::count_found{ stack = s.stack }.now == 59)
+        let y = find_screen_y{ s, file = 59, new = 92 } ifnull -1
+        @expect(&t, y > 0 and y < 400)
+        tap_stack{ &rig, &s, key = ui::Key::escape, mods = 0 }
+        @expect(&t, not s.stack.find_open and rig.d.unclean == 0)
+        free_stack_scene{ &s }
+    }
+
+    #test
+    fn a_selection_stays_and_is_copied_from_out_of_view { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        let mut s = try make_stack_scene{ heap = &h, count = 30 }
+        let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 800, height = 500 }
+        step_stack{ &rig, &s, count = 4 }
+        let from = (find_screen_y{ s, file = 0, new = 10 } ifnull 0) + 12 + 8
+        _ = ui_test::move_pointer{ ui = &rig.ui, x = 130, y = from }
+        step_stack{ &rig, &s, count = 1 }
+        _ = ui_test::push_button{ ui = &rig.ui, button = 0, down = true, clicks = 1 }
+        step_stack{ &rig, &s, count = 1 }
+        _ = ui_test::move_pointer{ ui = &rig.ui, x = 700, y = from + s.stack.measures.line }
+        step_stack{ &rig, &s, count = 1 }
+        _ = ui_test::push_button{ ui = &rig.ui, button = 0, down = false, clicks = 1 }
+        step_stack{ &rig, &s, count = 2 }
+        let doc = get_entry{ s, file = 0 }.doc ifnull { @panic("no diff") }
+        @require(&t, ui::has_selection{ select = doc.view.select[0] })
+        tap_stack{ &rig, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+        let mut copied = list::new(u8){ realloc = heap::alloc, heap = &h }
+        try diffview::push_bytes{ list = &copied, bytes = ui_test::get_clipboard{ d = rig.d } }
+        @expect(&t, ends_with{ s = "let one = 0;\nlet two = 0;", with = list::items{ list = copied } } and copied.len > 14)
+        // The diff made anew, its lines moved: the same is selected. From out of view it is copied too.
+        try give_doc{ &s, file = 0, text = try write_file_diff{ heap = &h, hunks = 3, word = "newer", from = 10 } }
+        step_stack{ &rig, &s, count = 2 }
+        _ = ui_test::move_pointer{ ui = &rig.ui, x = 500, y = 200 }
+        turn_stack{ &rig, &s, notches = 40.0 }
+        @expect(&t, s.stack.y > get_top{ s, file = 1 } + 500)
+        ui_test::set_clipboard{ d = &rig.d, text = "" }
+        tap_stack{ &rig, &s, key = ui::Key::c, mods = ui::MOD_CTRL }
+        @expect(&t, ui_test::get_clipboard{ d = rig.d } == list::items{ list = copied })
+        // All of the file being read is another selection, and the one before is gone.
+        s.stack.used = null
+        tap_stack{ &rig, &s, key = ui::Key::a, mods = ui::MOD_CTRL }
+        let now = get_entry{ s, file = 0 }.doc ifnull { @panic("no diff") }
+        @expect(&t, not ui::has_selection{ select = now.view.select[0] } and rig.d.unclean == 0)
+        free_stack_scene{ &s }
+    }
+
+    #test
+    fn diffs_far_from_the_view_are_let_go { mut t: Test, mut mem: Mem } -> ! {
+        let mut arena = ui_check::make_heap{ &mem }
+        let mut h = heap::new{ &mem }
+        let mut s = try make_stack_scene{ heap = &h, count = 80 }
+        s.opts.keep = 20000
+        let mut rig = try make_stack_rig{ &arena, heap = &h, scale = 1.0, width = 800, height = 400 }
+        step_stack{ &rig, &s, count = 4 }
+        let top = get_top{ s, file = 1 }
+        diffview::go_to_file{ stack = &s.stack, path = "d0/a70.rs" }
+        step_stack{ &rig, &s, count = 5 }
+        @expect(&t, get_entry{ s, file = 0 }.doc == null and get_entry{ s, file = 70 }.doc != null)
+        // Its room is as it was, and it comes again.
+        @expect(&t, get_top{ s, file = 1 } == top)
+        diffview::go_to_file{ stack = &s.stack, path = "d0/a00.rs" }
+        step_stack{ &rig, &s, count = 3 }
+        @expect(&t, get_entry{ s, file = 0 }.doc != null and s.stack.y == 0 and rig.d.unclean == 0)
+        // Another change: nothing of this one stays.
+        diffview::clear_file_stack{ stack = &s.stack }
+        s.gives = false
+        s.version = 9
+        step_stack{ &rig, &s, count = 1 }
+        @expect(&t, get_entry{ s, file = 0 }.doc == null and get_entry{ s, file = 0 }.high < 0)
+        free_stack_scene{ &s }
+    }
+}

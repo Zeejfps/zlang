@@ -245,7 +245,7 @@ namespace diffview_tests {
         doc.view.made = 1
         for c at i in "oNe" { doc.find.text[i] = c }
         doc.find.len = 3
-        @expect(&t, diffview::refresh_find{ &doc } and doc.find.found.len == 4 and not diffview::refresh_find{ &doc })
+        @expect(&t, diffview::refresh_find{ &doc, most = diffview::FIND_STEP } and doc.find.found.len == 4 and not diffview::refresh_find{ &doc, most = diffview::FIND_STEP })
         diffview::step_find{ &doc, step = 0, from = 2 }
         @expect(&t, doc.find.now == 2)
         for _ in 0..2 { diffview::step_find{ &doc, step = 1, from = 0 } }
@@ -255,7 +255,7 @@ namespace diffview_tests {
         // Side by side the line both have counts once.
         try diffview::make_rows{ &doc, shape = diffview::DiffShape{ split = true, .. } }
         doc.view.made = 2
-        @expect(&t, diffview::refresh_find{ &doc } and doc.find.found.len == 4 and doc.find.now == null)
+        @expect(&t, diffview::refresh_find{ &doc, most = diffview::FIND_STEP } and doc.find.found.len == 4 and doc.find.now == null)
         diffview::free_diff_doc{ &doc }
     }
 }

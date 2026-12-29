@@ -55,7 +55,11 @@ namespace git {
         staged: list::List(File, heap::Heap),
         unstaged: list::List(File, heap::Heap),         // the untracked ones last
         conflicts: list::List(Conflict, heap::Heap),    // in neither of the two above
+        both: list::List(BothLines, heap::Heap),        // of files in both of them, once counted
     }
+
+    // The lines of a file that is staged and has changed since, on disk against HEAD.
+    struct BothLines { path: Span, lines: Lines }
 
     fn make_status { heap: *mut heap::Heap } -> Status {
         return Status{
@@ -66,6 +70,7 @@ namespace git {
             staged = list::new(File){ realloc = heap::alloc, heap },
             unstaged = list::new(File){ realloc = heap::alloc, heap },
             conflicts = list::new(Conflict){ realloc = heap::alloc, heap },
+            both = list::new(BothLines){ realloc = heap::alloc, heap },
         }
     }
 
@@ -74,6 +79,7 @@ namespace git {
         list::free{ list = &status.staged }
         list::free{ list = &status.unstaged }
         list::free{ list = &status.conflicts }
+        list::free{ list = &status.both }
     }
 
     // The working tree at `dir`, into `status` (emptied first), its lines not counted.
@@ -88,6 +94,7 @@ namespace git {
         list::clear{ list = &status.staged }
         list::clear{ list = &status.unstaged }
         list::clear{ list = &status.conflicts }
+        list::clear{ list = &status.both }
         status.stashes = 0
         status.head = Head::unborn{ name = Span{ at = 0, len = 0 } }
         status.upstream = Upstream::none
@@ -258,11 +265,56 @@ namespace git {
         if tracked > 0 {
             try count_side{ &proc, &fs, &said, dir, args = ["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"], text, files = unstaged[..tracked] }
         }
+        try count_both{ &proc, &fs, &said, dir, &status }
         let mut path = make_text{ heap = said.heap }
         defer list::free{ list = &path }
         for &file in unstaged[tracked..] {
             try join_path{ dir, path = cut{ text, span = file.path }, into = &path }
             file.lines = try count_file{ &fs, path = list::items{ list = path } }
+        }
+    }
+
+    // Against HEAD, the files that both sides have: of the others a side's lines are those too. One that is
+    // staged as deleted and is on disk is left out, as the index can't be compared for it.
+    fn count_both { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut status: Status } -> ! {
+        let heap = said.heap
+        let text: []u8 = list::items{ list = status.text }
+        list::clear{ list = &status.both }
+        if status.staged.len == 0 or status.unstaged.len == 0 or status.head is unborn { return }
+        let mut staged = map::make([]u8, usize){ realloc = heap::alloc, heap }
+        defer map::free{ m = &staged }
+        for f at i in list::items{ list = status.staged } { try map::put{ m = &staged, key = cut{ text, span = f.path }, value = i } }
+        let mut paths = make_args{ heap }
+        defer list::free{ list = &paths }
+        for x in ["diff", "HEAD", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--"] { try list::push{ list = &paths, item = x } }
+        let mut size: usize = 0
+        for f in list::items{ list = status.unstaged } {
+            let i = map::get{ m = staged, key = cut{ text, span = f.path } } ifnull { continue }
+            if f.change is untracked { continue }
+            try list::push{ list = &status.both, item = BothLines{ path = f.path, lines = Lines::unknown } }
+            try list::push{ list = &paths, item = cut{ text, span = f.path } }
+            size = size + f.path.len + 3
+            if let from = get_old_path{ file = list::items{ list = status.staged }[i] } {
+                try list::push{ list = &paths, item = cut{ text, span = from } }
+                size = size + from.len + 3
+            }
+        }
+        if status.both.len == 0 { return }
+        // More than a command line takes: all files then.
+        if size > PATHS_MOST { paths.len = 9 }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "count the changed lines", call = Call{ args = list::items{ list = paths }, .. }, &out }
+        let mut places = map::make([]u8, usize){ realloc = heap::alloc, heap }
+        defer map::free{ m = &places }
+        let both = list::items{ list = status.both }
+        for b at i in both { try map::put{ m = &places, key = cut{ text, span = b.path }, value = i } }
+        // One that git says nothing of is on disk as HEAD has it.
+        for &b in both { b.lines = Lines::text{ added = 0, removed = 0 } }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let count = next_count{ &fields } ifnull { break }
+            if let i = map::get{ m = places, key = cut{ text = fields.text, span = count.path } } { both[i].lines = count.lines }
         }
     }
 

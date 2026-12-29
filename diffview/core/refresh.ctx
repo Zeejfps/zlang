@@ -17,36 +17,118 @@ namespace diffview {
     // Puts `hunks` in place of the diff the doc has. `text`: the file's whole new text, where hidden lines
     // are open. False when that text isn't the diff's.
     fn refresh_diff { mut doc: DiffDoc, facts: FileFacts, hunks: []InputHunk, text: ?[]u8, still: DiffSide } -> !bool {
-        let place = find_kept_place{ doc, side = still }
+        let place = find_kept_place{ doc, side = still, y = doc.view.y }
         let mut open = list::new(NumberRange){ realloc = heap::alloc, heap = doc.heap }
         defer list::free{ list = &open }
-        if doc.has_text {
-            for g in 0..doc.open.len {
-                let gap = get_gap{ doc, gap = g }
-                let o = list::items{ list = doc.open }[g]
-                let hidden = @max(gap.last - gap.first + 1, 0)
-                let first = gap.first + (if still == DiffSide::old { gap.delta } else { 0 })
-                let top = @min(@as(i64, o.top), hidden)
-                let bottom = @min(@as(i64, o.bottom), hidden - top)
-                if top > 0 { try list::push{ list = &open, item = NumberRange{ first, last = first + top } } }
-                if bottom > 0 { try list::push{ list = &open, item = NumberRange{ first = first + hidden - bottom, last = first + hidden } } }
-            }
-        }
+        try list_open_lines{ doc, side = still, into = &open }
         try set_diff_hunks{ &doc, facts, hunks }
         doc.view.keep = place
         let bytes = text ifnull { return true }
         if not try set_new_text{ &doc, text = bytes } { return false }
+        open_lines{ &doc, side = still, ranges = list::items{ list = open } }
+        return true
+    }
+
+    // The same with another DiffDoc, read and prepared elsewhere: `doc` is to be shown where `old` was, and
+    // takes over from it the first line in view, the hidden lines that are open (without the file's text it asks
+    // for it), what is selected, and the find bar. `y`: where in its rows the view was. `old` stays the caller's to free.
+    fn take_over { mut doc: DiffDoc, old: DiffDoc, still: DiffSide, y: i32 } -> ! {
+        doc.view.keep = find_kept_place{ doc = old, side = still, y }
+        doc.view.y = old.view.y
+        doc.view.view_h = old.view.view_h
+        doc.view.side = old.view.side
+        doc.find.open = old.find.open
+        doc.find.text = old.find.text
+        doc.find.len = old.find.len
+        if old.has_text or old.wants_text { doc.wants_text = true }
+        if old.has_text and doc.has_text {
+            let mut open = list::new(NumberRange){ realloc = heap::alloc, heap = doc.heap }
+            defer list::free{ list = &open }
+            try list_open_lines{ doc = old, side = still, into = &open }
+            if open.len > 0 { open_lines{ &doc, side = still, ranges = list::items{ list = open } } }
+        } else if doc.has_text {
+            // They were asked for before the text was there.
+            for o at g in list::items{ list = old.open } { if g < doc.open.len and old.hunks.len == doc.hunks.len { list::items{ list = doc.open }[g] = o } }
+            doc.shape = doc.shape +% 1
+        }
+        if doc.view.made == 0 or doc.view.doc_shape != doc.shape {
+            // Made here, as what is selected is of the rows.
+            try make_rows{ &doc, shape = old.view.shape }
+            doc.view.made = doc.view.made + 1
+            doc.view.shape = old.view.shape
+            doc.view.doc_shape = doc.shape
+        }
+        if doc.view.shape != old.view.shape { return }
+        for side in 0..2 {
+            if not ui::has_selection{ select = old.view.select[side] } { continue }
+            let mut select = old.view.select[side]
+            // By words and by lines it would go on from places that are no more.
+            select.unit = 1
+            let anchor = move_spot{ doc, old, side, at = select.anchor.at, still }
+            let caret = move_spot{ doc, old, side, at = select.caret.at, still }
+            if anchor == null or caret == null { continue }
+            select.anchor.at = anchor
+            select.caret.at = caret
+            doc.view.select[side] = select
+        }
+    }
+
+    // Where byte `at` of a side's text of `old` is in `doc`'s: in the same line, by its number. Null where
+    // that line is no more, or is another.
+    fn move_spot { doc: DiffDoc, old: DiffDoc, side: usize, at: usize, still: DiffSide } -> ?usize {
+        // The text's end, wherever it is.
+        if at >= old.view.plain[side].len { return ui::END_AT }
+        let rows = list::items{ list = old.view.rows }
+        let mut lo: usize = 0
+        let mut hi = rows.len
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if rows[mid].texts[side] <= at { lo = mid } else { hi = mid }
+        }
+        // Rows with nothing on this side start where the next line does, or the last one ended.
+        while lo > 0 and (rows[lo].kind == RowKind::header or get_row_line{ row = rows[lo], side } == NO_LINE) { lo = lo - 1 }
+        let line = get_row_line{ row = rows[lo], side }
+        if rows[lo].kind == RowKind::header or line == NO_LINE { return null }
+        let was = get_line{ doc = old, line }
+        for r in list::items{ list = doc.view.rows } {
+            let l = get_row_line{ row = r, side }
+            if r.kind == RowKind::header or l == NO_LINE { continue }
+            let now = get_line{ doc, line = l }
+            let same = if was.kind == LineKind::added { now.kind == LineKind::added and now.new == was.new } else { get_side_number{ line = now, side = still } == get_side_number{ line = was, side = still } and now.kind == was.kind }
+            if not same { continue }
+            if get_line_text{ doc, line = l } != get_line_text{ doc = old, line } { return null }
+            return @as(usize, r.texts[side]) + at - @min(at, @as(usize, rows[lo].texts[side]))
+        }
+        return null
+    }
+
+    // The lines of the gaps that are open, by their numbers on `side`.
+    fn list_open_lines { doc: DiffDoc, side: DiffSide, mut into: list::List(NumberRange, heap::Heap) } -> ! {
+        if not doc.has_text { return }
         for g in 0..doc.open.len {
             let gap = get_gap{ doc, gap = g }
-            let first = gap.first + (if still == DiffSide::old { gap.delta } else { 0 })
+            let o = list::items{ list = doc.open }[g]
+            let hidden = @max(gap.last - gap.first + 1, 0)
+            let first = gap.first + (if side == DiffSide::old { gap.delta } else { 0 })
+            let top = @min(@as(i64, o.top), hidden)
+            let bottom = @min(@as(i64, o.bottom), hidden - top)
+            if top > 0 { try list::push{ list = &into, item = NumberRange{ first, last = first + top } } }
+            if bottom > 0 { try list::push{ list = &into, item = NumberRange{ first = first + hidden - bottom, last = first + hidden } } }
+        }
+    }
+
+    fn open_lines { mut doc: DiffDoc, side: DiffSide, ranges: []NumberRange } {
+        for g in 0..doc.open.len {
+            let gap = get_gap{ doc, gap = g }
+            let first = gap.first + (if side == DiffSide::old { gap.delta } else { 0 })
             let last = first + @max(gap.last - gap.first + 1, 0)
             let mut top: i64 = 0
-            while first + top < last and is_in_ranges{ ranges = list::items{ list = open }, number = first + top } { top = top + 1 }
+            while first + top < last and is_in_ranges{ ranges, number = first + top } { top = top + 1 }
             let mut bottom: i64 = 0
-            while last - bottom > first + top and is_in_ranges{ ranges = list::items{ list = open }, number = last - bottom - 1 } { bottom = bottom + 1 }
+            while last - bottom > first + top and is_in_ranges{ ranges, number = last - bottom - 1 } { bottom = bottom + 1 }
             list::items{ list = doc.open }[g] = OpenGap{ top = @as(u32, top), bottom = @as(u32, bottom) }
         }
-        return true
+        doc.shape = doc.shape +% 1
     }
 
     fn is_in_ranges { ranges: []NumberRange, number: i64 } -> bool {
@@ -56,16 +138,16 @@ namespace diffview {
 
     fn get_side_number { line: CodeLine, side: DiffSide } -> u32 { return if side == DiffSide::old { line.old } else { line.new } }
 
-    // Null at the diff's top, which is then where the view stays.
-    fn find_kept_place { doc: DiffDoc, side: DiffSide } -> ?KeptPlace {
-        if doc.view.y <= 0 { return null }
+    // The first line below pixel `y` of the rows. Null at the diff's top, which is then where the view stays.
+    fn find_kept_place { doc: DiffDoc, side: DiffSide, y: i32 } -> ?KeptPlace {
+        if y <= 0 or doc.view.layouts == 0 { return null }
         let rows = list::items{ list = doc.view.rows }
-        for i in find_row_at{ rows, y = doc.view.y }..rows.len {
+        for i in find_row_at{ rows, y }..rows.len {
             for k in 0..2 {
                 let line = get_row_line{ row = rows[i], side = k }
                 if rows[i].kind != RowKind::line or line == NO_LINE { continue }
                 let number = get_side_number{ line = get_line{ doc, line }, side }
-                if number != 0 { return KeptPlace{ side, number, offset = rows[i].y - doc.view.y } }
+                if number != 0 { return KeptPlace{ side, number, offset = rows[i].y - y } }
             }
         }
         return null

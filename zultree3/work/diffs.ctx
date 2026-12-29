@@ -1,0 +1,536 @@
+// The diffs of many files, for a view that shows them under each other (diffview's file stack): read as
+// they come near what is seen, some by one git, made ready for the view on the task that reads them, and
+// given to it whole, once each.
+//
+//   // in every frame, after the view:
+//   try work::want_diffs{ &work, seat, repo, of = work::DiffsOf{ source = git::Source::uncommitted, .. }, wanted }
+//   // and before it:
+//   while true {
+//       let mut read = work::take_diff{ &work, seat } ifnull { break }
+//       if read.doc != null { ... }                     // the view's from here on: put read.doc = null
+//       work::free_read_diff{ &read }
+//   }
+//   work::leave_diffs{ &work, seat }                    // the view is gone
+//
+// What is wanted is said anew each time, the nearest first. Reads go in that order; one that is no longer
+// wanted isn't started, and a git that reads none that is is stopped. What has changed since it was read is read
+// again while it is wanted; if it comes to the same nothing is given, or, where only what is staged is
+// another, that alone.
+//
+// In terms of work.ctx: a DiffSet and all in it is the window's; its jobs are reads as others, in the
+// slots there are, but for one, which stays free for what the diffs depend on. A job has the files' paths
+// copied in its keep. What it finds is a ReadDiff, made on Work's heap by the task and moved: once posted
+// it is the window's, and once taken the app's.
+
+use std::{Fs, Proc, heap, list, map, slice, task}
+
+namespace work {
+    // How many of the slots diffs take at the most.
+    const DIFF_JOBS: usize = READS - 1
+    // The files one git reads at the most, and about how many changed lines, so that the nearest don't wait
+    // for the others.
+    const DIFF_FILES: usize = 16
+    const DIFF_LINES: u64 = 4000
+
+    // What the diffs are of. `shape`: how the view will show them, which their rows are made for beforehand.
+    struct DiffsOf { source: git::Source, options: git::DiffOptions = git::DiffOptions{ .. }, shape: diffview::DiffShape = diffview::DiffShape{ .. } }
+
+    // `has`: the view has it (it has been given, and put in). `text`: with the file's whole new text, for the lines that the
+    // diff leaves out. `lines`: about how many it changes, 0 where that isn't known.
+    struct WantedDiff { path: []u8, from: ?[]u8 = null, has: bool = false, text: bool = false, lines: u64 = 0 }
+
+    // What a diff says beside its lines; `shown` is git::Part's.
+    struct DiffFacts { body: git::Body = git::Body::nothing, old_mode: u32 = 0, new_mode: u32 = 0, old_lfs: ?git::LfsPointer = null, new_lfs: ?git::LfsPointer = null, pointer: ?git::Pointer = null, kept: git::Kept = git::Kept::there, shown: u64 = 0 }
+
+    // A diff that was read. `doc`: its lines, prepared and marked, made by std::alloc::new on Work's heap; null
+    // where it has none, and where it is the `same` as was given last. `marks`: what of it is staged, for
+    // Source::uncommitted. `why`: it couldn't be read, and the rest says nothing.
+    struct ReadDiff { heap: *mut heap::Heap, path: []mut u8, facts: DiffFacts = DiffFacts{ .. }, same: bool = false, doc: ?*mut diffview::DiffDoc = null, marks: git::Marks, why: ?Failure = null }
+
+    fn make_read_diff { heap: *mut heap::Heap, path: []u8 } -> !*mut ReadDiff {
+        let own = try store::copy_text{ heap, text = path }
+        return std::alloc::new(ReadDiff, heap::Heap){ realloc = heap::alloc, heap, value = ReadDiff{ heap, path = own, marks = git::make_marks{ heap }, .. } } iferr err{ error } {
+            store::free_text{ heap, text = own }
+            return error
+        }
+    }
+
+    // What of it wasn't taken over goes.
+    fn free_read_diff { mut read: ReadDiff } {
+        store::free_text{ heap = read.heap, text = read.path }
+        git::free_marks{ marks = &read.marks }
+        if let why = read.why {
+            let mut own = why
+            free_failure{ failure = &own }
+        }
+        free_doc{ heap = read.heap, doc = read.doc }
+        read.doc = null
+        read.why = null
+    }
+
+    fn free_doc { heap: *mut heap::Heap, doc: ?*mut diffview::DiffDoc } {
+        let own = doc ifnull { return }
+        diffview::free_diff_doc{ doc = own }
+        std::alloc::free(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap, p = own }
+    }
+
+    fn drop_read_diff { heap: *mut heap::Heap, read: *mut ReadDiff } {
+        free_read_diff{ read }
+        std::alloc::free(ReadDiff, heap::Heap){ realloc = heap::alloc, heap, p = read }
+    }
+
+    // ---- the window's
+
+    // What a view has asked for, by path. `wants` counts want_diffs' calls.
+    struct DiffSet { id: u64, seat: u64, repo: u64, of: DiffsOf, files: list::List(*mut SetFile, heap::Heap), places: map::Map([]u8, u32, heap::Heap), ready: list::List(*mut ReadDiff, heap::Heap), wants: u64 = 0 }
+
+    const NOT_WANTED: u32 = 4294967295
+
+    // A file of a DiffSet. `rank`: its place among those wanted. `given`: how it was given last, which is what
+    // the view has. `stale` and `began` are as a Head's (settle.ctx), `drop` too. `alone`: the git that read it
+    // with others failed. `taken`: in which of the calls the view got it: it says that it has it from the
+    // next but one on.
+    struct SetFile {
+        path: []mut u8, from: []mut u8, rank: u32 = NOT_WANTED, has: bool = false, text: bool = false, lines: u64 = 0,
+        given: ?GivenDiff = null, waits: bool = false, taken: u64 = 0,
+        stale: bool = true, drop: bool = false, began: u64 = 0, job: ?*mut Job = null, alone: bool = false,
+    }
+
+    // What was given: its hashes, and whether the file's text was with it.
+    struct GivenDiff { shown: u64, marks: u64, text: bool }
+
+    fn find_set { work: Work, seat: u64 } -> ?*mut DiffSet {
+        for s in list::items{ list = work.sets } { if s.seat == seat { return s } }
+        return null
+    }
+
+    // The diffs the view `seat` wants now, the nearest first, in place of those it wanted before.
+    fn want_diffs { mut work: Work, seat: u64, repo: u64, of: DiffsOf, wanted: []WantedDiff } -> ! {
+        if let old = find_set{ work, seat } {
+            if old.repo != repo or old.of.source != of.source or old.of.options != of.options { leave_diffs{ &work, seat } } else { old.of.shape = of.shape }
+        }
+        let set = find_set{ work, seat } ifnull {
+            if find_entry{ work, repo } == null { return }
+            work.last_job = work.last_job + 1
+            try list::reserve{ list = &work.sets, extra = 1 }
+            let made = try std::alloc::new(DiffSet, heap::Heap){ realloc = heap::alloc, heap = work.heap, value = DiffSet{ id = work.last_job, seat, repo, of,
+                files = list::new(*mut SetFile){ realloc = heap::alloc, heap = work.heap }, places = map::make([]u8, u32){ realloc = heap::alloc, heap = work.heap }, ready = list::new(*mut ReadDiff){ realloc = heap::alloc, heap = work.heap }, .. } }
+            try list::push{ list = &work.sets, item = made }
+            made
+        }
+        set.wants = set.wants + 1
+        for f in list::items{ list = set.files } { f.rank = NOT_WANTED }
+        for w at i in wanted {
+            let f = try find_set_file{ work, set, path = w.path }
+            if f.rank != NOT_WANTED { continue }
+            let from = w.from ifnull ""
+            if f.from != from {
+                let own = try store::copy_text{ heap = work.heap, text = from }
+                store::free_text{ heap = work.heap, text = f.from }
+                f.from = own
+                f.stale = true
+            }
+            f.rank = @as(u32, i)
+            f.has = w.has
+            f.text = w.text
+            f.lines = w.lines
+            if is_diff_needed{ set, file = f } { work.unsettled = true }
+        }
+        stop_unwanted{ &work, set }
+    }
+
+    fn find_set_file { work: Work, set: *mut DiffSet, path: []u8 } -> !*mut SetFile {
+        if let i = map::get{ m = set.places, key = path } { return list::items{ list = set.files }[i] }
+        let heap = work.heap
+        try list::reserve{ list = &set.files, extra = 1 }
+        let own = try store::copy_text{ heap, text = path }
+        let f = std::alloc::new(SetFile, heap::Heap){ realloc = heap::alloc, heap, value = SetFile{ path = own, from = slice::empty(u8){}, .. } } iferr err{ error } {
+            store::free_text{ heap, text = own }
+            return error
+        }
+        try list::push{ list = &set.files, item = f }
+        map::put{ m = &set.places, key = f.path, value = @as(u32, set.files.len - 1) } iferr err{ error } {
+            set.files.len = set.files.len - 1
+            free_set_file{ heap, file = f }
+            return error
+        }
+        return f
+    }
+
+    fn free_set_file { heap: *mut heap::Heap, file: *mut SetFile } {
+        store::free_text{ heap, text = file.path }
+        store::free_text{ heap, text = file.from }
+        std::alloc::free(SetFile, heap::Heap){ realloc = heap::alloc, heap, p = file }
+    }
+
+    fn is_diff_needed { set: *mut DiffSet, file: *mut SetFile } -> bool {
+        if file.rank == NOT_WANTED or file.job != null { return false }
+        let given = file.given ifnull { return true }
+        if file.stale { return true }
+        if file.waits or set.wants <= file.taken + 1 { return false }
+        return not file.has or (file.text and not given.text)
+    }
+
+    // Reads none of whose files is wanted any more.
+    fn stop_unwanted { mut work: Work, set: *mut DiffSet } {
+        for j in list::items{ list = work.jobs } {
+            if j.kind != Kind::diffs or j.set != set.id or j.stopping { continue }
+            let mut any = false
+            for f in list::items{ list = set.files } { if f.job == j and f.rank != NOT_WANTED { any = true } }
+            if any { continue }
+            stop_job{ job = j }
+            for f in list::items{ list = set.files } {
+                if f.job != j { continue }
+                f.job = null
+                f.stale = true
+            }
+        }
+    }
+
+    // The next diff that has been read for the view `seat`: the app's from then on, to be freed by
+    // free_read_diff.
+    fn take_diff { mut work: Work, seat: u64 } -> ?ReadDiff {
+        let set = find_set{ work, seat } ifnull { return null }
+        if set.ready.len == 0 { return null }
+        let read = list::items{ list = set.ready }[0]
+        store::drop_at(*mut ReadDiff){ list = &set.ready, at = 0 }
+        if let i = map::get{ m = set.places, key = read.path } {
+            let f = list::items{ list = set.files }[i]
+            f.waits = false
+            f.taken = set.wants
+        }
+        let own = read.*
+        std::alloc::free(ReadDiff, heap::Heap){ realloc = heap::alloc, heap = work.heap, p = read }
+        return own
+    }
+
+    fn leave_diffs { mut work: Work, seat: u64 } {
+        for s at i in list::items{ list = work.sets } {
+            if s.seat != seat { continue }
+            drop_set{ &work, at = i }
+            return
+        }
+    }
+
+    fn drop_set { mut work: Work, at: usize } {
+        let set = list::items{ list = work.sets }[at]
+        for j in list::items{ list = work.jobs } { if j.kind == Kind::diffs and j.set == set.id { stop_job{ job = j } } }
+        store::drop_at(*mut DiffSet){ list = &work.sets, at }
+        free_set{ heap = work.heap, set }
+    }
+
+    fn free_set { heap: *mut heap::Heap, set: *mut DiffSet } {
+        for f in list::items{ list = set.files } { free_set_file{ heap, file = f } }
+        for r in list::items{ list = set.ready } { drop_read_diff{ heap, read = r } }
+        list::free{ list = &set.files }
+        list::free{ list = &set.ready }
+        map::free{ m = &set.places }
+        std::alloc::free(DiffSet, heap::Heap){ realloc = heap::alloc, heap, p = set }
+    }
+
+    // ---- what is stale
+
+    fn get_source_time { source: git::Source, changes: Changes } -> u64 {
+        let files = @max(get_time{ changes, sort = Sort::files }, get_time{ changes, sort = Sort::index })
+        return match source {
+            commit | between => 0,
+            staged | uncommitted => @max(files, get_time{ changes, sort = Sort::head }),
+            unstaged | untracked | conflicted => files,
+        }
+    }
+
+    // As touch (settle.ctx), for each file of the repo's sets.
+    fn mark_sets { mut work: Work, repo: u64, changes: Changes, by_action: bool } {
+        for set in list::items{ list = work.sets } {
+            if set.repo != repo { continue }
+            let at = get_source_time{ source = set.of.source, changes }
+            for f in list::items{ list = set.files } {
+                if at == 0 or (at < f.began and not by_action) { continue }
+                f.stale = true
+                f.alone = false
+                if by_action and f.job != null { f.drop = true }
+            }
+        }
+    }
+
+    // ---- reading
+
+    // Of a job: a file to read, and what the view has of it.
+    struct DiffToRead { file: u32, path: []u8, from: []u8, text: bool, given: ?GivenDiff }
+
+    // Starts the read of the diffs of the repo that are wanted most, if there are any and a slot for them.
+    // `held`: an action goes on, so that what is known isn't read again.
+    fn start_diffs { mut work: Work, entry: *mut Entry, held: bool } -> !bool {
+        let mut busy: usize = 0
+        for j in list::items{ list = work.jobs } { if j.kind == Kind::diffs { busy = busy + 1 } }
+        if busy >= DIFF_JOBS { return false }
+        for set in list::items{ list = work.sets } {
+            if set.repo != entry.id { continue }
+            let mut picked: [DIFF_FILES]u32 = [0; DIFF_FILES]
+            let n = pick_diffs{ set, held, into = picked[..] }
+            if n == 0 { continue }
+            let job = try make_job{ &work, entry, kind = Kind::diffs }
+            fill_diffs{ &work, job, set, picked = picked[..n] } iferr err{ error } {
+                free_job{ job }
+                return error
+            }
+            for i in picked[..n] {
+                let f = list::items{ list = set.files }[i]
+                f.job = job
+                f.stale = false
+                f.drop = false
+                f.began = work.now
+            }
+            return true
+        }
+        return false
+    }
+
+    // The files to be read next, by their rank: how many.
+    fn pick_diffs { set: *mut DiffSet, held: bool, into: []mut u32 } -> usize {
+        let files = list::items{ list = set.files }
+        let mut n: usize = 0
+        let mut lines: u64 = 0
+        let mut after: i64 = -1
+        while n < into.len {
+            let mut next: ?u32 = null
+            let mut least = @as(i64, NOT_WANTED)
+            for f at i in files {
+                if @as(i64, f.rank) <= after or @as(i64, f.rank) >= least or not is_diff_needed{ set, file = f } or (held and f.given != null) { continue }
+                least = @as(i64, f.rank)
+                next = @as(u32, i)
+            }
+            let i = next ifnull { break }
+            let f = files[i]
+            if n > 0 and (f.alone or lines + f.lines > DIFF_LINES) { break }
+            into[n] = i
+            n = n + 1
+            lines = lines + f.lines
+            after = least
+            if f.alone { break }
+        }
+        return n
+    }
+
+    fn fill_diffs { mut work: Work, job: *mut Job, set: *mut DiffSet, picked: []u32 } -> ! {
+        let out = try keep_room(DiffToRead){ keep = &job.keep, count = picked.len }
+        for i at k in picked {
+            let f = list::items{ list = set.files }[i]
+            // Without its file's text a diff that has none to give is as it was.
+            out[k] = DiffToRead{ file = i, path = try keep_text{ keep = &job.keep, text = f.path }, from = try keep_text{ keep = &job.keep, text = f.from }, text = f.text, given = if f.has { f.given } else { null } }
+        }
+        job.set = set.id
+        job.task = Task::diffs{ of = set.of, files = out }
+        try order_job{ &work, job }
+    }
+
+    // A diff has come.
+    fn take_read_diff { mut work: Work, job: *mut Job, file: u32, read: ?*mut ReadDiff, given: GivenDiff } {
+        let mut set: ?*mut DiffSet = null
+        for s in list::items{ list = work.sets } { if s.id == job.set { set = s } }
+        let own = set ifnull {
+            if let r = read { drop_read_diff{ heap = work.heap, read = r } }
+            return
+        }
+        let f = list::items{ list = own.files }[file]
+        if f.job != job or f.drop {
+            if let r = read { drop_read_diff{ heap = work.heap, read = r } }
+            return
+        }
+        f.job = null
+        work.unsettled = true
+        let r = read ifnull { return }
+        // One still waiting to be taken is of before. What is the same as that is not the same as the view has.
+        for old at i in list::items{ list = own.ready } {
+            if old.path != r.path { continue }
+            if r.same {
+                old.marks = r.marks
+                r.marks = git::make_marks{ heap = work.heap }
+                if let doc = old.doc { mark_doc{ doc, marks = old.marks } iferr {} }
+                drop_read_diff{ heap = work.heap, read = r }
+                f.given = given
+                work.changed = true
+                return
+            }
+            store::drop_at(*mut ReadDiff){ list = &own.ready, at = i }
+            drop_read_diff{ heap = work.heap, read = old }
+            break
+        }
+        list::push{ list = &own.ready, item = r } iferr {
+            drop_read_diff{ heap = work.heap, read = r }
+            f.stale = true
+            return
+        }
+        f.given = given
+        f.waits = true
+        work.changed = true
+    }
+
+    // The job is over. A file it said nothing of is read by itself, or, if it was, can't be.
+    fn end_diffs { mut work: Work, job: *mut Job, why: ?Failure } {
+        for set in list::items{ list = work.sets } {
+            if set.id != job.set { continue }
+            for f at i in list::items{ list = set.files } {
+                if f.job != job { continue }
+                if f.drop or job.stopping {
+                    f.job = null
+                    f.drop = false
+                    f.stale = true
+                } else if not f.alone {
+                    f.job = null
+                    f.stale = true
+                    f.alone = true
+                } else {
+                    let read = make_read_diff{ heap = work.heap, path = f.path } iferr {
+                        f.job = null
+                        continue
+                    }
+                    read.why = if let w = why { copy_failure{ heap = work.heap, from = w } } else { make_plain_failure{ heap = work.heap, words = "out of memory" } }
+                    take_read_diff{ &work, job, file = @as(u32, i), read, given = GivenDiff{ shown = 0, marks = 0, text = f.text } }
+                }
+            }
+        }
+        work.unsettled = true
+    }
+
+    // ---- on a task
+
+    fn read_diff_batch { mut proc: Proc, mut fs: Fs, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand, of: DiffsOf, files: []DiffToRead } -> ! {
+        let heap = said.heap
+        let mut asked = list::new(git::DiffFile){ realloc = heap::alloc, heap }
+        defer list::free{ list = &asked }
+        let mut diffs = list::new(git::Diff){ realloc = heap::alloc, heap }
+        defer {
+            for &d in list::items{ list = diffs } { git::free_diff{ diff = &d } }
+            list::free{ list = &diffs }
+        }
+        for f in files {
+            try list::push{ list = &asked, item = git::DiffFile{ path = f.path, from = if f.from.len > 0 { f.from } else { null }, .. } }
+            try list::push{ list = &diffs, item = git::make_diff{ heap } }
+        }
+        let mut staged: [DIFF_FILES]git::Staged = [git::Staged::none; DIFF_FILES]
+        let mut kept: [DIFF_FILES]git::Kept = [git::Kept::there; DIFF_FILES]
+        let all = list::items{ list = asked }
+        if of.source is uncommitted {
+            try git::read_stages{ &proc, &fs, &said, dir = errand.dir, files = all, staged = staged[..files.len], kept = kept[..files.len] }
+            for &f at i in all { f.kept = kept[i] }
+        }
+        try git::read_diffs{ &proc, &fs, &said, dir = errand.dir, source = of.source, files = all, options = of.options, diffs = list::items{ list = diffs } }
+        for f at i in files {
+            try task::check{ cancel = &fs }
+            let diff = &list::items{ list = diffs }[i]
+            let read = try make_read_diff{ heap, path = f.path }
+            let given = fill_read_diff{ &proc, &fs, &said, errand, of, file = f, of_file = all[i], staged = staged[i], diff, read } iferr err{ error } {
+                drop_read_diff{ heap, read }
+                return error
+            }
+            // As the view has it: there is nothing to give.
+            if f.given == given {
+                drop_read_diff{ heap, read }
+                post{ line, wake, errand, out = Out::diff{ file = f.file, read = null, given } }
+            } else {
+                post{ line, wake, errand, out = Out::diff{ file = f.file, read, given } }
+            }
+            // What it was made of is no longer needed.
+            git::clear_diff{ diff }
+        }
+    }
+
+    fn fill_read_diff { mut proc: Proc, mut fs: Fs, mut said: git::Said, errand: Errand, of: DiffsOf, file: DiffToRead, of_file: git::DiffFile, staged: git::Staged, diff: *mut git::Diff, read: *mut ReadDiff } -> !GivenDiff {
+        let heap = said.heap
+        let mut facts = DiffFacts{ body = diff.body, old_lfs = diff.old_lfs, new_lfs = diff.new_lfs, pointer = diff.pointer, kept = of_file.kept, shown = git::hash_diff{ diff = diff.* }, .. }
+        if let f = diff.file {
+            facts.old_mode = f.old_mode
+            facts.new_mode = f.new_mode
+        }
+        read.facts = facts
+        if of.source is uncommitted {
+            if staged == git::Staged::part { try git::read_marks{ &proc, &fs, &said, dir = errand.dir, file = of_file, diff = diff.*, most = git::NO_MOST, marks = &read.marks } } else { try git::mark_evenly{ diff = diff.*, staged = staged == git::Staged::all, marks = &read.marks } }
+        }
+        let marks: []bool = list::items{ list = read.marks.lines }
+        let hunks: []git::Staged = list::items{ list = read.marks.hunks }
+        let mut given = GivenDiff{ shown = facts.shown, marks = @hash(marks) ^ (@hash(hunks) *% 31) ^ @as(u64, read.marks.beside) << 1 ^ @as(u64, read.marks.whole), text = false }
+        let lines = diff.body is text and diff.pointer == null and diff.old_lfs == null and diff.new_lfs == null
+        if let had = file.given {
+            read.same = had.shown == given.shown and (had.text or not file.text or not lines)
+            if read.same {
+                given.text = had.text
+                return given
+            }
+        }
+        given.text = file.text
+        if not lines { return given }
+        let mut text = git::make_text{ heap }
+        defer list::free{ list = &text }
+        let mut whole: ?[]u8 = null
+        if file.text {
+            let found = try git::read_side{ &proc, &fs, &said, dir = errand.dir, place = get_places{ source = of.source }.new, path = file.path, most = WHOLE_MOST, into = &text }
+            if found is bytes{ span } { whole = git::view{ text, span } }
+        }
+        let doc = try std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap, value = diffview::make_diff_doc{ heap, path = file.path, old_path = file.from } }
+        read.doc = doc
+        try fill_doc{ doc, diff = diff.* }
+        // A text that isn't the diff's, of a file that has just changed, is left: both are read again then.
+        if let bytes = whole { _ = try diffview::set_new_text{ doc, text = bytes } }
+        try diffview::prepare_diff{ doc, shape = of.shape }
+        try mark_doc{ doc, marks = read.marks }
+        return given
+    }
+
+    // The most of a file that is read whole, for the lines a diff leaves out.
+    const WHOLE_MOST: usize = 0x2000000
+
+    // The lines of a git::Diff as a DiffDoc's. Pure.
+    fn fill_doc { doc: *mut diffview::DiffDoc, diff: git::Diff } -> ! {
+        let heap = doc.heap
+        let mut lines = list::new(diffview::InputLine){ realloc = heap::alloc, heap }
+        defer list::free{ list = &lines }
+        try list::reserve{ list = &lines, extra = diff.lines.len }
+        for l in list::items{ list = diff.lines } {
+            let kind = match l.kind { context => diffview::LineKind::context, added => diffview::LineKind::added, removed => diffview::LineKind::removed }
+            try list::push{ list = &lines, item = diffview::InputLine{ kind, text = git::view{ text = diff.text, span = l.text }, no_newline = l.no_newline } }
+        }
+        let mut hunks = list::new(diffview::InputHunk){ realloc = heap::alloc, heap }
+        defer list::free{ list = &hunks }
+        for h in list::items{ list = diff.hunks } {
+            try list::push{ list = &hunks, item = diffview::InputHunk{ old_start = h.old_start, old_count = h.old_count, new_start = h.new_start, new_count = h.new_count, heading = git::view{ text = diff.text, span = h.title }, lines = list::items{ list = lines }[h.first..h.first + h.count] } }
+        }
+        let mut facts = diffview::FileFacts{ .. }
+        if let f = diff.file {
+            facts.change = match f.change { added | untracked | copied => diffview::FileChange::created, deleted => diffview::FileChange::deleted, else => diffview::FileChange::modified }
+            facts.old_mode = f.old_mode
+            facts.new_mode = f.new_mode
+        }
+        try diffview::set_diff_hunks{ doc, facts, hunks = list::items{ list = hunks } }
+    }
+
+    // Says to a DiffDoc which of its hunks and lines are staged. Pure: for the app too, with a diff that is the
+    // `same`.
+    fn mark_doc { doc: *mut diffview::DiffDoc, marks: git::Marks } -> ! {
+        let mut hunks = list::new(diffview::Check){ realloc = heap::alloc, heap = doc.heap }
+        defer list::free{ list = &hunks }
+        for h in list::items{ list = marks.hunks } { try list::push{ list = &hunks, item = match h { none => diffview::Check::off, part => diffview::Check::part, all => diffview::Check::on } } }
+        try diffview::set_diff_marks{ doc, hunks = list::items{ list = hunks }, lines = list::items{ list = marks.lines } }
+    }
+
+    // The changed lines of what was picked in a diff, for Action::move_part, into `into` (emptied first).
+    // Pure.
+    fn list_picked { doc: diffview::DiffDoc, pick: diffview::DiffPick, mut into: list::List(git::LineRun, heap::Heap) } -> ! {
+        list::clear{ list = &into }
+        if pick is hunk{ hunk } {
+            let h = list::items{ list = doc.hunks }[hunk]
+            return try list::push{ list = &into, item = git::LineRun{ first = h.first, count = h.last - h.first } }
+        }
+        for p at i in list::items{ list = doc.picks.picked } {
+            if not p { continue }
+            if into.len > 0 {
+                let last = list::at{ list = into, i = into.len - 1 }
+                if last.first + last.count == i {
+                    last.count = last.count + 1
+                    continue
+                }
+            }
+            try list::push{ list = &into, item = git::LineRun{ first = @as(u32, i), count = 1 } }
+        }
+    }
+}

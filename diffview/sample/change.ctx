@@ -1,0 +1,220 @@
+// A made-up change for the sample: files of every sort, each with its diff, given to the view as a program
+// gives them, a frame or more after they are wanted. What is staged is made up too: a press on a box or on
+// a hunk's button is taken note of, and shown.
+
+use std::{Clock, clock, heap, list, utf8}
+
+// How a made-up file is shown: lines, or what the sample draws.
+enum Sort: u8 { lines, picture, binary, mode, submodule, large }
+
+struct MadeFile { file: diffview::ChangeFile, diff: []u8 = "", text: []u8 = "", sort: Sort = Sort::lines, height: f32 = 0.0, due: u32 = 0, version: u32 = 0, marks: list::List(diffview::Check, heap::Heap) }
+
+// `narrow`: the look of a list of files, folded. `delay`: how many frames a diff takes. `read`, `prepared`: how long
+// the largest took, off the window's thread in a program; `after`: the longest frame of those that come after one was put.
+struct Change {
+    heap: *mut heap::Heap, made: list::List(MadeFile, heap::Heap), files: list::List(diffview::ChangeFile, heap::Heap), stack: diffview::FileStack, tree: diffview::ChangeTree,
+    version: u64 = 1, narrow: bool = false, delay: u32 = 1, frame: u32 = 0, put: u64 = 0, prepared: u64 = 0, bytes: usize = 0, came: bool = false, after: u64 = 0, room: ?i32 = null,
+}
+
+const MODIFIED: []u8 = "@@ -8,9 +8,12 @@ namespace diffview {\n     const TAB_STOP: usize = 4\n     const FILE_LINE: u32 = 2147483648\n \n-    fn read_name { name: []u8, into: Text } -> ! {\n-        if name.len == 0 { return }\n+    fn read_name { name: []u8, prefix: []u8, into: Text } -> ! {\n+        // A name with a space has a tab after it, which isn't its own.\n+        if name.len == 0 or name == \"/dev/null\" { return }\n         let from = into.len\n         try push_bytes{ list = &into, bytes = name }\n+        drop_prefix{ &into, from, prefix }\n     }\n \n@@ -31,7 +34,6 @@ namespace diffview {\n     fn trim_return { line: []u8 } -> []u8 {\n         let n = line.len\n         if n > 0 and line[n - 1] == '\\r' { return line[..n - 1] }\n-        // Nothing to take off.\n         return line\n     }\n \n"
+const ADDED: []u8 = "--- /dev/null\n+++ b/x\nnew file mode 100644\n@@ -0,0 +1,14 @@\n+import { useEffect, useState } from \"react\";\n+\n+// How long the pointer has been over an element, in milliseconds.\n+export function useHoverTime(active: boolean): number {\n+  const [time, setTime] = useState(0);\n+  useEffect(() => {\n+    if (!active) return setTime(0);\n+    const began = performance.now();\n+    const timer = setInterval(() => setTime(performance.now() - began), 100);\n+    return () => clearInterval(timer);\n+  }, [active]);\n+  return time;\n+}\n+\n"
+const DELETED: []u8 = "deleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -1,6 +0,0 @@\n-.toolbar {\n-  display: flex;\n-  gap: 8px;\n-  background: var(--surface);\n-}\n-.toolbar button:hover { background: var(--control-hovered); }\n"
+const RENAMED: []u8 = "@@ -1,7 +1,7 @@\n import argparse\n import sys\n \n-def main(argv):\n+def main(argv=None):\n     parser = argparse.ArgumentParser(description=\"Collects what a run has left in the temporary folder, and says of each what it was, how old it is, and whether it can go\")\n     parser.add_argument(\"folder\")\n     return run(parser.parse_args(argv))\n@@ -20,4 +20,4 @@ def run(args):\n     for path in sorted(found):\n         print(path)\n \n-if __name__ == \"__main__\": main(sys.argv)\n+if __name__ == \"__main__\": sys.exit(main())\n\\ No newline at end of file\n"
+
+fn add_made { mut c: Change, file: diffview::ChangeFile, diff: []u8, sort: Sort, height: f32 } -> ! {
+    let mut doc = diffview::make_diff_doc{ heap = c.heap, path = file.path, old_path = "" }
+    defer diffview::free_diff_doc{ &doc }
+    let mut own = file
+    let mut marks = list::new(diffview::Check){ realloc = heap::alloc, heap = c.heap }
+    if diff.len > 0 {
+        try diffview::read_diff_text{ &doc, text = diff }
+        own.added = doc.added
+        own.removed = doc.removed
+        for h in 0..doc.hunks.len { try list::push{ list = &marks, item = if file.check == diffview::Check::on or (file.check == diffview::Check::part and h == 0) { diffview::Check::on } else { diffview::Check::off } } }
+    }
+    try list::push{ list = &c.made, item = MadeFile{ file = own, diff, sort, height, marks, .. } }
+    try list::push{ list = &c.files, item = own }
+}
+
+// `files`: how many more there are of plain ones; `lines`: how many lines one of them has.
+fn make_change { heap: *mut heap::Heap, files: u32, lines: u32, demo: []u8, demo_text: []u8 } -> !Change {
+    let mut c = Change{ heap, made = list::new(MadeFile){ realloc = heap::alloc, heap }, files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap }, stack = diffview::make_file_stack{ heap }, tree = diffview::make_change_tree{ heap }, .. }
+    let on = diffview::Check::on
+    let off = diffview::Check::off
+    let part = diffview::Check::part
+    try add_made{ &c, file = diffview::ChangeFile{ path = "diffview/core/names.ctx", check = part, .. }, diff = MODIFIED, sort = Sort::lines, height = 0.0 }
+    try add_made{ &c, file = diffview::ChangeFile{ path = "docs/pictures/window.png", check = off, binary = true, .. }, diff = "", sort = Sort::picture, height = 150.0 }
+    if lines > 0 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try write_long_diff{ &b, count = lines }
+        try add_made{ &c, file = diffview::ChangeFile{ path = "large/long.ctx", check = off, .. }, diff = utf8::view{ b }.bytes, sort = Sort::lines, height = 0.0 }
+    }
+    try add_made{ &c, file = diffview::ChangeFile{ path = "tools/collect.py", from = "scripts/collect_left_over.py", status = diffview::FileStatus::renamed, check = on, .. }, diff = RENAMED, sort = Sort::lines, height = 0.0 }
+    try add_made{ &c, file = diffview::ChangeFile{ path = "tools/run.sh", check = off, mode_only = true, .. }, diff = "", sort = Sort::mode, height = 44.0 }
+    try add_made{ &c, file = diffview::ChangeFile{ path = "ui/widgets/slider.rs", check = off, .. }, diff = demo, sort = Sort::lines, height = 0.0 }
+    list::at{ list = c.made, i = c.made.len - 1 }.text = demo_text
+    try add_made{ &c, file = diffview::ChangeFile{ path = "vendor/json", submodule = true, check = off, .. }, diff = "", sort = Sort::submodule, height = 44.0 }
+    try add_made{ &c, file = diffview::ChangeFile{ path = "vendor/tables.bin", status = diffview::FileStatus::type_changed, binary = true, check = off, .. }, diff = "", sort = Sort::binary, height = 44.0 }
+    try add_made{ &c, file = diffview::ChangeFile{ path = "web/src/hooks/useHoverTime.ts", status = diffview::FileStatus::untracked, check = off, .. }, diff = ADDED, sort = Sort::lines, height = 0.0 }
+    try add_made{ &c, file = diffview::ChangeFile{ path = "web/src/styles/toolbar.css", status = diffview::FileStatus::deleted, check = on, .. }, diff = DELETED, sort = Sort::lines, height = 0.0 }
+    try add_made{ &c, file = diffview::ChangeFile{ path = "web/yarn.lock", added = 48210, removed = 51877, check = off, .. }, diff = "", sort = Sort::large, height = 80.0 }
+    let folders: [4][]u8 = ["zone/alpha", "zone/beta/more", "zone/gamma", "zone"]
+    for i in 0..files {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ &b, text = @fmt("{}/file_{:04}.ctx", folders[i * 4 / files], i) }
+        let mut d = utf8::builder{ realloc = heap::alloc, heap }
+        for h in 0..1 + i % 4 {
+            try utf8::push_fmt{ b = &d, text = @fmt("@@ -{},8 +{},8 @@ fn part_{} {{\n", h * 60 + 10, h * 60 + 10, h) }
+            for k in 0..3 { try utf8::push_fmt{ b = &d, text = @fmt("     let same_{} = add_up{{ first = {}, second = {} }}\n", k, i, h) } }
+            for k in 0..2 { try utf8::push_fmt{ b = &d, text = @fmt("-    let old_name_{} = {}\n+    let new_name_{} = {}  // of file {}\n", k, h, k, h, i) } }
+            for k in 0..3 { try utf8::push_fmt{ b = &d, text = @fmt("     return same_{}\n", k) } }
+        }
+        try add_made{ &c, file = diffview::ChangeFile{ path = utf8::view{ b }.bytes, check = off, .. }, diff = utf8::view{ b = d }.bytes, sort = Sort::lines, height = 0.0 }
+    }
+    return c
+}
+
+// What a program does with what the view wants: here each is made in place, `delay` frames after.
+fn give_wanted { mut c: Change, mut clock: Clock, shape: diffview::DiffShape } -> ! {
+    c.frame = c.frame + 1
+    for want in diffview::list_wanted{ stack = c.stack } {
+        let m = list::at{ list = c.made, i = want.file }
+        let doc = diffview::get_file_diff{ stack = c.stack, path = m.file.path }
+        let text = want.text and m.text.len > 0
+        if want.has and (doc == null or not text or doc.has_text) {
+            m.due = 0
+            continue
+        }
+        if m.due == 0 {
+            m.due = c.frame + c.delay
+            continue
+        }
+        if c.frame < m.due { continue }
+        m.due = 0
+        if m.sort != Sort::lines {
+            diffview::put_file_other{ stack = &c.stack, path = m.file.path, height = m.height }
+            continue
+        }
+        // In a program the task that reads the diff does this.
+        let from = clock::read_monotonic{ &clock }
+        let fresh = try std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap = c.heap, value = diffview::make_diff_doc{ heap = c.heap, path = m.file.path, old_path = m.file.from } }
+        try diffview::read_diff_text{ doc = fresh, text = m.diff }
+        if text { _ = try diffview::set_new_text{ doc = fresh, text = m.text } }
+        try diffview::prepare_diff{ doc = fresh, shape }
+        try mark_hunks{ m = m.*, doc = fresh }
+        let ready = clock::read_monotonic{ &clock }
+        try diffview::put_file_diff{ stack = &c.stack, path = m.file.path, doc = fresh }
+        let put = clock::read_monotonic{ &clock } - ready
+        c.prepared = @max(c.prepared, ready - from)
+        c.came = true
+        c.put = @max(c.put, put)
+        c.bytes = @max(c.bytes, diffview::measure_doc{ doc = fresh.* })
+    }
+}
+
+fn mark_hunks { m: MadeFile, doc: *mut diffview::DiffDoc } -> ! {
+    if m.file.check == diffview::Check::none { return }
+    let mut lines = list::new(bool){ realloc = heap::alloc, heap = doc.heap }
+    defer list::free{ list = &lines }
+    let marks = list::items{ list = m.marks }
+    for l in list::items{ list = doc.lines } { try list::push{ list = &lines, item = marks[l.hunk] == diffview::Check::on } }
+    try diffview::set_diff_marks{ doc, hunks = marks, lines = list::items{ list = lines } }
+}
+
+fn check_file { mut c: Change, file: u32, on: bool } {
+    let m = list::at{ list = c.made, i = file }
+    m.file.check = if on { diffview::Check::on } else { diffview::Check::off }
+    for &h in list::items{ list = m.marks } { h = m.file.check }
+    take_marks{ &c, file }
+}
+
+fn check_hunk { mut c: Change, file: u32, hunk: u32, on: bool } {
+    let m = list::at{ list = c.made, i = file }
+    let marks = list::items{ list = m.marks }
+    marks[hunk] = if on { diffview::Check::on } else { diffview::Check::off }
+    let mut same = true
+    for h in marks { if h != marks[hunk] { same = false } }
+    m.file.check = if same { marks[hunk] } else { diffview::Check::part }
+    take_marks{ &c, file }
+}
+
+fn take_marks { mut c: Change, file: u32 } {
+    let m = list::items{ list = c.made }[file]
+    list::items{ list = c.files }[file] = m.file
+    if let doc = diffview::get_file_diff{ stack = c.stack, path = m.file.path } { mark_hunks{ m, doc } iferr {} }
+    c.version = c.version + 1
+}
+
+fn show_change_tree { mut ui: ui::Ui, mut c: Change, mut s: Sample } {
+    let files = list::items{ list = c.files }
+    let ask = diffview::show_change_files{ &ui, id = "files", tree = &c.tree, from = diffview::RowsFrom{ version = c.version, files = files.len, count = @as(u64, files.len), tree = s.as_tree }, files,
+        opts = diffview::FilesOpts{ checks = true, current = diffview::get_reading{ stack = c.stack }, .. } }
+    match ask {
+        picked{ file } | opened{ file } => { diffview::go_to_file{ stack = &c.stack, path = files[file].path } }
+        check{ file, folder, on } => {
+            let mut all = list::new(u32){ realloc = heap::alloc, heap = c.heap }
+            defer list::free{ list = &all }
+            if let to = folder { diffview::list_folder_files{ files, file, folder = to, into = &all } iferr {} } else { list::push{ list = &all, item = file } iferr {} }
+            for i in list::items{ list = all } { check_file{ &c, file = i, on } }
+        }
+        check_chosen{ on } => {
+            let mut all = list::new(u32){ realloc = heap::alloc, heap = c.heap }
+            defer list::free{ list = &all }
+            diffview::list_chosen_files{ tree = c.tree, files, into = &all } iferr {}
+            for i in list::items{ list = all } { check_file{ &c, file = i, on } }
+        }
+        none | menu | action => { return }
+    }
+    ui::set_animating{ &ui }
+}
+
+fn show_change_stack { mut ui: ui::Ui, mut c: Change, mut s: Sample } {
+    let files = list::items{ list = c.files }
+    let actions = [diffview::DiffAction{ id = STAGE, label = "Stage", of = diffview::ActionOf::off, .. }, diffview::DiffAction{ id = UNSTAGE, label = "Unstage", of = diffview::ActionOf::on, .. }, diffview::DiffAction{ id = DISCARD, label = "Discard", danger = true, of = diffview::ActionOf::off, .. }]
+    let look = if c.narrow { diffview::LIST_LOOK } else { diffview::StackLook{ .. } }
+    let opts = diffview::StackOpts{ shape = s.shape, can_open = true, folded = c.narrow, fold_checked = not c.narrow, hunk_actions = if c.narrow { [] } else { actions[..] }, line_actions = if c.narrow { [] } else { actions[..] }, look, room = c.room, .. }
+    let mut frame = diffview::begin_file_stack{ &ui, id = "stack", stack = &c.stack, version = c.version, files, opts }
+    while true {
+        match diffview::next_stack_slot{ &ui, stack = &c.stack, &frame } ifnull { break } {
+            buttons{ file } => {
+                if not c.narrow and diffview::add_small_button{ &ui, name = "open", icon = ui::lucide::external_link, tip = "Open the file" } { say{ &s, text = files[file].path } }
+            }
+            body{ file } => { show_made_body{ &ui, m = list::items{ list = c.made }[file] } }
+        }
+    }
+    match diffview::end_file_stack{ &ui, stack = &c.stack, &frame } {
+        check{ file, on } => { check_file{ &c, file, on } }
+        action{ file, id, pick } => {
+            let doc = diffview::get_file_diff{ stack = c.stack, path = files[file].path } ifnull { return }
+            let mut patch = diffview::make_patch{ doc = doc.*, pick, reverse = id != STAGE, heap = c.heap } iferr { return }
+            say{ &s, text = list::items{ list = patch } }
+            list::free{ list = &patch }
+            if pick is hunk{ hunk } { if id != DISCARD { check_hunk{ &c, file, hunk, on = id == STAGE } } }
+        }
+        none | menu | file_menu => { return }
+    }
+    ui::set_animating{ &ui }
+}
+
+fn show_made_body { mut ui: ui::Ui, m: MadeFile } {
+    let t = ui.theme
+    let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::Insets{ left = 20.0, right = 20.0, .. }, gap = 24.0, align_y = ui::Align::center, .. } }
+    match m.sort {
+        lines => {}
+        picture => {
+            // Before and after.
+            for color in [t.info, t.success] {
+                let at = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 180.0 }, height = ui::fix{ size = 110.0 }, fill = ui::mix_color{ a = t.field, b = color, amount = 0.35 }, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = 1.0 }, .. } }
+                ui::end{ &ui, scope = at }
+            }
+        }
+        binary => { ui::add_text{ &ui, text = "A binary file, 1.2 MB, was 1.1 MB", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
+        mode => { ui::add_text{ &ui, text = "Mode changed: 100644 to 100755", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
+        submodule => { ui::add_text{ &ui, text = "3f2a91c to 88d01be, 4 commits on", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
+        large => {
+            ui::add_text{ &ui, text = "This diff is very large.", style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            _ = ui::add_button{ &ui, label = "Show it", opts = ui::Opts{ id = "show large", .. } }
+        }
+    }
+    ui::end{ &ui, scope = row }
+}

@@ -1,21 +1,29 @@
-// One file's diff.
+// Files' diffs.
 //
-//   read_diff       in hunks and lines, each line with its number on both sides
+//   read_diff       one, in hunks and lines, each line with its number on both sides
+//   read_diffs      several of one source, by one git, or a few
 //
-// Of what (Source): the file on disk against the index, the index against HEAD, a commit against its
-// first parent, two commits, an untracked file against nothing, or a conflicted file on disk
-// against one of its three versions.
+// Of what (Source): the file on disk against the index, the index against HEAD, the file on disk against
+// HEAD whatever is staged, a commit against its first parent, two commits, an untracked file against
+// nothing, or a conflicted file on disk against one of its three versions.
 //
 // The diff's text is git's, kept whole; a line's is a piece of it, without its sign and its line
 // feed. A carriage return at its end is the file's and is kept.
 
-use std::{Fs, Proc, heap, list}
+use std::{Fs, Proc, fs, heap, list, map}
 
 namespace git {
     // A conflicted file's versions, as git numbers them.
     enum Stage: u8 { base = 1, ours = 2, theirs = 3 }
 
-    union Source { unstaged, staged, commit{ oid: Oid }, between{ old: Oid, new: Oid }, untracked, conflicted{ stage: Stage } }
+    union Source { unstaged, staged, uncommitted, commit{ oid: Oid }, between{ old: Oid, new: Oid }, untracked, conflicted{ stage: Stage } }
+
+    // Whether the index has a file: `there`; `untracked`, neither it nor HEAD; `taken_out`, HEAD has it,
+    // its deletion is staged, and it is on disk all the same.
+    enum Kept: u8 { there, untracked, taken_out }
+
+    // A file whose diff is wanted. `from`: its path before, renamed. `kept` is for Source::uncommitted.
+    struct DiffFile { path: []u8, from: ?[]u8 = null, kept: Kept = Kept::there }
 
     // What a diff takes for a change: `amount` leaves out blanks that only grew or shrank, `all`
     // every blank.
@@ -52,10 +60,17 @@ namespace git {
         old_lfs: ?LfsPointer,
         new_lfs: ?LfsPointer,
         pointer: ?Pointer,
+        patch: usize = 0,                   // where in `text` the patch starts, after git's raw records
     }
 
     fn make_diff { heap: *mut heap::Heap } -> Diff {
-        return Diff{ text = make_text{ heap }, file = null, body = Body::nothing, hunks = list::new(Hunk){ realloc = heap::alloc, heap }, lines = list::new(DiffLine){ realloc = heap::alloc, heap }, old_lfs = null, new_lfs = null, pointer = null }
+        return Diff{ text = make_text{ heap }, file = null, body = Body::nothing, hunks = list::new(Hunk){ realloc = heap::alloc, heap }, lines = list::new(DiffLine){ realloc = heap::alloc, heap }, old_lfs = null, new_lfs = null, pointer = null, .. }
+    }
+
+    // The same for two diffs that show the same, though the index has changed between them.
+    fn hash_diff { diff: Diff } -> u64 {
+        let modes = if let f = diff.file { @as(u64, f.old_mode) << 32 | @as(u64, f.new_mode) } else { 0 }
+        return @hash(list::items{ list = diff.text }[diff.patch..]) ^ (modes *% 1099511628211) ^ @as(u64, diff.body is too_large)
     }
 
     fn free_diff { mut diff: Diff } {
@@ -76,13 +91,18 @@ namespace git {
         let mut own = make_text{ heap }
         defer list::free{ list = &own }
         let name = try make_git_path{ &proc, path, into = &own }
+        if source is uncommitted {
+            let files: [1]DiffFile = [DiffFile{ path, from, .. }]
+            let mut one: [1]Diff = [diff]
+            defer diff = one[0]
+            return try read_diffs{ &proc, &fs, &said, dir, source, files = files[..], options, diffs = one[..] }
+        }
         let mut before = make_text{ heap }
         defer list::free{ list = &before }
         let mut dotted = make_text{ heap }
         defer list::free{ list = &dotted }
         let mut context = make_text{ heap }
         defer list::free{ list = &context }
-        try push_fmt{ into = &context, text = @fmt("--unified={}", options.context) }
         let mut a: [HEX_MOST]u8
         let mut b: [HEX_MOST]u8
         let mut args = list::new([]u8){ realloc = heap::alloc, heap }
@@ -91,14 +111,9 @@ namespace git {
         let no_index = source is untracked
         let shows = source is commit
         try list::push{ list = &args, item = if shows { "show" } else { "diff" } }
-        for x in ["--raw", "-z", "--patch", "--abbrev=64", "--find-renames", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=none", list::items{ list = context }] { try list::push{ list = &args, item = x } }
-        match options.spaces {
-            exact => {}
-            amount => { try list::push{ list = &args, item = "--ignore-space-change" } }
-            all => { try list::push{ list = &args, item = "--ignore-all-space" } }
-        }
+        try add_diff_args{ &args, options, &context }
         match source {
-            unstaged => {}
+            unstaged | uncommitted => {}
             staged => { try list::push{ list = &args, item = "--cached" } }
             commit{ oid } => { for x in ["--format=", "--diff-merges=first-parent", "--root", format_oid{ oid, into = a[..] }] { try list::push{ list = &args, item = x } } }
             between{ old, new } => { for x in [format_oid{ oid = old, into = a[..] }, format_oid{ oid = new, into = b[..] }] { try list::push{ list = &args, item = x } } }
@@ -121,6 +136,324 @@ namespace git {
         try parse_diff{ &diff, path = name, cut_short = end.cut }
     }
 
+    // The options every diff is read with. `context` keeps one of them.
+    fn add_diff_args { mut args: list::List([]u8, heap::Heap), options: DiffOptions, mut context: Text } -> ! {
+        try push_fmt{ into = &context, text = @fmt("--unified={}", options.context) }
+        for x in ["--raw", "-z", "--patch", "--abbrev=64", "--find-renames", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=none", list::items{ list = context }] { try list::push{ list = &args, item = x } }
+        match options.spaces {
+            exact => {}
+            amount => { try list::push{ list = &args, item = "--ignore-space-change" } }
+            all => { try list::push{ list = &args, item = "--ignore-all-space" } }
+        }
+    }
+
+    // ---- several
+
+    // The diff of files[i], all of one source, into diffs[i] (emptied first). Of commits, and of what
+    // isn't committed for the files the index has, one git reads them all; an untracked file has one of its
+    // own, eight of them at once. A file with a diff longer than options.most is `too_large`.
+    fn read_diffs { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, source: Source, files: []DiffFile, options: DiffOptions, diffs: []mut Diff } -> ! {
+        for &d in diffs { clear_diff{ diff = &d } }
+        let heap = said.heap
+        let batched = source is uncommitted | commit | between
+        if not batched {
+            for f at i in files { try read_diff{ &proc, &fs, &said, dir, source, path = f.path, from = f.from, options, diff = &diffs[i] } }
+            return
+        }
+        // One git has no more paths than a command line takes.
+        let mut together = list::new(usize){ realloc = heap::alloc, heap }
+        defer list::free{ list = &together }
+        let mut room: usize = 0
+        for f at i in files {
+            if source is uncommitted and f.kept != Kept::there { continue }
+            let size = f.path.len + (f.from ifnull "").len + 6
+            if room + size > PATHS_MOST and together.len > 0 {
+                try read_diffs_at_once{ &proc, &fs, &said, dir, source, files, which = list::items{ list = together }, options, diffs }
+                list::clear{ list = &together }
+                room = 0
+            }
+            room = room + size
+            try list::push{ list = &together, item = i }
+        }
+        if together.len > 0 { try read_diffs_at_once{ &proc, &fs, &said, dir, source, files, which = list::items{ list = together }, options, diffs } }
+        if not (source is uncommitted) { return }
+        try read_untracked{ &proc, &fs, &said, dir, files, options, diffs }
+        for f at i in files { if f.kept == Kept::taken_out { try read_taken_out{ &proc, &fs, &said, dir, path = f.path, options, diff = &diffs[i] } } }
+    }
+
+    // files[which[..]] by one git.
+    fn read_diffs_at_once { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, source: Source, files: []DiffFile, which: []usize, options: DiffOptions, diffs: []mut Diff } -> ! {
+        let heap = said.heap
+        let mut names = make_text{ heap }
+        defer list::free{ list = &names }
+        let mut spans = list::new(Span){ realloc = heap::alloc, heap }
+        defer list::free{ list = &spans }
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        for i in which {
+            for path at k in [files[i].path, files[i].from ifnull ""] {
+                if k == 1 and path.len == 0 { continue }
+                try list::push{ list = &spans, item = try add_text{ text = &names, bytes = try make_git_path{ &proc, path, into = &own } } }
+            }
+        }
+        let mut context = make_text{ heap }
+        defer list::free{ list = &context }
+        let mut a: [HEX_MOST]u8
+        let mut b: [HEX_MOST]u8
+        let mut tree = make_text{ heap }
+        defer list::free{ list = &tree }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        let most = @max(options.most, 0x4000000)
+        let mut cut_short = false
+        for turn in 0..2 {
+            let mut args = list::new([]u8){ realloc = heap::alloc, heap }
+            defer list::free{ list = &args }
+            list::clear{ list = &context }
+            try list::push{ list = &args, item = if source is commit { "show" } else { "diff" } }
+            try add_diff_args{ &args, options, &context }
+            match source {
+                uncommitted => { try list::push{ list = &args, item = if turn == 0 { "HEAD" } else { list::items{ list = tree } } } }
+                commit{ oid } => { for x in ["--format=", "--diff-merges=first-parent", "--root", format_oid{ oid, into = a[..] }] { try list::push{ list = &args, item = x } } }
+                between{ old, new } => { for x in [format_oid{ oid = old, into = a[..] }, format_oid{ oid = new, into = b[..] }] { try list::push{ list = &args, item = x } } }
+                else => {}
+            }
+            try list::push{ list = &args, item = "--" }
+            for s in list::items{ list = spans } { try list::push{ list = &args, item = view{ text = names, span = s } } }
+            let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, .. }, &out, most }
+            cut_short = end.cut
+            if end.code == 0 { break }
+            // On a branch without a commit there is no HEAD: then everything is against nothing.
+            if turn == 1 or not (source is uncommitted) or try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } != null { return git_failed{ step = "read the diffs" } }
+            _ = try write_nothing{ &proc, &fs, said, dir, into = &tree }
+            list::clear{ list = &out }
+        }
+        if cut_short {
+            // Together too long: each by itself, which says which of them are.
+            if which.len == 1 { return try take_too_large{ text = out, file = files[which[0]], &own, &proc, diff = &diffs[which[0]] } }
+            for i in which {
+                let one = [i]
+                try read_diffs_at_once{ &proc, &fs, &said, dir, source, files, which = one[..], options, diffs }
+            }
+            return
+        }
+        try split_diffs{ &proc, heap, text = list::items{ list = out }, files, which, options, diffs }
+    }
+
+    // The hash of a tree with nothing in it.
+    fn write_nothing { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 {
+        list::clear{ list = &into }
+        let own = try ask_line{ &proc, &fs, said, dir, args = ["hash-object", "-t", "tree", "--stdin"], &into }
+        if own.len == 0 { return git_failed{ step = "look for the empty tree" } }
+        return view{ text = into, span = own }
+    }
+
+    fn take_too_large { text: Text, file: DiffFile, mut own: Text, mut proc: Proc, mut diff: Diff } -> ! {
+        let all: []u8 = list::items{ list = text }
+        let path = try make_git_path{ &proc, path = file.path, into = &own }
+        let mut fields = Fields{ text = all, .. }
+        while true {
+            let from = fields.at
+            let raw = next_raw{ &fields } ifnull { return }
+            if raw.unmerged or cut{ text = all, span = raw.file.path } != path { continue }
+            _ = try add_text{ text = &diff.text, bytes = all[from..@min(fields.at, all.len)] }
+            return try parse_diff{ &diff, path, cut_short = true }
+        }
+    }
+
+    // A file's part of a git's output for many: its raw record, and its patch.
+    struct DiffPart { raw: Span, file: File, patch: Span = Span{ at = 0, len = 0 } }
+
+    // `text`, git's raw records and then their patches, cut up: each file's into the text of its own diff,
+    // read there.
+    fn split_diffs { mut proc: Proc, heap: *mut heap::Heap, text: []u8, files: []DiffFile, which: []usize, options: DiffOptions, diffs: []mut Diff } -> ! {
+        let mut parts = list::new(DiffPart){ realloc = heap::alloc, heap }
+        defer list::free{ list = &parts }
+        let mut places = map::make([]u8, usize){ realloc = heap::alloc, heap }
+        defer map::free{ m = &places }
+        let mut fields = Fields{ text, .. }
+        while true {
+            let from = fields.at
+            let raw = next_raw{ &fields } ifnull { break }
+            if raw.unmerged { continue }
+            try map::put{ m = &places, key = cut{ text, span = raw.file.path }, value = parts.len }
+            try list::push{ list = &parts, item = DiffPart{ raw = Span{ at = from, len = @min(fields.at, text.len) - from }, file = raw.file, .. } }
+        }
+        let all = list::items{ list = parts }
+        let mut head = make_text{ heap }
+        defer list::free{ list = &head }
+        // The patches are in the records' order, but a file whose time alone has changed has none.
+        let mut next: usize = 0
+        let mut open: ?usize = null
+        let mut at = fields.at
+        while at < text.len and text[at] == 0 { at = at + 1 }
+        while at < text.len {
+            let start = at
+            let line = cut{ text, span = next_line{ text, &at } }
+            if starts_with{ text = line, prefix = "@@ -" } {
+                try skip_hunk{ text, line, &at }
+                continue
+            }
+            if not starts_with{ text = line, prefix = "diff --" } { continue }
+            for k in next..all.len {
+                let from = if let old = get_old_path{ file = all[k].file } { cut{ text, span = old } } else { cut{ text, span = all[k].file.path } }
+                list::clear{ list = &head }
+                try push_fmt{ into = &head, text = @fmt("diff --git ") }
+                try push_name{ into = &head, prefix = "a/", path = from, line = false }
+                _ = try add_text{ text = &head, bytes = " " }
+                try push_name{ into = &head, prefix = "b/", path = cut{ text, span = all[k].file.path }, line = false }
+                _ = try add_text{ text = &head, bytes = "\n" }
+                if not starts_with{ text = text[start..], prefix = list::items{ list = head } } { continue }
+                if let o = open { all[o].patch.len = start - all[o].patch.at }
+                all[k].patch.at = start
+                open = k
+                next = k + 1
+                // A path may have a line break in it.
+                at = start + head.len
+                break
+            }
+        }
+        if let o = open { all[o].patch.len = text.len - all[o].patch.at }
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        for i in which {
+            let path = try make_git_path{ &proc, path = files[i].path, into = &own }
+            let k = map::get{ m = places, key = path } ifnull { continue }
+            _ = try add_text{ text = &diffs[i].text, bytes = cut{ text, span = all[k].raw } }
+            let large = all[k].patch.len > options.most
+            if not large { _ = try add_text{ text = &diffs[i].text, bytes = cut{ text, span = all[k].patch } } }
+            try parse_diff{ diff = &diffs[i], path, cut_short = large }
+        }
+    }
+
+    fn get_old_path { file: File } -> ?Span { return if file.change is renamed{ from } { from } else if file.change is copied{ from } { from } else { null } }
+
+    // Goes past the lines of the hunk whose first line is `line`.
+    fn skip_hunk { text: []u8, line: []u8, mut at: usize } -> ! {
+        let close = 3 + (find_text{ text = line[3..], part = " @@" } ifnull { return bad_output{ step = "read the diffs" } })
+        let space = find_byte{ text = line[3..close], byte = ' ' } ifnull { return bad_output{ step = "read the diffs" } }
+        let mut old = read_range{ text = line[4..3 + space] }.count
+        let mut new = read_range{ text = line[@min(3 + space + 2, close)..close] }.count
+        while at < text.len and (old > 0 or new > 0 or text[at] == '\\') {
+            let sign = text[at]
+            _ = next_line{ text, &at }
+            if sign == '\\' { continue }
+            if sign != '+' { old = old - @min(old, 1) }
+            if sign != '-' { new = new - @min(new, 1) }
+        }
+    }
+
+    // `path` with `prefix` before it as git writes it in a patch: in quotes, with its escapes, where it has a
+    // quote, a backslash or a control character. `line`: at a line's end, where one with a space has a tab
+    // after it.
+    fn push_name { mut into: Text, prefix: []u8, path: []u8, line: bool } -> ! {
+        let mut quoted = false
+        let mut spaced = false
+        for c in path {
+            if c < 0x20 or c == 0x7F or c == '"' or c == '\\' { quoted = true }
+            if c == ' ' { spaced = true }
+        }
+        if quoted { _ = try add_text{ text = &into, bytes = "\"" } }
+        _ = try add_text{ text = &into, bytes = prefix }
+        if not quoted {
+            _ = try add_text{ text = &into, bytes = path }
+            if line and spaced { _ = try add_text{ text = &into, bytes = "\t" } }
+            return
+        }
+        for c in path {
+            let named: u8 = match c { 7 => 'a', 8 => 'b', 9 => 't', 10 => 'n', 11 => 'v', 12 => 'f', 13 => 'r', '"' => '"', '\\' => '\\', else => 0 }
+            if named != 0 {
+                for b in [@as(u8, '\\'), named] { try list::push{ list = &into, item = b } }
+            } else if c < 0x20 or c == 0x7F {
+                try push_fmt{ &into, text = @fmt("\\{:03o}", c) }
+            } else {
+                try list::push{ list = &into, item = c }
+            }
+        }
+        _ = try add_text{ text = &into, bytes = "\"" }
+    }
+
+    // The untracked ones of `files`, side by side.
+    fn read_untracked { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, files: []DiffFile, options: DiffOptions, diffs: []mut Diff } -> ! {
+        let heap = said.heap
+        let mut context = make_text{ heap }
+        defer list::free{ list = &context }
+        let mut base = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &base }
+        try list::push{ list = &base, item = "diff" }
+        try add_diff_args{ args = &base, options, &context }
+        for x in ["--no-index", "--", "/dev/null"] { try list::push{ list = &base, item = x } }
+        let mut i: usize = 0
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        while i < files.len {
+            let mut names: [8]Text = [make_text{ heap }, make_text{ heap }, make_text{ heap }, make_text{ heap }, make_text{ heap }, make_text{ heap }, make_text{ heap }, make_text{ heap }]
+            defer for &n in names { list::free{ list = &n } }
+            let mut args: [8]list::List([]u8, heap::Heap) = [make_args{ heap }, make_args{ heap }, make_args{ heap }, make_args{ heap }, make_args{ heap }, make_args{ heap }, make_args{ heap }, make_args{ heap }]
+            defer for &a in args { list::free{ list = &a } }
+            let mut calls: [8]Call = [Call{ args = [], .. }; 8]
+            let mut which: [8]usize = [0; 8]
+            let mut n: usize = 0
+            while i < files.len and n < 8 {
+                let f = files[i]
+                i = i + 1
+                if f.kept != Kept::untracked { continue }
+                let path = try make_git_path{ &proc, path = f.path, into = &own }
+                try join_path{ dir, path, into = &names[n] }
+                // One that is large is read up to the most, by itself.
+                let size = fs::size{ &fs, path = list::items{ list = names[n] } } iferr 0
+                if size > options.most {
+                    try read_diff{ &proc, &fs, &said, dir, source = Source::untracked, path = f.path, from = null, options, diff = &diffs[i - 1] }
+                    continue
+                }
+                list::clear{ list = &names[n] }
+                try push_fmt{ into = &names[n], text = @fmt("./{}", path) }
+                try add_args{ args = &args[n], more = list::items{ list = base } }
+                try list::push{ list = &args[n], item = list::items{ list = names[n] } }
+                calls[n] = Call{ args = list::items{ list = args[n] }, may_fail = true, .. }
+                which[n] = i - 1
+                n = n + 1
+            }
+            if n == 0 { continue }
+            let mut ends: [8]RunEnd = [RunEnd{ code = 0, to = 0 }; 8]
+            let mut out = make_text{ heap }
+            defer list::free{ list = &out }
+            try run_together{ &proc, &fs, &said, dir, calls = calls[..n], ends = ends[..n], &out }
+            let mut from: usize = 0
+            for k in 0..n {
+                let d = &diffs[which[k]]
+                // 1: they differ, as they do.
+                if ends[k].code > 1 { return git_failed{ step = "read the diff" } }
+                _ = try add_text{ text = &d.text, bytes = list::items{ list = out }[from..ends[k].to] }
+                from = ends[k].to
+                let path = try make_git_path{ &proc, path = files[which[k]].path, into = &own }
+                try parse_diff{ diff = d, path, cut_short = d.text.len > options.most }
+            }
+        }
+    }
+
+    // A file on disk that the index has no longer against what HEAD has of it.
+    fn read_taken_out { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, options: DiffOptions, mut diff: Diff } -> ! {
+        let heap = said.heap
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        let name = try make_git_path{ &proc, path, into = &own }
+        let mut blob = make_text{ heap }
+        defer list::free{ list = &blob }
+        try push_fmt{ into = &blob, text = @fmt("HEAD:{}", name) }
+        let mut context = make_text{ heap }
+        defer list::free{ list = &context }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        try list::push{ list = &args, item = "diff" }
+        try add_diff_args{ &args, options, &context }
+        let object: []u8 = list::items{ list = blob }
+        for x in [object, "--", name] { try list::push{ list = &args, item = x } }
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, .. }, out = &diff.text, most = options.most }
+        if end.code != 0 { return git_failed{ step = "read the diff" } }
+        try parse_diff{ &diff, path = name, cut_short = end.cut }
+    }
+
     fn clear_diff { mut diff: Diff } {
         list::clear{ list = &diff.text }
         list::clear{ list = &diff.hunks }
@@ -130,6 +463,7 @@ namespace git {
         diff.old_lfs = null
         diff.new_lfs = null
         diff.pointer = null
+        diff.patch = 0
     }
 
     // Reads `diff.text`, git's --raw -z records and their patch, into the rest of `diff`: the part
@@ -146,6 +480,8 @@ namespace git {
             if starts_with{ text = cut{ text, span = file.path }, prefix = "./" } { file.path = skip{ span = file.path, count = 2 } }
             if cut{ text, span = file.path } == path { diff.file = file } else { try list::push{ list = &others, item = file } }
         }
+        while fields.at < text.len and text[fields.at] == 0 { fields.at = fields.at + 1 }
+        diff.patch = @min(fields.at, text.len)
         let file = diff.file ifnull { return }
         if cut_short {
             diff.body = Body::too_large

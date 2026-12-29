@@ -214,11 +214,7 @@ namespace work {
         let refs = @max(head, get_time{ changes, sort = Sort::refs })
         return match ask {
             commit | ignored | leftovers => 0,
-            diff{ source } | sides{ source } => match source {
-                commit | between => 0,
-                staged => @max(files, head),
-                unstaged | untracked | conflicted => files,
-            },
+            diff{ source } | sides{ source } => get_source_time{ source, changes },
             conflict => files,
             preview_merge | preview_rebase | is_ancestor | is_held => refs,
             amend => @max(files, head),
@@ -331,6 +327,7 @@ namespace work {
         return match source {
             unstaged => TwoPlaces{ old = git::Place::index, new = git::Place::disk },
             staged => TwoPlaces{ old = git::Place::head, new = git::Place::index },
+            uncommitted => TwoPlaces{ old = git::Place::head, new = git::Place::disk },
             commit{ oid } => TwoPlaces{ old = git::Place::parent{ oid }, new = git::Place::commit{ oid } },
             between{ old, new } => TwoPlaces{ old = git::Place::commit{ oid = old }, new = git::Place::commit{ oid = new } },
             untracked => TwoPlaces{ old = null, new = git::Place::disk },
