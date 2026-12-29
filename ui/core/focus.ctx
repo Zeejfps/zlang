@@ -6,7 +6,8 @@
 //    is pressed (or, with `focus_on_hover`, when its hover begins). `set_focus` gives it to any id.
 //  - Focus is dropped at end_frame when its owner was not recorded (no `press` of it and no
 //    `set_focus` of it that frame), and when a left press of the frame went to no focusable widget
-//    (a click on empty space or on a widget that takes no focus ends a text field's editing).
+//    (a click on empty space or on a widget that takes no focus ends a text field's editing). A press
+//    on a popup that takes none, a menu's item, leaves the focus where it was: with what the menu is of.
 //    A `set_focus` of a widget not recorded yet waits for it through the end of the frame that
 //    asked and FOCUS_WAIT frames more, so a dialog that opens this frame can name its field.
 //    `ask_first_focus` gives it, the frame a dialog opens, to the first tab stop of its tree.
@@ -183,7 +184,7 @@ namespace ui {
 
         fn finish_frame { mut ui: Ui } {
             if ui.focus.focused != NO_ID and not ui.focus.seen { ui.focus.focused = NO_ID }
-            if ui.input.now.pressed[0] and not ui.focus.claimed {
+            if ui.input.now.pressed[0] and not ui.focus.claimed and not is_popup_pressed{ ui } {
                 ui.focus.focused = NO_ID
                 ui.focus.wanted = NO_ID
             }
@@ -222,6 +223,13 @@ namespace ui {
                     }
                 }
             }
+        }
+
+        // Whether the frame's left press was on a popup.
+        fn is_popup_pressed { ui: Ui } -> bool {
+            let p = get_press_point{ ui, button = 0 }
+            let top = interact::find_topmost{ ui, x = p.x, y = p.y }
+            return top != tree::NONE and ui.emit.hits[top].order >= layers::POPUP_ORDER
         }
 
         // Whether stop `s` is in front of the frame's frontmost modal tree, or in it.

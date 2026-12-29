@@ -1149,6 +1149,26 @@ fn opens_a_rows_context_menu_while_the_button_is_held { mut t: Test, mut mem: Me
     @expect(&t, d.unclean == 0)
 }
 
+// An item picked with the pointer leaves the keys with the list the menu is of, at the row it was opened
+// on.
+#test
+fn a_menu_item_leaves_the_focus_with_its_list { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 320, height = 240, scale = 1.0 }
+    let mut asked: i32 = -1
+    ui_test::step_frame{ &d, &ui, show = show_row_menu{ &asked, _ } }
+    @expect(&t, ui_test::click{ &d, &ui, path = "rows/#1", show = show_row_menu{ &asked, _ } })
+    let list = ui::get_focus{ ui }
+    @expect(&t, list != ui::NO_ID)
+    click_right{ &d, &ui, x = 60, y = 30, show = show_row_menu{ &asked, _ } }
+    @expect(&t, ui::get_focus{ ui } == list)
+    _ = ui_test::click{ &d, &ui, path = "row menu/Copy", show = show_row_menu{ &asked, _ } }
+    ui_test::step_frame{ &d, &ui, show = show_row_menu{ &asked, _ } }
+    @expect(&t, not has_node{ ui, path = "row menu/Copy" } and ui::get_focus{ ui } == list)
+    @expect(&t, d.unclean == 0)
+}
+
 // The chosen radio item is checked and has its round mark, the other neither; picking the other
 // chooses it and closes the menu, and the menu opened again shows it chosen.
 fn check_radio_items { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
