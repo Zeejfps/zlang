@@ -4,7 +4,7 @@
 //   Summary, History, Ongoing, Identity       what isn't a type of git's as it is
 //   Part             what Work keeps of each, inside
 
-use std::{heap, list}
+use std::{heap, list, map}
 
 namespace work {
     // `version` goes up when the data, or the failure, is another: while it stays, what was made of
@@ -124,7 +124,64 @@ namespace work {
         }
     }
 
+    // Where HEAD is, as the refs say it: into `at`, which is empty.
+    fn fill_where { mut at: git::Where, refs: *git::Refs } -> ! {
+        at.head = match refs.head {
+            branch{ name, commit } => git::Head::branch{ name = try git::add_text{ text = &at.text, bytes = git::view{ text = refs.text, span = name } }, commit },
+            unborn{ name } => git::Head::unborn{ name = try git::add_text{ text = &at.text, bytes = git::view{ text = refs.text, span = name } } },
+            detached{ commit } => git::Head::detached{ commit },
+        }
+        at.upstream = git::Upstream::none
+        for b in list::items{ list = refs.branches } {
+            if not b.current { continue }
+            let from = at.text.len
+            match b.tracking {
+                none => {}
+                gone{ name } => { at.upstream = git::Upstream::gone{ name = try git::add_text{ text = &at.text, bytes = git::view{ text = refs.text, span = name } } } }
+                local{ branch, ahead, behind } => { at.upstream = git::Upstream::there{ name = try git::add_text{ text = &at.text, bytes = git::view{ text = refs.text, span = branch } }, ahead, behind } }
+                remote{ remote, branch, ahead, behind } => {
+                    try git::push_fmt{ into = &at.text, text = @fmt("{}/{}", git::view{ text = refs.text, span = list::items{ list = refs.remotes }[remote].name }, git::view{ text = refs.text, span = branch }) }
+                    at.upstream = git::Upstream::there{ name = git::Span{ at = @as(u32, from), len = @as(u32, at.text.len - from) }, ahead, behind }
+                }
+            }
+            return
+        }
+    }
+
+    fn copy_where { from: git::Where, mut into: git::Where } -> ! {
+        _ = try git::add_text{ text = &into.text, bytes = list::items{ list = from.text } }
+        into.head = from.head
+        into.upstream = from.upstream
+    }
+
     fn free_summary { mut summary: Summary } { git::free_where{ at = &summary.at } }
+
+    // The lines counted in `from` given to the same files of `into`, whose own are still to be: what they
+    // were is nearer than nothing.
+    fn carry_lines { heap: *mut heap::Heap, from: *git::Status, mut into: git::Status } -> ! {
+        try carry_side{ heap, text = from.text, from = from.staged, to = into.text, files = list::items{ list = into.staged } }
+        try carry_side{ heap, text = from.text, from = from.unstaged, to = into.text, files = list::items{ list = into.unstaged } }
+        if from.both.len == 0 { return }
+        let mut staged = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &staged }
+        for f in list::items{ list = into.staged } { try map::put{ m = &staged, key = git::view{ text = into.text, span = f.path }, value = true } }
+        let mut known = map::make([]u8, git::Lines){ realloc = heap::alloc, heap }
+        defer map::free{ m = &known }
+        for b in list::items{ list = from.both } { try map::put{ m = &known, key = git::view{ text = from.text, span = b.path }, value = b.lines } }
+        for f in list::items{ list = into.unstaged } {
+            let path = git::view{ text = into.text, span = f.path }
+            if f.change is untracked or not map::has{ m = staged, key = path } { continue }
+            try list::push{ list = &into.both, item = git::BothLines{ path = f.path, lines = map::get{ m = known, key = path } ifnull git::Lines::unknown } }
+        }
+    }
+
+    fn carry_side { heap: *mut heap::Heap, text: git::Text, from: list::List(git::File, heap::Heap), to: git::Text, files: []mut git::File } -> ! {
+        let mut known = map::make([]u8, git::Lines){ realloc = heap::alloc, heap }
+        defer map::free{ m = &known }
+        for f in list::items{ list = from } { if not (f.lines is unknown) { try map::put{ m = &known, key = git::view{ text, span = f.path }, value = f.lines } } }
+        if known.len == 0 { return }
+        for &f in files { if let lines = map::get{ m = known, key = git::view{ text = to, span = f.path } } { f.lines = lines } }
+    }
 
     fn is_same_status { a: *git::Status, b: *git::Status } -> bool {
         // The files' lines aren't in the text.

@@ -66,6 +66,10 @@
 //   and read again. After a change from outside it is shown, and read again: with an editor saving
 //   all the time there would else be nothing to show.
 //
+//   A status comes twice: its files as soon as git has said them, and again with their lines counted, which a
+//   change meanwhile ends. Where HEAD is and how far ahead comes from the refs alone while a repo is shown whole
+//   (say_where), so that no two views of it differ.
+//
 //   Reads take at most READS slots, and other repos' than the active one's all but one of them.
 //   Actions and watches take none. One action at a time runs on a repository, its worktrees
 //   counted as one, in the order they were asked for; different repositories' run side by side.

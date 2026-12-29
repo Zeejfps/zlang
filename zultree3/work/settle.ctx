@@ -192,7 +192,11 @@ namespace work {
             ignores{ skips } => { take_ignores{ &work, entry, job, skips } }
             summary{ summary, whole } => { take_summary{ &work, entry, job, summary, whole } }
             status{ status, took, last } => { take_status{ &work, entry, job, status, took, last } }
-            refs{ refs } => { take_part(git::Refs){ &work, part = &entry.refs, job, fresh = refs, same = is_same_refs, free = drop_refs } }
+            refs{ refs } => {
+                let wanted = entry.refs.head.job == job and not entry.refs.head.drop
+                take_part(git::Refs){ &work, part = &entry.refs, job, fresh = refs, same = is_same_refs, free = drop_refs }
+                if wanted { say_where{ &work, entry, job } }
+            }
             history{ history } => { take_history{ &work, part = &entry.history, paging = &entry.more[0], job, fresh = history } }
             no_history{ why } => { take_failure{ &work, head = &entry.history.head, job, why } }
             operation{ ongoing } => {
@@ -488,32 +492,70 @@ namespace work {
 
     fn take_status { mut work: Work, entry: *mut Entry, job: *mut Job, status: git::Status, took: u64, last: bool } {
         let head = &entry.status.head
-        if head.job == job and not head.drop and (last or not head.has) {
-            // It says all a summary does, and is as new.
-            if let summary = sum_up{ heap = work.heap, status } iferr null {
-                entry.summary.head.job = job
-                entry.summary.head.drop = false
-                take_part(Summary){ &work, part = &entry.summary, job, fresh = summary, same = is_same_summary, free = drop_summary }
-                entry.summary.head.job = null
-                entry.summary.head.stale = head.stale
-                entry.summary.head.began = head.began
-                entry.whole_summary = head.stale
-            }
-        } else if not last {
-            let mut own = status
+        let mut own = status
+        if head.job != job or head.drop {
             git::free_status{ status = &own }
             return
         }
+        if let summary = sum_changes{ work, entry, status } iferr null {
+            give_summary{ &work, entry, job, summary }
+            entry.summary.head.began = head.began
+            entry.whole_summary = head.stale
+        }
+        job.counting = not last
+        if not last and head.has { carry_lines{ heap = work.heap, from = &entry.status.data, into = &own } iferr {} }
         let before = head.version
-        take_part(git::Status){ &work, part = &entry.status, job, fresh = status, same = is_same_status, free = drop_status }
-        if last { pace_watches{ &work, entry, took, new = head.version != before } }
+        take_part(git::Status){ &work, part = &entry.status, job, fresh = own, same = is_same_status, free = drop_status }
+        if head.version != before { job.news = true }
+        pace_watches{ &work, entry, took, new = job.news, last }
+    }
+
+    // Where HEAD is, and how many commits it is ahead and behind, has one source while all of a repo is
+    // shown: the refs, which the tree of branches is made of too. So nothing that goes by a Summary, as
+    // whether there is something to push, can say another thing than the tree, however long the status takes.
+    // The status says whether files have changed, and the rest only until the refs have been read.
+    fn sum_changes { work: Work, entry: *mut Entry, status: git::Status } -> !Summary {
+        if not entry.summary.head.has and not entry.refs.head.has { return try sum_up{ heap = work.heap, status } }
+        let mut out = Summary{ at = git::make_where{ heap = work.heap }, changed = status.staged.len + status.unstaged.len + status.conflicts.len > 0 }
+        find_where{ entry, into = &out.at } iferr err{ error } {
+            free_summary{ summary = &out }
+            return error
+        }
+        return out
+    }
+
+    fn find_where { entry: *mut Entry, mut into: git::Where } -> ! {
+        if entry.summary.head.has { try copy_where{ from = entry.summary.data.at, &into } } else { try fill_where{ at = &into, refs = &entry.refs.data } }
+    }
+
+    // The refs just read, in the summary. Before any status there is none to put them in, but for a bare
+    // repository, which has no files.
+    fn say_where { mut work: Work, entry: *mut Entry, job: *mut Job } {
+        if not entry.summary.head.has and not (entry.repo.data.top is bare) { return }
+        let mut summary = Summary{ at = git::make_where{ heap = work.heap }, changed = entry.summary.data.changed }
+        fill_where{ at = &summary.at, refs = &entry.refs.data } iferr {
+            free_summary{ &summary }
+            return
+        }
+        give_summary{ &work, entry, job, summary }
+    }
+
+    // `job` is one that read another part, and says this one too.
+    fn give_summary { mut work: Work, entry: *mut Entry, job: *mut Job, summary: Summary } {
+        let head = &entry.summary.head
+        if let own = head.job { stop_job{ job = own } }
+        head.job = job
+        head.drop = false
+        take_part(Summary){ &work, part = &entry.summary, job, fresh = summary, same = is_same_summary, free = drop_summary }
+        head.job = null
+        head.stale = entry.status.head.stale or entry.refs.head.stale
     }
 
     // How long the repo's watches wait for quiet: as long as its status takes, and twice as long for
     // each time in a row that what they told of came to nothing, as a build's files do that git
-    // ignores one by one.
-    fn pace_watches { mut work: Work, entry: *mut Entry, took: u64, new: bool } {
-        if new or work.now - entry.told > CALM_AFTER { entry.idle = 0 } else { entry.idle = @min(entry.idle + 1, 4) }
+    // ignores one by one. Only the `last` find of a status says that nothing came of it.
+    fn pace_watches { mut work: Work, entry: *mut Entry, took: u64, new: bool, last: bool } {
+        if new or work.now - entry.told > CALM_AFTER { entry.idle = 0 } else if last { entry.idle = @min(entry.idle + 1, 4) }
         let mut quiet = @clamp(took, QUIET_LEAST, GATHER_MOST)
         for _ in 0..entry.idle { quiet = @min(quiet * 2, GATHER_MOST) }
         for watch in [entry.watch_files, entry.watch_shared] { if let job = watch { sync::with{ guarded = job.signs, run = set_quiet{ quiet, _ } } } }
@@ -988,7 +1030,12 @@ namespace work {
         let bare = entry.repo.data.top is bare
         for kind in get_kinds{ level = get_level{ work, entry } } {
             let head{ head } = get_head{ entry, kind } else { continue }
-            if not head.stale or head.job != null or (held and head.has) { continue }
+            if not head.stale or (held and head.has) { continue }
+            if let job = head.job {
+                // Its files are known, and are others by now: lines counted of them are of no use.
+                if not job.counting { continue }
+                replace_read{ &work, head }
+            }
             if bare and (kind == Kind::status or kind == Kind::submodules or kind == Kind::ignores) { continue }
             if kind == Kind::search and entry.find == null { continue }
             try start_part{ &work, entry, kind, head, task = get_task{ entry, kind, bare } ifnull { continue } }
@@ -1003,7 +1050,7 @@ namespace work {
 
     fn get_task { entry: *mut Entry, kind: Kind, bare: bool } -> ?Task {
         return match kind {
-            status => Task::status{ early = not entry.status.head.has },
+            status => Task::status,
             refs => Task::refs{ remote_only = entry.remote_only, stashes = entry.stashes, count = count_again{ history = &entry.history.data } },
             operation => Task::operation,
             identity => Task::identity,

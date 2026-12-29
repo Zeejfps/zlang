@@ -249,11 +249,14 @@ namespace git {
 
     // An untracked file past this isn't read to count its lines.
     const COUNT_MOST: u64 = 0x1000000
+    // Nor is one after so many: each is opened and read, a millisecond or so, and a folder that ought to be
+    // ignored has them by the hundred thousand.
+    const COUNT_FILES: usize = 2000
     // git takes a file with a NUL in its first 8000 bytes for a binary one.
     const BINARY_PEEK: usize = 8000
 
     // The lines of each of `status`' files, put in them. A file that has changed since the status
-    // was read may stay `unknown`.
+    // was read may stay `unknown`, and so do the untracked ones after COUNT_FILES.
     fn count_lines { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut status: Status } -> ! {
         let text: []u8 = list::items{ list = status.text }
         if status.staged.len > 0 {
@@ -268,7 +271,7 @@ namespace git {
         try count_both{ &proc, &fs, &said, dir, &status }
         let mut path = make_text{ heap = said.heap }
         defer list::free{ list = &path }
-        for &file in unstaged[tracked..] {
+        for &file in unstaged[tracked..@min(unstaged.len, tracked + COUNT_FILES)] {
             try join_path{ dir, path = cut{ text, span = file.path }, into = &path }
             file.lines = try count_file{ &fs, path = list::items{ list = path } }
         }

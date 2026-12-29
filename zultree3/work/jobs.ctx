@@ -20,14 +20,13 @@ namespace work {
     // The kinds that have a Head.
     const PARTS: [_]Kind = [Kind::find, Kind::ignores, Kind::summary, Kind::status, Kind::refs, Kind::operation, Kind::worktrees, Kind::submodules, Kind::identity, Kind::search]
 
-    // `where_only`: the refs have moved and no file has. `early`: nothing is known yet, so the files
-    // are worth having before their lines are counted. `count`: the commits to read. `ours`: the
+    // `where_only`: the refs have moved and no file has. `count`: the commits to read. `ours`: the
     // paths, from the folder watched, that are this package's to look at, as get_root says.
     union Task {
         find,
         ignores,
         summary{ where_only: bool },
-        status{ early: bool },
+        status,
         refs{ remote_only: bool, stashes: bool, count: usize },
         operation,
         worktrees,
@@ -72,6 +71,8 @@ namespace work {
         report: ?Report = null,         // its report, until all of the job is over: the action's texts are in `keep`
         given: bool = false,            // handed over: the walk of a `more` is the Errand's
         stopping: bool = false,         // told to end
+        counting: bool = false,         // a status whose files have come, and whose lines are being counted
+        news: bool = false,             // and what it has found so far wasn't known
         began: u64 = 0,
         progress: ?git::Progress = null,
     }
@@ -344,7 +345,7 @@ namespace work {
                 }
                 post{ line, wake, errand, out = Out::summary{ summary, whole = not where_only } }
             }
-            status{ early } => { try read_status{ &proc, &fs, &clock, &said, line, wake, errand, early } }
+            status => { try read_status{ &proc, &fs, &clock, &said, line, wake, errand } }
             refs{ remote_only, stashes, count } => { try read_refs{ &proc, &fs, &said, line, wake, errand, choice = git::Choice::all{ remote_only, stashes }, count } }
             operation => {
                 let mut operation = try git::read_operation{ &proc, &fs, &said, dir, git_dir = errand.git_dir }
@@ -451,7 +452,9 @@ namespace work {
         summary.changed = try git::read_summary{ &proc, &fs, &said, dir, at = &summary.at }
     }
 
-    fn read_status { mut proc: Proc, mut fs: Fs, mut clock: Clock, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand, early: bool } -> ! {
+    // The files are told of as soon as git has said them (`last` false), and again once their lines are
+    // counted: that takes as long as there are files to read, and what has changed never waits for it.
+    fn read_status { mut proc: Proc, mut fs: Fs, mut clock: Clock, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand } -> ! {
         let from = clock::read_monotonic{ &clock }
         let mut status = git::make_status{ heap = errand.heap }
         git::read_status{ &proc, &fs, &said, dir = errand.dir, &status } iferr err{ error } {
@@ -459,7 +462,7 @@ namespace work {
             return error
         }
         let took = clock::read_monotonic{ &clock } - from
-        if early {
+        if status.staged.len + status.unstaged.len > 0 {
             let mut first = git::make_status{ heap = errand.heap }
             copy_status{ from = status, into = &first } iferr err{ error } {
                 git::free_status{ status = &first }

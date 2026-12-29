@@ -1004,6 +1004,102 @@ namespace work_tests {
         sync::free{ guarded = woken }
     }
 
+    fn count_ahead { work: *work::Work, repo: u64 } -> ?u32 {
+        let ready{ data } = work::get_summary{ work = work.*, repo } else { return null }
+        return if data.at.upstream is there{ ahead } { ahead } else { null }
+    }
+
+    // As the tree of branches has it.
+    fn count_ahead_in_refs { work: *work::Work, repo: u64 } -> ?u32 {
+        let ready{ data } = work::get_refs{ work = work.*, repo } else { return null }
+        for b in list::items{ list = data.branches } { if b.current { return if b.tracking is remote{ ahead } { ahead } else { null } } }
+        return null
+    }
+
+    fn has_ahead_in_refs { repo: u64, count: u32, work: *work::Work } -> bool { return count_ahead_in_refs{ work, repo } == count }
+
+    // However long the status takes, here for ever, there is as much to push as the tree of branches says.
+    #test
+    fn says_ahead_as_the_refs_do { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-ahead" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        _ = try scene::add_origin{ &proc, &fs, &t, &s }
+        let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let woken = try sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = work::ring{ bell = woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = is_whole{ repo = 1, _ } })
+        _ = try wait_quiet{ &threads, &clock, &work, woken }
+        @expect(&t, count_ahead{ work = &work, repo = 1 } == 0)
+        // The status is being read, and doesn't end.
+        let entry = work::find_entry{ work, repo = 1 } ifnull { return }
+        entry.status.head.job = entry.watch_files
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "two\n", message = "second" }
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = has_ahead_in_refs{ repo = 1, count = 1, _ } })
+        @expect(&t, count_ahead{ work = &work, repo = 1 } == 1)
+        entry.status.head.job = null
+        work::refresh{ &work, repo = 1 }
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = is_whole{ repo = 1, _ } })
+        @expect(&t, count_ahead{ work = &work, repo = 1 } == 1)
+        // The names are git's status' own.
+        let ready{ data } = work::get_summary{ work, repo = 1 } else { return }
+        @expect(&t, work::get_head_name{ at = data.at } == "main" and work::get_upstream_name{ at = data.at } == "origin/main")
+        work::quit{ &work, &threads, &clock, group = &crew }
+        work::free{ &work }
+        sync::free{ guarded = woken }
+    }
+
+    fn make_untracked { heap: *mut heap::Heap, path: []u8, lines: git::Lines } -> !git::Status {
+        let mut out = git::make_status{ heap }
+        let name = try git::add_text{ text = &out.text, bytes = path }
+        try list::push{ list = &out.unstaged, item = git::File{ path = name, change = git::Change::untracked, lines, .. } }
+        return out
+    }
+
+    // The files of a status are shown before their lines are counted, with those they had; and a change
+    // meanwhile has the status read again at once.
+    #test
+    fn shows_files_before_their_lines { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        // No task is started: this is what the window makes of their mail.
+        let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ .. } }
+        defer work::free{ &work }
+        try work::list_repo{ &work, repo = 1, path = "x", under = 0 }
+        work::activate{ &work, repo = 1 }
+        let entry = work::find_entry{ work, repo = 1 } ifnull { return }
+        entry.standing = work::Standing::there
+        entry.repo.head.stale = false
+        entry.repo.data.top = git::Top::folder{ path = git::Span{ at = 0, len = 0 } }
+        entry.watching = work::Watching::watching
+        // The status alone is wanted, or the others would have all the slots.
+        for kind in work::PARTS { if work::get_head{ entry, kind } is head{ head } { head.stale = kind == work::Kind::status } }
+        try work::start_reads{ &work }
+        let counted = git::Lines::text{ added = 3, removed = 0 }
+        let first = entry.status.head.job ifnull { return }
+        work::take_find{ &work, job = first, out = work::Out::status{ status = try make_untracked{ heap = &h, path = "a", lines = counted }, took = 1, last = false } }
+        @expect(&t, has_status{ repo = 1, heap = &h, want = "a |", work = &work })
+        // Still counting, and nothing has changed: it goes on.
+        try work::start_reads{ &work }
+        @expect(&t, entry.status.head.job == first and not first.stopping)
+        entry.status.head.stale = true
+        try work::start_reads{ &work }
+        let second = entry.status.head.job ifnull { return }
+        @expect(&t, second != first and first.stopping)
+        let version = entry.status.head.version
+        // The same files, not counted yet, are no news, and keep their lines.
+        work::take_find{ &work, job = second, out = work::Out::status{ status = try make_untracked{ heap = &h, path = "a", lines = git::Lines::unknown }, took = 1, last = false } }
+        @expect(&t, entry.status.head.version == version)
+        @expect(&t, list::items{ list = entry.status.data.unstaged }[0].lines == counted)
+        // What the one that was given up still finds is of no use.
+        work::take_find{ &work, job = first, out = work::Out::status{ status = try make_untracked{ heap = &h, path = "old", lines = counted }, took = 1, last = true } }
+        @expect(&t, has_status{ repo = 1, heap = &h, want = "a |", work = &work })
+        list::clear{ list = &work.orders }
+    }
+
     fn count_reads { work: *work::Work, but: u64 } -> usize {
         let mut n: usize = 0
         for j in list::items{ list = work.jobs } { if work::is_read{ kind = j.kind } and j.repo != but { n = n + 1 } }
