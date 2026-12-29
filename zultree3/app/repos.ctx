@@ -257,7 +257,7 @@ namespace zultree3 {
                 // Under another, only one that unfolds has room for the arrow, as the lines lead to it.
                 if place.depth == 0 { add_room{ &ui, pixels = ui::to_pixels{ ui, length = REPO_INDENT - ui.theme.gap } } }
                 if place.depth == 0 or fold != Fold::none { on_arrow = add_arrow{ &ui, fold, name = "fold", slot = 14.0 } }
-                show_repo_row{ &ui, &app, list, repo = id, place, renaming }
+                show_repo_row{ &ui, &app, list, repo = id, place, renaming, folded = fold == Fold::folded }
             }
             inside{ inside, place } => {
                 add_guides{ &ui, place }
@@ -313,7 +313,7 @@ namespace zultree3 {
         ui::end{ &ui, scope = row }
     }
 
-    fn show_repo_row { mut ui: ui::Ui, mut app: App, list: ui::List, repo: u64, place: Place, renaming: bool } {
+    fn show_repo_row { mut ui: ui::Ui, mut app: App, list: ui::List, repo: u64, place: Place, renaming: bool, folded: bool } {
         let t = ui.theme
         let facts = get_facts{ app, repo } ifnull { return }
         let gone = facts.place is missing | not_repository
@@ -330,12 +330,20 @@ namespace zultree3 {
         ui::end{ &ui, scope = slot }
         // For scripts, which know a row by its place.
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = if active { ui::NODE_SELECTED } else { 0 }, text = facts.repo.name }
+        if shows_shell{ app, repo, folded } { add_shell_mark{ &ui } }
         add_mark{ &ui, mark = find_mark{ app, facts } }
+    }
+
+    // Before the others: a terminal's shell runs in the repo.
+    fn add_shell_mark { mut ui: ui::Ui } {
+        let id = ui::make_id{ ui, name = "shell" }
+        ui::add_icon{ &ui, icon = ui::lucide::square_terminal, size = ui.theme.font_size - 1.0, color = ui.theme.text_muted }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "shell", value = 0.0, flags = 0, text = tr::repo_has_shell{ lang = ui.lang } }
     }
 
     enum RepoMark: u8 { none, failed, busy, changed }
 
-    // The one mark a repo has: what needs the user first, then that something is on its way, as until
+    // The one mark a repo has of its state: what needs the user first, then that something is on its way, as until
     // then it isn't known whether anything changed.
     fn find_mark { app: App, facts: Facts } -> RepoMark {
         if facts.place is failed { return RepoMark::failed }

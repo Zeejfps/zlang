@@ -151,6 +151,23 @@ namespace zultree3_tests {
         @expect(&t, not has_tab{ app, tab = three })
     }
 
+    // A repo's row says that a shell runs in it, and for those under it while their rows are folded away.
+    #test
+    fn a_row_says_that_a_shell_runs { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_bare_app{ &proc, &fs, &mem, heap = &h }
+        let top = store::get_repo{ store = app.store, at = 0 }.id
+        let other = store::get_repo{ store = app.store, at = 1 }.id
+        let below = try store::add_repo{ store = &app.store, name = "w", path = "w", group = 0, under = top, windows = false }
+        zultree3::new_terminal{ &app, repo = below, folder = "", group = null }
+        for folded in [false, true] {
+            @expect(&t, zultree3::shows_shell{ app, repo = below, folded } and not zultree3::shows_shell{ app, repo = other, folded })
+            @expect(&t, zultree3::shows_shell{ app, repo = top, folded } == folded)
+        }
+        list::items{ list = app.terminals.all }[0].state = term::State::exited{ code = 0 }
+        for folded in [false, true] { @expect(&t, not zultree3::shows_shell{ app, repo = below, folded } and not zultree3::shows_shell{ app, repo = top, folded }) }
+    }
+
     // The next run has no trace of them.
     #test
     fn terminals_are_not_written { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {

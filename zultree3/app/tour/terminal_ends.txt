@@ -67,6 +67,9 @@ type "folder"
 key enter
 await "terminal 4" "lantern"
 frames 2
+# Both repos' rows say that a shell runs.
+text "repos/#1/shell" "A terminal is running"
+text "repos/#2/shell" "A terminal is running"
 shot {shot}-repos.png
 click "repos/#2"
 frames 2

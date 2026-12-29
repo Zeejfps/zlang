@@ -30,7 +30,7 @@ Each panel exists once, hides when closed, and comes back from the View menu or 
 
 | Tab | Shows |
 |---|---|
-| Repos | groups of repos; under a repo its worktrees and submodules; one mark a row: working, an error, or changes |
+| Repos | groups of repos; under a repo its worktrees and submodules; one mark a row: working, an error, or changes; and a terminal's icon while a shell runs in it |
 | Branches | its toolbar: Fetch, Pull, Push, New branch; the branch you are on; Local, Remote and Stashes as trees, folders by `/`, ahead and behind counts |
 | History | the commit graph, refs, subject, author, hash, date; search |
 | Changes | its toolbar: Stash, Discard; submodules that need something, unstaged and staged files, and the commit box, or in its place the operation in progress |
