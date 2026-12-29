@@ -33,7 +33,7 @@ down
 frames 2
 move 1430 700
 frames 2
-move 1430 480
+move 1430 60
 await "terminal 1" "lines=200"
 up
 frames 3

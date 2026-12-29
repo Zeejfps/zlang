@@ -7,7 +7,7 @@ type "say=\e]0;building the docs\a\x2e\n"
 key enter
 await "terminal name" "building the docs"
 frames 2
-move 1130 470
+move 760 47
 down 1
 frames 1
 up 1
@@ -33,7 +33,7 @@ text "terminal name" "the long way round"
 frames 2
 shot {shot}.png
 # The menu's own way back, to what the program says now; and an empty name, which is the same.
-move 1130 470
+move 760 47
 down 1
 frames 1
 up 1
@@ -42,7 +42,7 @@ shot {shot}-menu-named.png
 click "reset terminal name"
 frames 4
 text "terminal name" "testing"
-move 1130 470
+move 760 47
 down 1
 frames 1
 up 1
@@ -53,7 +53,7 @@ type "mine"
 key enter
 frames 3
 text "terminal name" "mine"
-move 1130 470
+move 760 47
 down 1
 frames 1
 up 1
