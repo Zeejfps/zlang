@@ -680,6 +680,24 @@ fn check_group_menu { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     @expect(&t, s.changes == 2 and d.unclean == 0)
 }
 
+// Without DockOpts.group_menu a strip has no ⋮, and a tab's own menu still splits.
+#test
+fn has_no_group_menu_where_it_is_off { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_dock_ui{ &heap }
+    let mut d = try make_dock_driver{ &heap, scale = 1.0 }
+    let mut s = make_dock_scene{}
+    s.group_menu = false
+    let show = show_dock_scene{ &s, _ }
+    ui_test::step_frames{ &d, &ui, show, count = 3 }
+    @expect(&t, ui_test::find_center{ ui, path = "g0/.more" } == null and ui_test::find_center{ ui, path = "g1/.more" } == null)
+    let tab = ui_test::find_center{ ui, path = "#3" } ifnull ui::Point{ .. }
+    click_right{ &d, &ui, x = tab.x, y = tab.y, show }
+    let split = ui_test::click{ &d, &ui, path = "Split down", show }
+    ui_test::step_frames{ &d, &ui, show, count = 2 }
+    @expect(&t, split and get_group{ s, tab = 3 } != 1 and d.unclean == 0)
+}
+
 // ---- keys
 
 #test
