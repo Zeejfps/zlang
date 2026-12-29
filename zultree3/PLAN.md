@@ -53,8 +53,7 @@ search, scroll places and unfinished commit message.
 ## What it does
 
 **Repos**: open a folder, clone with progress and cancel, make a new repo, groups, drag to order and
-to group, rename, choose an icon or a color, remove from the list, copy path, open folder, open in browser. Ctrl+1 to Ctrl+9
-switch to a repo.
+to group, rename, choose an icon or a color, remove from the list, copy path, open folder, open in browser.
 
 **Branches and remotes**: checkout, checkout from a remote, create, rename, delete (local, remote,
 both), clean up many, publish, fast-forward, move to a commit; add, edit and remove remotes; a
