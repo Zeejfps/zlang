@@ -440,7 +440,7 @@ namespace std {
             let dir = proc_opendir{ &proc, path = "/proc" }
             if dir == 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
             defer _ = proc_closedir{ &proc, dir }
-            let mut found = os::Found{ members = 0, ours = true }
+            let mut found = os::Found{ members = 0, others = 0, ours = true }
             while true {
                 let e = proc_readdir{ &proc, dir } ifnull { break }
                 let name = c::bytes{ s = @cast(cstr, e + DIRENT_NAME) }
@@ -453,6 +453,7 @@ namespace std {
                 let stat = parse_stat{ text = text[..@as(usize, n)] } ifnull { continue }
                 if stat.group != @as(u64, group) or stat.ended { continue }
                 found.members = found.members + 1
+                if pid != @as(u64, group) { found.others = found.others + 1 }
                 if not os::of_group{ started = stat.started, first = started, leader = pid == @as(u64, group) } { found.ours = false }
             }
             return found

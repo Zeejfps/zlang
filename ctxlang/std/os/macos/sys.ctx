@@ -311,12 +311,13 @@ namespace std {
             let mut pids: [4096]i32
             let bytes = proc_listpids{ &proc, kind = PROC_PGRP_ONLY, info = @as(u32, group), buffer = &pids, size = 16384 }
             if bytes < 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
-            let mut found = os::Found{ members = 0, ours = true }
+            let mut found = os::Found{ members = 0, others = 0, ours = true }
             for pid in pids[..@min(@as(usize, bytes) / 4, 4096)] {
                 if pid <= 0 { continue }
                 let info = read_info{ &proc, pid } ifnull { continue }
                 if info.group != @as(u64, group) or info.ended { continue }
                 found.members = found.members + 1
+                if pid != group { found.others = found.others + 1 }
                 if not os::of_group{ started = info.started, first = started, leader = pid == group } { found.ours = false }
             }
             return found
