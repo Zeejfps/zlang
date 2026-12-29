@@ -3,6 +3,8 @@ use build::Build
 
 fn build { mut b: Build, mut io: Io, mut fs: Fs, mut mem: Mem } {
     let exe = build::exe{ &b, name = "t", root = "src" }
+    let mut buf: [64]u8
+    io::print_fmt{ &io, text = @fmt("in {}\n", build::find_dir{ &b, into = buf[..] }) }
     show{ &io, found = try! build::declarations{ &b, &fs, &mem, exe } }
 }
 

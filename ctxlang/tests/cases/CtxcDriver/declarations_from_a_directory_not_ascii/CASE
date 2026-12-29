@@ -6,6 +6,7 @@
 //# remove {work:café}
 //# $ ctxc graph café {dir}/graph-gen {dir}/graph.txt
 //# stdout:
+//| in café
 //| file café/src/main.ctx
 //| struct Main @ café/src/main.ctx:1:1
 //# remove {work:café}

@@ -127,8 +127,9 @@ namespace drive {
     struct Target { name: []u8, root: []u8, dirs: Strs, level: u8, trace: u8, paths: Strs, libs: Strs, gens: list::List(Gen, Heap), deny: bool, except: Strs, needs: Strs, console: bool }
 
     // A file build::gen_file gives an executable: NAME.ctx, holding text, and once written, its
-    // path, where errors in it point.
-    struct Gen { name: []u8, text: []u8, path: []u8 }
+    // path, where errors in it point. For one build::embed_file gives, `embeds` is the file whose
+    // bytes it holds, and `text` is empty until `embed_files` has read it.
+    struct Gen { name: []u8, text: []u8, path: []u8, embeds: ?[]u8 = null }
 
     // Why describing or compiling a program failed, which `ctxc graph` tells its caller: errors
     // ctxc reported in the program (`errors`), its build program's exit code (`exited`), or
@@ -1239,7 +1240,7 @@ namespace drive {
             why = Why::errors
             return 1
         }
-        return 0
+        return if embed_files{ &io, &fs, &mem, targets } { 0 } else { 1 }
     }
 
     // Reads the graph text into targets, and the errors it reports into errors. False if it
@@ -1248,7 +1249,7 @@ namespace drive {
     // One record per line, its fields separated by tabs: exe ID NAME ROOT, sources ID DIR,
     // optimize ID LEVEL, paths ID 0|1, console ID 0|1, link ID LIB, framework ID NAME, libpath
     // ID PATH, deny ID COUNT,
-    // except ID DIR, gen ID NAME SIZE, whose line SIZE bytes of text and a line break follow,
+    // except ID DIR, embed ID NAME PATH, gen ID NAME SIZE, whose line SIZE bytes of text and a line break follow,
     // and error FILE LINE COL SIZE, whose line SIZE bytes of message and a line break follow.
     // Ids count from 0 in the order of exe records. A graph whose last record has no line
     // break was cut short.
@@ -1374,8 +1375,14 @@ namespace drive {
             let to = from + @as(usize, size)
             if text[to] != '\n' { return null }
             let t = list::at{ list = targets, i = @as(usize, id) }
-            try! list::push{ list = &t.gens, item = Gen{ name = f[2], text = text[from..to], path = "" } }
+            try! list::push{ list = &t.gens, item = Gen{ name = f[2], text = text[from..to], path = "", .. } }
             return to + 1
+        }
+        if slice::eq_bytes{ a = kind, b = "embed" } {
+            if f.len != 4 or id >= targets.len or not is_file_name{ name = f[2] } or f[3].len == 0 { return null }
+            let t = list::at{ list = targets, i = @as(usize, id) }
+            try! list::push{ list = &t.gens, item = Gen{ name = f[2], text = "", path = "", embeds = place{ &heap, dir, rel = f[3] } } }
+            return end + 1
         }
         if f.len != 3 or id >= targets.len { return null }
         let t = list::at{ list = targets, i = @as(usize, id) }
@@ -1738,6 +1745,54 @@ namespace drive {
     }
 
     // ---- generated files
+
+    // Reads the files build::embed_file gives each executable, and makes the text of the file that
+    // holds each: `const NAME: []u8 = "..."`, with every byte that isn't printable ASCII as `\xNN`.
+    // Each text is in memory of its own, as the graph is (`read_whole`). False after saying why it
+    // can't.
+    fn embed_files { mut io: Io, mut fs: Fs, mut mem: Mem, targets: list::List(Target, Heap) } -> bool {
+        let digits = "0123456789abcdef"
+        for t in list::items{ list = targets } {
+            let gens = list::items{ list = t.gens }
+            for k in 0..gens.len {
+                let path = gens[k].embeds ifnull { continue }
+                let bytes = read_whole{ &io, &fs, &mem, path } ifnull { return false }
+                let name = gens[k].name
+                let parts: [4][]u8 = ["const ", name, ": []u8 = \"", "\"\n"]
+                let mut size: usize = 0
+                for p in parts { size = size + p.len }
+                for c in bytes { size = size + (if is_plain{ c } { 1 } else { 4 }) }
+                let out = mem::pages{ &mem, size } ifnull {
+                    io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
+                    return false
+                }
+                let mut n: usize = 0
+                for p at i in parts {
+                    if i == 3 {
+                        for c in bytes {
+                            if is_plain{ c } {
+                                out[n] = c
+                                n = n + 1
+                            } else {
+                                out[n] = '\\'
+                                out[n + 1] = 'x'
+                                out[n + 2] = digits[c >> 4]
+                                out[n + 3] = digits[c & 15]
+                                n = n + 4
+                            }
+                        }
+                    }
+                    slice::copy(u8){ dst = out[n..n + p.len], src = p }
+                    n = n + p.len
+                }
+                gens[k].text = out[..n]
+            }
+        }
+        return true
+    }
+
+    // Whether c is itself in a string literal.
+    fn is_plain { c: u8 } -> bool { return c >= ' ' and c <= '~' and c != '"' and c != '\\' }
 
     // Writes the files build::gen_file gives each executable to WORK/gen/EXE/NAME.ctx, for a
     // person to open where errors in them point, and sets their paths. An executable is
@@ -2450,6 +2505,16 @@ namespace drive {
             windows => { try! list::push{ list = &xs, item = "-Wl,--stack,268435456" } }
             macos => { try! list::push{ list = &xs, item = "-Wl,-stack_size,0x10000000" } }
             linux => {}
+        }
+        // On Windows, what the C compiler adds after these, its own runtime's libraries, is linked
+        // from their archives: MinGW's threads (libwinpthread-1.dll), which a threaded program's
+        // thread locals use, and its helpers (libgcc_s_seh-1.dll) are no part of Windows, so a
+        // program that needed them would start only where a MinGW is. Windows' own libraries are
+        // archives that name their DLLs, and are linked as ever. It is the last flag: a library the
+        // program names is linked as it was, from an import library where there is one.
+        if os == Os::windows {
+            try! list::push{ list = &xs, item = "-static-libgcc" }
+            try! list::push{ list = &xs, item = "-Wl,-Bstatic" }
         }
         return list::items{ list = xs }
     }

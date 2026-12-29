@@ -15,7 +15,8 @@
 //
 //   --font PATH       the font (default: the platform's)
 //   --icons PATH      the icon font (default: Lucide's, ui/icons/lucide/lucide.ttf from the
-//                     repository's root; without one the marks are drawn as lines)
+//                     repository's root, or the font the program has in itself, Options.icon_font;
+//                     without one the marks are drawn as lines)
 //   --lang TAG        the language, a BCP 47 tag (default: the OS's languages)
 //   --theme dark|light|system
 //   --scale S         device pixels a logical unit; in a window, the monitor's scale times S
@@ -32,6 +33,7 @@ namespace ui_desk {
         headless: bool = false, theme: ui::ThemeChoice = ui::ThemeChoice::dark,
         scale: f32 = 1.0, width: f32 = 640.0, height: f32 = 480.0,
         frames: i32 = -1,                          // -1: until the window closes (or the script ends)
+        icon_font: ?[]u8 = null,                   // the icon font's bytes, of a program that has them in itself (build::embed_file); null: Lucide's file
         hold: bool = false,                        // the main window stays off the screen until it is drawn, sized and placed as the program wants
         notices: ?ui_sdl::NoticeApp = null,        // the program as its desktop notifications name it (notify.ctx); null: it shows none
     }

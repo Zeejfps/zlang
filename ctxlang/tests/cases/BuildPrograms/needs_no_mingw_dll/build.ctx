@@ -1,0 +1,6 @@
+use build::Build
+
+fn build { mut b: Build } {
+    _ = build::exe{ &b, name = "threaded", root = "threaded" }
+    _ = build::exe{ &b, name = "dlls", root = "dlls" }
+}

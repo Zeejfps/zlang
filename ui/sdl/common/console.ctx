@@ -1,0 +1,20 @@
+// ui_sdl: what a program without a console of its own (build::hide_console) prints before its window is
+// there: its usage, its licences, why it can't start.
+//
+//   let attached = ui_sdl::attach_console{ &sdl }        // first of all
+//   ...                                                  // options read, errors printed
+//   io::flush{ &io }
+//   if attached { ui_sdl::leave_console{ &sdl } }        // before it starts another program or its window
+//
+// On Windows such a program, started from a terminal, prints nowhere: attached, it prints into that
+// terminal, which doesn't wait for it, so its text comes under the prompt. It leaves again because the
+// terminal's Ctrl+C, and closing it, would end the program. Started from the desktop, or with its output
+// sent to a file or a pipe, it attaches to nothing, and no console opens. Elsewhere a program has its
+// terminal as it is, and neither does anything.
+namespace ui_sdl {
+    // Whether the program now prints into the terminal it was started from, and didn't before.
+    fn attach_console { mut sdl: Sdl } -> bool { return attach_native_console{ &sdl } }
+
+    // Leaves the terminal attach_console attached to: what is printed after goes nowhere.
+    fn leave_console { mut sdl: Sdl } { leave_native_console{ &sdl } }
+}

@@ -1,0 +1,12 @@
+use std::{Io, io}
+
+namespace app {
+    fn show { mut io: Io } {
+        let mut sum: u64 = 0
+        for c in BYTES { sum = sum + c }
+        io::print_fmt{ &io, text = @fmt("{} bytes, the sum {}: {}\n", BYTES.len, sum, BYTES[..5]) }
+        io::print_fmt{ &io, text = @fmt("{} bytes\n", NOTHING.len) }
+    }
+}
+
+fn main { mut io: Io } { app::show{ &io } }

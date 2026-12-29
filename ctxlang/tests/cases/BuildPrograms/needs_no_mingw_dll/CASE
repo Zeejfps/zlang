@@ -1,0 +1,17 @@
+// What ctxc builds on Windows needs only Windows' own DLLs: MinGW's threads and helpers, which a
+// threaded program's thread locals use, are linked into it (libwinpthread-1.dll, libgcc_s_seh-1.dll).
+// So it starts with nothing on PATH. `dlls` lists what an executable's header imports.
+//# only: windows: elsewhere there is no MinGW
+//# $ ctxc exe --exe threaded . -o threaded.exe
+//# exit: 0
+//# $ ctxc exe --exe dlls . -o dlls.exe
+//# exit: 0
+//# $ ./dlls.exe threaded.exe
+//# stdout has:
+//| kernel32.dll
+//# stdout lacks:
+//| lib
+//# $ ./threaded.exe
+//# env: PATH=
+//# stdout:
+//| 5050

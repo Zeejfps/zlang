@@ -1,0 +1,7 @@
+use build::Build
+
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "t", root = "src" }
+    build::embed_file{ &b, exe, name = "BYTES", path = "data/bytes.bin" }
+    build::embed_file{ &b, exe, name = "NOTHING", path = "data/empty.bin" }
+}

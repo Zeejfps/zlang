@@ -1,0 +1,51 @@
+// build::embed_file: a file's bytes as a const of the executable's, whatever they are, read again
+// at every build. The program sums them, prints those that are text, and tells an empty file's.
+//# write data/bytes.bin escaped:
+//| "\\x41\n\r\t\x00a\xff\xfe0\x7f{}\x80\
+//# write data/empty.bin escaped:
+//| \
+//# $ ctxc run .
+//# stdout:
+//| 17 bytes, the sum 1536: "\x41
+//| 0 bytes
+//# file {work:.}/gen/t/BYTES.ctx:
+//| const BYTES: []u8 = "\x22\x5cx41\x0a\x0d\x09\x00a\xff\xfe0\x7f{}\x80"
+
+// Its executable needs no file beside it, from the harness's build too.
+//# project
+//# remove data
+//# $ {t}
+//# stdout:
+//| 17 bytes, the sum 1536: "\x41
+//| 0 bytes
+
+// Another file under the same name is built again.
+//# make dir data
+//# write data/bytes.bin escaped:
+//| "abcd"
+//# write data/empty.bin escaped:
+//| \
+//# $ ctxc run .
+//# stdout:
+//| 7 bytes, the sum 472: "abcd
+//| 0 bytes
+
+// A file that isn't there fails the build, and `check` too.
+//# remove data/bytes.bin
+//# $ ctxc check .
+//# exit: 1
+//# stderr:
+//| data/bytes.bin: cannot read
+
+// A name that can't be a const's: the build program panics.
+//# write build.ctx:
+//| use build::Build
+//|
+//| fn build { mut b: Build } {
+//|     let exe = build::exe{ &b, name = "t", root = "src" }
+//|     build::embed_file{ &b, exe, name = "4th", path = "build.ctx" }
+//| }
+//# $ ctxc check .
+//# exit: 134
+//# stderr has:
+//| build: a const's name can hold only ASCII letters, digits and _, and not start with a digit
