@@ -108,7 +108,7 @@ namespace git {
             if bytes.len == 0 { continue }
             let tab = find_byte{ text = bytes, byte = '\t' } ifnull bytes.len
             let name = Span{ at = line.at, len = tab }
-            let index = try add_remote{ &refs, name }
+            let index = try place_remote{ &refs, name }
             // The word in brackets is the last ` (` but for a partial clone's ` [filter]`.
             let fetch = find_last_text{ text = bytes, part = " (fetch)" }
             let push = find_last_text{ text = bytes, part = " (push)" }
@@ -136,7 +136,7 @@ namespace git {
     }
 
     // The place of the remote `name`, added if it isn't there.
-    fn add_remote { mut refs: Refs, name: Span } -> !usize {
+    fn place_remote { mut refs: Refs, name: Span } -> !usize {
         for r at i in list::items{ list = refs.remotes } {
             if view{ text = refs.text, span = r.name } == view{ text = refs.text, span = name } { return i }
         }
@@ -181,7 +181,7 @@ namespace git {
             } else if starts_with{ text = name, prefix = remotes } {
                 let full = skip{ span = f[1], count = remotes.len }
                 let parts = part_name{ refs, full } ifnull { continue }
-                let remote = try add_remote{ &refs, name = parts.remote }
+                let remote = try place_remote{ &refs, name = parts.remote }
                 if f[9].len > 0 {
                     // origin/HEAD: not a branch, it says which is the remote's main one.
                     if starts_with{ text = cut{ text, span = f[9] }, prefix = remotes } {
@@ -214,7 +214,7 @@ namespace git {
         let full = skip{ span = upstream, count = remotes.len }
         if track.gone { return Tracking::gone{ name = full } }
         let parts = part_name{ refs, full } ifnull { return Tracking::none }
-        let remote = try add_remote{ &refs, name = parts.remote }
+        let remote = try place_remote{ &refs, name = parts.remote }
         return Tracking::remote{ remote = @as(u32, remote), branch = parts.branch, ahead = track.ahead, behind = track.behind }
     }
 

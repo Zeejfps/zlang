@@ -1,0 +1,98 @@
+// Tags.
+//
+//   create_tag    annotated when it has a message, and pushed to the remotes given
+//   delete_tag    here, and on the remotes given
+//   push_tag      to the remotes given
+//
+// Each remote has an end of its own (Ended, ends.ctx).
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // How the push to each remote ended, or the delete from it, in the order they were given.
+    struct RemoteEnds { text: Text, all: list::List(Ended, heap::Heap) }
+
+    fn make_remote_ends { heap: *mut heap::Heap } -> RemoteEnds {
+        return RemoteEnds{ text = make_text{ heap }, all = list::new(Ended){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_remote_ends { mut ends: RemoteEnds } {
+        list::free{ list = &ends.text }
+        list::free{ list = &ends.all }
+    }
+
+    // Empties `ends` and checks what the remotes are named, before anything is done.
+    fn clear_ends { mut ends: RemoteEnds, remotes: [][]u8 } -> ! {
+        list::clear{ list = &ends.text }
+        list::clear{ list = &ends.all }
+        for name in remotes { try check_remote_name{ name } }
+        for _ in remotes { try list::push{ list = &ends.all, item = make_ended{} } }
+    }
+
+    // Makes the tag `name` on the commit `oid`: annotated with `message`, or plain when that is
+    // empty. False if there is one already. Then it is pushed to each of `remotes`.
+    fn create_tag { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, oid: Oid, message: []u8, remotes: [][]u8, mut ends: RemoteEnds, tell: &fn{ progress: Progress } } -> !bool {
+        try check_branch_name{ name }
+        try clear_ends{ &ends, remotes }
+        let mut hex: [HEX_MOST]u8
+        let at = format_oid{ oid, into = hex[..] }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let plain = trim{ text = message }.len == 0
+        // A user whose tags are all signed would be asked for a plain one's message.
+        let code = if plain {
+            try act{ &proc, &fs, &said, dir, call = Call{ args = ["tag", "--no-sign", "--", name, at], .. }, &out }
+        } else {
+            try act{ &proc, &fs, &said, dir, call = Call{ args = ["tag", "--annotate", "--cleanup=whitespace", "--file=-", "--", name, at], stdin = message, .. }, &out }
+        }
+        if code != 0 {
+            if says{ said, parts = ["already exists"] } { return false }
+            return git_failed{ step = "create the tag" }
+        }
+        try push_tag{ &proc, &fs, &said, dir, name, remotes, &ends, tell }
+        return true
+    }
+
+    // Pushes the tag `name` to each of `remotes`: one that has another by that name keeps it
+    // (`exists`).
+    fn push_tag { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, remotes: [][]u8, mut ends: RemoteEnds, tell: &fn{ progress: Progress } } -> ! {
+        try check_branch_name{ name }
+        try clear_ends{ &ends, remotes }
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        let ref = try write_ref{ prefix = "refs/tags/", name, into = &full }
+        let mut spec = make_text{ heap = said.heap }
+        defer list::free{ list = &spec }
+        try push_fmt{ into = &spec, text = @fmt("{}:{}", ref, ref) }
+        for remote at i in remotes {
+            let mut out = make_text{ heap = said.heap }
+            defer list::free{ list = &out }
+            let code = push_refs{ &proc, &fs, &said, dir, remote, options = [], refspecs = [list::items{ list = spec }], &out, tell } iferr err{ error } {
+                list::at{ list = ends.all, i }.* = try end_error{ said, error, text = &ends.text }
+                continue
+            }
+            let end = find_push_end{ out = list::items{ list = out }, ref } ifnull (if code == 0 { RefEnd::done } else { RefEnd::failed })
+            list::at{ list = ends.all, i }.* = try keep_end{ said, end, text = &ends.text }
+        }
+    }
+
+    // Deletes the tag `name` here, then on each of `remotes`. False if there was none here; the
+    // remotes' go all the same.
+    fn delete_tag { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, remotes: [][]u8, mut ends: RemoteEnds, tell: &fn{ progress: Progress } } -> !bool {
+        try check_branch_name{ name }
+        try clear_ends{ &ends, remotes }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let here = try act{ &proc, &fs, &said, dir, call = Call{ args = ["tag", "--delete", "--", name], .. }, &out } == 0
+        if not here and not says{ said, parts = ["not found"] } { return git_failed{ step = "delete the tag" } }
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        let ref = try write_ref{ prefix = "refs/tags/", name, into = &full }
+        for remote at i in remotes {
+            let mut end: [1]Ended = [make_ended{}]
+            try delete_refs{ &proc, &fs, &said, dir, remote, doomed = [Doomed{ ref, expected = null }], ends = end[..], text = &ends.text, tell }
+            list::at{ list = ends.all, i }.* = end[0]
+        }
+        return here
+    }
+}

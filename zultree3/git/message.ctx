@@ -1,0 +1,83 @@
+// Committing.
+//
+//   commit        what is staged, or HEAD's commit made again with it (amend)
+//   read_amend    what an amended commit would hold, as its files, and its message now
+//
+// The message of a merge that is to be committed is read_merge_message's; the commit then ends it.
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // `empty`: a commit that changes nothing is made too. `skip_hooks`: pre-commit and commit-msg
+    // aren't asked.
+    struct CommitOptions { amend: bool = false, empty: bool = false, skip_hooks: bool = false }
+
+    // `nothing_staged`; `no_message`, of blanks alone; `conflicts`: files are still in conflict;
+    // `no_identity`: git knows no name or no email to commit as.
+    union Committed { done{ oid: Oid }, nothing_staged, no_message, conflicts, no_identity }
+
+    // Commits what is staged with `message`, whose lines are kept as they are, those that start
+    // with `#` too. The commit's hooks run, and what they write is in the Said's words, when the
+    // commit is made as well; one that refuses it is git_failed.
+    fn commit { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, message: []u8, options: CommitOptions } -> !Committed {
+        if trim{ text = message }.len == 0 { return Committed::no_message }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["commit", "--file=-", "--cleanup=whitespace"] }
+        if options.amend { try list::push{ list = &args, item = "--amend" } }
+        if options.empty { try list::push{ list = &args, item = "--allow-empty" } }
+        if options.skip_hooks { try list::push{ list = &args, item = "--no-verify" } }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, stdin = message, literal = false, .. }, &out }
+        if code == 0 {
+            let oid = try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } ifnull { return bad_output{ step = "commit" } }
+            return Committed::done{ oid }
+        }
+        if says{ said, parts = ["you have unmerged files"] } { return Committed::conflicts }
+        if says{ said, parts = ["Please tell me who you are", "empty ident name", "unable to auto-detect email address", "no name was given", "no email was given"] } { return Committed::no_identity }
+        // Of git's own words, on its output: a hook writes to the other.
+        for line in ["nothing to commit", "nothing added to commit", "no changes added to commit", "You asked to amend the most recent commit, but doing so would make\nit empty"] {
+            if find_text{ text = list::items{ list = out }, part = line } != null { return Committed::nothing_staged }
+        }
+        if says{ said, parts = ["but doing so would make\nit empty"] } { return Committed::nothing_staged }
+        return git_failed{ step = "commit" }
+    }
+
+    // `files` are what differs between HEAD's parent and the index, `message` HEAD's own.
+    struct Amend { text: Text, message: Span, files: list::List(File, heap::Heap) }
+
+    fn make_amend { heap: *mut heap::Heap } -> Amend {
+        return Amend{ text = make_text{ heap }, message = Span{ at = 0, len = 0 }, files = list::new(File){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_amend { mut amend: Amend } {
+        list::free{ list = &amend.text }
+        list::free{ list = &amend.files }
+    }
+
+    // What committing with `amend` would show as staged, into `amend` (emptied first), with its
+    // lines counted; false on a branch that has no commit to amend.
+    fn read_amend { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut amend: Amend } -> !bool {
+        list::clear{ list = &amend.text }
+        list::clear{ list = &amend.files }
+        amend.message = Span{ at = 0, len = 0 }
+        if try find_commit{ &proc, &fs, &said, dir, name = "HEAD" } == null { return false }
+        let mut base = make_text{ heap = said.heap }
+        defer list::free{ list = &base }
+        let parent = try write_base{ &proc, &fs, said, dir, into = &base }
+        try run{ &proc, &fs, &said, dir, doing = "read the last commit", call = Call{ args = ["log", "-1", "-z", "--format=%B", "HEAD", "--"], .. }, out = &amend.text }
+        let end = amend.text.len
+        amend.message = Span{ at = 0, len = trim_end{ text = trim_nuls{ text = list::items{ list = amend.text } } }.len }
+        try run{ &proc, &fs, &said, dir, doing = "read what is staged", call = Call{ args = ["diff", "--cached", "--raw", "--numstat", "-z", "-M", "--abbrev=64", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", parent, "--"], .. }, out = &amend.text }
+        let mut fields = Fields{ text = list::items{ list = amend.text }, at = end }
+        try read_files{ &fields, files = &amend.files }
+        return true
+    }
+
+    fn trim_nuls { text: []u8 } -> []u8 from text {
+        let mut n = text.len
+        while n > 0 and text[n - 1] == 0 { n = n - 1 }
+        return text[..n]
+    }
+}

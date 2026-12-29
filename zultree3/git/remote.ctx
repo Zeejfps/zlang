@@ -1,0 +1,204 @@
+// Remotes, and what goes to them and comes from them.
+//
+//   add_remote, edit_remote, remove_remote
+//   fetch           one remote or all
+//   pull            what the branch's upstream has, by a strategy when both sides have commits
+//   push            the branch to its upstream, by force only with a lease
+//   publish         the branch to a remote for the first time
+//
+// Each that talks to a remote tells its progress, and fails with needs_sign_in when it isn't let
+// in.
+
+use std::{Fs, Proc, list}
+
+namespace git {
+    // Refuses a URL git would take for an option, or that is none at all.
+    fn check_url { url: []u8 } -> ! {
+        if url.len == 0 or url[0] == '-' { return bad_name }
+        for c in url { if c < ' ' or c == 127 { return bad_name } }
+    }
+
+    // Adds the remote `name`: false if there is one already. Nothing is fetched.
+    fn add_remote { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, url: []u8 } -> !bool {
+        try check_remote_name{ name }
+        try check_url{ url }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["remote", "add", "--", name, url], .. }, &out } == 0 { return true }
+        if says{ said, parts = ["already exists"] } { return false }
+        return git_failed{ step = "add the remote" }
+    }
+
+    // Gives the remote `name` another name, its fetched branches with it, and another URL; one that
+    // is as it was is left. False, and nothing is changed, if there is one named `new` already.
+    fn edit_remote { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, new: []u8, url: []u8 } -> !bool {
+        try check_remote_name{ name }
+        try check_remote_name{ name = new }
+        try check_url{ url }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if name != new and try act{ &proc, &fs, &said, dir, call = Call{ args = ["remote", "rename", "--", name, new], .. }, &out } != 0 {
+            if says{ said, parts = ["already exists"] } { return false }
+            return git_failed{ step = "rename the remote" }
+        }
+        try act_well{ &proc, &fs, &said, dir, doing = "set the remote's URL", call = Call{ args = ["remote", "set-url", "--", new, url], .. } }
+        return true
+    }
+
+    // Removes the remote `name`, with what was fetched from it: branches that follow one of its
+    // branches follow none then.
+    fn remove_remote { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> ! {
+        try check_remote_name{ name }
+        try act_well{ &proc, &fs, &said, dir, doing = "remove the remote", call = Call{ args = ["remote", "remove", "--", name], .. } }
+    }
+
+    // ---- fetch
+
+    // `remote`: which, empty for all. `prune`: branches gone from it are forgotten here. `submodules`:
+    // the commits the new ones record are fetched in each submodule that is checked out.
+    struct FetchOptions { remote: []u8 = "", prune: bool = true, submodules: bool = true }
+
+    fn fetch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, options: FetchOptions, tell: &fn{ progress: Progress } } -> ! {
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["fetch", "--progress", if options.prune { "--prune" } else { "--no-prune" }, if options.submodules { "--recurse-submodules" } else { "--no-recurse-submodules" }] }
+        if options.remote.len == 0 {
+            try list::push{ list = &args, item = "--all" }
+        } else {
+            try check_remote_name{ name = options.remote }
+            try add_args{ &args, more = ["--", options.remote] }
+        }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act_online{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell } != 0 { return git_failed{ step = "fetch" } }
+    }
+
+    // ---- pull
+
+    // What to do when both the branch and its upstream have commits: `ask` is as the user's git is
+    // set, and `diverged` when it isn't.
+    enum Strategy: u8 { ask, merge, rebase, forward_only }
+
+    // `merged`: it was fetched, and ended so. `diverged`: fetched, and nothing more, as both sides
+    // have commits and a strategy is needed. `gone`: the branch's upstream isn't on the remote any
+    // more.
+    union Pulled { merged{ how: Merged }, diverged, no_upstream, gone, detached }
+
+    // Fetches the upstream of the branch HEAD is on and brings its commits in, submodules' too; those
+    // are put back on a branch where one is at the commit they come to. `autostash`: the user's
+    // changes are put aside for it.
+    fn pull { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, strategy: Strategy, autostash: bool, tell: &fn{ progress: Progress } } -> !Pulled {
+        let before = try ask_standing{ &proc, &fs, said, dir }
+        if before.busy or before.conflicts > 0 { return Pulled::merged{ how = Merged::busy } }
+        let head = try ask_commit{ &proc, &fs, said, dir, name = "HEAD" }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        // `git submodule` is a script, and takes seconds on Windows to find that there are none.
+        let modules = try has_note{ &fs, heap = said.heap, git_dir = dir, name = ".gitmodules" }
+        try add_args{ &args, more = ["pull", "--progress", if modules { "--recurse-submodules" } else { "--no-recurse-submodules" }] }
+        if autostash { try list::push{ list = &args, item = "--autostash" } }
+        match strategy {
+            ask => {}
+            merge => { try add_args{ &args, more = ["--no-rebase", "--ff"] } }
+            rebase => { try list::push{ list = &args, item = "--rebase" } }
+            forward_only => { try list::push{ list = &args, item = "--ff-only" } }
+        }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = try act_online{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell }
+        if code == 0 {
+            try attach_submodules{ &proc, &fs, said, dir }
+            let how = try end_merge{ &proc, &fs, said, dir, doing = "pull", code, out = list::items{ list = out } }
+            // A rebase that finds nothing to replay says so though the branch has moved up.
+            if (how is done or how is up_to_date) { return Pulled::merged{ how = if try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } == head { Merged::up_to_date } else { Merged::done } } }
+            return Pulled::merged{ how }
+        }
+        if says{ said, parts = ["You are not currently on a branch"] } { return Pulled::detached }
+        if says{ said, parts = ["There is no tracking information", "No remote for the current branch", "you asked to pull from the remote"] } { return Pulled::no_upstream }
+        if says{ said, parts = ["but no such ref was fetched"] } { return Pulled::gone }
+        if says{ said, parts = ["Need to specify how to reconcile divergent branches", "Not possible to fast-forward"] } { return Pulled::diverged }
+        return Pulled::merged{ how = try end_merge{ &proc, &fs, said, dir, doing = "pull", code, out = list::items{ list = out } } }
+    }
+
+    // ---- push
+
+    // `lease`: the remote's branch is overwritten, but only while it is at `expected`, the commit the
+    // user saw there: a fetch in the background since doesn't make it another.
+    union Force { no, lease{ expected: Oid } }
+
+    // `moved`: the remote's branch has commits this one hasn't, or isn't at the lease's commit: pull
+    // first. `refused`: the remote's rules or its hooks say no, in the words. `no_upstream`: the
+    // branch follows no remote's: publish it.
+    union Pushed { done, up_to_date, moved, refused, no_upstream }
+
+    // Pushes the branch `name` to the branch it follows, or where the user's git is set to push it
+    // to another remote, to that one.
+    fn push { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, force: Force, tell: &fn{ progress: Progress } } -> !Pushed {
+        try check_branch_name{ name }
+        let mut local = make_text{ heap = said.heap }
+        defer list::free{ list = &local }
+        let ref = try write_ref{ prefix = "refs/heads/", name, into = &local }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["for-each-ref", "--count=1", "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)%00%(push:remoteref)%00", ref], .. }, &out } != 0 { return git_failed{ step = "look for the branch's upstream" } }
+        let mut fields = Fields{ text = trim_end{ text = list::items{ list = out } }, .. }
+        let text = fields.text
+        let from = next_field{ &fields } ifnull { return git_failed{ step = "look for the branch" } }
+        let from_ref = next_field{ &fields } ifnull { return bad_output{ step = "look for the branch's upstream" } }
+        let to = next_field{ &fields } ifnull { return bad_output{ step = "look for the branch's upstream" } }
+        let to_ref = next_field{ &fields } ifnull { return bad_output{ step = "look for the branch's upstream" } }
+        let mut remote = cut{ text, span = from }
+        let mut target = cut{ text, span = from_ref }
+        // `.` is this repository: the branch follows another of its own.
+        if remote.len == 0 or remote == "." or target.len == 0 { return Pushed::no_upstream }
+        if to.len > 0 and cut{ text, span = to } != remote {
+            remote = cut{ text, span = to }
+            target = if to_ref.len > 0 { cut{ text, span = to_ref } } else { ref }
+        }
+        return try push_branch{ &proc, &fs, &said, dir, ref, remote, target, force, follow = false, tell }
+    }
+
+    // Pushes the branch `name` to `remote` as its branch `branch`, which `name` then follows if
+    // `follow`. There may be one already: then as a push without force.
+    fn publish { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, remote: []u8, branch: []u8, follow: bool, tell: &fn{ progress: Progress } } -> !Pushed {
+        try check_branch_name{ name }
+        try check_remote_name{ name = remote }
+        try check_branch_name{ name = branch }
+        let mut local = make_text{ heap = said.heap }
+        defer list::free{ list = &local }
+        let mut far = make_text{ heap = said.heap }
+        defer list::free{ list = &far }
+        let ref = try write_ref{ prefix = "refs/heads/", name, into = &local }
+        let target = try write_ref{ prefix = "refs/heads/", name = branch, into = &far }
+        return try push_branch{ &proc, &fs, &said, dir, ref, remote, target, force = Force::no, follow, tell }
+    }
+
+    // Pushes the ref `ref` to `target`, a whole ref of `remote`'s.
+    fn push_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, ref: []u8, remote: []u8, target: []u8, force: Force, follow: bool, tell: &fn{ progress: Progress } } -> !Pushed {
+        let mut spec = make_text{ heap = said.heap }
+        defer list::free{ list = &spec }
+        try push_fmt{ into = &spec, text = @fmt("{}:{}", ref, target) }
+        let mut lease = make_text{ heap = said.heap }
+        defer list::free{ list = &lease }
+        let mut options = make_args{ heap = said.heap }
+        defer list::free{ list = &options }
+        if follow { try list::push{ list = &options, item = "--set-upstream" } }
+        if force is lease{ expected } {
+            let mut hex: [HEX_MOST]u8
+            try push_fmt{ into = &lease, text = @fmt("--force-with-lease={}:{}", target, format_oid{ oid = expected, into = hex[..] }) }
+            try list::push{ list = &options, item = list::items{ list = lease } }
+        }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = try push_refs{ &proc, &fs, &said, dir, remote, options = list::items{ list = options }, refspecs = [list::items{ list = spec }], &out, tell }
+        let end = find_push_end{ out = list::items{ list = out }, ref = target }
+        if end == null {
+            if code == 0 { return Pushed::done }
+            return git_failed{ step = "push" }
+        }
+        if end is moved { return Pushed::moved }
+        // Something else that was to go with it (a tag, a submodule's branch) didn't.
+        if end is refused or end is exists or code != 0 { return Pushed::refused }
+        return if end is up_to_date { Pushed::up_to_date } else { Pushed::done }
+    }
+}

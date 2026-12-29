@@ -1,0 +1,245 @@
+// Bringing commits together: merging, rebasing, picking and reverting, moving the branch, and what
+// a merge would do.
+//
+//   merge, rebase, cherry_pick, revert   each to its end, or to where it stops for the user
+//   preview_merge, preview_rebase        what would happen, changing nothing
+//   reset                                the branch to another commit
+//
+// One that stops leaves an operation in progress: read_operation says what, sequence.ctx goes on
+// with it or gives it up.
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // How one of these ended, and a pull, a stash or a submodule's update.
+    //
+    //   done
+    //   up_to_date          there was nothing to do
+    //   conflicts           stopped, with files in conflict. Of a merge, a rebase, a pick or a revert
+    //                       that is an operation in progress; a squash and a stash leave the files alone
+    //   stopped             in progress with no file in conflict: asked for (no_commit), or a hook
+    //                       refused the commit, or a commit has nothing left to bring; the words say
+    //   stash_conflicts     done, but the changes put aside for it (autostash) are in conflict with
+    //                       it: they are in the files, and still a stash too
+    //   would_overwrite     nothing done: files with the user's changes are in the way
+    //   not_fast_forward    nothing done: only that was asked for, and both sides have commits
+    //   needs_parent        nothing done: the commit is a merge, and which parent it is against
+    //                       wasn't said
+    //   busy                nothing done: another operation is in progress, or files are in conflict
+    //   nothing             nothing done: no operation is in progress (sequence.ctx)
+    union Merged { done, up_to_date, conflicts, stopped, stash_conflicts, would_overwrite, not_fast_forward, needs_parent, busy, nothing }
+
+    // What the working tree at `dir` is in the middle of, asked on the way of an action; free it
+    // with free_operation.
+    fn ask_operation { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8 } -> !Operation {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return git_failed{ step = "look for the repository" } }
+        return try read_operation{ &proc, &fs, said = &aside, dir, git_dir = view{ text = link, span = own } }
+    }
+
+    // How an operation stands: whether one is in progress (a bisect stands in the way of none), and
+    // the files in conflict.
+    struct Standing { busy: bool, conflicts: u32 }
+
+    fn ask_standing { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8 } -> !Standing {
+        let mut operation = try ask_operation{ &proc, &fs, said, dir }
+        defer free_operation{ &operation }
+        return Standing{ busy = not (operation.doing is nothing or operation.doing is bisect), conflicts = operation.conflicts }
+    }
+
+    // Runs a git that may stop on the way: how it ended.
+    fn act_merge { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, doing: strlit, call: Call } -> !Merged {
+        let before = try ask_standing{ &proc, &fs, said, dir }
+        if before.busy or before.conflicts > 0 { return Merged::busy }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = try act{ &proc, &fs, &said, dir, call, &out }
+        return try end_merge{ &proc, &fs, said, dir, doing, code, out = list::items{ list = out } }
+    }
+
+    // What an ended git, which there was nothing in the way of, has come to.
+    fn end_merge { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, doing: strlit, code: i32, out: []u8 } -> !Merged {
+        if code == 0 {
+            // git says so and ends well; the changes are in the stash too.
+            if says{ said, parts = ["resulted in conflicts"] } or find_text{ text = out, part = "resulted in conflicts" } != null { return Merged::stash_conflicts }
+            if says{ said, parts = ["up to date"] } or is_up_to_date{ out } { return Merged::up_to_date }
+            return Merged::done
+        }
+        let now = try ask_standing{ &proc, &fs, said, dir }
+        if now.conflicts > 0 { return Merged::conflicts }
+        if now.busy { return Merged::stopped }
+        if says_overwrite{ said } { return Merged::would_overwrite }
+        if says{ said, parts = ["Not possible to fast-forward"] } { return Merged::not_fast_forward }
+        if says{ said, parts = ["is a merge but no -m option was given"] } { return Merged::needs_parent }
+        return git_failed{ step = doing }
+    }
+
+    // `Already up to date.`, of a merge, or `Current branch NAME is up to date.`, of a rebase.
+    fn is_up_to_date { out: []u8 } -> bool {
+        let mut at: usize = 0
+        while at < out.len {
+            let line = trim_end{ text = cut{ text = out, span = next_line{ text = out, &at } } }
+            if starts_with{ text = line, prefix = "Already up to date" } or ends_with{ text = line, suffix = " is up to date." } { return true }
+        }
+        return false
+    }
+
+    // Whether a merge that could just move the branch up does (`allow`), never does, or is all it
+    // may do.
+    enum Forward: u8 { allow, never, only }
+
+    // `squash`: the changes are staged as one, for a commit of its own. `commit` false: it stops
+    // before its commit. `autostash`: the user's changes are put aside for it.
+    struct MergeOptions { forward: Forward = Forward::allow, squash: bool = false, commit: bool = true, autostash: bool = false }
+
+    // Merges `name` (a branch, `origin/main`, a tag, a hash), which its message names, into HEAD.
+    fn merge { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, options: MergeOptions } -> !Merged {
+        try check_rev{ rev = name }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["merge", if options.autostash { "--autostash" } else { "--no-autostash" }] }
+        // A squash makes no commit and moves no branch, and git takes no word on either with it.
+        if options.squash {
+            try list::push{ list = &args, item = "--squash" }
+            if options.forward == Forward::only { try list::push{ list = &args, item = "--ff-only" } }
+        } else {
+            try add_args{ &args, more = ["--no-squash", if options.commit { "--commit" } else { "--no-commit" }, match options.forward { allow => "--ff", never => "--no-ff", only => "--ff-only" }] }
+        }
+        try add_args{ &args, more = ["--", name] }
+        let merged = try act_merge{ &proc, &fs, &said, dir, doing = "merge", call = Call{ args = list::items{ list = args }, literal = false, .. } }
+        if merged is done and not options.commit and not options.squash and (try ask_standing{ &proc, &fs, said, dir }).busy { return Merged::stopped }
+        return merged
+    }
+
+    // Puts HEAD's own commits after `onto` (as merge's `name`), one by one. `autostash`: the user's
+    // changes are put aside for it.
+    fn rebase { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, onto: []u8, autostash: bool } -> !Merged {
+        try check_rev{ rev = onto }
+        return try act_merge{ &proc, &fs, &said, dir, doing = "rebase", call = Call{ args = ["rebase", if autostash { "--autostash" } else { "--no-autostash" }, onto], literal = false, .. } }
+    }
+
+    // Makes the commits `oids` again on HEAD, in that order. For merges, `parent` is the one of
+    // theirs, from 1, that they are a change to; 0 for commits that aren't merges.
+    fn cherry_pick { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oids: []Oid, parent: u32 } -> !Merged {
+        return try replay{ &proc, &fs, &said, dir, args = ["cherry-pick"], oids, parent, doing = "cherry-pick" }
+    }
+
+    // Undoes the commits `oids`, in that order, each with a commit of its own; `parent` is as
+    // cherry_pick's.
+    fn revert { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oids: []Oid, parent: u32 } -> !Merged {
+        return try replay{ &proc, &fs, &said, dir, args = ["revert", "--no-edit"], oids, parent, doing = "revert" }
+    }
+
+    fn replay { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, oids: []Oid, parent: u32, doing: strlit } -> !Merged {
+        if oids.len == 0 { return Merged::up_to_date }
+        let mut own = make_args{ heap = said.heap }
+        defer list::free{ list = &own }
+        try add_args{ args = &own, more = args }
+        let mut against = make_text{ heap = said.heap }
+        defer list::free{ list = &against }
+        if parent > 0 {
+            try push_fmt{ into = &against, text = @fmt("--mainline={}", parent) }
+            try list::push{ list = &own, item = list::items{ list = against } }
+        }
+        // One command, so that its --abort goes back to before the first; past a command line's
+        // length, read from its input.
+        let mut names = make_text{ heap = said.heap }
+        defer list::free{ list = &names }
+        for oid in oids {
+            let mut hex: [HEX_MOST]u8
+            try push_fmt{ into = &names, text = @fmt("{}\n", format_oid{ oid, into = hex[..] }) }
+        }
+        try list::push{ list = &own, item = "--stdin" }
+        return try act_merge{ &proc, &fs, &said, dir, doing, call = Call{ args = list::items{ list = own }, stdin = list::items{ list = names }, literal = false, .. } }
+    }
+
+    // ---- previews
+
+    // What bringing two histories together would come to. `clean`: both have commits, and git can
+    // put them together. `conflicts`: in Preview.files. `unrelated`: they have no commit in common,
+    // and git refuses. `unknown`: this git can't say (before 2.38).
+    enum Outlook: u8 { up_to_date, fast_forward, clean, conflicts, unrelated, unknown }
+
+    struct Preview { text: Text, outlook: Outlook, files: list::List(Span, heap::Heap) }
+
+    fn make_preview { heap: *mut heap::Heap } -> Preview {
+        return Preview{ text = make_text{ heap }, outlook = Outlook::unknown, files = list::new(Span){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_preview { mut preview: Preview } {
+        list::free{ list = &preview.text }
+        list::free{ list = &preview.files }
+    }
+
+    // What merging `name` into HEAD would do, into `preview` (emptied first). The user's own changes
+    // aren't looked at.
+    fn preview_merge { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, mut preview: Preview } -> ! {
+        try look_ahead{ &proc, &fs, &said, dir, ours = "HEAD", theirs = name, base_is_done = false, &preview }
+    }
+
+    // What rebasing HEAD onto `onto` would do, into `preview` (emptied first): `up_to_date` when
+    // HEAD is past it already, `fast_forward` when HEAD has no commit of its own. Conflicts are those
+    // of all the commits taken as one: replaying them one by one may meet others, or none.
+    fn preview_rebase { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, onto: []u8, mut preview: Preview } -> ! {
+        try look_ahead{ &proc, &fs, &said, dir, ours = onto, theirs = "HEAD", base_is_done = true, &preview }
+    }
+
+    // `base_is_done`: it is for a rebase, for which it is `ours` in the history of `theirs` that
+    // leaves nothing to do.
+    fn look_ahead { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, ours: []u8, theirs: []u8, base_is_done: bool, mut preview: Preview } -> ! {
+        list::clear{ list = &preview.text }
+        list::clear{ list = &preview.files }
+        try check_rev{ rev = ours }
+        try check_rev{ rev = theirs }
+        let a = try find_commit{ &proc, &fs, &said, dir, name = ours } ifnull { return bad_name }
+        let b = try find_commit{ &proc, &fs, &said, dir, name = theirs } ifnull { return bad_name }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let mut ha: [HEX_MOST]u8
+        let mut hb: [HEX_MOST]u8
+        let our = format_oid{ oid = a, into = ha[..] }
+        let their = format_oid{ oid = b, into = hb[..] }
+        let found = try run_git{ &proc, &fs, &said, dir, call = Call{ args = ["merge-base", our, their], .. }, &out, most = NO_MOST }
+        if found.code == 1 {
+            preview.outlook = Outlook::unrelated
+            return
+        }
+        if found.code != 0 { return git_failed{ step = "compare the commits" } }
+        let base = read_oid{ text = get_first_line{ text = list::items{ list = out } } }
+        if base == a or base == b {
+            let theirs_is_old = base == b
+            preview.outlook = if theirs_is_old != base_is_done or a == b { Outlook::up_to_date } else { Outlook::fast_forward }
+            return
+        }
+        // A tree's hash, then each conflicted file's path; the tree is kept nowhere but among git's
+        // loose objects, which it clears by itself.
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", our, their], .. }, out = &preview.text, most = NO_MOST }
+        if end.code != 0 and end.code != 1 {
+            preview.outlook = Outlook::unknown
+            return
+        }
+        preview.outlook = if end.code == 0 { Outlook::clean } else { Outlook::conflicts }
+        let mut fields = Fields{ text = list::items{ list = preview.text }, .. }
+        _ = next_field{ &fields }
+        while true {
+            let path = next_field{ &fields } ifnull { return }
+            if path.len > 0 { try list::push{ list = &preview.files, item = path } }
+        }
+    }
+
+    // ---- reset
+
+    // `soft` moves the branch alone; `mixed` the index too; `hard` the files too, and every change
+    // to a tracked file that isn't committed is lost.
+    enum ResetMode: u8 { soft, mixed, hard }
+
+    // Moves HEAD, and the branch it is on, to the commit `oid`. Commits only it had are then on no
+    // branch.
+    fn reset { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, mode: ResetMode } -> ! {
+        let mut hex: [HEX_MOST]u8
+        try act_well{ &proc, &fs, &said, dir, doing = "reset", call = Call{ args = ["reset", "--quiet", match mode { soft => "--soft", mixed => "--mixed", hard => "--hard" }, format_oid{ oid, into = hex[..] }, "--"], .. } }
+    }
+}

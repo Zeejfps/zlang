@@ -1,0 +1,202 @@
+// Changing a repository's worktrees.
+//
+//   add_worktree      a folder with a branch or a commit checked out
+//   remove_worktree   the folder and what git knows of it
+//   prune_worktrees, lock_worktree, unlock_worktree
+//
+// Paths are in full. `dir` is any worktree of the repository but the one that is removed.
+
+use std::{Fs, Proc, fs, heap, list}
+
+namespace git {
+    // Whether a new worktree's submodules are checked out, and their own.
+    enum WithSubmodules: u8 { no, first, all }
+
+    // `start`: a branch to check out, or with `branch` any commit the new branch of that name begins
+    // at; a commit without `branch` is checked out on none. `force`: also a branch that another
+    // worktree has checked out, and a folder git still has down for one that is gone.
+    struct WorktreeOptions { start: []u8 = "HEAD", branch: []u8 = "", force: bool = false, submodules: WithSubmodules = WithSubmodules::no }
+
+    // `done`: it is there; `warned` when a hook or a submodule failed after that, and the words say
+    // which. `not_empty`: there is something at the path. `branch_exists`: there is a branch of the
+    // new one's name. `in_worktree`: the branch is checked out at `path`.
+    union WorktreeAdded { done{ warned: bool }, not_empty, branch_exists, in_worktree{ path: Span } }
+
+    fn add_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, options: WorktreeOptions, tell: &fn{ progress: Progress } } -> !WorktreeAdded {
+        try check_full_path{ path }
+        try check_rev{ rev = options.start }
+        let folder = trim_separators{ path }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["worktree", "add", "--no-guess-remote"] }
+        if options.force { try list::push{ list = &args, item = "--force" } }
+        if options.branch.len > 0 {
+            try check_branch_name{ name = options.branch }
+            try add_args{ &args, more = ["--no-track", "-b", options.branch] }
+        }
+        try add_args{ &args, more = ["--", folder, options.start] }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let mut warned = false
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out } != 0 {
+            if let at = find_holder{ said } { return WorktreeAdded::in_worktree{ path = at } }
+            if says{ said, parts = ["a branch named '"] } { return WorktreeAdded::branch_exists }
+            if says{ said, parts = ["' already exists"] } { return WorktreeAdded::not_empty }
+            // It ends as the post-checkout hook does, though the worktree is there.
+            if says{ said, parts = ["fatal: "] } or try find_registered{ &proc, &fs, said, dir, path = folder } == null { return git_failed{ step = "add the worktree" } }
+            warned = true
+        }
+        if options.submodules == WithSubmodules::no { return WorktreeAdded::done{ warned } }
+        let mut words = make_text{ heap = said.heap }
+        defer list::free{ list = &words }
+        _ = try add_text{ text = &words, bytes = get_message{ said } }
+        let done = update_submodules{ &proc, &fs, &said, dir = folder, paths = [], options = UpdateOptions{ recursive = options.submodules == WithSubmodules::all, .. }, tell }
+        let failed = match done {
+            ok{ value } => { not (value is done or value is up_to_date) }
+            err{ error } => {
+                if not (error is git_failed | needs_sign_in | locked) { return error }
+                true
+            }
+        }
+        if failed { return WorktreeAdded::done{ warned = true } }
+        if warned { try say{ &said, words = list::items{ list = words } } }
+        return WorktreeAdded::done{ warned }
+    }
+
+    // A worktree as git has it down: whether it is the main one, and locked.
+    struct Registered { main: bool, locked: bool }
+
+    // The worktree at the folder `path`, however that is written; null when git has none there.
+    fn find_registered { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, path: []u8 } -> !?Registered {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut trees = make_worktrees{ heap = said.heap }
+        defer free_worktrees{ worktrees = &trees }
+        try read_worktrees{ &proc, &fs, said = &aside, dir, worktrees = &trees }
+        for tree in list::items{ list = trees.all } {
+            if try is_same_folder{ &proc, &fs, heap = said.heap, a = view{ text = trees.text, span = tree.path }, b = path } { return Registered{ main = tree.main, locked = tree.locked != null } }
+        }
+        return null
+    }
+
+    // `left`: git has forgotten it, but the first thing of its folder that couldn't be deleted is at
+    // `path`, which another program has open most often. The rest change nothing:
+    //
+    //   `not_one`          git has no worktree at that path, or it is the main one
+    //   `locked`           unlock it first
+    //   `changed`          files in it are changed or untracked, and would be lost: `force`
+    //   `has_submodules`   git removes one with submodules only by `force`
+    union WorktreeRemoved { done, left{ path: Span }, not_one, locked, changed, has_submodules }
+
+    // Removes the worktree at `path`; its branch stays.
+    //
+    // On Windows git deletes through a junction, and empties the folder it points to, so every link
+    // in the worktree that git doesn't track goes first, as a link. git also gives up its delete at
+    // the first file it can't, having forgotten the worktree already; what is left is deleted here.
+    fn remove_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, force: bool } -> !WorktreeRemoved {
+        try check_full_path{ path }
+        let heap = said.heap
+        let folder = trim_separators{ path }
+        let found = try find_registered{ &proc, &fs, said, dir, path = folder } ifnull { return WorktreeRemoved::not_one }
+        if found.main { return WorktreeRemoved::not_one }
+        if found.locked { return WorktreeRemoved::locked }
+        let there = fs::get_kind{ &fs, path = folder } is ok{ value == fs::Kind::directory }
+        if there {
+            // Its own .git, or git would answer for a repository around it.
+            let mut link = make_text{ heap }
+            defer list::free{ list = &link }
+            let mut tracked = make_text{ heap }
+            defer list::free{ list = &tracked }
+            if try read_git_link{ &fs, dir = folder, into = &link } != null {
+                try run{ &proc, &fs, &said, dir = folder, doing = "list the worktree's files", call = Call{ args = ["ls-files", "--stage", "-z"], .. }, out = &tracked }
+                if not force {
+                    let mut out = make_text{ heap }
+                    defer list::free{ list = &out }
+                    try run{ &proc, &fs, &said, dir = folder, doing = "look for changes in the worktree", call = Call{ args = ["status", "--porcelain", "-z", "--ignore-submodules=none"], .. }, &out }
+                    if out.len > 0 { return WorktreeRemoved::changed }
+                    if has_mode{ files = list::items{ list = tracked }, mode = "160000 " } { return WorktreeRemoved::has_submodules }
+                }
+                if is_windows{ &proc } { try drop_links{ &fs, heap, top = folder, dir = folder, tracked = list::items{ list = tracked } } }
+            }
+        }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["worktree", "remove"] }
+        if force { try list::push{ list = &args, item = "--force" } }
+        try add_args{ &args, more = ["--", folder] }
+        let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, .. }, &out }
+        // It fails alike when it refuses and when it couldn't delete everything: whether it still
+        // has the worktree says which. Only what it has just let go of is ever deleted here.
+        if code != 0 and try find_registered{ &proc, &fs, said, dir, path = folder } != null { return git_failed{ step = "remove the worktree" } }
+        let mut left = make_text{ heap }
+        defer list::free{ list = &left }
+        if fs::get_kind{ &fs, path = folder } is err or try delete_tree{ &fs, heap, dir = folder, &left } { return WorktreeRemoved::done }
+        try say{ &said, words = list::items{ list = left } }
+        return WorktreeRemoved::left{ path = Span{ at = 0, len = left.len } }
+    }
+
+    // Whether `git ls-files --stage -z`'s `files` have one of `mode`.
+    fn has_mode { files: []u8, mode: []u8 } -> bool {
+        let mut fields = Fields{ text = files, .. }
+        while true {
+            let field = next_field{ &fields } ifnull { return false }
+            if starts_with{ text = cut{ text = files, span = field }, prefix = mode } { return true }
+        }
+        return false
+    }
+
+    // Deletes, as links, the links in `dir` and under it that aren't `tracked` as links, paths being
+    // from `top`. One git tracks it deletes as a link itself.
+    fn drop_links { mut fs: Fs, heap: *mut heap::Heap, top: []u8, dir: []u8, tracked: []u8 } -> ! {
+        let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            if e.kind != fs::Kind::directory and e.kind != fs::Kind::link { continue }
+            let mut path = make_text{ heap }
+            defer list::free{ list = &path }
+            try join_path{ dir, path = e.name, into = &path }
+            let own = list::items{ list = path }
+            if e.kind == fs::Kind::directory { try drop_links{ &fs, heap, top, dir = own, tracked } } else if not is_tracked_link{ tracked, path = own[top.len + 1..] } { try delete_link{ &fs, path = own } }
+        }
+    }
+
+    fn is_tracked_link { tracked: []u8, path: []u8 } -> bool {
+        let mut fields = Fields{ text = tracked, .. }
+        while true {
+            let field = next_field{ &fields } ifnull { return false }
+            let bytes = cut{ text = tracked, span = field }
+            if not starts_with{ text = bytes, prefix = "120000 " } { continue }
+            let tab = find_byte{ text = bytes, byte = '\t' } ifnull { continue }
+            if bytes[tab + 1..] == path { return true }
+        }
+        return false
+    }
+
+    // Makes git forget the worktrees whose folders are gone, but for locked ones.
+    fn prune_worktrees { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> ! {
+        try act_well{ &proc, &fs, &said, dir, doing = "prune the worktrees", call = Call{ args = ["worktree", "prune"], .. } }
+    }
+
+    // Keeps the worktree at `path` from being pruned or removed, for `reason`, which may be empty.
+    // One that is locked already stays so, with the reason it had.
+    fn lock_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, reason: []u8 } -> ! {
+        try check_full_path{ path }
+        let mut why = make_text{ heap = said.heap }
+        defer list::free{ list = &why }
+        try push_fmt{ into = &why, text = @fmt("--reason={}", reason) }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["worktree", "lock", list::items{ list = why }, "--", trim_separators{ path }], .. }, &out } == 0 or says{ said, parts = ["is already locked"] } { return }
+        return git_failed{ step = "lock the worktree" }
+    }
+
+    fn unlock_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> ! {
+        try check_full_path{ path }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["worktree", "unlock", "--", trim_separators{ path }], .. }, &out } == 0 or says{ said, parts = ["is not locked"] } { return }
+        return git_failed{ step = "unlock the worktree" }
+    }
+}

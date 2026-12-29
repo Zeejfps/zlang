@@ -1,0 +1,140 @@
+// A file with conflict markers, in parts, and put together again. Pure.
+//
+//   split_conflicts   the text between conflicts, and each conflict's sides
+//   join_conflicts    the file from a choice for each conflict; one not chosen keeps its markers
+//
+// The markers are git's, seven signs at a line's start: `<<<<<<<`, `|||||||` before the base (merge
+// style diff3 or zdiff3), `=======` and `>>>>>>>`. Longer ones, as git writes inside a base that
+// was a merge itself, are text. A conflict without all of its markers is text too. Lines keep their
+// ends, `\r\n` as well, so a file joined with nothing chosen is the same bytes.
+
+use std::{heap, list}
+
+namespace git {
+    // A conflict's sides, each whole lines of the text, empty where a side has none. `whole` is all
+    // of it, markers and all; the names are what stands after the markers (`HEAD`, a branch).
+    struct Clash { whole: Span, ours: Span, base: ?Span, theirs: Span, our_name: Span, their_name: Span }
+
+    union FilePart { text{ span: Span }, clash{ clash: Clash } }
+
+    type FileParts = list::List(FilePart, heap::Heap)
+
+    // What a conflict becomes. `open`: it stays one.
+    enum Pick: u8 { open, ours, theirs, ours_then_theirs, theirs_then_ours, base, neither }
+
+    // The signs of a marker.
+    const MARKER: usize = 7
+
+    // `line` (without its end) as a marker of `sign`: what stands after it; null for any other line.
+    fn read_marker { text: []u8, line: Span, sign: u8 } -> ?Span {
+        let bytes = cut{ text, span = line }
+        if bytes.len < MARKER { return null }
+        for c in bytes[..MARKER] { if c != sign { return null } }
+        if bytes.len == MARKER { return skip{ span = line, count = MARKER } }
+        if bytes[MARKER] != ' ' { return null }
+        return skip{ span = line, count = MARKER + 1 }
+    }
+
+    // The parts of `text`, in order, into `parts` (emptied first): how many of them are conflicts.
+    fn split_conflicts { text: []u8, mut parts: FileParts } -> !usize {
+        list::clear{ list = &parts }
+        let mut count: usize = 0
+        let mut plain: usize = 0            // where the text not yet in a part starts
+        let mut at: usize = 0
+        while at < text.len {
+            let start = at
+            let line = get_line{ text, at }
+            at = line.next
+            let our_name = read_marker{ text, line = line.span, sign = '<' } ifnull { continue }
+            let found = read_clash{ text, start, from = at, our_name } ifnull { continue }
+            if start > plain { try list::push{ list = &parts, item = FilePart::text{ span = Span{ at = plain, len = start - plain } } } }
+            try list::push{ list = &parts, item = FilePart::clash{ clash = found } }
+            count = count + 1
+            at = start + found.whole.len
+            plain = at
+        }
+        if text.len > plain { try list::push{ list = &parts, item = FilePart::text{ span = Span{ at = plain, len = text.len - plain } } } }
+        return count
+    }
+
+    // The conflict whose first marker is at `start` and first line at `from`; null when its other
+    // markers aren't there, in order, before another begins.
+    fn read_clash { text: []u8, start: usize, from: usize, our_name: Span } -> ?Clash {
+        let mut at = from
+        let mut ours: ?Span = null
+        let mut base: ?Span = null
+        let mut side = from                 // where the side being read starts
+        while at < text.len {
+            let line = get_line{ text, at }
+            let here = Span{ at = side, len = at - side }
+            if read_marker{ text, line = line.span, sign = '<' } != null { return null }
+            if ours == null and read_marker{ text, line = line.span, sign = '|' } != null {
+                ours = here
+                side = line.next
+                // The base goes on to the middle, whatever is in it.
+                let mut middle = line.next
+                while middle < text.len and not is_middle{ text, line = get_line{ text, at = middle }.span } { middle = get_line{ text, at = middle }.next }
+                if middle >= text.len { return null }
+                base = Span{ at = side, len = middle - side }
+                side = get_line{ text, at = middle }.next
+                at = side
+                continue
+            }
+            if ours == null and is_middle{ text, line = line.span } {
+                ours = here
+                side = line.next
+            } else if let their_name = read_marker{ text, line = line.span, sign = '>' } {
+                let first = ours ifnull { return null }
+                return Clash{ whole = Span{ at = start, len = line.next - start }, ours = first, base, theirs = here, our_name, their_name }
+            }
+            at = line.next
+        }
+        return null
+    }
+
+    fn is_middle { text: []u8, line: Span } -> bool {
+        return read_marker{ text, line, sign = '=' } != null
+    }
+
+    // A line: its bytes without its end, `\n` or `\r\n`, and where the next starts.
+    struct TextLine { span: Span, next: usize }
+
+    fn get_line { text: []u8, at: usize } -> TextLine {
+        let len = find_byte{ text = text[at..], byte = '\n' } ifnull (text.len - at)
+        let next = @min(at + len + 1, text.len)
+        let bare = if len > 0 and text[at + len - 1] == '\r' { len - 1 } else { len }
+        return TextLine{ span = Span{ at, len = bare }, next }
+    }
+
+    // The file `text` was split from, with its i-th conflict become choices[i], added to `into`. A
+    // conflict past the choices stays open; `base` where git wrote none is no lines.
+    fn join_conflicts { text: []u8, parts: []FilePart, choices: []Pick, mut into: Text } -> ! {
+        let mut index: usize = 0
+        for part in parts {
+            match part {
+                text{ span } => { _ = try add_text{ text = &into, bytes = cut{ text, span } } }
+                clash{ clash } => {
+                    let choice = if index < choices.len { choices[index] } else { Pick::open }
+                    index = index + 1
+                    let ours = cut{ text, span = clash.ours }
+                    let theirs = cut{ text, span = clash.theirs }
+                    match choice {
+                        open => { _ = try add_text{ text = &into, bytes = cut{ text, span = clash.whole } } }
+                        ours => { _ = try add_text{ text = &into, bytes = ours } }
+                        theirs => { _ = try add_text{ text = &into, bytes = theirs } }
+                        ours_then_theirs => {
+                            _ = try add_text{ text = &into, bytes = ours }
+                            _ = try add_text{ text = &into, bytes = theirs }
+                        }
+                        theirs_then_ours => {
+                            _ = try add_text{ text = &into, bytes = theirs }
+                            _ = try add_text{ text = &into, bytes = ours }
+                        }
+                        base => { if let own = clash.base { _ = try add_text{ text = &into, bytes = cut{ text, span = own } } } }
+                        neither => {}
+                    }
+                }
+            }
+        }
+    }
+}

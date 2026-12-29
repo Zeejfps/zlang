@@ -1,0 +1,343 @@
+// Changing a repository. Every action of the package runs its gits through here.
+//
+//   act             a git that changes something: its exit code, its output and its words
+//   act_well        the same, for one whose only good exit code is 0
+//   act_online      one that talks to a remote: its progress as it comes, and no question at a
+//                   terminal
+//   ask             a read an action makes on the way, which leaves the action's words be
+//   check_rev, check_branch_name, check_remote_name   names git can't take for an option
+//
+// An action fails with one of these, whatever it is:
+//
+//   git_failed      git's own words are in the Said (get_message)
+//   locked          another git holds a lock file, whose path is get_lock's (remove_lock)
+//   needs_sign_in   the remote refused who we are; only from those that talk to one
+//   bad_name, bad_path   a name or a path that git would take for something else: nothing was run
+//
+// What the app answers in its own way is in the action's result, a union. Where that has a Span
+// (a path git named), it is of the Said's words, `view{ text = said.err, span }`, until its next
+// call.
+//
+// Unlike a read's, an action's standard output goes to a file too, as a hook may leave a program
+// running that never closes it. Its words have no progress in them, and after a failure they go on
+// with its output, where git writes some of its reasons (CONFLICT).
+//
+// An action whose task is asked to stop is ended at once, with all it started. git then has no time
+// to remove its lock file: the next action may find it, and say `locked`.
+
+use std::{Fs, Proc, fs, heap, list, proc, task}
+
+namespace git {
+    // Another git has the lock file get_lock names, or had it and died.
+    error locked
+    // The remote didn't let us in.
+    error needs_sign_in{ why: SignIn }
+    // A name that is empty, looks like an option, or can't be a name.
+    error bad_name
+
+    // `no_password`: none is known, and git may not ask; `refused`: the name, the password or its
+    // rights; `key`: no SSH key it takes; `host`: SSH doesn't know the server's own key.
+    enum SignIn: u8 { no_password, refused, key, host }
+
+    // How often what an online git has written is looked at.
+    const LOOK_EVERY: u64 = 50000000
+
+    // The lock file that made the last action fail with `locked`.
+    fn get_lock { said: Said } -> []u8 from said {
+        return list::items{ list = said.lock }
+    }
+
+    // Runs an action's git in `dir`, its standard output added to `out`: its exit code. `call` is
+    // made an action's.
+    fn act { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call, mut out: Text } -> !i32 {
+        return try act_watched{ &proc, &fs, &said, dir, call, &out, every = task::FOREVER, tell = tell_no_one{ _ } }
+    }
+
+    fn act_well { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, doing: strlit, call: Call } -> ! {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call, &out } != 0 { return git_failed{ step = doing } }
+    }
+
+    // act, for a git that talks to a remote. Credential helpers answer as they do in the user's own
+    // git; ssh is told to fail where it would ask.
+    fn act_online { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call, mut out: Text, tell: &fn{ progress: Progress } } -> !i32 {
+        let mut ssh = make_text{ heap = said.heap }
+        defer list::free{ list = &ssh }
+        let mut own = call
+        let entry = try make_ssh_entry{ &proc, &fs, said, dir, into = &ssh }
+        let entries: [1][]u8 = [entry]
+        if entry.len > 0 { own.env = entries[..] }
+        let code = try act_watched{ &proc, &fs, &said, dir, call = own, &out, every = LOOK_EVERY, tell }
+        if code != 0 {
+            if let why = read_sign_in{ words = get_message{ said } } { return needs_sign_in{ why } }
+        }
+        return code
+    }
+
+    fn act_watched { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call, mut out: Text, every: u64, tell: &fn{ progress: Progress } } -> !i32 {
+        let mut own = call
+        own.action = true
+        list::clear{ list = &said.lock }
+        let from = out.len
+        let output = try open_scratch{ &proc, &fs, heap = said.heap }
+        defer _ = fs::close{ &fs, file = output } iferr {}
+        // The words are read through a handle of their own: git writes to the other meanwhile.
+        let mut words = output
+        let err = try open_scratch_twice{ &proc, &fs, heap = said.heap, watcher = &words }
+        defer _ = fs::close{ &fs, file = err } iferr {}
+        defer _ = fs::close{ &fs, file = words } iferr {}
+        let mut raw = make_text{ heap = said.heap }
+        defer list::free{ list = &raw }
+
+        let mut child = try launch{ &proc, &fs, &said, dir, call = own, stdout = proc::Stdio::file{ file = output }, stderr = proc::Stdio::file{ file = err } }
+        let code = follow{ &proc, &fs, &child, words, &raw, every, tell } iferr err{ error } {
+            _ = proc::kill{ &proc, child } iferr {}
+            proc::release{ &proc, &child }
+            return error
+        }
+        try fs::seek{ &fs, file = output, offset = 0 }
+        try read_rest{ &fs, file = output, into = &out }
+        try clean_words{ raw = list::items{ list = raw }, into = &said.err }
+        said.code = code
+        if code == 0 { return code }
+        try clean_words{ raw = list::items{ list = out }[from..], into = &said.err }
+        if try find_lock{ &fs, words = list::items{ list = said.err }, dir, into = &said.lock } { return locked }
+        return code
+    }
+
+    // Waits for `child`, its words read into `raw` and its progress told: its exit code.
+    fn follow { mut proc: Proc, mut fs: Fs, mut child: proc::Child, words: fs::File, mut raw: Text, every: u64, tell: &fn{ progress: Progress } } -> !i32 {
+        let mut told: usize = 0
+        while true {
+            let ended = if every == task::FOREVER { try proc::wait{ &proc, &child } } else { try proc::wait_for{ &proc, &child, nanoseconds = every } }
+            try read_rest{ &fs, file = words, into = &raw }
+            let text: []u8 = list::items{ list = raw }
+            for i in told..text.len {
+                if text[i] != '\r' and text[i] != '\n' { continue }
+                if let progress = read_progress{ line = text[told..i] } { tell{ progress } }
+                told = i + 1
+            }
+            if let code = ended { return code }
+        }
+        return 0
+    }
+
+    fn read_rest { mut fs: Fs, file: fs::File, mut into: Text } -> ! {
+        while true {
+            try list::reserve{ list = &into, extra = 4096 }
+            let n = try fs::read{ &fs, file, into = into.items[into.len..] }
+            if n == 0 { return }
+            into.len = into.len + n
+        }
+    }
+
+    // git's words `raw` added to `into`, a line each: of a line written over itself the last, and
+    // no progress.
+    fn clean_words { raw: []u8, mut into: Text } -> ! {
+        let mut at: usize = 0
+        while at < raw.len {
+            let line = trim_end{ text = cut{ text = raw, span = next_line{ text = raw, &at } } }
+            let last = if let i = find_last_byte{ text = line, byte = '\r' } { line[i + 1..] } else { line }
+            if read_progress{ line = last } != null { continue }
+            _ = try add_text{ text = &into, bytes = last }
+            _ = try add_text{ text = &into, bytes = "\n" }
+        }
+        into.len = trim_end{ text = list::items{ list = into } }.len
+        if into.len > 0 { _ = try add_text{ text = &into, bytes = "\n" } }
+    }
+
+    // A Said beside `said`, that runs the same git: free it with free_said.
+    fn make_aside { said: Said } -> Said {
+        let mut aside = make_said{ heap = said.heap }
+        aside.env = said.env
+        return aside
+    }
+
+    // Runs a git that only reads, its output added to `out`: its exit code. The words of `said`
+    // stay the action's.
+    fn ask { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, call: Call, mut out: Text } -> !i32 {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let end = try run_git{ &proc, &fs, said = &aside, dir, call, &out, most = NO_MOST }
+        return end.code
+    }
+
+    // ask, for an answer of one line, added to `into`: empty where git failed.
+    fn ask_line { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, args: [][]u8, mut into: Text } -> !Span {
+        let at = into.len
+        let code = try ask{ &proc, &fs, said, dir, call = Call{ args, .. }, out = &into }
+        if code != 0 { into.len = at }
+        into.len = at + trim_end{ text = list::items{ list = into }[at..] }.len
+        return Span{ at, len = into.len - at }
+    }
+
+    // The commit `name` means, asked on the way of an action.
+    fn ask_commit { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8 } -> !?Oid {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        return try find_commit{ &proc, &fs, said = &aside, dir, name }
+    }
+
+    // Whether commit `old` is in the history of `new`, or is `new`: moving a branch from it to
+    // `new` loses none of its commits. Both are anything find_commit takes.
+    fn is_ancestor { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, old: []u8, new: []u8 } -> !bool {
+        try check_rev{ rev = old }
+        try check_rev{ rev = new }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = ["merge-base", "--is-ancestor", old, new], .. }, &out, most = NO_MOST }
+        if end.code > 1 { return git_failed{ step = "compare the commits" } }
+        return end.code == 0
+    }
+
+    // ---- arguments
+
+    type Args = list::List([]u8, heap::Heap)
+
+    fn make_args { heap: *mut heap::Heap } -> Args {
+        return list::new([]u8){ realloc = heap::alloc, heap }
+    }
+
+    fn add_args { mut args: Args, more: [][]u8 } -> ! {
+        for a in more { try list::push{ list = &args, item = a } }
+    }
+
+    // Refuses what can't be a commit's name: git would take a `-` at its start for an option.
+    fn check_rev { rev: []u8 } -> ! {
+        if rev.len == 0 or rev[0] == '-' { return bad_name }
+        for c in rev { if c <= ' ' or c == 127 { return bad_name } }
+    }
+
+    fn check_branch_name { name: []u8 } -> ! {
+        if check_ref_name{ name } != NameProblem::none { return bad_name }
+    }
+
+    // A remote's name, and nothing else git would take in its place, as a URL.
+    fn check_remote_name { name: []u8 } -> ! {
+        if check_ref_name{ name } != NameProblem::none { return bad_name }
+    }
+
+    // `refs/heads/NAME`, or another prefix's, in `into` (emptied first).
+    fn write_ref { prefix: []u8, name: []u8, mut into: Text } -> ![]u8 from into {
+        list::clear{ list = &into }
+        _ = try add_text{ text = &into, bytes = prefix }
+        _ = try add_text{ text = &into, bytes = name }
+        return list::items{ list = into }
+    }
+
+    // ---- git's words
+
+    // Whether git's words say one of `parts`.
+    fn says { said: Said, parts: [][]u8 } -> bool {
+        for part in parts { if find_text{ text = list::items{ list = said.err }, part } != null { return true } }
+        return false
+    }
+
+    // git stopped at files with changes of the user's, which it would have written over.
+    fn says_overwrite { said: Said } -> bool {
+        return says{ said, parts = ["would be overwritten by", "would be removed by", "would lose untracked files", "not uptodate. Cannot merge", "You have unstaged changes", "index contains uncommitted changes"] }
+    }
+
+    // The worktree git says has a branch checked out: its path's place in the Said's words.
+    fn find_holder { said: Said } -> ?Span {
+        let text: []u8 = list::items{ list = said.err }
+        for part in ["used by worktree at '", "checked out at '"] {
+            let start = (find_text{ text, part } ifnull { continue }) + part.len
+            let end = find_byte{ text = text[start..], byte = '\n' } ifnull (text.len - start)
+            let quote = find_last_byte{ text = text[start..start + end], byte = '\'' } ifnull { continue }
+            return Span{ at = start, len = quote }
+        }
+        return null
+    }
+
+    // The lock file `words` say was there already, in full, into `into`: `Unable to create
+    // 'PATH.lock': File exists`, or a config's, `could not lock config file PATH: File exists`,
+    // whose path is as git was given it.
+    fn find_lock { mut fs: Fs, words: []u8, dir: []u8, mut into: Text } -> !bool {
+        let mut at: usize = 0
+        while at < words.len {
+            let line = cut{ text = words, span = next_line{ text = words, &at } }
+            let end = find_text{ text = line, part = ": File exists" } ifnull { continue }
+            let head = line[..end]
+            let made: []u8 = "nable to create '"
+            let config: []u8 = "could not lock config file "
+            let mut path: []u8 = ""
+            let mut suffix: []u8 = ""
+            if let i = find_text{ text = head, part = made } {
+                path = head[i + made.len..]
+                if not ends_with{ text = path, suffix = ".lock'" } { continue }
+                path = path[..path.len - 1]
+            } else if let i = find_text{ text = head, part = config } {
+                path = head[i + config.len..]
+                suffix = ".lock"
+            } else { continue }
+            list::clear{ list = &into }
+            if not fs::has_root{ path } { try push_fmt{ &into, text = @fmt("{}/", trim_separators{ path = dir }) } }
+            try push_fmt{ &into, text = @fmt("{}{}", path, suffix) }
+            return true
+        }
+        return false
+    }
+
+    // Why a remote refused us, if `words` say that it did.
+    fn read_sign_in { words: []u8 } -> ?SignIn {
+        for part in ["Authentication failed", "returned error: 401", "returned error: 403", "Access denied", "Invalid username or"] { if find_text{ text = words, part } != null { return SignIn::refused } }
+        for part in ["terminal prompts disabled", "could not read Username", "could not read Password"] { if find_text{ text = words, part } != null { return SignIn::no_password } }
+        if find_text{ text = words, part = "Host key verification failed" } != null { return SignIn::host }
+        for part in ["Permission denied (", "Too many authentication failures", "No supported authentication methods"] { if find_text{ text = words, part } != null { return SignIn::key } }
+        return null
+    }
+
+    // ---- ssh
+
+    // `GIT_SSH_COMMAND=...`, in `into`: the ssh git would run in `dir`, told never to ask. Empty,
+    // for git to go by itself, where that is a program whose options aren't known.
+    fn make_ssh_entry { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 from into {
+        let key: []u8 = "GIT_SSH_COMMAND="
+        let mut set = make_text{ heap = into.heap }
+        defer list::free{ list = &set }
+        // As git looks: the variable, the setting, then GIT_SSH, a program's path alone.
+        let mut command: []u8 = proc::env{ &proc, name = "GIT_SSH_COMMAND" } ifnull ""
+        for e in said.env { if starts_with{ text = e, prefix = key } { command = e[key.len..] } }
+        if command.len == 0 {
+            let own = try ask_line{ &proc, &fs, said, dir, args = ["config", "--get", "core.sshCommand"], into = &set }
+            command = view{ text = set, span = own }
+        }
+        if command.len == 0 {
+            let program = proc::env{ &proc, name = "GIT_SSH" } ifnull ""
+            if program.len > 0 {
+                list::clear{ list = &set }
+                try push_quoted{ into = &set, text = program }
+                command = list::items{ list = set }
+            }
+        }
+        if command.len == 0 { command = "ssh" }
+        let option = get_quiet_option{ command } ifnull { return "" }
+        try push_fmt{ &into, text = @fmt("{}{} {}", key, command, option) }
+        return list::items{ list = into }
+    }
+
+    // What makes the ssh that `command` runs fail rather than ask; null for one that isn't known.
+    fn get_quiet_option { command: []u8 } -> ?[]u8 {
+        let text = trim{ text = command }
+        if text.len == 0 { return null }
+        let quoted = text[0] == '\'' or text[0] == '"'
+        let start = text[@as(usize, quoted)..]
+        let program = start[..find_byte{ text = start, byte = if quoted { text[0] } else { ' ' } } ifnull start.len]
+        let mut from: usize = 0
+        for c at i in program { if c == '/' or c == '\\' { from = i + 1 } }
+        let mut name = program[from..]
+        if name.len > 4 and starts_with_any_case{ text = name[name.len - 4..], prefix = ".exe" } { name = name[..name.len - 4] }
+        if name.len == 3 and starts_with_any_case{ text = name, prefix = "ssh" } { return "-o BatchMode=yes" }
+        for putty in ["plink", "tortoiseplink"] { if name.len == putty.len and starts_with_any_case{ text = name, prefix = putty } { return "-batch" } }
+        return null
+    }
+
+    // `text` as one word of a shell's command, added to `into`.
+    fn push_quoted { mut into: Text, text: []u8 } -> ! {
+        _ = try add_text{ text = &into, bytes = "'" }
+        for i in 0..text.len { _ = try add_text{ text = &into, bytes = if text[i] == '\'' { "'\\''" } else { text[i..i + 1] } } }
+        _ = try add_text{ text = &into, bytes = "'" }
+    }
+}

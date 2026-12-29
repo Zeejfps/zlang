@@ -1,0 +1,145 @@
+// What became of a branch or a tag in an action over several, or on several remotes: each its own
+// end, with git's words for it. Shared by deleting (branch.ctx) and by tags (tag.ctx).
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // `not_asked`: nothing was to be done, or it wasn't tried because what comes before it failed.
+    //
+    // `missing`      it wasn't there (any more)
+    // `exists`       a tag on the remote has the name, on something else
+    // `moved`        the remote's isn't at the commit expected: someone pushed to it
+    // `not_merged`   a branch has commits that its upstream, or HEAD, hasn't
+    // `checked_out`  a branch is checked out in the worktree at `path`, this one or another; the
+    //                Span is of the words that come with it
+    // `refused`      the remote's rules or its hooks say no
+    // `failed`       anything else
+    union RefEnd { not_asked, done, up_to_date, missing, exists, moved, not_merged, checked_out{ path: Span }, refused, needs_sign_in{ why: SignIn }, failed }
+
+    // An end and git's words for it, kept in the text of the list it is in.
+    struct Ended { end: RefEnd, words: Span }
+
+    fn make_ended {} -> Ended {
+        return Ended{ end = RefEnd::not_asked, words = Span{ at = 0, len = 0 } }
+    }
+
+    // `end` with the Said's words, which are added to `text`.
+    fn keep_end { said: Said, end: RefEnd, mut text: Text } -> !Ended {
+        let words = try add_text{ &text, bytes = get_message{ said } }
+        if end is checked_out{ path } { return Ended{ end = RefEnd::checked_out{ path = Span{ at = words.at + path.at, len = path.len } }, words } }
+        return Ended{ end, words }
+    }
+
+    // What `error`, from an action on one ref, makes of it: the rest go on. A task asked to stop
+    // stops, and so does what no other ref would do better.
+    fn end_error { said: Said, error: error, mut text: Text } -> !Ended {
+        match error {
+            git_failed => { return try keep_end{ said, end = RefEnd::failed, &text } }
+            locked => { return try keep_end{ said, end = RefEnd::failed, &text } }
+            needs_sign_in{ why } => { return try keep_end{ said, end = RefEnd::needs_sign_in{ why }, &text } }
+            else => { return error }
+        }
+    }
+
+    // How `git push --porcelain`, whose output is `out`, ended for the remote's ref `ref`; null if
+    // it says nothing of it. Its lines are `FLAG<TAB>FROM:TO<TAB>[WORDS] (REASON)`.
+    fn find_push_end { out: []u8, ref: []u8 } -> ?RefEnd {
+        let mut at: usize = 0
+        while at < out.len {
+            let line = trim_end{ text = cut{ text = out, span = next_line{ text = out, &at } } }
+            if line.len < 3 or line[1] != '\t' { continue }
+            let tab = 2 + (find_byte{ text = line[2..], byte = '\t' } ifnull { continue })
+            let colon = find_last_byte{ text = line[2..tab], byte = ':' } ifnull { continue }
+            if line[2 + colon + 1..tab] != ref { continue }
+            let what = line[tab + 1..]
+            if line[0] == '=' { return RefEnd::up_to_date }
+            if line[0] != '!' { return RefEnd::done }
+            if not starts_with{ text = what, prefix = "[rejected]" } { return RefEnd::refused }
+            for reason in ["(fetch first)", "(non-fast-forward)", "(stale info)", "(remote ref updated since checkout)"] { if find_text{ text = what, part = reason } != null { return RefEnd::moved } }
+            for reason in ["(already exists)", "(needs force)"] { if find_text{ text = what, part = reason } != null { return RefEnd::exists } }
+            return RefEnd::refused
+        }
+        return null
+    }
+
+    // Pushes `refspecs` to `remote`: git's exit code, and in `out` a line for each ref.
+    fn push_refs { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, remote: []u8, options: [][]u8, refspecs: [][]u8, mut out: Text, tell: &fn{ progress: Progress } } -> !i32 {
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["push", "--porcelain", "--progress"] }
+        try add_args{ &args, more = options }
+        try list::push{ list = &args, item = "--" }
+        try list::push{ list = &args, item = remote }
+        try add_args{ &args, more = refspecs }
+        return try act_online{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell }
+    }
+
+    // A ref on a remote to delete. `expected`: only while it is there at this commit.
+    struct Doomed { ref: []u8, expected: ?Oid }
+
+    // Deletes `doomed` from `remote` in one push, or as many as their names' length asks for: ends[i]
+    // is how the i-th ended, its words in `text`.
+    fn delete_refs { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, remote: []u8, doomed: []Doomed, ends: []mut Ended, mut text: Text, tell: &fn{ progress: Progress } } -> ! {
+        let heap = said.heap
+        let mut from: usize = 0
+        while from < doomed.len {
+            // Each argument's text first, as the list of them points into it.
+            let mut words = make_text{ heap }
+            defer list::free{ list = &words }
+            let mut spans = list::new(Span){ realloc = heap::alloc, heap }
+            defer list::free{ list = &spans }
+            let mut to = from
+            while to < doomed.len and (to == from or words.len < PATHS_MOST) {
+                let d = doomed[to]
+                if let oid = d.expected {
+                    let mut hex: [HEX_MOST]u8
+                    let at = words.len
+                    try push_fmt{ into = &words, text = @fmt("--force-with-lease={}:{}", d.ref, format_oid{ oid, into = hex[..] }) }
+                    try list::push{ list = &spans, item = Span{ at, len = words.len - at } }
+                }
+                to = to + 1
+            }
+            let leases = spans.len
+            for d in doomed[from..to] {
+                _ = try add_text{ text = &words, bytes = ":" }
+                let ref = try add_text{ text = &words, bytes = d.ref }
+                try list::push{ list = &spans, item = Span{ at = ref.at - 1, len = ref.len + 1 } }
+            }
+            let mut args = make_args{ heap }
+            defer list::free{ list = &args }
+            for s in list::items{ list = spans } { try list::push{ list = &args, item = view{ text = words, span = s } } }
+            let all = list::items{ list = args }
+            let mut out = make_text{ heap }
+            defer list::free{ list = &out }
+            let code = push_refs{ &proc, &fs, &said, dir, remote, options = all[..leases], refspecs = all[leases..], &out, tell } iferr err{ error } {
+                let ended = try end_error{ said, error, &text }
+                for i in from..to { ends[i] = ended }
+                from = to
+                continue
+            }
+            for i in from..to {
+                let end = find_push_end{ out = list::items{ list = out }, ref = doomed[i].ref } ifnull (if code == 0 { RefEnd::done } else { RefEnd::failed })
+                ends[i] = try keep_end{ said, end, &text }
+            }
+            // One that is gone from the remote isn't at the commit expected either.
+            for i in from..to {
+                if doomed[i].expected == null or not (ends[i].end is moved) { continue }
+                if not try is_on_remote{ &proc, &fs, said, dir, remote, ref = doomed[i].ref } { ends[i].end = RefEnd::missing }
+            }
+            from = to
+        }
+    }
+
+    // Whether `remote` has `ref` now; true where it couldn't be asked.
+    fn is_on_remote { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, remote: []u8, ref: []u8 } -> !bool {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = act_online{ &proc, &fs, said = &aside, dir, call = Call{ args = ["ls-remote", "--", remote, ref], .. }, &out, tell = tell_no_one{ _ } } iferr err{ error } {
+            if error is needs_sign_in { return true }
+            return error
+        }
+        return code != 0 or trim{ text = list::items{ list = out } }.len > 0
+    }
+}

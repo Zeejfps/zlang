@@ -1,0 +1,129 @@
+// Going on with the operation in progress, or giving it up.
+//
+//   continue_operation, skip_operation
+//   abort_operation   back to before it
+//   clear_operation   for one that can't be aborted: git forgets it, and nothing else changes
+//
+// Which operation it is, is read when these run: it may be another than the one last shown.
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // The word git has for the operation, for those that it goes on with.
+    fn get_verb { doing: Doing } -> ?[]u8 {
+        return match doing { merge => "merge", rebase => "rebase", am => "am", cherry_pick => "cherry-pick", revert => "revert", else => null }
+    }
+
+    // Goes on once the conflicts are resolved and staged, each commit with the message git has for
+    // it. `conflicts`: files are still in conflict, those that were, or the next commit's.
+    // `nothing`: nothing is in progress that goes on by itself.
+    fn continue_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !Merged {
+        let mut operation = try ask_operation{ &proc, &fs, said, dir }
+        defer free_operation{ &operation }
+        let verb = get_verb{ doing = operation.doing } ifnull { return Merged::nothing }
+        if operation.conflicts > 0 { return Merged::conflicts }
+        return try advance{ &proc, &fs, &said, dir, verb, how = "--continue", doing = "continue" }
+    }
+
+    // Leaves the commit it stands at out, losing what was done to resolve it, and goes on.
+    // `nothing`: nothing is in progress that has commits to skip; a merge has none.
+    fn skip_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !Merged {
+        let mut operation = try ask_operation{ &proc, &fs, said, dir }
+        defer free_operation{ &operation }
+        let verb = get_verb{ doing = operation.doing } ifnull { return Merged::nothing }
+        if operation.doing is merge { return Merged::nothing }
+        return try advance{ &proc, &fs, &said, dir, verb, how = "--skip", doing = "skip" }
+    }
+
+    fn advance { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, verb: []u8, how: []u8, doing: strlit } -> !Merged {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = try act{ &proc, &fs, &said, dir, call = Call{ args = [verb, how], literal = false, .. }, &out }
+        let how_ended = try end_merge{ &proc, &fs, said, dir, doing, code, out = list::items{ list = out } }
+        return if how_ended is up_to_date { Merged::done } else { how_ended }
+    }
+
+    // `stuck`: git couldn't, or says that it did and hasn't, as when a crash left the operation's
+    // files incomplete: clear_operation is what is left.
+    union Aborted { done, nothing, stuck }
+
+    // Gives the operation up: HEAD, the index and the files as they were before it. Files in conflict
+    // with no operation, as a stash leaves them, go back to HEAD, and so does everything staged.
+    fn abort_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !Aborted {
+        let mut operation = try ask_operation{ &proc, &fs, said, dir }
+        defer free_operation{ &operation }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let mut code: i32 = 0
+        if let verb = get_verb{ doing = operation.doing } {
+            code = try act{ &proc, &fs, &said, dir, call = Call{ args = [verb, "--abort"], literal = false, .. }, &out }
+        } else if operation.doing is bisect {
+            code = try act{ &proc, &fs, &said, dir, call = Call{ args = ["bisect", "reset"], literal = false, .. }, &out }
+        } else if operation.conflicts > 0 {
+            code = try act{ &proc, &fs, &said, dir, call = Call{ args = ["reset", "--quiet", "--merge"], .. }, &out }
+        } else { return Aborted::nothing }
+        // git may warn, end well and leave it there, so what counts is what is there now.
+        let mut now = try ask_operation{ &proc, &fs, said, dir }
+        defer free_operation{ operation = &now }
+        if code != 0 or not (now.doing is nothing) or now.conflicts > 0 { return Aborted::stuck }
+        return Aborted::done
+    }
+
+    // Makes git forget the operation: HEAD, the index and the files stay as they are, conflicts and
+    // all, and changes git had put aside for it (autostash) become a stash. False when there is
+    // nothing to forget.
+    fn clear_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !bool {
+        let mut operation = try ask_operation{ &proc, &fs, said, dir }
+        defer free_operation{ &operation }
+        if operation.doing is nothing { return false }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if let verb = get_verb{ doing = operation.doing } {
+            _ = try act{ &proc, &fs, &said, dir, call = Call{ args = [verb, "--quit"], .. }, &out }
+        } else {
+            // Its end where HEAD is: the branch it began on may be gone.
+            _ = try act{ &proc, &fs, &said, dir, call = Call{ args = ["bisect", "reset", "HEAD"], literal = false, .. }, &out }
+        }
+        let mut now = try ask_operation{ &proc, &fs, said, dir }
+        defer free_operation{ operation = &now }
+        if now.doing is nothing { return true }
+        // What a crash left git won't read: its files go, by their names and none other.
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return git_failed{ step = "look for the repository" } }
+        let git_dir = view{ text = link, span = own }
+        match now.doing {
+            merge => {
+                try save_autostash{ &proc, &fs, &said, dir, git_dir, name = "MERGE_AUTOSTASH" }
+                try drop_notes{ &proc, &fs, heap = said.heap, git_dir, names = ["MERGE_AUTOSTASH", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] }
+            }
+            rebase => {
+                for name in ["rebase-merge/autostash", "rebase-apply/autostash"] { try save_autostash{ &proc, &fs, &said, dir, git_dir, name } }
+                try drop_notes{ &proc, &fs, heap = said.heap, git_dir, names = ["rebase-merge", "rebase-apply"] }
+            }
+            am => { try drop_notes{ &proc, &fs, heap = said.heap, git_dir, names = ["rebase-apply"] } }
+            cherry_pick => { try drop_notes{ &proc, &fs, heap = said.heap, git_dir, names = ["CHERRY_PICK_HEAD", "sequencer"] } }
+            revert => { try drop_notes{ &proc, &fs, heap = said.heap, git_dir, names = ["REVERT_HEAD", "sequencer"] } }
+            else => { return git_failed{ step = "clear the operation" } }
+        }
+        return true
+    }
+
+    // The stash whose hash git keeps in `name`, put in the list of stashes.
+    fn save_autostash { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, git_dir: []u8, name: []u8 } -> ! {
+        let mut note = make_text{ heap = said.heap }
+        defer list::free{ list = &note }
+        if not try read_note{ &fs, git_dir, name, into = &note } { return }
+        let oid = read_oid{ text = get_first_line{ text = list::items{ list = note } } } ifnull { return }
+        try store_stash{ &proc, &fs, &said, dir, oid, message = "autostash" }
+    }
+
+    fn drop_notes { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, git_dir: []u8, names: [][]u8 } -> ! {
+        let mut path = make_text{ heap }
+        defer list::free{ list = &path }
+        for name in names {
+            try make_note_path{ git_dir, name, into = &path }
+            try delete_path{ &proc, &fs, heap, path = list::items{ list = path } }
+        }
+    }
+}

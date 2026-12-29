@@ -80,6 +80,65 @@ namespace scene {
         return end.code
     }
 
+    // What git writes in the repository, on the heap, without its last line break: it must succeed.
+    fn ask { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, args: [][]u8 } -> ![]u8 {
+        return try ask_in{ &proc, &fs, &t, &s, dir = s.dir, args }
+    }
+
+    fn ask_in { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, dir: []u8, args: [][]u8 } -> ![]u8 {
+        let mut out = git::make_text{ heap = s.heap }
+        let end = try git::run_git{ &proc, &fs, said = &s.said, dir, call = git::Call{ args, .. }, &out, most = git::NO_MOST }
+        if end.code != 0 {
+            @expect(&t, git::get_message{ said = s.said } == "")
+            @require(&t, false)
+        }
+        out.len = git::trim_end{ text = list::items{ list = out } }.len
+        return try list::take{ list = &out }
+    }
+
+    // The bytes of the file at `path` of the repository; `(none)` where there is no file.
+    fn read { mut fs: Fs, mut s: Scene, path: []u8 } -> ![]u8 {
+        let full = try join{ heap = s.heap, a = s.dir, b = path }
+        return fs::read_all{ &fs, heap = s.heap, realloc = heap::alloc, path = full } iferr { return "(none)" }
+    }
+
+    // `git status`, a line each, and the stage of what is in conflict.
+    fn status { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene } -> ![]u8 {
+        return try ask{ &proc, &fs, &t, &s, args = ["-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all", "--no-renames"] }
+    }
+
+    // A bare repository beside this one, its remote `origin`, with `main` pushed and followed; and a
+    // clone of it, `peer`, someone else's.
+    struct Remote { bare: []u8, peer: []u8 }
+
+    fn add_origin { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene } -> !Remote {
+        let bare = try join{ heap = s.heap, a = s.root, b = "origin.git" }
+        let peer = try join{ heap = s.heap, a = s.root, b = "peer" }
+        try run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["init", "-q", "--bare", "origin.git"] }
+        try git{ &proc, &fs, &t, &s, args = ["remote", "add", "origin", bare] }
+        try git{ &proc, &fs, &t, &s, args = ["push", "-q", "-u", "origin", "main"] }
+        try run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["clone", "-q", bare, "peer"] }
+        return Remote{ bare, peer }
+    }
+
+    // Someone else's commit on `branch` of `origin`, which changes `path`.
+    fn push_from_peer { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, remote: Remote, branch: []u8, path: []u8, bytes: []u8 } -> ! {
+        let mut other = s
+        other.dir = remote.peer
+        try git{ &proc, &fs, &t, s = &other, args = ["fetch", "-q"] }
+        try git{ &proc, &fs, &t, s = &other, args = ["checkout", "-q", "-B", branch, try concat{ heap = s.heap, a = "origin/", b = branch }] }
+        try commit{ &proc, &fs, &t, s = &other, path, bytes, message = "from a peer" }
+        try git{ &proc, &fs, &t, s = &other, args = ["push", "-q", "origin", branch] }
+        s = other
+        s.dir = try join{ heap = s.heap, a = s.root, b = "repo" }
+    }
+
+    fn concat { heap: *mut heap::Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut text = git::make_text{ heap }
+        try git::push_fmt{ into = &text, text = @fmt("{}{}", a, b) }
+        return try list::take{ list = &text }
+    }
+
     // The file at `path` of the repository, its folder made if it isn't there.
     fn write { mut fs: Fs, mut s: Scene, path: []u8, bytes: []u8 } -> ! {
         for c at i in path {
@@ -117,6 +176,7 @@ namespace scene {
             let path = join{ heap, a = dir, b = e.name } iferr { return }
             match e.kind {
                 directory => { remove_tree{ &fs, heap, dir = path } }
+                link => { _ = git::delete_link{ &fs, path } iferr {} }
                 else => { _ = fs::remove{ &fs, path } iferr {} }
             }
         }

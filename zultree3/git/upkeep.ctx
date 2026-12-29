@@ -1,0 +1,122 @@
+// Looking after a repository.
+//
+//   use_untracked_cache    a faster status
+//   write_commit_graph     faster pages of history
+//   remove_lock            a lock file that a git left behind
+
+use std::{Fs, Proc, fs, heap, list, proc}
+
+namespace git {
+    // `was_set`: the repository says already whether to have it, which stays. `not_supported`: its
+    // disk doesn't note when a folder changes.
+    enum CacheUse: u8 { on, was_set, not_supported }
+
+    // Has git remember which folders have no untracked files, so that a status looks only in those
+    // that have changed. It is a setting of the repository's own, and one that is set, on or off, is
+    // the user's.
+    fn use_untracked_cache { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !CacheUse {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let end = try run_git{ &proc, &fs, &said, dir, call = Call{ args = ["config", "--local", "--get", "core.untrackedCache"], .. }, &out, most = NO_MOST }
+        if end.code == 0 { return CacheUse::was_set }
+        if end.code != 1 { return git_failed{ step = "read the setting" } }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["update-index", "--test-untracked-cache"], .. }, &out } != 0 { return CacheUse::not_supported }
+        try write_setting{ &proc, &fs, &said, dir, key = "core.untrackedCache", value = "true" }
+        return CacheUse::on
+    }
+
+    // Writes git's file of the commits' parents and dates, for every commit a ref reaches: what is
+    // new is added to what is there. `paths`: also which files each changed, for the history of a
+    // file, which takes much longer the first time.
+    fn write_commit_graph { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: bool } -> ! {
+        try act_well{ &proc, &fs, &said, dir, doing = "write the commit graph", call = Call{ args = ["commit-graph", "write", "--reachable", "--split", "--no-progress", if paths { "--changed-paths" } else { "--no-changed-paths" }], .. } }
+    }
+
+    // ---- a lock left behind
+
+    // `gone`: it wasn't there any more. `not_a_lock`: the path is no lock file of this repository's:
+    // nothing is touched. `held`: a program has the file open. `git_runs`: `count` gits run on this
+    // machine, and which repository each is on can't be told: one may be this file's.
+    union LockRemoved { done, gone, not_a_lock, held, git_runs{ count: u32 } }
+
+    // Deletes the lock file at `path`, get_lock's of an action in `dir` that failed with `locked`.
+    // Not while a git runs, unless the user is `sure` that none is at work here; and on Windows not
+    // while one has it open, sure or not. Elsewhere nothing tells that.
+    fn remove_lock { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, sure: bool } -> !LockRemoved {
+        if not ends_with{ text = path, suffix = ".lock" } or not fs::is_absolute{ path } { return LockRemoved::not_a_lock }
+        if not try is_in_git_dir{ &proc, &fs, &said, dir, path } { return LockRemoved::not_a_lock }
+        let kind = fs::get_kind{ &fs, path } iferr err{ error } {
+            if error is fs::not_found | fs::not_directory { return LockRemoved::gone }
+            return error
+        }
+        if kind != fs::Kind::file { return LockRemoved::not_a_lock }
+        if not sure {
+            let count = try count_gits{ &proc, heap = said.heap }
+            if count > 0 { return LockRemoved::git_runs{ count } }
+        }
+        fs::remove{ &fs, path } iferr err{ error } {
+            if error is fs::not_found { return LockRemoved::gone }
+            // Windows: a sharing violation, as git doesn't let its lock be deleted under it.
+            if error is fs::permission_denied | fs::other { return LockRemoved::held }
+            return error
+        }
+        return LockRemoved::done
+    }
+
+    // Whether the file at `path` is in a git folder of the repository at `dir`: its own, or the one
+    // it shares.
+    fn is_in_git_dir { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !bool {
+        let heap = said.heap
+        let mut repo = try find_repo{ &proc, &fs, &said, dir } ifnull { return false }
+        defer free_repo{ &repo }
+        let mut end = path.len
+        while end > 0 and path[end - 1] != '/' and path[end - 1] != '\\' { end = end - 1 }
+        // The folder as it really is: `..` in the path must not lead out.
+        let folder = fs::resolve{ &fs, heap, realloc = heap::alloc, path = path[..end] } iferr err{ error } { return try forgive_missing{ error } }
+        defer _ = heap::alloc{ heap, mem = folder, new = 0, align = 1 }
+        for span in [repo.git_dir, repo.common_dir] {
+            let own = fs::resolve{ &fs, heap, realloc = heap::alloc, path = view{ text = repo.text, span } } iferr err{ error } {
+                _ = try forgive_missing{ error }
+                continue
+            }
+            defer _ = heap::alloc{ heap, mem = own, new = 0, align = 1 }
+            if folder.len < own.len or folder.len > own.len and folder[own.len] != '/' { continue }
+            if is_same_path{ a = folder[..own.len], b = own, windows = is_windows{ &proc } } { return true }
+        }
+        return false
+    }
+
+    // How many gits run on this machine, whosever.
+    fn count_gits { mut proc: Proc, heap: *mut heap::Heap } -> !u32 {
+        let windows = is_windows{ &proc }
+        let argv: [][]u8 = if windows { ["tasklist", "/FI", "IMAGENAME eq git.exe", "/FO", "CSV", "/NH"] } else { ["ps", "-A", "-o", "comm="] }
+        let mut child = try proc::spawn{ &proc, argv, options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::ignore, group = true, .. } }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        let ended = read_child{ &proc, &child, &out } iferr err{ error } {
+            _ = proc::kill{ &proc, child } iferr {}
+            proc::release{ &proc, &child }
+            return error
+        }
+        if ended != 0 { return git_failed{ step = "look for other gits" } }
+        let text: []u8 = list::items{ list = out }
+        let mut count: u32 = 0
+        let mut at: usize = 0
+        while at < text.len {
+            let line = trim{ text = cut{ text, span = next_line{ text, &at } } }
+            if line == "git" or ends_with{ text = line, suffix = "/git" } or starts_with_any_case{ text = line, prefix = "\"git.exe\"" } { count = count + 1 }
+        }
+        return count
+    }
+
+    fn read_child { mut proc: Proc, mut child: proc::Child, mut out: Text } -> !i32 {
+        let pipe = child.stdout ifnull { return 0 }
+        while true {
+            try list::reserve{ list = &out, extra = 4096 }
+            let n = try proc::read{ &proc, pipe, into = out.items[out.len..] }
+            if n == 0 { break }
+            out.len = out.len + n
+        }
+        return try proc::wait{ &proc, &child }
+    }
+}
