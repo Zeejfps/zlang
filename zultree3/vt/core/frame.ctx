@@ -1,0 +1,309 @@
+// vt: a frame. The library has a copy of the screen of its own, the render state, which an update brings up
+// to date with the terminal and which says of each row whether it changed (refresh). A Frame is the caller's,
+// and is brought up to date with that copy (take_frame): only the lines whose stamp differs are read again, so
+// that a caller may keep two or three frames in turn, one being drawn while the next is taken.
+//
+// A stamp is a number given once: a line that changes gets a new one. The library says "changed" of every
+// line when the screen scrolls or its colours do; a line's id says that it is the same one, moved.
+
+use std::{heap, list, slice, utf8}
+
+namespace vt {
+    // A row of the render state: its id, its stamp, and its links, which the render state doesn't hold. They are
+    // read from the terminal as the row changes, since by the time a frame is taken the terminal may be ahead.
+    struct Row { id: LineId = LineId{ .. }, stamp: u64 = 0, links: list::List(LinkSpan, heap::Heap), urls: list::List(u8, heap::Heap) }
+
+    // The cells `from` to before `to` show the link urls[at..at + len].
+    struct LinkSpan { from: u16, to: u16, at: u32, len: u32 }
+
+    // The longest address a link has: a longer one is no link.
+    const MOST_URL: usize = 4096
+
+    fn free_row { mut row: Row } {
+        list::free{ list = &row.links }
+        list::free{ list = &row.urls }
+    }
+
+    // Brings the render state up to date with the terminal.
+    fn refresh { mut t: Terminal } -> ! {
+        try did{ result = ghostty_render_state_update{ library = &t.library, state = t.state, terminal = t.inner } }
+        let mut dirty: i32 = 0
+        try did{ result = get_render_enum{ library = t.library, state = t.state, data = RENDER_DIRTY, out = &dirty } }
+        if dirty != DIRTY_FALSE { try note_rows{ &t, all = dirty != DIRTY_PARTIAL } }
+        let head = try read_head{ t }
+        if head != t.head { t.head = head; t.stamp = t.stamp + 1 }
+        try did{ result = ghostty_render_state_clean{ library = &t.library, state = t.state } }
+    }
+
+    fn note_rows { mut t: Terminal, all: bool } -> ! {
+        try did{ result = get_render_rows{ library = &t.library, state = t.state, data = RENDER_ROWS, rows = &t.rows_at } }
+        let mut y: usize = 0
+        while ghostty_render_state_row_iterator_next{ library = &t.library, rows = t.rows_at } {
+            if y == t.rows.len { try list::push{ list = &t.rows, item = Row{ links = list::new(LinkSpan){ realloc = heap::alloc, heap = t.heap }, urls = list::new(u8){ realloc = heap::alloc, heap = t.heap }, .. } } }
+            let mut changed = true
+            if not all { try did{ result = get_row_flag{ library = t.library, rows = t.rows_at, data = ROW_DIRTY, out = &changed } } }
+            if changed {
+                let row = list::at{ list = t.rows, i = y }
+                try did{ result = get_row_id{ library = t.library, rows = t.rows_at, data = ROW_ID, out = &row.id } }
+                try note_links{ t, row, y }
+                t.stamp = t.stamp + 1
+                row.stamp = t.stamp
+            }
+            y = y + 1
+        }
+        while t.rows.len > y { if let row = list::pop{ list = &t.rows } { let mut gone = row; free_row{ row = &gone } } }
+    }
+
+    // The links of row `y`, the one the iterator is on. Few rows have any, which one flag says.
+    fn note_links { t: Terminal, row: *mut Row, y: usize } -> ! {
+        list::clear{ list = &row.links }
+        list::clear{ list = &row.urls }
+        if not read_row_flag{ t, flag = ROW_FLAG_HYPERLINK } { return }
+        let cells = try read_cells{ t }
+        let mut buf: [4096]u8
+        for cell at x in cells {
+            if get{ cell, bits = t.bits.link } == 0 { continue }
+            let mut ref = GridRef{ .. }
+            if ghostty_terminal_grid_ref{ library = t.library, terminal = t.inner, point = Point{ tag = POINT_VIEWPORT, x = @as(u16, x), y = @as(u32, y), .. }, out = &ref } != RESULT_SUCCESS { continue }
+            let mut n: usize = 0
+            if ghostty_grid_ref_hyperlink_uri{ library = t.library, ref = &ref, buf = buf[..].ptr, buf_len = MOST_URL, written = &n } != RESULT_SUCCESS or n == 0 or n > MOST_URL { continue }
+            let column = @as(u16, x)
+            if row.links.len > 0 {
+                let last = list::at{ list = row.links, i = row.links.len - 1 }
+                if last.to == column and list::items{ list = row.urls }[last.at..last.at + last.len] == buf[..n] { last.to = column + 1; continue }
+            }
+            let at = row.urls.len
+            try list::reserve{ list = &row.urls, extra = n }
+            slice::copy(u8){ dst = row.urls.items[at..at + n], src = buf[..n] }
+            row.urls.len = at + n
+            try list::push{ list = &row.links, item = LinkSpan{ from = column, to = column + 1, at = @as(u32, at), len = @as(u32, n) } }
+        }
+    }
+
+    // ---- reading the render state's row that the iterator is on
+
+    fn read_row_flag { t: Terminal, flag: i32 } -> bool {
+        let mut raw: u64 = 0
+        let mut on = false
+        return get_row_raw{ library = t.library, rows = t.rows_at, data = ROW_RAW, out = &raw } == RESULT_SUCCESS and ghostty_row_get{ library = t.library, row = raw, data = flag, out = &on } == RESULT_SUCCESS and on
+    }
+
+    // Its cells, which last until the next update. A column is a u16 from here on.
+    fn read_cells { t: Terminal } -> ![]u64 {
+        let mut cells: []u64 = slice::empty(u64){}
+        try did{ result = get_row_view{ library = t.library, rows = t.rows_at, data = ROW_CELLS_RAW, out = &cells } }
+        return cells[..@min(cells.len, 65535)]
+    }
+
+    fn read_head { t: Terminal } -> !Head {
+        let mut colors = RenderColors{ size = @size_of(RenderColors), .. }
+        try did{ result = get_render_colors{ library = t.library, state = t.state, data = RENDER_COLORS, out = &colors } }
+        let mut c = RenderCursor{ size = @size_of(RenderCursor), .. }
+        try did{ result = get_render_cursor{ library = t.library, state = t.state, data = RENDER_CURSOR, out = &c } }
+        let mut bar = Scrollbar{ .. }
+        try did{ result = get_scrollbar{ library = t.library, terminal = t.inner, data = GET_SCROLLBAR, out = &bar } }
+        let cursor = if not c.in_view { null } else {
+            // On the right half of a wide character it is drawn over the whole of it.
+            Cursor{
+                column = if c.wide_tail and c.x > 0 { c.x - 1 } else { c.x }, row = c.y, shown = c.visible, blinks = c.blinking,
+                shape = if c.style == CURSOR_BAR { CursorShape::bar } else if c.style == CURSOR_UNDERLINE { CursorShape::underline } else { CursorShape::block },
+            }
+        }
+        return Head{
+            columns = t.size.columns, rows = t.size.rows,
+            foreground = colors.foreground, background = colors.background, cursor_color = if colors.has_cursor { colors.cursor } else { colors.foreground }, palette = colors.palette,
+            cursor, view = View{ lines = bar.total, first = bar.offset, shown = bar.len }, modes = get_modes{ terminal = t },
+        }
+    }
+
+    // ---- the caller's frame
+
+    fn make_frame { heap: *mut heap::Heap } -> Frame { return Frame{ lines = list::new(Line){ realloc = heap::alloc, heap }, .. } }
+
+    fn free_frame { mut frame: Frame } {
+        for &line in list::items{ list = frame.lines } { free_line{ &line } }
+        list::free{ list = &frame.lines }
+    }
+
+    fn free_line { mut line: Line } {
+        list::free{ list = &line.text }
+        list::free{ list = &line.runs }
+        list::free{ list = &line.urls }
+    }
+
+    fn get_lines { frame: Frame } -> []Line { return list::items{ list = frame.lines } }
+    fn get_runs { line: Line } -> []Run { return list::items{ list = line.runs } }
+    fn get_text { line: Line, run: Run } -> []u8 { return list::items{ list = line.text }[run.text_at..run.text_at + run.text_len] }
+    fn get_link { line: Line, run: Run } -> []u8 { return list::items{ list = line.urls }[run.link_at..run.link_at + run.link_len] }
+
+    fn take_frame { mut terminal: Terminal, mut frame: Frame } -> !bool {
+        if not terminal.held { try refresh{ t = &terminal } }
+        if frame.stamp == terminal.stamp { return false }
+        try did{ result = get_render_rows{ library = &terminal.library, state = terminal.state, data = RENDER_ROWS, rows = &terminal.rows_at } }
+        for row at y in list::items{ list = terminal.rows } {
+            if not ghostty_render_state_row_iterator_next{ library = &terminal.library, rows = terminal.rows_at } { break }
+            if y == frame.lines.len {
+                let heap = frame.lines.heap
+                try list::push{ list = &frame.lines, item = Line{ text = list::new(u8){ realloc = heap::alloc, heap }, runs = list::new(Run){ realloc = heap::alloc, heap }, urls = list::new(u8){ realloc = heap::alloc, heap }, .. } }
+            }
+            let line = list::at{ list = frame.lines, i = y }
+            if line.stamp == row.stamp { continue }
+            line.stamp = 0                              // until it is whole
+            try read_line{ t = &terminal, row, line }
+            line.stamp = row.stamp
+        }
+        while frame.lines.len > terminal.rows.len { if let line = list::pop{ list = &frame.lines } { let mut gone = line; free_line{ line = &gone } } }
+        frame.head = terminal.head
+        frame.stamp = terminal.stamp
+        return true
+    }
+
+    // The row the iterator is on, as runs.
+    fn read_line { mut t: Terminal, row: Row, mut line: Line } -> ! {
+        list::clear{ list = &line.text }
+        list::clear{ list = &line.runs }
+        list::clear{ list = &line.urls }
+        line.id = row.id
+        line.wraps = read_row_flag{ t, flag = ROW_FLAG_WRAP }
+        line.continues = read_row_flag{ t, flag = ROW_FLAG_CONTINUES }
+        line.selected = null
+        let mut chosen = RowSelection{ size = @size_of(RowSelection), .. }
+        if get_row_selection{ library = t.library, rows = t.rows_at, data = ROW_SELECTION, out = &chosen } == RESULT_SUCCESS and chosen.from <= chosen.to {
+            line.selected = Span{ from = chosen.from, to = @as(u32, chosen.to) + 1 }
+        }
+        if row.urls.len > 0 {
+            try list::reserve{ list = &line.urls, extra = row.urls.len }
+            slice::copy(u8){ dst = line.urls.items[..row.urls.len], src = list::items{ list = row.urls } }
+            line.urls.len = row.urls.len
+        }
+
+        let cells = try read_cells{ t }
+        let bits = t.bits
+        // Blank cells at the end that have no style and no link are left out.
+        let ink = (bits.style.mask <<% bits.style.shift) | (bits.link.mask <<% bits.link.shift)
+        let mut end = cells.len
+        while end > 0 {
+            let cell = cells[end - 1]
+            if cell & ink != 0 or get{ cell, bits = bits.tag } != TAG_LETTER { break }
+            let letter = get{ cell, bits = bits.letter }
+            if letter != 0 and letter != ' ' { break }
+            end = end - 1
+        }
+        if end == 0 { return }
+        try list::reserve{ list = &line.text, extra = end * 4 }           // every letter fits, clusters ask for more
+        try did{ result = get_row_cells{ library = &t.library, rows = t.rows_at, data = ROW_CELLS, cells = &t.cells_at } }
+
+        // What the style of a cell comes from: equal in two cells of a row where the style is. A cell that is only
+        // a background has it in its content.
+        let styled = bits.style.mask <<% bits.style.shift
+        let painted = styled | (bits.tag.mask <<% bits.tag.shift) | (bits.content.mask <<% bits.content.shift)
+        let links = list::items{ list = row.links }
+        let mut next_link: usize = 0
+        let mut look: u64 = 0
+        let mut run = Run{ .. }
+        let mut x: usize = 0
+        while x < end {
+            let cell = cells[x]
+            let tag = get{ cell, bits = bits.tag }
+            let wide = get{ cell, bits = bits.wide } == WIDE_WIDE and x + 1 < cells.len
+            let shape = if tag == TAG_CLUSTER { Shape::cluster } else if wide { Shape::wide } else { Shape::narrow }
+            let looks = if tag <= TAG_CLUSTER { cell & styled } else { cell & painted }
+            while next_link < links.len and links[next_link].to <= x { next_link = next_link + 1 }
+            let link = if next_link < links.len and links[next_link].from <= x { next_link + 1 } else { 0 }
+            let same = run.columns > 0 and looks == look and shape == run.shape and shape != Shape::cluster and link == run.link
+            if not same {
+                try end_run{ &line, run }
+                run = Run{ column = @as(u16, x), shape, link = @as(u32, link), text_at = @as(u32, line.text.len), style = read_style{ &t, x = @as(u16, x), cell, tag, looks }, .. }
+                if link > 0 { run.link_at = links[link - 1].at; run.link_len = links[link - 1].len }
+                look = looks
+            }
+            let columns: u16 = if wide { 2 } else { 1 }
+            run.columns = run.columns + columns
+            if tag == TAG_CLUSTER { try push_cluster{ &t, &line, x = @as(u16, x), cell } } else { push_letter{ text = &line.text, letter = if tag == TAG_LETTER { get{ cell, bits = bits.letter } } else { 0 } } }
+            x = x + columns
+        }
+        try end_run{ &line, run }
+    }
+
+    fn end_run { mut line: Line, run: Run } -> ! {
+        if run.columns == 0 { return }
+        let mut done = run
+        done.text_len = @as(u32, line.text.len) - run.text_at
+        try list::push{ list = &line.runs, item = done }
+    }
+
+    // One letter, for which there is room. An empty cell is a space, and what no text may hold is U+FFFD.
+    fn push_letter { mut text: list::List(u8, heap::Heap), letter: u64 } {
+        let at = text.len
+        if letter >= 32 and letter < 127 { text.items[at] = @trunc(u8, letter); text.len = at + 1; return }
+        let c = @as(u32, letter)
+        if c < 32 or c >= 127 and c < 160 { text.items[at] = ' '; text.len = at + 1; return }
+        let s = utf8::encode{ c = if utf8::is_scalar{ c } { c } else { 0xFFFD }, into = text.items[at..at + 4] }
+        text.len = at + s.bytes.len
+    }
+
+    // The most bytes one character of several codepoints has: of a longer one its first codepoint is shown.
+    const MOST_CLUSTER: usize = 256
+
+    // A character of several codepoints: a letter with its marks, an emoji made of others.
+    fn push_cluster { mut t: Terminal, mut line: Line, x: u16, cell: u64 } -> ! {
+        let mut buf: [256]u8
+        let mut out = Buffer{ ptr = buf[..].ptr, cap = MOST_CLUSTER, .. }
+        // Room for this one, and for every letter after it.
+        try list::reserve{ list = &line.text, extra = MOST_CLUSTER + (t.size.columns - @min(x, t.size.columns)) * @as(usize, 4) + 4 }
+        let read = ghostty_render_state_row_cells_select{ library = &t.library, cells = t.cells_at, x } == RESULT_SUCCESS and get_cell_text{ library = t.library, cells = t.cells_at, data = CELL_UTF8, &out } == RESULT_SUCCESS
+        if not read or out.len == 0 or out.len > MOST_CLUSTER { push_letter{ text = &line.text, letter = get{ cell, bits = t.bits.letter } }; return }
+        let at = line.text.len
+        slice::copy(u8){ dst = line.text.items[at..at + out.len], src = buf[..out.len] }
+        line.text.len = at + out.len
+    }
+
+    // ---- styles
+
+    fn read_style { mut t: Terminal, x: u16, cell: u64, tag: u64, looks: u64 } -> Style {
+        if looks == 0 { return Style{ .. } }
+        let mut style = Style{ .. }
+        let mut s = GhosttyStyle{ .. }
+        if get{ cell, bits = t.bits.style } != 0 and ghostty_render_state_row_cells_select{ library = &t.library, cells = t.cells_at, x } == RESULT_SUCCESS and get_cell_style{ library = t.library, cells = t.cells_at, data = CELL_STYLE, out = &s } == RESULT_SUCCESS {
+            style = Style{
+                foreground = read_ink{ c = s.foreground }, background = read_ink{ c = s.background }, underline_ink = read_ink{ c = s.underline },
+                bold = s.flags & 1 != 0, italic = s.flags & 2 != 0, faint = s.flags & 4 != 0, blinks = s.flags & 8 != 0, inverse = s.flags & 16 != 0, hidden = s.flags & 32 != 0, struck = s.flags & 64 != 0, overlined = s.flags & 128 != 0,
+                underline = match (s.flags >> 8) & 7 { 0 => Underline::none, 2 => Underline::double, 3 => Underline::curly, 4 => Underline::dotted, 5 => Underline::dashed, else => Underline::single },
+            }
+        }
+        let content = get{ cell, bits = t.bits.content }
+        if tag == TAG_PALETTE { style.background = Ink::palette{ index = @trunc(u8, content) } }
+        if tag == TAG_RGB { style.background = Ink::rgb{ color = Rgb{ r = @trunc(u8, content), g = @trunc(u8, content >> 8), b = @trunc(u8, content >> 16) } } }
+        return style
+    }
+
+    fn read_ink { c: GhosttyColor } -> Ink {
+        return match c.tag { 1 => Ink::palette{ index = c.a }, 2 => Ink::rgb{ color = Rgb{ r = c.a, g = c.b, b = c.c } }, else => Ink::normal }
+    }
+
+    fn get_colors { frame: Frame, style: Style } -> Colors {
+        let head = frame.head
+        let text = find_color{ head, ink = style.foreground, normal = head.foreground }
+        let mut out = Colors{ foreground = text, background = null, underline = find_color{ head, ink = style.underline_ink, normal = text } }
+        if style.background != Ink::normal { out.background = find_color{ head, ink = style.background, normal = head.background } }
+        if style.inverse {
+            out.foreground = out.background ifnull head.background
+            out.background = text
+            if style.underline_ink == Ink::normal { out.underline = out.foreground }
+        }
+        if style.faint { out.foreground = mix{ a = out.foreground, b = out.background ifnull head.background } }
+        if style.hidden { out.foreground = out.background ifnull head.background }
+        return out
+    }
+
+    fn find_color { head: Head, ink: Ink, normal: Rgb } -> Rgb {
+        return match ink { normal => normal, palette{ index } => head.palette[index], rgb{ color } => color }
+    }
+
+    // Halfway from `a` to `b`: faint text.
+    fn mix { a: Rgb, b: Rgb } -> Rgb {
+        return Rgb{ r = halve{ a = a.r, b = b.r }, g = halve{ a = a.g, b = b.g }, b = halve{ a = a.b, b = b.b } }
+    }
+
+    fn halve { a: u8, b: u8 } -> u8 { return @as(u8, (@as(u32, a) + b) / 2) }
+}

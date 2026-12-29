@@ -1,0 +1,341 @@
+// vt: a terminal, over libghostty-vt: bytes a program writes go in, and out come the screen as plain data
+// (frame.ctx), what the program told us (news.ctx), and the bytes to send it (input.ctx). api.ctx is what
+// there is to call, and says what each does; this file has what the others share.
+//
+//   terminal.ctx   the terminal: opening, writing, resizing, its view and its modes
+//   news.ctx       the library's callbacks: replies, title, bell, folder, clipboard, held updates
+//   frame.ctx      a frame: lines of runs, and which of them changed
+//   input.ctx      keys, mouse, focus and paste, as bytes
+//   selection.ctx  selecting, its text, and searching
+//   ghostty.ctx    the library's functions, structs and constants
+//   cells.ctx      where the parts of a cell are in the library's 64 bits
+
+use std::{Mem, alloc, heap, list, slice, utf8}
+
+namespace vt {
+    // The library's objects, and what the wrapper keeps beside them. It is in the heap and never moves: the
+    // library holds its address, as its callbacks' owner, and its allocator's.
+    struct Terminal {
+        library: Library,
+        heap: *mut heap::Heap,
+        taken: Taken, table: AllocatorTable, allocator: Allocator,
+        inner: *mut GhosttyTerminal,
+        state: *mut GhosttyRenderState, rows_at: *mut GhosttyRows, cells_at: *mut GhosttyCells,
+        key_encoder: *mut GhosttyKeyEncoder, key_event: *mut GhosttyKeyEvent,
+        mouse_encoder: *mut GhosttyMouseEncoder, mouse_probe: *mut GhosttyMouseEncoder, mouse_event: *mut GhosttyMouseEvent,
+        gesture: *mut GhosttyGesture, press: *mut GhosttyGestureEvent, drag: *mut GhosttyGestureEvent, tick: *mut GhosttyGestureEvent, release: *mut GhosttyGestureEvent,
+        search: *mut GhosttySearch,
+        bits: CellBits,
+        size: Size,
+        theme: Theme,
+        conpty: bool, option_is_alt: bool,
+        scrollback: u32,
+
+        output: list::List(u8, heap::Heap), output_read: bool = false,
+        news: News = News{ .. },
+        title: utf8::Builder(heap::Heap),
+        folder: utf8::Builder(heap::Heap), host: utf8::Builder(heap::Heap),
+        clipboard: [2]utf8::Builder(heap::Heap),        // the standard one, and the primary selection
+        held: bool = false,
+
+        // What the render state holds, as frames compare it: see frame.ctx.
+        rows: list::List(Row, heap::Heap),
+        stamp: u64 = 0,
+        head: Head = Head{ .. },
+    }
+
+    // What the library has of the heap.
+    struct Taken { bytes: usize = 0, blocks: usize = 0 }
+
+    #c_callback
+    fn allocate_for_library { mut mem: Mem, ctx: *mut Taken, len: usize, alignment: u8, caller: usize } -> ?*mut u8 {
+        _ = caller
+        if alignment > 32 { return null }
+        let mut h = heap::new{ &mem }
+        let block = heap::alloc{ heap = &h, mem = slice::empty(u8){}, new = len, align = @as(usize, 1) << alignment } ifnull { return null }
+        ctx.bytes = ctx.bytes +% len
+        ctx.blocks = ctx.blocks +% 1
+        return block.ptr
+    }
+
+    #c_callback
+    fn free_for_library { mut mem: Mem, ctx: *mut Taken, memory: *mut u8, len: usize, alignment: u8, caller: usize } {
+        _ = caller
+        let mut h = heap::new{ &mem }
+        _ = heap::alloc{ heap = &h, mem = @slice(memory, len), new = 0, align = @as(usize, 1) << alignment }
+        ctx.bytes = ctx.bytes -% len
+        ctx.blocks = ctx.blocks -% 1
+    }
+
+    fn open { mut library: Library, heap: *mut heap::Heap, options: Options } -> !*mut Terminal {
+        let bits = try read_cell_bits{ manifest = read_manifest{ library } }
+        let size = clamp_size{ size = options.size }
+
+        // The allocator first: everything else is made with it, and it must be where it will stay.
+        let memory = try alloc::make(Terminal, heap::Heap){ realloc = heap::alloc, heap, count = 1 }
+        let t = memory.ptr
+        let mut done = false
+        defer if not done { _ = try! alloc::resize{ realloc = heap::alloc, heap, mem = memory, count = 0 } }
+        t.taken = Taken{ .. }
+        t.table = AllocatorTable{ allocate = allocate_for_library, free = free_for_library, .. }
+        t.allocator = Allocator{ ctx = &t.taken, table = &t.table }
+        let allocator = &t.allocator
+
+        let mut made: Made = Made{ .. }
+        defer if not done { free_made{ &library, made } }
+        try make_objects{ &library, allocator, size, into = &made }
+        t.* = Terminal{
+            library, heap, taken = t.taken, table = t.table, allocator = t.allocator,
+            inner = try need{ p = made.inner }, state = try need{ p = made.state }, rows_at = try need{ p = made.rows_at }, cells_at = try need{ p = made.cells_at },
+            key_encoder = try need{ p = made.key_encoder }, key_event = try need{ p = made.key_event },
+            mouse_encoder = try need{ p = made.mouse_encoder }, mouse_probe = try need{ p = made.mouse_probe }, mouse_event = try need{ p = made.mouse_event },
+            gesture = try need{ p = made.gesture }, press = try need{ p = made.press }, drag = try need{ p = made.drag }, tick = try need{ p = made.tick }, release = try need{ p = made.release },
+            search = try need{ p = made.search },
+            bits, size, theme = options.theme, conpty = options.conpty, option_is_alt = options.option_is_alt, scrollback = options.scrollback,
+            output = list::new(u8){ realloc = heap::alloc, heap }, title = make_text{ heap }, folder = make_text{ heap }, host = make_text{ heap },
+            clipboard = [make_text{ heap }, make_text{ heap }],
+            rows = list::new(Row){ realloc = heap::alloc, heap }, ..
+        }
+        try set_up{ t, options }
+        done = true
+        return t
+    }
+
+    fn make_text { heap: *mut heap::Heap } -> utf8::Builder(heap::Heap) { return utf8::builder{ realloc = heap::alloc, heap } }
+
+    // The library's objects while open makes them, some of which it may not get to.
+    struct Made {
+        inner: ?*mut GhosttyTerminal = null, state: ?*mut GhosttyRenderState = null, rows_at: ?*mut GhosttyRows = null, cells_at: ?*mut GhosttyCells = null,
+        key_encoder: ?*mut GhosttyKeyEncoder = null, key_event: ?*mut GhosttyKeyEvent = null,
+        mouse_encoder: ?*mut GhosttyMouseEncoder = null, mouse_probe: ?*mut GhosttyMouseEncoder = null, mouse_event: ?*mut GhosttyMouseEvent = null,
+        gesture: ?*mut GhosttyGesture = null, press: ?*mut GhosttyGestureEvent = null, drag: ?*mut GhosttyGestureEvent = null, tick: ?*mut GhosttyGestureEvent = null, release: ?*mut GhosttyGestureEvent = null,
+        search: ?*mut GhosttySearch = null,
+    }
+
+    // What the library says it made is there.
+    fn need(T) { p: ?*mut T } -> !*mut T { return p ifnull { return alloc::out_of_memory } }
+
+    fn make_objects { mut library: Library, allocator: *Allocator, size: Size, mut into: Made } -> ! {
+        try did{ result = ghostty_terminal_new{ &library, allocator, terminal = &into.inner, cols = size.columns, rows = size.rows } }
+        try did{ result = ghostty_render_state_new{ &library, allocator, state = &into.state } }
+        try did{ result = ghostty_render_state_row_iterator_new{ &library, allocator, rows = &into.rows_at } }
+        try did{ result = ghostty_render_state_row_cells_new{ &library, allocator, cells = &into.cells_at } }
+        try did{ result = ghostty_key_encoder_new{ &library, allocator, encoder = &into.key_encoder } }
+        try did{ result = ghostty_key_event_new{ &library, allocator, event = &into.key_event } }
+        try did{ result = ghostty_mouse_encoder_new{ &library, allocator, encoder = &into.mouse_encoder } }
+        try did{ result = ghostty_mouse_encoder_new{ &library, allocator, encoder = &into.mouse_probe } }
+        try did{ result = ghostty_mouse_event_new{ &library, allocator, event = &into.mouse_event } }
+        try did{ result = ghostty_selection_gesture_new{ &library, allocator, gesture = &into.gesture } }
+        try did{ result = ghostty_selection_gesture_event_new{ &library, allocator, event = &into.press, kind = EVENT_PRESS } }
+        try did{ result = ghostty_selection_gesture_event_new{ &library, allocator, event = &into.drag, kind = EVENT_DRAG } }
+        try did{ result = ghostty_selection_gesture_event_new{ &library, allocator, event = &into.tick, kind = EVENT_TICK } }
+        try did{ result = ghostty_selection_gesture_event_new{ &library, allocator, event = &into.release, kind = EVENT_RELEASE } }
+        let inner = try need{ p = into.inner }
+        try did{ result = ghostty_search_new{ &library, allocator, search = &into.search, terminal = inner } }
+    }
+
+    // The terminal last: the search and the gesture have places in it that they give back.
+    fn free_made { mut library: Library, made: Made } {
+        if let p = made.search { ghostty_search_free{ &library, search = p } }
+        for event in [made.press, made.drag, made.tick, made.release] { if let p = event { ghostty_selection_gesture_event_free{ &library, event = p } } }
+        if let p = made.mouse_event { ghostty_mouse_event_free{ &library, event = p } }
+        for encoder in [made.mouse_encoder, made.mouse_probe] { if let p = encoder { ghostty_mouse_encoder_free{ &library, encoder = p } } }
+        if let p = made.key_event { ghostty_key_event_free{ &library, event = p } }
+        if let p = made.key_encoder { ghostty_key_encoder_free{ &library, encoder = p } }
+        if let p = made.cells_at { ghostty_render_state_row_cells_free{ &library, cells = p } }
+        if let p = made.rows_at { ghostty_render_state_row_iterator_free{ &library, rows = p } }
+        if let p = made.state { ghostty_render_state_free{ &library, state = p } }
+        let inner = made.inner ifnull { return }
+        if let p = made.gesture { ghostty_selection_gesture_free{ &library, gesture = p, terminal = inner } }
+        ghostty_terminal_free{ &library, terminal = inner }
+    }
+
+    fn close { terminal: *mut Terminal } {
+        let t = terminal
+        free_objects{ t }
+        for text in [&t.title, &t.folder, &t.host, &t.clipboard[0], &t.clipboard[1]] { utf8::free{ b = text } }
+        list::free{ list = &t.output }
+        for &row in list::items{ list = t.rows } { free_row{ &row } }
+        list::free{ list = &t.rows }
+        alloc::free{ realloc = heap::alloc, heap = t.heap, p = t }
+    }
+
+    // The library's part of it, which leaves nothing of the library in the heap.
+    fn free_objects { mut t: Terminal } {
+        free_made{ library = &t.library, made = Made{
+            inner = t.inner, state = t.state, rows_at = t.rows_at, cells_at = t.cells_at, key_encoder = t.key_encoder, key_event = t.key_event,
+            mouse_encoder = t.mouse_encoder, mouse_probe = t.mouse_probe, mouse_event = t.mouse_event, gesture = t.gesture, press = t.press, drag = t.drag, tick = t.tick, release = t.release, search = t.search,
+        } }
+    }
+
+    // What a new terminal is told: whose it is, what to call, and how it is to behave.
+    fn set_up { mut t: Terminal, options: Options } -> ! {
+        let inner = t.inner
+        try did{ result = set_owner{ library = &t.library, terminal = inner, option = SET_USERDATA, value = &t } }
+        try did{ result = set_write{ library = &t.library, terminal = inner, option = SET_WRITE_PTY, value = hear_reply } }
+        try did{ result = set_tell{ library = &t.library, terminal = inner, option = SET_BELL, value = hear_bell } }
+        try did{ result = set_tell{ library = &t.library, terminal = inner, option = SET_TITLE_CHANGED, value = hear_title } }
+        try did{ result = set_tell{ library = &t.library, terminal = inner, option = SET_PWD_CHANGED, value = hear_folder } }
+        try did{ result = set_tell{ library = &t.library, terminal = inner, option = SET_RESET, value = hear_reset } }
+        try did{ result = set_hold{ library = &t.library, terminal = inner, option = SET_RENDER_HOLD, value = hear_hold } }
+        try did{ result = set_size_fn{ library = &t.library, terminal = inner, option = SET_SIZE, value = tell_size } }
+        try did{ result = set_scheme_fn{ library = &t.library, terminal = inner, option = SET_COLOR_SCHEME, value = tell_scheme } }
+        try did{ result = set_clipboard_write{ library = &t.library, terminal = inner, option = SET_CLIPBOARD_WRITE, value = hear_clipboard } }
+        try did{ result = set_clipboard_read{ library = &t.library, terminal = inner, option = SET_CLIPBOARD_READ, value = refuse_clipboard } }
+
+        // Images aren't drawn, so programs are told there are none. ConPTY has a screen of its own without
+        // scrollback, which a resize must not disagree with. A new cursor blinks, as xterm's does.
+        let none: u64 = 0
+        let on = true
+        let pull = not options.conpty
+        let blinks = ModeValue{ mode = MODE_CURSOR_BLINKS, value = true }
+        try did{ result = set_number{ library = &t.library, terminal = inner, option = SET_IMAGE_LIMIT, value = &none } }
+        try did{ result = set_flag{ library = &t.library, terminal = inner, option = SET_PULL_SCROLLBACK, value = &pull } }
+        try did{ result = set_flag{ library = &t.library, terminal = inner, option = SET_DEFAULT_CURSOR_BLINK, value = &on } }
+        try did{ result = set_mode{ library = &t.library, terminal = inner, option = SET_MODE, value = &blinks } }
+        try did{ result = set_mouse_flag{ library = &t.library, encoder = t.mouse_encoder, option = MOUSE_SET_TRACK_CELL, value = &on } }
+        try set_colors{ &t }
+        try resize{ terminal = &t, size = options.size }
+    }
+
+    fn did { result: i32 } -> ! { if result != RESULT_SUCCESS { return alloc::out_of_memory } }
+
+    const PAGE_CELLS: u64 = 48000
+
+    fn set_scrollback { mut terminal: Terminal, lines: u32 } -> ! {
+        terminal.scrollback = lines
+        // Both limits hold at once, and 0 bytes is what leaves no history at all. History goes a page at a time,
+        // as soon as there is a line more than the limit: from one page less than it, then, up to it (measured in
+        // 1.1.0; its documentation says it is never less). So a page more is asked for, of the most cells one has.
+        let most: u64 = if lines == 0 { 0 } else { 0xFFFFFFFFFFFFFFFF }
+        let count = @as(u64, lines) + PAGE_CELLS / terminal.size.columns + 1
+        try did{ result = set_number{ library = &terminal.library, terminal = terminal.inner, option = SET_SCROLLBACK_BYTES, value = &most } }
+        try did{ result = set_number{ library = &terminal.library, terminal = terminal.inner, option = SET_SCROLLBACK_LINES, value = &count } }
+    }
+
+    // ---- colours
+
+    fn set_theme { mut terminal: Terminal, theme: Theme } -> ! {
+        let was = terminal.theme.dark
+        terminal.theme = theme
+        try set_colors{ t = &terminal }
+        // A program that asked to be told of light and dark (mode 2031) is.
+        if theme.dark == was or not is_mode_on{ terminal, mode = 2031 } { return }
+        let mut buf: [32]u8
+        let mut n: usize = 0
+        let scheme = if theme.dark { SCHEME_DARK } else { SCHEME_LIGHT }
+        if ghostty_color_scheme_report_encode{ library = &terminal.library, scheme, buf = buf[..].ptr, buf_len = buf.len, written = &n } == RESULT_SUCCESS { try add_output{ t = &terminal, bytes = buf[..n] } }
+    }
+
+    fn set_colors { mut t: Terminal } -> ! {
+        let mut palette = [Rgb{ .. }; 256]
+        // The library's own 256, and the theme's 16 over the first of them.
+        try did{ result = set_default_palette{ library = &t.library, terminal = t.inner, option = SET_PALETTE, value = null } }
+        try did{ result = get_palette{ library = t.library, terminal = t.inner, data = GET_DEFAULT_PALETTE, out = palette[..].ptr } }
+        for c at i in t.theme.palette { palette[i] = c }
+        try did{ result = set_palette{ library = &t.library, terminal = t.inner, option = SET_PALETTE, value = palette[..].ptr } }
+        try did{ result = set_color{ library = &t.library, terminal = t.inner, option = SET_FOREGROUND, value = &t.theme.foreground } }
+        try did{ result = set_color{ library = &t.library, terminal = t.inner, option = SET_BACKGROUND, value = &t.theme.background } }
+        try did{ result = set_color{ library = &t.library, terminal = t.inner, option = SET_CURSOR_COLOR, value = &t.theme.cursor } }
+    }
+
+    // ---- bytes in, the size, the view
+
+    fn write { mut terminal: Terminal, bytes: []u8 } {
+        if bytes.len == 0 { return }
+        ghostty_terminal_vt_write{ library = &terminal.library, terminal = terminal.inner, data = bytes.ptr, len = bytes.len }
+    }
+
+    // The library takes 1 to 65535 of each. A frame is some 30 bytes a cell at worst, so a size no window has
+    // is brought down to one that costs little.
+    const MOST_COLUMNS: u16 = 2000
+    const MOST_ROWS: u16 = 1000
+
+    fn clamp_size { size: Size } -> Size {
+        return Size{ columns = @clamp(size.columns, 1, MOST_COLUMNS), rows = @clamp(size.rows, 1, MOST_ROWS), cell_width = @clamp(size.cell_width, 1, 4096), cell_height = @clamp(size.cell_height, 1, 4096) }
+    }
+
+    fn resize { mut terminal: Terminal, size: Size } -> ! {
+        let s = clamp_size{ size }
+        let before = terminal.size
+        terminal.size = s               // before the call: it may answer a program that asked for the size
+        let result = ghostty_terminal_resize{ library = &terminal.library, terminal = terminal.inner, cols = s.columns, rows = s.rows, cell_width = s.cell_width, cell_height = s.cell_height }
+        if result != RESULT_SUCCESS { terminal.size = before; return alloc::out_of_memory }
+        let mouse = MouseSize{ size = @size_of(MouseSize), screen_width = s.columns * s.cell_width, screen_height = s.rows * s.cell_height, cell_width = s.cell_width, cell_height = s.cell_height, .. }
+        try did{ result = set_mouse_size{ library = &terminal.library, encoder = terminal.mouse_encoder, option = MOUSE_SET_SIZE, value = &mouse } }
+        try set_scrollback{ &terminal, lines = terminal.scrollback }
+    }
+
+    fn scroll { mut terminal: Terminal, to: Scroll } {
+        let behavior = match to {
+            lines{ count } => ScrollTo{ tag = SCROLL_DELTA, value = count, .. }
+            row{ index } => ScrollTo{ tag = SCROLL_ROW, value = @saturate(i64, index), .. }
+            top => ScrollTo{ tag = SCROLL_TOP, .. }
+            bottom => ScrollTo{ tag = SCROLL_BOTTOM, .. }
+        }
+        _ = ghostty_terminal_scroll_viewport{ library = &terminal.library, terminal = terminal.inner, behavior }
+    }
+
+    // ---- modes
+
+    const MODE_CURSOR_BLINKS: u16 = 12
+    const MODE_FOCUS: u16 = 1004
+    const MODE_ALTERNATE_SCROLL: u16 = 1007
+    const MODE_BRACKETED_PASTE: u16 = 2004
+    const MODE_HOLD: u16 = 2026
+    const MODE_WIN32_INPUT: u16 = 9001
+
+    fn is_mode_on { terminal: Terminal, mode: u16 } -> bool {
+        let mut m = ModeValue{ mode = mode & 0x7FFF, .. }
+        return get_mode{ library = terminal.library, terminal = terminal.inner, data = GET_MODE, out = &m } == RESULT_SUCCESS and m.value
+    }
+
+    fn get_modes { terminal: Terminal } -> Modes {
+        let mut screen: i32 = 0
+        _ = get_enum{ library = terminal.library, terminal = terminal.inner, data = GET_SCREEN, out = &screen }
+        let mut shift = false
+        let captured = get_flag{ library = terminal.library, terminal = terminal.inner, data = GET_SHIFT_CAPTURE, out = &shift } == RESULT_SUCCESS and shift
+        return Modes{
+            alternate_screen = screen == SCREEN_ALTERNATE, bracketed_paste = is_mode_on{ terminal, mode = MODE_BRACKETED_PASTE },
+            mouse = find_mouse{ t = terminal }, mouse_takes_shift = captured, focus = is_mode_on{ terminal, mode = MODE_FOCUS },
+        }
+    }
+
+    // Which moves and presses the program is told of. Modes 9, 1000, 1002 and 1003 set one variable, as xterm's:
+    // the last one set holds, and resetting any turns it off. Each mode keeps its own value beside that, so they
+    // don't say which it is; what the mouse's encoder makes of an event does.
+    fn find_mouse { t: Terminal } -> Mouse {
+        let mut any = false
+        for mode in [9, 1000, 1002, 1003] { if is_mode_on{ terminal = t, mode } { any = true } }
+        if not any { return Mouse::off }
+        let mut library = t.library
+        if ghostty_mouse_encoder_set_from_terminal{ &library, encoder = t.mouse_probe, terminal = t.inner } != RESULT_SUCCESS { return Mouse::off }
+        if is_told{ t, action = MouseAction::move, button = Button::none, held = false } { return Mouse::moves }
+        if is_told{ t, action = MouseAction::move, button = Button::left, held = true } { return Mouse::drags }
+        if is_told{ t, action = MouseAction::release, button = Button::left, held = false } { return Mouse::buttons }
+        return if is_told{ t, action = MouseAction::press, button = Button::left, held = true } { Mouse::presses } else { Mouse::off }
+    }
+
+    fn is_told { t: Terminal, action: MouseAction, button: Button, held: bool } -> bool {
+        let mut library = t.library
+        _ = set_mouse_flag{ &library, encoder = t.mouse_probe, option = MOUSE_SET_HELD, value = &held }
+        set_mouse_event{ &library, to = t.mouse_event, event = MouseEvent{ action, button, held, x = 0.0, y = 0.0, .. } }
+        let mut buf: [64]u8
+        let mut n: usize = 0
+        return ghostty_mouse_encoder_encode{ &library, encoder = t.mouse_probe, event = t.mouse_event, buf = buf[..].ptr, buf_len = buf.len, written = &n } == RESULT_SUCCESS and n > 0
+    }
+
+    fn is_held { terminal: Terminal } -> bool { return terminal.held }
+
+    fn end_hold { mut terminal: Terminal } {
+        let off = ModeValue{ mode = MODE_HOLD, .. }
+        _ = set_mode{ library = &terminal.library, terminal = terminal.inner, option = SET_MODE, value = &off }
+        terminal.held = false
+    }
+
+    fn count_memory { terminal: Terminal } -> usize {
+        let mut used = MemoryUsage{ size = @size_of(MemoryUsage), .. }
+        _ = get_usage{ library = terminal.library, terminal = terminal.inner, data = GET_MEMORY, out = &used }
+        return terminal.taken.bytes +% @as(usize, used.primary_resident +% used.alternate_resident)
+    }
+}

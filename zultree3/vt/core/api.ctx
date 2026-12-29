@@ -1,0 +1,230 @@
+// What a program sees of vt: a terminal emulator, over libghostty-vt 1.1 (../get_library.sh gets it, and
+// ../build/library.ctx adds it to a program). The bytes a shell writes go in with write; a frame to draw, what
+// the program told, and the bytes to send it come out. It has no tasks, no clock, no files and no UI.
+//
+//   let t = try vt::open{ &library, &heap, options = vt::Options{ theme, .. } }
+//   vt::write{ terminal = t, bytes }                             // what the shell wrote
+//   let reply = vt::take_output{ terminal = t }                  // to the shell, if any
+//   let news = vt::take_news{ terminal = t }                     // the title, the bell, the clipboard
+//   if try vt::take_frame{ terminal = t, &frame } { ... }        // draw the lines whose stamp is new
+//
+// Threads: the package starts none. A Terminal is used by one task at a time, any one, under the caller's
+// lock if several do; nothing about it may be called during a call of another. A Frame is the caller's own and
+// nothing in the library is behind it: once taken it may go to another task, and be read there with no lock
+// while the terminal goes on. Two terminals have nothing in common.
+//
+// Nothing a program writes makes any of it panic. What fails fails only for want of memory.
+
+use std::{alloc, heap, list}
+
+namespace vt {
+    // Permission to call the library: `fn main { ..., mut library: vt::Library }`. A Terminal keeps it.
+    capability Library
+
+    type Terminal
+
+    error bad_library                   // the library linked isn't one this package can read
+
+    // ---- opening
+
+    struct Rgb { r: u8 = 0, g: u8 = 0, b: u8 = 0 }
+
+    // The app's colours. `palette` is the 16 the programs name; the other 240 are xterm's. `dark` is what a
+    // program is told that asks whether the background is.
+    struct Theme { foreground: Rgb, background: Rgb, cursor: Rgb, palette: [16]Rgb, dark: bool }
+
+    // In cells, and the pixels of one, which programs may ask for and the mouse and selections go by. A size
+    // of 0 is taken as 1, and one past 2000 columns or 1000 rows as that.
+    struct Size { columns: u16 = 80, rows: u16 = 24, cell_width: u32 = 8, cell_height: u32 = 16 }
+
+    // `scrollback` is the least history kept, in lines; there are at times some 100000 cells more. `conpty`: the
+    // program is behind Windows' ConPTY, which has a screen of its own: a resize then keeps to it, and keys go to
+    // it as it asks. `option_is_alt`: a Mac's Option key is Alt, and types no letters of its own.
+    struct Options { size: Size = Size{ .. }, theme: Theme, scrollback: u32 = 10000, conpty: bool = false, option_is_alt: bool = false }
+
+    // The terminal keeps `heap`. What it and the library hold is of the heap, but for the cells of the screen
+    // and the history, which the library takes from the system in pages of some 400 KB, and gives back at close.
+    fn open { mut library: Library, heap: *mut heap::Heap, options: Options } -> error(alloc::out_of_memory, bad_library)!*mut Terminal from heap
+    fn close { terminal: *mut Terminal }
+
+    // ---- the program's side
+
+    // The bytes the shell wrote, cut anywhere.
+    fn write { mut terminal: Terminal, bytes: []u8 }
+
+    // The bytes for the shell that came since the last call: replies, keys, mouse, paste. They last until the
+    // next call that adds some. Take them after every write, or a program that asks without end fills the heap.
+    fn take_output { mut terminal: Terminal } -> []u8 from terminal
+
+    // What the program told since the last call. The text of each is got with the functions below, as it is now.
+    struct News { title: bool = false, folder: bool = false, bell: bool = false, clipboard: bool = false, primary: bool = false }
+    fn take_news { mut terminal: Terminal } -> News
+
+    // One line of UTF-8; empty when the program gave none, or took it back.
+    fn get_title { terminal: Terminal } -> []u8 from terminal
+
+    // The shell's folder and the machine it is on, which may be another (ssh): empty where it isn't told.
+    struct Folder { path: []u8, host: []u8 }
+    fn get_folder { terminal: Terminal } -> Folder from terminal
+
+    // The text the program put on the clipboard, or on X11's primary selection; empty where it cleared it. A
+    // program that asks for the clipboard is told it is empty.
+    fn get_clipboard { terminal: Terminal, primary: bool } -> []u8 from terminal
+
+    // ---- size, colours, history
+
+    fn resize { mut terminal: Terminal, size: Size } -> error(alloc::out_of_memory)!
+    fn set_theme { mut terminal: Terminal, theme: Theme } -> error(alloc::out_of_memory)!
+    fn set_scrollback { mut terminal: Terminal, lines: u32 } -> error(alloc::out_of_memory)!
+
+    union Scroll { lines{ count: i64 }, row{ index: u64 }, top, bottom }          // lines: down, or up if negative
+    fn scroll { mut terminal: Terminal, to: Scroll }
+
+    // The bytes the terminal and its history hold.
+    fn count_memory { terminal: Terminal } -> usize
+
+    // ---- modes
+
+    // What the program is told of the mouse: nothing, presses, buttons, drags, or every move.
+    enum Mouse: u8 { off, presses, buttons, drags, moves }
+
+    // mouse_takes_shift: the program wants the mouse with Shift held too, which otherwise selects text.
+    struct Modes { alternate_screen: bool = false, bracketed_paste: bool = false, mouse: Mouse = Mouse::off, mouse_takes_shift: bool = false, focus: bool = false }
+    fn get_modes { terminal: Terminal } -> Modes
+
+    // Any of the DEC private modes, by its number.
+    fn is_mode_on { terminal: Terminal, mode: u16 } -> bool
+
+    // Whether the program is in the middle of an update that is to be shown whole. take_frame gives the frame
+    // from before it until it ends, or until end_hold, for a program that takes too long: the caller has the clock.
+    fn is_held { terminal: Terminal } -> bool
+    fn end_hold { mut terminal: Terminal }
+
+    // ---- a frame
+
+    // Colours as the program gave them; get_colors makes them ones to draw.
+    union Ink { normal, palette{ index: u8 }, rgb{ color: Rgb } }
+    enum Underline: u8 { none, single, double, curly, dotted, dashed }
+    struct Style {
+        foreground: Ink = Ink::normal, background: Ink = Ink::normal, underline_ink: Ink = Ink::normal, underline: Underline = Underline::none,
+        bold: bool = false, italic: bool = false, faint: bool = false, blinks: bool = false, inverse: bool = false, hidden: bool = false, struck: bool = false, overlined: bool = false,
+    }
+
+    // How a run's text is on its columns: each character (codepoint) on one, each on two, or all of it one
+    // character, of several codepoints, on the run's one or two.
+    enum Shape: u8 { narrow, wide, cluster }
+
+    // Cells side by side with one style and one link. The text is in its line (get_text).
+    struct Run { column: u16 = 0, columns: u16 = 0, shape: Shape = Shape::narrow, style: Style = Style{ .. }, text_at: u32 = 0, text_len: u32 = 0, link: u32 = 0, link_at: u32 = 0, link_len: u32 = 0 }
+
+    // Columns `from` to before `to`.
+    struct Span { from: u32, to: u32 }
+
+    // The same line has the same id wherever it is on the screen; compare ids for equality only.
+    struct LineId { a: u64 = 0, b: u64 = 0 }
+
+    // A row of the screen. `stamp` changes when anything in it does, and no two contents have one stamp: what
+    // was made from a line may be kept by it. The runs have no gaps, and end where the rest is blank. `wraps`: the
+    // next row goes on with the same line of text; `continues`: this one does with the row above's.
+    struct Line { id: LineId = LineId{ .. }, stamp: u64 = 0, wraps: bool = false, continues: bool = false, selected: ?Span = null, text: list::List(u8, heap::Heap), runs: list::List(Run, heap::Heap), urls: list::List(u8, heap::Heap) }
+
+    enum CursorShape: u8 { block, bar, underline }
+    struct Cursor { column: u16, row: u16, shape: CursorShape, shown: bool, blinks: bool }
+
+    // For a scroll bar: the lines there are, the first one shown, and how many are.
+    struct View { lines: u64 = 0, first: u64 = 0, shown: u64 = 0 }
+
+    // What isn't in a line. `cursor` is null while the view is scrolled away from it.
+    struct Head {
+        columns: u16 = 0, rows: u16 = 0,
+        foreground: Rgb = Rgb{ .. }, background: Rgb = Rgb{ .. }, cursor_color: Rgb = Rgb{ .. }, palette: [256]Rgb = [Rgb{ .. }; 256],
+        cursor: ?Cursor = null, view: View = View{ .. }, modes: Modes = Modes{ .. },
+    }
+
+    struct Frame { stamp: u64 = 0, head: Head = Head{ .. }, lines: list::List(Line, heap::Heap) }
+
+    fn make_frame { heap: *mut heap::Heap } -> Frame from heap
+    fn free_frame { mut frame: Frame }
+
+    // Brings `frame` up to date, and says whether anything in it changed. It reads only the lines that did,
+    // so taking one again when little changed costs little. A frame is one terminal's.
+    fn take_frame { mut terminal: Terminal, mut frame: Frame } -> error(alloc::out_of_memory)!bool
+
+    fn get_lines { frame: Frame } -> []Line from frame
+    fn get_runs { line: Line } -> []Run from line
+    fn get_text { line: Line, run: Run } -> []u8 from line
+    fn get_link { line: Line, run: Run } -> []u8 from line              // its address, empty for none
+
+    // What to draw a style with: inverse, faint and hidden are in it. No background: the frame's own.
+    struct Colors { foreground: Rgb, background: ?Rgb, underline: Rgb }
+    fn get_colors { frame: Frame, style: Style } -> Colors
+
+    // ---- input. Each says whether the program was sent anything.
+
+    // By the key's place, as on a US keyboard. `none` is for text that comes from no key.
+    enum Key: i32 {
+        none = 0,
+        backquote = 1, backslash, bracket_left, bracket_right, comma, digit_0, digit_1, digit_2, digit_3, digit_4, digit_5, digit_6, digit_7, digit_8, digit_9, equal, intl_backslash, intl_ro, intl_yen,
+        a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z, minus, period, quote, semicolon, slash,
+        alt_left, alt_right, backspace, caps_lock, menu, control_left, control_right, enter, super_left, super_right, shift_left, shift_right, space, tab,
+        delete = 68, end, help, home, insert, page_down, page_up, down, left, right, up,
+        num_lock, pad_0, pad_1, pad_2, pad_3, pad_4, pad_5, pad_6, pad_7, pad_8, pad_9, pad_add,
+        pad_decimal = 95, pad_divide, pad_enter, pad_equal, pad_multiply = 104, pad_subtract = 107,
+        escape = 120, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, f24,
+        print_screen = 148, scroll_lock, pause,
+    }
+    enum Action: i32 { release, press, repeat }
+    struct Mods { shift: bool = false, control: bool = false, alt: bool = false, super: bool = false, caps: bool = false, num: bool = false }
+
+    // `text` is what the key types with the keys held, empty for one that types nothing; `letter` what it types
+    // with none held, 0 if unknown.
+    struct KeyPress { key: Key = Key::none, action: Action = Action::press, mods: Mods = Mods{ .. }, text: []u8 = "", letter: u32 = 0 }
+    fn send_key { mut terminal: Terminal, key: KeyPress } -> error(alloc::out_of_memory)!bool
+
+    enum MouseAction: i32 { press, release, move }
+    enum Button: i32 { none, left, right, middle, wheel_up, wheel_down, wheel_left, wheel_right, back, forward }
+
+    // `held` is whether any button is down. The place is in pixels from the grid's top left.
+    struct MouseEvent { action: MouseAction, button: Button = Button::none, held: bool = false, mods: Mods = Mods{ .. }, x: f32, y: f32 }
+    fn send_mouse { mut terminal: Terminal, event: MouseEvent } -> error(alloc::out_of_memory)!bool
+
+    // The wheel, down for more than 0: the program's if it takes the mouse, arrow keys in a full-screen program
+    // that doesn't, or else the view's.
+    fn turn_wheel { mut terminal: Terminal, lines: i32, x: f32, y: f32, mods: Mods } -> error(alloc::out_of_memory)!bool
+
+    fn send_focus { mut terminal: Terminal, focused: bool } -> error(alloc::out_of_memory)!bool
+
+    // Text from the clipboard. It is refused, and nothing sent, if the program would run its lines as they come:
+    // ask, and give it again with `any`.
+    enum Pasted: u8 { sent, refused, nothing }
+    fn paste { mut terminal: Terminal, text: []u8, any: bool } -> error(alloc::out_of_memory)!Pasted
+
+    // ---- selection. Places are in pixels from the grid's top left, and may be outside it.
+
+    enum Unit: i32 { letter, word, line }
+
+    // Where the pointer is: past an edge, call scroll_selection every so often for as long as it says so.
+    enum Edge: u8 { inside, above, below }
+
+    // The button went down: letter for a click, word for a double, line for a triple. What was selected no
+    // longer is.
+    fn start_selection { mut terminal: Terminal, x: f64, y: f64, by: Unit }
+    fn drag_selection { mut terminal: Terminal, x: f64, y: f64, block: bool } -> Edge
+    fn scroll_selection { mut terminal: Terminal, x: f64, y: f64, block: bool } -> Edge
+    fn end_selection { mut terminal: Terminal }
+    fn select_all { mut terminal: Terminal }
+    fn clear_selection { mut terminal: Terminal }
+    fn has_selection { terminal: Terminal } -> bool
+
+    // Its text: a line that wrapped is one line, without the blanks at its end. Empty if nothing is selected.
+    fn copy_selection(S) { realloc: alloc::Fn(S), mut heap: S, mut terminal: Terminal } -> error(alloc::out_of_memory)![]mut u8 from heap
+
+    // ---- searching the history and the screen, whatever the case of ASCII letters
+
+    // How many places have `text`; an empty one ends the search.
+    fn set_search { mut terminal: Terminal, text: []u8 } -> error(alloc::out_of_memory)!usize
+
+    // Selects the next place, from the newest up, or back down, and scrolls to it. index 0 is the newest.
+    struct Match { index: usize, count: usize }
+    fn find_next { mut terminal: Terminal, newer: bool } -> error(alloc::out_of_memory)!?Match
+}

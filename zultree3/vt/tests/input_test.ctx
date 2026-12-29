@@ -1,0 +1,193 @@
+// Keys, the mouse, focus and paste, as the bytes programs expect.
+
+use std::{Mem, Test}
+
+namespace vt_tests {
+    struct Typed { key: vt::KeyPress, bytes: []u8 }
+
+    fn check_keys { mut t: Test, s: Screen, cases: []Typed } -> ! {
+        for c in cases {
+            _ = vt::take_output{ terminal = s.t }
+            let sent = try vt::send_key{ terminal = s.t, key = c.key }
+            @expect(&t, vt::take_output{ terminal = s.t } == c.bytes)
+            @expect(&t, sent == (c.bytes.len > 0))
+        }
+    }
+
+    const CTRL: vt::Mods = vt::Mods{ control = true, .. }
+    const SHIFT: vt::Mods = vt::Mods{ shift = true, .. }
+    const ALT: vt::Mods = vt::Mods{ alt = true, .. }
+    const ALT_GR: vt::Mods = vt::Mods{ alt = true, control = true, .. }
+
+    #test
+    fn keys_as_ever { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 4 }
+        try check_keys{ &t, s, cases = [
+            Typed{ key = vt::KeyPress{ key = vt::Key::a, text = "a", letter = 'a', .. }, bytes = "a" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::a, text = "A", letter = 'a', mods = SHIFT, .. }, bytes = "A" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::q, text = "ф", letter = 0x444, .. }, bytes = "ф" },
+            Typed{ key = vt::KeyPress{ text = "日本語", .. }, bytes = "日本語" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::q, text = "@", letter = 'q', mods = ALT_GR, .. }, bytes = "@" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::c, letter = 'c', mods = CTRL, .. }, bytes = "\x03" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::c, text = "\x03", letter = 'c', mods = CTRL, .. }, bytes = "\x03" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::i, letter = 'i', mods = CTRL, .. }, bytes = "\t" }, Typed{ key = vt::KeyPress{ key = vt::Key::m, letter = 'm', mods = CTRL, .. }, bytes = "\r" }, Typed{ key = vt::KeyPress{ key = vt::Key::bracket_left, letter = '[', mods = CTRL, .. }, bytes = "\x1b" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::c, letter = 'c', mods = vt::Mods{ control = true, shift = true, .. }, .. }, bytes = "\x03" }, Typed{ key = vt::KeyPress{ key = vt::Key::minus, letter = '-', mods = vt::Mods{ control = true, shift = true, .. }, .. }, bytes = "\x1f" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::c, letter = 'c', mods = ALT_GR, .. }, bytes = "\x1b\x03" }, Typed{ key = vt::KeyPress{ key = vt::Key::b, letter = 'b', mods = ALT, .. }, bytes = "\x1bb" }, Typed{ key = vt::KeyPress{ key = vt::Key::b, text = "B", letter = 'b', mods = vt::Mods{ alt = true, shift = true, .. }, .. }, bytes = "\x1bB" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::space, text = " ", letter = ' ', mods = CTRL, .. }, bytes = "\x00" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::b, text = "b", letter = 'b', mods = ALT, .. }, bytes = "\x1bb" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::enter, .. }, bytes = "\r" }, Typed{ key = vt::KeyPress{ key = vt::Key::tab, .. }, bytes = "\t" }, Typed{ key = vt::KeyPress{ key = vt::Key::tab, mods = SHIFT, .. }, bytes = "\x1b[Z" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::backspace, .. }, bytes = "\x7f" }, Typed{ key = vt::KeyPress{ key = vt::Key::backspace, mods = CTRL, .. }, bytes = "\x08" }, Typed{ key = vt::KeyPress{ key = vt::Key::escape, .. }, bytes = "\x1b" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::up, .. }, bytes = "\x1b[A" }, Typed{ key = vt::KeyPress{ key = vt::Key::left, mods = CTRL, .. }, bytes = "\x1b[1;5D" }, Typed{ key = vt::KeyPress{ key = vt::Key::home, .. }, bytes = "\x1b[H" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::delete, .. }, bytes = "\x1b[3~" }, Typed{ key = vt::KeyPress{ key = vt::Key::page_up, .. }, bytes = "\x1b[5~" }, Typed{ key = vt::KeyPress{ key = vt::Key::f1, .. }, bytes = "\x1bOP" }, Typed{ key = vt::KeyPress{ key = vt::Key::f5, .. }, bytes = "\x1b[15~" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::up, action = vt::Action::repeat, .. }, bytes = "\x1b[A" }, Typed{ key = vt::KeyPress{ key = vt::Key::up, action = vt::Action::release, .. }, bytes = "" }, Typed{ key = vt::KeyPress{ key = vt::Key::shift_left, mods = SHIFT, .. }, bytes = "" },
+        ] }
+        try feed{ &s, text = "\x1b[?1h" }
+        try check_keys{ &t, s, cases = [Typed{ key = vt::KeyPress{ key = vt::Key::up, .. }, bytes = "\x1bOA" }, Typed{ key = vt::KeyPress{ key = vt::Key::end, .. }, bytes = "\x1bOF" }] }
+    }
+
+    #test
+    fn keys_in_the_newer_protocols { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 4 }
+        let shift_enter = vt::KeyPress{ key = vt::Key::enter, mods = SHIFT, .. }
+        let ctrl_i = vt::KeyPress{ key = vt::Key::i, letter = 'i', mods = CTRL, .. }
+        // Kitty's: pushed, asked for, popped.
+        @expect(&t, try ask{ &s, text = "\x1b[?u" } == "\x1b[?0u")
+        @expect(&t, try ask{ &s, text = "\x1b[>1u\x1b[?u" } == "\x1b[?1u")
+        try check_keys{ &t, s, cases = [Typed{ key = shift_enter, bytes = "\x1b[13;2u" }, Typed{ key = ctrl_i, bytes = "\x1b[105;5u" }, Typed{ key = vt::KeyPress{ key = vt::Key::escape, .. }, bytes = "\x1b[27u" }, Typed{ key = vt::KeyPress{ key = vt::Key::a, text = "a", letter = 'a', .. }, bytes = "a" }, Typed{ key = vt::KeyPress{ key = vt::Key::a, text = "A", letter = 'a', mods = SHIFT, .. }, bytes = "A" }] }
+        @expect(&t, try ask{ &s, text = "\x1b[>5u\x1b[?u" } == "\x1b[?5u")
+        @expect(&t, try ask{ &s, text = "\x1b[<u\x1b[<u\x1b[?u" } == "\x1b[?0u")
+        try check_keys{ &t, s, cases = [Typed{ key = ctrl_i, bytes = "\t" }] }
+        try feed{ &s, text = "\x1b[>3u" }
+        try check_keys{ &t, s, cases = [Typed{ key = vt::KeyPress{ key = vt::Key::up, action = vt::Action::release, .. }, bytes = "\x1b[1;1:3A" }] }
+        try feed{ &s, text = "\x1b[<u" }
+        // xterm's modifyOtherKeys, and off again.
+        try feed{ &s, text = "\x1b[>4;2m" }
+        try check_keys{ &t, s, cases = [Typed{ key = shift_enter, bytes = "\x1b[27;2;13~" }, Typed{ key = ctrl_i, bytes = "\x1b[27;5;105~" }] }
+        try feed{ &s, text = "\x1b[>4m" }
+        try check_keys{ &t, s, cases = [Typed{ key = ctrl_i, bytes = "\t" }] }
+    }
+
+    // ConPTY asks for key records, which carry what bytes can't; a program behind it that asks for more gets that.
+    #test
+    fn keys_for_conpty { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open_with{ &mem, &library, options = vt::Options{ theme = get_theme{}, conpty = true, .. } }
+        let shift_enter = vt::KeyPress{ key = vt::Key::enter, mods = SHIFT, .. }
+        try check_keys{ &t, s, cases = [Typed{ key = vt::KeyPress{ key = vt::Key::c, letter = 'c', mods = CTRL, .. }, bytes = "\x03" }] }
+        try feed{ &s, text = "\x1b[?9001h" }
+        try check_keys{ &t, s, cases = [
+            Typed{ key = vt::KeyPress{ key = vt::Key::a, text = "a", letter = 'a', .. }, bytes = "\x1b[65;30;97;1;0;1_" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::a, action = vt::Action::release, letter = 'a', .. }, bytes = "\x1b[65;30;97;0;0;1_" },
+            Typed{ key = shift_enter, bytes = "\x1b[13;28;13;1;16;1_" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::c, letter = 'c', mods = CTRL, .. }, bytes = "\x1b[67;46;3;1;8;1_" },
+            Typed{ key = vt::KeyPress{ key = vt::Key::q, text = "@", letter = 'q', mods = ALT_GR, .. }, bytes = "\x1b[81;16;64;1;10;1_" },
+        ] }
+        try feed{ &s, text = "\x1b[>1u" }
+        try check_keys{ &t, s, cases = [Typed{ key = shift_enter, bytes = "\x1b[13;2u" }] }
+        try feed{ &s, text = "\x1b[<u\x1b[>4;2m" }
+        try check_keys{ &t, s, cases = [Typed{ key = shift_enter, bytes = "\x1b[27;2;13~" }] }
+        // On a pty that isn't ConPTY the mode means nothing.
+        let mut unix = try open{ &mem, &library, columns = 20, rows = 4 }
+        try feed{ s = &unix, text = "\x1b[?9001h" }
+        try check_keys{ &t, s = unix, cases = [Typed{ key = vt::KeyPress{ key = vt::Key::a, text = "a", letter = 'a', .. }, bytes = "a" }] }
+    }
+
+    fn point { mut s: Screen, event: vt::MouseEvent } -> ![]u8 {
+        _ = vt::take_output{ terminal = s.t }
+        _ = try vt::send_mouse{ terminal = s.t, event }
+        return vt::take_output{ terminal = s.t }
+    }
+
+    #test
+    fn the_mouse { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 4 }         // cells of 8 by 16
+        let press = vt::MouseEvent{ action = vt::MouseAction::press, button = vt::Button::left, held = true, x = 17.0, y = 20.0, .. }
+        let mut release = press
+        release.action = vt::MouseAction::release
+        release.held = false
+        let mut drag = press
+        drag.action = vt::MouseAction::move
+        drag.x = 33.0
+        let hover = vt::MouseEvent{ action = vt::MouseAction::move, x = 1.0, y = 1.0, .. }
+        @expect(&t, try point{ &s, event = press } == "")
+        try feed{ &s, text = "\x1b[?1000h\x1b[?1006h" }
+        @expect(&t, try point{ &s, event = press } == "\x1b[<0;3;2M")
+        @expect(&t, try point{ &s, event = drag } == "")
+        @expect(&t, try point{ &s, event = release } == "\x1b[<0;3;2m")
+        try feed{ &s, text = "\x1b[?1002h" }
+        @expect(&t, try point{ &s, event = press } == "\x1b[<0;3;2M")
+        @expect(&t, try point{ &s, event = drag } == "\x1b[<32;5;2M")
+        @expect(&t, try point{ &s, event = drag } == "")                     // the same cell
+        @expect(&t, try point{ &s, event = hover } == "")
+        try feed{ &s, text = "\x1b[?1003h" }
+        @expect(&t, try point{ &s, event = hover } == "\x1b[<35;1;1M")
+        try feed{ &s, text = "\x1b[?1006l" }
+        @expect(&t, try point{ &s, event = press } == "\x1b[M #\"")
+        // As xterm's, one variable: resetting any of them turns it off, and so the modes say.
+        try feed{ &s, text = "\x1b[?1003l" }
+        @expect(&t, try point{ &s, event = press } == "")
+        @expect(&t, vt::get_modes{ terminal = s.t.* }.mouse == vt::Mouse::off)
+        // A place outside the grid, as while a button is held.
+        try feed{ &s, text = "\x1b[?1002h\x1b[?1006h" }
+        drag.x = -50.0
+        drag.y = 5000.0
+        @expect(&t, try point{ &s, event = drag } == "\x1b[<32;1;4M")
+    }
+
+    #test
+    fn the_wheel { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 3 }
+        try feed{ &s, text = "1\r\n2\r\n3\r\n4\r\n5\r\n6" }
+        // The view's, on a shell's screen.
+        @expect(&t, not try vt::turn_wheel{ terminal = s.t, lines = -2, x = 1.0, y = 1.0, mods = vt::Mods{ .. } })
+        try feed{ &s, text = "" }
+        @expect(&t, try row_text{ s, row = 0 } == "2")
+        @expect(&t, vt::take_output{ terminal = s.t } == "")
+        // Arrow keys in a full-screen program that takes no mouse, unless it says not to.
+        try feed{ &s, text = "\x1b[?1049h" }
+        @expect(&t, try vt::turn_wheel{ terminal = s.t, lines = 2, x = 1.0, y = 1.0, mods = vt::Mods{ .. } })
+        @expect(&t, vt::take_output{ terminal = s.t } == "\x1b[B\x1b[B")
+        try feed{ &s, text = "\x1b[?1007l" }
+        @expect(&t, not try vt::turn_wheel{ terminal = s.t, lines = 2, x = 1.0, y = 1.0, mods = vt::Mods{ .. } })
+        // Its own where it does.
+        try feed{ &s, text = "\x1b[?1000h\x1b[?1006h" }
+        @expect(&t, try vt::turn_wheel{ terminal = s.t, lines = -1, x = 9.0, y = 1.0, mods = vt::Mods{ .. } })
+        @expect(&t, vt::take_output{ terminal = s.t } == "\x1b[<64;2;1M")
+        @expect(&t, try vt::turn_wheel{ terminal = s.t, lines = 2, x = 1.0, y = 1.0, mods = vt::Mods{ .. } })
+        @expect(&t, vt::take_output{ terminal = s.t } == "\x1b[<65;1;1M\x1b[<65;1;1M")
+    }
+
+    #test
+    fn focus { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 3 }
+        @expect(&t, not try vt::send_focus{ terminal = s.t, focused = true })
+        try feed{ &s, text = "\x1b[?1004h" }
+        _ = vt::take_output{ terminal = s.t }
+        @expect(&t, try vt::send_focus{ terminal = s.t, focused = true })
+        @expect(&t, try vt::send_focus{ terminal = s.t, focused = false })
+        @expect(&t, vt::take_output{ terminal = s.t } == "\x1b[I\x1b[O")
+    }
+
+    #test
+    fn pasting { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 3 }
+        @expect(&t, try vt::paste{ terminal = s.t, text = "", any = false } == vt::Pasted::nothing)
+        @expect(&t, try vt::paste{ terminal = s.t, text = "ls -l é", any = false } == vt::Pasted::sent)
+        @expect(&t, vt::take_output{ terminal = s.t } == "ls -l é")
+        // Lines a shell would run as they come are asked about first.
+        @expect(&t, try vt::paste{ terminal = s.t, text = "a\nb\n", any = false } == vt::Pasted::refused)
+        @expect(&t, vt::take_output{ terminal = s.t } == "")
+        @expect(&t, try vt::paste{ terminal = s.t, text = "a\nb\n", any = true } == vt::Pasted::sent)
+        @expect(&t, vt::take_output{ terminal = s.t } == "a\rb\r")
+        // A program that takes them as a paste gets them so, but not what would end the paste early.
+        try feed{ &s, text = "\x1b[?2004h" }
+        @expect(&t, try vt::paste{ terminal = s.t, text = "a\nb\n", any = false } == vt::Pasted::sent)
+        @expect(&t, vt::take_output{ terminal = s.t } == "\x1b[200~a\nb\n\x1b[201~")
+        @expect(&t, try vt::paste{ terminal = s.t, text = "a\x1b[201~rm\n", any = false } == vt::Pasted::refused)
+        @expect(&t, try vt::paste{ terminal = s.t, text = "a\x1b[201~rm\n", any = true } == vt::Pasted::sent)
+        @expect(&t, vt::take_output{ terminal = s.t } == "\x1b[200~a [201~rm\n\x1b[201~")
+        // Even one that asks for kitty's paste events gets text: it can't read the clipboard after.
+        try feed{ &s, text = "\x1b[?5522h" }
+        @expect(&t, try vt::paste{ terminal = s.t, text = "x", any = false } == vt::Pasted::sent)
+        @expect(&t, vt::take_output{ terminal = s.t } == "\x1b[200~x\x1b[201~")
+    }
+}

@@ -1,0 +1,24 @@
+use std::{Fs, Mem}
+use build::Build
+
+// A recorded screen drawn with ui/ as it is, to look at. How to run it: the top of main.ctx.
+#build::sources{ dir = "../build" }
+#build::sources{ dir = "../../../ui/sdl/build" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "vt_sample", root = "." }
+    if not vt_build::add{ &b, &fs, &mem, exe, dir = ".." } { return 1 }
+    for dir in ["../../../ui/core", "../../../l10n/runtime", "../../../ui/widgets", "../../../ui/stage", "../../../ui/fonts", "../../../ui/gl", "../../../ui/desk", "../../../ui/test", "../../../png"] { build::add_sources{ &b, exe, dir } }
+    ui_sdl_build::add_sources{ &b, exe, dir = "../../../ui/sdl" }
+    match build::os{ &b } {
+        macos => {
+            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }
+            build::link{ &b, exe, lib = "SDL2" }
+        }
+        windows => { build::link{ &b, exe, lib = "SDL2" } }
+        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+    build::optimize{ &b, exe, level = 2 }
+    return 0
+}

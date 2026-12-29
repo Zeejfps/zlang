@@ -1,0 +1,71 @@
+// vt: where the parts of a cell are. The library hands over a row's cells as 64-bit values, in one call,
+// and says that their layout may change between versions: a caller reads it from the description the linked
+// library gives of itself (ghostty_type_json), as is done here once for each terminal. Asking for each part
+// of each cell with a call instead takes several times as long as everything else a frame needs.
+//
+//   "GhosttyCell":{..."bits":{"content_tag":{"lsb":0,"width":2,...},"content":{"lsb":2,"width":24,...
+//   "codepoint":{"lsb":0,"width":21,...}...},"style_id":{"lsb":26,"width":16,...},"wide":{...},...}}
+
+use std::ascii
+
+namespace vt {
+    struct Bits { shift: u8 = 0, mask: u64 = 0 }
+
+    struct CellBits { tag: Bits = Bits{ .. }, content: Bits = Bits{ .. }, letter: Bits = Bits{ .. }, style: Bits = Bits{ .. }, wide: Bits = Bits{ .. }, link: Bits = Bits{ .. } }
+
+    // GhosttyCellContentTag, and GhosttyCellWide.
+    const TAG_LETTER: u64 = 0
+    const TAG_CLUSTER: u64 = 1
+    const TAG_PALETTE: u64 = 2
+    const TAG_RGB: u64 = 3
+    const WIDE_WIDE: u64 = 1
+
+    fn get { cell: u64, bits: Bits } -> u64 { return (cell >> bits.shift) & bits.mask }
+
+    fn read_manifest { library: Library } -> []u8 {
+        let text = ghostty_type_json{ library }
+        let start = @cast(*u8, text)
+        let mut n: usize = 0
+        while (start + n).* != 0 { n = n + 1 }
+        return @slice(start, n)
+    }
+
+    fn read_cell_bits { manifest: []u8 } -> !CellBits {
+        let at = find{ text = manifest, part = "\"GhosttyCell\":{", from = 0 } ifnull { return bad_library }
+        let cell = manifest[at..]
+        let content = try read_bits{ cell, name = "\"content\":{" }
+        let mut letter = try read_bits{ cell, name = "\"codepoint\":{" }       // inside content
+        letter.shift = letter.shift + content.shift
+        let bits = CellBits{
+            tag = try read_bits{ cell, name = "\"content_tag\":{" }, content, letter,
+            style = try read_bits{ cell, name = "\"style_id\":{" }, wide = try read_bits{ cell, name = "\"wide\":{" }, link = try read_bits{ cell, name = "\"hyperlink\":{" },
+        }
+        return bits
+    }
+
+    fn read_bits { cell: []u8, name: []u8 } -> !Bits {
+        let at = find{ text = cell, part = name, from = 0 } ifnull { return bad_library }
+        let shift = try read_number{ cell, name = "\"lsb\":", from = at }
+        let width = try read_number{ cell, name = "\"width\":", from = at }
+        if width == 0 or shift + width > 64 { return bad_library }
+        return Bits{ shift = @as(u8, shift), mask = if width == 64 { 0xFFFFFFFFFFFFFFFF } else { (@as(u64, 1) << width) - 1 } }
+    }
+
+    fn read_number { cell: []u8, name: []u8, from: usize } -> !u32 {
+        let mut i = (find{ text = cell, part = name, from } ifnull { return bad_library }) + name.len
+        let mut n: u32 = 0
+        let start = i
+        while i < cell.len and i < start + 3 and ascii::is_digit{ c = cell[i] } { n = n * 10 + (cell[i] - '0'); i = i + 1 }
+        if i == start { return bad_library }
+        return n
+    }
+
+    fn find { text: []u8, part: []u8, from: usize } -> ?usize {
+        let mut i = from
+        while i + part.len <= text.len {
+            if text[i] == part[0] and text[i..i + part.len] == part { return i }
+            i = i + 1
+        }
+        return null
+    }
+}

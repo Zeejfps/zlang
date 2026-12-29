@@ -1,0 +1,168 @@
+// vt: what a person does, as the bytes a program expects of a terminal in the modes it set. All of it goes
+// to the output, after the terminal's own replies, in order (take_output).
+
+use std::{alloc, heap, utf8}
+
+namespace vt {
+    const SHIFT: u16 = 1
+    const CONTROL: u16 = 2
+    const ALT: u16 = 4
+    const SUPER: u16 = 8
+    const CAPS: u16 = 16
+    const NUM: u16 = 32
+
+    fn pack_mods { mods: Mods } -> u16 {
+        return @as(u16, mods.shift) * SHIFT + @as(u16, mods.control) * CONTROL + @as(u16, mods.alt) * ALT + @as(u16, mods.super) * SUPER + @as(u16, mods.caps) * CAPS + @as(u16, mods.num) * NUM
+    }
+
+    fn send_key { mut terminal: Terminal, key: KeyPress } -> !bool {
+        let library = &terminal.library
+        let encoder = terminal.key_encoder
+        let mut letters: [4]u8
+        let event = terminal.key_event
+        try did{ result = ghostty_key_encoder_set_from_terminal{ library, encoder, terminal = terminal.inner } }
+        let records = wants_records{ t = terminal }
+        let option_is_alt = @as(i32, terminal.option_is_alt)
+        try did{ result = set_key_flag{ library, encoder, option = KEY_SET_WIN32, value = &records } }
+        try did{ result = set_key_enum{ library, encoder, option = KEY_SET_OPTION_AS_ALT, value = &option_is_alt } }
+
+        // Text is what the key types. A control isn't (Ctrl+C's 3): the encoder works it out from the letter.
+        let typed = key.text.len > 0 and key.text[0] >= 32 and key.text[0] != 127
+        let mut mods = key.mods
+        let mut text = if typed { key.text } else { "" }
+        // The keys that went into the text: shift, and AltGr, which Windows tells as Ctrl and Alt, and which
+        // the encoder would take for those two.
+        let used = if typed and mods.shift { SHIFT } else { 0 }
+        if typed and mods.control and mods.alt {
+            if not records { mods.control = false; mods.alt = false }
+        } else if mods.control or mods.alt and not typed {
+            // With Ctrl or Alt a key may come without its letter, and Ctrl+Shift gives the letter's own control.
+            let letter: u32 = if key.letter == '-' and mods.shift { '_' } else { key.letter }
+            text = if letter >= 32 and letter != 127 and utf8::is_scalar{ c = letter } { utf8::encode{ c = letter, into = letters[..] }.bytes } else { "" }
+            if not records and is_plain{ t = terminal } and key.action != Action::release {
+                // Ctrl+I, Ctrl+M and Ctrl+[ are Tab, Enter and Escape in every shell and in vi; the encoder
+                // would send the newer `CSI u` for them, to programs that never asked for it.
+                let byte: []u8 = match letter { 'i' => "\x1b\t", 'm' => "\x1b\r", '[' => "\x1b\x1b", else => "" }
+                if byte.len > 0 and mods.control and not mods.shift and not mods.super { try add_output{ t = &terminal, bytes = if mods.alt { byte } else { byte[1..] } }; return true }
+            }
+        }
+        _ = ghostty_key_event_set_action{ library, event, action = @as(i32, key.action) }
+        _ = ghostty_key_event_set_key{ library, event, key = @as(i32, key.key) }
+        _ = ghostty_key_event_set_mods{ library, event, mods = pack_mods{ mods } }
+        _ = ghostty_key_event_set_consumed_mods{ library, event, mods = used }
+        _ = ghostty_key_event_set_unshifted_codepoint{ library, event, codepoint = key.letter }
+        _ = ghostty_key_event_set_utf8{ library, event, utf8 = text }
+        _ = ghostty_key_event_set_win32{ library, event, record = if records and typed { make_record{ text } } else { KeyRecord{ .. } } }
+        defer _ = ghostty_key_event_set_utf8{ library, event, utf8 = "" }     // the event points at the caller's text
+
+        let mut buf: [256]u8
+        let mut n: usize = 0
+        let result = ghostty_key_encoder_encode{ library, encoder, event, buf = buf[..].ptr, buf_len = buf.len, written = &n }
+        if result == RESULT_SUCCESS and n <= buf.len { try add_output{ t = &terminal, bytes = buf[..n] }; return n > 0 }
+        if result != RESULT_OUT_OF_SPACE { return alloc::out_of_memory }
+        // A long text from an input method.
+        let big = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = terminal.heap, count = n }
+        defer _ = try! alloc::resize{ realloc = heap::alloc, heap = terminal.heap, mem = big, count = 0 }
+        let mut written: usize = 0
+        try did{ result = ghostty_key_encoder_encode{ library, encoder, event, buf = big.ptr, buf_len = big.len, &written } }
+        try add_output{ t = &terminal, bytes = big[..@min(written, big.len)] }
+        return written > 0
+    }
+
+    // The character of a key's record. The encoder finds it for most keys, but not for one typed with AltGr.
+    fn make_record { text: []u8 } -> KeyRecord {
+        let n = utf8::seq_len{ bytes = text, i = 0 }
+        if n == 0 or n != text.len { return KeyRecord{ .. } }
+        let c = utf8::at{ s = utf8::of{ chars = text }, i = 0 }
+        return if c < 0x10000 { KeyRecord{ has_letter = true, letter = @as(u16, c), .. } } else { KeyRecord{ .. } }
+    }
+
+    // Whether keys go as Windows' key records. ConPTY asks for them (mode 9001) for as long as it runs, and
+    // makes of them whatever the program behind it reads; a program that asked for one of the newer
+    // protocols gets that instead.
+    fn wants_records { t: Terminal } -> bool {
+        if not t.conpty or not is_mode_on{ terminal = t, mode = MODE_WIN32_INPUT } { return false }
+        return is_plain{ t }
+    }
+
+    // Whether the program asked for none of the newer keyboard protocols.
+    fn is_plain { t: Terminal } -> bool {
+        let mut kitty: u8 = 0
+        _ = get_byte{ library = t.library, terminal = t.inner, data = GET_KITTY_FLAGS, out = &kitty }
+        let mut other = false
+        _ = get_flag{ library = t.library, terminal = t.inner, data = GET_OTHER_KEYS, out = &other }
+        return kitty == 0 and not other
+    }
+
+    // ---- the mouse
+
+    fn send_mouse { mut terminal: Terminal, event: MouseEvent } -> !bool {
+        let library = &terminal.library
+        let encoder = terminal.mouse_encoder
+        try did{ result = ghostty_mouse_encoder_set_from_terminal{ library, encoder, terminal = terminal.inner } }
+        try did{ result = set_mouse_flag{ library, encoder, option = MOUSE_SET_HELD, value = &event.held } }
+        set_mouse_event{ library, to = terminal.mouse_event, event }
+        let mut buf: [128]u8
+        let mut n: usize = 0
+        try did{ result = ghostty_mouse_encoder_encode{ library, encoder, event = terminal.mouse_event, buf = buf[..].ptr, buf_len = buf.len, written = &n } }
+        try add_output{ t = &terminal, bytes = buf[..@min(n, buf.len)] }
+        return n > 0
+    }
+
+    fn set_mouse_event { mut library: Library, to: *mut GhosttyMouseEvent, event: MouseEvent } {
+        _ = ghostty_mouse_event_set_action{ &library, event = to, action = @as(i32, event.action) }
+        if event.button == Button::none { _ = ghostty_mouse_event_clear_button{ &library, event = to } } else { _ = ghostty_mouse_event_set_button{ &library, event = to, button = @as(i32, event.button) } }
+        _ = ghostty_mouse_event_set_mods{ &library, event = to, mods = pack_mods{ mods = event.mods } }
+        _ = ghostty_mouse_event_set_position{ &library, event = to, position = MousePosition{ x = event.x, y = event.y } }
+    }
+
+    // The most lines one turn of the wheel counts for.
+    const MOST_TURN: i32 = 100
+
+    fn turn_wheel { mut terminal: Terminal, lines: i32, x: f32, y: f32, mods: Mods } -> !bool {
+        let n = @clamp(lines, -MOST_TURN, MOST_TURN)
+        let times = if n < 0 { -n } else { n }
+        let modes = get_modes{ terminal }
+        if modes.mouse != Mouse::off {
+            let button = if n < 0 { Button::wheel_up } else { Button::wheel_down }
+            for _ in 0..times { _ = try send_mouse{ &terminal, event = MouseEvent{ action = MouseAction::press, button, mods, x, y, .. } } }
+            return true
+        }
+        if modes.alternate_screen {
+            if not is_mode_on{ terminal, mode = MODE_ALTERNATE_SCROLL } { return false }
+            for _ in 0..times { _ = try send_key{ &terminal, key = KeyPress{ key = if n < 0 { Key::up } else { Key::down }, .. } } }
+            return true
+        }
+        scroll{ &terminal, to = Scroll::lines{ count = n } }
+        return false
+    }
+
+    // ---- focus and paste
+
+    fn send_focus { mut terminal: Terminal, focused: bool } -> !bool {
+        if not is_mode_on{ terminal, mode = MODE_FOCUS } { return false }
+        try add_output{ t = &terminal, bytes = if focused { "\x1b[I" } else { "\x1b[O" } }
+        return true
+    }
+
+    #c_callback
+    fn read_paste { mut library: Library, from: *[]u8, writer: Writer } -> bool {
+        let write = writer.write
+        let text = from.*
+        return write{ &library, to = writer.to, data = text.ptr, len = text.len }
+    }
+
+    const PASTE_TEXT: i32 = 1
+
+    fn paste { mut terminal: Terminal, text: []u8, any: bool } -> !Pasted {
+        if text.len == 0 { return Pasted::nothing }
+        // Always as text: the library's paste event asks for the clipboard after, which no program gets.
+        let mime: []u8 = "text/plain"
+        let request = GhosttyPaste{ size = @size_of(GhosttyPaste), source = PASTE_TEXT, mimes = &mime, mimes_len = 1, reader = PasteReader{ read = read_paste, from = &text }, allow_unsafe = any, .. }
+        let mut pasted = false
+        let result = ghostty_terminal_paste{ library = &terminal.library, terminal = terminal.inner, paste = &request, &pasted }
+        if result == RESULT_REJECTED { return Pasted::refused }
+        try did{ result }
+        return if pasted { Pasted::sent } else { Pasted::nothing }
+    }
+}

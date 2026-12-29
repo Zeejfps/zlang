@@ -1,0 +1,181 @@
+// vt: what the library calls while it reads a program's bytes: replies to send back, and what the program
+// told the terminal. Each is kept until it is asked for (take_output, take_news and what they name), and of
+// each kind only the last: a program that sets a thousand titles in one write costs one. A callback may not
+// write to the terminal, nor fail: what there is no memory for is dropped.
+
+use std::{heap, list, slice, utf8}
+
+namespace vt {
+    // ---- bytes for the program
+
+    // The bytes taken last are cleared by the next that come, so that the caller's view of them holds until then.
+    fn add_output { mut t: Terminal, bytes: []u8 } -> ! {
+        if t.output_read { list::clear{ list = &t.output }; t.output_read = false }
+        try list::reserve{ list = &t.output, extra = bytes.len }
+        let at = t.output.len
+        slice::copy(u8){ dst = t.output.items[at..at + bytes.len], src = bytes }
+        t.output.len = at + bytes.len
+    }
+
+    fn take_output { mut terminal: Terminal } -> []u8 {
+        if terminal.output_read { return "" }
+        terminal.output_read = true
+        return list::items{ list = terminal.output }
+    }
+
+    #c_callback
+    fn hear_reply { of: *mut Terminal, data: *u8, len: usize } {
+        add_output{ t = of, bytes = @slice(data, len) } iferr {}
+    }
+
+    // ---- what it told
+
+    fn take_news { mut terminal: Terminal } -> News {
+        let news = terminal.news
+        terminal.news = News{ .. }
+        return news
+    }
+
+    fn get_title { terminal: Terminal } -> []u8 { return utf8::view{ b = terminal.title }.bytes }
+
+    fn get_folder { terminal: Terminal } -> Folder {
+        return Folder{ path = utf8::view{ b = terminal.folder }.bytes, host = utf8::view{ b = terminal.host }.bytes }
+    }
+
+    fn get_clipboard { terminal: Terminal, primary: bool } -> []u8 { return utf8::view{ b = terminal.clipboard[@as(usize, primary)] }.bytes }
+
+    #c_callback
+    fn hear_bell { of: *mut Terminal } { of.news.bell = true }
+
+    #c_callback
+    fn hear_title { mut library: Library, terminal: *mut GhosttyTerminal, of: *mut Terminal } {
+        let mut title: []u8 = ""
+        if get_string{ library, terminal, data = GET_TITLE, out = &title } != RESULT_SUCCESS { return }
+        set_text{ text = &of.title, bytes = title }
+        of.news.title = true
+    }
+
+    #c_callback
+    fn hear_folder { mut library: Library, terminal: *mut GhosttyTerminal, of: *mut Terminal } {
+        let mut told: []u8 = ""
+        if get_string{ library, terminal, data = GET_PWD, out = &told } != RESULT_SUCCESS { return }
+        read_folder{ told, path = &of.folder, host = &of.host }
+        of.news.folder = true
+    }
+
+    // A full reset clears both, and says so only here.
+    #c_callback
+    fn hear_reset { of: *mut Terminal } {
+        utf8::clear{ b = &of.title }
+        utf8::clear{ b = &of.folder }
+        utf8::clear{ b = &of.host }
+        of.news.title = true
+        of.news.folder = true
+    }
+
+    // `text` becomes `bytes`, as one line of valid UTF-8: what isn't is U+FFFD, and controls go.
+    fn set_text { mut text: utf8::Builder(heap::Heap), bytes: []u8 } {
+        utf8::clear{ b = &text }
+        let mut from: usize = 0
+        for c at i in bytes {
+            if c >= 32 and c != 127 { continue }
+            utf8::push_bytes{ b = &text, bytes = bytes[from..i] } iferr { return }
+            from = i + 1
+        }
+        utf8::push_bytes{ b = &text, bytes = bytes[from..] } iferr {}
+    }
+
+    // The folder as the shell told it: file://HOST/PATH with %XX in it (OSC 7), or the path itself (OSC 9;9 and
+    // OSC 1337). Windows' file:///C:/x is C:/x.
+    fn read_folder { told: []u8, mut path: utf8::Builder(heap::Heap), mut host: utf8::Builder(heap::Heap) } {
+        utf8::clear{ b = &host }
+        let scheme: []u8 = "file://"
+        if told.len < scheme.len or told[..scheme.len] != scheme { set_text{ text = &path, bytes = told }; return }
+        let rest = told[scheme.len..]
+        let mut n: usize = 0
+        while n < rest.len and rest[n] != '/' { n = n + 1 }
+        set_text{ text = &host, bytes = rest[..n] }
+        let mut at = n
+        if rest.len >= n + 3 and rest[n + 2] == ':' { at = n + 1 }
+
+        let mut plain: [4096]u8
+        let mut len: usize = 0
+        while at < rest.len and len < plain.len {
+            let high = if at + 2 < rest.len and rest[at] == '%' { read_hex{ c = rest[at + 1] } } else { null }
+            let low = if at + 2 < rest.len { read_hex{ c = rest[at + 2] } } else { null }
+            if high != null and low != null {
+                plain[len] = high * 16 + low
+                at = at + 3
+            } else {
+                plain[len] = rest[at]
+                at = at + 1
+            }
+            len = len + 1
+        }
+        set_text{ text = &path, bytes = plain[..len] }
+    }
+
+    fn read_hex { c: u8 } -> ?u8 {
+        return match c { '0'..='9' => c - '0', 'a'..='f' => c - 'a' + 10, 'A'..='F' => c - 'A' + 10, else => null }
+    }
+
+    // ---- questions
+
+    #c_callback
+    fn tell_size { of: *mut Terminal, mut out: SizeReport } -> bool {
+        out = SizeReport{ rows = of.size.rows, columns = of.size.columns, cell_width = of.size.cell_width, cell_height = of.size.cell_height }
+        return true
+    }
+
+    #c_callback
+    fn tell_scheme { of: *mut Terminal, mut out: i32 } -> bool {
+        out = if of.theme.dark { SCHEME_DARK } else { SCHEME_LIGHT }
+        return true
+    }
+
+    // ---- the clipboard
+
+    // A program may set it: the text is the app's to put there. Its other forms (images) aren't taken.
+    #c_callback
+    fn hear_clipboard { mut library: Library, of: *mut Terminal, write: *ClipboardWrite } {
+        let which: usize = if write.location == CLIPBOARD_STANDARD { 0 } else { 1 }
+        let text = &of.clipboard[which]
+        utf8::clear{ b = text }
+        let mut result = if write.contents_len == 0 { CLIPBOARD_SUCCESS } else { CLIPBOARD_DENIED }
+        if let contents = write.contents {
+            for content in @slice(contents, write.contents_len) {
+                if not is_text{ mime = content.mime } { continue }
+                utf8::push_bytes{ b = text, bytes = content.data } iferr { continue }
+                result = CLIPBOARD_SUCCESS
+                break
+            }
+        }
+        if result == CLIPBOARD_SUCCESS { if which == 0 { of.news.clipboard = true } else { of.news.primary = true } }
+        let answer = write.reply
+        let reply = ClipboardWriteReply{ size = @size_of(ClipboardWriteReply), result, .. }
+        answer{ &library, write, reply = &reply }
+    }
+
+    fn is_text { mime: []u8 } -> bool {
+        let plain: []u8 = "text/plain"
+        return mime == "UTF8_STRING" or mime == "STRING" or mime.len >= plain.len and mime[..plain.len] == plain
+    }
+
+    // No program reads it: what was copied last may be a password. It is answered, since a program that asks waits.
+    #c_callback
+    fn refuse_clipboard { mut library: Library, read: *ClipboardRead } {
+        let answer = read.reply
+        let reply = ClipboardReadReply{ size = @size_of(ClipboardReadReply), result = CLIPBOARD_DENIED, .. }
+        answer{ &library, read, reply = &reply }
+    }
+
+    // ---- an update shown whole
+
+    // At its start the screen is as the program wants it left until the end, whatever follows in the same
+    // write: the frame is read here, and take_frame gives it until the end.
+    #c_callback
+    fn hear_hold { of: *mut Terminal, held: bool } {
+        if held { refresh{ t = of } iferr {} }
+        of.held = held
+    }
+}

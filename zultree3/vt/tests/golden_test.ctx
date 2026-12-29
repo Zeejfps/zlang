@@ -1,0 +1,347 @@
+// The recorded sessions (recordings/, from GitBench's zdev/Zdev.Terminal.Vt.Tests/Corpus: the bytes a program
+// sent, and in the .inventory.txt beside them what is in them and the size they were recorded at), played into
+// a terminal and compared with the screens checked by hand there (screens/, from its Goldens), frame by frame.
+//
+// A frame is taken where the program ended an update or changed screens, which is found by reading the
+// recording, never by asking the terminal; a recording with few of those is cut into sevenths as well. The
+// screens' format is GitBench's (GridSnapshot.cs): a line for each row's text, one for the styles by a letter,
+// and the letters' meanings. Lines that start with `;` are notes. The `icon` lines aren't compared: the
+// library keeps no icon name, and nothing of ours shows one.
+
+use std::{Fs, Io, Mem, Test, fs, heap, io, list, test, utf8}
+
+namespace vt_tests {
+    type Text = utf8::Builder(heap::Heap)
+
+    #test
+    fn claude_code_as_checked { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut library: vt::Library } -> ! { try play{ &t, &io, &fs, &mem, &library, name = "claude", rows = 34 } }
+    #test
+    fn vim_as_checked { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut library: vt::Library } -> ! { try play{ &t, &io, &fs, &mem, &library, name = "vim", rows = 30 } }
+    #test
+    fn less_as_checked { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut library: vt::Library } -> ! { try play{ &t, &io, &fs, &mem, &library, name = "less", rows = 30 } }
+    #test
+    fn git_log_as_checked { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut library: vt::Library } -> ! { try play{ &t, &io, &fs, &mem, &library, name = "git-log", rows = 30 } }
+    #test
+    fn cmd_as_checked { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut library: vt::Library } -> ! { try play{ &t, &io, &fs, &mem, &library, name = "smoke", rows = 30 } }
+
+    fn read_beside { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, folder: []u8, name: []u8, ending: []u8 } -> ![]u8 {
+        let mut path = utf8::builder{ realloc = heap::alloc, heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/{}/{}{}", test::dir{ &t }, folder, name, ending) }
+        return try fs::read_all{ &fs, heap, realloc = heap::alloc, path = utf8::view{ b = path }.bytes }
+    }
+
+    // In chunks of every kind a pipe may give: whole, by the byte, and by sizes that fall anywhere.
+    fn play { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut library: vt::Library, name: []u8, rows: u16 } -> ! {
+        for chunk in [4096, 1, 7] {
+            let mut s = try open{ &mem, &library, columns = 120, rows }
+            let bytes = try read_beside{ &t, &fs, heap = s.heap, folder = "recordings", name, ending = ".bin" }
+            let want = try read_beside{ &t, &fs, heap = s.heap, folder = "screens", name, ending = ".grid" }
+            let mut points = list::new(Point){ realloc = heap::alloc, heap = s.heap }
+            try find_points{ bytes, into = &points }
+            let mut got = utf8::builder{ realloc = heap::alloc, heap = s.heap }
+            let mut fed: usize = 0
+            for p at i in list::items{ list = points } {
+                try feed_bytes{ &s, text = bytes[fed..p.at], size = chunk }
+                fed = p.at
+                if i > 0 { try utf8::push_literal{ b = &got, s = "\n" } }
+                try utf8::push_fmt{ b = &got, text = @fmt("# {}  frame {}/{}  after {}/{} bytes  ({})\n", name, i + 1, points.len, p.at, bytes.len, p.why) }
+                try write_screen{ &s, b = &got }
+            }
+            let differ = compare{ &io, want, got = utf8::view{ b = got }.bytes }
+            @expect(&t, differ == 0)
+            vt::close{ terminal = s.t }
+            if differ > 0 { return }
+        }
+    }
+
+    // The lines that differ, printed; their count. A frame that differs is gone through to its end, and the next
+    // is compared from its first line.
+    fn compare { mut io: Io, want: []u8, got: []u8 } -> usize {
+        let mut a: usize = 0
+        let mut b: usize = 0
+        let mut differ: usize = 0
+        let mut x = next_line{ text = want, at = &a }
+        let mut y = next_line{ text = got, at = &b }
+        while x != null or y != null {
+            let frame: []u8 = x ifnull (y ifnull "")
+            if x != y { differ = differ + 1; io::println_fmt{ &io, text = @fmt("want {}\ngot  {}", x ifnull "(nothing)", y ifnull "(nothing)") } }
+            x = next_line{ text = want, at = &a }
+            y = next_line{ text = got, at = &b }
+            let mut said = false
+            while x != null and not starts_frame{ line = x } or y != null and not starts_frame{ line = y } {
+                let same = x == y
+                if not same {
+                    differ = differ + 1
+                    if not said { said = true; io::println_fmt{ &io, text = @fmt("{}", frame) } }
+                    if differ <= 40 { io::println_fmt{ &io, text = @fmt("  want {}\n  got  {}", if starts_frame{ line = x } { "(nothing)" } else { x ifnull "(nothing)" }, if starts_frame{ line = y } { "(nothing)" } else { y ifnull "(nothing)" }) } }
+                }
+                if x != null and not starts_frame{ line = x } { x = next_line{ text = want, at = &a } }
+                if y != null and not starts_frame{ line = y } { y = next_line{ text = got, at = &b } }
+            }
+        }
+        return differ
+    }
+
+    fn starts_frame { line: ?[]u8 } -> bool {
+        let l = line ifnull { return true }
+        return l.len > 2 and l[..2] == "# "
+    }
+
+    // The next line that is compared: no note, no icon.
+    fn next_line { text: []u8, mut at: usize } -> ?[]u8 {
+        while at < text.len {
+            let from = at
+            while at < text.len and text[at] != '\n' { at = at + 1 }
+            let mut line = text[from..at]
+            at = at + 1
+            if line.len > 0 and line[line.len - 1] == '\r' { line = line[..line.len - 1] }
+            if line.len > 0 and line[0] == ';' or line.len >= 5 and line[..5] == "icon " { continue }
+            // The blank line at the file's end.
+            if line.len == 0 and at >= text.len { return null }
+            return line
+        }
+        return null
+    }
+
+    // ---- where the frames are (GitBench's FramePoints.cs)
+
+    struct Point { at: usize, why: []u8 }
+
+    fn find_points { bytes: []u8, mut into: list::List(Point, heap::Heap) } -> ! {
+        let mut i: usize = 0
+        while i < bytes.len {
+            if bytes[i] != 0x1B or i + 1 >= bytes.len { i = i + 1; continue }
+            let kind = bytes[i + 1]
+            i = i + 2
+            if kind == '[' {
+                let from = i
+                while i < bytes.len and bytes[i] >= 0x20 and bytes[i] <= 0x3F { i = i + 1 }
+                if i == bytes.len { break }
+                let why = name_change{ body = bytes[from..i], final = bytes[i] }
+                i = i + 1
+                if why.len > 0 { try list::push{ list = &into, item = Point{ at = i, why } } }
+            } else if kind == ']' or kind == 'P' or kind == '_' or kind == '^' or kind == 'X' {
+                while i < bytes.len and bytes[i] != 7 and not (bytes[i] == 0x1B and i + 1 < bytes.len and bytes[i + 1] == '\\') { i = i + 1 }
+                i = i + (if i < bytes.len and bytes[i] == 7 { 1 } else { 2 })
+            }
+        }
+        if into.len < 4 { for n in 1..7 { try insert_point{ into = &into, p = Point{ at = bytes.len * n / 7, why = "interval sample" } } } }
+        if into.len == 0 or list::at{ list = into, i = into.len - 1 }.at != bytes.len { try list::push{ list = &into, item = Point{ at = bytes.len, why = "end of stream" } } }
+    }
+
+    fn insert_point { mut into: list::List(Point, heap::Heap), p: Point } -> ! {
+        let mut i: usize = 0
+        while i < into.len and list::at{ list = into, i }.at < p.at { i = i + 1 }
+        if i < into.len and list::at{ list = into, i }.at == p.at { return }
+        try list::push{ list = &into, item = p }
+        let items = list::items{ list = into }
+        let mut k = items.len - 1
+        while k > i { items[k] = items[k - 1]; k = k - 1 }
+        items[i] = p
+    }
+
+    fn name_change { body: []u8, final: u8 } -> []u8 {
+        if body.len == 0 or body[0] != '?' { return "" }
+        let mode = body[1..]
+        if mode == "2026" and final == 'l' { return "sync-frame close" }
+        if mode == "1049" and final == 'h' { return "alt screen enter" }
+        if mode == "1049" and final == 'l' { return "alt screen leave" }
+        return ""
+    }
+
+    // ---- a screen as text (GitBench's GridSnapshot.cs, StyleLegend.cs and LinkLegend.cs)
+
+    const MARKS: []u8 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+=*%$#@!?<>^&/\\~,;:'\"`(){}[]-_"
+
+    // A row as it was copied out of a frame: a character, a style and a link for each column up to its last.
+    struct Row { index: i64, text: []u8, styles: []Look, links: [][]u8, continues: bool }
+    struct Look { style: vt::Style }
+
+    fn write_screen { mut s: Screen, mut b: Text } -> ! {
+        let heap = s.heap
+        let head = s.frame.head
+        let history = count_history{ s }
+        let mut rows = list::new(Row){ realloc = heap::alloc, heap }
+        for i in 0..history {
+            vt::scroll{ terminal = s.t, to = vt::Scroll::row{ index = i } }
+            _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+            try list::push{ list = &rows, item = try copy_row{ heap, line = line_of{ s, row = 0 }, index = @as(i64, i) - @as(i64, history) } }
+        }
+        vt::scroll{ terminal = s.t, to = vt::Scroll::bottom }
+        _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+        for line at i in vt::get_lines{ frame = s.frame } { try list::push{ list = &rows, item = try copy_row{ heap, line, index = @as(i64, i) } } }
+        let all = list::items{ list = rows }
+
+        let c = head.cursor ifnull { vt::Cursor{ column = 9999, row = 9999, shape = vt::CursorShape::block, shown = false, blinks = false } }
+        let shape = match c.shape { block => "block", bar => "bar", underline => "underline" }
+        try utf8::push_fmt{ &b, text = @fmt("size {}x{}\nalt {}\n", head.columns, head.rows, if head.modes.alternate_screen { "on" } else { "off" }) }
+        try utf8::push_fmt{ &b, text = @fmt("cursor col={} row={} {} shape={} {}\n", c.column, c.row, if c.shown { "visible" } else { "hidden" }, shape, if c.blinks { "blink" } else { "steady" }) }
+        try utf8::push_fmt{ &b, text = @fmt("scrollback {}\ntitle \"", history) }
+        for ch in vt::get_title{ terminal = s.t.* } {
+            if ch == '\\' or ch == '"' { try utf8::push_literal{ &b, s = "\\" } }
+            try list::push{ list = &b.bytes, item = ch }
+        }
+        try utf8::push_fmt{ &b, text = @fmt("\"\nmodes{}{}{}{}{}{} mouse={}/{} kitty=none\n",
+            if vt::is_mode_on{ terminal = s.t.*, mode = 7 } { " autowrap" } else { "" }, if head.modes.bracketed_paste { " bracketed-paste" } else { "" },
+            if vt::is_mode_on{ terminal = s.t.*, mode = 1 } { " app-cursor" } else { "" }, if vt::is_mode_on{ terminal = s.t.*, mode = 66 } { " app-keypad" } else { "" },
+            if head.modes.focus { " focus" } else { "" }, if vt::is_mode_on{ terminal = s.t.*, mode = 2026 } { " sync" } else { "" },
+            match head.modes.mouse { off => "off", presses => "x10", buttons => "normal", drags => "buttonevent", moves => "anyevent" },
+            if vt::is_mode_on{ terminal = s.t.*, mode = 1006 } { "sgr" } else { "x10" }) }
+        try utf8::push_literal{ &b, s = "continues" }
+        let mut any = false
+        for r in all { if r.continues { try write_name{ &b, before = " ", prefix = "r", index = r.index }; any = true } }
+        try utf8::push_bytes{ &b, bytes = if any { "\n" } else { " none\n" } }
+
+        // The styles in use, sorted.
+        let mut looks = list::new(vt::Style){ realloc = heap::alloc, heap }
+        for r in all { for l in r.styles { if l.style != vt::Style{ .. } { try add_style{ looks = &looks, style = l.style } } } }
+        let styles = list::items{ list = looks }
+
+        try utf8::push_literal{ &b, s = "text\n" }
+        try write_plane{ &b, all, prefix = "r", empty = "~blank~", render = write_text{ styles, _ } }
+        try utf8::push_literal{ &b, s = "style\n" }
+        try write_plane{ &b, all, prefix = "s", empty = "~default~", render = write_styles{ styles, _ } }
+        let mut linked = false
+        for r in all { for l in r.links { if l.len > 0 { linked = true } } }
+        let mut urls = list::new([]u8){ realloc = heap::alloc, heap }
+        if linked {
+            for r in all { for l in r.links { if l.len > 0 { try add_url{ urls = &urls, url = l } } } }
+            try utf8::push_literal{ &b, s = "links\n" }
+            try write_plane{ &b, all, prefix = "h", empty = "~none~", render = write_links{ urls = list::items{ list = urls }, _ } }
+        }
+        try utf8::push_literal{ &b, s = "legend\n    .  default\n" }
+        for style at i in styles {
+            try utf8::push_fmt{ &b, text = @fmt("  {}  ", MARKS[i..i + 1]) }
+            try write_ink{ &b, ink = style.foreground }
+            try utf8::push_literal{ &b, s = " on " }
+            try write_ink{ &b, ink = style.background }
+            let mut before: []u8 = " "
+            let names: [8][]u8 = ["bold", "dim", "italic", "underline", "blink", "inverse", "hidden", "crossedout"]
+            for name at k in names { if (flags_of{ style } >> @as(u32, k)) & 1 != 0 { try utf8::push_fmt{ &b, text = @fmt("{}{}", before, name) }; before = "+" } }
+            try utf8::push_literal{ &b, s = "\n" }
+        }
+        if linked {
+            try utf8::push_literal{ &b, s = "urls\n" }
+            for url at i in list::items{ list = urls } { try utf8::push_fmt{ &b, text = @fmt("  {}  {}\n", MARKS[i..i + 1], url) } }
+        }
+    }
+
+    fn copy_row { heap: *mut heap::Heap, line: vt::Line, index: i64 } -> !Row {
+        let mut text = utf8::builder{ realloc = heap::alloc, heap }
+        let mut styles = list::new(Look){ realloc = heap::alloc, heap }
+        let mut links = list::new([]u8){ realloc = heap::alloc, heap }
+        let mut width: usize = 0
+        for run in vt::get_runs{ line } { width = @as(usize, run.column) + run.columns }
+        // Blanks at the end are trimmed there; the terminal's lines end so already.
+        for x in 0..width {
+            let cell = cell_in{ line, column = x }
+            try utf8::push_bytes{ b = &text, bytes = if cell.text.len == 0 { " " } else { cell.text } }
+            try list::push{ list = &styles, item = Look{ style = cell.style } }
+            let url = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = cell.link.len }
+            std::slice::copy(u8){ dst = url, src = cell.link }
+            try list::push{ list = &links, item = url }
+        }
+        return Row{ index, text = utf8::view{ b = text }.bytes, styles = list::items{ list = styles }, links = list::items{ list = links }, continues = line.continues }
+    }
+
+    fn write_plane { mut b: Text, all: []Row, prefix: []u8, empty: []u8, render: &fn{ mut b: Text, row: Row } -> !bool } -> ! {
+        let mut i: usize = 0
+        while i < all.len {
+            let start = b.bytes.len
+            try write_name{ &b, before = "  ", prefix, index = all[i].index }
+            try utf8::push_literal{ &b, s = " |" }
+            if try render{ &b, row = all[i] } {
+                try utf8::push_literal{ &b, s = "|\n" }
+                i = i + 1
+                continue
+            }
+            b.bytes.len = start
+            let from = i
+            while i < all.len {
+                let mark = b.bytes.len
+                let some = try render{ &b, row = all[i] }
+                b.bytes.len = mark
+                if some { break }
+                i = i + 1
+            }
+            try write_name{ &b, before = "  ", prefix, index = all[from].index }
+            if i - 1 > from { try write_name{ &b, before = "-", prefix, index = all[i - 1].index } }
+            try utf8::push_fmt{ &b, text = @fmt(" {}\n", empty) }
+        }
+    }
+
+    // Each writes a row's plane, or says that it has nothing in it.
+    fn write_text { mut b: Text, row: Row, styles: []vt::Style } -> !bool {
+        _ = styles
+        try utf8::push_bytes{ &b, bytes = row.text }
+        return row.text.len > 0
+    }
+
+    fn write_styles { mut b: Text, row: Row, styles: []vt::Style } -> !bool {
+        let mut any = false
+        for l in row.styles {
+            let mut mark: []u8 = "."
+            for style at i in styles { if style == l.style { mark = MARKS[i..i + 1]; any = true } }
+            try utf8::push_bytes{ &b, bytes = mark }
+        }
+        return any
+    }
+
+    fn write_links { mut b: Text, row: Row, urls: [][]u8 } -> !bool {
+        let mut any = false
+        for l in row.links {
+            let mut mark: []u8 = "."
+            for url at i in urls { if url == l { mark = MARKS[i..i + 1]; any = true } }
+            try utf8::push_bytes{ &b, bytes = mark }
+        }
+        return any
+    }
+
+    fn write_name { mut b: Text, before: []u8, prefix: []u8, index: i64 } -> ! {
+        if index < 0 { try utf8::push_fmt{ &b, text = @fmt("{}{}-{:02}", before, prefix, -index) } } else { try utf8::push_fmt{ &b, text = @fmt("{}{}{:02}", before, prefix, index) } }
+    }
+
+    fn write_ink { mut b: Text, ink: vt::Ink } -> ! {
+        match ink {
+            normal => { try utf8::push_literal{ &b, s = "default" } }
+            palette{ index } => { try utf8::push_fmt{ &b, text = @fmt("@{}", index) } }
+            rgb{ color } => { try utf8::push_fmt{ &b, text = @fmt("#{:02x}{:02x}{:02x}", color.r, color.g, color.b) } }
+        }
+    }
+
+    fn flags_of { style: vt::Style } -> u32 {
+        return @as(u32, style.bold) + @as(u32, style.faint) * 2 + @as(u32, style.italic) * 4 + @as(u32, style.underline != vt::Underline::none) * 8 + @as(u32, style.blinks) * 16 + @as(u32, style.inverse) * 32 + @as(u32, style.hidden) * 64 + @as(u32, style.struck) * 128
+    }
+
+    fn order_of { ink: vt::Ink } -> u64 {
+        return match ink { normal => 0, palette{ index } => 0x1000000 + @as(u64, index) * 65536, rgb{ color } => 0x2000000 + @as(u64, color.r) * 65536 + @as(u64, color.g) * 256 + color.b }
+    }
+
+    fn comes_before { a: vt::Style, b: vt::Style } -> bool {
+        let x = order_of{ ink = a.foreground }
+        let y = order_of{ ink = b.foreground }
+        if x != y { return x < y }
+        let p = order_of{ ink = a.background }
+        let q = order_of{ ink = b.background }
+        if p != q { return p < q }
+        return flags_of{ style = a } < flags_of{ style = b }
+    }
+
+    fn add_style { mut looks: list::List(vt::Style, heap::Heap), style: vt::Style } -> ! {
+        for l in list::items{ list = looks } { if l == style { return } }
+        try list::push{ list = &looks, item = style }
+        let items = list::items{ list = looks }
+        let mut k = items.len - 1
+        while k > 0 and comes_before{ a = items[k], b = items[k - 1] } {
+            let held = items[k]
+            items[k] = items[k - 1]
+            items[k - 1] = held
+            k = k - 1
+        }
+    }
+
+    fn add_url { mut urls: list::List([]u8, heap::Heap), url: []u8 } -> ! {
+        for u in list::items{ list = urls } { if u == url { return } }
+        try list::push{ list = &urls, item = url }
+    }
+}

@@ -1,0 +1,122 @@
+// What vt's tests share: a terminal with a frame to look at it by, and a frame as cells.
+
+use std::{Mem, heap, utf8}
+
+namespace vt_tests {
+    const FOREGROUND: vt::Rgb = vt::Rgb{ r = 0x1F, g = 0x29, b = 0x37 }
+    const BACKGROUND: vt::Rgb = vt::Rgb{ r = 0xFF, g = 0x80, b = 0x00 }
+    const CURSOR: vt::Rgb = vt::Rgb{ r = 0x4F, g = 0x46, b = 0xE5 }
+
+    struct Screen { heap: *mut heap::Heap, t: *mut vt::Terminal, frame: vt::Frame }
+
+    fn get_theme {} -> vt::Theme {
+        let mut palette = [vt::Rgb{ .. }; 16]
+        for i in 0..16 { palette[i] = vt::Rgb{ r = @as(u8, i), g = 100, b = 200 } }
+        return vt::Theme{ foreground = FOREGROUND, background = BACKGROUND, cursor = CURSOR, palette, dark = false }
+    }
+
+    fn open_with { mut mem: Mem, mut library: vt::Library, options: vt::Options } -> !Screen {
+        // Never freed: a test is a process of its own.
+        let mut h = heap::new{ &mem }
+        let heap = try heap_of{ &h }
+        return Screen{ heap, t = try vt::open{ &library, heap, options }, frame = vt::make_frame{ heap } }
+    }
+
+    fn heap_of { mut h: heap::Heap } -> !*mut heap::Heap {
+        let copy = h
+        return try std::alloc::new{ realloc = heap::alloc, heap = &h, value = copy }
+    }
+
+    fn open { mut mem: Mem, mut library: vt::Library, columns: u16, rows: u16 } -> !Screen {
+        return try open_with{ &mem, &library, options = vt::Options{ size = vt::Size{ columns, rows, .. }, theme = get_theme{}, scrollback = 1000, .. } }
+    }
+
+    // Bytes in, and the frame brought up to date. "^[" in no text: the tests write "\x1b" where an escape is.
+    fn feed { mut s: Screen, text: []u8 } -> ! {
+        vt::write{ terminal = s.t, bytes = text }
+        _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+    }
+
+    fn feed_bytes { mut s: Screen, text: []u8, size: usize } -> ! {
+        let mut at: usize = 0
+        while at < text.len {
+            let n = @min(size, text.len - at)
+            vt::write{ terminal = s.t, bytes = text[at..at + n] }
+            at = at + n
+        }
+        _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+    }
+
+    fn resize { mut s: Screen, columns: u16, rows: u16 } -> ! {
+        try vt::resize{ terminal = s.t, size = vt::Size{ columns, rows, .. } }
+        _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+    }
+
+    // One cell: its character, empty for the right half of a wide one.
+    struct Cell { text: []u8 = " ", style: vt::Style = vt::Style{ .. }, link: []u8 = "", wide: bool = false }
+
+    fn line_of { s: Screen, row: usize } -> vt::Line { return vt::get_lines{ frame = s.frame }[row] }
+
+    fn cell_at { s: Screen, column: usize, row: usize } -> Cell { return cell_in{ line = line_of{ s, row }, column } }
+
+    fn cell_in { line: vt::Line, column: usize } -> Cell {
+        for run in vt::get_runs{ line } {
+            if column < run.column or column >= @as(usize, run.column) + run.columns { continue }
+            let text = vt::get_text{ line, run }
+            let link = vt::get_link{ line, run }
+            let into = column - run.column
+            match run.shape {
+                cluster => { return Cell{ text = if into == 0 { text } else { "" }, style = run.style, link, wide = run.columns == 2 } }
+                wide => { return Cell{ text = if into % 2 == 0 { find_letter{ text, index = into / 2 } } else { "" }, style = run.style, link, wide = true } }
+                narrow => { return Cell{ text = find_letter{ text, index = into }, style = run.style, link, .. } }
+            }
+        }
+        return Cell{ .. }
+    }
+
+    fn find_letter { text: []u8, index: usize } -> []u8 {
+        let s = utf8::of{ chars = text }
+        let mut cur = utf8::cursor{ s }
+        for _ in 0..index { _ = utf8::bump{ &cur } }
+        let from = cur.pos
+        _ = utf8::bump{ &cur }
+        return text[from..cur.pos]
+    }
+
+    // A line's text without the blanks at its end.
+    fn row_text { s: Screen, row: usize } -> ![]u8 { return try line_text{ heap = s.heap, line = line_of{ s, row } } }
+
+    fn line_text { heap: *mut heap::Heap, line: vt::Line } -> ![]u8 {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap }
+        for run in vt::get_runs{ line } { try utf8::push_bytes{ &b, bytes = vt::get_text{ line, run } } }
+        let text = utf8::view{ b }.bytes
+        let mut n = text.len
+        while n > 0 and text[n - 1] == ' ' { n = n - 1 }
+        return text[..n]
+    }
+
+    // Row `row` of the history, 0 the oldest.
+    fn history_text { mut s: Screen, row: u64 } -> ![]u8 {
+        vt::scroll{ terminal = s.t, to = vt::Scroll::row{ index = row } }
+        _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+        let text = try row_text{ s, row = 0 }
+        vt::scroll{ terminal = s.t, to = vt::Scroll::bottom }
+        _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+        return text
+    }
+
+    fn count_history { s: Screen } -> u64 { return s.frame.head.view.lines - s.frame.head.view.shown }
+
+    struct Place { column: u16, row: u16 }
+    fn cursor_at { s: Screen } -> Place {
+        let c = s.frame.head.cursor ifnull { return Place{ column = 9999, row = 9999 } }
+        return Place{ column = c.column, row = c.row }
+    }
+
+    // The bytes the terminal answers `text` with.
+    fn ask { mut s: Screen, text: []u8 } -> ![]u8 {
+        _ = vt::take_output{ terminal = s.t }
+        try feed{ &s, text }
+        return vt::take_output{ terminal = s.t }
+    }
+}

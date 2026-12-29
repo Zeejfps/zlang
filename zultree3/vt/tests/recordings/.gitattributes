@@ -1,0 +1,2 @@
+# Exact bytes: git must not change their line ends.
+*.bin -text -diff

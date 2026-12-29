@@ -1,0 +1,105 @@
+// Selecting with the mouse, the text it gives, and searching. Cells are 8 by 16 pixels.
+
+use std::{Mem, Test, heap}
+
+namespace vt_tests {
+    fn copied { mut s: Screen } -> ![]u8 { return try vt::copy_selection{ realloc = heap::alloc, heap = s.heap, terminal = s.t } }
+
+    // The middle of a cell.
+    fn mid_x { column: u32 } -> f64 { return @as(f64, column) * 8.0 + 4.0 }
+    fn mid_y { row: u32 } -> f64 { return @as(f64, row) * 16.0 + 8.0 }
+
+    fn drag { mut s: Screen, by: vt::Unit, from: Place, to: Place, block: bool } -> ![]u8 {
+        // From the left edge of the first cell to the right edge of the last: a cell counts once most of it is passed.
+        vt::start_selection{ terminal = s.t, x = @as(f64, from.column) * 8.0 + 1.0, y = mid_y{ row = from.row }, by }
+        _ = vt::drag_selection{ terminal = s.t, x = @as(f64, to.column) * 8.0 + 7.0, y = mid_y{ row = to.row }, block }
+        vt::end_selection{ terminal = s.t }
+        return try copied{ &s }
+    }
+
+    #test
+    fn by_letter { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 4 }
+        try feed{ &s, text = "hello   \r\nabcdefghijklm\r\n漢字 end" }
+        @expect(&t, not vt::has_selection{ terminal = s.t.* })
+        @expect(&t, try copied{ &s } == "")
+        vt::start_selection{ terminal = s.t, x = 4.0, y = 4.0, by = vt::Unit::letter }
+        @expect(&t, not vt::has_selection{ terminal = s.t.* })                                  // a click selects nothing
+        @expect(&t, try drag{ &s, by = vt::Unit::letter, from = Place{ column = 1, row = 0 }, to = Place{ column = 3, row = 0 }, block = false } == "ell")
+        try feed{ &s, text = "" }
+        @expect(&t, line_of{ s, row = 0 }.selected == vt::Span{ from = 1, to = 4 })
+        @expect(&t, line_of{ s, row = 1 }.selected == null)
+        // Over the end of a line that wrapped, and of one that didn't.
+        @expect(&t, try drag{ &s, by = vt::Unit::letter, from = Place{ column = 8, row = 1 }, to = Place{ column = 1, row = 2 }, block = false } == "ijkl")
+        @expect(&t, try drag{ &s, by = vt::Unit::letter, from = Place{ column = 0, row = 0 }, to = Place{ column = 1, row = 1 }, block = false } == "hello\nab")
+        // Backwards, a wide character, and a block.
+        vt::start_selection{ terminal = s.t, x = 31.0, y = mid_y{ row = 0 }, by = vt::Unit::letter }
+        _ = vt::drag_selection{ terminal = s.t, x = 9.0, y = mid_y{ row = 0 }, block = false }
+        @expect(&t, try copied{ &s } == "ell")
+        @expect(&t, try drag{ &s, by = vt::Unit::letter, from = Place{ column = 0, row = 3 }, to = Place{ column = 3, row = 3 }, block = false } == "漢字")
+        @expect(&t, try drag{ &s, by = vt::Unit::letter, from = Place{ column = 1, row = 0 }, to = Place{ column = 2, row = 1 }, block = true } == "el\nbc")
+        vt::clear_selection{ terminal = s.t }
+        try feed{ &s, text = "" }
+        @expect(&t, line_of{ s, row = 0 }.selected == null)
+        vt::select_all{ terminal = s.t }
+        @expect(&t, try copied{ &s } == "hello\nabcdefghijklm\n漢字 end")
+    }
+
+    #test
+    fn by_word_and_line { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 30, rows = 4 }
+        try feed{ &s, text = "  open src/main.ctx:12 now\r\n    second line\r\nthird" }
+        vt::start_selection{ terminal = s.t, x = mid_x{ column = 10 }, y = mid_y{ row = 0 }, by = vt::Unit::word }
+        @expect(&t, try copied{ &s } == "src/main.ctx" or try copied{ &s } == "src/main.ctx:12")
+        @expect(&t, try drag{ &s, by = vt::Unit::word, from = Place{ column = 3, row = 0 }, to = Place{ column = 24, row = 0 }, block = false } == "open src/main.ctx:12 now")
+        vt::start_selection{ terminal = s.t, x = mid_x{ column = 10 }, y = mid_y{ row = 1 }, by = vt::Unit::line }
+        @expect(&t, try copied{ &s } == "    second line")
+        @expect(&t, try drag{ &s, by = vt::Unit::line, from = Place{ column = 7, row = 1 }, to = Place{ column = 1, row = 2 }, block = false } == "    second line\nthird")
+    }
+
+    // The selection stays on its text while more comes; a drag past the top scrolls the history under it.
+    #test
+    fn it_stays_on_its_text { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 3 }
+        try feed{ &s, text = "one\r\ntwo\r\nthree\r\nfour\r\nfive" }
+        @expect(&t, try drag{ &s, by = vt::Unit::letter, from = Place{ column = 0, row = 1 }, to = Place{ column = 3, row = 1 }, block = false } == "four")
+        try feed{ &s, text = "\r\nsix\r\nseven\r\neight" }
+        @expect(&t, try copied{ &s } == "four")
+        @expect(&t, line_of{ s, row = 1 }.selected == null)
+        vt::start_selection{ terminal = s.t, x = 30.0, y = mid_y{ row = 2 }, by = vt::Unit::letter }
+        let mut edge = vt::drag_selection{ terminal = s.t, x = 1.0, y = -20.0, block = false }
+        @expect(&t, edge == vt::Edge::above)
+        for _ in 0..3 { edge = vt::scroll_selection{ terminal = s.t, x = 1.0, y = -20.0, block = false } }
+        let text = try copied{ &s }
+        @expect(&t, text.len > 6 and text[..6] == "three\n")
+        try feed{ &s, text = "" }
+        @expect(&t, s.frame.head.view.first == 2)
+        @expect(&t, vt::drag_selection{ terminal = s.t, x = 1.0, y = 20.0, block = false } == vt::Edge::inside)
+        @expect(&t, vt::scroll_selection{ terminal = s.t, x = 1.0, y = 20.0, block = false } == vt::Edge::inside)
+        vt::end_selection{ terminal = s.t }
+        // Shift+click after goes on from the same start.
+        vt::scroll{ terminal = s.t, to = vt::Scroll::bottom }
+        _ = vt::drag_selection{ terminal = s.t, x = 7.0, y = mid_y{ row = 2 }, block = false }
+        @expect(&t, try copied{ &s } == "igh")
+    }
+
+    #test
+    fn searching { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 3 }
+        try feed{ &s, text = "Error one\r\nfine\r\nerror two\r\nfine\r\nfine\r\nlast ERROR here" }
+        @expect(&t, try vt::set_search{ terminal = s.t, text = "error" } == 3)
+        @expect(&t, try vt::find_next{ terminal = s.t, newer = false } == vt::Match{ index = 0, count = 3 })
+        try feed{ &s, text = "" }
+        @expect(&t, line_of{ s, row = 2 }.selected == vt::Span{ from = 5, to = 10 })
+        @expect(&t, try vt::find_next{ terminal = s.t, newer = false } == vt::Match{ index = 1, count = 3 })
+        @expect(&t, try copied{ &s } == "error")
+        try feed{ &s, text = "" }
+        let mut seen = false
+        for line in vt::get_lines{ frame = s.frame } { if line.selected != null { seen = true } }
+        @expect(&t, seen)                                                                       // it scrolled to it
+        @expect(&t, try vt::find_next{ terminal = s.t, newer = true } == vt::Match{ index = 0, count = 3 })
+        @expect(&t, try vt::set_search{ terminal = s.t, text = "nowhere" } == 0)
+        @expect(&t, try vt::find_next{ terminal = s.t, newer = false } == null)
+        @expect(&t, try vt::set_search{ terminal = s.t, text = "" } == 0)
+    }
+}

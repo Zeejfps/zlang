@@ -1,0 +1,357 @@
+// What a right terminal does with a program's bytes, case by case: GitBench's specs (the *Spec.cs beside the
+// recordings), as ctxlang tests. Printing, the cursor, erasing, widths, colours, attributes, modes.
+
+use std::{Mem, Test}
+
+namespace vt_tests {
+    struct At { text: []u8, column: u16, row: u16 }
+    struct As { text: []u8, shape: vt::CursorShape, blinks: bool }
+    struct In { text: []u8, foreground: vt::Ink = vt::Ink::normal, background: vt::Ink = vt::Ink::normal }
+    struct Set { on: []u8, off: []u8, style: vt::Style }
+
+    // `text` on a small screen, and the rows it leaves.
+    struct Case { text: []u8, rows: [][]u8, columns: u16 = 10 }
+
+    fn check_cases { mut t: Test, mut mem: Mem, mut library: vt::Library, cases: []Case } -> ! {
+        for c in cases {
+            let mut s = try open{ &mem, &library, columns = c.columns, rows = 4 }
+            try feed{ &s, text = c.text }
+            for y in 0..4 { @expect(&t, try row_text{ s, row = y } == (if y < c.rows.len { c.rows[y] } else { "" })) }
+            vt::close{ terminal = s.t }
+        }
+    }
+
+    #test
+    fn printing { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        try check_cases{ &t, &mem, &library, cases = [
+            Case{ text = "abc", rows = ["abc"], .. },
+            Case{ text = "abcdef\rXY", rows = ["XYcdef"], .. },
+            Case{ text = "ab\nc", rows = ["ab", "  c"], .. },
+            Case{ text = "\x1b[3;5H*", rows = ["", "", "    *"], .. },
+            Case{ text = "a\x1b[Cb", rows = ["a b"], .. },
+            Case{ text = "abcdef\x1b[H\x1b[3CX", rows = ["abcXef"], .. },
+            Case{ text = "ab\tX", rows = ["ab      X"], .. },
+            Case{ text = "abcdef", rows = ["abcd", "ef"], columns = 4 },
+            Case{ text = "one\r\ntwo\r\nthree\r\nfour\x1b[1;1H\x1bM", rows = ["", "one", "two", "three"], .. },
+            Case{ text = "top\r\na\r\nb\r\nbottom\x1b[2;3r\x1b[3;1H\n", rows = ["top", "b", "", "bottom"], .. },
+            Case{ text = "a\x00b", rows = ["ab"], .. },
+            Case{ text = "a\x1b[1;2Qb", rows = ["ab"], .. },
+            Case{ text = "\x1b[3;\r5H*", rows = ["", "", "    *"], .. },
+            Case{ text = "a\x1b[?31337hb\x1b[?31337lc", rows = ["abc"], .. },
+            Case{ text = "\x1b[2 qx\x1b[?1049h\x1b[?1049l", rows = ["x"], .. },
+            Case{ text = "\x1b[?2026habc\x1b[?2026l", rows = ["abc"], .. },
+            Case{ text = "\x1b[6n\x1b[c", rows = [], .. },
+        ] }
+    }
+
+    #test
+    fn erasing { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        try check_cases{ &t, &mem, &library, cases = [
+            Case{ text = "abcdef\x1b[1;4H\x1b[K", rows = ["abc"], .. },
+            Case{ text = "abcdef\x1b[1;4H\x1b[1K", rows = ["    ef"], .. },
+            Case{ text = "abcdef\x1b[1;4H\x1b[2K", rows = [], .. },
+            Case{ text = "one\r\ntwo\x1b[1;1H\x1b[2K", rows = ["", "two"], .. },
+            Case{ text = "one\r\ntwo\r\nthree\x1b[2;2H\x1b[J", rows = ["one", "t"], .. },
+            Case{ text = "one\r\ntwo\r\nthree\x1b[2;2H\x1b[1J", rows = ["", "  o", "three"], .. },
+            Case{ text = "one\r\ntwo\r\nthree\x1b[2;2H\x1b[2J", rows = [], .. },
+            Case{ text = "abcdef\x1b[1;2H\x1b[3X", rows = ["a   ef"], .. },
+            Case{ text = "abcdef\x1b[1;5H\x1b[99X", rows = ["abcd"], .. },
+            Case{ text = "abcdef\x1b[1;2H\x1b[2P", rows = ["adef"], .. },
+        ] }
+        // Erased cells are blank, not spaces of the colour before; with a background set they keep that one.
+        let mut s = try open{ &mem, &library, columns = 10, rows = 4 }
+        try feed{ &s, text = "\x1b[31mred\x1b[1;1H\x1b[2K" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 } == Cell{ .. })
+        try feed{ &s, text = "\x1b[44m\x1b[2K\x1b[0m" }
+        @expect(&t, try row_text{ s, row = 0 } == "")
+        @expect(&t, cell_at{ s, column = 9, row = 0 }.style.background == vt::Ink::palette{ index = 4 })
+        try resize{ &s, columns = 20, rows = 4 }
+        @expect(&t, cell_at{ s, column = 9, row = 0 }.style.background == vt::Ink::palette{ index = 4 })
+        try feed{ &s, text = "\x1b[48;2;1;2;3m\x1b[2K\x1b[0m" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.style.background == vt::Ink::rgb{ color = vt::Rgb{ r = 1, g = 2, b = 3 } })
+    }
+
+    #test
+    fn the_cursor { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        for c in [
+            At{ text = "", column = 0, row = 0 }, At{ text = "abc", column = 3, row = 0 }, At{ text = "abc\r", column = 0, row = 0 }, At{ text = "abc\x08", column = 2, row = 0 },
+            At{ text = "a\nb\x1b[H", column = 0, row = 0 }, At{ text = "\x1b[99;99H", column = 9, row = 3 }, At{ text = "\x1b[99C", column = 9, row = 0 }, At{ text = "abc\x1b[99D", column = 0, row = 0 }, At{ text = "top\x1b[5A", column = 3, row = 0 },
+            At{ text = "\x1b[2;3H\x1b7\x1b[4;1H\x1b8", column = 2, row = 1 }, At{ text = "\x1b[2;3H\x1b[s\x1b[4;1H\x1b[u", column = 2, row = 1 }, At{ text = "abc\x1b[?25l", column = 3, row = 0 },
+            At{ text = "abcdef\x1b[1;4H\x1b[2K", column = 3, row = 0 }, At{ text = "abcdef\x1b[1;2H\x1b[3X", column = 1, row = 0 }, At{ text = "\x1b[3;5H\x1b[>1u", column = 4, row = 2 }, At{ text = "\x1b[3;5H\x1b[<u", column = 4, row = 2 },
+            At{ text = "\x1b[99999999999;99999999999H", column = 9, row = 3 }, At{ text = "\x1b[2;4H\x1b[?1049h\x1b[1;1Happ\x1b[?1049l", column = 3, row = 1 },
+        ] {
+            let mut s = try open{ &mem, &library, columns = 10, rows = 4 }
+            try feed{ &s, text = c.text }
+            @expect(&t, cursor_at{ s } == Place{ column = c.column, row = c.row })
+            vt::close{ terminal = s.t }
+        }
+    }
+
+    fn look_at_cursor { s: Screen } -> vt::Cursor { return s.frame.head.cursor ifnull vt::Cursor{ column = 0, row = 0, shape = vt::CursorShape::block, shown = false, blinks = false } }
+
+    #test
+    fn the_cursors_shape { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 4 }
+        try feed{ &s, text = "" }
+        @expect(&t, look_at_cursor{ s } == vt::Cursor{ column = 0, row = 0, shape = vt::CursorShape::block, shown = true, blinks = true })
+        for c in [
+            As{ text = "\x1b[1 q", shape = vt::CursorShape::block, blinks = true }, As{ text = "\x1b[2 q", shape = vt::CursorShape::block, blinks = false }, As{ text = "\x1b[3 q", shape = vt::CursorShape::underline, blinks = true },
+            As{ text = "\x1b[4 q", shape = vt::CursorShape::underline, blinks = false }, As{ text = "\x1b[5 q", shape = vt::CursorShape::bar, blinks = true }, As{ text = "\x1b[6 q", shape = vt::CursorShape::bar, blinks = false }, As{ text = "\x1b[0 q", shape = vt::CursorShape::block, blinks = true },
+            As{ text = "\x1b[?12l", shape = vt::CursorShape::block, blinks = false }, As{ text = "\x1b[?12h", shape = vt::CursorShape::block, blinks = true },
+        ] {
+            try feed{ &s, text = c.text }
+            @expect(&t, look_at_cursor{ s }.shape == c.shape)
+            @expect(&t, look_at_cursor{ s }.blinks == c.blinks)
+        }
+        @expect(&t, try row_text{ s, row = 0 } == "")
+        try feed{ &s, text = "\x1b[?25l" }
+        @expect(&t, not look_at_cursor{ s }.shown)
+        try feed{ &s, text = "\x1b[?25h" }
+        @expect(&t, look_at_cursor{ s }.shown)
+    }
+
+    #test
+    fn colours { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let normal: vt::Ink = vt::Ink::normal
+        for c in [
+            In{ text = "\x1b[38;2;255;140;0mX", foreground = vt::Ink::rgb{ color = vt::Rgb{ r = 255, g = 140, b = 0 } }, .. },
+            In{ text = "\x1b[48;2;16;32;48mX", background = vt::Ink::rgb{ color = vt::Rgb{ r = 16, g = 32, b = 48 } }, .. },
+            In{ text = "\x1b[38;2;1;2;3;48;2;4;5;6mX", foreground = vt::Ink::rgb{ color = vt::Rgb{ r = 1, g = 2, b = 3 } }, background = vt::Ink::rgb{ color = vt::Rgb{ r = 4, g = 5, b = 6 } } },
+            In{ text = "\x1b[38:2::1:2:3mX", foreground = vt::Ink::rgb{ color = vt::Rgb{ r = 1, g = 2, b = 3 } }, .. },
+            In{ text = "\x1b[30mX", foreground = vt::Ink::palette{ index = 0 }, .. }, In{ text = "\x1b[37mX", foreground = vt::Ink::palette{ index = 7 }, .. },
+            In{ text = "\x1b[40mX", background = vt::Ink::palette{ index = 0 }, .. }, In{ text = "\x1b[47mX", background = vt::Ink::palette{ index = 7 }, .. },
+            In{ text = "\x1b[90mX", foreground = vt::Ink::palette{ index = 8 }, .. }, In{ text = "\x1b[97mX", foreground = vt::Ink::palette{ index = 15 }, .. }, In{ text = "\x1b[107mX", background = vt::Ink::palette{ index = 15 }, .. },
+            In{ text = "\x1b[38;5;196mX", foreground = vt::Ink::palette{ index = 196 }, .. },
+            In{ text = "\x1b[31m\x1b[39mX", .. }, In{ text = "\x1b[41m\x1b[49mX", .. }, In{ text = "\x1b[38;2;9;9;9;48;2;8;8;8m\x1b[0mX", .. }, In{ text = "\x1b[1;31m\x1b[mX", .. },
+            In{ text = "\x1b[>4;2mX", .. },
+        ] {
+            let mut s = try open{ &mem, &library, columns = 10, rows = 2 }
+            try feed{ &s, text = c.text }
+            let style = cell_at{ s, column = 0, row = 0 }.style
+            @expect(&t, style.foreground == c.foreground)
+            @expect(&t, style.background == c.background)
+            @expect(&t, not style.bold and style.underline == vt::Underline::none)
+            vt::close{ terminal = s.t }
+        }
+        let mut s = try open{ &mem, &library, columns = 10, rows = 2 }
+        try feed{ &s, text = "A\x1b[31mB" }
+        try feed{ &s, text = "C\x1b[38;2;200;0;0mD\x1b[38;2;201;0;0mE\x1b[4;58;2;1;2;3mF" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.style.foreground == normal)
+        @expect(&t, cell_at{ s, column = 1, row = 0 }.style.foreground == vt::Ink::palette{ index = 1 })
+        @expect(&t, cell_at{ s, column = 2, row = 0 }.style.foreground == vt::Ink::palette{ index = 1 })
+        @expect(&t, cell_at{ s, column = 3, row = 0 }.style.foreground != cell_at{ s, column = 4, row = 0 }.style.foreground)
+        @expect(&t, cell_at{ s, column = 5, row = 0 }.style.underline_ink == vt::Ink::rgb{ color = vt::Rgb{ r = 1, g = 2, b = 3 } })
+    }
+
+    #test
+    fn attributes { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        for c in [
+            Set{ on = "\x1b[1m", off = "\x1b[22m", style = vt::Style{ bold = true, .. } }, Set{ on = "\x1b[2m", off = "\x1b[22m", style = vt::Style{ faint = true, .. } }, Set{ on = "\x1b[3m", off = "\x1b[23m", style = vt::Style{ italic = true, .. } },
+            Set{ on = "\x1b[4m", off = "\x1b[24m", style = vt::Style{ underline = vt::Underline::single, .. } }, Set{ on = "\x1b[4:3m", off = "\x1b[4:0m", style = vt::Style{ underline = vt::Underline::curly, .. } }, Set{ on = "\x1b[21m", off = "\x1b[24m", style = vt::Style{ underline = vt::Underline::double, .. } },
+            Set{ on = "\x1b[4:4m", off = "\x1b[24m", style = vt::Style{ underline = vt::Underline::dotted, .. } }, Set{ on = "\x1b[4:5m", off = "\x1b[24m", style = vt::Style{ underline = vt::Underline::dashed, .. } },
+            Set{ on = "\x1b[5m", off = "\x1b[25m", style = vt::Style{ blinks = true, .. } }, Set{ on = "\x1b[7m", off = "\x1b[27m", style = vt::Style{ inverse = true, .. } }, Set{ on = "\x1b[8m", off = "\x1b[28m", style = vt::Style{ hidden = true, .. } },
+            Set{ on = "\x1b[9m", off = "\x1b[29m", style = vt::Style{ struck = true, .. } }, Set{ on = "\x1b[53m", off = "\x1b[55m", style = vt::Style{ overlined = true, .. } }, Set{ on = "\x1b[1;2m", off = "\x1b[22m", style = vt::Style{ bold = true, faint = true, .. } },
+            Set{ on = "\x1b[1;3;4;7;9m", off = "\x1b[0m", style = vt::Style{ bold = true, italic = true, underline = vt::Underline::single, inverse = true, struck = true, .. } },
+            Set{ on = "\x1b[1;38;2;10;20;30m", off = "\x1b[m", style = vt::Style{ bold = true, foreground = vt::Ink::rgb{ color = vt::Rgb{ r = 10, g = 20, b = 30 } }, .. } },
+        ] {
+            let mut s = try open{ &mem, &library, columns = 10, rows = 2 }
+            try feed{ &s, text = c.on }
+            try feed{ &s, text = "A" }
+            try feed{ &s, text = c.off }
+            try feed{ &s, text = "B" }
+            @expect(&t, cell_at{ s, column = 0, row = 0 }.style == c.style)
+            @expect(&t, cell_at{ s, column = 1, row = 0 }.style == vt::Style{ .. })
+            vt::close{ terminal = s.t }
+        }
+    }
+
+    #test
+    fn what_a_style_is_drawn_with { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 2 }
+        try feed{ &s, text = "" }
+        let red = vt::Ink::rgb{ color = vt::Rgb{ r = 200, g = 0, b = 0 } }
+        let plain = vt::get_colors{ frame = s.frame, style = vt::Style{ .. } }
+        @expect(&t, plain == vt::Colors{ foreground = FOREGROUND, background = null, underline = FOREGROUND })
+        let inverse = vt::get_colors{ frame = s.frame, style = vt::Style{ foreground = red, inverse = true, .. } }
+        @expect(&t, inverse.foreground == BACKGROUND and inverse.background == vt::Rgb{ r = 200, g = 0, b = 0 })
+        let palette = vt::get_colors{ frame = s.frame, style = vt::Style{ background = vt::Ink::palette{ index = 5 }, .. } }
+        @expect(&t, palette.background == vt::Rgb{ r = 5, g = 100, b = 200 })
+        let hidden = vt::get_colors{ frame = s.frame, style = vt::Style{ hidden = true, .. } }
+        @expect(&t, hidden.foreground == BACKGROUND)
+        // A program may change the colours, and gives them back.
+        try feed{ &s, text = "\x1b]4;5;#010203\x1b\\\x1b]11;#040506\x1b\\" }
+        @expect(&t, s.frame.head.palette[5] == vt::Rgb{ r = 1, g = 2, b = 3 })
+        @expect(&t, s.frame.head.background == vt::Rgb{ r = 4, g = 5, b = 6 })
+        try feed{ &s, text = "\x1b]104\x1b\\\x1b]111\x1b\\" }
+        @expect(&t, s.frame.head.palette[5] == vt::Rgb{ r = 5, g = 100, b = 200 })
+        @expect(&t, s.frame.head.background == BACKGROUND)
+    }
+
+    #test
+    fn widths { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 2 }
+        try feed{ &s, text = "漢x" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 } == Cell{ text = "漢", wide = true, .. })
+        @expect(&t, cell_at{ s, column = 1, row = 0 }.text == "")
+        @expect(&t, cell_at{ s, column = 2, row = 0 }.text == "x")
+        @expect(&t, cursor_at{ s } == Place{ column = 3, row = 0 })
+        try feed{ &s, text = "\x1bcnaïve" }
+        @expect(&t, try row_text{ s, row = 0 } == "naïve")
+        @expect(&t, cursor_at{ s }.column == 5)
+        try feed{ &s, text = "\x1bc╭──╮" }
+        @expect(&t, try row_text{ s, row = 0 } == "╭──╮")
+        @expect(&t, cursor_at{ s }.column == 4)
+        try feed{ &s, text = "\x1bce\u{301}x" }
+        @expect(&t, cursor_at{ s }.column == 2)
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.text == "e\u{301}")
+        @expect(&t, cell_at{ s, column = 1, row = 0 }.text == "x")
+        try feed{ &s, text = "\x1bc\u{1D11E}" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.text == "\u{1D11E}")
+        try feed{ &s, text = "\x1bca\u{A0}b" }
+        @expect(&t, cell_at{ s, column = 2, row = 0 }.text == "b")
+        try feed{ &s, text = "\x1bca\u{200B}b" }
+        @expect(&t, cell_at{ s, column = 1, row = 0 }.text == "b")
+        try feed{ &s, text = "\x1bc\u{301}a" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.text == "a")
+        @expect(&t, cursor_at{ s }.column == 1)
+        try feed{ &s, text = "\x1bc\x1b[4m漢" }
+        @expect(&t, cell_at{ s, column = 1, row = 0 }.style.underline == vt::Underline::single)
+        try feed{ &s, text = "\x1bc😀!" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.wide and cell_at{ s, column = 2, row = 0 }.text == "!")
+    }
+
+    #test
+    fn a_family_of_emoji_is_one_character_when_asked_for { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 2 }
+        try feed{ &s, text = "\x1b[?2027h👨\u{200D}👩\u{200D}👧\u{200D}👦!" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.text == "👨\u{200D}👩\u{200D}👧\u{200D}👦")
+        @expect(&t, cell_at{ s, column = 2, row = 0 }.text == "!")
+    }
+
+    #test
+    fn a_wide_character_at_the_edge { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 4, rows = 2 }
+        try feed{ &s, text = "abc漢" }
+        @expect(&t, try row_text{ s, row = 0 } == "abc")
+        @expect(&t, try row_text{ s, row = 1 } == "漢")
+        @expect(&t, line_of{ s, row = 1 }.continues)
+        let mut cut = try open{ &mem, &library, columns = 4, rows = 2 }
+        try feed{ s = &cut, text = "ab漢\x1b[1;1H\x1b[4hX" }
+        @expect(&t, not cell_at{ s = cut, column = 3, row = 0 }.wide)
+        let mut thin = try open{ &mem, &library, columns = 1, rows = 2 }
+        try feed{ s = &thin, text = "漢a" }
+        @expect(&t, thin.frame.lines.len == 2)
+        @expect(&t, try row_text{ s = thin, row = 0 } == "a" or try row_text{ s = thin, row = 1 } == "a")
+    }
+
+    #test
+    fn modes { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 2 }
+        let t0 = s.t
+        @expect(&t, vt::get_modes{ terminal = t0.* } == vt::Modes{ .. })
+        @expect(&t, vt::is_mode_on{ terminal = t0.*, mode = 1007 })
+        try feed{ &s, text = "\x1b[?1000;1002;1003;1006;2004;1004h" }
+        @expect(&t, vt::get_modes{ terminal = t0.* } == vt::Modes{ mouse = vt::Mouse::moves, bracketed_paste = true, focus = true, .. })
+        @expect(&t, s.frame.head.modes == vt::get_modes{ terminal = t0.* })
+        try feed{ &s, text = "\x1b[?1003l\x1b[?2004l\x1b[?1004l\x1b[?1007l" }
+        @expect(&t, vt::get_modes{ terminal = t0.* }.mouse == vt::Mouse::off)
+        @expect(&t, vt::is_mode_on{ terminal = t0.*, mode = 1006 })
+        @expect(&t, not vt::is_mode_on{ terminal = t0.*, mode = 1007 })
+        for c in [1000, 1002, 9] {
+            try feed{ &s, text = "\x1b[?1000l\x1b[?1002l\x1b[?9l" }
+            try feed{ &s, text = match c { 1000 => "\x1b[?1000h", 1002 => "\x1b[?1002h", else => "\x1b[?9h" } }
+            @expect(&t, vt::get_modes{ terminal = t0.* }.mouse == (match c { 1000 => vt::Mouse::buttons, 1002 => vt::Mouse::drags, else => vt::Mouse::presses }))
+        }
+        try feed{ &s, text = "\x1b=" }
+        @expect(&t, vt::is_mode_on{ terminal = t0.*, mode = 66 })
+        try feed{ &s, text = "\x1b>\x1b[?1049h" }
+        @expect(&t, not vt::is_mode_on{ terminal = t0.*, mode = 66 })
+        @expect(&t, vt::get_modes{ terminal = t0.* }.alternate_screen)
+        @expect(&t, not vt::is_mode_on{ terminal = t0.*, mode = 31337 })
+        @expect(&t, try row_text{ s, row = 0 } == "")
+    }
+
+    // Leaving the alternate screen doesn't turn autowrap off. (GitBench's spec has it saved with the cursor too, as
+    // a VT510's manual has; xterm and this library save the pending wrap, not the mode.)
+    #test
+    fn autowrap_stays_on { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 6 }
+        try feed{ &s, text = "\x1b7\x1b8\x1b[?1049h\x1b[?1049l" }
+        @expect(&t, vt::is_mode_on{ terminal = s.t.*, mode = 7 })
+        try feed{ &s, text = "\x1b[1;1Habcdefghijklm" }
+        @expect(&t, try row_text{ s, row = 1 } == "klm")
+    }
+
+    #test
+    fn the_alternate_screen { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 2 }
+        try feed{ &s, text = "one\r\ntwo\r\nshell" }
+        let before = count_history{ s }
+        @expect(&t, before == 1)
+        try feed{ &s, text = "\x1b[?1049h" }
+        @expect(&t, try row_text{ s, row = 0 } == "")
+        try feed{ &s, text = "a\r\nb\r\nc\r\nd\r\n" }
+        @expect(&t, count_history{ s } == 0)
+        try feed{ &s, text = "\x1b[?1049l" }
+        @expect(&t, not s.frame.head.modes.alternate_screen)
+        @expect(&t, try row_text{ s, row = 1 } == "shell")
+        @expect(&t, count_history{ s } == before)
+        try feed{ &s, text = "\x1b[?1049h" }
+        @expect(&t, try row_text{ s, row = 0 } == "")
+    }
+
+    #test
+    fn history { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 3 }
+        try feed{ &s, text = "one\r\ntwo\r\nthree\r\nfour\r\n" }
+        @expect(&t, count_history{ s } == 2)
+        @expect(&t, try history_text{ &s, row = 0 } == "one")
+        @expect(&t, try history_text{ &s, row = 1 } == "two")
+        @expect(&t, try row_text{ s, row = 0 } == "three")
+        // The view stays on what it shows while more comes, and the cursor is out of it.
+        vt::scroll{ terminal = s.t, to = vt::Scroll::lines{ count = -1 } }
+        try feed{ &s, text = "" }
+        @expect(&t, try row_text{ s, row = 0 } == "two")
+        try feed{ &s, text = "five\r\nsix\r\n" }
+        @expect(&t, try row_text{ s, row = 0 } == "two")
+        @expect(&t, s.frame.head.view == vt::View{ lines = 7, first = 1, shown = 3 })
+        @expect(&t, s.frame.head.cursor == null)
+        vt::scroll{ terminal = s.t, to = vt::Scroll::bottom }
+        try feed{ &s, text = "" }
+        @expect(&t, try row_text{ s, row = 0 } == "five")
+        let mut none = try open_with{ &mem, &library, options = vt::Options{ size = vt::Size{ columns = 20, rows = 2, .. }, theme = get_theme{}, scrollback = 0, .. } }
+        try feed{ s = &none, text = "one\r\ntwo\r\nthree\r\n" }
+        @expect(&t, count_history{ s = none } == 0)
+        @expect(&t, try row_text{ s = none, row = 0 } == "three")
+    }
+
+    // What is asked for is the least that is kept, however narrow: whole pages of history go at a time.
+    #test
+    fn the_history_has_a_most { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        for columns in [200, 80, 40] {
+            let mut s = try open{ &mem, &library, columns, rows = 5 }
+            let mut least: u64 = 1000000
+            let mut most: u64 = 0
+            for i in 0..12000 {
+                vt::write{ terminal = s.t, bytes = "a line of the history\r\n" }
+                if i < 4000 or i % 25 != 0 { continue }
+                try feed{ &s, text = "" }
+                least = @min(least, count_history{ s })
+                most = @max(most, count_history{ s })
+            }
+            @expect(&t, least >= 1000)
+            @expect(&t, most <= 1000 + 100000 / @as(u64, columns))
+            vt::close{ terminal = s.t }
+        }
+    }
+
+    #test
+    fn a_line_goes_on_across_the_histories_edge { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 4, rows = 2 }
+        try feed{ &s, text = "abcdefghij" }
+        @expect(&t, count_history{ s } == 1)
+        @expect(&t, line_of{ s, row = 0 }.continues and line_of{ s, row = 0 }.wraps)
+        @expect(&t, line_of{ s, row = 1 }.continues and not line_of{ s, row = 1 }.wraps)
+        @expect(&t, try history_text{ &s, row = 0 } == "abcd")
+    }
+}

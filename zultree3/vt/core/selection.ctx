@@ -1,0 +1,151 @@
+// vt: selecting with the mouse, the selection's text, and searching. The selection is the terminal's: it
+// stays on its text while more arrives, and a frame's lines say which of their columns are in it.
+
+use std::alloc
+
+namespace vt {
+    // The cell under a place given in pixels from the grid's top left: outside it, the nearest.
+    fn find_cell { t: Terminal, x: f64, y: f64 } -> ViewPoint {
+        let column = @saturate(u16, x / @as(f64, t.size.cell_width))
+        let row = @saturate(u16, y / @as(f64, t.size.cell_height))
+        return ViewPoint{ x = @min(column, t.size.columns - 1), y = @min(row, t.size.rows - 1) }
+    }
+
+    fn find_ref { t: Terminal, at: ViewPoint } -> ?GridRef {
+        let mut ref = GridRef{ .. }
+        if ghostty_terminal_grid_ref{ library = t.library, terminal = t.inner, point = Point{ tag = POINT_VIEWPORT, x = at.x, y = at.y, .. }, out = &ref } != RESULT_SUCCESS { return null }
+        return ref
+    }
+
+    fn clear_selection { mut terminal: Terminal } {
+        _ = set_selection{ library = &terminal.library, terminal = terminal.inner, option = SET_SELECTION, value = null }
+    }
+
+    fn has_selection { terminal: Terminal } -> bool {
+        let mut s = GhosttySelection{ .. }
+        return get_selection{ library = terminal.library, terminal = terminal.inner, data = GET_SELECTION, out = &s } == RESULT_SUCCESS
+    }
+
+    fn select_all { mut terminal: Terminal } {
+        let mut s = GhosttySelection{ .. }
+        if ghostty_terminal_select_all{ library = &terminal.library, terminal = terminal.inner, out = &s } == RESULT_SUCCESS { select{ t = &terminal, selection = s } }
+    }
+
+    fn select { mut t: Terminal, selection: GhosttySelection } {
+        _ = set_selection{ library = &t.library, terminal = t.inner, option = SET_SELECTION, value = &selection }
+    }
+
+    fn start_selection { mut terminal: Terminal, x: f64, y: f64, by: Unit } {
+        let library = &terminal.library
+        ghostty_selection_gesture_reset{ library, gesture = terminal.gesture, terminal = terminal.inner }
+        let ref = find_ref{ t = terminal, at = find_cell{ t = terminal, x, y } } ifnull { return }
+        // The caller counts the clicks: whatever they come to is the gesture's single click.
+        let unit = @as(i32, by)
+        let place = Position{ x, y }
+        let units = GestureBehaviors{ single = unit, double = unit, triple = unit }
+        _ = set_event_ref{ library, event = terminal.press, option = EVENT_SET_REF, value = &ref }
+        _ = set_event_position{ library, event = terminal.press, option = EVENT_SET_POSITION, value = &place }
+        _ = set_event_behaviors{ library, event = terminal.press, option = EVENT_SET_BEHAVIORS, value = &units }
+        apply_gesture{ t = &terminal, event = terminal.press }
+    }
+
+    // What an event of the gesture selects, or nothing yet.
+    fn apply_gesture { mut t: Terminal, event: *mut GhosttyGestureEvent } {
+        let mut s = GhosttySelection{ .. }
+        let result = ghostty_selection_gesture_event{ library = &t.library, gesture = t.gesture, terminal = t.inner, event, out = &s }
+        if result == RESULT_SUCCESS { select{ &t, selection = s } } else { clear_selection{ terminal = &t } }
+    }
+
+    fn drag_selection { mut terminal: Terminal, x: f64, y: f64, block: bool } -> Edge {
+        let library = &terminal.library
+        let ref = find_ref{ t = terminal, at = find_cell{ t = terminal, x, y } } ifnull { return Edge::inside }
+        let event = terminal.drag
+        _ = set_event_ref{ library, event, option = EVENT_SET_REF, value = &ref }
+        set_drag{ t = &terminal, event, x, y, block }
+        apply_gesture{ t = &terminal, event }
+        return find_edge{ t = terminal }
+    }
+
+    fn scroll_selection { mut terminal: Terminal, x: f64, y: f64, block: bool } -> Edge {
+        if find_edge{ t = terminal } == Edge::inside { return Edge::inside }
+        let event = terminal.tick
+        let at = find_cell{ t = terminal, x, y }
+        _ = set_event_viewport{ library = &terminal.library, event, option = EVENT_SET_VIEWPORT, value = &at }
+        set_drag{ t = &terminal, event, x, y, block }
+        let mut s = GhosttySelection{ .. }
+        if ghostty_selection_gesture_event{ library = &terminal.library, gesture = terminal.gesture, terminal = terminal.inner, event, out = &s } == RESULT_SUCCESS { select{ t = &terminal, selection = s } }
+        return find_edge{ t = terminal }
+    }
+
+    fn set_drag { mut t: Terminal, event: *mut GhosttyGestureEvent, x: f64, y: f64, block: bool } {
+        let geometry = GestureGeometry{ columns = t.size.columns, cell_width = t.size.cell_width, screen_height = t.size.rows * t.size.cell_height, .. }
+        let place = Position{ x, y }
+        _ = set_event_position{ library = &t.library, event, option = EVENT_SET_POSITION, value = &place }
+        _ = set_event_geometry{ library = &t.library, event, option = EVENT_SET_GEOMETRY, value = &geometry }
+        _ = set_event_flag{ library = &t.library, event, option = EVENT_SET_RECTANGLE, value = &block }
+    }
+
+    fn find_edge { t: Terminal } -> Edge {
+        let mut way: i32 = 0
+        _ = ghostty_selection_gesture_get{ library = t.library, gesture = t.gesture, terminal = t.inner, data = GESTURE_AUTOSCROLL, out = &way }
+        return if way == AUTOSCROLL_UP { Edge::above } else if way == AUTOSCROLL_DOWN { Edge::below } else { Edge::inside }
+    }
+
+    fn end_selection { mut terminal: Terminal } {
+        let mut none = GhosttySelection{ .. }
+        _ = ghostty_selection_gesture_event{ library = &terminal.library, gesture = terminal.gesture, terminal = terminal.inner, event = terminal.release, out = &none }
+    }
+
+    fn copy_selection(S) { realloc: alloc::Fn(S), mut heap: S, mut terminal: Terminal } -> ![]mut u8 {
+        let library = &terminal.library
+        let mut s = GhosttySelection{ .. }
+        if get_selection{ library = terminal.library, terminal = terminal.inner, data = GET_SELECTION, out = &s } != RESULT_SUCCESS { return try alloc::make(u8, S){ realloc, &heap, count = 0 } }
+        let mut made: ?*mut GhosttyFormatter = null
+        try did{ result = ghostty_formatter_terminal_new{ library, allocator = &terminal.allocator, formatter = &made, terminal = terminal.inner } }
+        let formatter = try need{ p = made }
+        defer ghostty_formatter_free{ library, formatter }
+        let on = true
+        try did{ result = set_formatter_flag{ library, formatter, option = FORMAT_UNWRAP, value = &on } }
+        try did{ result = set_formatter_selection{ library, formatter, option = FORMAT_SELECTION, value = &s } }
+        let mut n: usize = 0
+        let asked = ghostty_formatter_format_buf{ library, formatter, buf = null, buf_len = 0, written = &n }
+        if asked != RESULT_OUT_OF_SPACE { try did{ result = asked }; n = 0 }
+        let text = try alloc::make(u8, S){ realloc, &heap, count = n }
+        if n == 0 { return text }
+        let mut written: usize = 0
+        did{ result = ghostty_formatter_format_buf{ library, formatter, buf = text.ptr, buf_len = text.len, &written } } iferr err{ error } {
+            _ = try! alloc::resize{ realloc, &heap, mem = text, count = 0 }
+            return error
+        }
+        return text
+    }
+
+    // ---- searching
+
+    fn set_search { mut terminal: Terminal, text: []u8 } -> !usize {
+        try did{ result = ghostty_search_set{ library = &terminal.library, search = terminal.search, option = SEARCH_SET_NEEDLE, value = if text.len == 0 { null } else { &text } } }
+        if text.len == 0 { return 0 }
+        try did{ result = ghostty_search_run{ library = &terminal.library, search = terminal.search } }
+        return count_matches{ t = terminal }
+    }
+
+    fn count_matches { t: Terminal } -> usize {
+        let mut n: usize = 0
+        _ = get_search_number{ library = t.library, search = t.search, data = SEARCH_TOTAL, out = &n }
+        return n
+    }
+
+    fn find_next { mut terminal: Terminal, newer: bool } -> !?Match {
+        let library = &terminal.library
+        let search = terminal.search
+        let result = if newer { ghostty_search_select_prev{ library, search } } else { ghostty_search_select_next{ library, search } }
+        if result == RESULT_NO_VALUE { return null }
+        try did{ result }
+        let mut s = GhosttySelection{ .. }
+        let mut index: usize = 0
+        try did{ result = get_search_match{ library = terminal.library, search, data = SEARCH_SELECTED, out = &s } }
+        try did{ result = get_search_number{ library = terminal.library, search, data = SEARCH_INDEX, out = &index } }
+        select{ t = &terminal, selection = s }
+        return Match{ index, count = count_matches{ t = terminal } }
+    }
+}

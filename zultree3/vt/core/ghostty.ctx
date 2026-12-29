@@ -1,0 +1,372 @@
+// vt: the part of libghostty-vt 1.1 this package calls, under C's names. Nothing outside the package sees
+// them (api.ctx). A function that takes a key and a `void *` is declared once for each type of value it is
+// called with, so that no call casts.
+//
+// The structs and constants are those of ghostty/vt/*.h. library_test.ctx compares every one of them with
+// the description the linked library gives of itself (ghostty_type_json), so another version, or another
+// system's build, that differs fails there. A result is one of the RESULT_* below; whatever else comes back
+// counts as a failure. Structs with a `size` are the library's way to add fields: it is told ours.
+
+use std::Mem
+
+namespace vt {
+    struct GhosttyTerminal {}           // the library's objects, only behind pointers
+    struct GhosttyRenderState {}
+    struct GhosttyRows {}               // GhosttyRenderStateRowIterator
+    struct GhosttyCells {}              // GhosttyRenderStateRowCells
+    struct GhosttyKeyEncoder {}
+    struct GhosttyKeyEvent {}
+    struct GhosttyMouseEncoder {}
+    struct GhosttyMouseEvent {}
+    struct GhosttyGesture {}
+    struct GhosttyGestureEvent {}
+    struct GhosttyFormatter {}
+    struct GhosttySearch {}
+
+    const RESULT_SUCCESS: i32 = 0
+    const RESULT_OUT_OF_SPACE: i32 = -3
+    const RESULT_NO_VALUE: i32 = -4
+    const RESULT_REJECTED: i32 = -7
+
+    // ---- memory (allocator.h)
+
+    type AllocateFn = extern fn{ mut mem: Mem, ctx: *mut Taken, len: usize, alignment: u8, caller: usize } -> ?*mut u8
+    type FreeFn = extern fn{ mut mem: Mem, ctx: *mut Taken, memory: *mut u8, len: usize, alignment: u8, caller: usize }
+
+    struct AllocatorTable { allocate: AllocateFn, resize: ?*u8 = null, remap: ?*u8 = null, free: FreeFn, reserved: [4]usize = [0; 4] }
+    struct Allocator { ctx: *mut Taken, table: *AllocatorTable }
+
+    // ---- the terminal (terminal.h)
+
+    const SET_USERDATA: i32 = 1
+    const SET_WRITE_PTY: i32 = 2
+    const SET_BELL: i32 = 3
+    const SET_TITLE_CHANGED: i32 = 6
+    const SET_SIZE: i32 = 7
+    const SET_COLOR_SCHEME: i32 = 8
+    const SET_FOREGROUND: i32 = 12
+    const SET_BACKGROUND: i32 = 13
+    const SET_CURSOR_COLOR: i32 = 14
+    const SET_PALETTE: i32 = 15
+    const SET_IMAGE_LIMIT: i32 = 16
+    const SET_SELECTION: i32 = 22
+    const SET_DEFAULT_CURSOR_BLINK: i32 = 24
+    const SET_PWD_CHANGED: i32 = 26
+    const SET_CLIPBOARD_WRITE: i32 = 27
+    const SET_SCROLLBACK_BYTES: i32 = 28
+    const SET_SCROLLBACK_LINES: i32 = 29
+    const SET_MODE: i32 = 35
+    const SET_CLIPBOARD_READ: i32 = 39
+    const SET_PULL_SCROLLBACK: i32 = 41
+    const SET_RENDER_HOLD: i32 = 42
+    const SET_RESET: i32 = 44
+
+    const GET_SCREEN: i32 = 6
+    const GET_KITTY_FLAGS: i32 = 8
+    const GET_SCROLLBAR: i32 = 9
+    const GET_TITLE: i32 = 12
+    const GET_PWD: i32 = 13
+    const GET_DEFAULT_PALETTE: i32 = 25
+    const GET_SELECTION: i32 = 31
+    const GET_MODE: i32 = 37
+    const GET_MEMORY: i32 = 42
+    const GET_SHIFT_CAPTURE: i32 = 43
+    const GET_OTHER_KEYS: i32 = 44
+
+    const SCREEN_ALTERNATE: i32 = 1
+    const SCROLL_TOP: i32 = 0
+    const SCROLL_BOTTOM: i32 = 1
+    const SCROLL_DELTA: i32 = 2
+    const SCROLL_ROW: i32 = 3
+    const POINT_VIEWPORT: i32 = 1
+
+    struct ScrollTo { tag: i32, value: i64 = 0, unused: u64 = 0 }     // the union is 16 bytes: a row, or lines
+    struct Point { tag: i32, before: u32 = 0, x: u16 = 0, y: u32 = 0, unused: u64 = 0 }      // the union starts at 8
+    struct Scrollbar { total: u64 = 0, offset: u64 = 0, len: u64 = 0 }
+    struct ModeValue { mode: u16, value: bool = false }
+    struct SizeReport { rows: u16, columns: u16, cell_width: u32, cell_height: u32 }
+    struct MemoryUsage {
+        size: usize, compression_supported: bool = false,
+        primary_pages: u64 = 0, primary_virtual: u64 = 0, primary_resident: u64 = 0, primary_compressed_pages: u64 = 0, primary_compressed: u64 = 0, primary_images: u64 = 0,
+        alternate_pages: u64 = 0, alternate_virtual: u64 = 0, alternate_resident: u64 = 0, alternate_compressed_pages: u64 = 0, alternate_compressed: u64 = 0, alternate_images: u64 = 0,
+    }
+
+    // What a program writes to the clipboard, and the answer to it. A `[]u8` is C's GhosttyString.
+    struct ClipboardContent { mime: []u8, data: []u8 }
+    type AnswerWriteFn = extern fn{ mut library: Library, write: *ClipboardWrite, reply: *ClipboardWriteReply }
+    struct ClipboardWrite { location: i32, contents: ?*ClipboardContent, contents_len: usize, name: []u8, granted: bool, can_remember: bool, ctx: ?*u8, reply: AnswerWriteFn }
+    struct ClipboardWriteReply { size: usize, result: i32, remember: bool = false }
+    type AnswerReadFn = extern fn{ mut library: Library, read: *ClipboardRead, reply: *ClipboardReadReply }
+    struct ClipboardRead { location: i32, mimes: ?*u8, mimes_len: usize, list: bool, name: []u8, granted: bool, can_remember: bool, ctx: ?*u8, reply: AnswerReadFn }
+    struct ClipboardReadReply { size: usize, result: i32, contents: ?*u8 = null, contents_len: usize = 0, available: ?*u8 = null, available_len: usize = 0, remember: bool = false }
+    const CLIPBOARD_STANDARD: i32 = 0
+    const CLIPBOARD_SUCCESS: i32 = 0
+    const CLIPBOARD_DENIED: i32 = 1
+
+    // Every callback runs on the thread that called into the library, inside that call, whose caller holds
+    // the capabilities named here in its Terminal.
+    type TellFn = extern fn{ mut library: Library, mut mem: Mem, terminal: *mut GhosttyTerminal, of: *mut Terminal }
+    type WriteFn = extern fn{ mut mem: Mem, terminal: *mut GhosttyTerminal, of: *mut Terminal, data: *u8, len: usize }
+    type HoldFn = extern fn{ mut library: Library, mut mem: Mem, terminal: *mut GhosttyTerminal, of: *mut Terminal, held: bool }
+    type SizeFn = extern fn{ terminal: *mut GhosttyTerminal, of: *mut Terminal, mut out: SizeReport } -> bool
+    type SchemeFn = extern fn{ terminal: *mut GhosttyTerminal, of: *mut Terminal, mut out: i32 } -> bool
+    type ClipboardWriteFn = extern fn{ mut library: Library, mut mem: Mem, terminal: *mut GhosttyTerminal, of: *mut Terminal, write: *ClipboardWrite }
+    type ClipboardReadFn = extern fn{ mut library: Library, terminal: *mut GhosttyTerminal, of: *mut Terminal, read: *ClipboardRead }
+
+    // They keep the allocator, or what they are bound to: `into` isn't said, since open puts all of it in the
+    // heap and close frees it in order.
+    extern fn ghostty_terminal_new { mut library: Library, allocator: *Allocator, mut terminal: ?*mut GhosttyTerminal, cols: u16, rows: u16 } -> i32
+    extern fn ghostty_terminal_free { mut library: Library, terminal: *mut GhosttyTerminal }
+    extern fn ghostty_terminal_resize { mut library: Library, terminal: *mut GhosttyTerminal, cols: u16, rows: u16, cell_width: u32, cell_height: u32 } -> i32
+    extern fn ghostty_terminal_vt_write { mut library: Library, terminal: *mut GhosttyTerminal, data: *u8, len: usize }
+    extern fn ghostty_terminal_scroll_viewport { mut library: Library, terminal: *mut GhosttyTerminal, behavior: ScrollTo } -> i32
+    extern fn ghostty_terminal_grid_ref { library: Library, terminal: *mut GhosttyTerminal, point: Point, mut out: GridRef } -> i32
+    extern fn ghostty_grid_ref_hyperlink_uri { library: Library, ref: *GridRef, buf: *mut u8, buf_len: usize, mut written: usize } -> i32
+    extern fn ghostty_type_json { library: Library } -> cstr
+
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_owner { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: *mut Terminal } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_tell { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: TellFn } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_write { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: WriteFn } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_hold { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: HoldFn } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_size_fn { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: SizeFn } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_scheme_fn { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: SchemeFn } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_clipboard_write { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: ClipboardWriteFn } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_clipboard_read { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: ClipboardReadFn } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_color { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: *Rgb } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_palette { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: *Rgb } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_default_palette { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: ?*u8 } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_flag { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: *bool } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_number { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: *u64 } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_mode { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: *ModeValue } -> i32
+    #c_symbol{ name = "ghostty_terminal_set" }
+    extern fn set_selection { mut library: Library, terminal: *mut GhosttyTerminal, option: i32, value: ?*GhosttySelection } -> i32
+
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_enum { library: Library, terminal: *mut GhosttyTerminal, data: i32, mut out: i32 } -> i32
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_byte { library: Library, terminal: *mut GhosttyTerminal, data: i32, mut out: u8 } -> i32
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_flag { library: Library, terminal: *mut GhosttyTerminal, data: i32, mut out: bool } -> i32
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_scrollbar { library: Library, terminal: *mut GhosttyTerminal, data: i32, mut out: Scrollbar } -> i32
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_string { library: Library, terminal: *mut GhosttyTerminal, data: i32, mut out: []u8 } -> i32
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_palette { library: Library, terminal: *mut GhosttyTerminal, data: i32, out: *mut Rgb } -> i32
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_mode { library: Library, terminal: *mut GhosttyTerminal, data: i32, mut out: ModeValue } -> i32
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_usage { library: Library, terminal: *mut GhosttyTerminal, data: i32, mut out: MemoryUsage } -> i32
+    #c_symbol{ name = "ghostty_terminal_get" }
+    extern fn get_selection { library: Library, terminal: *mut GhosttyTerminal, data: i32, mut out: GhosttySelection } -> i32
+
+    // ---- the render state (render.h, style.h)
+
+    const RENDER_ROWS: i32 = 4
+    const RENDER_DIRTY: i32 = 3
+    const RENDER_CURSOR: i32 = 18
+    const RENDER_COLORS: i32 = 19
+    const DIRTY_FALSE: i32 = 0
+    const DIRTY_PARTIAL: i32 = 1
+    const ROW_DIRTY: i32 = 1
+    const ROW_RAW: i32 = 2
+    const ROW_CELLS: i32 = 3
+    const ROW_SELECTION: i32 = 4
+    const ROW_CELLS_RAW: i32 = 5
+    const ROW_ID: i32 = 7
+    const ROW_FLAG_WRAP: i32 = 1
+    const ROW_FLAG_CONTINUES: i32 = 2
+    const ROW_FLAG_HYPERLINK: i32 = 5
+    const CELL_STYLE: i32 = 2
+    const CELL_UTF8: i32 = 9
+
+    const CURSOR_BAR: i32 = 0
+    const CURSOR_UNDERLINE: i32 = 2
+
+    struct RenderCursor { size: usize, in_view: bool = false, x: u16 = 0, y: u16 = 0, wide_tail: bool = false, visible: bool = false, blinking: bool = false, password: bool = false, style: i32 = 0 }
+    struct RenderColors { size: usize, background: Rgb = Rgb{ .. }, foreground: Rgb = Rgb{ .. }, cursor: Rgb = Rgb{ .. }, has_cursor: bool = false, palette: [256]Rgb = [Rgb{ .. }; 256] }
+    struct RowSelection { size: usize, from: u16 = 0, to: u16 = 0 }         // both columns in it
+    struct GhosttyColor { tag: u8 = 0, a: u8 = 0, b: u8 = 0, c: u8 = 0 }        // tag 1: the palette's a; 2: r, g, b
+    struct GhosttyStyle { foreground: GhosttyColor = GhosttyColor{ .. }, background: GhosttyColor = GhosttyColor{ .. }, underline: GhosttyColor = GhosttyColor{ .. }, flags: u16 = 0, reserved: u16 = 0 }
+    struct Buffer { ptr: *mut u8, cap: usize, len: usize = 0 }
+
+    extern fn ghostty_render_state_new { mut library: Library, allocator: *Allocator, mut state: ?*mut GhosttyRenderState } -> i32
+    extern fn ghostty_render_state_free { mut library: Library, state: *mut GhosttyRenderState }
+    extern fn ghostty_render_state_update { mut library: Library, state: *mut GhosttyRenderState, terminal: *mut GhosttyTerminal } -> i32
+    extern fn ghostty_render_state_clean { mut library: Library, state: *mut GhosttyRenderState } -> i32
+    extern fn ghostty_render_state_row_iterator_new { mut library: Library, allocator: *Allocator, mut rows: ?*mut GhosttyRows } -> i32
+    extern fn ghostty_render_state_row_iterator_free { mut library: Library, rows: *mut GhosttyRows }
+    extern fn ghostty_render_state_row_iterator_next { mut library: Library, rows: *mut GhosttyRows } -> bool
+    extern fn ghostty_render_state_row_cells_new { mut library: Library, allocator: *Allocator, mut cells: ?*mut GhosttyCells } -> i32
+    extern fn ghostty_render_state_row_cells_free { mut library: Library, cells: *mut GhosttyCells }
+    extern fn ghostty_render_state_row_cells_select { mut library: Library, cells: *mut GhosttyCells, x: u16 } -> i32
+    extern fn ghostty_row_get { library: Library, row: u64, data: i32, mut out: bool } -> i32
+
+    #c_symbol{ name = "ghostty_render_state_get" }
+    extern fn get_render_enum { library: Library, state: *mut GhosttyRenderState, data: i32, mut out: i32 } -> i32
+    #c_symbol{ name = "ghostty_render_state_get" }
+    extern fn get_render_rows { mut library: Library, state: *mut GhosttyRenderState, data: i32, rows: **mut GhosttyRows } -> i32
+    #c_symbol{ name = "ghostty_render_state_get" }
+    extern fn get_render_cursor { library: Library, state: *mut GhosttyRenderState, data: i32, mut out: RenderCursor } -> i32
+    #c_symbol{ name = "ghostty_render_state_get" }
+    extern fn get_render_colors { library: Library, state: *mut GhosttyRenderState, data: i32, mut out: RenderColors } -> i32
+    #c_symbol{ name = "ghostty_render_state_row_get" }
+    extern fn get_row_flag { library: Library, rows: *mut GhosttyRows, data: i32, mut out: bool } -> i32
+    #c_symbol{ name = "ghostty_render_state_row_get" }
+    extern fn get_row_raw { library: Library, rows: *mut GhosttyRows, data: i32, mut out: u64 } -> i32
+    #c_symbol{ name = "ghostty_render_state_row_get" }
+    extern fn get_row_id { library: Library, rows: *mut GhosttyRows, data: i32, mut out: LineId } -> i32
+    #c_symbol{ name = "ghostty_render_state_row_get" }
+    extern fn get_row_view { library: Library, rows: *mut GhosttyRows, data: i32, mut out: []u64 } -> i32
+    #c_symbol{ name = "ghostty_render_state_row_get" }
+    extern fn get_row_cells { mut library: Library, rows: *mut GhosttyRows, data: i32, cells: **mut GhosttyCells } -> i32
+    #c_symbol{ name = "ghostty_render_state_row_get" }
+    extern fn get_row_selection { library: Library, rows: *mut GhosttyRows, data: i32, mut out: RowSelection } -> i32
+    #c_symbol{ name = "ghostty_render_state_row_cells_get" }
+    extern fn get_cell_style { library: Library, cells: *mut GhosttyCells, data: i32, mut out: GhosttyStyle } -> i32
+    #c_symbol{ name = "ghostty_render_state_row_cells_get" }
+    extern fn get_cell_text { library: Library, cells: *mut GhosttyCells, data: i32, mut out: Buffer } -> i32
+
+    // ---- selection (selection.h, grid_ref.h, formatter.h)
+
+    struct GridRef { node: ?*u8 = null, x: u16 = 0, y: u16 = 0 }
+    struct GhosttySelection { start: GridRef = GridRef{ .. }, end: GridRef = GridRef{ .. }, rectangle: bool = false }
+    struct Position { x: f64, y: f64 }
+    struct GestureBehaviors { single: i32, double: i32, triple: i32 }
+    struct GestureGeometry { columns: u32, cell_width: u32, padding_left: u32 = 0, screen_height: u32 }
+    struct ViewPoint { x: u16, y: u32 }                                         // GhosttyPointCoordinate
+
+    const EVENT_PRESS: i32 = 0
+    const EVENT_RELEASE: i32 = 1
+    const EVENT_DRAG: i32 = 2
+    const EVENT_TICK: i32 = 3
+    const EVENT_SET_REF: i32 = 1
+    const EVENT_SET_POSITION: i32 = 2
+    const EVENT_SET_BEHAVIORS: i32 = 7
+    const EVENT_SET_RECTANGLE: i32 = 8
+    const EVENT_SET_GEOMETRY: i32 = 9
+    const EVENT_SET_VIEWPORT: i32 = 10
+    const GESTURE_AUTOSCROLL: i32 = 3
+    const AUTOSCROLL_UP: i32 = 1
+    const AUTOSCROLL_DOWN: i32 = 2
+    const FORMAT_UNWRAP: i32 = 2
+    const FORMAT_SELECTION: i32 = 4
+
+    extern fn ghostty_selection_gesture_new { mut library: Library, allocator: *Allocator, mut gesture: ?*mut GhosttyGesture } -> i32
+    extern fn ghostty_selection_gesture_free { mut library: Library, gesture: *mut GhosttyGesture, terminal: *mut GhosttyTerminal }
+    extern fn ghostty_selection_gesture_reset { mut library: Library, gesture: *mut GhosttyGesture, terminal: *mut GhosttyTerminal }
+    extern fn ghostty_selection_gesture_get { library: Library, gesture: *mut GhosttyGesture, terminal: *mut GhosttyTerminal, data: i32, mut out: i32 } -> i32
+    extern fn ghostty_selection_gesture_event { mut library: Library, gesture: *mut GhosttyGesture, terminal: *mut GhosttyTerminal, event: *mut GhosttyGestureEvent, mut out: GhosttySelection } -> i32
+    extern fn ghostty_selection_gesture_event_new { mut library: Library, allocator: *Allocator, mut event: ?*mut GhosttyGestureEvent, kind: i32 } -> i32
+    extern fn ghostty_selection_gesture_event_free { mut library: Library, event: *mut GhosttyGestureEvent }
+    #c_symbol{ name = "ghostty_selection_gesture_event_set" }
+    extern fn set_event_ref { mut library: Library, event: *mut GhosttyGestureEvent, option: i32, value: *GridRef } -> i32
+    #c_symbol{ name = "ghostty_selection_gesture_event_set" }
+    extern fn set_event_position { mut library: Library, event: *mut GhosttyGestureEvent, option: i32, value: *Position } -> i32
+    #c_symbol{ name = "ghostty_selection_gesture_event_set" }
+    extern fn set_event_behaviors { mut library: Library, event: *mut GhosttyGestureEvent, option: i32, value: *GestureBehaviors } -> i32
+    #c_symbol{ name = "ghostty_selection_gesture_event_set" }
+    extern fn set_event_flag { mut library: Library, event: *mut GhosttyGestureEvent, option: i32, value: *bool } -> i32
+    #c_symbol{ name = "ghostty_selection_gesture_event_set" }
+    extern fn set_event_geometry { mut library: Library, event: *mut GhosttyGestureEvent, option: i32, value: *GestureGeometry } -> i32
+    #c_symbol{ name = "ghostty_selection_gesture_event_set" }
+    extern fn set_event_viewport { mut library: Library, event: *mut GhosttyGestureEvent, option: i32, value: *ViewPoint } -> i32
+    extern fn ghostty_terminal_select_all { mut library: Library, terminal: *mut GhosttyTerminal, mut out: GhosttySelection } -> i32
+
+    extern fn ghostty_formatter_terminal_new { mut library: Library, allocator: *Allocator, mut formatter: ?*mut GhosttyFormatter, terminal: *mut GhosttyTerminal } -> i32
+    extern fn ghostty_formatter_free { mut library: Library, formatter: *mut GhosttyFormatter }
+    extern fn ghostty_formatter_format_buf { mut library: Library, formatter: *mut GhosttyFormatter, buf: ?*mut u8, buf_len: usize, mut written: usize } -> i32
+    #c_symbol{ name = "ghostty_formatter_set" }
+    extern fn set_formatter_flag { mut library: Library, formatter: *mut GhosttyFormatter, option: i32, value: *bool } -> i32
+    #c_symbol{ name = "ghostty_formatter_set" }
+    extern fn set_formatter_selection { mut library: Library, formatter: *mut GhosttyFormatter, option: i32, value: *GhosttySelection } -> i32
+
+    // ---- search (search.h)
+
+    const SEARCH_TOTAL: i32 = 3
+    const SEARCH_INDEX: i32 = 4
+    const SEARCH_SELECTED: i32 = 5
+    const SEARCH_SET_NEEDLE: i32 = 1
+
+    extern fn ghostty_search_new { mut library: Library, allocator: *Allocator, mut search: ?*mut GhosttySearch, terminal: *mut GhosttyTerminal } -> i32
+    extern fn ghostty_search_free { mut library: Library, search: *mut GhosttySearch }
+    extern fn ghostty_search_run { mut library: Library, search: *mut GhosttySearch } -> i32
+    extern fn ghostty_search_select_next { mut library: Library, search: *mut GhosttySearch } -> i32
+    extern fn ghostty_search_select_prev { mut library: Library, search: *mut GhosttySearch } -> i32
+    extern fn ghostty_search_set { mut library: Library, search: *mut GhosttySearch, option: i32, value: ?*[]u8 } -> i32
+    #c_symbol{ name = "ghostty_search_get" }
+    extern fn get_search_number { library: Library, search: *mut GhosttySearch, data: i32, mut out: usize } -> i32
+    #c_symbol{ name = "ghostty_search_get" }
+    extern fn get_search_match { library: Library, search: *mut GhosttySearch, data: i32, mut out: GhosttySelection } -> i32
+
+    // ---- input (key/*.h, mouse/*.h, focus.h, paste.h, color_scheme.h)
+
+    const KEY_SET_WIN32: i32 = 9
+    const KEY_SET_OPTION_AS_ALT: i32 = 7
+    const MOUSE_SET_SIZE: i32 = 3
+    const MOUSE_SET_HELD: i32 = 4
+    const MOUSE_SET_TRACK_CELL: i32 = 5
+    const SCHEME_LIGHT: i32 = 0
+    const SCHEME_DARK: i32 = 1
+
+    // What Windows said of a key: what is 0, and the character unless has_letter, the encoder works out.
+    struct KeyRecord { virtual_key: u16 = 0, scan_code: u16 = 0, extended: bool = false, has_letter: bool = false, letter: u16 = 0 }
+    struct MouseSize { size: usize, screen_width: u32, screen_height: u32, cell_width: u32, cell_height: u32, padding_top: u32 = 0, padding_bottom: u32 = 0, padding_right: u32 = 0, padding_left: u32 = 0 }
+    struct MousePosition { x: f32, y: f32 }
+    struct Writer { write: extern fn{ mut library: Library, to: ?*mut u8, data: *u8, len: usize } -> bool, to: ?*mut u8 }
+    type ReadFn = extern fn{ mut library: Library, from: *[]u8, mime: []u8, writer: Writer } -> bool
+    struct PasteReader { read: ReadFn, from: *[]u8 }
+    struct GhosttyPaste { size: usize, location: i32 = 0, source: i32 = 0, mimes: *[]u8, mimes_len: usize, reader: PasteReader, allow_unsafe: bool }
+
+    extern fn ghostty_key_encoder_new { mut library: Library, allocator: *Allocator, mut encoder: ?*mut GhosttyKeyEncoder } -> i32
+    extern fn ghostty_key_encoder_free { mut library: Library, encoder: *mut GhosttyKeyEncoder }
+    extern fn ghostty_key_encoder_set_from_terminal { mut library: Library, encoder: *mut GhosttyKeyEncoder, terminal: *mut GhosttyTerminal } -> i32
+    extern fn ghostty_key_encoder_encode { mut library: Library, encoder: *mut GhosttyKeyEncoder, event: *mut GhosttyKeyEvent, buf: *mut u8, buf_len: usize, mut written: usize } -> i32
+    #c_symbol{ name = "ghostty_key_encoder_set" }
+    extern fn set_key_flag { mut library: Library, encoder: *mut GhosttyKeyEncoder, option: i32, value: *bool } -> i32
+    #c_symbol{ name = "ghostty_key_encoder_set" }
+    extern fn set_key_enum { mut library: Library, encoder: *mut GhosttyKeyEncoder, option: i32, value: *i32 } -> i32
+    extern fn ghostty_key_event_new { mut library: Library, allocator: *Allocator, mut event: ?*mut GhosttyKeyEvent } -> i32
+    extern fn ghostty_key_event_free { mut library: Library, event: *mut GhosttyKeyEvent }
+    extern fn ghostty_key_event_set_action { mut library: Library, event: *mut GhosttyKeyEvent, action: i32 } -> i32
+    extern fn ghostty_key_event_set_key { mut library: Library, event: *mut GhosttyKeyEvent, key: i32 } -> i32
+    extern fn ghostty_key_event_set_mods { mut library: Library, event: *mut GhosttyKeyEvent, mods: u16 } -> i32
+    extern fn ghostty_key_event_set_consumed_mods { mut library: Library, event: *mut GhosttyKeyEvent, mods: u16 } -> i32
+    extern fn ghostty_key_event_set_utf8 { mut library: Library, event: *mut GhosttyKeyEvent, utf8: []u8 } -> i32
+    extern fn ghostty_key_event_set_unshifted_codepoint { mut library: Library, event: *mut GhosttyKeyEvent, codepoint: u32 } -> i32
+
+    extern fn ghostty_key_event_set_win32 { mut library: Library, event: *mut GhosttyKeyEvent, record: KeyRecord } -> i32
+
+    extern fn ghostty_mouse_encoder_new { mut library: Library, allocator: *Allocator, mut encoder: ?*mut GhosttyMouseEncoder } -> i32
+    extern fn ghostty_mouse_encoder_free { mut library: Library, encoder: *mut GhosttyMouseEncoder }
+    extern fn ghostty_mouse_encoder_set_from_terminal { mut library: Library, encoder: *mut GhosttyMouseEncoder, terminal: *mut GhosttyTerminal } -> i32
+    extern fn ghostty_mouse_encoder_encode { mut library: Library, encoder: *mut GhosttyMouseEncoder, event: *mut GhosttyMouseEvent, buf: *mut u8, buf_len: usize, mut written: usize } -> i32
+    #c_symbol{ name = "ghostty_mouse_encoder_set" }
+    extern fn set_mouse_flag { mut library: Library, encoder: *mut GhosttyMouseEncoder, option: i32, value: *bool } -> i32
+    #c_symbol{ name = "ghostty_mouse_encoder_set" }
+    extern fn set_mouse_size { mut library: Library, encoder: *mut GhosttyMouseEncoder, option: i32, value: *MouseSize } -> i32
+    extern fn ghostty_mouse_event_new { mut library: Library, allocator: *Allocator, mut event: ?*mut GhosttyMouseEvent } -> i32
+    extern fn ghostty_mouse_event_free { mut library: Library, event: *mut GhosttyMouseEvent }
+    extern fn ghostty_mouse_event_set_action { mut library: Library, event: *mut GhosttyMouseEvent, action: i32 } -> i32
+    extern fn ghostty_mouse_event_set_button { mut library: Library, event: *mut GhosttyMouseEvent, button: i32 } -> i32
+    extern fn ghostty_mouse_event_clear_button { mut library: Library, event: *mut GhosttyMouseEvent } -> i32
+    extern fn ghostty_mouse_event_set_mods { mut library: Library, event: *mut GhosttyMouseEvent, mods: u16 } -> i32
+    extern fn ghostty_mouse_event_set_position { mut library: Library, event: *mut GhosttyMouseEvent, position: MousePosition } -> i32
+
+    extern fn ghostty_terminal_paste { mut library: Library, terminal: *mut GhosttyTerminal, paste: *GhosttyPaste, mut pasted: bool } -> i32
+    extern fn ghostty_color_scheme_report_encode { mut library: Library, scheme: i32, buf: *mut u8, buf_len: usize, mut written: usize } -> i32
+}

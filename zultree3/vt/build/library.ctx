@@ -1,0 +1,65 @@
+// vt's files and the C library it is over, for a build program:
+//
+//   #build::sources{ dir = "../vt/build" }
+//   fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+//       let exe = build::exe{ &b, name = "app", root = "." }
+//       if not vt_build::add{ &b, &fs, &mem, exe, dir = "../vt" } { return 1 }
+//
+// The library is linked into the program: nothing is to be shipped beside it, nor found when it starts.
+use std::{Fs, Mem, Os, fs, io, slice, target}
+use build::Build
+
+namespace vt_build {
+    // Adds vt/core to exe, whose own files are named by then, and links the library get_library.sh got for
+    // build::os. `dir` is vt's path from build.ctx's directory. False, after saying what to run, if the
+    // library isn't there. A check for another system (`ctxc check --os`) needs no library.
+    fn add { mut b: Build, mut fs: Fs, mut mem: Mem, exe: build::Exe, dir: []u8 } -> bool {
+        let system = build::os{ &b }
+        let mut base: [4096]u8
+        let n = find_build_dir{ &b, &fs, &mem, exe, into = base[..] } ifnull { return false }
+        let name = match system { windows => "library/windows", macos => "library/macos", linux => "library/linux" }
+        let mut near: [4096]u8
+        let mut whole: [4096]u8
+        let mut file: [4096]u8
+        let folder = join{ buf = near[..], a = dir, b = name }
+        let path = join{ buf = file[..], a = join{ buf = whole[..], a = base[..n], b = folder }, b = "libghostty-vt.a" }
+        let mut found = true
+        _ = fs::size{ &fs, path } iferr { found = false; 0 }
+        if not found and system == target::OS {
+            io::eprint_fmt{ io = &b, text = @fmt("vt: the terminal's library, {}, isn't here yet.\nvt: run zultree3/vt/get_library.sh once (in Git Bash on Windows): it fetches and checks it.\n", path) }
+            return false
+        }
+        build::add_sources{ &b, exe, dir = join{ buf = file[..], a = dir, b = "core" } }
+        if found { build::lib_path{ &b, exe, path = folder } }
+        build::link{ &b, exe, lib = "ghostty-vt" }
+        if system == Os::windows { build::link{ &b, exe, lib = "ntdll" } }
+        return true
+    }
+
+    // build.ctx's directory, as a path from the working directory, which is where fs reads from: a file of the
+    // executable is known by both its paths, and what is before the one in the other is the directory.
+    fn find_build_dir { mut b: Build, mut fs: Fs, mut mem: Mem, exe: build::Exe, into: []mut u8 } -> ?usize {
+        let found = build::declarations{ &b, &fs, &mem, exe } iferr err{ error } {
+            io::eprint_fmt{ io = &b, text = @fmt("vt: can't read the executable's files: {}\n", error) }
+            return null
+        }
+        for u in found.units[..found.files.len] {
+            let source = if u.source.len > 2 and u.source[..2] == "./" { u.source[2..] } else { u.source }
+            if source.len > u.file.len or u.file[u.file.len - source.len..] != source { continue }
+            let n = u.file.len - source.len
+            if n == 0 { into[0] = '.'; return 1 }
+            slice::copy(u8){ dst = into[..n - 1], src = u.file[..n - 1] }
+            return n - 1
+        }
+        io::eprint_fmt{ io = &b, text = @fmt("vt: can't tell build.ctx's directory: the executable's root has no .ctx file\n") }
+        return null
+    }
+
+    fn join { buf: []mut u8, a: []u8, b: []u8 } -> []u8 {
+        let n = a.len + 1 + b.len
+        slice::copy(u8){ dst = buf[..a.len], src = a }
+        buf[a.len] = '/'
+        slice::copy(u8){ dst = buf[a.len + 1..n], src = b }
+        return buf[..n]
+    }
+}

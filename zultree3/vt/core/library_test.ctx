@@ -1,0 +1,319 @@
+// What ghostty.ctx says of C's structs and enums, against the description the linked library gives of itself.
+// It is the first thing to run with another version of the library, or on another system.
+
+use std::{Mem, Test, heap}
+
+namespace vt {
+    #test
+    fn the_structs_are_the_librarys { mut t: Test, mut library: Library } {
+        let json = read_manifest{ library }
+        check_struct{ &t, json, name = "GhosttyAllocatorVtable", size = @size_of(AllocatorTable) }
+        check_field{ &t, json, name = "GhosttyAllocatorVtable", field = "alloc", offset = @offset_of(AllocatorTable, allocate) }
+        check_field{ &t, json, name = "GhosttyAllocatorVtable", field = "resize", offset = @offset_of(AllocatorTable, resize) }
+        check_field{ &t, json, name = "GhosttyAllocatorVtable", field = "remap", offset = @offset_of(AllocatorTable, remap) }
+        check_field{ &t, json, name = "GhosttyAllocatorVtable", field = "free", offset = @offset_of(AllocatorTable, free) }
+        check_struct{ &t, json, name = "GhosttyAllocator", size = @size_of(Allocator) }
+        check_field{ &t, json, name = "GhosttyAllocator", field = "ctx", offset = @offset_of(Allocator, ctx) }
+        check_field{ &t, json, name = "GhosttyAllocator", field = "vtable", offset = @offset_of(Allocator, table) }
+        check_struct{ &t, json, name = "GhosttyTerminalScrollViewport", size = @size_of(ScrollTo) }
+        check_field{ &t, json, name = "GhosttyTerminalScrollViewport", field = "tag", offset = @offset_of(ScrollTo, tag) }
+        check_field{ &t, json, name = "GhosttyTerminalScrollViewport", field = "value", offset = @offset_of(ScrollTo, value) }
+        check_struct{ &t, json, name = "GhosttyPoint", size = @size_of(Point) }
+        check_field{ &t, json, name = "GhosttyPoint", field = "tag", offset = @offset_of(Point, tag) }
+        check_field{ &t, json, name = "GhosttyPoint", field = "value", offset = @offset_of(Point, x) }
+        check_struct{ &t, json, name = "GhosttyTerminalScrollbar", size = @size_of(Scrollbar) }
+        check_field{ &t, json, name = "GhosttyTerminalScrollbar", field = "total", offset = @offset_of(Scrollbar, total) }
+        check_field{ &t, json, name = "GhosttyTerminalScrollbar", field = "offset", offset = @offset_of(Scrollbar, offset) }
+        check_field{ &t, json, name = "GhosttyTerminalScrollbar", field = "len", offset = @offset_of(Scrollbar, len) }
+        check_struct{ &t, json, name = "GhosttyTerminalModeConfig", size = @size_of(ModeValue) }
+        check_field{ &t, json, name = "GhosttyTerminalModeConfig", field = "mode", offset = @offset_of(ModeValue, mode) }
+        check_field{ &t, json, name = "GhosttyTerminalModeConfig", field = "value", offset = @offset_of(ModeValue, value) }
+        check_struct{ &t, json, name = "GhosttySizeReportSize", size = @size_of(SizeReport) }
+        check_field{ &t, json, name = "GhosttySizeReportSize", field = "rows", offset = @offset_of(SizeReport, rows) }
+        check_field{ &t, json, name = "GhosttySizeReportSize", field = "columns", offset = @offset_of(SizeReport, columns) }
+        check_field{ &t, json, name = "GhosttySizeReportSize", field = "cell_width", offset = @offset_of(SizeReport, cell_width) }
+        check_field{ &t, json, name = "GhosttySizeReportSize", field = "cell_height", offset = @offset_of(SizeReport, cell_height) }
+        check_struct{ &t, json, name = "GhosttyTerminalMemoryUsage", size = @size_of(MemoryUsage) }
+        check_field{ &t, json, name = "GhosttyTerminalMemoryUsage", field = "primary_resident_bytes", offset = @offset_of(MemoryUsage, primary_resident) }
+        check_field{ &t, json, name = "GhosttyTerminalMemoryUsage", field = "alternate_resident_bytes", offset = @offset_of(MemoryUsage, alternate_resident) }
+        check_struct{ &t, json, name = "GhosttyClipboardContent", size = @size_of(ClipboardContent) }
+        check_field{ &t, json, name = "GhosttyClipboardContent", field = "mime", offset = @offset_of(ClipboardContent, mime) }
+        check_field{ &t, json, name = "GhosttyClipboardContent", field = "data", offset = @offset_of(ClipboardContent, data) }
+        check_struct{ &t, json, name = "GhosttyClipboardWrite", size = @size_of(ClipboardWrite) }
+        check_field{ &t, json, name = "GhosttyClipboardWrite", field = "location", offset = @offset_of(ClipboardWrite, location) }
+        check_field{ &t, json, name = "GhosttyClipboardWrite", field = "contents", offset = @offset_of(ClipboardWrite, contents) }
+        check_field{ &t, json, name = "GhosttyClipboardWrite", field = "contents_len", offset = @offset_of(ClipboardWrite, contents_len) }
+        check_field{ &t, json, name = "GhosttyClipboardWrite", field = "reply", offset = @offset_of(ClipboardWrite, reply) }
+        check_struct{ &t, json, name = "GhosttyClipboardWriteReply", size = @size_of(ClipboardWriteReply) }
+        check_field{ &t, json, name = "GhosttyClipboardWriteReply", field = "size", offset = @offset_of(ClipboardWriteReply, size) }
+        check_field{ &t, json, name = "GhosttyClipboardWriteReply", field = "result", offset = @offset_of(ClipboardWriteReply, result) }
+        check_field{ &t, json, name = "GhosttyClipboardWriteReply", field = "remember", offset = @offset_of(ClipboardWriteReply, remember) }
+        check_struct{ &t, json, name = "GhosttyClipboardRead", size = @size_of(ClipboardRead) }
+        check_field{ &t, json, name = "GhosttyClipboardRead", field = "location", offset = @offset_of(ClipboardRead, location) }
+        check_field{ &t, json, name = "GhosttyClipboardRead", field = "mimes_len", offset = @offset_of(ClipboardRead, mimes_len) }
+        check_field{ &t, json, name = "GhosttyClipboardRead", field = "list", offset = @offset_of(ClipboardRead, list) }
+        check_field{ &t, json, name = "GhosttyClipboardRead", field = "reply", offset = @offset_of(ClipboardRead, reply) }
+        check_struct{ &t, json, name = "GhosttyClipboardReadReply", size = @size_of(ClipboardReadReply) }
+        check_field{ &t, json, name = "GhosttyClipboardReadReply", field = "size", offset = @offset_of(ClipboardReadReply, size) }
+        check_field{ &t, json, name = "GhosttyClipboardReadReply", field = "result", offset = @offset_of(ClipboardReadReply, result) }
+        check_field{ &t, json, name = "GhosttyClipboardReadReply", field = "contents_len", offset = @offset_of(ClipboardReadReply, contents_len) }
+        check_field{ &t, json, name = "GhosttyClipboardReadReply", field = "remember", offset = @offset_of(ClipboardReadReply, remember) }
+        check_struct{ &t, json, name = "GhosttyRenderStateCursor", size = @size_of(RenderCursor) }
+        check_field{ &t, json, name = "GhosttyRenderStateCursor", field = "viewport_has_value", offset = @offset_of(RenderCursor, in_view) }
+        check_field{ &t, json, name = "GhosttyRenderStateCursor", field = "viewport_x", offset = @offset_of(RenderCursor, x) }
+        check_field{ &t, json, name = "GhosttyRenderStateCursor", field = "viewport_y", offset = @offset_of(RenderCursor, y) }
+        check_field{ &t, json, name = "GhosttyRenderStateCursor", field = "wide_tail", offset = @offset_of(RenderCursor, wide_tail) }
+        check_field{ &t, json, name = "GhosttyRenderStateCursor", field = "visible", offset = @offset_of(RenderCursor, visible) }
+        check_field{ &t, json, name = "GhosttyRenderStateCursor", field = "blinking", offset = @offset_of(RenderCursor, blinking) }
+        check_field{ &t, json, name = "GhosttyRenderStateCursor", field = "visual_style", offset = @offset_of(RenderCursor, style) }
+        check_struct{ &t, json, name = "GhosttyRenderStateColors", size = @size_of(RenderColors) }
+        check_field{ &t, json, name = "GhosttyRenderStateColors", field = "background", offset = @offset_of(RenderColors, background) }
+        check_field{ &t, json, name = "GhosttyRenderStateColors", field = "foreground", offset = @offset_of(RenderColors, foreground) }
+        check_field{ &t, json, name = "GhosttyRenderStateColors", field = "cursor", offset = @offset_of(RenderColors, cursor) }
+        check_field{ &t, json, name = "GhosttyRenderStateColors", field = "cursor_has_value", offset = @offset_of(RenderColors, has_cursor) }
+        check_field{ &t, json, name = "GhosttyRenderStateColors", field = "palette", offset = @offset_of(RenderColors, palette) }
+        check_struct{ &t, json, name = "GhosttyRenderStateRowSelection", size = @size_of(RowSelection) }
+        check_field{ &t, json, name = "GhosttyRenderStateRowSelection", field = "start_x", offset = @offset_of(RowSelection, from) }
+        check_field{ &t, json, name = "GhosttyRenderStateRowSelection", field = "end_x", offset = @offset_of(RowSelection, to) }
+        check_struct{ &t, json, name = "GhosttyStyle", size = @size_of(GhosttyStyle) }
+        check_field{ &t, json, name = "GhosttyStyle", field = "fg_color", offset = @offset_of(GhosttyStyle, foreground) }
+        check_field{ &t, json, name = "GhosttyStyle", field = "bg_color", offset = @offset_of(GhosttyStyle, background) }
+        check_field{ &t, json, name = "GhosttyStyle", field = "underline_color", offset = @offset_of(GhosttyStyle, underline) }
+        check_field{ &t, json, name = "GhosttyStyle", field = "flags", offset = @offset_of(GhosttyStyle, flags) }
+        check_struct{ &t, json, name = "GhosttyStyleColor", size = @size_of(GhosttyColor) }
+        check_field{ &t, json, name = "GhosttyStyleColor", field = "tag", offset = @offset_of(GhosttyColor, tag) }
+        check_field{ &t, json, name = "GhosttyStyleColor", field = "value", offset = @offset_of(GhosttyColor, a) }
+        check_struct{ &t, json, name = "GhosttyBuffer", size = @size_of(Buffer) }
+        check_field{ &t, json, name = "GhosttyBuffer", field = "ptr", offset = @offset_of(Buffer, ptr) }
+        check_field{ &t, json, name = "GhosttyBuffer", field = "cap", offset = @offset_of(Buffer, cap) }
+        check_field{ &t, json, name = "GhosttyBuffer", field = "len", offset = @offset_of(Buffer, len) }
+        check_struct{ &t, json, name = "GhosttyRenderStateRowId", size = @size_of(LineId) }
+        check_field{ &t, json, name = "GhosttyRenderStateRowId", field = "bits", offset = @offset_of(LineId, a) }
+        check_struct{ &t, json, name = "GhosttyGridRef", size = @size_of(GridRef) }
+        check_field{ &t, json, name = "GhosttyGridRef", field = "node", offset = @offset_of(GridRef, node) }
+        check_field{ &t, json, name = "GhosttyGridRef", field = "x", offset = @offset_of(GridRef, x) }
+        check_field{ &t, json, name = "GhosttyGridRef", field = "y", offset = @offset_of(GridRef, y) }
+        check_struct{ &t, json, name = "GhosttySelection", size = @size_of(GhosttySelection) }
+        check_field{ &t, json, name = "GhosttySelection", field = "start", offset = @offset_of(GhosttySelection, start) }
+        check_field{ &t, json, name = "GhosttySelection", field = "end", offset = @offset_of(GhosttySelection, end) }
+        check_field{ &t, json, name = "GhosttySelection", field = "rectangle", offset = @offset_of(GhosttySelection, rectangle) }
+        check_struct{ &t, json, name = "GhosttySurfacePosition", size = @size_of(Position) }
+        check_field{ &t, json, name = "GhosttySurfacePosition", field = "x", offset = @offset_of(Position, x) }
+        check_field{ &t, json, name = "GhosttySurfacePosition", field = "y", offset = @offset_of(Position, y) }
+        check_struct{ &t, json, name = "GhosttySelectionGestureBehaviors", size = @size_of(GestureBehaviors) }
+        check_field{ &t, json, name = "GhosttySelectionGestureBehaviors", field = "single_click", offset = @offset_of(GestureBehaviors, single) }
+        check_field{ &t, json, name = "GhosttySelectionGestureBehaviors", field = "double_click", offset = @offset_of(GestureBehaviors, double) }
+        check_field{ &t, json, name = "GhosttySelectionGestureBehaviors", field = "triple_click", offset = @offset_of(GestureBehaviors, triple) }
+        check_struct{ &t, json, name = "GhosttySelectionGestureGeometry", size = @size_of(GestureGeometry) }
+        check_field{ &t, json, name = "GhosttySelectionGestureGeometry", field = "columns", offset = @offset_of(GestureGeometry, columns) }
+        check_field{ &t, json, name = "GhosttySelectionGestureGeometry", field = "cell_width", offset = @offset_of(GestureGeometry, cell_width) }
+        check_field{ &t, json, name = "GhosttySelectionGestureGeometry", field = "padding_left", offset = @offset_of(GestureGeometry, padding_left) }
+        check_field{ &t, json, name = "GhosttySelectionGestureGeometry", field = "screen_height", offset = @offset_of(GestureGeometry, screen_height) }
+        check_struct{ &t, json, name = "GhosttyPointCoordinate", size = @size_of(ViewPoint) }
+        check_field{ &t, json, name = "GhosttyPointCoordinate", field = "x", offset = @offset_of(ViewPoint, x) }
+        check_field{ &t, json, name = "GhosttyPointCoordinate", field = "y", offset = @offset_of(ViewPoint, y) }
+        check_struct{ &t, json, name = "GhosttyKeyEventWin32", size = @size_of(KeyRecord) }
+        check_field{ &t, json, name = "GhosttyKeyEventWin32", field = "has_unicode_char", offset = @offset_of(KeyRecord, has_letter) }
+        check_field{ &t, json, name = "GhosttyKeyEventWin32", field = "unicode_char", offset = @offset_of(KeyRecord, letter) }
+        check_struct{ &t, json, name = "GhosttyMouseEncoderSize", size = @size_of(MouseSize) }
+        check_field{ &t, json, name = "GhosttyMouseEncoderSize", field = "screen_width", offset = @offset_of(MouseSize, screen_width) }
+        check_field{ &t, json, name = "GhosttyMouseEncoderSize", field = "screen_height", offset = @offset_of(MouseSize, screen_height) }
+        check_field{ &t, json, name = "GhosttyMouseEncoderSize", field = "cell_width", offset = @offset_of(MouseSize, cell_width) }
+        check_field{ &t, json, name = "GhosttyMouseEncoderSize", field = "cell_height", offset = @offset_of(MouseSize, cell_height) }
+        check_field{ &t, json, name = "GhosttyMouseEncoderSize", field = "padding_left", offset = @offset_of(MouseSize, padding_left) }
+        check_struct{ &t, json, name = "GhosttyMousePosition", size = @size_of(MousePosition) }
+        check_field{ &t, json, name = "GhosttyMousePosition", field = "x", offset = @offset_of(MousePosition, x) }
+        check_field{ &t, json, name = "GhosttyMousePosition", field = "y", offset = @offset_of(MousePosition, y) }
+        check_struct{ &t, json, name = "GhosttyWriter", size = @size_of(Writer) }
+        check_field{ &t, json, name = "GhosttyWriter", field = "write", offset = @offset_of(Writer, write) }
+        check_field{ &t, json, name = "GhosttyWriter", field = "userdata", offset = @offset_of(Writer, to) }
+        check_struct{ &t, json, name = "GhosttyMimeReader", size = @size_of(PasteReader) }
+        check_field{ &t, json, name = "GhosttyMimeReader", field = "read", offset = @offset_of(PasteReader, read) }
+        check_field{ &t, json, name = "GhosttyMimeReader", field = "userdata", offset = @offset_of(PasteReader, from) }
+        check_struct{ &t, json, name = "GhosttyPaste", size = @size_of(GhosttyPaste) }
+        check_field{ &t, json, name = "GhosttyPaste", field = "location", offset = @offset_of(GhosttyPaste, location) }
+        check_field{ &t, json, name = "GhosttyPaste", field = "source", offset = @offset_of(GhosttyPaste, source) }
+        check_field{ &t, json, name = "GhosttyPaste", field = "mimes", offset = @offset_of(GhosttyPaste, mimes) }
+        check_field{ &t, json, name = "GhosttyPaste", field = "mimes_len", offset = @offset_of(GhosttyPaste, mimes_len) }
+        check_field{ &t, json, name = "GhosttyPaste", field = "reader", offset = @offset_of(GhosttyPaste, reader) }
+        check_field{ &t, json, name = "GhosttyPaste", field = "allow_unsafe", offset = @offset_of(GhosttyPaste, allow_unsafe) }
+    }
+
+    #test
+    fn the_constants_are_the_librarys { mut t: Test, mut library: Library } {
+        let json = read_manifest{ library }
+        check_value{ &t, json, name = "GhosttyResult", key = "SUCCESS", value = RESULT_SUCCESS }
+        check_value{ &t, json, name = "GhosttyResult", key = "OUT_OF_SPACE", value = RESULT_OUT_OF_SPACE }
+        check_value{ &t, json, name = "GhosttyResult", key = "NO_VALUE", value = RESULT_NO_VALUE }
+        check_value{ &t, json, name = "GhosttyResult", key = "REJECTED", value = RESULT_REJECTED }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "USERDATA", value = SET_USERDATA }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "WRITE_PTY", value = SET_WRITE_PTY }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "BELL", value = SET_BELL }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "TITLE_CHANGED", value = SET_TITLE_CHANGED }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "SIZE", value = SET_SIZE }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "COLOR_SCHEME", value = SET_COLOR_SCHEME }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "COLOR_FOREGROUND", value = SET_FOREGROUND }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "COLOR_BACKGROUND", value = SET_BACKGROUND }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "COLOR_CURSOR", value = SET_CURSOR_COLOR }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "COLOR_PALETTE", value = SET_PALETTE }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "KITTY_IMAGE_STORAGE_LIMIT", value = SET_IMAGE_LIMIT }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "SELECTION", value = SET_SELECTION }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "DEFAULT_CURSOR_BLINK", value = SET_DEFAULT_CURSOR_BLINK }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "PWD_CHANGED", value = SET_PWD_CHANGED }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "CLIPBOARD_WRITE", value = SET_CLIPBOARD_WRITE }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "SCROLLBACK_MAX_BYTES", value = SET_SCROLLBACK_BYTES }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "SCROLLBACK_MAX_LINES", value = SET_SCROLLBACK_LINES }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "MODE", value = SET_MODE }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "CLIPBOARD_READ", value = SET_CLIPBOARD_READ }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "RESIZE_PULL_SCROLLBACK", value = SET_PULL_SCROLLBACK }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "RENDER_HOLD", value = SET_RENDER_HOLD }
+        check_value{ &t, json, name = "GhosttyTerminalOption", key = "RESET", value = SET_RESET }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "ACTIVE_SCREEN", value = GET_SCREEN }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "KITTY_KEYBOARD_FLAGS", value = GET_KITTY_FLAGS }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "SCROLLBAR", value = GET_SCROLLBAR }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "TITLE", value = GET_TITLE }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "PWD", value = GET_PWD }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "COLOR_PALETTE_DEFAULT", value = GET_DEFAULT_PALETTE }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "SELECTION", value = GET_SELECTION }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "MODE", value = GET_MODE }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "MEMORY_USAGE", value = GET_MEMORY }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "MOUSE_SHIFT_CAPTURE", value = GET_SHIFT_CAPTURE }
+        check_value{ &t, json, name = "GhosttyTerminalData", key = "MODIFY_OTHER_KEYS_STATE_2", value = GET_OTHER_KEYS }
+        check_value{ &t, json, name = "GhosttyTerminalScreen", key = "ALTERNATE", value = SCREEN_ALTERNATE }
+        check_value{ &t, json, name = "GhosttyTerminalScrollViewportTag", key = "TOP", value = SCROLL_TOP }
+        check_value{ &t, json, name = "GhosttyTerminalScrollViewportTag", key = "BOTTOM", value = SCROLL_BOTTOM }
+        check_value{ &t, json, name = "GhosttyTerminalScrollViewportTag", key = "DELTA", value = SCROLL_DELTA }
+        check_value{ &t, json, name = "GhosttyTerminalScrollViewportTag", key = "ROW", value = SCROLL_ROW }
+        check_value{ &t, json, name = "GhosttyPointTag", key = "VIEWPORT", value = POINT_VIEWPORT }
+        check_value{ &t, json, name = "GhosttyClipboardLocation", key = "STANDARD", value = CLIPBOARD_STANDARD }
+        check_value{ &t, json, name = "GhosttyClipboardWriteResult", key = "SUCCESS", value = CLIPBOARD_SUCCESS }
+        check_value{ &t, json, name = "GhosttyClipboardReadResult", key = "DENIED", value = CLIPBOARD_DENIED }
+        check_value{ &t, json, name = "GhosttyRenderStateData", key = "ROW_ITERATOR", value = RENDER_ROWS }
+        check_value{ &t, json, name = "GhosttyRenderStateData", key = "DIRTY", value = RENDER_DIRTY }
+        check_value{ &t, json, name = "GhosttyRenderStateData", key = "CURSOR", value = RENDER_CURSOR }
+        check_value{ &t, json, name = "GhosttyRenderStateData", key = "COLORS", value = RENDER_COLORS }
+        check_value{ &t, json, name = "GhosttyRenderStateDirty", key = "FALSE", value = DIRTY_FALSE }
+        check_value{ &t, json, name = "GhosttyRenderStateDirty", key = "PARTIAL", value = DIRTY_PARTIAL }
+        check_value{ &t, json, name = "GhosttyRenderStateRowData", key = "DIRTY", value = ROW_DIRTY }
+        check_value{ &t, json, name = "GhosttyRenderStateRowData", key = "RAW", value = ROW_RAW }
+        check_value{ &t, json, name = "GhosttyRenderStateRowData", key = "CELLS", value = ROW_CELLS }
+        check_value{ &t, json, name = "GhosttyRenderStateRowData", key = "SELECTION", value = ROW_SELECTION }
+        check_value{ &t, json, name = "GhosttyRenderStateRowData", key = "CELLS_RAW", value = ROW_CELLS_RAW }
+        check_value{ &t, json, name = "GhosttyRenderStateRowData", key = "ID", value = ROW_ID }
+        check_value{ &t, json, name = "GhosttyRowData", key = "WRAP", value = ROW_FLAG_WRAP }
+        check_value{ &t, json, name = "GhosttyRowData", key = "WRAP_CONTINUATION", value = ROW_FLAG_CONTINUES }
+        check_value{ &t, json, name = "GhosttyRowData", key = "HYPERLINK", value = ROW_FLAG_HYPERLINK }
+        check_value{ &t, json, name = "GhosttyRenderStateRowCellsData", key = "STYLE", value = CELL_STYLE }
+        check_value{ &t, json, name = "GhosttyRenderStateRowCellsData", key = "GRAPHEMES_UTF8", value = CELL_UTF8 }
+        check_value{ &t, json, name = "GhosttyCursorStyle", key = "BAR", value = CURSOR_BAR }
+        check_value{ &t, json, name = "GhosttyCursorStyle", key = "UNDERLINE", value = CURSOR_UNDERLINE }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventType", key = "PRESS", value = EVENT_PRESS }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventType", key = "RELEASE", value = EVENT_RELEASE }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventType", key = "DRAG", value = EVENT_DRAG }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventType", key = "AUTOSCROLL_TICK", value = EVENT_TICK }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventOption", key = "REF", value = EVENT_SET_REF }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventOption", key = "POSITION", value = EVENT_SET_POSITION }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventOption", key = "BEHAVIORS", value = EVENT_SET_BEHAVIORS }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventOption", key = "RECTANGLE", value = EVENT_SET_RECTANGLE }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventOption", key = "GEOMETRY", value = EVENT_SET_GEOMETRY }
+        check_value{ &t, json, name = "GhosttySelectionGestureEventOption", key = "VIEWPORT", value = EVENT_SET_VIEWPORT }
+        check_value{ &t, json, name = "GhosttySelectionGestureData", key = "AUTOSCROLL", value = GESTURE_AUTOSCROLL }
+        check_value{ &t, json, name = "GhosttySelectionGestureAutoscroll", key = "UP", value = AUTOSCROLL_UP }
+        check_value{ &t, json, name = "GhosttySelectionGestureAutoscroll", key = "DOWN", value = AUTOSCROLL_DOWN }
+        check_value{ &t, json, name = "GhosttyFormatterOption", key = "UNWRAP", value = FORMAT_UNWRAP }
+        check_value{ &t, json, name = "GhosttyFormatterOption", key = "SELECTION", value = FORMAT_SELECTION }
+        check_value{ &t, json, name = "GhosttySearchData", key = "TOTAL_MATCHES", value = SEARCH_TOTAL }
+        check_value{ &t, json, name = "GhosttySearchData", key = "SELECTED_INDEX", value = SEARCH_INDEX }
+        check_value{ &t, json, name = "GhosttySearchData", key = "SELECTED_MATCH", value = SEARCH_SELECTED }
+        check_value{ &t, json, name = "GhosttySearchOption", key = "NEEDLE", value = SEARCH_SET_NEEDLE }
+        check_value{ &t, json, name = "GhosttyKeyEncoderOption", key = "WIN32_INPUT", value = KEY_SET_WIN32 }
+        check_value{ &t, json, name = "GhosttyKeyEncoderOption", key = "MACOS_OPTION_AS_ALT", value = KEY_SET_OPTION_AS_ALT }
+        check_value{ &t, json, name = "GhosttyMouseEncoderOption", key = "SIZE", value = MOUSE_SET_SIZE }
+        check_value{ &t, json, name = "GhosttyMouseEncoderOption", key = "ANY_BUTTON_PRESSED", value = MOUSE_SET_HELD }
+        check_value{ &t, json, name = "GhosttyMouseEncoderOption", key = "TRACK_LAST_CELL", value = MOUSE_SET_TRACK_CELL }
+        check_value{ &t, json, name = "GhosttyColorScheme", key = "LIGHT", value = SCHEME_LIGHT }
+        check_value{ &t, json, name = "GhosttyColorScheme", key = "DARK", value = SCHEME_DARK }
+        check_value{ &t, json, name = "GhosttyCellContentTag", key = "CODEPOINT", value = @as(i32, TAG_LETTER) }
+        check_value{ &t, json, name = "GhosttyCellContentTag", key = "CODEPOINT_GRAPHEME", value = @as(i32, TAG_CLUSTER) }
+        check_value{ &t, json, name = "GhosttyCellContentTag", key = "BG_COLOR_PALETTE", value = @as(i32, TAG_PALETTE) }
+        check_value{ &t, json, name = "GhosttyCellContentTag", key = "BG_COLOR_RGB", value = @as(i32, TAG_RGB) }
+        check_value{ &t, json, name = "GhosttyCellWide", key = "WIDE", value = @as(i32, WIDE_WIDE) }
+        check_value{ &t, json, name = "GhosttyKey", key = "A", value = @as(i32, Key::a) }
+        check_value{ &t, json, name = "GhosttyKey", key = "SLASH", value = @as(i32, Key::slash) }
+        check_value{ &t, json, name = "GhosttyKey", key = "TAB", value = @as(i32, Key::tab) }
+        check_value{ &t, json, name = "GhosttyKey", key = "ARROW_UP", value = @as(i32, Key::up) }
+        check_value{ &t, json, name = "GhosttyKey", key = "NUMPAD_ADD", value = @as(i32, Key::pad_add) }
+        check_value{ &t, json, name = "GhosttyKey", key = "NUMPAD_EQUAL", value = @as(i32, Key::pad_equal) }
+        check_value{ &t, json, name = "GhosttyKey", key = "NUMPAD_MULTIPLY", value = @as(i32, Key::pad_multiply) }
+        check_value{ &t, json, name = "GhosttyKey", key = "NUMPAD_SUBTRACT", value = @as(i32, Key::pad_subtract) }
+        check_value{ &t, json, name = "GhosttyKey", key = "F24", value = @as(i32, Key::f24) }
+        check_value{ &t, json, name = "GhosttyKey", key = "PAUSE", value = @as(i32, Key::pause) }
+        check_value{ &t, json, name = "GhosttyKeyAction", key = "REPEAT", value = @as(i32, Action::repeat) }
+        check_value{ &t, json, name = "GhosttyKeyAction", key = "PRESS", value = @as(i32, Action::press) }
+        check_value{ &t, json, name = "GhosttyMouseAction", key = "MOTION", value = @as(i32, MouseAction::move) }
+        check_value{ &t, json, name = "GhosttyMouseButton", key = "LEFT", value = @as(i32, Button::left) }
+        check_value{ &t, json, name = "GhosttyMouseButton", key = "MIDDLE", value = @as(i32, Button::middle) }
+        check_value{ &t, json, name = "GhosttyMouseButton", key = "FOUR", value = @as(i32, Button::wheel_up) }
+        check_value{ &t, json, name = "GhosttyMouseButton", key = "NINE", value = @as(i32, Button::forward) }
+        check_value{ &t, json, name = "GhosttySelectionGestureBehavior", key = "LINE", value = @as(i32, Unit::line) }
+        check_value{ &t, json, name = "GhosttySgrUnderline", key = "DASHED", value = 5 }
+        check_value{ &t, json, name = "GhosttyPasteSource", key = "TEXT", value = PASTE_TEXT }
+    }
+
+    #test
+    fn the_library_gives_back_all_it_took { mut t: Test, mut mem: Mem, mut library: Library } -> ! {
+        let mut h = heap::new{ &mem }
+        let term = try open{ &library, heap = &h, options = Options{ theme = Theme{ foreground = Rgb{ .. }, background = Rgb{ .. }, cursor = Rgb{ .. }, palette = [Rgb{ .. }; 16], dark = true }, .. } }
+        let mut frame = make_frame{ heap = &h }
+        for _ in 0..3000 { write{ terminal = term, bytes = "\x1b]0;t\x07\x1b]8;;http://a/\x1b\\\x1b[31mline e\u{301}\x1b[0m\x1b]8;;\x1b\\\x1b[6n\r\n" } }
+        _ = try take_frame{ terminal = term, &frame }
+        start_selection{ terminal = term, x = 2.0, y = 2.0, by = Unit::word }
+        _ = try set_search{ terminal = term, text = "line" }
+        _ = try find_next{ terminal = term, newer = false }
+        let text: []u8 = try copy_selection{ realloc = heap::alloc, heap = &h, terminal = term }
+        @expect(&t, text == "line")
+        @expect(&t, term.taken.blocks > 10)
+        free_objects{ t = term }
+        @expect(&t, term.taken == Taken{ .. })
+    }
+
+    // The part of the description from `"NAME":{` on: every key looked for is in its own type's part.
+    fn find_type { json: []u8, name: []u8 } -> []u8 {
+        let mut from: usize = 0
+        while true {
+            let at = find{ text = json, part = name, from } ifnull { return "" }
+            let end = at + name.len
+            if at > 0 and json[at - 1] == '"' and end + 3 <= json.len and json[end..end + 3] == "\":{" { return json[end + 2..] }
+            from = end
+        }
+    }
+
+    fn check_struct { mut t: Test, json: []u8, name: []u8, size: usize } {
+        let told = read_number{ cell = find_type{ json, name }, name = "\"size\":", from = 0 } iferr 0
+        if told != size { @expect(&t, name == "") }            // names the one that differs
+        @expect(&t, told == size)
+    }
+
+    fn check_field { mut t: Test, json: []u8, name: []u8, field: []u8, offset: usize } {
+        let part = find_type{ json = find_type{ json, name }, name = field }
+        let told = read_number{ cell = part, name = "\"offset\":", from = 0 } iferr 999
+        if told != offset { @expect(&t, field == "") }
+        @expect(&t, told == offset)
+    }
+
+    // `"KEY":VALUE` among the values of enum `name`.
+    fn check_value { mut t: Test, json: []u8, name: []u8, key: []u8, value: i32 } {
+        let part = find_type{ json = find_type{ json, name }, name = "values" }
+        let mut from: usize = 0
+        while true {
+            let at = find{ text = part, part = key, from } ifnull { @expect(&t, key == ""); return }
+            from = at + key.len
+            if part[at - 1] == '"' and part[from..from + 2] == "\":" { break }
+        }
+        let minus = part[from + 2] == '-'
+        let n = @as(i32, read_number{ cell = part[from..], name = if minus { "\":-" } else { "\":" }, from = 0 } iferr 999)
+        let told = if minus { -n } else { n }
+        if told != value { @expect(&t, key == "") }
+        @expect(&t, told == value)
+    }
+}
