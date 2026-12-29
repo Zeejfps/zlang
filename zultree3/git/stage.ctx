@@ -1,0 +1,364 @@
+// The index and the working tree, file by file.
+//
+//   stage             files as they are on disk into the index, deleted ones too
+//   unstage           files in the index put back to what HEAD has, or its parent when amending
+//   discard           files on disk put back to what the index has; untracked ones thrown away by
+//                     the caller
+//   apply_patch       a patch's text, to the index or the files, forwards or back
+//   stage_submodule   the commit a submodule is at
+//
+// Paths are files as read_status names them, from the top folder: a renamed file is two, its path
+// and the one before. Each is exactly that file and never what is under it, so these go by git's
+// commands for the index, and not by `git add`, `reset` and `checkout`, for which `a` is also
+// `a/b`. Any number goes, as git reads them from its input.
+
+use std::{Fs, Proc, fs, heap, list, map}
+
+namespace git {
+    // `paths`, each as git writes it, with a NUL after each. A folder with a repository of its own
+    // is without the `/` that git shows at its end.
+    fn write_paths { mut proc: Proc, paths: [][]u8, mut into: Text } -> ! {
+        let mut own = make_text{ heap = into.heap }
+        defer list::free{ list = &own }
+        for path in paths {
+            _ = try add_text{ text = &into, bytes = trim_separators{ path = try make_git_path{ &proc, path, into = &own } } }
+            _ = try add_text{ text = &into, bytes = "\0" }
+        }
+    }
+
+    // Puts the files at `paths` in the index as they are on disk; one that isn't there any more
+    // leaves it. A conflicted file is resolved by it. All or none.
+    fn stage { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8 } -> ! {
+        if paths.len == 0 { return }
+        let mut input = make_text{ heap = said.heap }
+        defer list::free{ list = &input }
+        try write_paths{ &proc, paths, into = &input }
+        try act_well{ &proc, &fs, &said, dir, doing = "stage the files", call = Call{ args = ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], stdin = list::items{ list = input }, .. } }
+        // A path in `.git`, or one this system can't have: git passes over it.
+        if says{ said, parts = ["Ignoring path "] } { return git_failed{ step = "stage the files" } }
+    }
+
+    // What the files in the index are put back to: HEAD, or for a commit that is being amended the
+    // one before it. On a branch without a commit, and for a first commit, that is no file at all.
+    enum Base: u8 { head, parent }
+
+    // Puts the files at `paths` in the index back to what `base` has, leaving the disk as it is. A
+    // path with nothing staged is left alone.
+    fn unstage { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8, base: Base } -> ! {
+        if paths.len == 0 { return }
+        let heap = said.heap
+        let mut asked = make_text{ heap }
+        defer list::free{ list = &asked }
+        try write_paths{ &proc, paths, into = &asked }
+        let mut wanted = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &wanted }
+        let mut names = Fields{ text = list::items{ list = asked }, .. }
+        while true {
+            let name = next_field{ fields = &names } ifnull { break }
+            try map::put{ m = &wanted, key = cut{ text = names.text, span = name }, value = true }
+        }
+
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["diff", "--cached", "--raw", "-z", "--no-renames", "--abbrev=64", "--ignore-submodules=none"] }
+        let mut tree = make_text{ heap }
+        defer list::free{ list = &tree }
+        if base == Base::parent { try list::push{ list = &args, item = try write_base{ &proc, &fs, said, dir, into = &tree } } }
+        try list::push{ list = &args, item = "--" }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = list::items{ list = args }, .. }, &out } != 0 { return git_failed{ step = "read what is staged" } }
+
+        // Each file's entry as the base has it. A zero hash takes every version of it out.
+        let mut input = make_text{ heap }
+        defer list::free{ list = &input }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        // `:MODE MODE HASH ...`
+        let width = if out.len > 15 { find_byte{ text = fields.text[15..], byte = ' ' } ifnull 40 } else { 40 }
+        while true {
+            let raw = next_raw{ &fields } ifnull { break }
+            let path = cut{ text = fields.text, span = raw.file.path }
+            if not map::has{ m = wanted, key = path } { continue }
+            try push_entry{ into = &input, version = null, width, path }
+            if let oid = raw.file.old_oid { try push_entry{ into = &input, version = Version{ mode = raw.file.old_mode, oid }, width, path } }
+        }
+        if input.len == 0 { return }
+        try act_well{ &proc, &fs, &said, dir, doing = "unstage the files", call = Call{ args = ["update-index", "-z", "--index-info"], stdin = list::items{ list = input }, .. } }
+        // The entries know nothing of the files on disk yet, and until they do every status reads
+        // those files whole. It fails when some have changed, which is no matter.
+        let mut nothing = make_text{ heap }
+        defer list::free{ list = &nothing }
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        _ = act{ &proc, &fs, said = &aside, dir, call = Call{ args = ["update-index", "-q", "--refresh"], .. }, out = &nothing } iferr err{ error } { if not (error is locked) { return error } }
+    }
+
+    // A line of `update-index --index-info`: the entry of `path`, or none for it. `width` is the
+    // length of the repository's hashes in hex.
+    fn push_entry { mut into: Text, version: ?Version, width: usize, path: []u8 } -> ! {
+        let mut hex: [HEX_MOST]u8
+        if let v = version {
+            try push_fmt{ &into, text = @fmt("{:o} {}\t{}", v.mode, format_oid{ oid = v.oid, into = hex[..] }, path) }
+        } else {
+            _ = try add_text{ text = &into, bytes = "0 " }
+            for _ in 0..width { _ = try add_text{ text = &into, bytes = "0" } }
+            _ = try add_text{ text = &into, bytes = "\t" }
+            _ = try add_text{ text = &into, bytes = path }
+        }
+        _ = try add_text{ text = &into, bytes = "\0" }
+    }
+
+    // The length of a hash of the repository at `dir`, in hex.
+    fn ask_width { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8 } -> !usize {
+        let mut name = make_text{ heap = said.heap }
+        defer list::free{ list = &name }
+        _ = try ask_line{ &proc, &fs, said, dir, args = ["rev-parse", "--show-object-format"], into = &name }
+        let format: []u8 = list::items{ list = name }
+        return if format == "sha256" { 64 } else { 40 }
+    }
+
+    // HEAD's first parent, or for a first commit the hash of a tree with nothing in it.
+    fn write_base { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 from into {
+        list::clear{ list = &into }
+        if let oid = try ask_commit{ &proc, &fs, said, dir, name = "HEAD^" } {
+            let mut hex: [HEX_MOST]u8
+            _ = try add_text{ text = &into, bytes = format_oid{ oid, into = hex[..] } }
+        } else {
+            let own = try ask_line{ &proc, &fs, said, dir, args = ["hash-object", "-t", "tree", "--stdin"], &into }
+            if own.len == 0 { return git_failed{ step = "look for the parent" } }
+        }
+        return list::items{ list = into }
+    }
+
+    // ---- discarding
+
+    // What became of a discard. `in_the_way`: there is something else where one of the files goes
+    // (`path`), which would be lost with it, so that file was left; the others are done.
+    // `not_thrown`: the caller's `away` couldn't take the file at `path`, and nothing after it was
+    // done, no tracked file's either.
+    union Discarded { done, in_the_way{ path: Span }, not_thrown{ path: Span } }
+
+    // Throws an untracked file, or a folder with a repository of its own, away: `path` is in full.
+    // False if it couldn't. The app's puts it in the system's trash; delete_for_good deletes it.
+    type Away = &fn{ mut proc: Proc, mut fs: Fs, path: []u8 } -> bool
+
+    // An Away, once `heap` is bound: there is no way back.
+    fn delete_for_good { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
+        return delete_path{ &proc, &fs, heap, path } is ok
+    }
+
+    // Puts the files at `paths` back to what the index has, losing what was changed since:
+    //
+    //   changed or deleted   written again from the index: what is staged stays
+    //   untracked            given to `away`, which this fn never does itself
+    //   conflicted           as HEAD has it, on disk and in the index, the conflict over
+    //   a submodule          its recorded commit checked out, if nothing in it is lost by that
+    //
+    // A path that has nothing to discard is left alone, whatever it is.
+    fn discard { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8, away: Away } -> !Discarded {
+        if paths.len == 0 { return Discarded::done }
+        let heap = said.heap
+        let mut status = make_status{ heap }
+        defer free_status{ &status }
+        try run{ &proc, &fs, &said, dir, doing = "read the status", call = Call{ args = ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=no", "--ignore-submodules=dirty", "--no-renames"], .. }, out = &status.text }
+        try parse_status{ &status }
+        let text: []u8 = list::items{ list = status.text }
+        let mut changed = map::make([]u8, File){ realloc = heap::alloc, heap }
+        defer map::free{ m = &changed }
+        for file in list::items{ list = status.unstaged } { try map::put{ m = &changed, key = trim_separators{ path = cut{ text, span = file.path } }, value = file } }
+        let mut conflicted = map::make([]u8, Conflict){ realloc = heap::alloc, heap }
+        defer map::free{ m = &conflicted }
+        for c in list::items{ list = status.conflicts } { try map::put{ m = &conflicted, key = cut{ text, span = c.path }, value = c } }
+
+        let mut asked = make_text{ heap }
+        defer list::free{ list = &asked }
+        try write_paths{ &proc, paths, into = &asked }
+        let mut restored = make_args{ heap }          // to write from the index
+        defer list::free{ list = &restored }
+        let mut gone = make_args{ heap }              // to delete, as HEAD hasn't them
+        defer list::free{ list = &gone }
+        let mut modules = make_args{ heap }
+        defer list::free{ list = &modules }
+        let mut entries = make_text{ heap }           // the index's, to change
+        defer list::free{ list = &entries }
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        let width = try ask_width{ &proc, &fs, said, dir }
+        let mut names = Fields{ text = list::items{ list = asked }, .. }
+        while true {
+            let name = next_field{ fields = &names } ifnull { break }
+            let path = cut{ text = names.text, span = name }
+            if let c = map::get{ m = conflicted, key = path } {
+                // HEAD's side is `ours`, but in a rebase or a stash too it is what HEAD has.
+                try push_entry{ into = &entries, version = null, width, path }
+                if let ours = c.ours {
+                    try push_entry{ into = &entries, version = ours, width, path }
+                    if ours.mode == MODE_SUBMODULE { try list::push{ list = &modules, item = path } } else { try list::push{ list = &restored, item = path } }
+                } else { try list::push{ list = &gone, item = path } }
+                continue
+            }
+            let file = map::get{ m = changed, key = path } ifnull { continue }
+            // Added on disk alone: untracked, or promised to the index (`add -N`), which has none of it.
+            if file.change is untracked or file.change is added {
+                if file.change is added { try push_entry{ into = &entries, version = null, width, path } }
+                try join_path{ dir, path, into = &full }
+                if not away{ &proc, &fs, path = list::items{ list = full } } {
+                    try std::task::check{ cancel = &fs }
+                    try say{ &said, words = path }
+                    return Discarded::not_thrown{ path = Span{ at = 0, len = path.len } }
+                }
+            } else if is_submodule{ file } {
+                try list::push{ list = &modules, item = path }
+            } else {
+                try list::push{ list = &restored, item = path }
+            }
+        }
+
+        let mut at = make_text{ heap }
+        defer list::free{ list = &at }
+        let mut input = make_text{ heap }
+        defer list::free{ list = &input }
+        let mut blocked = make_text{ heap }
+        defer list::free{ list = &blocked }
+        if entries.len > 0 { try act_well{ &proc, &fs, &said, dir, doing = "discard the changes", call = Call{ args = ["update-index", "--replace", "-z", "--index-info"], stdin = list::items{ list = entries }, .. } } }
+        for path in list::items{ list = gone } { try remove_file{ &fs, heap, dir, path } }
+        for path in list::items{ list = restored } {
+            if try find_obstacle{ &fs, heap, dir, path, &at } {
+                if blocked.len == 0 { _ = try add_text{ text = &blocked, bytes = list::items{ list = at } } }
+                continue
+            }
+            try clear_link{ &fs, heap, dir, path }
+            _ = try add_text{ text = &input, bytes = path }
+            _ = try add_text{ text = &input, bytes = "\0" }
+        }
+        if input.len > 0 { try act_well{ &proc, &fs, &said, dir, doing = "discard the changes", call = Call{ args = ["checkout-index", "--force", "--index", "-z", "--stdin"], stdin = list::items{ list = input }, .. } } }
+        if modules.len > 0 { try update_paths{ &proc, &fs, &said, dir, args = ["submodule", "--quiet", "update", "--checkout", "--no-fetch"], paths = list::items{ list = modules }, doing = "check the submodules out" } }
+        if blocked.len == 0 { return Discarded::done }
+        try say{ &said, words = list::items{ list = blocked } }
+        return Discarded::in_the_way{ path = Span{ at = 0, len = blocked.len } }
+    }
+
+    // The Said's words made `words`: for a path an outcome names that git didn't say.
+    fn say { mut said: Said, words: []u8 } -> ! {
+        list::clear{ list = &said.err }
+        _ = try add_text{ text = &said.err, bytes = words }
+    }
+
+    // `dir/path`, in `into` (emptied first).
+    fn join_path { dir: []u8, path: []u8, mut into: Text } -> ! {
+        list::clear{ list = &into }
+        try push_fmt{ &into, text = @fmt("{}/{}", trim_separators{ path = dir }, path) }
+    }
+
+    // Deletes the file or the link at `path`, from `dir`; a folder there is something else's.
+    fn remove_file { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8 } -> ! {
+        let mut at = make_text{ heap }
+        defer list::free{ list = &at }
+        if try find_obstacle{ &fs, heap, dir, path, &at } { return }
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path, into = &full }
+        let own = list::items{ list = full }
+        let kind = fs::get_kind{ &fs, path = own } iferr err{ error } {
+            if error is fs::not_found | fs::not_directory { return }
+            return error
+        }
+        if kind == fs::Kind::directory { return }
+        if kind == fs::Kind::link { try delete_link{ &fs, path = own } } else { try fs::remove{ &fs, path = own } }
+    }
+
+    // Deletes the link at `path`, if one is there, before git writes that file: a git for Windows
+    // takes a junction for the folder it points to.
+    fn clear_link { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8 } -> ! {
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path, into = &full }
+        let kind = fs::get_kind{ &fs, path = list::items{ list = full } } iferr err{ error } {
+            if error is fs::not_found | fs::not_directory { return }
+            return error
+        }
+        if kind == fs::Kind::link { try delete_link{ &fs, path = list::items{ list = full } } }
+    }
+
+    // Runs `args`, then `--` and `paths`, as many times as their length asks for: for the commands
+    // that don't read paths from their input.
+    fn update_paths { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, paths: [][]u8, doing: strlit } -> ! {
+        let mut from: usize = 0
+        while from < paths.len {
+            let to = find_batch{ paths, from }
+            let mut own = make_args{ heap = said.heap }
+            defer list::free{ list = &own }
+            try add_args{ args = &own, more = args }
+            try list::push{ list = &own, item = "--" }
+            try add_args{ args = &own, more = paths[from..to] }
+            try act_well{ &proc, &fs, &said, dir, doing, call = Call{ args = list::items{ list = own }, .. } }
+            from = to
+        }
+    }
+
+    // Where the paths from `from` on that one command line takes end: one at least.
+    fn find_batch { paths: [][]u8, from: usize } -> usize {
+        let mut size: usize = 0
+        for i in from..paths.len {
+            size = size + paths[i].len + 3
+            if size > PATHS_MOST and i > from { return i }
+        }
+        return paths.len
+    }
+
+    // ---- patches
+
+    enum Target: u8 { index, disk }
+
+    // `no_match`: the files aren't what the patch was made from any more, and none of it was
+    // applied.
+    union Applied { done, no_match }
+
+    // Applies `patch`, a diff's text, to the index alone or to the files alone; `reverse` takes it
+    // back out. All of it or nothing. An empty one is done.
+    fn apply_patch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, patch: []u8, to: Target, reverse: bool } -> !Applied {
+        if patch.len == 0 { return Applied::done }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        // The user may have git pass over blanks, which would let a hunk land where it isn't from.
+        try add_args{ &args, more = ["-c", "apply.ignoreWhitespace=no", "apply", "--whitespace=nowarn"] }
+        if to == Target::index { try list::push{ list = &args, item = "--cached" } }
+        if reverse { try list::push{ list = &args, item = "--reverse" } }
+        try list::push{ list = &args, item = "-" }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, stdin = patch, .. }, &out }
+        if code == 0 { return Applied::done }
+        if code == 1 { return Applied::no_match }
+        return git_failed{ step = "apply the patch" }
+    }
+
+    // ---- submodules
+
+    // Records the commit the submodule at `path` is at: false if it was recorded already. What has
+    // changed inside it stays there.
+    fn stage_submodule { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !bool {
+        let mut own = make_text{ heap = said.heap }
+        defer list::free{ list = &own }
+        let name = trim_separators{ path = try make_git_path{ &proc, path, into = &own } }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "look for the submodule", call = Call{ args = ["ls-files", "--stage", "-z", "--", name], .. }, &out }
+        let mut hex: [HEX_MOST]u8
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path = name, into = &full }
+        if not starts_with{ text = list::items{ list = out }, prefix = "160000 " } { return bad_path }
+        // Without a repository of its own, git would answer for the one around it.
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        if try read_git_link{ &fs, dir = list::items{ list = full }, into = &link } == null { return bad_path }
+        let oid = try find_commit{ &proc, &fs, &said, dir = list::items{ list = full }, name = "HEAD" } ifnull { return bad_path }
+        // `160000 HASH 0<TAB>PATH`
+        let had = list::items{ list = out }[7..]
+        let now = format_oid{ oid, into = hex[..] }
+        if starts_with{ text = had, prefix = now } and starts_with{ text = had[now.len..], prefix = " 0\t" } { return false }
+        try stage{ &proc, &fs, &said, dir, paths = [name] }
+        return true
+    }
+}

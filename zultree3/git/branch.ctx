@@ -1,0 +1,374 @@
+// Branches: making them, going to them, moving, renaming and deleting them.
+//
+//   create_branch, checkout_branch, checkout_remote, checkout_commit   where HEAD goes
+//   move_branch           a branch to another commit, HEAD with it or not
+//   attach_head           a detached HEAD onto a branch, losing no commit
+//   rename_branch, set_upstream
+//   delete_branch, delete_remote_branch, delete_branches   the last many, on both sides, each with
+//                         its own end
+//   fast_forward          a branch to its remote's, without checking it out
+//
+// Publishing one is remote.ctx's push. A branch is named without `refs/heads/`.
+
+use std::{Fs, Proc, heap, list}
+
+namespace git {
+    // `exists`: a branch has that name already. `would_overwrite`: files with the user's changes are
+    // in the way, which the words list. `in_worktree`: the branch is checked out at `path`, in
+    // another worktree. After `done`, HEAD is where it was to be; `warned` when a hook or a file's
+    // filter failed on the way, and the words say which.
+    union Switched { done{ warned: bool }, exists, would_overwrite, in_worktree{ path: Span } }
+
+    // Where HEAD is to be after a switch.
+    union Aim { branch{ name: []u8 }, commit{ oid: Oid } }
+
+    // Runs a `git switch`. git says it failed too when it has switched and a hook of its own has
+    // failed after that: where HEAD is says which.
+    fn switch_to { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, aim: Aim, doing: strlit } -> !Switched {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args, literal = false, .. }, &out } == 0 { return Switched::done{ warned = false } }
+        if says_overwrite{ said } { return Switched::would_overwrite }
+        if let path = find_holder{ said } { return Switched::in_worktree{ path } }
+        if says{ said, parts = ["a branch named '"] } and says{ said, parts = ["already exists"] } { return Switched::exists }
+        // Every other way git refuses starts with this word, but for a hook's failure.
+        if says{ said, parts = ["fatal: "] } { return git_failed{ step = doing } }
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut name = make_text{ heap = said.heap }
+        defer list::free{ list = &name }
+        let head = try read_head{ &proc, &fs, said = &aside, dir, text = &name }
+        let there = match aim {
+            branch{ name = wanted } => { if head is branch{ name = on } { view{ text = name, span = on } == wanted } else { false } }
+            commit{ oid } => { if head is detached{ commit } { commit == oid } else { false } }
+        }
+        if there { return Switched::done{ warned = true } }
+        return git_failed{ step = doing }
+    }
+
+    // Makes the branch `name` at `start`, anything that names a commit (`HEAD` is wherever it is
+    // when this runs), and goes to it if `checkout`. It follows no upstream (set_upstream). On a
+    // branch without a commit, `HEAD` with `checkout` renames that.
+    fn create_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, start: []u8, checkout: bool } -> !Switched {
+        try check_branch_name{ name }
+        try check_rev{ rev = start }
+        if checkout {
+            let aim = Aim::branch{ name }
+            if start == "HEAD" { return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--create", name], aim, doing = "create the branch" } }
+            return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--create", name, start], aim, doing = "create the branch" }
+        }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", "--no-track", "--", name, start], .. }, &out } == 0 { return Switched::done{ warned = false } }
+        if says{ said, parts = ["already exists"] } { return Switched::exists }
+        return git_failed{ step = "create the branch" }
+    }
+
+    // Goes to the local branch `name`: never to a commit or a remote's branch that has the name.
+    fn checkout_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> !Switched {
+        try check_branch_name{ name }
+        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-guess", name], aim = Aim::branch{ name }, doing = "check the branch out" }
+    }
+
+    // Makes the local branch `name` at `remote`'s `branch`, as last fetched, and goes to it. It
+    // follows that branch if `track`.
+    fn checkout_remote { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, remote: []u8, branch: []u8, track: bool } -> !Switched {
+        try check_branch_name{ name }
+        try check_remote_name{ name = remote }
+        try check_branch_name{ name = branch }
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        try push_fmt{ into = &full, text = @fmt("refs/remotes/{}/{}", remote, branch) }
+        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", if track { "--track" } else { "--no-track" }, "--create", name, list::items{ list = full }], aim = Aim::branch{ name }, doing = "check the branch out" }
+    }
+
+    // Goes to a commit, on no branch.
+    fn checkout_commit { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid } -> !Switched {
+        let mut hex: [HEX_MOST]u8
+        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--detach", format_oid{ oid, into = hex[..] }], aim = Aim::commit{ oid }, doing = "check the commit out" }
+    }
+
+    // Moves the branch `name` to the commit `oid`, made if it isn't there, and goes to it if
+    // `checkout`. Commits that only it had are then on no branch: is_ancestor says beforehand
+    // whether it has any. Without `checkout`, one that is checked out anywhere is left alone.
+    fn move_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, oid: Oid, checkout: bool } -> !Switched {
+        try check_branch_name{ name }
+        let mut hex: [HEX_MOST]u8
+        let to = format_oid{ oid, into = hex[..] }
+        if checkout {
+            // An older git moves a branch that another worktree has checked out under it.
+            if let path = try find_other_worktree{ &proc, &fs, &said, dir, name } { return Switched::in_worktree{ path } }
+            return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--force-create", name, to], aim = Aim::branch{ name }, doing = "move the branch" }
+        }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", "--no-track", "--force", "--", name, to], .. }, &out } == 0 { return Switched::done{ warned = false } }
+        if let path = find_holder{ said } { return Switched::in_worktree{ path } }
+        return git_failed{ step = "move the branch" }
+    }
+
+    // The worktree that has the branch `name` checked out, when that isn't the one at `dir`: the
+    // Said's words are then its path.
+    fn find_other_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> !?Span {
+        let mut trees = make_worktrees{ heap = said.heap }
+        defer free_worktrees{ worktrees = &trees }
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        try read_worktrees{ &proc, &fs, said = &aside, dir, worktrees = &trees }
+        for tree in list::items{ list = trees.all } {
+            let branch{ name = on } = tree.checkout else { continue }
+            if view{ text = trees.text, span = on } != name { continue }
+            let path = view{ text = trees.text, span = tree.path }
+            if try is_same_folder{ &proc, &fs, heap = said.heap, a = path, b = dir } { continue }
+            try say{ &said, words = path }
+            return Span{ at = 0, len = path.len }
+        }
+        return null
+    }
+
+    // `diverged`: the branch has commits HEAD hasn't, which moving it would lose. `no_branch`: there
+    // is no branch of that name, here or on a remote at HEAD's commit. `not_detached`: HEAD is on a
+    // branch already.
+    union Attached { switched{ how: Switched }, diverged, no_branch, not_detached }
+
+    // Puts a detached HEAD on the branch `name`, at the commit it is at: a local branch that is
+    // there or behind it, which moves up, or a new one for a remote's branch that is there.
+    fn attach_head { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> !Attached {
+        try check_branch_name{ name }
+        let heap = said.heap
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut text = make_text{ heap }
+        defer list::free{ list = &text }
+        let detached{ commit } = try read_head{ &proc, &fs, said = &aside, dir, &text } else { return Attached::not_detached }
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        let local = try write_ref{ prefix = "refs/heads/", name, into = &full }
+        if let tip = try ask_commit{ &proc, &fs, said, dir, name = local } {
+            if tip != commit and not try is_ancestor{ &proc, &fs, said = &aside, dir, old = local, new = "HEAD" } { return Attached::diverged }
+            return Attached::switched{ how = try move_branch{ &proc, &fs, &said, dir, name, oid = commit, checkout = true } }
+        }
+        let mut remotes = make_text{ heap }
+        defer list::free{ list = &remotes }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["remote"], .. }, out = &remotes } != 0 { return git_failed{ step = "list the remotes" } }
+        let lines: []u8 = list::items{ list = remotes }
+        let mut at: usize = 0
+        while at < lines.len {
+            let remote = trim_end{ text = cut{ text = lines, span = next_line{ text = lines, &at } } }
+            if remote.len == 0 { continue }
+            list::clear{ list = &full }
+            try push_fmt{ into = &full, text = @fmt("refs/remotes/{}/{}", remote, name) }
+            if try ask_commit{ &proc, &fs, said, dir, name = list::items{ list = full } } != commit { continue }
+            return Attached::switched{ how = try checkout_remote{ &proc, &fs, &said, dir, name, remote, branch = name, track = true } }
+        }
+        return Attached::no_branch
+    }
+
+    // Renames the branch `old`, with its upstream and its settings; HEAD stays on it. False if there
+    // is a branch `new` already.
+    fn rename_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, old: []u8, new: []u8 } -> !bool {
+        try check_branch_name{ name = old }
+        try check_branch_name{ name = new }
+        // Where a file's name has no case, `fix` is there when only `Fix` is.
+        let mut force = false
+        if old != new and old.len == new.len {
+            let mut same = true
+            for c at i in old { if std::ascii::to_lower{ c } != std::ascii::to_lower{ c = new[i] } { same = false } }
+            if same { force = not try has_branch{ &proc, &fs, said, dir, name = new } }
+        }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", if force { "-M" } else { "-m" }, "--", old, new], .. }, &out } == 0 { return true }
+        if says{ said, parts = ["already exists"] } { return false }
+        return git_failed{ step = "rename the branch" }
+    }
+
+    // Whether there is a local branch `name`, spelled just so.
+    fn has_branch { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8 } -> !bool {
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        let ref = try write_ref{ prefix = "refs/heads/", name, into = &full }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["for-each-ref", "--format=%(refname)", ref], .. }, &out } != 0 { return git_failed{ step = "look for the branch" } }
+        return trim_end{ text = list::items{ list = out } } == ref
+    }
+
+    // What a branch follows: a remote's branch, or another of this repository.
+    union Follow { nothing, remote{ remote: []u8, branch: []u8 }, local{ branch: []u8 } }
+
+    // Makes the branch `name` follow `follow`, which must be there, or nothing.
+    fn set_upstream { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, follow: Follow } -> ! {
+        try check_branch_name{ name }
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        match follow {
+            nothing => {
+                let mut out = make_text{ heap = said.heap }
+                defer list::free{ list = &out }
+                if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", "--unset-upstream", name], .. }, &out } == 0 or says{ said, parts = ["has no upstream information"] } { return }
+                return git_failed{ step = "unset the upstream" }
+            }
+            remote{ remote, branch } => {
+                try check_remote_name{ name = remote }
+                try check_branch_name{ name = branch }
+                try push_fmt{ into = &full, text = @fmt("--set-upstream-to=refs/remotes/{}/{}", remote, branch) }
+            }
+            local{ branch } => {
+                try check_branch_name{ name = branch }
+                try push_fmt{ into = &full, text = @fmt("--set-upstream-to=refs/heads/{}", branch) }
+            }
+        }
+        try act_well{ &proc, &fs, &said, dir, doing = "set the upstream", call = Call{ args = ["branch", list::items{ list = full }, name], .. } }
+    }
+
+    // ---- deleting
+
+    // Deletes the local branch `name`: `not_merged`, and it stays, when that would leave commits on
+    // no branch, unless `force`. The words of a `checked_out` are the Said's.
+    fn delete_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, force: bool } -> !RefEnd {
+        try check_branch_name{ name }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", if force { "-D" } else { "-d" }, "--", name], .. }, &out } == 0 { return RefEnd::done }
+        if let path = find_holder{ said } { return RefEnd::checked_out{ path } }
+        if says{ said, parts = ["not fully merged"] } { return RefEnd::not_merged }
+        if says{ said, parts = ["not found"] } { return RefEnd::missing }
+        return git_failed{ step = "delete the branch" }
+    }
+
+    // A branch to delete: the local one `local`, `remote`'s one `branch`, or both; empty for none.
+    // The remote's goes only while it is at `expected`, where that is given: the commit last
+    // fetched, so that what others have pushed since isn't lost.
+    struct Unwanted { local: []u8 = "", force: bool = false, remote: []u8 = "", branch: []u8 = "", expected: ?Oid = null }
+
+    struct Deleted { local: Ended, remote: Ended }
+
+    // How each of the Unwanted ended, in their order.
+    struct Deletions { text: Text, all: list::List(Deleted, heap::Heap) }
+
+    fn make_deletions { heap: *mut heap::Heap } -> Deletions {
+        return Deletions{ text = make_text{ heap }, all = list::new(Deleted){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_deletions { mut deletions: Deletions } {
+        list::free{ list = &deletions.text }
+        list::free{ list = &deletions.all }
+    }
+
+    // Deletes branches, one's failure leaving the others to go on: the local ones first, then each
+    // remote's together, but for those whose local one was to go and stayed. `deletions` (emptied
+    // first) says how each ended.
+    fn delete_branches { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, unwanted: []Unwanted, mut deletions: Deletions, tell: &fn{ progress: Progress } } -> ! {
+        let heap = said.heap
+        list::clear{ list = &deletions.text }
+        list::clear{ list = &deletions.all }
+        for u in unwanted {
+            if u.local.len > 0 { try check_branch_name{ name = u.local } }
+            if u.branch.len == 0 { continue }
+            try check_branch_name{ name = u.branch }
+            try check_remote_name{ name = u.remote }
+        }
+        for u in unwanted {
+            let mut own = Deleted{ local = make_ended{}, remote = make_ended{} }
+            if u.local.len > 0 {
+                let r = delete_branch{ &proc, &fs, &said, dir, name = u.local, force = u.force }
+                own.local = match r { ok{ value } => { try keep_end{ said, end = value, text = &deletions.text } } err{ error } => { try end_error{ said, error, text = &deletions.text } } }
+            }
+            try list::push{ list = &deletions.all, item = own }
+        }
+        let all = list::items{ list = deletions.all }
+        let mut taken = make_args{ heap }
+        defer list::free{ list = &taken }
+        for u at first in unwanted {
+            if u.branch.len == 0 { continue }
+            let mut seen = false
+            for name in list::items{ list = taken } { if name == u.remote { seen = true } }
+            if seen { continue }
+            try list::push{ list = &taken, item = u.remote }
+
+            // This remote's: their names first, as the refs point into them.
+            let mut names = make_text{ heap }
+            defer list::free{ list = &names }
+            let mut spans = list::new(Span){ realloc = heap::alloc, heap }
+            defer list::free{ list = &spans }
+            let mut places = list::new(usize){ realloc = heap::alloc, heap }
+            defer list::free{ list = &places }
+            for i in first..unwanted.len {
+                let other = unwanted[i]
+                if other.branch.len == 0 or other.remote != u.remote { continue }
+                if not (all[i].local.end is not_asked or all[i].local.end is done or all[i].local.end is missing) { continue }
+                let at = names.len
+                try push_fmt{ into = &names, text = @fmt("refs/heads/{}", other.branch) }
+                try list::push{ list = &spans, item = Span{ at, len = names.len - at } }
+                try list::push{ list = &places, item = i }
+            }
+            if places.len == 0 { continue }
+            let mut doomed = list::new(Doomed){ realloc = heap::alloc, heap }
+            defer list::free{ list = &doomed }
+            let mut ends = list::new(Ended){ realloc = heap::alloc, heap }
+            defer list::free{ list = &ends }
+            for i at k in list::items{ list = places } {
+                try list::push{ list = &doomed, item = Doomed{ ref = view{ text = names, span = list::items{ list = spans }[k] }, expected = unwanted[i].expected } }
+                try list::push{ list = &ends, item = make_ended{} }
+            }
+            try delete_refs{ &proc, &fs, &said, dir, remote = u.remote, doomed = list::items{ list = doomed }, ends = list::items{ list = ends }, text = &deletions.text, tell }
+            for i at k in list::items{ list = places } {
+                all[i].remote = list::items{ list = ends }[k]
+                // Gone from the remote already: what was fetched of it goes too.
+                if all[i].remote.end is missing { try forget_remote_branch{ &proc, &fs, said, dir, remote = u.remote, branch = unwanted[i].branch } }
+            }
+        }
+    }
+
+    // Deletes `remote`'s branch, if it is still at `expected` where that is given. The local one of
+    // the name stays.
+    fn delete_remote_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, remote: []u8, branch: []u8, expected: ?Oid, tell: &fn{ progress: Progress } } -> !RefEnd {
+        let mut deletions = make_deletions{ heap = said.heap }
+        defer free_deletions{ &deletions }
+        try delete_branches{ &proc, &fs, &said, dir, unwanted = [Unwanted{ remote, branch, expected, .. }], &deletions, tell }
+        return list::items{ list = deletions.all }[0].remote.end
+    }
+
+    fn forget_remote_branch { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, remote: []u8, branch: []u8 } -> ! {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut ref = make_text{ heap = said.heap }
+        defer list::free{ list = &ref }
+        try push_fmt{ into = &ref, text = @fmt("refs/remotes/{}/{}", remote, branch) }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        _ = act{ &proc, &fs, said = &aside, dir, call = Call{ args = ["update-ref", "-d", list::items{ list = ref }], .. }, &out } iferr err{ error } { if not (error is locked) { return error } }
+    }
+
+    // ---- forward without a checkout
+
+    // `diverged`: the branch has commits the remote's hasn't. `checked_out`: at `path`, so its files
+    // would have to move too: pull there.
+    union Forwarded { done, up_to_date, diverged, checked_out{ path: Span } }
+
+    // Fetches `remote`'s `branch` and moves the local branch `name` up to it, touching no file.
+    // `remote` may be `.`: then `branch` is another of this repository.
+    fn fast_forward { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, remote: []u8, branch: []u8, tell: &fn{ progress: Progress } } -> !Forwarded {
+        try check_branch_name{ name }
+        try check_branch_name{ name = branch }
+        if remote != "." { try check_remote_name{ name = remote } }
+        let mut local = make_text{ heap = said.heap }
+        defer list::free{ list = &local }
+        let ref = try write_ref{ prefix = "refs/heads/", name, into = &local }
+        let before = try ask_commit{ &proc, &fs, said, dir, name = ref } ifnull { return git_failed{ step = "look for the branch" } }
+        let mut spec = make_text{ heap = said.heap }
+        defer list::free{ list = &spec }
+        try push_fmt{ into = &spec, text = @fmt("refs/heads/{}:{}", branch, ref) }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = try act_online{ &proc, &fs, &said, dir, call = Call{ args = ["fetch", "--progress", "--no-tags", "--", remote, list::items{ list = spec }], literal = false, .. }, &out, tell }
+        if code == 0 {
+            let after = try ask_commit{ &proc, &fs, said, dir, name = ref }
+            return if after == before { Forwarded::up_to_date } else { Forwarded::done }
+        }
+        if let path = find_holder{ said } { return Forwarded::checked_out{ path } }
+        if says{ said, parts = ["(non-fast-forward)"] } { return Forwarded::diverged }
+        return git_failed{ step = "fast-forward the branch" }
+    }
+}

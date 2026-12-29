@@ -127,7 +127,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
       progress, conflicts, stashes, remotes, worktrees, submodules, identity.
 - [x] 2. `ui/` table: resized columns, several rows selected. `diffview/`: hunk and line picking,
       changed words, side by side, hidden lines, the patch of what is picked.
-- [ ] 3. `git/` actions: everything under "What it does".
+- [x] 3. `git/` actions: everything under "What it does".
 - [ ] 4. Folder watching in std.
 - [ ] 5. `store/` and `work/`.
 - [ ] 6. The app: window, dock, menu, toolbar, status bar, settings, the Repos tab.

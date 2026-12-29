@@ -1,0 +1,126 @@
+// Files and folders an action has to touch itself, where git would go further than it was asked.
+//
+//   delete_path     a file or a folder, for good
+//   delete_tree     a folder with all in it, as far as it can: a link in it goes, never what it
+//                   points to
+//   find_obstacle   what is where a file is to be written, and would be lost
+
+use std::{Fs, Proc, alloc, fs, heap, list, task}
+
+namespace git {
+    // Something at this path couldn't be deleted: another program has it open, most often.
+    error left_behind
+
+    // Deletes what is at `path`, a folder with all in it. It can't be taken back.
+    fn delete_path { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
+        let own = trim_separators{ path }
+        let kind = fs::get_kind{ &fs, path = own } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        match kind {
+            directory => {
+                let mut left = make_text{ heap }
+                defer list::free{ list = &left }
+                if not try delete_tree{ &fs, heap, dir = own, &left } { return left_behind }
+            }
+            link => { try delete_link{ &fs, path = own } }
+            else => { try fs::remove{ &fs, path = own } }
+        }
+    }
+
+    // Deletes the link at `path` and not what it points to. On Windows one to a folder goes as a
+    // folder does.
+    fn delete_link { mut fs: Fs, path: []u8 } -> ! {
+        fs::remove_dir{ &fs, path } iferr { try fs::remove{ &fs, path } }
+    }
+
+    // Deletes the folder `dir` with all in it, going on past what can't be: true if nothing is left.
+    // Else `left` is the path of the first that is.
+    fn delete_tree { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, mut left: Text } -> !bool {
+        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir } iferr err{ error } {
+            if error is fs::not_found { return true }
+            return try note_left{ error, path = dir, &left }
+        }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        let mut all = true
+        let mut path = make_text{ heap }
+        defer list::free{ list = &path }
+        for e in entries {
+            list::clear{ list = &path }
+            try push_fmt{ into = &path, text = @fmt("{}/{}", dir, e.name) }
+            let own = list::items{ list = path }
+            match e.kind {
+                directory => { if not try delete_tree{ &fs, heap, dir = own, &left } { all = false } }
+                link => { delete_link{ &fs, path = own } iferr err{ error } { all = try note_left{ error, path = own, &left } } }
+                else => { fs::remove{ &fs, path = own } iferr err{ error } { if not (error is fs::not_found) { all = try note_left{ error, path = own, &left } } } }
+            }
+        }
+        if not all { return false }
+        fs::remove_dir{ &fs, path = dir } iferr err{ error } { return try note_left{ error, path = dir, &left } }
+        return true
+    }
+
+    // Notes the first path left; false. A task asked to stop stops.
+    fn note_left { error: error, path: []u8, mut left: Text } -> !bool {
+        if error is task::cancelled | task::deadline_passed | alloc::out_of_memory { return error }
+        if left.len == 0 { _ = try add_text{ text = &left, bytes = path } }
+        return false
+    }
+
+    // Whether git, writing the file `path` (from `dir`, with `/`) over whatever is there, would
+    // delete more than that file: a folder with anything in it, or a file or a link where one of
+    // its own folders goes. `at` is then that thing's path, from `dir`.
+    fn find_obstacle { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8, mut at: Text } -> !bool {
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        for i in 0..path.len + 1 {
+            if i < path.len and path[i] != '/' { continue }
+            list::clear{ list = &full }
+            try push_fmt{ into = &full, text = @fmt("{}/{}", trim_separators{ path = dir }, path[..i]) }
+            let own = list::items{ list = full }
+            let kind = fs::get_kind{ &fs, path = own } iferr err{ error } {
+                if error is fs::not_found | fs::not_directory { return false }
+                return error
+            }
+            let blocked = if i == path.len { kind == fs::Kind::directory and not try is_hollow{ &fs, heap, dir = own } } else { kind != fs::Kind::directory }
+            if blocked {
+                list::clear{ list = &at }
+                _ = try add_text{ text = &at, bytes = path[..i] }
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether there is nothing in the folder `dir` but folders of the same sort.
+    fn is_hollow { mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } -> !bool {
+        let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            if e.kind != fs::Kind::directory { return false }
+            let mut path = make_text{ heap }
+            defer list::free{ list = &path }
+            try push_fmt{ into = &path, text = @fmt("{}/{}", dir, e.name) }
+            if not try is_hollow{ &fs, heap, dir = list::items{ list = path } } { return false }
+        }
+        return true
+    }
+
+    // Whether `a` and `b` are one folder, links on the way followed; as written where one isn't
+    // there.
+    fn is_same_folder { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, a: []u8, b: []u8 } -> !bool {
+        let windows = is_windows{ &proc }
+        if is_same_path{ a, b, windows } { return true }
+        let real_a = fs::resolve{ &fs, heap, realloc = heap::alloc, path = a } iferr err{ error } { return try forgive_missing{ error } }
+        defer _ = heap::alloc{ heap, mem = real_a, new = 0, align = 1 }
+        let real_b = fs::resolve{ &fs, heap, realloc = heap::alloc, path = b } iferr err{ error } { return try forgive_missing{ error } }
+        defer _ = heap::alloc{ heap, mem = real_b, new = 0, align = 1 }
+        return is_same_path{ a = real_a, b = real_b, windows }
+    }
+
+    fn forgive_missing { error: error } -> !bool {
+        if error is fs::not_found | fs::not_directory { return false }
+        return error
+    }
+}

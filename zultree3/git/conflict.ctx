@@ -1,0 +1,193 @@
+// Resolving a conflicted file. Each stages what it comes to, which is how git knows that the
+// conflict is over.
+//
+//   take_side       the file as one side has it, which may be not at all
+//   take_both       both sides' lines wherever they conflict, ours first
+//   resolve         the text the user made of it
+//   mark_resolved   the file as it is on disk, or its absence
+//
+// A file with markers is taken apart by markers.ctx.
+
+use std::{Fs, Proc, fs, heap, list}
+
+namespace git {
+    // `us` is HEAD's side: in a rebase, that is what the commits are replayed on.
+    enum Side: u8 { us, them }
+
+    // `not_conflicted`: the file isn't in conflict (any more). `in_the_way`: something else is where
+    // it goes, at `path`, which would be lost. `no_text`: both sides can't be put together, as one is
+    // binary, a link, a submodule or a Git LFS pointer. Nothing is done after these.
+    union Resolved { done, not_conflicted, in_the_way{ path: Span }, no_text }
+
+    // A conflicted file's versions, as the index has them; null where that side has none.
+    struct Sides { base: ?Version, ours: ?Version, theirs: ?Version }
+
+    // The versions of `path` (as git writes it); null when it isn't in conflict.
+    fn find_sides { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !?Sides {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "look for the conflict", call = Call{ args = ["ls-files", "--unmerged", "-z", "--", path], .. }, &out }
+        let mut sides = Sides{ base = null, ours = null, theirs = null }
+        let mut any = false
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            // `MODE HASH STAGE<TAB>PATH`; the path matches what is under it too.
+            let field = next_field{ &fields } ifnull { break }
+            let bytes = cut{ text = fields.text, span = field }
+            let tab = find_byte{ text = bytes, byte = '\t' } ifnull { continue }
+            let mut w: [3]Span
+            if bytes[tab + 1..] != path or not split_words{ text = bytes, span = Span{ at = 0, len = tab }, words = w[..] } { continue }
+            let version = read_version{ text = bytes, mode = w[0], oid = w[1] }
+            let stage = read_count{ text = cut{ text = bytes, span = w[2] } }
+            if stage == 1 { sides.base = version } else if stage == 2 { sides.ours = version } else { sides.theirs = version }
+            any = true
+        }
+        if any { return sides }
+        return null
+    }
+
+    // The file as `side` has it, on disk and in the index; deleted where that side deleted it. Of a
+    // submodule the commit is recorded, and its own files stay as they are.
+    fn take_side { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, side: Side } -> !Resolved {
+        let mut own = make_text{ heap = said.heap }
+        defer list::free{ list = &own }
+        let name = try make_git_path{ &proc, path, into = &own }
+        let sides = try find_sides{ &proc, &fs, &said, dir, path = name } ifnull { return Resolved::not_conflicted }
+        return try settle{ &proc, &fs, &said, dir, path = name, version = if side == Side::us { sides.ours } else { sides.theirs } }
+    }
+
+    // Makes `version` the file at `path`, in the index and on disk.
+    fn settle { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, version: ?Version } -> !Resolved {
+        let heap = said.heap
+        let step: strlit = "resolve the conflict"
+        let mut at = make_text{ heap }
+        defer list::free{ list = &at }
+        let on_disk = version != null and version.mode != MODE_SUBMODULE
+        if on_disk and try find_obstacle{ &fs, heap, dir, path, &at } {
+            try say{ &said, words = list::items{ list = at } }
+            return Resolved::in_the_way{ path = Span{ at = 0, len = at.len } }
+        }
+        let width = try ask_width{ &proc, &fs, said, dir }
+        let mut entry = make_text{ heap }
+        defer list::free{ list = &entry }
+        try push_entry{ into = &entry, version = null, width, path }
+        if version != null { try push_entry{ into = &entry, version, width, path } }
+        try act_well{ &proc, &fs, &said, dir, doing = step, call = Call{ args = ["update-index", "--replace", "-z", "--index-info"], stdin = list::items{ list = entry }, .. } }
+        if version == null { try remove_file{ &fs, heap, dir, path } }
+        if not on_disk { return Resolved::done }
+        try clear_link{ &fs, heap, dir, path }
+        let mut input = make_text{ heap }
+        defer list::free{ list = &input }
+        try push_fmt{ into = &input, text = @fmt("{}\0", path) }
+        try act_well{ &proc, &fs, &said, dir, doing = step, call = Call{ args = ["checkout-index", "--force", "--index", "-z", "--stdin"], stdin = list::items{ list = input }, .. } }
+        return Resolved::done
+    }
+
+    // The most bytes of a side that take_both puts together.
+    const BOTH_MOST: usize = 0x10000000
+
+    // The file with both sides' lines wherever they conflict, ours first, and else merged. Where one
+    // side deleted it, the other's.
+    fn take_both { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !Resolved {
+        let heap = said.heap
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        let name = try make_git_path{ &proc, path, into = &own }
+        let sides = try find_sides{ &proc, &fs, &said, dir, path = name } ifnull { return Resolved::not_conflicted }
+        let ours = sides.ours ifnull { return try settle{ &proc, &fs, &said, dir, path = name, version = sides.theirs } }
+        let theirs = sides.theirs ifnull { return try settle{ &proc, &fs, &said, dir, path = name, version = ours } }
+        for mode in [ours.mode, theirs.mode] { if mode == MODE_SUBMODULE or mode == MODE_LINK { return Resolved::no_text } }
+        let mut bytes = make_text{ heap }
+        defer list::free{ list = &bytes }
+        let versions = try read_versions{ &proc, &fs, &said, dir, path = name, most = BOTH_MOST, into = &bytes } ifnull { return Resolved::not_conflicted }
+        for found in [versions.ours, versions.theirs] {
+            let bytes{ span } = found else { return Resolved::no_text }
+            let content = view{ text = bytes, span }
+            if is_binary{ bytes = content } or read_lfs_pointer{ bytes = content } != null { return Resolved::no_text }
+        }
+
+        // Merged as the repository keeps them, so that line ends and filters are git's to apply.
+        let step: strlit = "put both sides together"
+        let mut hexes: [3][HEX_MOST]u8
+        let mut base = make_text{ heap }
+        defer list::free{ list = &base }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        if let v = sides.base {
+            _ = try add_text{ text = &base, bytes = format_oid{ oid = v.oid, into = hexes[0][..] } }
+        } else {
+            // Added by both: from nothing, which git must have as an object.
+            if try act{ &proc, &fs, &said, dir, call = Call{ args = ["hash-object", "-w", "--stdin"], .. }, out = &base } != 0 { return git_failed{ step } }
+            base.len = trim_end{ text = list::items{ list = base } }.len
+        }
+        let code = try act{ &proc, &fs, &said, dir, call = Call{ args = ["merge-file", "--union", "--object-id", format_oid{ oid = ours.oid, into = hexes[1][..] }, list::items{ list = base }, format_oid{ oid = theirs.oid, into = hexes[2][..] }], .. }, &out }
+        if code == 0 {
+            let oid = read_oid{ text = trim_end{ text = list::items{ list = out } } } ifnull { return bad_output{ step } }
+            return try settle{ &proc, &fs, &said, dir, path = name, version = Version{ mode = ours.mode, oid } }
+        }
+        // 129: a git before 2.43 has no --object-id. The markers it wrote say the same.
+        if code != 129 { return git_failed{ step } }
+        return try join_on_disk{ &proc, &fs, &said, dir, path = name }
+    }
+
+    // take_both from the markers in the file on disk.
+    fn join_on_disk { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !Resolved {
+        let heap = said.heap
+        let mut bytes = make_text{ heap }
+        defer list::free{ list = &bytes }
+        if not (try read_side{ &proc, &fs, &said, dir, place = Place::disk, path, most = BOTH_MOST, into = &bytes } is bytes) { return Resolved::no_text }
+        let mut parts = list::new(FilePart){ realloc = heap::alloc, heap }
+        defer list::free{ list = &parts }
+        let text: []u8 = list::items{ list = bytes }
+        let count = try split_conflicts{ text, &parts }
+        if count == 0 { return Resolved::no_text }
+        let mut choices = list::new(Pick){ realloc = heap::alloc, heap }
+        defer list::free{ list = &choices }
+        for _ in 0..count { try list::push{ list = &choices, item = Pick::ours_then_theirs } }
+        let mut joined = make_text{ heap }
+        defer list::free{ list = &joined }
+        try join_conflicts{ text, parts = list::items{ list = parts }, choices = list::items{ list = choices }, into = &joined }
+        return try resolve{ &proc, &fs, &said, dir, path, bytes = list::items{ list = joined } }
+    }
+
+    // Writes `bytes`, just as they are, as the conflicted file, and stages it.
+    fn resolve { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, bytes: []u8 } -> !Resolved {
+        let heap = said.heap
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        let name = try make_git_path{ &proc, path, into = &own }
+        if try find_sides{ &proc, &fs, &said, dir, path = name } == null { return Resolved::not_conflicted }
+        let mut at = make_text{ heap }
+        defer list::free{ list = &at }
+        if try find_obstacle{ &fs, heap, dir, path = name, &at } {
+            try say{ &said, words = list::items{ list = at } }
+            return Resolved::in_the_way{ path = Span{ at = 0, len = at.len } }
+        }
+        // Not through a link: what it points to isn't this file.
+        try clear_link{ &fs, heap, dir, path = name }
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        for c at i in name {
+            if c != '/' { continue }
+            try join_path{ dir, path = name[..i], into = &full }
+            fs::make_dir{ &fs, path = list::items{ list = full } } iferr err{ error } { if not (error is fs::exists) { return error } }
+        }
+        try join_path{ dir, path = name, into = &full }
+        // An empty folder where the file goes.
+        if fs::get_kind{ &fs, path = list::items{ list = full } } is ok{ value == fs::Kind::directory } { try delete_path{ &proc, &fs, heap, path = list::items{ list = full } } }
+        _ = try fs::write_all{ &fs, path = list::items{ list = full }, bytes }
+        try stage{ &proc, &fs, &said, dir, paths = [name] }
+        return Resolved::done
+    }
+
+    // Stages the conflicted file as it is on disk; deleted, if it isn't there. Whether markers are
+    // left in it is the caller's to look at (split_conflicts).
+    fn mark_resolved { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !Resolved {
+        let mut own = make_text{ heap = said.heap }
+        defer list::free{ list = &own }
+        let name = try make_git_path{ &proc, path, into = &own }
+        if try find_sides{ &proc, &fs, &said, dir, path = name } == null { return Resolved::not_conflicted }
+        try stage{ &proc, &fs, &said, dir, paths = [name] }
+        return Resolved::done
+    }
+}

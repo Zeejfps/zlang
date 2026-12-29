@@ -1,0 +1,72 @@
+// How far a git that talks to a remote is, from the lines it writes for a terminal. Pure.
+//
+//   read_progress   `Receiving objects:  12% (12/100), 1.20 MiB | 500.00 KiB/s`, and the like
+//
+// An action's `tell` gets each as git writes it, on the action's task; tell_no_one is for a caller
+// that shows none.
+
+namespace git {
+    // What git does, in about the order of a fetch and then a push. `other` is a line in the same
+    // form with a title of its own.
+    enum Phase: u8 { enumerating, counting, compressing, receiving, resolving, writing, checking_out, filtering, other }
+
+    // `done` of `total` things (objects, files). `total` and `percent` are 0 while git only counts.
+    // `bytes` have come or gone, at `rate` a second; 0 where git doesn't say. `remote`: it is the
+    // other side that works.
+    struct Progress { phase: Phase, remote: bool, percent: u32, done: u64, total: u64, bytes: u64, rate: u64 }
+
+    fn tell_no_one { progress: Progress } {}
+
+    // The progress `line` tells; null for any other line.
+    fn read_progress { line: []u8 } -> ?Progress {
+        let mut text = trim{ text = line }
+        let sign: []u8 = "remote: "
+        let remote = starts_with{ text, prefix = sign }
+        if remote { text = trim{ text = text[sign.len..] } }
+        let colon = find_text{ text, part = ": " } ifnull { return null }
+        let titles: [_][]u8 = ["Enumerating objects", "Counting objects", "Compressing objects", "Receiving objects", "Unpacking objects", "Resolving deltas", "Writing objects", "Updating files", "Checking out files", "Filtering content"]
+        let phases: [_]Phase = [Phase::enumerating, Phase::counting, Phase::compressing, Phase::receiving, Phase::receiving, Phase::resolving, Phase::writing, Phase::checking_out, Phase::checking_out, Phase::filtering]
+        let mut phase = Phase::other
+        for title at i in titles { if text[..colon] == title { phase = phases[i] } }
+        let rest = trim{ text = text[colon + 2..] }
+        let mut digits: usize = 0
+        while digits < rest.len and rest[digits] >= '0' and rest[digits] <= '9' { digits = digits + 1 }
+        let count = read_number{ text = rest[..digits] } ifnull { return null }
+        let mut progress = Progress{ phase, remote, percent = 0, done = count, total = 0, bytes = 0, rate = 0 }
+        let after = rest[digits..]
+        if not starts_with{ text = after, prefix = "% (" } {
+            // A count alone: only of what is known to count, as any words may start with a number.
+            if phase == Phase::other or after.len > 0 and after[0] != ',' { return null }
+            return progress
+        }
+        let close = find_byte{ text = after, byte = ')' } ifnull { return null }
+        let slash = find_byte{ text = after[..close], byte = '/' } ifnull { return null }
+        progress.percent = @saturate(u32, count)
+        progress.done = read_number{ text = after[3..slash] } ifnull { return null }
+        progress.total = read_number{ text = after[slash + 1..close] } ifnull { return null }
+        // `, 1.20 MiB | 500.00 KiB/s, done.`
+        if starts_with{ text = after[close + 1..], prefix = ", " } {
+            let amount = after[close + 3..]
+            progress.bytes = read_size{ text = amount }
+            if let bar = find_text{ text = amount, part = " | " } { progress.rate = read_size{ text = amount[bar + 3..] } }
+        }
+        return progress
+    }
+
+    // `1.20 MiB` in bytes; 0 for anything else.
+    fn read_size { text: []u8 } -> u64 {
+        let space = find_byte{ text, byte = ' ' } ifnull { return 0 }
+        let point = find_byte{ text = text[..space], byte = '.' } ifnull space
+        let whole = read_number{ text = text[..point] } ifnull { return 0 }
+        let mut hundredths: u64 = 0
+        if point < space { hundredths = read_number{ text = text[point + 1..@min(space, point + 3)] } ifnull 0 }
+        if space - point == 2 { hundredths = hundredths * 10 }
+        let units: [4][]u8 = ["bytes", "KiB", "MiB", "GiB"]
+        for unit at i in units {
+            if not starts_with{ text = text[space + 1..], prefix = unit } { continue }
+            let scale = @as(u64, 1) << @as(u64, 10 * i)
+            return whole * scale + hundredths * scale / 100 ifoverflow { return 0 }
+        }
+        return 0
+    }
+}

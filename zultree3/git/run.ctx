@@ -5,6 +5,8 @@
 //   run_together   several gits at once, their outputs one after another
 //   start_run, read_run, end_run, stop_run   the steps of the others
 //
+// Those are for reads. What changes a repository goes through act (act.ctx).
+//
 // Every fn of the package takes the capabilities, the folder and a Said, and keeps nothing between
 // calls. `Said` is the caller's: it holds the heap the call works in, and after a failure git's exit
 // code and its own words (get_message). A git that ran and failed is the error git_failed, whose
@@ -39,6 +41,9 @@ namespace git {
 
     // git never asks for a password, and a read takes no lock that the user's own git would wait for.
     const GIT_ENV: [_][]u8 = ["GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"]
+    // An action's: it locks as git does, no editor opens (`:` is git's own word for none: the text
+    // it has made is taken as it is), and its messages are in English, as the package reads them.
+    const ACTION_ENV: [_][]u8 = ["GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=:", "GIT_SEQUENCE_EDITOR=:", "GIT_MERGE_AUTOEDIT=no", "LANGUAGE=C", "LC_MESSAGES=C"]
     // Besides GIT_ENV, for a call whose words the package reads.
     const GIT_ENV_ENGLISH: [_][]u8 = ["LC_ALL=C", "LANGUAGE=C"]
 
@@ -58,15 +63,17 @@ namespace git {
     error bad_output{ step: strlit }
 
     // The caller's side of a call: its heap; the environment each git gets besides this program's
-    // and GIT_ENV, `NAME=VALUE` entries that stay the caller's; and what git last said.
-    struct Said { heap: *mut heap::Heap, env: [][]u8, code: i32, err: Text }
+    // and GIT_ENV, `NAME=VALUE` entries that stay the caller's; and what git last said. `lock` is
+    // the lock file an action that failed with `locked` found taken.
+    struct Said { heap: *mut heap::Heap, env: [][]u8, code: i32, err: Text, lock: Text }
 
     fn make_said { heap: *mut heap::Heap } -> Said {
-        return Said{ heap, env = [], code = 0, err = make_text{ heap } }
+        return Said{ heap, env = [], code = 0, err = make_text{ heap }, lock = make_text{ heap } }
     }
 
     fn free_said { mut said: Said } {
         list::free{ list = &said.err }
+        list::free{ list = &said.lock }
     }
 
     // What git wrote to its standard error, without the line breaks at its end.
@@ -74,10 +81,12 @@ namespace git {
         return trim_end{ text = list::items{ list = said.err } }
     }
 
-    // A run of git: its arguments, and what it reads from its standard input. `literal`: the paths in its arguments are paths, not patterns. `english`:
-    // git's words are read by the package, so they are not in the user's language. `may_fail`: in
-    // run_together, those after it go on when it fails.
-    struct Call { args: [][]u8, stdin: []u8 = "", literal: bool = true, english: bool = false, may_fail: bool = false }
+    // A run of git: its arguments, and what it reads from its standard input. `literal`: the paths
+    // in its arguments are paths, not patterns (hooks inherit that, so a call that runs any hasn't
+    // it). `english`: git's words are read by the package, so they are not in the user's language.
+    // `may_fail`: in run_together, those after it go on when it fails. `action`: it changes the
+    // repository (ACTION_ENV, not GIT_ENV). `env`: entries for this call, over all the others.
+    struct Call { args: [][]u8, stdin: []u8 = "", literal: bool = true, english: bool = false, may_fail: bool = false, action: bool = false, env: [][]u8 = [] }
 
     // A git that runs: read its output with read_run, then end_run it, or stop_run it.
     struct Run { child: proc::Child, err: fs::File }
@@ -88,6 +97,16 @@ namespace git {
 
     // Starts git in `dir`.
     fn start_run { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call } -> !Run {
+        let err = try open_scratch{ &proc, &fs, heap = said.heap }
+        let child = launch{ &proc, &fs, &said, dir, call, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err } } iferr err{ error } {
+            _ = fs::close{ &fs, file = err } iferr {}
+            return error
+        }
+        return Run{ child, err }
+    }
+
+    // Starts git in `dir`, its output going where it is told.
+    fn launch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call, stdout: proc::Stdio, stderr: proc::Stdio } -> !proc::Child {
         said.code = 0
         list::clear{ list = &said.err }
         for name in FOREIGN {
@@ -101,25 +120,44 @@ namespace git {
         for a in GIT_CONFIG { try list::push{ list = &argv, item = a } }
         if call.literal { try list::push{ list = &argv, item = "--literal-pathspecs" } }
         for a in call.args { try list::push{ list = &argv, item = a } }
-
-        let err = try open_scratch{ &proc, &fs, heap = said.heap }
-        let started = spawn_git{ &proc, &fs, heap = said.heap, extra = said.env, argv = list::items{ list = argv }, call, err }
-        let child = started iferr err{ error } {
-            _ = fs::close{ &fs, file = err } iferr {}
-            return error
-        }
-        return Run{ child, err }
+        return try spawn_git{ &proc, &fs, heap = said.heap, extra = said.env, argv = list::items{ list = argv }, call, stdout, stderr }
     }
 
-    fn spawn_git { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, extra: [][]u8, argv: [][]u8, call: Call, err: fs::File } -> !proc::Child {
+    // `entry` in `env`, in place of one of the same name.
+    fn set_env { mut env: list::List([]u8, heap::Heap), entry: []u8 } -> ! {
+        let name = entry[..(find_byte{ text = entry, byte = '=' } ifnull (entry.len - 1)) + 1]
+        for &e in list::items{ list = env } {
+            if starts_with{ text = e, prefix = name } {
+                e = entry
+                return
+            }
+        }
+        try list::push{ list = &env, item = entry }
+    }
+
+    fn spawn_git { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, extra: [][]u8, argv: [][]u8, call: Call, stdout: proc::Stdio, stderr: proc::Stdio } -> !proc::Child {
         // A group, so that stopping git stops what it started too; what it leaves running when it
         // ends by itself (its file watcher) goes on.
         let mut env = list::new([]u8){ realloc = heap::alloc, heap }
         defer list::free{ list = &env }
-        for e in extra { try list::push{ list = &env, item = e } }
-        for e in GIT_ENV { try list::push{ list = &env, item = e } }
-        if call.english { for e in GIT_ENV_ENGLISH { try list::push{ list = &env, item = e } } }
-        let mut options = proc::Options{ env = list::items{ list = env }, stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err }, group = true, leftovers = proc::Leftovers::keep, .. }
+        let mut charset = make_text{ heap }
+        defer list::free{ list = &charset }
+        for e in extra { try set_env{ &env, entry = e } }
+        if call.action {
+            for e in ACTION_ENV { try set_env{ &env, entry = e } }
+            // LC_ALL would win over LC_MESSAGES; its charset stays, for the hooks' programs.
+            let all = proc::env{ &proc, name = "LC_ALL" } ifnull ""
+            if all.len > 0 {
+                try push_fmt{ into = &charset, text = @fmt("LC_CTYPE={}", all) }
+                try set_env{ &env, entry = list::items{ list = charset } }
+                try set_env{ &env, entry = "LC_ALL=" }
+            }
+        } else {
+            for e in GIT_ENV { try set_env{ &env, entry = e } }
+        }
+        if call.english { for e in GIT_ENV_ENGLISH { try set_env{ &env, entry = e } } }
+        for e in call.env { try set_env{ &env, entry = e } }
+        let mut options = proc::Options{ env = list::items{ list = env }, stdin = proc::Stdio::ignore, stdout, stderr, group = true, leftovers = proc::Leftovers::keep, .. }
         if call.stdin.len == 0 { return try proc::spawn{ &proc, argv, options } }
         let input = try open_scratch{ &proc, &fs, heap }
         defer _ = fs::close{ &fs, file = input } iferr {}
@@ -257,6 +295,12 @@ namespace git {
     // A new file, open to read and write, that is gone from its folder already and from the disk
     // once closed: nothing is left behind however a call ends.
     fn open_scratch { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap } -> !fs::File {
+        return try open_scratch_twice{ &proc, &fs, heap, watcher = null }
+    }
+
+    // open_scratch, and in `watcher` the same file opened again to read, with a place of its own in
+    // it: what a git that writes to the first has written so far.
+    fn open_scratch_twice { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, watcher: ?*mut fs::File } -> !fs::File {
         let windows = is_windows{ &proc }
         let dir: []u8 = (if windows { proc::env{ &proc, name = "TEMP" } } else { proc::env{ &proc, name = "TMPDIR" } }) ifnull (if windows { "." } else { "/tmp" })
         let mut path = make_text{ heap }
@@ -271,7 +315,13 @@ namespace git {
                 k = k + 1
                 continue
             }
-            _ = fs::remove{ &fs, path = list::items{ list = path } } iferr {}
+            defer _ = fs::remove{ &fs, path = list::items{ list = path } } iferr {}
+            if watcher != null {
+                watcher.* = fs::open{ &fs, path = list::items{ list = path }, mode = fs::Mode::read } iferr err{ error } {
+                    _ = fs::close{ &fs, file } iferr {}
+                    return error
+                }
+            }
             return file
         }
         return fs::not_found

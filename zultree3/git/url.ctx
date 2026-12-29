@@ -3,6 +3,7 @@
 //   part_url         host, user and path of `https://host/path`, `ssh://user@host:22/path`,
 //                    `git://host/path` and `user@host:path`; null for a folder or a file
 //   write_web_url    the page a browser opens for it
+//   convert_url      the same remote over https or over ssh
 //   get_owner        the path's first part: the user or the group it belongs to
 
 use std::ascii
@@ -86,6 +87,25 @@ namespace git {
         try push_fmt{ &into, text = @fmt("{}://{}", if parts.kind == UrlKind::http { "http" } else { "https" }, parts.host) }
         if web and parts.port.len > 0 { try push_fmt{ &into, text = @fmt(":{}", parts.port) } }
         if path.len > 0 { try push_fmt{ &into, text = @fmt("/{}", path) } }
+        return Span{ at, len = into.len - at }
+    }
+
+    // How a remote is reached.
+    enum Transport: u8 { https, ssh }
+
+    // The remote at `url` over `to`, added to `into`: `https://host/path`, or `git@host:path`. One
+    // that is so already is as it was, its user and port too. A name in an https URL is not an ssh
+    // user, and a port is only the one server's. Null for what has no such address: a folder.
+    fn convert_url { url: []u8, to: Transport, mut into: Text } -> !?Span {
+        let parts = part_url{ url } ifnull { return null }
+        if parts.path.len == 0 { return null }
+        let at = into.len
+        let same = parts.kind == (if to == Transport::ssh { UrlKind::ssh } else { UrlKind::https })
+        if same { return try add_text{ text = &into, bytes = trim{ text = url } } }
+        match to {
+            https => { try push_fmt{ &into, text = @fmt("https://{}/{}", parts.host, parts.path) } }
+            ssh => { try push_fmt{ &into, text = @fmt("git@{}:{}", parts.host, parts.path) } }
+        }
         return Span{ at, len = into.len - at }
     }
 }
