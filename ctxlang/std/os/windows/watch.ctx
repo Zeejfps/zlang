@@ -1,4 +1,4 @@
-// std: os on Windows, for std's watch (std/watch.ctx): ReadDirectoryChangesW on a handle to the
+// std: os on Windows, for std's watch (std/watch/): ReadDirectoryChangesW on a handle to the
 // folder, overlapped, which tells of everything below it by itself. One read is always under way,
 // into the watch's own buffer, and from the first on Windows keeps what happens between two in a
 // buffer of its own of the same size, so nothing is missed between them; what doesn't fit it says

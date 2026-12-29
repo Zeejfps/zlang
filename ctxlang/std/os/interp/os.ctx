@@ -127,7 +127,7 @@ namespace std {
         fn file_is_private { mut fs: Fs, path: []u8 } -> fs::Error!bool { return try no_files(bool){} }
         fn resolve { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!usize { return try no_files(usize){} }
 
-        // What std's watch needs (std/watch.ctx): no memory, so that watch::open stops the run in
+        // What std's watch needs (std/watch/): no memory, so that watch::open stops the run in
         // fs_malloc, before anything else.
         capability Watches
         struct Watching {}

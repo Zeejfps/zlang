@@ -1,6 +1,6 @@
 // Running git: its words when it fails, output cut at a most, input, and a task that is cancelled.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, task}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, sync, task}
 
 namespace git_run_tests {
     #test
@@ -51,8 +51,11 @@ namespace git_run_tests {
         @expect(&t, s.said.err.len >= 4000 * 49)
     }
 
-    fn run_slow { mut proc: Proc, mut fs: Fs, said: *mut git::Said, dir: []u8, out: *mut git::Text } -> ! {
-        try git::run{ &proc, &fs, said = said, dir, doing = "wait", call = git::Call{ args = ["-c", "alias.slow=!echo > began; sleep 2; echo > ended", "slow"], .. }, out = out }
+    fn run_slow { mut proc: Proc, mut fs: Fs, lent: scene::Lent, dir: []u8 } -> ! {
+        let said = sync::take{ owned = lent }
+        let mut out = git::make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try git::run{ &proc, &fs, said = said, dir, doing = "wait", call = git::Call{ args = ["-c", "alias.slow=!echo > began; sleep 2; echo > ended", "slow"], .. }, &out }
     }
 
     // A cancelled call returns at once, and neither git nor what it started goes on.
@@ -63,11 +66,10 @@ namespace git_run_tests {
         defer scene::end{ &fs, &s }
         let began = try scene::join{ heap = &h, a = s.dir, b = "began" }
         let ended = try scene::join{ heap = &h, a = s.dir, b = "ended" }
-        let mut out = git::make_text{ heap = &h }
         let from = clock::read_monotonic{ &clock }
         {
             let mut call: task::Task(!)
-            try task::start_concurrent{ &threads, task = &call, run = run_slow{ &proc, &fs, said = &s.said, dir = s.dir, out = &out, _ } }
+            try task::start_concurrent{ &threads, task = &call, run = run_slow{ &proc, &fs, lent = scene::lend{ said = &s.said }, dir = s.dir, _ } }
             while fs::get_kind{ &fs, path = began } is err and clock::read_monotonic{ &clock } - from < 20000000000 {
                 std::thread::sleep{ &threads, nanoseconds = 10000000 }
             }

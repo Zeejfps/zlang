@@ -1,7 +1,7 @@
 // Accounts, with a credential manager of the tests' own (../fakegcm), which is also the server that
 // refuses and the helper that git asks.
 
-use std::{Fs, Mem, Proc, Test, Threads, fs, heap, list, task, test, thread}
+use std::{Fs, Mem, Proc, Test, Threads, fs, heap, list, sync, task, test, thread}
 
 // The fake in a Scene: `dir` is its folder, whose files are said at the top of its main.ctx.
 namespace fake {
@@ -127,7 +127,8 @@ namespace git_account_tests {
         for host in ["", "-x", "a b", "a/b"] { @expect(&t, git::read_accounts{ &proc, &fs, said = &s.said, host } is git::bad_name) }
     }
 
-    fn sign_in_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said } -> ! {
+    fn sign_in_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, lent: scene::Lent } -> ! {
+        let said = sync::take{ owned = lent }
         defer git::settle{ &proc, &fs, &threads, said = said }
         _ = try git::sign_in{ &proc, &fs, said = said, host = "github.com", name = "", most = MINUTE }
     }
@@ -142,7 +143,7 @@ namespace git_account_tests {
         try fake::put{ &fs, f, name = "login", bytes = "wait bo" }
         {
             let mut call: task::Task(!)
-            try task::start_concurrent{ &threads, task = &call, run = sign_in_slowly{ &proc, &fs, &threads, said = &s.said, _ } }
+            try task::start_concurrent{ &threads, task = &call, run = sign_in_slowly{ &proc, &fs, &threads, lent = scene::lend{ said = &s.said }, _ } }
             @expect(&t, try fake::wait_for_run{ &fs, &threads, f, name = "page" })
             @expect(&t, try fake::is_running{ &fs, f, name = "running" })
             @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)

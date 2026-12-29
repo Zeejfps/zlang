@@ -7,12 +7,19 @@
 //   defer scene::end{ &fs, &s }
 //   try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, test}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, sync, test}
 
 namespace scene {
     // `root` holds `dir`, the repository, and whatever else the test makes beside it. `said` is the
     // one the test's own calls take too, so that they run the same git.
     struct Scene { heap: *mut heap::Heap, root: []u8, dir: []u8, said: git::Said, minute: u32 }
+
+    // A test's Said, given to the task that the test starts. It stays the test's, which leaves it alone
+    // from then until it has cancelled the task or waited for it, and reads after what the task's calls
+    // have left in it: that is what the tests of a stopped call are about.
+    type Lent = sync::Owned(*mut git::Said)
+
+    fn lend { mut said: git::Said } -> Lent { return sync::own{ value = &said } }
 
     // An empty repository on `main`; null, the test skipped, where there is no git.
     fn start { mut proc: Proc, mut fs: Fs, mut t: Test, heap: *mut heap::Heap, name: []u8 } -> !?Scene {

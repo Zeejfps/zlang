@@ -17,12 +17,13 @@
 //              the host and the name that git asks for: `get github.com ann`
 //   running, page   locked while a sign-in, and its browser, run
 
-use std::{Args, Fs, Io, Mem, Proc, Threads, fs, heap, io, proc, thread, utf8}
+use std::{Args, Fs, Io, Mem, Proc, Threads, arena, fs, io, mem, proc, thread, utf8}
 
-struct Fake { heap: *mut heap::Heap, dir: []u8 }
+// `heap`: for all it makes, which goes with the program.
+struct Fake { heap: *mut arena::Arena, dir: []u8 }
 
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
-    let mut h = heap::new{ &mem }
+    let mut h = arena::new{ buf = mem::pages{ &mem, size = 1 << 20 } ifnull { return 2 } }
     if args.len == 0 { return 2 }
     if args[0] == "--version" {
         io::println_fmt{ &io, text = @fmt("2.5.0+fake") }
@@ -40,13 +41,13 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Thr
 }
 
 fn join { fake: Fake, a: []u8, b: []u8 } -> ![]u8 {
-    let mut text = utf8::builder{ realloc = heap::alloc, heap = fake.heap }
+    let mut text = utf8::builder{ realloc = arena::alloc, heap = fake.heap }
     try utf8::push_fmt{ b = &text, text = @fmt("{}{}", a, b) }
     return utf8::view{ b = text }.bytes
 }
 
 fn read { mut fs: Fs, fake: Fake, name: []u8 } -> ![]u8 {
-    return fs::read_all{ &fs, heap = fake.heap, realloc = heap::alloc, path = try join{ fake, a = fake.dir, b = name } } iferr { return "" }
+    return fs::read_all{ &fs, heap = fake.heap, realloc = arena::alloc, path = try join{ fake, a = fake.dir, b = name } } iferr { return "" }
 }
 
 fn add_line { mut fs: Fs, fake: Fake, name: []u8, line: []u8 } -> ! {

@@ -19,8 +19,7 @@ namespace work {
     }
 
     // These take the Keep by its pointer, so that a literal may have several of them. What has texts
-    // is made anew around copies of them, never copied first: so the compiler sees that nothing of
-    // the caller's is kept.
+    // is made anew around copies of them.
 
     fn keep_room(T) { keep: *mut Keep, count: usize } -> ![]mut T {
         if count == 0 { return slice::empty(T){} }
@@ -31,8 +30,6 @@ namespace work {
         }
         return slice::cast(u8, T){ s = block }
     }
-
-    // Not one fn for every T: the compiler would take each to keep what it is given.
 
     fn keep_text { keep: *mut Keep, text: []u8 } -> ![]u8 {
         let out = try keep_room(u8){ keep, count = text.len }

@@ -17,9 +17,9 @@
 // with alloc::out_of_memory when their allocator fails.
 //
 // Permission to use the filesystem. It includes what the platform's layer needs to watch a folder
-// (std/watch.ctx), os::Watches.
+// (std/watch/), os::Watches, and where watch keeps its closed ones, watch::Closed.
 namespace std {
-    capability Fs { ..task::Cancel, ..os::Watches }
+    capability Fs { ..task::Cancel, ..os::Watches, ..watch::Closed }
 
     namespace fs {
         error not_found
@@ -174,7 +174,9 @@ namespace std {
         }
 
         // Deletes the file at `path`, a read-only one too, as POSIX's unlink does: on Windows,
-        // where DeleteFileW refuses one, its read-only attribute is cleared first.
+        // where DeleteFileW refuses one, its read-only attribute is cleared first. A link goes itself,
+        // never what it leads to; one to a directory is a directory on Windows (remove_dir), and a
+        // file elsewhere. Fails with `is_directory` if `path` is a directory.
         fn remove { mut fs: Fs, path: []u8 } -> ! {
             try task::check{ cancel = &fs }
             if path.len == 0 { return not_found }

@@ -1,118 +1,93 @@
-// The tasks: a keeper, which starts one for each job as it is ordered, and rings when it is time to
-// wake the window; and for each job two, one that does it and one that waits for that to end, or for
-// the word to stop it.
+// The tasks: a keeper, which starts one for each job as it is ordered, and wakes the window when it is
+// time to; and for each job two, one that does it and one that waits for that to end, or for the word
+// to stop it.
 //
 // git and the disk are waited for by blocking, which only a cancel of the very task ends, and a
 // cancel waits for the task: so each job has a task beside it to do that, and neither the window nor
 // the keeper ever waits.
+//
+// The keeper waits at the box (Box), and a job's minder at the job's own signs (Signs): there may be a
+// hundred watches, which end once, and what happens to one job wakes nobody else's.
 
-use std::{Clock, Fs, Proc, Threads, clock, heap, list, mutex, sync, task}
+use std::{Clock, Fs, Proc, Threads, clock, heap, list, sync, task}
 
 namespace work {
     // Starts the keeper in `group`, which is the caller's to hold; `wake` is called on any task when
     // there is something for `step` to take. `quit` ends it.
-    fn start {
-        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock,
-        work: Work, mut bell: Bell, mut group: task::Group, wake: &thread fn{},
-    } -> ! {
-        try task::start_concurrent_in{ &threads, &group, run = keep_tasks{ &proc, &fs, &threads, &clock, &bell, box = work.box, wake, _ } }
+    fn start { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, work: Work, mut group: task::Group, wake: &thread fn{} } -> ! {
+        try task::start_concurrent_in{ &threads, &group, run = keep_tasks{ &proc, &fs, &threads, &clock, line = Line{ box = work.box, posted = work.posted }, wake, _ } }
     }
 
-    fn keep_tasks { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut bell: Bell, box: *mut Box, wake: &thread fn{} } -> ! {
-        // Watches are waited beside here and not at `bell`, which rings for every job: there may be
-        // a hundred of them, and they end once.
-        let mut stops = sync::make(u64){ &threads, value = 0 }
+    fn keep_tasks { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, line: Line, wake: &thread fn{} } -> ! {
         let mut crew = task::Group{ failures = task::Failures::keep, .. }
         while true {
-            let alarm = get_alarm{ box }
+            let alarm = sync::with{ guarded = line.box, run = get_alarm{ _ } }
             let now = clock::read_monotonic{ &clock }
             let left = if alarm == 0 { task::FOREVER } else if alarm > now { alarm - now } else { 0 }
-            task::run_within{ cancel = &threads, nanoseconds = left, run = wait_for_orders{ &threads, &bell, box, _ } } iferr err{ error } {
+            let mut next: ?Errand = null
+            task::run_within{ cancel = &threads, nanoseconds = left, run = wait_for_order{ &threads, line, alarm, &next, _ } } iferr err{ error } {
                 if error is task::deadline_passed and alarm != 0 {
-                    drop_alarm{ box, alarm }
+                    sync::with{ guarded = line.box, run = drop_alarm{ alarm, _ } }
                     wake{}
                     continue
                 }
                 return error
             }
-            @atomic_store(&box.ordered, 0)
-            if @atomic_exchange(&box.stopping, 0) != 0 { ring{ bell = &stops } }
-            while true {
-                let job = take_order{ box } ifnull { break }
-                task::start_concurrent_in{ &threads, group = &crew, run = mind_job{ &proc, &fs, &threads, &clock, &bell, &stops, box, job, wake, _ } } iferr {
-                    post{ box, job, out = Out::failed{ why = make_plain_failure{ heap = job.heap, words = "no thread to be had" } }, wake }
-                    end_job{ &bell, box, job, wake }
-                }
+            let errand = next ifnull { continue }
+            // Handed over whole to the job's own task, for a copy of a walk's commits would take long, and its
+            // lists are to come back to the window. It is that task's alone: this one has taken it out of
+            // the box and uses it again only where no task could be started, and so does its minder; what the
+            // window still reads of the job, its texts, nobody changes until the job is over (Errand).
+            let given = sync::own{ value = errand }
+            task::start_concurrent_in{ &threads, group = &crew, run = mind_job{ &proc, &fs, &threads, &clock, line, wake, job = errand.job, signs = errand.signs, given, _ } } iferr {
+                refuse_errand{ line, wake, errand }
+                end_job{ line, wake, job = errand.job }
             }
         }
     }
 
-    fn wait_for_orders { mut threads: Threads, mut bell: Bell, box: *mut Box } -> ! {
-        try sync::when{ &threads, guarded = &bell, ready = has_orders{ box, _ }, run = go_on{ _ } }
+    // The oldest order, into `next`; or none, once the alarm is no longer `alarm`.
+    fn wait_for_order { mut threads: Threads, line: Line, alarm: u64, mut next: ?Errand } -> ! {
+        try sync::when{ &threads, guarded = line.box, ready = has_orders{ alarm, _ }, run = take_order{ &next, _ } }
     }
 
-    // A flag is set before the bell is rung, so nobody misses it who looks at each ring.
-    fn has_orders { box: *mut Box, value: u64 } -> bool { return @atomic_load(&box.ordered) != 0 }
+    fn has_orders { alarm: u64, value: Box } -> bool { return value.orders.len > 0 or value.alarm != alarm }
 
-    fn go_on { mut value: u64 } -> ! {}
-
-    fn get_alarm { box: *mut Box } -> u64 {
-        mutex::lock{ mutex = &box.lock }
-        defer mutex::unlock{ mutex = &box.lock }
-        return box.alarm
+    fn take_order { mut next: ?Errand, mut value: Box } -> ! {
+        if value.orders.len == 0 { return }
+        next = list::items{ list = value.orders }[0]
+        store::drop_at(Errand){ list = &value.orders, at = 0 }
     }
 
-    fn drop_alarm { box: *mut Box, alarm: u64 } {
-        mutex::lock{ mutex = &box.lock }
-        defer mutex::unlock{ mutex = &box.lock }
-        if box.alarm == alarm { box.alarm = 0 }
-    }
+    fn get_alarm { mut value: Box } -> u64 { return value.alarm }
 
-    // In the order they were given.
-    fn take_order { box: *mut Box } -> ?*mut Job {
-        mutex::lock{ mutex = &box.lock }
-        defer mutex::unlock{ mutex = &box.lock }
-        if box.orders.len == 0 { return null }
-        let job = list::items{ list = box.orders }[0]
-        store::drop_at(*mut Job){ list = &box.orders, at = 0 }
-        return job
-    }
+    fn drop_alarm { alarm: u64, mut value: Box } { if value.alarm == alarm { value.alarm = 0 } }
 
-    // Has `job` done, and says when all of it is over.
-    fn mind_job {
-        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut bell: Bell, mut stops: Bell,
-        box: *mut Box, job: *mut Job, wake: &thread fn{},
-    } -> ! {
-        defer end_job{ &bell, box, job, wake }
-        let lasting = job.kind == Kind::watch_files or job.kind == Kind::watch_shared or job.kind == Kind::wait_back
+    // Has the job done, and says when all of it is over.
+    fn mind_job { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, line: Line, wake: &thread fn{}, job: u64, signs: sync::Guarded(Signs), given: sync::Owned(Errand) } -> ! {
+        defer end_job{ line, wake, job }
         let mut worker: task::Task(!)
-        if lasting {
-            task::start_concurrent{ &threads, task = &worker, run = run_task{ &proc, &fs, &threads, &clock, bell = &stops, box, job, wake, _ } } iferr {
-                post{ box, job, out = Out::watch_over{ why = NoWatch::refused }, wake }
-                return
-            }
-            sync::when{ &threads, guarded = &stops, ready = is_to_end{ job, _ }, run = go_on{ _ } } iferr {}
-        } else {
-            task::start_concurrent{ &threads, task = &worker, run = run_task{ &proc, &fs, &threads, &clock, &bell, box, job, wake, _ } } iferr {
-                post{ box, job, out = Out::failed{ why = make_plain_failure{ heap = job.heap, words = "no thread to be had" } }, wake }
-                return
-            }
-            sync::when{ &threads, guarded = &bell, ready = is_to_end{ job, _ }, run = go_on{ _ } } iferr {}
+        task::start_concurrent{ &threads, task = &worker, run = run_task{ &proc, &fs, &threads, &clock, line, wake, given, _ } } iferr {
+            refuse_errand{ line, wake, errand = sync::take{ owned = given } }
+            return
         }
+        sync::when{ &threads, guarded = signs, ready = is_to_end{ _ }, run = leave_signs{ _ } } iferr {}
         // Stopped, or this task is itself: the other is cancelled as its handle goes.
-        if @atomic_load(&job.finished) != 0 { task::wait{ &threads, task = &worker } iferr {} }
+        if sync::with{ guarded = signs, run = is_finished{ _ } } { task::wait{ &threads, task = &worker } iferr {} }
     }
 
-    fn is_to_end { job: *mut Job, value: u64 } -> bool {
-        return @atomic_load(&job.finished) != 0 or @atomic_load(&job.stop) != 0
-    }
+    fn is_to_end { value: Signs } -> bool { return value.finished or value.stop }
 
-    // The job is the window's from here on.
-    fn end_job { mut bell: Bell, box: *mut Box, job: *mut Job, wake: &thread fn{} } {
-        @atomic_store(&job.over, 1)
-        @atomic_store(&box.posted, 1)
-        ring{ &bell }
-        wake{}
+    fn leave_signs { mut value: Signs } -> ! {}
+
+    // There is no task for it.
+    fn refuse_errand { line: Line, wake: &thread fn{}, errand: Errand } {
+        let out = match errand.kind {
+            watch_files | watch_shared | wait_back => Out::watch_over{ why = NoWatch::refused },
+            else => Out::failed{ why = make_plain_failure{ heap = errand.heap, words = "no thread to be had" } },
+        }
+        post{ line, wake, errand, out }
+        free_errand{ errand }
     }
 
     fn make_plain_failure { heap: *mut heap::Heap, words: []u8 } -> Failure {

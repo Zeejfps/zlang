@@ -1,4 +1,4 @@
-// std: os on Linux and macOS, for std's watch (std/watch.ctx): what their watches share. The rest
+// std: os on Linux and macOS, for std's watch (std/watch/): what their watches share. The rest
 // is each one's own: inotify in std/os/linux/watch.ctx, FSEvents in std/os/macos/watch.ctx.
 
 namespace std {

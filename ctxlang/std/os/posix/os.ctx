@@ -366,7 +366,9 @@ namespace std {
         fn remove { mut fs: Fs, path: []u8 } -> fs::Error! {
             let mut buf: [4096]u8
             let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
-            if is_dir{ &fs, path = p } { return fs::is_directory }
+            // Of the path itself: a link to a directory is unlinked as any other.
+            let mode = sys::lstat_mode{ &fs, path = p }
+            if mode >= 0 and kind_of_mode{ mode = @as(u32, mode) } == fs::Kind::directory { return fs::is_directory }
             if unlink{ &fs, path = p } < 0 { return failed{ code = sys::errno{ &fs }.* } }
         }
 

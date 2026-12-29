@@ -1,0 +1,25 @@
+// A watch that a task is reading can't be closed: that panics, and frees nothing under the read.
+use std::{Args, Fs, Threads, sync, task, thread, watch}
+
+fn read { mut fs: Fs, watch: watch::Watch, begun: sync::Atomic(bool) } -> ! {
+    sync::store{ atomic = begun, value = true }
+    while true { _ = try watch::read{ &fs, watch } }
+}
+
+fn main { mut fs: Fs, mut threads: Threads, args: Args } -> ! {
+    let w = try watch::open{ &fs, path = args[0], options = watch::Options{ .. } }
+    let begun = try sync::atomic(bool){ &threads, value = false }
+    let mut reader: task::Task(!)
+    try task::start_concurrent{ &threads, task = &reader, run = read{ &fs, watch = w, begun, _ } }
+    while not sync::load{ atomic = begun } { thread::yield_now{ &threads } }
+    // Long enough for it to wait in the read, which nothing ends.
+    thread::sleep{ &threads, nanoseconds = 200000000 }
+    watch::close{ &fs, watch = w }
+}
+//# args: {dir}
+//# interp: cannot run
+//# panic: program: panic: watch: a watch read or closed while another task reads it
+//# path:
+//|   at std::watch::begin_use (std/watch/watch.ctx:{n}:{n})
+//|   at std::watch::close (std/watch/watch.ctx:{n}:{n})
+//|   at main (closed_while_read.ctx:17:17)

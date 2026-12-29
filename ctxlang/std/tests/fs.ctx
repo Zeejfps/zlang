@@ -201,6 +201,36 @@ namespace fs_tests {
         @expect(&t, fs::resolve{ &fs, &heap, realloc = arena::alloc, path = try join{ &heap, a = base, b = "nothing" } } is fs::not_found)
     }
 
+    // `remove` deletes a symbolic link itself, to a directory, to a file or to nothing, and leaves
+    // what it leads to; a directory it refuses. On Windows a link to a directory is a directory's to
+    // remove (remove_dir), and a file's needs rights a test hasn't.
+    #test
+    fn removes_a_link_and_not_what_it_leads_to { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        if proc::os{ &proc } == std::Os::windows {
+            test::skip{ &t, why = "symbolic links need rights a test hasn't on Windows" }
+            return
+        }
+        let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
+        let mut heap = arena::new{ buf = pages }
+        let base = try join{ &heap, a = test::dir{ &t }, b = "links_test" }
+        let real = try join{ &heap, a = base, b = "real" }
+        let link = try join{ &heap, a = base, b = "link" }
+        let inside = try join{ &heap, a = real, b = "x.txt" }
+        remove_kinds{ &fs, windows = false, base, real, link, inside, plain = link }
+        defer remove_kinds{ &fs, windows = false, base, real, link, inside, plain = link }
+        try fs::make_dir{ &fs, path = base }
+        try fs::make_dir{ &fs, path = real }
+        _ = try fs::write_all{ &fs, path = inside, bytes = "x" }
+        for to in ["real", "real/x.txt", "nothing"] {
+            @require(&t, try proc::run{ &proc, argv = ["ln", "-s", to, link], env = [] } == 0)
+            try fs::remove{ &fs, path = link }
+            @expect(&t, fs::get_kind{ &fs, path = link } is fs::not_found)
+            @expect(&t, try fs::get_kind{ &fs, path = inside } == fs::Kind::file)
+        }
+        @expect(&t, fs::remove{ &fs, path = real } is fs::is_directory)
+        @expect(&t, fs::remove{ &fs, path = link } is fs::not_found)
+    }
+
     // What tells_a_link_from_what_it_leads_to makes, removed: the link first (a junction is
     // removed as a directory), whatever is there.
     fn remove_kinds { mut fs: Fs, windows: bool, base: []u8, real: []u8, link: []u8, inside: []u8, plain: []u8 } {

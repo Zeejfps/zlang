@@ -1,6 +1,6 @@
 // The tests of what needs no repository: sorting changes, choosing a profile, what is kept.
 
-use std::{Mem, Proc, Test, heap, list}
+use std::{Mem, Proc, Test, Threads, heap, list}
 
 namespace change_tests {
     // The names of the sorts in `changes`, a space between.
@@ -66,14 +66,14 @@ namespace change_tests {
         @expect(&t, heap::count_live{ mem } == before)
     }
 
-    // What the app gives may be a buffer of its own that is gone right after: this compiles only
-    // while nothing of it is kept.
+    // What the app gives may be a buffer of its own that is another thing right after: all of it is
+    // copied.
     #test
-    fn takes_buffers_that_go { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+    fn takes_buffers_that_go { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         try scene::fill_spares{ &mem }
         let before = heap::count_live{ mem }
-        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
+        let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ .. } }
         {
             let mut name: [3]u8 = ['a', 'b', 'c']
             let paths: [1][]u8 = [name[..]]

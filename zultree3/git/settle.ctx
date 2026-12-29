@@ -35,7 +35,7 @@
 // A task asked to stop can touch no file and wait for no program, so settle does all this on a
 // thread of its own then, and waits for it.
 
-use std::{Fs, Proc, Threads, alloc, crc32, fs, heap, list, proc, task, thread}
+use std::{Fs, Proc, Threads, alloc, crc32, fs, heap, list, proc, sync, task, thread}
 
 namespace git {
     // What to do away with, each as said above. Its path, its name, the repository's folder `dir` and
@@ -550,33 +550,31 @@ namespace git {
         let mut other = make_aside{ said }
         other.undos = said.undos
         said.undos = make_undos{ heap = said.heap }
-        let mut left_over = make_text{ heap = said.heap }
-        defer list::free{ list = &left_over }
-        let mut aside: ?Oid = null
+        defer free_said{ said = &other }
         if task::check{ cancel = &fs } is ok {
-            aside = tidy{ &proc, &fs, given = other, left_over = &left_over }
+            tidy{ &proc, &fs, said = &other }
         } else {
-            // A thread is no part of the task.
-            let mut tidying: thread::Handle(?Oid)
-            thread::spawn{ &threads, handle = &tidying, run = tidy{ &proc, &fs, given = other, left_over = &left_over, _ } } iferr {
-                free_said{ said = &other }
-                return
-            }
-            aside = thread::join{ &threads, handle = &tidying }
+            // A thread is no part of the task. It is given `other` itself, with the notes and the strays it
+            // points to: this fn does nothing but wait until the thread has ended, and nobody else has
+            // them, as a Said is one task's. A copy would have to be made on the heap, and where that
+            // failed nothing would be undone.
+            let mut tidying: thread::Handle(!)
+            thread::spawn{ &threads, handle = &tidying, run = tidy_given{ &proc, &fs, given = sync::own{ value = &other }, _ } } iferr { return }
+            thread::join{ &threads, handle = &tidying } iferr {}
         }
-        if aside != null { said.aside = aside }
-        _ = add_text{ text = &said.left_over, bytes = list::items{ list = left_over } } iferr {}
+        if other.aside != null { said.aside = other.aside }
+        _ = add_text{ text = &said.left_over, bytes = list::items{ list = other.left_over } } iferr {}
     }
 
-    // settle's work, with a Said of its own, which it frees.
-    fn tidy { mut proc: Proc, mut fs: Fs, given: Said, left_over: *mut Text } -> ?Oid {
-        let mut said = given
-        defer free_said{ &said }
+    fn tidy_given { mut proc: Proc, mut fs: Fs, given: sync::Owned(*mut Said) } -> ! {
+        tidy{ &proc, &fs, said = sync::take{ owned = given } }
+    }
+
+    // settle's work, with a Said that has the notes for its own.
+    fn tidy { mut proc: Proc, mut fs: Fs, mut said: Said } {
         wait_for_end{ &proc, said }
         undo_noted{ &proc, &fs, &said } iferr {}
         delete_strays{ &proc, &fs, said } iferr {}
-        _ = add_text{ text = left_over, bytes = list::items{ list = said.left_over } } iferr {}
-        return said.aside
     }
 
     // ---- changes put aside

@@ -1,4 +1,4 @@
-// std: os on macOS, for std's watch (std/watch.ctx): FSEvents, with a dispatch queue rather than a
+// std: os on macOS, for std's watch (std/watch/): FSEvents, with a dispatch queue rather than a
 // run loop, so that no thread of the program's is needed for it. kqueue, which this layer waits on
 // for other things, doesn't fit: it takes an open descriptor for every file and folder watched, and
 // says only that one changed, not what in it did.
