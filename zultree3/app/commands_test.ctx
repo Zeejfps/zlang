@@ -13,8 +13,6 @@ namespace zultree3_tests {
                 @expect(&t, c.keys.key == ui::Key::none or c.keys != d.keys)
             }
         }
-        @expect(&t, zultree3::get_slot{ command = zultree3::Command::repo_1 } == 0 and zultree3::get_slot{ command = zultree3::Command::repo_9 } == 8)
-        @expect(&t, zultree3::get_slot{ command = zultree3::Command::reset_layout } == null)
     }
 
     #test
@@ -56,7 +54,7 @@ namespace zultree3_tests {
             let n = ui::find_low_contrast{ theme, out = low[..] }
             for p in low[..n] { std::io::print_fmt{ &io, text = @fmt("dark {}: {} {:.2} < {}\n", dark, p.what, ui::get_contrast{ a = p.front, b = p.back }, p.least) } }
             @expect(&t, n == 0)
-            for hex in zultree3::TILES { @expect(&t, ui::get_contrast{ a = zultree3::paint{ hex = 0xFFFFFF }, b = zultree3::paint{ hex } } >= 4.5) }
+            for hex in zultree3::AVATARS { @expect(&t, ui::get_contrast{ a = zultree3::paint{ hex = 0xFFFFFF }, b = zultree3::paint{ hex } } >= 4.5) }
         }
     }
 

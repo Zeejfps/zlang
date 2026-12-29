@@ -1,9 +1,23 @@
-// The Diff tab: the file picked last.
+// The Diff tab: the file picked last in Commit or in Changes.
+
+use std::list
 
 namespace zultree3 {
     fn show_diff { mut ui: ui::Ui, mut app: App } {
-        let lang = ui.lang
         if show_place{ &ui, app } { return }
-        show_note{ &ui, icon = ui::lucide::file_diff, title = tr::diff_none{ lang }, hint = tr::diff_none_hint{ lang } }
+        let repo = app.store.active
+        let view = find_view{ &app, repo } ifnull { return }
+        let file = get_shown_file{ view }
+        if show_diff_pane{ &ui, &app, pane = &app.views.diff, repo, file, own = false } { open_file{ &app, repo, file } }
+    }
+
+    // The changed files, counted through those in conflict, staged, and not staged.
+    fn get_change { status: *git::Status, at: usize } -> PickedFile from status {
+        if at < status.conflicts.len { return PickedFile{ source = git::Source::conflicted{ stage = git::Stage::ours }, path = git::view{ text = status.text, span = list::items{ list = status.conflicts }[at].path }, from = null } }
+        let k = at - status.conflicts.len
+        let staged = k < status.staged.len
+        let f = if staged { list::items{ list = status.staged }[k] } else { list::items{ list = status.unstaged }[k - status.staged.len] }
+        let source = if staged { git::Source::staged } else if f.change is untracked { git::Source::untracked } else { git::Source::unstaged }
+        return PickedFile{ source, path = git::view{ text = status.text, span = f.path }, from = get_path_before{ text = status.text, file = f } }
     }
 }

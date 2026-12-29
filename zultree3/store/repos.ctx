@@ -157,7 +157,6 @@ namespace store {
             free_text{ heap = store.heap, text = held.block }
             drop_at(HeldNote){ list = &store.notes, at = i }
         }
-        for &key in store.hotkeys[..] { if key == repo { key = 0 } }
         if store.active == repo { store.active = 0 }
         store.dirty = true
     }

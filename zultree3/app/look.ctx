@@ -3,8 +3,10 @@
 //   show_note           an empty panel's words, in its middle
 //   show_place          the same for a repo that can't be shown: missing, no repository, git failed
 //   is_slow             whether something has been waited for long enough to say so
-//   add_flat_button     an icon, without a frame until the pointer is on it
+//   add_flat_button     an icon, without a frame until the pointer is on it; add_flat_toggle    one
+//                       that is on or off
 //   add_spinner, add_dot, add_count
+//   add_filter          a field to search in
 //   add_cut_text        a line that ends in dots where it doesn't fit, whole in its tooltip
 //   begin_lines         a plain list of `count` rows, for a panel
 //   write_tip           words and their keys, `Fetch (Ctrl+Shift+F)`
@@ -119,6 +121,22 @@ namespace zultree3 {
         return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
     }
 
+    // The same for what is on or off, which its look says.
+    fn add_flat_toggle { mut ui: ui::Ui, name: []u8, icon: ui::Icon, tip: []u8, on: bool } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let side = ui::fix{ size = t.control_height - 4.0 }
+        let fill = if on { ui::mix_color{ a = t.surface, b = t.accent, amount = if it.hovered { 0.42 } else { 0.3 } } } else { get_flat_fill{ theme = t, it, enabled = true } }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = side, height = side, align_x = ui::Align::center, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size + 1.0, color = if on or it.hovered { t.text } else { t.text_muted } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::checkbox, label = name, value = 0.0, flags = if on { ui::NODE_CHECKED } else { 0 } }
+        if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
     fn get_flat_fill { theme: ui::Theme, it: ui::Interaction, enabled: bool } -> ui::Color {
         if not enabled or not it.hovered { return ui::Color{ a = 0, .. } }
         return if it.held { ui::get_control_pressed{ theme } } else { ui::get_control_hovered{ theme } }
@@ -136,8 +154,54 @@ namespace zultree3 {
         if need > rect.w { ui::add_tooltip{ &ui, anchor = id, text } }
     }
 
+    // A field with a glass before it, and a cross after it while there is something in it. Escape
+    // empties it.
+    fn add_filter { mut ui: ui::Ui, name: []u8, hint: []u8, text: []mut u8, mut len: usize } {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        if len > 0 and ui::is_focused{ ui, id } and ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } { len = 0 }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. } }
+        let mut buf = ui::TextBuf{ bytes = text, len }
+        _ = ui::add_text_field{ &ui, label = name, text = &buf, rules = ui::TextRules{ hint, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 24.0, right = 22.0, .. }, .. }, .. } }
+        len = buf.len
+        let glass = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ x = 7.0, anchor_y = 0.5, y = -t.font_size * 0.5, .. }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::search, size = t.font_size, color = t.text_muted }
+        ui::end{ &ui, scope = glass }
+        if len > 0 {
+            let cross = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ anchor_x = 1.0, x = -(t.control_height - 2.0), y = 2.0, .. }, .. } }
+            if add_flat_button{ &ui, name = "clear filter", icon = ui::lucide::x, tip = tr::filter_clear{ lang = ui.lang }, enabled = true } { len = 0 }
+            ui::end{ &ui, scope = cross }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // `text` in capitals: the letters of Latin and Cyrillic, which are all that translations of the
+    // headings are in; others are as they were.
+    fn write_capitals(E: error) { put: std::fmt::Put(E), text: []u8 } -> E! {
+        let mut i: usize = 0
+        while i < text.len {
+            let end = ui::text::step_char{ text, at = i, encoding = ui::Encoding::utf8 }
+            let mut two: [2]u8 = [std::ascii::to_upper{ c = text[i] }, 0]
+            if end - i == 2 {
+                let next = text[i + 1]
+                two = [text[i], next]
+                if text[i] == 0xC3 and next >= 0xA0 and next != 0xB7 and next <= 0xBE { two[1] = next - 0x20 }
+                if text[i] == 0xD0 and next >= 0xB0 { two[1] = next - 0x20 }
+                if text[i] == 0xD1 and next <= 0x8F { two = [0xD0, next + 0x20] }
+            }
+            // A character at a time: a longer one as it is.
+            if end - i > 2 { try put{ bytes = text[i..end] } } else { try put{ bytes = two[..end - i] } }
+            i = end
+        }
+    }
+
+    // A list that is all of a panel or of a part of one: no frame of its own.
+    fn get_list_box { theme: ui::Theme } -> ui::Box {
+        return ui::Box{ fill = theme.surface, border_width = ui::inset{ by = 0.0 }, padding = ui::inset{ by = 0.0 }, .. }
+    }
+
     fn begin_lines { mut ui: ui::Ui, name: []u8, count: usize } -> ui::List {
-        return ui::begin_list{ &ui, id = name, count = @saturate(u32, count), row_height = ui.theme.row_height, opts = ui::Opts{ box = ui::Box{ fill = ui.theme.surface, border_width = ui::inset{ by = 0.0 }, padding = ui::inset{ by = 0.0 }, .. }, .. } }
+        return ui::begin_list{ &ui, id = name, count = @saturate(u32, count), row_height = ui.theme.row_height, opts = ui::Opts{ box = get_list_box{ theme = ui.theme }, .. } }
     }
 
     fn write_tip { mut ui: ui::Ui, words: []u8, keys: ui::Shortcut } -> []u8 from ui {

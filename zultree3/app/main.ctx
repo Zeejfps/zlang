@@ -11,7 +11,9 @@
 //   --repo PATH          opens the repository PATH is in, listed if it wasn't, and makes it active
 //   --now SECONDS        the time taken as now, unix seconds, so that pictures say the same
 //   --theme dark|light|system, --scale S, --lang TAG     over the settings' (the scale times them)
-//   --size WxH           the main window in logical units (1440x900)
+//   --size WxH           the main window in logical units (1440x900); without it a window opens where it
+//                        was closed the last time, maximised if it was
+//   --timing             when it stops, how long its frames took: made, laid out and handed to GL
 //   --headless, --script PATH, --frames N, --shot PATH, --font PATH, --icons PATH    as every
 //                        program on ui/desk takes them (ui/desk/options.ctx)
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree3-dock-NAME.png
@@ -34,14 +36,14 @@ const WRITE_AFTER: u64 = 1000000000
 // The longest a scripted frame waits for git, in nanoseconds.
 const PATIENCE: u64 = 20000000000
 
-struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null }
+struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false }
 
 fn main {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--font PATH] [--icons PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--font PATH] [--icons PATH]" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -102,7 +104,7 @@ fn main {
     zultree3::note_condition{ &app }
     if let path = opts.repo { open_path{ &fs, &app, path } }
     let mut log: [16384]u8
-    let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, .. }
+    let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, timing = opts.timing, times = list::new(u32){ realloc = heap::alloc, heap = &h }, .. }
     let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, &bell, &woken, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         1
@@ -134,6 +136,12 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut o = Options{ host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system }, .. }
     let mut i: usize = 0
     while i < args.len {
+        if args[i] == "--size" { o.sized = true }
+        if args[i] == "--timing" {
+            o.timing = true
+            i = i + 1
+            continue
+        }
         if args[i] == "--theme" and i + 1 < args.len { o.theme = ui::find_theme_choice{ name = args[i + 1] } }
         match ui_desk::read_option{ &io, program = PROGRAM, args, at = i, opts = &o.host } {
             taken{ next } => {
@@ -210,6 +218,9 @@ fn write_store { mut io: Io, mut fs: Fs, mut app: zultree3::App } {
 
 struct Shell {
     app: *mut zultree3::App,
+    place: zultree3::WindowPlace = zultree3::WindowPlace{ .. },     // the main window's, when it is neither maximised nor minimised
+    maximize: bool = false,             // once it is shown
+    placed: bool = false,               // whether its place is kept: not in a headless run
     docks: ?ui_desk::Docks = null,
     folder: []u8,
     lang: l10n::Lang, system_lang: l10n::Lang, forced_lang: ?[]u8,
@@ -222,6 +233,7 @@ struct Shell {
     frozen: bool,
     scripted: bool,
     saved: u64 = 0,
+    timing: bool, began: u64 = 0, times: list::List(u32, heap::Heap),     // --timing's: when the frame began, and what each took, in microseconds
     ticket: u32 = 0, picking: zultree3::WishKind = zultree3::WishKind::none,    // the folder picker that is open
 }
 
@@ -235,6 +247,15 @@ fn run {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = host, least_width = 480.0, least_height = 320.0, log }
     defer ui_desk::close{ desk = &d, &sdl }
     d.provider = ui_fonts::get_provider{ lib = &lib }
+    // Where it was the last time, on the monitors there are now; a size that is asked for goes first.
+    shell.placed = not host.headless
+    if shell.placed and not opts.sized {
+        if let was = zultree3::read_window_place{ store = shell.app.store } {
+            _ = ui_sdl::put_window{ &sdl, host = d.host, window = ui_sdl::MAIN_WINDOW, placement = was.place }
+            shell.place = was
+            shell.maximize = was.maximized
+        }
+    }
     let mut uis: [DOCK_UIS]ui::Ui
     for k in 0..DOCK_UIS {
         uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang = shell.lang, cap = ui::Capacity{ elements = 32768, cmds = 65536, .. } }
@@ -244,9 +265,12 @@ fn run {
     shell.docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang = shell.lang } }
     follow_scale{ &shell, desk = &d }
     let failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = host, program = take_turn{ &shell, &clock, &proc, &threads, &bell, &woken, _ } }
+    follow_place{ &shell, desk = &d, &sdl }
+    if shell.placed and shell.place.known { zultree3::keep_window_place{ store = &shell.app.store, place = shell.place } }
     if let dir = opts.shots {
         if let docks = shell.docks { if not ui_desk::write_dock_shots{ docks, desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], dir } { d.failed = true } }
     }
+    if opts.timing { say_times{ &io, times = list::items{ list = shell.times } } }
     let s = lib.stats
     let refused = s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated + s.bad_size + s.fallbacks_full
     io::print_fmt{ &io, text = @fmt("zultree3: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} refused, {} characters missing\n", d.frames, d.unclean, d.dropped, refused, s.missing) }
@@ -260,8 +284,12 @@ fn take_turn {
     let app = shell.app
     match turn {
         tick => {
+            // The frame before is over: made, laid out and handed to GL.
+            if shell.timing and shell.began != 0 { list::push{ list = &shell.times, item = @saturate(u32, (clock::read_monotonic{ &clock } - shell.began) / 1000) } iferr {} }
+            shell.began = 0
             app.time = ui_desk::get_time{ desk, &sdl }
             app.now = if shell.clock_now > 0 { shell.clock_now } else { @as(u64, @max(clock::read_wall{ &clock }, 0)) / 1000000000 }
+            app.live = shell.clock_now == 0
             take_dropped{ &fs, app = &app.* }
             if shell.scripted { settle_work{ &shell, &threads, &clock, &bell, &woken } }
             let mut changed = work::step{ work = &app.work, &bell, &clock } iferr { false }
@@ -271,10 +299,12 @@ fn take_turn {
                 if ui_desk::follow_docks{ docks = &own, &desk, &sdl, layout = &app.tabs.layout, main = ui } { changed = true }
                 shell.docks = own
             }
+            follow_place{ &shell, &desk, &sdl }
             keep{ &shell, &clock, &desk, &sdl, &io, &fs }
             return ui_desk::Reply{ changed, quit = app.quit }
         }
         frame{ window } => {
+            shell.began = clock::read_monotonic{ &clock }
             follow_settings{ &shell, &desk }
             ui.lang = shell.lang
             let docks = shell.docks ifnull { return ui_desk::Reply{ .. } }
@@ -296,7 +326,7 @@ fn take_turn {
             }
             shell.docks = own
             grant_wish{ &shell, &desk, &sdl, &proc, &ui }
-            zultree3::leave_closed{ app = &app.* }
+            zultree3::drop_views{ &ui, app = &app.* }
             let known = work::step{ work = &app.work, &bell, &clock } iferr { false }
             return ui_desk::Reply{ changed = known or app.changes != before or app.tabs.layout != layout, quit = app.quit }
         }
@@ -317,6 +347,34 @@ fn take_turn {
         drawn => {}
     }
     return ui_desk::Reply{ .. }
+}
+
+fn say_times { mut io: Io, times: []mut u32 } {
+    if times.len == 0 { return }
+    for i in 1..times.len {
+        let own = times[i]
+        let mut at = i
+        while at > 0 and times[at - 1] > own {
+            times[at] = times[at - 1]
+            at = at - 1
+        }
+        times[at] = own
+    }
+    io::print_fmt{ &io, text = @fmt("zultree3: {} frames timed: half under {} us, 95 of 100 under {} us, the slowest {} us\n", times.len, times[times.len / 2], times[times.len * 95 / 100], times[times.len - 1]) }
+}
+
+// Notes where the main window is while that is its own place, and whether it is maximised over it.
+fn follow_place { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl } {
+    if not shell.placed { return }
+    if desk.host.veil != ui_sdl::Veil::none { return }
+    if shell.maximize {
+        shell.maximize = false
+        ui_sdl::maximize_window{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW }
+        return
+    }
+    let state = ui_sdl::get_window_state{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW }
+    if state == ui_sdl::WindowState::maximized { shell.place.maximized = true }
+    if state == ui_sdl::WindowState::normal { shell.place = zultree3::WindowPlace{ known = true, place = ui_sdl::get_window_placement{ &sdl, host = desk.host, window = ui_sdl::MAIN_WINDOW }, maximized = false } }
 }
 
 fn get_choice { theme: store::Theme } -> ui::ThemeChoice {

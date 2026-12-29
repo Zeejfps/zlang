@@ -1,6 +1,5 @@
-// The Changes tab: how many files are in conflict, staged and not, and their paths.
-
-use std::list
+// The Changes tab: how many files are in conflict, staged and not, and their paths. A click
+// on one shows its diff, a double click in a tab of its own.
 
 namespace zultree3 {
     fn show_changes { mut ui: ui::Ui, mut app: App } {
@@ -19,7 +18,10 @@ namespace zultree3 {
         let counts: [3]usize = [s.conflicts.len, s.staged.len, s.unstaged.len]
         let mut total: usize = 0
         for n in counts { if n > 0 { total = total + n + 1 } }
+        let view = find_view{ &app, repo = app.store.active } ifnull { return }
         let lines = begin_lines{ &ui, name = "changes", count = total }
+        let mut picked: ?PickedFile = null
+        let mut opened = false
         for i in lines.first..lines.last {
             let mut at = @as(usize, i)
             let mut part: usize = 0
@@ -27,17 +29,29 @@ namespace zultree3 {
                 if counts[part] > 0 { at = at - counts[part] - 1 }
                 part = part + 1
             }
-            let row = ui::begin_list_row{ &ui, list = lines, index = i, selected = false }
+            // Its place among the files: the headings before it are none.
+            let mut index = at
+            for n in counts[..part] { index = index + n }
+            let file: ?PickedFile = if at > 0 { get_change{ status = s, at = index - 1 } } else { null }
+            let row = ui::begin_list_row{ &ui, list = lines, index = i, selected = file != null and view.on_change and view.change.file == file }
+            if file != null and (row.clicked or row.activated) {
+                picked = file
+                opened = row.activated
+            }
             if at == 0 {
                 let n = @as(i64, counts[part])
                 if part == 0 { ui::write_fmt{ &ui, text = tr::changes_conflicts{ lang, count = n, _ } } } else if part == 1 { ui::write_fmt{ &ui, text = tr::changes_staged{ lang, count = n, _ } } } else { ui::write_fmt{ &ui, text = tr::changes_unstaged{ lang, count = n, _ } } }
                 ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = get_small{ theme = t }, color = if part == 0 { t.warning } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
             } else {
-                let path = if part == 0 { list::items{ list = s.conflicts }[at - 1].path } else if part == 1 { list::items{ list = s.staged }[at - 1].path } else { list::items{ list = s.unstaged }[at - 1].path }
-                ui::add_text{ &ui, text = git::view{ text = s.text, span = path }, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ padding = ui::Insets{ left = 12.0, .. }, .. } }
+                let path = if let f = file { f.path } else { "" }
+                ui::add_text{ &ui, text = path, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ padding = ui::Insets{ left = 12.0, .. }, .. } }
             }
             ui::end{ &ui, scope = row.scope }
         }
         ui::end{ &ui, scope = lines.scope }
+        if let file = picked {
+            pick_change{ &app, view, file }
+            if opened { open_file{ &app, repo = view.repo, file } }
+        }
     }
 }

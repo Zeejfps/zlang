@@ -41,18 +41,22 @@ namespace diffview {
     // What a program lets its user do to a hunk or to the lines picked: `id` is the program's.
     struct DiffAction { id: u32, label: []u8, icon: ?ui::Icon = null, tip: []u8 = "", danger: bool = false }
 
+    // An item of the program's own in the code's menu, under Copy and Select all: `checked` for one that
+    // is on or off, `keys` the shortcut it shows, which the program works.
+    struct DiffMenuItem { id: u32, label: []u8, checked: ?bool = null, icon: ?ui::Icon = null, keys: ui::Shortcut = ui::Shortcut{ .. }, enabled: bool = true }
+
     // `can_open`: the program can give the file's new text when asked (DiffAsk::text), so hidden
     // lines have what opens them. Lines can be picked where there are `line_actions`.
     struct DiffOpts {
         shape: DiffShape = DiffShape{ .. }, can_open: bool = false,
-        hunk_actions: []DiffAction = [], line_actions: []DiffAction = [],
+        hunk_actions: []DiffAction = [], line_actions: []DiffAction = [], menu: []DiffMenuItem = [],
         box: ui::Box = ui::Box{ .. },
     }
 
     // What the user asked this frame. `text`: give the file's new text (set_new_text); the lines
     // asked for are open once it is there. `action`: do action `id` to `pick`, whose patch
-    // make_patch makes.
-    union DiffAsk { none, text, action{ id: u32, pick: DiffPick } }
+    // make_patch makes. `menu`: its own item `id` was picked.
+    union DiffAsk { none, text, action{ id: u32, pick: DiffPick }, menu{ id: u32 } }
 
     // A place across a long line: byte `at` of it is `x` pixels from its start.
     struct LineMark { at: u32, x: f32 }
@@ -374,7 +378,7 @@ namespace diffview {
         let pointed = find_pointed_row{ ui, doc, view_id, body_id }
         paint_rows{ &ui, &doc, columns, lo, hi, font, size }
         take_gutters{ &ui, &doc, columns, view_id, opts }
-        show_code{ &ui, &doc, columns, view_id, lo, hi, shift, font, size }
+        if let id = show_code{ &ui, &doc, columns, view_id, lo, hi, shift, font, size, menu = opts.menu } { ask = DiffAsk::menu{ id } }
         if columns.count == 2 { ui::paint_rect{ &ui, rect = ui::Rect{ x = columns.sides[1].x, y = lo, w = ui::to_pixels{ ui, length = 1.0 }, h = @min(hi, doc.view.total) - lo }, style = ui::RectStyle{ fill = ui::get_rule_color{ theme = t }, .. } } }
 
         // The headers in view, and the actions.
@@ -591,8 +595,9 @@ namespace diffview {
         ui::paint_text{ &ui, font, size, x = right - w, y, text = digits[k..], color }
     }
 
-    // Each side's code, clipped to its room, as a selectable text.
-    fn show_code { mut ui: ui::Ui, mut doc: DiffDoc, columns: Columns, view_id: ui::Id, lo: i32, hi: i32, shift: i32, font: ui::Font, size: i32 } {
+    // Each side's code, clipped to its room, as a selectable text. The answer: the item of `menu` picked.
+    fn show_code { mut ui: ui::Ui, mut doc: DiffDoc, columns: Columns, view_id: ui::Id, lo: i32, hi: i32, shift: i32, font: ui::Font, size: i32, menu: []DiffMenuItem } -> ?u32 {
+        let mut picked_item: ?u32 = null
         let mut menus: [2]ui::Selecting = [ui::Selecting{ .. }, ui::Selecting{ .. }]
         let names: [2][]u8 = ["old code", "new code"]
         let mut copy: ?usize = null
@@ -625,8 +630,49 @@ namespace diffview {
                 }
             }
         }
-        for side in 0..columns.count { if ui::add_selection_menu{ &ui, select = &doc.view.select[side], rows = null, selecting = menus[side], target = view_id } { copy = side } }
+        for side in 0..columns.count { 
+            let done = show_code_menu{ &ui, select = &doc.view.select[side], selecting = menus[side], target = view_id, items = menu }
+            if done.copy { copy = side }
+            if done.item != null { picked_item = done.item }
+        }
         if let side = copy { ui::copy_selection{ &ui, select = &doc.view.select[side], rows = null, text_of = get_side_text{ text = list::items{ list = doc.view.plain[side] }, _ } } }
+        return picked_item
+    }
+
+    struct CodeMenu { copy: bool = false, item: ?u32 = null }
+
+    // ui::add_selection_menu with the program's items under its two.
+    fn show_code_menu { mut ui: ui::Ui, mut select: ui::TextSelection, selecting: ui::Selecting, target: ui::Id, items: []DiffMenuItem } -> CodeMenu {
+        let lang = ui.lang
+        let mut out = CodeMenu{ .. }
+        ui::write_fmt{ &ui, text = @fmt("code {:x}", @as(u64, selecting.id)) }
+        let id = ui::take_text{ &ui }
+        if selecting.menu { ui::open_popup{ &ui, id } }
+        let menu = ui::begin_context_menu{ &ui, id, target, opts = ui::Opts{ .. } }
+        if menu.open {
+            if ui::add_menu_item{ &ui, label = ui::tr::select_copy{ lang }, opts = ui::Opts{ icon = ui::lucide::copy, enabled = ui::has_selection{ select }, .. } } {
+                out.copy = true
+                ui::set_focus{ &ui, id = selecting.focus }
+            }
+            if ui::add_menu_item{ &ui, label = ui::tr::select_all{ lang }, opts = ui::Opts{ icon = ui::lucide::text_select, .. } } {
+                ui::select_all{ &select, rows = null }
+                ui::set_focus{ &ui, id = selecting.focus }
+            }
+            if items.len > 0 { ui::add_menu_separator{ &ui } }
+            for item in items {
+                let opts = ui::Opts{ icon = item.icon, shortcut = item.keys, enabled = item.enabled, .. }
+                let mut hit = false
+                if let on = item.checked {
+                    let mut value = on
+                    hit = ui::add_menu_check{ &ui, label = item.label, value = &value, opts }
+                } else {
+                    hit = ui::add_menu_item{ &ui, label = item.label, opts }
+                }
+                if hit { out.item = item.id }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+        return out
     }
 
     fn get_side_text { text: []u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 { return if key == 0 and part == 0 { text } else { null } }

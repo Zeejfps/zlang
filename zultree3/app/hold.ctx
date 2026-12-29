@@ -1,0 +1,56 @@
+// What a view shows while what it wants instead is still being read: the answer it had. A Hold is a
+// view's two seats at Work, one with the answer that is shown and one for the ask that follows it,
+// which change places when that is answered. So a commit gives way to the next in one frame.
+//
+//   make_seat     a seat's number, of a tab and what it asks for
+//   look_up       the answer, or the one before while that is short of QUIET
+
+use std::list
+
+namespace zultree3 {
+    // The seats of a tab: each two for a Hold, or one.
+    const SEATS: u64 = 16
+    const SEAT_COMMIT: u64 = 0
+    const SEAT_DIFF: u64 = 4
+    const SEAT_SIDES: u64 = 6
+    const SEAT_MODULE: u64 = 7
+
+    fn make_seat { tab: u64, which: u64 } -> u64 { return tab * SEATS + which }
+
+    struct Hold { seat: u64, turn: u64 = 0 }
+
+    // `asked` is what `seen` answers: the ask itself while `fresh`, else the one before.
+    struct Looked { seen: work::Seen(work::Answer), asked: ?*mut work::Asked, fresh: bool }
+
+    fn find_asked { work: work::Work, seat: u64 } -> ?*mut work::Asked from work {
+        for s in list::items{ list = work.seats } { if s.seat == seat { return s.asked } }
+        return null
+    }
+
+    // `slow`: it has been waited for too long to go on showing the one before.
+    fn look_up { mut work: work::Work, mut hold: Hold, repo: u64, ask: work::Ask, slow: bool } -> Looked from work {
+        let front = hold.seat + hold.turn
+        let back = hold.seat + 1 - hold.turn
+        if let a = find_asked{ work, seat = front } {
+            if a.repo == repo and a.ask == ask {
+                work::leave{ &work, seat = back }
+                return Looked{ seen = work::see{ part = &a.part }, asked = a, fresh = true }
+            }
+        }
+        let seen = work::ask{ &work, seat = back, repo, ask }
+        if seen is never and not slow {
+            if let a = find_asked{ work, seat = front } {
+                if a.repo == repo and a.part.head.has { return Looked{ seen = work::see{ part = &a.part }, asked = a, fresh = false } }
+            }
+        }
+        if not (seen is never) {
+            work::leave{ &work, seat = front }
+            hold.turn = 1 - hold.turn
+        }
+        return Looked{ seen, asked = find_asked{ work, seat = back }, fresh = true }
+    }
+
+    fn get_version { seen: work::Seen(work::Answer) } -> u64 {
+        return match seen { never => 0, ready{ version } => version, failed{ version } => version }
+    }
+}

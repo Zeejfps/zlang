@@ -190,6 +190,7 @@ fn show_sample { mut ui: ui::Ui, mut s: Sample } -> bool {
         let ask = diffview::show_diff{ &ui, id = "diff", doc = &s.doc, opts = diffview::DiffOpts{ shape = s.shape, can_open = s.text.len > 0, hunk_actions = actions[..], line_actions = actions[..], .. } }
         match ask {
             none => {}
+            menu => {}
             text => {
                 if not (diffview::set_new_text{ doc = &s.doc, text = s.text } iferr { false }) { say{ &s, text = "The text is not the diff's." } }
                 changed = true

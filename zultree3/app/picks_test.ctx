@@ -1,0 +1,64 @@
+// What is picked, and Back and Forward.
+
+use std::{Fs, Mem, Test, heap}
+
+namespace zultree3_tests {
+    #test
+    fn a_file_pick_has_its_own_texts { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let mut pick = zultree3::make_file_pick{ heap = &h }
+        let mut name: [5]u8 = "a.txt"
+        zultree3::set_file{ &pick, file = zultree3::PickedFile{ source = git::Source::staged, path = name[..], from = "b.txt" } }
+        name[0] = 'x'
+        @expect(&t, pick.file == zultree3::PickedFile{ source = git::Source::staged, path = "a.txt", from = "b.txt" })
+        // Of its own texts, and to nothing.
+        let own = pick.file
+        zultree3::set_file{ &pick, file = own }
+        @expect(&t, pick.file == own)
+        zultree3::set_file{ &pick, file = null }
+        @expect(&t, pick.file == null)
+        zultree3::free_file_pick{ &pick }
+    }
+
+    fn is_open { closed: u64, tab: u64 } -> bool { return tab != closed }
+
+    #test
+    fn back_and_forward_go_through_the_tabs { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let mut trail = zultree3::make_trail{ heap = &h }
+        @expect(&t, not zultree3::can_step{ trail, by = -1 } and not zultree3::can_step{ trail, by = 1 })
+        for tab in [3, 3, 4, 256, 3] { zultree3::follow_trail{ &trail, tab } }
+        @expect(&t, zultree3::step_trail{ &trail, by = -1, is_there = is_open{ closed = 0, _ } } == 256)
+        @expect(&t, zultree3::step_trail{ &trail, by = -1, is_there = is_open{ closed = 0, _ } } == 4)
+        @expect(&t, zultree3::step_trail{ &trail, by = 1, is_there = is_open{ closed = 0, _ } } == 256)
+        // Being where one was led is no step of its own.
+        zultree3::follow_trail{ &trail, tab = 256 }
+        @expect(&t, zultree3::can_step{ trail, by = 1 })
+        // Another way from here forgets the way forward.
+        zultree3::follow_trail{ &trail, tab = 300 }
+        @expect(&t, not zultree3::can_step{ trail, by = 1 })
+        // A tab that was closed is passed over.
+        @expect(&t, zultree3::step_trail{ &trail, by = -1, is_there = is_open{ closed = 256, _ } } == 4)
+        @expect(&t, zultree3::step_trail{ &trail, by = -1, is_there = is_open{ closed = 0, _ } } == 3)
+        @expect(&t, zultree3::step_trail{ &trail, by = -1, is_there = is_open{ closed = 0, _ } } == null)
+        for i in 0..500 { zultree3::follow_trail{ &trail, tab = 1000 + @as(u64, i) } }
+        @expect(&t, trail.back.len == zultree3::TRAIL_MOST)
+        zultree3::free_trail{ &trail }
+    }
+
+    #test
+    fn sizes_are_read_as_kept { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder" }
+        let mut got: [3]f32 = [1.0, 2.0, 3.0]
+        @expect(&t, not zultree3::read_numbers{ store, key = "x", into = got[..] })
+        zultree3::keep_numbers{ &store, key = "x", numbers = [0.0, 112.5, -7.25] }
+        @expect(&t, zultree3::read_numbers{ store, key = "x", into = got[..] })
+        @expect(&t, got == [0.0, 112.5, -7.25])
+        for wrong in ["", "1 2", "1 2 3 4", "1 x 3", "1  2", "nan 1 1"] { @expect(&t, not zultree3::part_numbers{ text = wrong, into = got[..] }) }
+        let mut place = zultree3::WindowPlace{ known = true, place = ui::Placement{ x = -20.0, y = 40.0, width = 900.0, height = 700.0, .. }, maximized = true }
+        ui_sdl::set_placement_monitor{ placement = &place.place, name = "DISPLAY 2" }
+        zultree3::keep_window_place{ &store, place }
+        @expect(&t, zultree3::read_window_place{ store } == place)
+    }
+}

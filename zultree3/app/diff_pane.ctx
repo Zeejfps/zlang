@@ -1,0 +1,311 @@
+// A file's diff as the Diff tab and the opened tabs show it: a head with the file and what is done to
+// the view, over the diff itself, or, for what has no lines to show, a quiet view of what it is
+// (diff_other.ctx). A markdown file can be shown as what it says.
+//
+//   DiffPane          what such a view keeps
+//   show_diff_pane    draws it, and says when the file is to be opened in a tab of its own
+//
+// How diffs are shown is the store's settings, one for all of them. The whole file is a button in the
+// head; the rest is in the code's menu, and each has its keys (commands.ctx).
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // A diff longer than this, in bytes, is shown only when it is asked for.
+    const DIFF_MOST: usize = 2000000
+    const DIFF_LIMIT: usize = 0x4000000
+    // The most of a file that is read whole, for the lines a diff leaves out and for pictures.
+    const FILE_MOST: usize = 0x2000000
+
+    // `of` says which file `doc` is of, and `made` which answer it was made from. `insist`: the file
+    // whose very large diff is shown all the same.
+    struct DiffPane {
+        hold: Hold, tab: u64,
+        doc: ?*mut diffview::DiffDoc = null, of: u64 = 0, made: u64 = 0, insist: u64 = 0, waited: f64 = 0.0,
+        old: ShownPicture = ShownPicture{ .. }, new: ShownPicture = ShownPicture{ .. }, pictures_of: u64 = 0,
+        preview: bool = false, page: ?*mut ui_md::Doc = null, page_of: u64 = 0, page_version: u32 = 0,
+    }
+
+    fn make_diff_pane { heap: *mut heap::Heap, tab: u64 } -> DiffPane {
+        _ = heap
+        return DiffPane{ hold = Hold{ seat = make_seat{ tab, which = SEAT_DIFF }, .. }, tab, .. }
+    }
+
+    fn free_diff_pane { mut ui: ui::Ui, heap: *mut heap::Heap, pane: *mut DiffPane } {
+        drop_doc{ heap, pane }
+        if let page = pane.page {
+            ui_md::free_doc{ doc = page }
+            std::alloc::free(ui_md::Doc, heap::Heap){ realloc = heap::alloc, heap, p = page }
+            pane.page = null
+        }
+        free_shown_picture{ &ui, heap, shown = &pane.old }
+        free_shown_picture{ &ui, heap, shown = &pane.new }
+    }
+
+    fn drop_doc { heap: *mut heap::Heap, pane: *mut DiffPane } {
+        let doc = pane.doc ifnull { return }
+        diffview::free_diff_doc{ doc }
+        std::alloc::free(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap, p = doc }
+        pane.doc = null
+    }
+
+    fn hash_file { repo: u64, file: PickedFile } -> u64 {
+        // What a hash can't be made of at once, one after another.
+        return @hash(file.path) ^ (@hash(file.from) *% 31) ^ (@hash(file.source) *% 1099511628211) ^ (repo *% 11400714819323198485)
+    }
+
+    // `own`: it is all of a tab. Whether the button that opens one was pressed.
+    fn show_diff_pane { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, file: ?PickedFile, own: bool } -> bool {
+        let lang = ui.lang
+        let f = file ifnull {
+            pane.waited = 0.0
+            show_note{ &ui, icon = ui::lucide::file_diff, title = tr::diff_none{ lang }, hint = "" }
+            return false
+        }
+        let want = hash_file{ repo, file = f }
+        let slow = is_overdue_since{ app, since = pane.waited }
+        let ask = work::Ask::diff{ source = f.source, path = f.path, from = f.from, options = get_diff_options{ settings = app.store.settings, insist = pane.insist == want } }
+        let looked = look_up{ work = &app.work, hold = &pane.hold, repo, ask, slow }
+        _ = is_overdue{ &ui, app, since = &pane.waited, waiting = looked.seen is never or not looked.fresh }
+        // What is shown may still be the file before.
+        let asked = looked.asked ifnull { return false }
+        let diff{ source, path, from } = asked.ask else { return false }
+        let shown = PickedFile{ source, path, from }
+        let of = hash_file{ repo, file = shown }
+
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        let answer = see_data(work::Answer){ seen = looked.seen }
+        let mut diff: ?git::Diff = null
+        if let a = answer { if a.* is diff{ diff = found } { diff = found } }
+        let kind = if let d = diff { find_diff_kind{ diff = d, path } } else { DiffKind::lines }
+        if kind == DiffKind::lines { if let d = diff { follow_doc{ &app, pane, shown, of, diff = d, version = get_version{ seen = looked.seen } } } }
+        let paged = can_preview{ path }
+        let open = show_diff_head{ &ui, &app, pane, shown, lfs = if let d = diff { d.old_lfs != null or d.new_lfs != null } else { false }, paged, own }
+        if let d = diff {
+            show_diff_facts{ &ui, shown, diff = d }
+            if paged and pane.preview { show_page{ &ui, &app, pane, repo, shown } } else if kind == DiffKind::lines { show_lines{ &ui, &app, pane, repo, shown } } else { show_other{ &ui, &app, pane, repo, shown, diff = d, kind, of } }
+        } else if looked.seen is failed{ why } {
+            show_note{ &ui, icon = ui::lucide::circle_alert, title = tr::diff_failed{ lang }, hint = git::get_first_line{ text = list::items{ list = why.words } } }
+        } else {
+            show_wait{ &ui, slow = is_slow{ &ui, name = "diff wait", waiting = true } }
+        }
+        ui::end{ &ui, scope = panel }
+        return open
+    }
+
+    fn get_diff_options { settings: store::Settings, insist: bool } -> git::DiffOptions {
+        let spaces = match settings.diff.blanks { exact => git::Spaces::exact, amount => git::Spaces::amount, all => git::Spaces::all }
+        return git::DiffOptions{ context = settings.diff.context, spaces, most = if insist { DIFF_LIMIT } else { DIFF_MOST } }
+    }
+
+    // ---- the lines
+
+    // The view's own copy of the diff, made anew when it is another. Of the same file it keeps its
+    // place; another file begins at its top.
+    fn follow_doc { mut app: App, pane: *mut DiffPane, shown: PickedFile, of: u64, diff: git::Diff, version: u64 } {
+        if pane.doc != null and pane.of == of and pane.made == version { return }
+        let heap = app.heap
+        if pane.of != of { drop_doc{ heap, pane } }
+        let fresh = pane.doc == null
+        let doc = pane.doc ifnull {
+            std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap, value = diffview::make_diff_doc{ heap, path = shown.path, old_path = shown.from ifnull "" } } iferr { return }
+        }
+        pane.doc = doc
+        pane.of = of
+        pane.made = version
+        fill_doc{ doc, diff } iferr err{ error } { note_trouble{ &app, error } }
+        if fresh { doc.view.go_to = 0 }
+    }
+
+    fn fill_doc { doc: *mut diffview::DiffDoc, diff: git::Diff } -> ! {
+        let heap = doc.heap
+        let mut lines = list::new(diffview::InputLine){ realloc = heap::alloc, heap }
+        defer list::free{ list = &lines }
+        for l in list::items{ list = diff.lines } {
+            let kind = match l.kind { context => diffview::LineKind::context, added => diffview::LineKind::added, removed => diffview::LineKind::removed }
+            try list::push{ list = &lines, item = diffview::InputLine{ kind, text = git::view{ text = diff.text, span = l.text }, no_newline = l.no_newline } }
+        }
+        let mut hunks = list::new(diffview::InputHunk){ realloc = heap::alloc, heap }
+        defer list::free{ list = &hunks }
+        for h in list::items{ list = diff.hunks } {
+            try list::push{ list = &hunks, item = diffview::InputHunk{ old_start = h.old_start, old_count = h.old_count, new_start = h.new_start, new_count = h.new_count, heading = git::view{ text = diff.text, span = h.title }, lines = list::items{ list = lines }[h.first..h.first + h.count] } }
+        }
+        let mut facts = diffview::FileFacts{ .. }
+        if let f = diff.file {
+            facts.change = match f.change { added | untracked | copied => diffview::FileChange::created, deleted => diffview::FileChange::deleted, else => diffview::FileChange::modified }
+            facts.old_mode = f.old_mode
+            facts.new_mode = f.new_mode
+        }
+        try diffview::set_diff_hunks{ doc, facts, hunks = list::items{ list = hunks } }
+    }
+
+    fn show_lines { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile } {
+        let doc = pane.doc ifnull { return }
+        let s = app.store.settings.diff
+        let mut items: [5]diffview::DiffMenuItem
+        // Buttons on a hunk and on the lines picked go in the two lists of actions; without any, a
+        // press on the numbers picks nothing.
+        let opts = diffview::DiffOpts{ shape = diffview::DiffShape{ split = s.split, wrap = s.wrap, whole = s.whole_file }, can_open = true, hunk_actions = [], line_actions = [], menu = make_diff_menu{ &ui, app, into = items[..] }, .. }
+        if diffview::show_diff{ &ui, id = "diff", doc, opts } is menu{ id } {
+            if id == FIND_ITEM { diffview::open_find{ doc } } else { run_command{ &app, command = DIFF_COMMANDS[id], repo = 0 } }
+            ui::set_animating{ &ui }
+        }
+        // The file's own text, wanted for the lines the diff leaves out.
+        let seat = make_seat{ tab = pane.tab, which = SEAT_SIDES }
+        if not doc.asked_text or doc.has_text { return }
+        let seen = work::ask{ work = &app.work, seat, repo, ask = work::Ask::sides{ source = shown.source, path = shown.path, from = shown.from, most = FILE_MOST } }
+        let answer = see_data(work::Answer){ seen } ifnull { return }
+        let sides{ sides } = answer.* else { return }
+        let bytes{ span } = sides.new.found else { return }
+        // A text that isn't the diff's, as when the file has just changed, is left: the diff is read
+        // again then, and asks once more.
+        if diffview::set_new_text{ doc, text = git::view{ text = sides.text, span } } iferr { false } { note_change{ &app } }
+        work::leave{ work = &app.work, seat }
+    }
+
+    // The menu's items under Copy and Select all: how diffs are shown, and the find bar. An item's id is
+    // its place in DIFF_COMMANDS.
+    const DIFF_COMMANDS: [4]Command = [Command::diff_split, Command::diff_wrap, Command::diff_blanks, Command::diff_whole]
+    const FIND_ITEM: u32 = 4
+
+    fn make_diff_menu { mut ui: ui::Ui, app: App, into: []mut diffview::DiffMenuItem } -> []diffview::DiffMenuItem from into {
+        for command at i in DIFF_COMMANDS { into[i] = diffview::DiffMenuItem{ id = @as(u32, i), label = get_words{ &ui, command }, checked = is_diff_on{ app, command }, keys = get_keys{ app, command }, .. } }
+        into[4] = diffview::DiffMenuItem{ id = FIND_ITEM, label = tr::diff_find{ lang = ui.lang }, icon = ui::lucide::search, keys = ui::Shortcut{ key = ui::Key::f, mods = CTRL }, .. }
+        return into[..5]
+    }
+
+    fn is_diff_on { app: App, command: Command } -> bool {
+        let d = app.store.settings.diff
+        return match command { diff_split => d.split, diff_wrap => d.wrap, diff_blanks => d.blanks != store::Blanks::exact, diff_whole => d.whole_file, else => false }
+    }
+
+    fn toggle_diff { mut app: App, command: Command } {
+        let mut s = app.store.settings
+        match command {
+            diff_split => { s.diff.split = not s.diff.split }
+            diff_wrap => { s.diff.wrap = not s.diff.wrap }
+            diff_blanks => { s.diff.blanks = if s.diff.blanks == store::Blanks::exact { store::Blanks::all } else { store::Blanks::exact } }
+            diff_whole => { s.diff.whole_file = not s.diff.whole_file }
+            else => {}
+        }
+        store::set_settings{ store = &app.store, settings = s } iferr {}
+        note_change{ &app }
+    }
+
+    // ---- a markdown file as what it says
+
+    fn can_preview { path: []u8 } -> bool {
+        let dot = git::find_last_byte{ text = path, byte = '.' } ifnull { return false }
+        return store::is_same_word{ a = path[dot + 1..], b = "md" } or store::is_same_word{ a = path[dot + 1..], b = "markdown" }
+    }
+
+    fn show_page { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile } {
+        let lang = ui.lang
+        let heap = app.heap
+        let seen = work::ask{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_SIDES }, repo, ask = work::Ask::sides{ source = shown.source, path = shown.path, from = shown.from, most = FILE_MOST } }
+        let answer = see_data(work::Answer){ seen } ifnull {
+            show_wait{ &ui, slow = is_slow{ &ui, name = "page wait", waiting = true } }
+            return
+        }
+        let sides{ sides } = answer.* else { return }
+        // Of a file that is gone, as it was.
+        let span = if sides.new.found is bytes{ span = after } { after } else if sides.old.found is bytes{ span = before } { before } else {
+            show_note{ &ui, icon = ui::lucide::file_text, title = tr::diff_nothing{ lang }, hint = "" }
+            return
+        }
+        let page = pane.page ifnull { std::alloc::new(ui_md::Doc, heap::Heap){ realloc = heap::alloc, heap, value = ui_md::make_doc{ heap } } iferr { return } }
+        if pane.page == null { ui_md::set_colors{ doc = page, colors = ui_code::color_code_line } }
+        pane.page = page
+        let version = get_version{ seen }
+        if pane.page_of != version {
+            pane.page_of = version
+            pane.page_version = pane.page_version +% 1
+            let id = ui::make_id{ ui, name = "page" }
+            ui::set_scroll{ &ui, id, x = 0, y = 0 }
+        }
+        let box = ui::begin_scroll{ &ui, id = "page", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 14.0 }, .. }, .. } }
+        let done = ui_md::add_markdown{ &ui, id = "markdown", text = git::skip_mark{ bytes = git::view{ text = sides.text, span } }, version = pane.page_version, doc = page, box = ui::Box{ width = ui::GROW, .. } }
+        if let link = done.link { if git::starts_with{ text = link, prefix = "https://" } or git::starts_with{ text = link, prefix = "http://" } { wish_address{ &app, url = link } } }
+        ui::end{ &ui, scope = box }
+    }
+
+    // ---- the head
+
+    // The file's path, and the buttons at the right.
+    fn show_diff_head { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, shown: PickedFile, lfs: bool, paged: bool, own: bool } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = t.control_height + 2.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center,
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, ..
+        } }
+        add_file_path{ &ui, path = shown.path }
+        if lfs {
+            let badge = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = 16.0 }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, align_y = ui::Align::center, fill = ui::get_info_surface{ theme = t }, radius = ui::round{ radius = 8.0 }, .. } }
+            ui::add_text{ &ui, text = tr::diff_lfs{ lang }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.info, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = badge }
+        }
+        if paged { if add_flat_toggle{ &ui, name = "preview", icon = ui::lucide::book_open, tip = tr::diff_preview{ lang }, on = pane.preview } { pane.preview = not pane.preview } }
+        let words = get_words{ &ui, command = Command::diff_whole }
+        let tip = write_tip{ &ui, words, keys = get_keys{ app, command = Command::diff_whole } }
+        if add_flat_toggle{ &ui, name = "whole", icon = ui::lucide::file_text, tip, on = app.store.settings.diff.whole_file } { toggle_diff{ &app, command = Command::diff_whole } }
+        let mut open = false
+        if not own { open = add_flat_button{ &ui, name = "open in tab", icon = ui::lucide::external_link, tip = tr::diff_open_tab{ lang }, enabled = true } }
+        ui::end{ &ui, scope = head }
+        return open
+    }
+
+    // A path that is cut loses its folders first: its end says which file it is.
+    fn add_file_path { mut ui: ui::Ui, path: []u8 } {
+        let t = ui.theme
+        let cut = diffview::find_name_start{ path }
+        let id = ui::make_id{ ui, name = "diff file" }
+        let row = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, align_y = ui::Align::center, clip = true, .. } }
+        let need = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = path }
+        let room = if let r = ui::get_rect{ ui, id } { r.w } else { need }
+        if cut > 0 and need > room {
+            // The dots come before the slash.
+            ui::add_text{ &ui, text = path[..cut - 1], style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = path[cut - 1..], style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_tooltip{ &ui, anchor = id, text = path }
+        } else {
+            ui::add_text{ &ui, text = path, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            if need > room { ui::add_tooltip{ &ui, anchor = id, text = path } }
+        }
+        ui::end{ &ui, scope = row }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "diff file", value = 0.0, flags = 0, text = path }
+    }
+
+    // What the file's lines don't say: that its name or its mode changed. A line of its own, there only
+    // when there is something to say.
+    fn show_diff_facts { mut ui: ui::Ui, shown: PickedFile, diff: git::Diff } {
+        let t = ui.theme
+        let lang = ui.lang
+        let f = diff.file ifnull { return }
+        let mode = f.old_mode != f.new_mode and f.old_mode != 0 and f.new_mode != 0
+        if shown.from == null and not mode { return }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height - 4.0 }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 14.0, align_y = ui::Align::center, fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        let style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }
+        if let from = shown.from {
+            ui::write_fmt{ &ui, text = tr::diff_renamed{ lang, old = from, new = shown.path, _ } }
+            let words = ui::take_text{ &ui }
+            add_cut_text{ &ui, name = "renamed", text = words, style, box = ui::Box{ .. } }
+        }
+        if mode {
+            let mut a: [8]u8
+            let mut b: [8]u8
+            ui::write_fmt{ &ui, text = tr::diff_mode{ lang, old = write_mode{ mode = f.old_mode, into = a[..] }, new = write_mode{ mode = f.new_mode, into = b[..] }, _ } }
+            let words = ui::take_text{ &ui }
+            add_cut_text{ &ui, name = "mode", text = words, style, box = ui::Box{ .. } }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // As git writes it: `100755`.
+    fn write_mode { mode: u32, into: []mut u8 } -> []u8 from into {
+        let mut room = std::fixed::new{ buf = into }
+        let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &room }
+        std::utf8::push_fmt{ &b, text = @fmt("{:06o}", mode) } iferr { return into[..0] }
+        return into[..std::utf8::view{ b }.bytes.len]
+    }
+}

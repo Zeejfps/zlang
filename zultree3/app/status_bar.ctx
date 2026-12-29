@@ -1,49 +1,30 @@
-// The status bar, of the active repo: its name, its branch with what it is ahead and behind, the
-// operation in progress; on the right what runs now, the last failure, whether changes are seen,
-// and who commits.
-
-use std::list
+// The status bar: the settings, then of the active repo its name, its branch with what it is ahead and
+// behind, and who commits; on the right what git is doing now, with a way to stop it.
 
 namespace zultree3 {
     fn get_bar_height { theme: ui::Theme } -> f32 { return theme.font_size + 11.0 }
 
     fn show_status_bar { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
-        let lang = ui.lang
         let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
-            width = ui::GROW, height = ui::fix{ size = get_bar_height{ theme = t } }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 14.0, align_y = ui::Align::center,
+            width = ui::GROW, height = ui::fix{ size = get_bar_height{ theme = t } }, padding = ui::Insets{ left = 5.0, right = 10.0, .. }, gap = 14.0, align_y = ui::Align::center,
             fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
         } }
+        let words = get_words{ &ui, command = Command::settings }
+        let tip = write_tip{ &ui, words, keys = get_keys{ app, command = Command::settings } }
+        if add_part_button{ &ui, name = "status settings", icon = ui::lucide::settings, text = "", tip, color = t.text_muted } { run_command{ &app, command = Command::settings, repo = 0 } }
         if let f = get_facts{ app, repo = 0 } {
-            add_part{ &ui, name = "status repo", icon = ui::lucide::folder_git_2, text = f.repo.name, tip = f.repo.path, color = t.text_muted }
+            add_part{ &ui, name = "status repo", icon = ui::lucide::folder_git_2, text = f.repo.name, tip = "", color = t.text_muted }
             if f.known {
-                let words = get_head_words{ &ui, facts = f }
-                if f.detached {
-                    add_part{ &ui, name = "status branch", icon = ui::lucide::git_commit_horizontal, text = words, tip = tr::status_detached_tip{ lang }, color = t.warning }
-                } else {
-                    add_part{ &ui, name = "status branch", icon = ui::lucide::git_branch, text = words, tip = if f.unborn { tr::status_unborn_tip{ lang } } else { "" }, color = t.text_muted }
-                }
-                if f.behind > 0 { add_count{ &ui, icon = ui::lucide::arrow_down, count = f.behind, color = t.text_muted } }
-                if f.ahead > 0 { add_count{ &ui, icon = ui::lucide::arrow_up, count = f.ahead, color = t.text_muted } }
-            }
-            if let going = see_data(work::Ongoing){ seen = work::get_operation{ work = app.work, repo = f.repo.id } } { add_operation{ &ui, going } }
-        }
-        ui::add_spacer{ &ui }
-        show_running{ &ui, &app }
-        if let at = find_last_failure{ app } {
-            let n = list::items{ list = app.notices.all }[at]
-            if add_part_button{ &ui, name = "status failure", icon = ui::lucide::circle_alert, text = list::items{ list = n.title }, tip = list::items{ list = n.line }, color = t.danger } {
-                open_details{ &app, title = list::items{ list = n.title }, words = if n.words.len > 0 { list::items{ list = n.words } } else { list::items{ list = n.line } } }
-            }
-        }
-        if let f = get_facts{ app, repo = 0 } {
-            if f.watching is not_watching{ why } { add_part{ &ui, name = "status watching", icon = ui::lucide::eye_off, text = tr::status_not_watching{ lang }, tip = if why == work::NoWatch::out_of_watches { tr::status_out_of_watches{ lang } } else { tr::status_not_watching_tip{ lang } }, color = t.warning } }
-            if f.fetch is failed{ why } {
-                let words = git::trim{ text = list::items{ list = why.words } }
-                if add_part_button{ &ui, name = "status fetch", icon = ui::lucide::cloud_off, text = "", tip = tr::status_fetch_failed{ lang }, color = t.warning } { open_details{ &app, title = tr::status_fetch_failed{ lang }, words } }
+                let head = get_head_words{ &ui, facts = f }
+                add_part{ &ui, name = "status branch", icon = ui::lucide::git_branch, text = head, tip = "", color = t.text_muted }
+                if f.ahead > 0 { add_count{ &ui, icon = ui::lucide::chevron_up, count = f.ahead, color = t.text_muted } }
+                if f.behind > 0 { add_count{ &ui, icon = ui::lucide::chevron_down, count = f.behind, color = t.text_muted } }
             }
         }
         show_identity{ &ui, app }
+        ui::add_spacer{ &ui }
+        show_running{ &ui, &app }
         ui::end{ &ui, scope = bar }
     }
 
@@ -71,31 +52,6 @@ namespace zultree3 {
         ui::describe_text{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0, text }
         if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
         return it.clicked or (it.focused and ui::take_activation{ &ui, it })
-    }
-
-    fn add_operation { mut ui: ui::Ui, going: *work::Ongoing } {
-        let lang = ui.lang
-        let o = going.operation
-        let mut words = match o.doing {
-            nothing => if o.conflicts > 0 { tr::operation_conflicts{ lang } } else { return },
-            merge => tr::operation_merge{ lang },
-            rebase{ step, total } => write_step{ &ui, words = tr::operation_rebase{ lang }, step, total },
-            am{ step, total } => write_step{ &ui, words = tr::operation_am{ lang }, step, total },
-            cherry_pick => tr::operation_cherry_pick{ lang },
-            revert => tr::operation_revert{ lang },
-            bisect => tr::operation_bisect{ lang },
-        }
-        if o.conflicts > 0 {
-            ui::write_fmt{ &ui, text = @fmt("{}, {}", words, tr::operation_left{ lang, count = @as(i64, o.conflicts), _ }) }
-            words = ui::take_text{ &ui }
-        }
-        add_part{ &ui, name = "status operation", icon = ui::lucide::git_merge, text = words, tip = "", color = ui.theme.warning }
-    }
-
-    fn write_step { mut ui: ui::Ui, words: []u8, step: u32, total: u32 } -> []u8 from ui and words {
-        if total == 0 { return words }
-        ui::write_fmt{ &ui, text = @fmt("{} {}/{}", words, step, total) }
-        return ui::take_text{ &ui }
     }
 
     // What runs that the user asked for: the active repo's, or another's, whose name is then said.
@@ -141,27 +97,25 @@ namespace zultree3 {
         return match action { fetch => tr::doing_fetch{ lang }, pull => tr::doing_pull{ lang }, push => tr::doing_push{ lang }, clone => tr::doing_clone{ lang }, else => tr::doing_other{ lang } }
     }
 
-    // The profile's name where one is in use, or else the name git commits as.
+    // The profile's name where one is in use, or else who git commits as.
     fn show_identity { mut ui: ui::Ui, app: App } {
         let lang = ui.lang
+        let t = ui.theme
         let repo = app.store.active
         if repo == 0 { return }
         if let p = work::get_profile{ work = app.work, repo } {
-            ui::write_fmt{ &ui, text = @fmt("{} <{}>", p.author, p.email) }
-            let tip = ui::take_text{ &ui }
-            add_part{ &ui, name = "status identity", icon = ui::lucide::circle_user, text = p.name, tip, color = ui.theme.text_muted }
+            add_part{ &ui, name = "status identity", icon = ui::lucide::pencil_line, text = p.name, tip = "", color = t.text_muted }
             return
         }
         let id = see_data(work::Identity){ seen = work::get_identity{ work = app.work, repo } } ifnull { return }
-        let name = id.git.name ifnull {
-            add_part{ &ui, name = "status identity", icon = ui::lucide::triangle_alert, text = tr::status_no_identity{ lang }, tip = tr::status_no_identity_tip{ lang }, color = ui.theme.warning }
+        let name: []u8 = if let n = id.git.name { git::view{ text = id.git.text, span = n.value } } else { "" }
+        let email: []u8 = if let e = id.git.email { git::view{ text = id.git.text, span = e.value } } else { "" }
+        if name.len == 0 and email.len == 0 {
+            add_part{ &ui, name = "status identity", icon = ui::lucide::triangle_alert, text = tr::status_no_identity{ lang }, tip = "", color = t.text_muted }
             return
         }
-        let mut tip: []u8 = ""
-        if let email = id.git.email {
-            ui::write_fmt{ &ui, text = @fmt("{} <{}>", git::view{ text = id.git.text, span = name.value }, git::view{ text = id.git.text, span = email.value }) }
-            tip = ui::take_text{ &ui }
-        }
-        add_part{ &ui, name = "status identity", icon = ui::lucide::circle_user, text = git::view{ text = id.git.text, span = name.value }, tip, color = ui.theme.text_muted }
+        if email.len == 0 { ui::write_fmt{ &ui, text = @fmt("{}", name) } } else if name.len == 0 { ui::write_fmt{ &ui, text = @fmt("{}", email) } } else { ui::write_fmt{ &ui, text = @fmt("{} <{}>", name, email) } }
+        let who = ui::take_text{ &ui }
+        add_part{ &ui, name = "status identity", icon = ui::lucide::pencil_line, text = who, tip = "", color = t.text_muted }
     }
 }

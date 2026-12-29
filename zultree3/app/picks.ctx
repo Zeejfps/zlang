@@ -1,0 +1,78 @@
+// What a view has picked, with its own copy of what names it, and the way back through the tabs one
+// was in. No window: picks_test.ctx tests it without one.
+//
+//   FilePick          a file
+//   Trail             the content tabs a repo was looked at in, for Back and Forward
+//   follow_trail      once a frame: the user is in this tab now
+//   step_trail        one back or one forward
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // A path is from the repository's top folder; `from` is a renamed file's before.
+    struct PickedFile { source: git::Source, path: []u8, from: ?[]u8 }
+
+    struct FilePick { keep: work::Keep, file: ?PickedFile = null }
+
+    fn make_file_pick { heap: *mut heap::Heap } -> FilePick { return FilePick{ keep = work::make_keep{ heap }, .. } }
+
+    fn free_file_pick { mut pick: FilePick } {
+        work::free_keep{ keep = &pick.keep }
+        pick.file = null
+    }
+
+    // `file` may be of the pick's own texts. Without the memory for it no file is picked.
+    fn set_file { mut pick: FilePick, file: ?PickedFile } {
+        if pick.file == file { return }
+        let mut keep = work::make_keep{ heap = pick.keep.heap }
+        let own = keep_file{ keep = &keep, file } iferr null
+        work::free_keep{ keep = &pick.keep }
+        pick.keep = keep
+        pick.file = own
+    }
+
+    fn keep_file { keep: *mut work::Keep, file: ?PickedFile } -> !?PickedFile {
+        let f = file ifnull { return null }
+        return PickedFile{ source = f.source, path = try work::keep_text{ keep, text = f.path }, from = try work::keep_from{ keep, from = f.from } }
+    }
+
+    // ---- the trail
+
+    // `here` is the tab the user is in, 0 before there is one; the tabs before it, the last one last,
+    // and those that Back came from.
+    struct Trail { here: u64 = 0, back: list::List(u64, heap::Heap), forward: list::List(u64, heap::Heap) }
+
+    const TRAIL_MOST: usize = 64
+
+    fn make_trail { heap: *mut heap::Heap } -> Trail { return Trail{ back = list::new(u64){ realloc = heap::alloc, heap }, forward = list::new(u64){ realloc = heap::alloc, heap }, .. } }
+
+    fn free_trail { mut trail: Trail } {
+        list::free{ list = &trail.back }
+        list::free{ list = &trail.forward }
+    }
+
+    fn follow_trail { mut trail: Trail, tab: u64 } {
+        if tab == trail.here { return }
+        if trail.here != 0 {
+            list::push{ list = &trail.back, item = trail.here } iferr {}
+            if trail.back.len > TRAIL_MOST { store::drop_at(u64){ list = &trail.back, at = 0 } }
+            list::clear{ list = &trail.forward }
+        }
+        trail.here = tab
+    }
+
+    fn can_step { trail: Trail, by: i32 } -> bool { return if by < 0 { trail.back.len > 0 } else { trail.forward.len > 0 } }
+
+    // One back (`by` -1) or forward (1), past the tabs that are closed: the tab to show, null at the
+    // trail's end.
+    fn step_trail { mut trail: Trail, by: i32, is_there: &fn{ tab: u64 } -> bool } -> ?u64 {
+        while can_step{ trail, by } {
+            let to = if by < 0 { list::pop{ list = &trail.back } } else { list::pop{ list = &trail.forward } } ifnull { return null }
+            if to == trail.here or not is_there{ tab = to } { continue }
+            if trail.here != 0 { if by < 0 { list::push{ list = &trail.forward, item = trail.here } iferr {} } else { list::push{ list = &trail.back, item = trail.here } iferr {} } }
+            trail.here = to
+            return to
+        }
+        return null
+    }
+}

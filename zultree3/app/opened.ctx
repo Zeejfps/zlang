@@ -1,6 +1,5 @@
-// The tabs the user opened (tabs.ctx): a commit's or a file's diff, each on its own repo.
-
-use std::list
+// The tabs the user opened (tabs.ctx): a commit with its files and their diffs, or one file's diff,
+// each on its own repo, active or not.
 
 namespace zultree3 {
     // The tab's label: the commit's hash or the file's name, and the repo's where it isn't the
@@ -16,34 +15,96 @@ namespace zultree3 {
         return ui::take_text{ &ui }
     }
 
-    fn show_opened { mut ui: ui::Ui, mut app: App, tab: u64 } {
-        let t = ui.theme
-        let o = find_opened{ tabs = app.tabs, tab } ifnull { return }
+    // All of what the label is short for: the commit's first line, or the file's path and which of its
+    // diffs it is; and the repo.
+    fn write_opened_tip { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 from ui {
+        let lang = ui.lang
+        let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
+        let repo = get_repo_name{ app, repo = o.repo }
+        let mut hex: [git::HEX_MOST]u8
         match o.shown {
-            commit{ oid } => { show_commit_of{ &ui, &app, seat = tab, repo = o.repo, oid } }
-            diff{ source, path, from } => {
-                let ask = work::Ask::diff{ source, path, from, options = git::DiffOptions{ context = app.store.settings.diff.context, .. } }
-                let seen = work::ask{ work = &app.work, seat = tab, repo = o.repo, ask }
-                let answer = see_data(work::Answer){ seen }
-                if is_waiting{ &ui, name = "diff", known = answer != null, failed = seen is failed } { return }
-                let a = answer ifnull { return }
-                let diff{ diff } = a.* else { return }
-                let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 6.0, .. } }
-                add_cut_text{ &ui, name = "path", text = path, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
-                let lang = ui.lang
-                ui::write_fmt{ &ui, text = tr::diff_lines{ lang, count = @as(i64, diff.lines.len), _ } }
-                ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
-                ui::end{ &ui, scope = col }
+            commit{ oid } => {
+                let mut subject: []u8 = ""
+                for k in 0..2 {
+                    let a = find_asked{ work = app.work, seat = make_seat{ tab, which = SEAT_COMMIT } + k } ifnull { continue }
+                    if a.part.data is commit{ details } { subject = git::get_first_line{ text = git::view{ text = details.text, span = details.message } } }
+                }
+                ui::write_fmt{ &ui, text = @fmt("{}{}{}\n{}", git::format_oid{ oid, into = hex[..] }, if subject.len > 0 { "\n" } else { "" }, subject, repo) }
+            }
+            diff{ source, path } => {
+                let of = match source {
+                    unstaged | untracked => tr::diff_of_unstaged{ lang }, staged => tr::diff_of_staged{ lang }, conflicted => tr::diff_of_conflict{ lang },
+                    commit{ oid } | between{ new = oid } => git::format_oid{ oid, into = hex[..] }[..7],
+                }
+                ui::write_fmt{ &ui, text = @fmt("{}\n{}, {}", path, of, repo) }
+            }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    fn open_commit { mut app: App, repo: u64, oid: git::Oid } { open_shown{ &app, repo, shown = Shown::commit{ oid } } }
+
+    // Opens a tab, or goes to the one there is.
+    fn open_shown { mut app: App, repo: u64, shown: Shown } {
+        _ = open_tab{ tabs = &app.tabs, repo, shown } iferr err{ error } {
+            note_trouble{ &app, error }
+            null
+        }
+        note_change{ &app }
+    }
+
+    fn open_file { mut app: App, repo: u64, file: ?PickedFile } {
+        let f = file ifnull { return }
+        open_shown{ &app, repo, shown = Shown::diff{ source = f.source, path = f.path, from = f.from } }
+    }
+
+    const OPENED_WIDE: []u8 = "opened commit across"
+    const OPENED_TALL: []u8 = "opened commit down"
+    // As wide as this a commit's tab has its files beside the diff, else above it.
+    const OPENED_BESIDE: f32 = 760.0
+
+    fn show_opened { mut ui: ui::Ui, mut app: App, tab: u64 } {
+        let lang = ui.lang
+        let o = find_opened{ tabs = app.tabs, tab } ifnull { return }
+        let pane = find_pane{ &app, tab } ifnull { return }
+        let repo = o.repo
+        // A repo that can't be read says so; what was read of it before stays.
+        let state = work::get_state{ work = app.work, repo } ifnull { return }
+        if state.place is missing or state.place is not_repository {
+            show_note{ &ui, icon = ui::lucide::folder_x, title = if state.place is missing { tr::note_missing{ lang } } else { tr::note_not_repository{ lang } }, hint = if let r = store::find_repo{ store = app.store, repo } { r.path } else { "" } }
+            return
+        }
+        match o.shown {
+            diff{ source, path, from } => { _ = show_diff_pane{ &ui, &app, pane = &pane.diff, repo, file = PickedFile{ source, path, from }, own = true } }
+            commit{ oid } => {
+                let slow = is_overdue_since{ app, since = pane.waited }
+                let seen = follow_commit{ &app, pane = &pane.commit, repo, oid, slow }
+                _ = is_overdue{ &ui, app, since = &pane.waited, waiting = seen.details == null and seen.why == null }
+                if seen.details == null { _ = show_commit_seen{ &ui, &app, pane = &pane.commit, seen, slow } } else { show_opened_commit{ &ui, &app, pane, repo, seen } }
             }
         }
     }
 
-    // Tells Work of the tabs that are gone, so that it keeps nothing up for them.
-    fn leave_closed { mut app: App } {
-        let mut i: usize = 0
-        while i < app.work.seats.len {
-            let seat = list::items{ list = app.work.seats }[i].seat
-            if seat >= TAB_OPENED and find_opened{ tabs = app.tabs, tab = seat } == null { work::leave{ work = &app.work, seat } } else { i = i + 1 }
+    // The commit and the diff of the file picked of it, side by side where there is room.
+    fn show_opened_commit { mut ui: ui::Ui, mut app: App, pane: *mut Pane, repo: u64, seen: CommitSeen } {
+        let id = ui::make_id{ ui, name = "opened commit" }
+        let width = if let r = ui::get_rect{ ui, id } { @as(f32, r.w) / ui::get_scale{ ui } } else { SIDE_WIDTH }
+        let beside = width >= OPENED_BESIDE
+        let key = if beside { OPENED_WIDE } else { OPENED_TALL }
+        let mut kept: [1]f32 = [0.0]
+        if not read_numbers{ store = app.store, key, into = kept[..] } or kept[0] < 0.05 or kept[0] > 0.95 { kept[0] = if beside { 0.36 } else { 0.5 } }
+        let mut sizes = [ui::SplitSize::share{ fraction = kept[0] }, ui::SplitSize::share{ fraction = 1.0 - kept[0] }]
+        let frame = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        let mut split = ui::begin_split{ &ui, id = if beside { "across" } else { "down" }, axis = if beside { ui::Axis::row } else { ui::Axis::column }, sizes = sizes[..], opts = ui::SplitOpts{ least = [120.0, 120.0], .. } }
+        while ui::next_split_part{ &ui, split = &split } {
+            if split.part == 0 {
+                if show_commit_pane{ &ui, &app, pane = &pane.commit, seen } == PaneAsk::opened { open_file{ &app, repo, file = pane.commit.file.file } }
+            } else if show_diff_pane{ &ui, &app, pane = &pane.diff, repo, file = pane.commit.file.file, own = false } {
+                open_file{ &app, repo, file = pane.commit.file.file }
+            }
         }
+        ui::end{ &ui, scope = split.scope }
+        ui::end{ &ui, scope = frame }
+        if split.changed { keep_share{ store = &app.store, key, sizes = sizes[..] } }
     }
 }

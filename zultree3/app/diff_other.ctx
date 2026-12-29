@@ -1,0 +1,245 @@
+// The diffs that aren't lines: pictures side by side, files kept in Git LFS, binary files, a submodule
+// that moved, a diff too large to show unasked, and one with nothing in it.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    enum DiffKind: u8 { lines, nothing, large, binary, lfs, picture, submodule }
+
+    fn find_diff_kind { diff: git::Diff, path: []u8 } -> DiffKind {
+        if diff.pointer != null { return DiffKind::submodule }
+        let lfs = diff.old_lfs != null or diff.new_lfs != null
+        if (lfs or diff.body is binary) and is_picture_path{ path } { return DiffKind::picture }
+        if lfs { return DiffKind::lfs }
+        return match diff.body { text => DiffKind::lines, binary => DiffKind::binary, too_large => DiffKind::large, nothing => DiffKind::nothing }
+    }
+
+    // Whether its name says it is a picture that image/ can read.
+    fn is_picture_path { path: []u8 } -> bool {
+        let dot = git::find_last_byte{ text = path, byte = '.' } ifnull { return false }
+        for e in ["png", "jpg", "jpeg", "gif", "bmp", "webp"] { if store::is_same_word{ a = path[dot + 1..], b = e } { return true } }
+        return false
+    }
+
+    fn show_other { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile, diff: git::Diff, kind: DiffKind, of: u64 } {
+        let lang = ui.lang
+        match kind {
+            lines => {}
+            nothing => { show_note{ &ui, icon = ui::lucide::file, title = tr::diff_nothing{ lang }, hint = "" } }
+            large => {
+                let col = begin_quiet{ &ui, icon = ui::lucide::file_text, title = tr::diff_large{ lang } }
+                if pane.insist == of { add_quiet_line{ &ui, text = tr::diff_too_large{ lang } } } else if ui::add_button{ &ui, label = tr::diff_show_large{ lang }, opts = ui::Opts{ id = "show large", .. } } {
+                    pane.insist = of
+                    note_change{ &app }
+                }
+                ui::end{ &ui, scope = col }
+            }
+            binary => { show_note{ &ui, icon = ui::lucide::binary, title = tr::diff_binary{ lang }, hint = "" } }
+            lfs => {
+                let col = begin_quiet{ &ui, icon = ui::lucide::hard_drive_download, title = tr::diff_lfs_title{ lang } }
+                add_quiet_line{ &ui, text = write_sizes{ &ui, old = if let p = diff.old_lfs { p.size } else { null }, new = if let p = diff.new_lfs { p.size } else { null } } }
+                for p in [diff.old_lfs, diff.new_lfs] {
+                    if let pointer = p {
+                        let hash: []u8 = pointer.hash[..]
+                        ui::write_fmt{ &ui, text = @fmt("sha256 {}", hash[..16]) }
+                        let words = ui::take_text{ &ui }
+                        add_quiet_line{ &ui, text = words }
+                    }
+                }
+                ui::end{ &ui, scope = col }
+            }
+            picture => { show_pictures{ &ui, &app, pane, repo, shown } }
+            submodule => { if let p = diff.pointer { show_pointer{ &ui, &app, pane, repo, path = shown.path, pointer = p } } }
+        }
+    }
+
+    fn begin_quiet { mut ui: ui::Ui, icon: ui::Icon, title: []u8 } -> ui::Scope {
+        let t = ui.theme
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, gap = 6.0, align_x = ui::Align::center, align_y = ui::Align::center, clip = true, .. } }
+        ui::add_icon{ &ui, icon, size = 24.0, color = t.text_disabled }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text_muted, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ .. } }
+        return col
+    }
+
+    fn add_quiet_line { mut ui: ui::Ui, text: []u8 } {
+        let t = ui.theme
+        ui::add_text{ &ui, text, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ .. } }
+    }
+
+    // ---- both sides of a file
+
+    // Null where the file isn't on that side.
+    fn get_side_size { side: work::Side } -> ?u64 {
+        if let p = side.lfs { return p.size }
+        return match side.found { bytes{ span } => @as(u64, span.len), too_large{ size } => size, missing | link => null }
+    }
+
+    // `12.4 KB → 13.0 KB`, or the one there is.
+    fn write_sizes { mut ui: ui::Ui, old: ?u64, new: ?u64 } -> []u8 from ui {
+        let mut a: [24]u8
+        let mut b: [24]u8
+        if let x = old {
+            if let y = new { ui::write_fmt{ &ui, text = @fmt("{} → {}", write_size{ bytes = x, into = a[..] }, write_size{ bytes = y, into = b[..] }) } } else { ui::write_fmt{ &ui, text = @fmt("{}", write_size{ bytes = x, into = a[..] }) } }
+        } else if let y = new {
+            ui::write_fmt{ &ui, text = @fmt("{}", write_size{ bytes = y, into = b[..] }) }
+        } else {
+            ui::write_fmt{ &ui, text = @fmt(" ") }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    fn write_size { bytes: u64, into: []mut u8 } -> []u8 from into {
+        let mut room = std::fixed::new{ buf = into }
+        let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &room }
+        let n = @as(f64, bytes)
+        if bytes < 1024 {
+            std::utf8::push_fmt{ &b, text = @fmt("{} B", bytes) } iferr { return into[..0] }
+        } else if bytes < 1048576 {
+            std::utf8::push_fmt{ &b, text = @fmt("{:.1} KB", n / 1024.0) } iferr { return into[..0] }
+        } else if bytes < 1073741824 {
+            std::utf8::push_fmt{ &b, text = @fmt("{:.1} MB", n / 1048576.0) } iferr { return into[..0] }
+        } else {
+            std::utf8::push_fmt{ &b, text = @fmt("{:.1} GB", n / 1073741824.0) } iferr { return into[..0] }
+        }
+        return into[..std::utf8::view{ b }.bytes.len]
+    }
+
+    // ---- pictures
+
+    // A side's picture. `state`: why there is none to see.
+    enum PictureState: u8 { missing, shown, unreadable, large, not_fetched }
+
+    struct ShownPicture { state: PictureState = PictureState::missing, picture: ui_pic::Picture = ui_pic::Picture{ .. }, size: u64 = 0 }
+
+    fn free_shown_picture { mut ui: ui::Ui, heap: *mut heap::Heap, mut shown: ShownPicture } {
+        ui_pic::free_picture{ &ui, heap, pic = &shown.picture }
+        shown = ShownPicture{ .. }
+    }
+
+    fn read_shown_picture { mut ui: ui::Ui, heap: *mut heap::Heap, text: git::Text, side: work::Side, mut into: ShownPicture } {
+        free_shown_picture{ &ui, heap, shown = &into }
+        into.size = get_side_size{ side } ifnull 0
+        if side.lfs != null and not side.fetched {
+            into.state = PictureState::not_fetched
+            return
+        }
+        match side.found {
+            missing | link => {}
+            too_large => { into.state = PictureState::large }
+            bytes{ span } => {
+                let bytes = git::view{ text, span }
+                into.state = PictureState::shown
+                into.picture = ui_pic::read_picture{ heap, bytes, kind = image::find_kind{ bytes }, limits = image::Limits{ .. } } iferr err{ error } {
+                    into.state = if error is image::too_large { PictureState::large } else { PictureState::unreadable }
+                    ui_pic::Picture{ .. }
+                }
+            }
+        }
+    }
+
+    fn show_pictures { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, shown: PickedFile } {
+        let lang = ui.lang
+        let seat = make_seat{ tab = pane.tab, which = SEAT_SIDES }
+        let seen = work::ask{ work = &app.work, seat, repo, ask = work::Ask::sides{ source = shown.source, path = shown.path, from = shown.from, most = FILE_MOST } }
+        let version = get_version{ seen }
+        // The pictures before stay until those that follow are there.
+        if version == 0 and pane.pictures_of == 0 {
+            show_wait{ &ui, slow = is_slow{ &ui, name = "picture wait", waiting = true } }
+            return
+        }
+        if version != 0 and version != pane.pictures_of {
+            pane.pictures_of = version
+            if let answer = see_data(work::Answer){ seen } {
+                if answer.* is sides{ sides } {
+                    read_shown_picture{ &ui, heap = app.heap, text = sides.text, side = sides.old, into = &pane.old }
+                    read_shown_picture{ &ui, heap = app.heap, text = sides.text, side = sides.new, into = &pane.new }
+                }
+            }
+        }
+        let id = ui::make_id{ ui, name = "pictures" }
+        let rect = ui::get_rect{ ui, id } ifnull ui::Rect{ w = 400, h = 300, .. }
+        let both = pane.old.state != PictureState::missing and pane.new.state != PictureState::missing
+        // Beside each other; in a narrow view one under the other, as their titles need the room.
+        let beside = rect.w >= ui::to_pixels{ ui, length = 460.0 }
+        let row = ui::begin_element{ &ui, id, axis = if beside { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 10.0 }, gap = 10.0, clip = true, .. } }
+        let gap = ui::to_pixels{ ui, length = 10.0 }
+        let room_w = if both and beside { (rect.w - 3 * gap) / 2 } else { rect.w - 2 * gap }
+        let room_h = (if both and not beside { (rect.h - 3 * gap) / 2 } else { rect.h - 2 * gap }) - ui::to_pixels{ ui, length = ui.theme.control_height }
+        if pane.old.state != PictureState::missing or not both and pane.new.state == PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &pane.old, title = tr::picture_before{ lang }, width = room_w, height = room_h } }
+        if pane.new.state != PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &pane.new, title = tr::picture_after{ lang }, width = room_w, height = room_h } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // A side's picture under its title, at its own size or as large as there is room for.
+    fn show_picture { mut ui: ui::Ui, heap: *mut heap::Heap, mut shown: ShownPicture, title: []u8, width: i32, height: i32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, .. } }
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.control_height }, gap = 8.0, align_y = ui::Align::center, .. } }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+        let mut size: [24]u8
+        let bytes = write_size{ bytes = shown.size, into = size[..] }
+        if shown.state == PictureState::shown { ui::write_fmt{ &ui, text = @fmt("{} × {}   {}", shown.picture.pixels.width, shown.picture.pixels.height, bytes) } } else { ui::write_fmt{ &ui, text = @fmt("{}", bytes) } }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = head }
+        if shown.state == PictureState::shown {
+            let line = ui::to_pixels{ ui, length = 1.0 }
+            let fit = ui_pic::fit_picture{ ui, pic = shown.picture, most_width = @max(width - 2 * line, 1), most_height = @max(height - 2 * line, 1) }
+            let image = ui_pic::show_rendition{ &ui, heap, source = shown.picture.pixels, r = &shown.picture.view, width = fit.texels.width, height = fit.texels.height }
+            let w = @as(i32, fit.drawn.width)
+            let h = @as(i32, fit.drawn.height)
+            let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix_pixels{ size = w + 2 * line }, height = ui::fix_pixels{ size = h + 2 * line }, fill = t.control, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = 1.0 }, .. } }
+            if let i = image { ui::paint_region{ &ui, rect = ui::Rect{ x = line, y = line, w, h }, region = ui::Region{ image = i, width = @as(i32, fit.texels.width), height = @as(i32, fit.texels.height), .. }, tint = ui::Color{ r = 255, g = 255, b = 255, .. } } }
+            ui::end{ &ui, scope = el }
+        } else {
+            let words = match shown.state { unreadable => tr::picture_unreadable{ lang }, large => tr::picture_large{ lang }, not_fetched => tr::picture_not_fetched{ lang }, missing | shown => tr::diff_nothing{ lang } }
+            show_note{ &ui, icon = ui::lucide::image, title = words, hint = "" }
+        }
+        ui::end{ &ui, scope = col }
+    }
+
+    // ---- a submodule
+
+    const POINTER_COMMITS: usize = 200
+
+    fn show_pointer { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, pointer: git::Pointer } {
+        let t = ui.theme
+        let lang = ui.lang
+        let small = get_small{ theme = t }
+        let mono = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }
+        let box = ui::begin_scroll{ &ui, id = "submodule", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 4.0, .. }, .. } }
+        let mut a: [git::HEX_MOST]u8
+        let mut b: [git::HEX_MOST]u8
+        let old: []u8 = if let o = pointer.old { git::format_oid{ oid = o, into = a[..] }[..7] } else { "" }
+        let new: []u8 = if let n = pointer.new { git::format_oid{ oid = n, into = b[..] }[..7] } else { "" }
+        if old.len == 0 { ui::write_fmt{ &ui, text = tr::module_added{ lang, new, _ } } } else if new.len == 0 { ui::write_fmt{ &ui, text = tr::module_removed{ lang, old, _ } } } else if old == new { ui::write_fmt{ &ui, text = @fmt("{}", tr::module_changed{ lang }) } } else { ui::write_fmt{ &ui, text = tr::module_moved{ lang, old, new, _ } } }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if pointer.dirty and old != new { ui::add_text{ &ui, text = tr::module_changed{ lang }, style = ui::TextStyle{ size = small, color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        if let o = pointer.old {
+            if let n = pointer.new {
+                if o != n {
+                    let seen = work::ask{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_MODULE }, repo, ask = work::Ask::moved_submodule{ path, old = o, new = n, most = POINTER_COMMITS } }
+                    if seen is failed { ui::add_text{ &ui, text = tr::module_unknown{ lang }, style = ui::TextStyle{ size = small, color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+                    if let answer = see_data(work::Answer){ seen } {
+                        if answer.* is moved_submodule{ log } {
+                            for c in list::items{ list = log.commits } {
+                                let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
+                                ui::add_text{ &ui, text = if c.added { "+" } else { "−" }, style = ui::TextStyle{ font = mono, size = small, color = if c.added { ui::get_diff_added_text{ theme = t } } else { ui::get_diff_removed_text{ theme = t } }, .. }, box = ui::Box{ .. } }
+                                let mut hex: [git::HEX_MOST]u8
+                                ui::add_text{ &ui, text = git::format_oid{ oid = c.oid, into = hex[..] }[..7], style = ui::TextStyle{ font = mono, size = small, color = t.text_muted, .. }, box = ui::Box{ .. } }
+                                ui::add_text{ &ui, text = git::view{ text = log.text, span = c.subject }, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                                ui::end{ &ui, scope = row }
+                            }
+                            let left = @as(i64, log.added + log.removed) - @as(i64, log.commits.len)
+                            if left > 0 {
+                                ui::write_fmt{ &ui, text = tr::module_more{ lang, count = left, _ } }
+                                ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ .. } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ui::end{ &ui, scope = box }
+    }
+}

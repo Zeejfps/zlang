@@ -1,0 +1,106 @@
+// The badges of History's rows: which refs are on a commit. No window: badges_test.ctx tests it
+// without one.
+//
+// A local branch answers for the remote's that it follows, or that has its name, while they are on the
+// same commit: there is one badge then, its icon saying that they agree. The order on a commit: a
+// detached HEAD, the current branch, the other branches, the remotes', tags, stashes.
+
+use std::{heap, list, map}
+
+namespace zultree3 {
+    enum BadgeKind: u8 { head, branch, remote, tag, stash }
+
+    // How a local branch stands to what it follows: `untracked` follows nothing that is there.
+    enum Standing: u8 { untracked, level, apart }
+
+    const NO_BADGE: u32 = 4294967295
+
+    // `index`: its place in its list of git::Refs. `next`: the commit's next badge.
+    struct Badge { kind: BadgeKind, index: u32, current: bool = false, standing: Standing = Standing::untracked, next: u32 = NO_BADGE }
+
+    struct Ends { first: u32, last: u32 }
+
+    // `version` is that of the refs they were made from.
+    struct Badges { all: list::List(Badge, heap::Heap), on: map::Map(git::Oid, Ends, heap::Heap), version: u64 = 0 }
+
+    fn make_badges { heap: *mut heap::Heap } -> Badges {
+        return Badges{ all = list::new(Badge){ realloc = heap::alloc, heap }, on = map::make(git::Oid, Ends){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn free_badges { mut badges: Badges } {
+        list::free{ list = &badges.all }
+        map::free{ m = &badges.on }
+    }
+
+    fn fill_badges { mut badges: Badges, refs: git::Refs } -> ! {
+        list::clear{ list = &badges.all }
+        map::clear{ m = &badges.on }
+        if refs.head is detached{ commit } { try add_badge{ &badges, commit, badge = Badge{ kind = BadgeKind::head, index = 0, .. } } }
+        for first in [true, false] {
+            for b at i in list::items{ list = refs.branches } { if b.current == first { try add_badge{ &badges, commit = b.tip, badge = Badge{ kind = BadgeKind::branch, index = @as(u32, i), current = first, standing = get_standing{ tracking = b.tracking }, .. } } } }
+        }
+        for r at i in list::items{ list = refs.remote_branches } {
+            if not join_remote{ &badges, refs, remote = r } { try add_badge{ &badges, commit = r.tip, badge = Badge{ kind = BadgeKind::remote, index = @as(u32, i), .. } } }
+        }
+        for t at i in list::items{ list = refs.tags } { if let commit = t.target { try add_badge{ &badges, commit, badge = Badge{ kind = BadgeKind::tag, index = @as(u32, i), .. } } } }
+        for s at i in list::items{ list = refs.stashes } { try add_badge{ &badges, commit = s.oid, badge = Badge{ kind = BadgeKind::stash, index = @as(u32, i), .. } } }
+    }
+
+    fn get_standing { tracking: git::Tracking } -> Standing {
+        return match tracking {
+            remote{ ahead, behind } | local{ ahead, behind } => if ahead == 0 and behind == 0 { Standing::level } else { Standing::apart },
+            none | gone => Standing::untracked,
+        }
+    }
+
+    fn add_badge { mut badges: Badges, commit: git::Oid, badge: Badge } -> ! {
+        let at = @as(u32, badges.all.len)
+        try list::push{ list = &badges.all, item = badge }
+        let ends = map::get{ m = badges.on, key = commit } ifnull {
+            try map::put{ m = &badges.on, key = commit, value = Ends{ first = at, last = at } }
+            return
+        }
+        list::at{ list = badges.all, i = ends.last }.next = at
+        try map::put{ m = &badges.on, key = commit, value = Ends{ first = ends.first, last = at } }
+    }
+
+    // Whether a local branch on the same commit answers for the remote's.
+    fn join_remote { mut badges: Badges, refs: git::Refs, remote: git::RemoteBranch } -> bool {
+        let mut at = find_first_badge{ badges, commit = remote.tip }
+        let mut joined = false
+        while at != NO_BADGE {
+            let badge = list::at{ list = badges.all, i = at }
+            at = badge.next
+            if badge.kind == BadgeKind::branch and is_same_branch{ refs, branch = list::items{ list = refs.branches }[badge.index], remote } {
+                badge.standing = Standing::level
+                joined = true
+            }
+        }
+        return joined
+    }
+
+    // Whether the local branch follows the remote's, or, following none, has its name.
+    fn is_same_branch { refs: git::Refs, branch: git::Branch, remote: git::RemoteBranch } -> bool {
+        let name = git::view{ text = refs.text, span = remote.name }
+        return match branch.tracking {
+            remote{ remote = at, branch = followed } => at == remote.remote and git::view{ text = refs.text, span = followed } == name,
+            else => git::view{ text = refs.text, span = branch.name } == name,
+        }
+    }
+
+    // The commit's first badge, NO_BADGE for none; the others by `next`.
+    fn find_first_badge { badges: Badges, commit: git::Oid } -> u32 {
+        let ends = map::get{ m = badges.on, key = commit } ifnull { return NO_BADGE }
+        return ends.first
+    }
+
+    fn get_badge_name { refs: git::Refs, badge: Badge } -> []u8 from refs {
+        return match badge.kind {
+            head => "HEAD",
+            branch => git::view{ text = refs.text, span = list::items{ list = refs.branches }[badge.index].name },
+            tag => git::view{ text = refs.text, span = list::items{ list = refs.tags }[badge.index].name },
+            remote => git::view{ text = refs.text, span = list::items{ list = refs.remote_branches }[badge.index].full },
+            stash => "stash",
+        }
+    }
+}

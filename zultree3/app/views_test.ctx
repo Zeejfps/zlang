@@ -1,0 +1,85 @@
+// What History keeps when its commits are read anew.
+
+use std::{Fs, Mem, Proc, Test, heap, list}
+
+namespace zultree3_tests {
+    fn number_oid { n: u32 } -> git::Oid {
+        let mut oid = make_oid{ byte = 0x55 }
+        for i in 0..4 { oid.bytes[i] = @trunc(u8, n >> @as(u32, 8 * i)) }
+        return oid
+    }
+
+    // Commits `from` down to 1, in pages of 40.
+    fn make_history { heap: *mut heap::Heap, from: u32, gone: u32, more: bool } -> !work::History {
+        let mut history = work::make_history{ heap }
+        let mut n = from
+        while n > 0 {
+            let mut page = work::Page{ first = history.count, log = git::make_log{ heap }, graph = git::make_graph{ heap } }
+            let subject = try git::add_text{ text = &page.log.text, bytes = "words" }
+            while n > 0 and page.log.commits.len < 40 {
+                if n != gone { try list::push{ list = &page.log.commits, item = git::Commit{ oid = number_oid{ n }, first_parent = 0, parent_count = 0, author = subject, email = subject, subject, author_time = 0, commit_time = 0, remote_only = false, stash = false } } }
+                n = n - 1
+            }
+            history.count = history.count + page.log.commits.len
+            try list::push{ list = &history.pages, item = page }
+        }
+        history.more = more
+        return history
+    }
+
+    #test
+    fn history_keeps_its_place_when_commits_come { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder" }
+        let repo = try store::add_repo{ &store, name = "a", path = "/r/a", group = 0, under = 0, windows = false }
+        let work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
+        let mut app = zultree3::make_app{ heap = &h, store, work, windows = false, lang = l10n::pick_tag{ tag = "en" } }
+        let view = zultree3::find_view{ &app, repo }
+        @require(&t, view != null)
+        view.row = 24
+        view.oid = number_oid{ n = 70 }
+
+        let mut first = try make_history{ heap = &h, from = 100, gone = 0, more = true }
+        zultree3::follow_rows{ &app, view, history = &first, version = 1 }
+        // A row for each, and one for those to come.
+        @expect(&t, view.keys.len == 101 and ui::is_row_selected{ select = view.select, key = zultree3::make_commit_key{ oid = number_oid{ n = 70 } } })
+        // Scrolled to commit 80, five pixels in. Three commits come: it is three rows further down.
+        view.top = zultree3::RowPlace{ key = zultree3::make_commit_key{ oid = number_oid{ n = 80 } }, off = 5, y = 20 * 24 + 5 }
+        let mut second = try make_history{ heap = &h, from = 103, gone = 0, more = false }
+        zultree3::follow_rows{ &app, view, history = &second, version = 2 }
+        @expect(&t, view.moved and zultree3::find_top_y{ view } == 23 * 24 + 5)
+        @expect(&t, view.keys.len == 103 and view.oid == number_oid{ n = 70 })
+        // At the very top it stays there, so that they are seen.
+        view.top = zultree3::RowPlace{ key = zultree3::make_commit_key{ oid = number_oid{ n = 100 } }, off = 0, y = 0 }
+        @expect(&t, zultree3::find_top_y{ view } == 0)
+
+        // A commit asked for is selected, and gone to when it is out of view.
+        view.top = zultree3::RowPlace{ key = view.top.key, off = 0, y = 0 }
+        view.moved = false
+        zultree3::go_to_commit{ &app, repo, oid = number_oid{ n = 3 } }
+        zultree3::seek{ &app, view, history = &second, view_h = 240 }
+        @expect(&t, view.goal == null and view.moved and zultree3::find_top_y{ view } == 100 * 24 - 120)
+        @expect(&t, ui::count_selected_rows{ select = view.select } == 1)
+        // One that isn't there is given up at the end.
+        zultree3::go_to_commit{ &app, repo, oid = number_oid{ n = 900 } }
+        zultree3::seek{ &app, view, history = &second, view_h = 240 }
+        @expect(&t, if let g = view.goal { g.gave_up } else { false })
+
+        // The filter, by a hash: the others are out, and back without it.
+        zultree3::go_to_commit{ &app, repo, oid = number_oid{ n = 70 } }
+        zultree3::seek{ &app, view, history = &second, view_h = 240 }
+        view.filter[0] = '4'
+        view.filter[1] = '6'
+        view.filter_len = 2
+        zultree3::follow_rows{ &app, view, history = &second, version = 2 }
+        @expect(&t, view.keys.len == 1 and list::items{ list = view.rows }[0] == 33)
+        view.filter_len = 0
+        zultree3::follow_rows{ &app, view, history = &second, version = 2 }
+        @expect(&t, view.keys.len == 103 and view.oid == number_oid{ n = 70 })
+
+        // The commit picked is gone, as after a rebase: nothing holds on to it.
+        let mut third = try make_history{ heap = &h, from = 103, gone = 70, more = false }
+        zultree3::follow_rows{ &app, view, history = &third, version = 3 }
+        @expect(&t, view.keys.len == 102 and view.oid == null)
+    }
+}

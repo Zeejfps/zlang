@@ -1,29 +1,429 @@
-// The History tab: the active repo's commits, the newest first.
+// The History tab: the active repo's commits, the newest first, under a filter.
+//
+//   show_history       the bar, the table and what is said over it
+//   follow_rows        the rows made anew when the history or the filter is another, keeping the place
+//   seek               goes to a commit that was asked for, reading on until it is found
+//
+// The rows are known by their commits, not by their places: the selection and the row at the top stay
+// the same ones when commits come. At the very top the view stays at the top, so that new ones are
+// seen. A commit that is gone, as after a rebase, gives way to the one HEAD is on.
+//
+// The filter looks in the commits that have been read, and reads on while what it finds doesn't fill
+// the view. What it leaves out has no lines to it, so the graph isn't drawn then.
+//
+// Keys, while the table has them: up and down pick the next commit, Enter opens it in a tab of its own,
+// as a double click does, and Ctrl+F goes to the filter.
+
+use std::list
 
 namespace zultree3 {
+    // The key of the row for the commits that are still to be read.
+    const MORE_KEY: u64 = 2
+    const NO_COMMIT: u32 = 4294967295
+
+    // So many rows before the end the next page is asked for.
+    const NEAR: u32 = 250
+
+    const HISTORY_COLUMNS: []u8 = "history columns"
+    const FILTER_FIELD: []u8 = "filter commits"
+
+    fn make_commit_key { oid: git::Oid } -> u64 { return git::get_key{ oid } }
+
     fn show_history { mut ui: ui::Ui, mut app: App } {
-        let t = ui.theme
         let lang = ui.lang
         if show_place{ &ui, app } { return }
         let repo = app.store.active
+        let view = find_view{ &app, repo } ifnull { return }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        show_history_bar{ &ui, &app, view }
         let seen = work::get_history{ work = app.work, repo }
-        let history = see_data(work::History){ seen }
-        if is_waiting{ &ui, name = "history", known = history != null, failed = seen is failed } { return }
-        let h = history ifnull { return }
-        if h.count == 0 {
-            show_note{ &ui, icon = ui::lucide::history, title = tr::history_none{ lang }, hint = tr::history_none_hint{ lang } }
+        let known = see_data(work::History){ seen }
+        let slow = is_slow{ &ui, name = "history wait", waiting = known == null and not (seen is failed) }
+        if let history = known {
+            follow_rows{ &app, view, history, version = get_history_version{ seen } }
+            if view.keys.len == 0 { show_note{ &ui, icon = ui::lucide::history, title = tr::history_none{ lang }, hint = "" } } else { show_commits{ &ui, &app, view, history } }
+        } else if seen is failed{ why } {
+            show_note{ &ui, icon = ui::lucide::circle_alert, title = tr::note_failed{ lang }, hint = find_said{ words = list::items{ list = why.words } } }
+        } else {
+            show_wait{ &ui, slow }
+        }
+        ui::end{ &ui, scope = panel }
+    }
+
+    fn get_history_version { seen: work::Seen(work::History) } -> u64 {
+        return match seen { never => 0, ready{ version } => version, failed{ version } => version }
+    }
+
+    // ---- the bar
+
+    fn show_history_bar { mut ui: ui::Ui, mut app: App, view: *mut View } {
+        let lang = ui.lang
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 6.0, right = 4.0, top = 4.0, bottom = 4.0 }, gap = 4.0, align_y = ui::Align::center, .. } }
+        let before = view.filter_len
+        add_filter{ &ui, name = FILTER_FIELD, hint = tr::history_filter{ lang }, text = view.filter[..], len = &view.filter_len }
+        // Back in the whole history, the commit picked is shown.
+        if before > 0 and view.filter_len == 0 { if let oid = view.oid { view.goal = Goal{ oid, since = app.time, .. } } }
+        let hides = view.no_remote_only
+        if add_flat_toggle{ &ui, name = "remote only", icon = ui::lucide::list_filter, tip = if hides { tr::history_show_remote{ lang } } else { tr::history_hide_remote{ lang } }, on = hides } {
+            view.no_remote_only = not hides
+            store::set_note{ store = &app.store, repo = view.repo, key = NO_REMOTE_ONLY, value = if hides { "" } else { "1" } } iferr {}
+            apply_history{ &app, repo = view.repo }
+            note_change{ &app }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    fn get_filter { view: *mut View } -> []u8 { return git::trim{ text = view.filter[..view.filter_len] } }
+
+    // ---- the rows
+
+    fn follow_rows { mut app: App, view: *mut View, history: *work::History, version: u64 } {
+        if app.views.history_of != view.repo {
+            app.views.history_of = view.repo
+            view.moved = true
+        }
+        let filter = get_filter{ view }
+        let of = RowsOf{ version, more = history.more, filter = if filter.len == 0 { 0 } else { @hash(filter) | 1 } }
+        if view.of != of {
+            let was = view.of
+            view.of = of
+            fill_rows{ view, history, filter } iferr err{ error } { note_trouble{ &app, error } }
+            let had = ui::count_selected_rows{ select = view.select } > 0
+            ui::sync_row_selection{ select = &view.select, keys = list::items{ list = view.keys } }
+            if ui::count_selected_rows{ select = view.select } == 0 {
+                if let oid = view.oid { select_commit{ view, oid } }
+                // It was there and isn't any more: the commit is gone.
+                if had and was.filter == 0 and of.filter == 0 and ui::count_selected_rows{ select = view.select } == 0 { view.oid = null }
+            }
+            // Another filter begins at its top. Otherwise rows may have come or gone above the top one.
+            if was.filter != of.filter { view.top = RowPlace{ .. } }
+            view.moved = true
+            // What wasn't there may be now.
+            if let g = view.goal { view.goal = Goal{ oid = g.oid, since = g.since, .. } }
+        }
+        if view.oid == null {
+            // With nothing picked it is the commit HEAD is on.
+            if let facts = get_facts{ app, repo = view.repo } { if let oid = facts.commit { pick_commit{ &app, view, oid, goal = true } } }
+        }
+    }
+
+    fn fill_rows { view: *mut View, history: *work::History, filter: []u8 } -> ! {
+        list::clear{ list = &view.keys }
+        list::clear{ list = &view.rows }
+        try list::reserve{ list = &view.keys, extra = history.count + 1 }
+        try list::reserve{ list = &view.rows, extra = history.count + 1 }
+        for page in list::items{ list = history.pages } {
+            for c at i in list::items{ list = page.log.commits } {
+                if filter.len > 0 and not is_wanted{ log = page.log, commit = c, filter } { continue }
+                try list::push{ list = &view.keys, item = make_commit_key{ oid = c.oid } }
+                try list::push{ list = &view.rows, item = @as(u32, page.first + i) }
+            }
+        }
+        if not history.more { return }
+        try list::push{ list = &view.keys, item = MORE_KEY }
+        try list::push{ list = &view.rows, item = NO_COMMIT }
+    }
+
+    // Whether the filter is in its first line or its author's name, or begins its hash; letters of
+    // either case are alike.
+    fn is_wanted { log: git::Log, commit: git::Commit, filter: []u8 } -> bool {
+        if has_part{ text = git::view{ text = log.text, span = commit.subject }, part = filter } or has_part{ text = git::view{ text = log.text, span = commit.author }, part = filter } { return true }
+        if filter.len > 2 * @as(usize, commit.oid.len) { return false }
+        for c at i in filter {
+            let digit = git::read_hex{ c } ifnull { return false }
+            let byte = commit.oid.bytes[i / 2]
+            if digit != (if i % 2 == 0 { byte >> 4 } else { byte & 15 }) { return false }
+        }
+        return true
+    }
+
+    fn select_commit { view: *mut View, oid: git::Oid } {
+        let key = make_commit_key{ oid }
+        let keys = list::items{ list = view.keys }
+        for k at i in keys {
+            if k != key { continue }
+            ui::select_row{ select = &view.select, keys, at = @as(u32, i) }
             return
         }
-        let lines = begin_lines{ &ui, name = "history", count = h.count }
-        for i in lines.first..lines.last {
-            let c = work::get_commit{ history = h, at = i }
-            let row = ui::begin_list_row{ &ui, list = lines, index = i, selected = false }
-            ui::add_text{ &ui, text = git::view{ text = c.log.text, span = c.commit.subject }, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-            ui::add_text{ &ui, text = git::view{ text = c.log.text, span = c.commit.author }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::fix{ size = 110.0 }, .. } }
+    }
+
+    fn get_row_commit { view: *mut View, history: *work::History, at: usize } -> ?work::Found from history {
+        let place = list::items{ list = view.rows }[at]
+        if place >= history.count { return null }
+        return work::get_commit{ history, at = place }
+    }
+
+    // ---- the table
+
+    const COLUMN_LEAST: f32 = 40.0
+    // The commit keeps this much before the others give any up.
+    const SUBJECT_LEAST: f32 = 150.0
+
+    // With no more than this it is worth more than another column.
+    const SUBJECT_ALONE: f32 = 90.0
+
+    // The widths of author, hash and date in a table `room` wide: as they are set, but in a narrow one
+    // the date gives room up first, then the hash, then the author. Where that isn't enough they go, in
+    // the same order: 0 for one that isn't there.
+    fn fit_columns { set: [3]f32, room: f32 } -> [3]f32 {
+        let mut out = set
+        let mut over = set[0] + set[1] + set[2] + SUBJECT_LEAST - room
+        for k in [2, 1, 0] {
+            if over <= 0.0 { break }
+            let give = @clamp(over, 0.0, @max(out[k] - COLUMN_LEAST, 0.0))
+            out[k] = out[k] - give
+            over = over - give
+        }
+        for k in [2, 1, 0] {
+            if over <= SUBJECT_LEAST - SUBJECT_ALONE { break }
+            over = over - out[k]
+            out[k] = 0.0
+        }
+        return out
+    }
+
+    fn show_commits { mut ui: ui::Ui, mut app: App, view: *mut View, history: *work::History } {
+        let t = ui.theme
+        let lang = ui.lang
+        let named = ui::push_id{ &ui, name = "commits" }
+        let rows_id = ui::make_id{ ui, name = ui::TABLE_ROWS }
+        ui::end{ &ui, scope = named }
+        let row_px = @max(ui::to_pixels{ ui, length = t.row_height }, 1)
+        if view.row != row_px {
+            // Another scale: the same rows are elsewhere.
+            view.row = row_px
+            view.moved = true
+        }
+        let last = ui::get_scroll{ ui, id = rows_id }
+        if view.goal != null { seek{ &app, view, history, view_h = if let v = last { v.view_h } else { ui.info.height } } }
+        if view.moved {
+            view.moved = false
+            let y = find_top_y{ view }
+            ui::set_scroll{ &ui, id = rows_id, x = 0, y }
+        }
+
+        let own: [3]f32 = [108.0, 66.0, 70.0]
+        let mut set = own
+        if not read_numbers{ store = app.store, key = HISTORY_COLUMNS, into = set[..] } { set = own }
+        for &w at k in set[..] { if w < COLUMN_LEAST { w = own[k] } }
+        let room = if let v = last { @as(f32, v.view_w) / ui::get_scale{ ui } } else { 600.0 }
+        let shown = fit_columns{ set, room }
+        let all = [ui::Column{ title = tr::history_commit{ lang }, width = COLUMN_LEAST, grow = true }, ui::Column{ title = tr::history_author{ lang }, width = own[0], .. }, ui::Column{ title = tr::history_hash{ lang }, width = own[1], .. }, ui::Column{ title = tr::history_date{ lang }, width = own[2], .. }]
+        let mut columns: [4]ui::Column = all
+        let mut widths: [4]f32 = [0.0; 4]
+        let mut n: usize = 1
+        for w at k in shown {
+            if w == 0.0 { continue }
+            columns[n] = all[k + 1]
+            widths[n] = w
+            n = n + 1
+        }
+        let keys = list::items{ list = view.keys }
+        let before = view.select.version
+        let table = ui::begin_select_table{ &ui, id = "commits", columns = columns[..n], widths = widths[..n], keys, select = &view.select, row_height = t.row_height, look = ui::TableLook{ lines = true, least = [90.0, COLUMN_LEAST, COLUMN_LEAST, COLUMN_LEAST], .. }, opts = ui::Opts{ box = get_list_box{ theme = t }, .. } }
+        if table.changed {
+            // Only what the divider moved: the others may be narrower than they are set.
+            let mut at: usize = 0
+            for w at k in shown {
+                if w == 0.0 { continue }
+                at = at + 1
+                if widths[at] != w { set[k] = if widths[at] > 0.0 { widths[at] } else { own[k] } }
+            }
+            keep_numbers{ store = &app.store, key = HISTORY_COLUMNS, numbers = set[..] }
+        }
+        let look = make_graph_look{ ui, height = table.list.row, room = table.widths[0] }
+        let mut opened: ?git::Oid = null
+        let mut youngest: i64 = -1
+        for i in table.first..table.last {
+            let mut row = ui::begin_select_table_row{ &ui, table, index = i, keys, select = &view.select }
+            if let found = get_row_commit{ view, history, at = i } {
+                show_commit_row{ &ui, app, view, history, row = &row, look, found, at = list::items{ list = view.rows }[i], shown }
+                youngest = @max(youngest, found.commit.author_time)
+                if row.activated { opened = found.commit.oid }
+            } else {
+                ui::next_cell{ &ui, row = &row }
+                let cell = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, clip = true, .. } }
+                if history.count > 0 and view.of.filter == 0 { paint_lanes_after{ &ui, look, above = work::get_commit{ history, at = history.count - 1 } } }
+                ui::end{ &ui, scope = cell }
+            }
             ui::end{ &ui, scope = row.scope }
         }
-        let near = lines.last + 50 >= lines.count
-        ui::end{ &ui, scope = lines.scope }
-        if near { work::read_more{ work = &app.work, repo, of_search = false } }
+        if table.list.focused and ui::take_key{ &ui, key = ui::Key::f, mods = ui::MOD_CTRL } {
+            let id = ui::make_id{ ui, name = FILTER_FIELD }
+            ui::set_focus{ &ui, id }
+        }
+        ui::end{ &ui, scope = table.scope }
+        if view.select.version != before { take_selected{ &app, view, history } }
+        if let oid = opened { open_commit{ &app, repo = view.repo, oid } }
+        note_top{ ui, view, rows_id }
+        if history.more and @as(usize, table.last + NEAR) >= keys.len { work::read_more{ work = &app.work, repo = view.repo, of_search = false } }
+        show_goal{ &ui, view, history, time = app.time }
+        // What is an hour old is two an hour later.
+        if app.live and youngest >= 0 { ui::ask_wake{ &ui, after = @as(f32, measure_change{ now = @saturate(i64, app.now), then = youngest }) } }
+    }
+
+    // One commit is picked at a time: of several rows selected, the cursor's is.
+    fn take_selected { mut app: App, view: *mut View, history: *work::History } {
+        let keys = list::items{ list = view.keys }
+        let cursor = view.select.cursor ifnull { return }
+        let mut at = @as(usize, cursor.at)
+        // The row for what is still to be read is no row to be on.
+        if at < keys.len and keys[at] == MORE_KEY and at > 0 { at = at - 1 }
+        if at >= keys.len { return }
+        if ui::count_selected_rows{ select = view.select } != 1 or not ui::is_row_selected{ select = view.select, key = keys[at] } { ui::select_row{ select = &view.select, keys, at = @as(u32, at) } }
+        if let found = get_row_commit{ view, history, at } { pick_commit{ &app, view, oid = found.commit.oid, goal = false } }
+    }
+
+    // ---- the place
+
+    fn find_top_y { view: *mut View } -> i32 {
+        let top = view.top
+        if top.y == 0 { return 0 }
+        for k at i in list::items{ list = view.keys } { if k == top.key { return ui::hold_pixels{ v = @as(i64, i) * @as(i64, view.row) + @as(i64, @min(top.off, view.row - 1)) } } }
+        return top.y
+    }
+
+    fn note_top { ui: ui::Ui, view: *mut View, rows_id: ui::Id } {
+        let v = ui::get_scroll_now{ ui, id = rows_id } ifnull { return }
+        let at = @as(usize, v.y / view.row)
+        if at < view.keys.len { view.top = RowPlace{ key = list::items{ list = view.keys }[at], off = v.y % view.row, y = v.y } }
+    }
+
+    fn seek { mut app: App, view: *mut View, history: *work::History, view_h: i32 } {
+        let mut goal = view.goal ifnull { return }
+        let keys = list::items{ list = view.keys }
+        let key = make_commit_key{ oid = goal.oid }
+        for k at i in keys {
+            if k != key { continue }
+            view.goal = null
+            if not ui::is_row_selected{ select = view.select, key } { ui::select_row{ select = &view.select, keys, at = @as(u32, i) } }
+            let top = @as(i64, i) * @as(i64, view.row)
+            let now = @as(i64, if view.moved { find_top_y{ view } } else { view.top.y })
+            if top >= now and top + @as(i64, view.row) <= now + @as(i64, view_h) { return }
+            // Out of view: to the middle of it.
+            let y = ui::hold_pixels{ v = @max(top - @as(i64, view_h / 2), 0) }
+            view.top = RowPlace{ key = keys[y / view.row], off = y % view.row, y }
+            view.moved = true
+            return
+        }
+        // The filter may be what hides it.
+        if view.of.filter != 0 {
+            view.filter_len = 0
+            note_change{ &app }
+            return
+        }
+        if goal.gave_up { return }
+        if history.more { work::read_more{ work = &app.work, repo = view.repo, of_search = false } } else {
+            goal.gave_up = true
+            view.goal = goal
+        }
+    }
+
+    // Over the table's foot, once it has taken a while: what is looked for and how far it has read,
+    // with a way to stop; or that it isn't there.
+    fn show_goal { mut ui: ui::Ui, view: *mut View, history: *work::History, time: f64 } {
+        let goal = view.goal ifnull { return }
+        let t = ui.theme
+        let lang = ui.lang
+        let left = @as(f64, QUIET) - (time - goal.since)
+        if left > 0.0 and not goal.gave_up {
+            ui::ask_wake{ &ui, after = @as(f32, left) }
+            return
+        }
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ anchor_y = 1.0, y = -44.0, .. }, width = ui::take{ part = 1.0 }, align_x = ui::Align::center, .. } }
+        let id = ui::make_id{ ui, name = "goal" }
+        _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let card = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = 34.0 }, padding = ui::Insets{ left = 12.0, right = 6.0, .. }, gap = 8.0, align_y = ui::Align::center, fill = ui::get_raised_color{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
+        let mut hex: [git::HEX_MOST]u8
+        let commit = git::format_oid{ oid = goal.oid, into = hex[..] }[..7]
+        if goal.gave_up { ui::write_fmt{ &ui, text = tr::goal_missing{ lang, commit, _ } } } else {
+            add_spinner{ &ui, size = t.font_size, color = t.text_muted }
+            ui::write_fmt{ &ui, text = tr::goal_looking{ lang, commit, count = @as(i64, history.count), _ } }
+        }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if add_flat_button{ &ui, name = "stop looking", icon = ui::lucide::x, tip = "", enabled = true } { view.goal = null }
+        ui::end{ &ui, scope = card }
+        ui::end{ &ui, scope = line }
+    }
+
+    // ---- a row
+
+    // `at` is the commit's place in the history; `shown` the columns after the commit's, as fit_columns
+    // has them.
+    fn show_commit_row { mut ui: ui::Ui, app: App, view: *mut View, history: *work::History, mut row: ui::TableRow, look: GraphLook, found: work::Found, at: u32, shown: [3]f32 } {
+        let t = ui.theme
+        let c = found.commit
+        let text = found.log.text
+        ui::next_cell{ &ui, &row }
+        let mut used: i32 = 0
+        if view.of.filter == 0 {
+            let above: ?work::Found = if at > 0 { work::get_commit{ history, at = at - 1 } } else { null }
+            used = get_graph_width{ look, widest = find_widest_lane{ above, found } }
+            let back = if row.selected { t.selection } else if row.hovered { ui::get_row_hover_color{ theme = t } } else { t.surface }
+            let graph = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix_pixels{ size = used }, height = ui::GROW, clip = opens_any{ found = above } or opens_any{ found }, .. } }
+            paint_graph_row{ &ui, look, above, found, back }
+            ui::end{ &ui, scope = graph }
+        }
+        // What the badges leave of the column is the subject's: long ones push it out, cut at the edge.
+        let rest = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 4.0, align_y = ui::Align::center, clip = view.badges.all.len > 0 and find_first_badge{ badges = view.badges, commit = c.oid } != NO_BADGE, .. } }
+        if let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo = view.repo } } {
+            follow_badges{ view, refs, version = get_refs_version{ app, repo = view.repo } }
+            show_badges{ &ui, view, refs, commit = c.oid }
+        }
+        let subject = git::view{ text, span = c.subject }
+        add_row_text{ &ui, row, column = 0, text = subject, used, color = t.text }
+        ui::end{ &ui, scope = rest }
+        let ink = if row.selected { t.text } else { t.text_muted }
+        let mut hex: [git::HEX_MOST]u8
+        let mut column: usize = 0
+        for w at k in shown {
+            if w == 0.0 { continue }
+            column = column + 1
+            ui::next_cell{ &ui, &row }
+            let words = if k == 0 { git::view{ text, span = c.author } } else if k == 1 { git::format_oid{ oid = c.oid, into = hex[..] }[..7] } else { write_ago{ &ui, now = app.now, then = c.author_time } }
+            add_row_text{ &ui, row, column, text = words, used = 0, color = if k == 1 { ink } else { t.text } }
+        }
+    }
+
+    // A cell's words, whole in a tooltip where they are cut.
+    fn add_row_text { mut ui: ui::Ui, row: ui::TableRow, column: usize, text: []u8, used: i32, color: ui::Color } {
+        let t = ui.theme
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if not row.hovered { return }
+        let need = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text }
+        let id = ui::make_id{ ui, name = row.columns[column].title }
+        if need > row.widths[column] - used - ui::to_pixels{ ui, length = t.padding } { ui::add_tooltip{ &ui, anchor = id, text } }
+    }
+
+    // ---- badges
+
+    struct BadgeLook { icon: ui::Icon, fill: ui::Color, ink: ui::Color }
+
+    // The branch's icon says how it stands to what it follows: green for level with it, amber for
+    // ahead or behind, grey for nothing to follow.
+    fn get_badge_look { theme: ui::Theme, badge: Badge } -> BadgeLook {
+        let light = theme.surface.r > 128
+        let fill = match badge.kind {
+            branch | stash => if light { 0xDBEAFE } else { 0x2F4A6B }, remote => if light { 0xEDE9FE } else { 0x4A2F6B },
+            head => if light { 0xFEF3C7 } else { 0x6B4A2F }, tag => if light { 0xD1FAE5 } else { 0x2F6B57 },
+        }
+        let icon = match badge.kind { branch | remote => ui::lucide::git_branch, head => ui::lucide::git_commit_horizontal, tag => ui::lucide::tag, stash => ui::lucide::archive }
+        let ink = if badge.kind != BadgeKind::branch { theme.text } else { match badge.standing { level => theme.success, apart => theme.warning, untracked => theme.text_muted } }
+        return BadgeLook{ icon, fill = paint{ hex = fill }, ink }
+    }
+
+    fn show_badges { mut ui: ui::Ui, view: *mut View, refs: *git::Refs, commit: git::Oid } {
+        let t = ui.theme
+        let small = get_small{ theme = t }
+        let mut at = find_first_badge{ badges = view.badges, commit }
+        while at != NO_BADGE {
+            let badge = list::items{ list = view.badges.all }[at]
+            at = badge.next
+            let look = get_badge_look{ theme = t, badge }
+            let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = 17.0 }, padding = ui::Insets{ left = 5.0, right = 6.0, .. }, gap = 4.0, align_y = ui::Align::center, fill = look.fill, radius = ui::round{ radius = 3.0 }, .. } }
+            ui::add_icon{ &ui, icon = look.icon, size = small, color = look.ink }
+            ui::add_text{ &ui, text = get_badge_name{ refs = refs.*, badge }, style = ui::TextStyle{ font = if badge.current { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }, size = small, color = t.text, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = el }
+        }
     }
 }

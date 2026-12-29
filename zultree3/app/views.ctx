@@ -1,0 +1,227 @@
+// What the panels show of each repo, kept while another is the active one, and what links them: the
+// commit picked in History is what Commit shows, the file picked last in Commit or in Changes is what
+// Diff shows, and a ref clicked in Branches is gone to in History.
+//
+//   View                   all of it, of one repo; made when it is first asked for
+//   pick_commit, go_to_commit, pick_change     the user picked something
+//   follow_tabs, go        Back and Forward through the repo's content tabs
+//
+//   Pane, find_pane        what an opened tab keeps
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // What the history's rows were made from: which history, and what is typed in the filter, hashed.
+    struct RowsOf { version: u64 = 0, more: bool = false, filter: u64 = 0 }
+
+    // A place in a list, by the row at its top and how many pixels of that are above the view. `y`
+    // goes where that row is gone.
+    struct RowPlace { key: u64 = 0, off: i32 = 0, y: i32 = 0 }
+
+    // A commit that is being looked for in the history. `gave_up`: it isn't in what is shown.
+    struct Goal { oid: git::Oid, since: f64, gave_up: bool = false }
+
+    const FILTER_MOST: usize = 256
+
+    struct View {
+        repo: u64,
+        oid: ?git::Oid = null,              // the commit picked
+        commit: CommitPane, waited: f64 = 0.0,
+        change: FilePick,                   // the file picked last in Changes
+        on_change: bool = false,            // Diff shows that one, and not the commit's
+        trail: Trail,
+        // History: a key a row, and the commit's place in the history for each
+        keys: list::List(u64, heap::Heap), rows: list::List(u32, heap::Heap), of: RowsOf = RowsOf{ .. }, select: ui::RowSelection,
+        top: RowPlace = RowPlace{ .. },
+        row: i32 = 0,                       // a row's height in pixels, as they were last drawn
+        moved: bool = false,                // the table is to be scrolled to its place
+        goal: ?Goal = null, filter: [FILTER_MOST]u8 = [0; FILTER_MOST], filter_len: usize = 0,
+        badges: Badges,
+        no_remote_only: bool = false,
+        // Branches
+        refs: RefTree, refs_of: u64 = 0, cursor: u64 = 0, reveal: bool = false, refs_y: i32 = 0,
+    }
+
+    struct Views { heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), diff: DiffPane, history_of: u64 = 0, branches_of: u64 = 0 }
+
+    fn make_views { heap: *mut heap::Heap } -> Views {
+        return Views{ heap, all = list::new(*mut View){ realloc = heap::alloc, heap }, panes = list::new(*mut Pane){ realloc = heap::alloc, heap }, diff = make_diff_pane{ heap, tab = TAB_DIFF }, .. }
+    }
+
+    const NO_REMOTE_ONLY: []u8 = "hide remote-only"
+    const REF_FOLDS: []u8 = "ref folds"
+
+    fn find_view { mut app: App, repo: u64 } -> ?*mut View from app {
+        for v in list::items{ list = app.views.all } { if v.repo == repo { return v } }
+        if repo == 0 or store::find_repo{ store = app.store, repo } == null { return null }
+        let heap = app.heap
+        let view = std::alloc::new(View, heap::Heap){ realloc = heap::alloc, heap, value = View{
+            repo, commit = make_commit_pane{ heap, tab = TAB_COMMIT }, change = make_file_pick{ heap }, trail = make_trail{ heap },
+            keys = list::new(u64){ realloc = heap::alloc, heap }, rows = list::new(u32){ realloc = heap::alloc, heap }, select = ui::make_row_selection{ heap }, badges = make_badges{ heap }, refs = make_ref_tree{ heap },
+            no_remote_only = store::get_note{ store = app.store, repo, key = NO_REMOTE_ONLY } != null, ..
+        } } iferr { return null }
+        if let folds = store::get_note{ store = app.store, repo, key = REF_FOLDS } { read_folds{ tree = &view.refs, text = folds } iferr {} }
+        list::push{ list = &app.views.all, item = view } iferr {
+            free_view{ heap, view }
+            return null
+        }
+        return view
+    }
+
+    fn free_view { heap: *mut heap::Heap, view: *mut View } {
+        free_commit_pane{ pane = &view.commit }
+        free_file_pick{ pick = &view.change }
+        free_trail{ trail = &view.trail }
+        list::free{ list = &view.keys }
+        list::free{ list = &view.rows }
+        ui::free_row_selection{ select = &view.select }
+        free_badges{ badges = &view.badges }
+        free_ref_tree{ tree = &view.refs }
+        std::alloc::free(View, heap::Heap){ realloc = heap::alloc, heap, p = view }
+    }
+
+    // What the history of the repo is over, as the user last left it.
+    fn apply_history { mut app: App, repo: u64 } {
+        work::set_history{ work = &app.work, repo, remote_only = store::get_note{ store = app.store, repo, key = NO_REMOTE_ONLY } == null, stashes = true }
+    }
+
+    // ---- an opened tab
+
+    struct Pane { tab: u64, commit: CommitPane, diff: DiffPane, waited: f64 = 0.0 }
+
+    fn find_pane { mut app: App, tab: u64 } -> ?*mut Pane from app {
+        for p in list::items{ list = app.views.panes } { if p.tab == tab { return p } }
+        let heap = app.heap
+        let pane = std::alloc::new(Pane, heap::Heap){ realloc = heap::alloc, heap, value = Pane{ tab, commit = make_commit_pane{ heap, tab }, diff = make_diff_pane{ heap, tab }, .. } } iferr { return null }
+        list::push{ list = &app.views.panes, item = pane } iferr {
+            free_commit_pane{ pane = &pane.commit }
+            std::alloc::free(Pane, heap::Heap){ realloc = heap::alloc, heap, p = pane }
+            return null
+        }
+        return pane
+    }
+
+    // Drops what was kept for tabs and repos that are gone, and tells Work so.
+    fn drop_views { mut ui: ui::Ui, mut app: App } {
+        let mut i: usize = 0
+        while i < app.work.seats.len {
+            let seat = list::items{ list = app.work.seats }[i].seat
+            let tab = seat / SEATS
+            if tab >= TAB_OPENED and find_opened{ tabs = app.tabs, tab } == null { work::leave{ work = &app.work, seat } } else { i = i + 1 }
+        }
+        i = 0
+        while i < app.views.panes.len {
+            let pane = list::items{ list = app.views.panes }[i]
+            if find_opened{ tabs = app.tabs, tab = pane.tab } != null {
+                i = i + 1
+                continue
+            }
+            store::drop_at(*mut Pane){ list = &app.views.panes, at = i }
+            free_commit_pane{ pane = &pane.commit }
+            free_diff_pane{ &ui, heap = app.heap, pane = &pane.diff }
+            std::alloc::free(Pane, heap::Heap){ realloc = heap::alloc, heap = app.heap, p = pane }
+        }
+        i = 0
+        while i < app.views.all.len {
+            let view = list::items{ list = app.views.all }[i]
+            if store::find_repo{ store = app.store, repo = view.repo } != null {
+                i = i + 1
+                continue
+            }
+            store::drop_at(*mut View){ list = &app.views.all, at = i }
+            free_view{ heap = app.heap, view }
+        }
+    }
+
+    // ---- picking
+
+    // Whether what is asked for has been waited for since `since` too long to go on showing what was
+    // there. It asks for the frame in which that changes.
+    fn is_overdue { mut ui: ui::Ui, app: App, mut since: f64, waiting: bool } -> bool {
+        if not waiting {
+            since = 0.0
+            return false
+        }
+        if since == 0.0 { since = app.time }
+        let left = @as(f64, QUIET) - (app.time - since)
+        if left <= 0.0 { return true }
+        ui::ask_wake{ &ui, after = @as(f32, left) }
+        return false
+    }
+
+    fn is_overdue_since { app: App, since: f64 } -> bool { return since > 0.0 and app.time - since >= @as(f64, QUIET) }
+
+    // Another commit is picked, with no file of it. `goal`: History goes to its row.
+    fn pick_commit { mut app: App, view: *mut View, oid: git::Oid, goal: bool } {
+        if goal { view.goal = Goal{ oid, since = app.time, .. } }
+        if view.oid == oid { return }
+        view.oid = oid
+        clear_file{ pane = &view.commit }
+        view.on_change = false
+        if not goal { view.goal = null }
+        note_change{ &app }
+    }
+
+    // Shows the commit, and goes to it in History.
+    fn go_to_commit { mut app: App, repo: u64, oid: git::Oid } {
+        let view = find_view{ &app, repo } ifnull { return }
+        pick_commit{ &app, view, oid, goal = true }
+        note_change{ &app }
+    }
+
+    // A file of the working tree, or of the index, was picked in Changes.
+    fn pick_change { mut app: App, view: *mut View, file: PickedFile } {
+        set_file{ pick = &view.change, file }
+        view.on_change = true
+        bring_panel{ tabs = &app.tabs, tab = TAB_DIFF }
+        note_change{ &app }
+    }
+
+    fn get_shown_file { view: *mut View } -> ?PickedFile { return if view.on_change { view.change.file } else { view.commit.file.file } }
+
+    // ---- back and forward
+
+    // History, Changes and what the user opened are what one goes back to.
+    fn is_content_tab { tab: u64 } -> bool { return tab == TAB_HISTORY or tab == TAB_CHANGES or tab >= TAB_OPENED }
+
+    // After the docks were walked: the tab the user is in, if it is one of those.
+    fn follow_tabs { mut app: App } {
+        let tab = get_focused_tab{ tabs = app.tabs } ifnull { return }
+        if not is_content_tab{ tab } { return }
+        let view = find_view{ &app, repo = app.store.active } ifnull { return }
+        follow_trail{ trail = &view.trail, tab }
+    }
+
+    fn can_go { app: App, by: i32 } -> bool {
+        for v in list::items{ list = app.views.all } { if v.repo == app.store.active { return can_step{ trail = v.trail, by } } }
+        return false
+    }
+
+    fn go { mut app: App, by: i32 } {
+        let view = find_view{ &app, repo = app.store.active } ifnull { return }
+        let tab = step_trail{ trail = &view.trail, by, is_there = is_tab_there{ tabs = &app.tabs, _ } } ifnull { return }
+        show_panel{ tabs = &app.tabs, tab }
+        note_change{ &app }
+    }
+
+    fn is_tab_there { tabs: *Tabs, tab: u64 } -> bool { return tab < TAB_OPENED or find_opened{ tabs = tabs.*, tab } != null }
+
+    // ---- refs
+
+    fn get_refs_version { app: App, repo: u64 } -> u64 {
+        return match work::get_refs{ work = app.work, repo } { never => 0, ready{ version } => version, failed{ version } => version }
+    }
+
+    fn follow_badges { view: *mut View, refs: *git::Refs, version: u64 } {
+        if view.badges.version == version { return }
+        fill_badges{ badges = &view.badges, refs = refs.* } iferr {}
+        view.badges.version = version
+    }
+
+    fn keep_folds { mut app: App, view: *mut View } {
+        let mut text = git::make_text{ heap = app.heap }
+        defer list::free{ list = &text }
+        write_folds{ tree = view.refs, into = &text } iferr { return }
+        store::set_note{ store = &app.store, repo = view.repo, key = REF_FOLDS, value = list::items{ list = text } } iferr {}
+    }
+}

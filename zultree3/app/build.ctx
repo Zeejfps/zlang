@@ -14,7 +14,7 @@ use build::Build
 #build::sources{ dir = "../../l10n/runtime" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree3", root = "." }
-    for dir in ["../git", "../store", "../work", "../../json_gen/codec", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/picture", "../../image/core", "../../ui/stage", "../../ui/fonts", "../../ui/gl", "../../ui/sdl", "../../ui/desk", "../../ui/test", "../../png"] {
+    for dir in ["../git", "../store", "../work", "../../json_gen/codec", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/picture", "../../image/core", "../../ui/code", "../../syntax/core", "../../ui/markdown", "../../md/core", "../diffview/core", "../../ui/stage", "../../ui/fonts", "../../ui/gl", "../../ui/sdl", "../../ui/desk", "../../ui/test", "../../png"] {
         build::add_sources{ &b, exe, dir }
     }
     match build::os{ &b } {

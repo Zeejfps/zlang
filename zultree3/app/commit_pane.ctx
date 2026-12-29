@@ -1,0 +1,165 @@
+// A commit as the Commit tab and an opened commit's tab show it: the files it changed, over who made
+// it and what they said (commit_text.ctx).
+//
+//   CommitPane         what a view of a commit keeps: its files, their folds, the one picked
+//   follow_commit      reads the commit
+//   show_commit_pane   draws both parts, with a bar between them
+//
+// Of a merge the files are what it brought to its first parent, and of a stash what it changed in the
+// commit it was made on.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    struct CommitPane {
+        hold: Hold,
+        tree: diffview::ChangeTree,
+        files: list::List(diffview::ChangeFile, heap::Heap),    // their paths are Work's, good while `made` is
+        whole: list::List(PickedFile, heap::Heap),              // the same, as they are picked
+        made: u64 = 0,
+        file: FilePick,
+        select: ui::TextSelection,
+        text_of: u64 = 0,
+    }
+
+    // `heap` is where what it keeps goes; `tab` gives it its seats.
+    fn make_commit_pane { heap: *mut heap::Heap, tab: u64 } -> CommitPane {
+        return CommitPane{
+            hold = Hold{ seat = make_seat{ tab, which = SEAT_COMMIT }, .. },
+            tree = diffview::make_change_tree{ heap }, files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap }, whole = list::new(PickedFile){ realloc = heap::alloc, heap },
+            file = make_file_pick{ heap }, select = ui::make_text_selection{}, ..
+        }
+    }
+
+    fn free_commit_pane { mut pane: CommitPane } {
+        diffview::free_change_tree{ tree = &pane.tree }
+        list::free{ list = &pane.files }
+        list::free{ list = &pane.whole }
+        free_file_pick{ pick = &pane.file }
+    }
+
+    // No file is picked.
+    fn clear_file { pane: *mut CommitPane } {
+        set_file{ pick = &pane.file, file = null }
+        ui::clear_row_selection{ select = &pane.tree.select }
+    }
+
+    // `details` are those of the commit asked for, or while that is still being read (`fresh` false)
+    // of the one before.
+    struct CommitSeen { details: ?git::Details = null, fresh: bool = false, why: ?*work::Failure = null }
+
+    // `slow`: see look_up.
+    fn follow_commit { mut app: App into pane, pane: *mut CommitPane, repo: u64, oid: git::Oid, slow: bool } -> CommitSeen from app and pane {
+        let looked = look_up{ work = &app.work, hold = &pane.hold, repo, ask = work::Ask::commit{ oid }, slow }
+        let mut out = CommitSeen{ fresh = looked.fresh, .. }
+        if looked.seen is failed{ why } { out.why = why }
+        let answer = see_data(work::Answer){ seen = looked.seen } ifnull { return out }
+        let commit{ details } = answer.* else { return out }
+        out.details = details
+        let version = get_version{ seen = looked.seen }
+        if pane.made != version {
+            pane.made = version
+            fill_files{ pane, details } iferr { list::clear{ list = &pane.files } }
+        }
+        return out
+    }
+
+    fn get_rows_from { app: App, pane: *mut CommitPane } -> diffview::RowsFrom {
+        return diffview::RowsFrom{ version = pane.made, files = pane.files.len, count = @as(u64, pane.files.len), tree = app.store.settings.tree }
+    }
+
+    fn fill_files { pane: *mut CommitPane, details: git::Details } -> ! {
+        list::clear{ list = &pane.files }
+        list::clear{ list = &pane.whole }
+        for f in list::items{ list = details.files } {
+            let mut shown = to_change_file{ text = details.text, file = f }
+            // The list says which files, the diff how much.
+            shown.added = 0
+            shown.removed = 0
+            try list::push{ list = &pane.files, item = shown }
+            try list::push{ list = &pane.whole, item = PickedFile{ source = git::Source::commit{ oid = details.oid }, path = shown.path, from = get_path_before{ text = details.text, file = f } } }
+        }
+    }
+
+    fn get_path_before { text: git::Text, file: git::File } -> ?[]u8 from text {
+        return match file.change { renamed{ from } | copied{ from } => git::view{ text, span = from }, else => null }
+    }
+
+    // git's file as the files' list has it.
+    fn to_change_file { text: git::Text, file: git::File } -> diffview::ChangeFile from text {
+        let mut out = diffview::ChangeFile{ path = git::view{ text, span = file.path }, .. }
+        out.status = match file.change {
+            modified => diffview::FileStatus::modified, added | copied => diffview::FileStatus::added, deleted => diffview::FileStatus::deleted,
+            renamed => diffview::FileStatus::renamed, type_changed => diffview::FileStatus::type_changed, untracked => diffview::FileStatus::untracked,
+        }
+        match file.lines {
+            unknown => {}
+            binary => { out.binary = true }
+            text{ added, removed } => {
+                out.added = added
+                out.removed = removed
+            }
+        }
+        out.mode_only = file.change is modified and file.old_mode != file.new_mode and file.old_oid != null and file.old_oid == file.new_oid
+        return out
+    }
+
+    // ---- drawing
+
+    // What the user did with the files.
+    enum PaneAsk: u8 { none, picked, opened }
+
+    const COMMIT_SPLIT: []u8 = "commit split"
+
+    fn show_commit_pane { mut ui: ui::Ui, mut app: App, pane: *mut CommitPane, seen: CommitSeen } -> PaneAsk {
+        let details = seen.details ifnull { return PaneAsk::none }
+        let mut ask = PaneAsk::none
+        let mut kept: [1]f32 = [0.4]
+        if not read_numbers{ store = app.store, key = COMMIT_SPLIT, into = kept[..] } or kept[0] < 0.05 or kept[0] > 0.95 { kept[0] = 0.4 }
+        let mut sizes = [ui::SplitSize::share{ fraction = kept[0] }, ui::SplitSize::share{ fraction = 1.0 - kept[0] }]
+        let mut split = ui::begin_split{ &ui, id = "commit", axis = ui::Axis::column, sizes = sizes[..], opts = ui::SplitOpts{ least = [60.0, 60.0], .. } }
+        while ui::next_split_part{ &ui, split = &split } { if split.part == 0 { ask = show_files{ &ui, &app, pane } } else { show_commit_text{ &ui, app, pane, details } } }
+        ui::end{ &ui, scope = split.scope }
+        if split.changed { keep_share{ store = &app.store, key = COMMIT_SPLIT, sizes = sizes[..] } }
+        return ask
+    }
+
+    fn keep_share { mut store: store::Store, key: []u8, sizes: []ui::SplitSize } {
+        let share{ fraction = a } = sizes[0] else { return }
+        let share{ fraction = b } = sizes[1] else { return }
+        if a + b > 0.0 { keep_numbers{ &store, key, numbers = [a / (a + b)] } }
+    }
+
+    fn show_files { mut ui: ui::Ui, mut app: App, pane: *mut CommitPane } -> PaneAsk {
+        let t = ui.theme
+        let lang = ui.lang
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 2.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 8.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        ui::write_fmt{ &ui, text = tr::commit_files{ lang, count = @as(i64, pane.files.len), _ } }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::add_spacer{ &ui }
+        let on = app.store.settings.tree
+        if add_flat_button{ &ui, name = "tree", icon = if on { ui::lucide::list_tree } else { ui::lucide::list }, tip = tr::files_toggle{ lang }, enabled = true } {
+            let mut s = app.store.settings
+            s.tree = not on
+            store::set_settings{ store = &app.store, settings = s } iferr {}
+            note_change{ &app }
+        }
+        ui::end{ &ui, scope = head }
+        if pane.files.len == 0 {
+            show_note{ &ui, icon = ui::lucide::file, title = tr::commit_no_files{ lang }, hint = "" }
+            return PaneAsk::none
+        }
+        let ask = diffview::show_change_files{ &ui, id = "files", tree = &pane.tree, from = get_rows_from{ app, pane }, files = list::items{ list = pane.files }, opts = diffview::FilesOpts{ row_height = t.row_height, box = get_list_box{ theme = t }, .. } }
+        match ask {
+            picked{ file } => {
+                set_file{ pick = &pane.file, file = list::items{ list = pane.whole }[file] }
+                return PaneAsk::picked
+            }
+            opened{ file } => {
+                set_file{ pick = &pane.file, file = list::items{ list = pane.whole }[file] }
+                return PaneAsk::opened
+            }
+            menu | action | none => { return PaneAsk::none }
+        }
+    }
+}

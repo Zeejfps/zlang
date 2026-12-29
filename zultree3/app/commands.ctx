@@ -1,5 +1,5 @@
-// The commands: all the user can do that has a name. The menus, the toolbar, the context menus and
-// the keys are made from the one table here.
+// The commands: all the user can do that has a name. The menus, the buttons of the panels, the context
+// menus and the keys are made from the one table here.
 //
 //   COMMANDS         each with its name, icon, keys, and the menu it is in
 //   get_words        what it is called
@@ -15,8 +15,8 @@ namespace zultree3 {
     enum Command: u8 {
         add_repo, new_repo, new_group, settings, quit,
         fetch, pull, push, refresh, reveal, terminal, web, copy_path, rename, remove,
-        show_repos, show_branches, show_history, show_changes, show_commit, show_diff, reset_layout,
-        repo_1, repo_2, repo_3, repo_4, repo_5, repo_6, repo_7, repo_8, repo_9,
+        show_repos, show_branches, show_history, show_changes, show_commit, show_diff, back, forward, reset_layout,
+        diff_split, diff_wrap, diff_blanks, diff_whole,
     }
 
     enum Menu: u8 { none, file, repo, view }
@@ -31,7 +31,7 @@ namespace zultree3 {
     const CTRL: u8 = ui::MOD_CTRL
     const CTRL_SHIFT: u8 = ui::MOD_CTRL | ui::MOD_SHIFT
 
-    const COMMAND_COUNT: usize = 31
+    const COMMAND_COUNT: usize = 28
 
     const COMMANDS: [COMMAND_COUNT]CommandInfo = [
         CommandInfo{ command = Command::add_repo, name = "file.open", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::o, mods = CTRL }, menu = Menu::file, .. },
@@ -48,8 +48,8 @@ namespace zultree3 {
         CommandInfo{ command = Command::terminal, name = "repo.open-terminal", icon = ui::lucide::terminal, keys = ui::Shortcut{ key = ui::Key::t, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
         CommandInfo{ command = Command::web, name = "repo.open-browser", icon = ui::lucide::globe, menu = Menu::repo, .. },
         CommandInfo{ command = Command::copy_path, name = "repo.copy-path", icon = ui::lucide::copy, menu = Menu::repo, .. },
-        CommandInfo{ command = Command::rename, name = "repo.rename", icon = ui::lucide::pencil, keys = ui::Shortcut{ key = ui::Key::f2, mods = 0 }, menu = Menu::repo, apart = true, reach = Reach::repos },
-        CommandInfo{ command = Command::remove, name = "repo.remove", icon = ui::lucide::folder_minus, keys = ui::Shortcut{ key = ui::Key::delete, mods = 0 }, menu = Menu::repo, reach = Reach::repos, .. },
+        CommandInfo{ command = Command::rename, name = "repo.rename", icon = ui::lucide::pencil_line, keys = ui::Shortcut{ key = ui::Key::f2, mods = 0 }, menu = Menu::repo, apart = true, reach = Reach::repos },
+        CommandInfo{ command = Command::remove, name = "repo.remove", icon = ui::lucide::trash_2, keys = ui::Shortcut{ key = ui::Key::delete, mods = 0 }, menu = Menu::repo, reach = Reach::repos, .. },
 
         CommandInfo{ command = Command::show_repos, name = "view.repos", keys = ui::Shortcut{ key = ui::Key::digit_1, mods = ui::MOD_ALT }, menu = Menu::view, .. },
         CommandInfo{ command = Command::show_branches, name = "view.branches", keys = ui::Shortcut{ key = ui::Key::digit_2, mods = ui::MOD_ALT }, menu = Menu::view, .. },
@@ -57,29 +57,19 @@ namespace zultree3 {
         CommandInfo{ command = Command::show_changes, name = "view.changes", keys = ui::Shortcut{ key = ui::Key::digit_4, mods = ui::MOD_ALT }, menu = Menu::view, .. },
         CommandInfo{ command = Command::show_commit, name = "view.commit", keys = ui::Shortcut{ key = ui::Key::digit_5, mods = ui::MOD_ALT }, menu = Menu::view, .. },
         CommandInfo{ command = Command::show_diff, name = "view.diff", keys = ui::Shortcut{ key = ui::Key::digit_6, mods = ui::MOD_ALT }, menu = Menu::view, .. },
+        CommandInfo{ command = Command::back, name = "view.back", icon = ui::lucide::chevron_left, keys = ui::Shortcut{ key = ui::Key::left_bracket, mods = CTRL }, menu = Menu::view, apart = true, .. },
+        CommandInfo{ command = Command::forward, name = "view.forward", icon = ui::lucide::chevron_right, keys = ui::Shortcut{ key = ui::Key::right_bracket, mods = CTRL }, menu = Menu::view, .. },
         CommandInfo{ command = Command::reset_layout, name = "view.reset-layout", icon = ui::lucide::layout_dashboard, menu = Menu::view, apart = true, .. },
 
-        CommandInfo{ command = Command::repo_1, name = "go.1", keys = ui::Shortcut{ key = ui::Key::digit_1, mods = CTRL }, .. },
-        CommandInfo{ command = Command::repo_2, name = "go.2", keys = ui::Shortcut{ key = ui::Key::digit_2, mods = CTRL }, .. },
-        CommandInfo{ command = Command::repo_3, name = "go.3", keys = ui::Shortcut{ key = ui::Key::digit_3, mods = CTRL }, .. },
-        CommandInfo{ command = Command::repo_4, name = "go.4", keys = ui::Shortcut{ key = ui::Key::digit_4, mods = CTRL }, .. },
-        CommandInfo{ command = Command::repo_5, name = "go.5", keys = ui::Shortcut{ key = ui::Key::digit_5, mods = CTRL }, .. },
-        CommandInfo{ command = Command::repo_6, name = "go.6", keys = ui::Shortcut{ key = ui::Key::digit_6, mods = CTRL }, .. },
-        CommandInfo{ command = Command::repo_7, name = "go.7", keys = ui::Shortcut{ key = ui::Key::digit_7, mods = CTRL }, .. },
-        CommandInfo{ command = Command::repo_8, name = "go.8", keys = ui::Shortcut{ key = ui::Key::digit_8, mods = CTRL }, .. },
-        CommandInfo{ command = Command::repo_9, name = "go.9", keys = ui::Shortcut{ key = ui::Key::digit_9, mods = CTRL }, .. },
+        CommandInfo{ command = Command::diff_split, name = "diff.split", keys = ui::Shortcut{ key = ui::Key::s, mods = ui::MOD_ALT }, .. },
+        CommandInfo{ command = Command::diff_wrap, name = "diff.wrap", keys = ui::Shortcut{ key = ui::Key::w, mods = ui::MOD_ALT }, .. },
+        CommandInfo{ command = Command::diff_blanks, name = "diff.blanks", keys = ui::Shortcut{ key = ui::Key::b, mods = ui::MOD_ALT }, .. },
+        CommandInfo{ command = Command::diff_whole, name = "diff.whole", keys = ui::Shortcut{ key = ui::Key::f, mods = ui::MOD_ALT }, .. },
     ]
 
     fn find_info { command: Command } -> CommandInfo {
         for c in COMMANDS { if c.command == command { return c } }
         @panic("a command that isn't in COMMANDS")
-    }
-
-    // Which of Ctrl+1 to Ctrl+9 it is, from 0; null for another command.
-    fn get_slot { command: Command } -> ?usize {
-        let first = @as(u8, Command::repo_1)
-        let at = @as(u8, command)
-        return if at >= first and at < first + @as(u8, store::HOTKEYS) { @as(usize, at - first) } else { null }
     }
 
     // The tab it shows; null for another command.
@@ -90,20 +80,18 @@ namespace zultree3 {
         }
     }
 
-    // What it is called. The text lasts for the frame.
-    fn get_words { mut ui: ui::Ui, command: Command } -> []u8 from ui {
+    // What it is called.
+    fn get_words { mut ui: ui::Ui, command: Command } -> []u8 {
         let lang = ui.lang
-        if let slot = get_slot{ command } {
-            ui::write_fmt{ &ui, text = tr::command_go{ lang, slot = @as(i64, slot) + 1, _ } }
-            return ui::take_text{ &ui }
-        }
         return match command {
             add_repo => tr::command_open{ lang }, new_repo => tr::command_new{ lang }, new_group => tr::command_new_group{ lang },
             settings => tr::command_settings{ lang }, quit => tr::command_quit{ lang },
             fetch => tr::command_fetch{ lang }, pull => tr::command_pull{ lang }, push => tr::command_push{ lang }, refresh => tr::command_refresh{ lang },
             reveal => tr::command_reveal{ lang }, terminal => tr::command_terminal{ lang }, web => tr::command_web{ lang }, copy_path => tr::command_copy_path{ lang },
             rename => tr::command_rename{ lang }, remove => tr::command_remove{ lang },
+            back => tr::command_back{ lang }, forward => tr::command_forward{ lang },
             reset_layout => tr::command_reset_layout{ lang },
+            diff_split => tr::settings_diff_split{ lang }, diff_wrap => tr::settings_wrap{ lang }, diff_blanks => tr::diff_blanks{ lang }, diff_whole => tr::settings_whole{ lang },
             else => get_panel_name{ lang, tab = get_panel{ command } ifnull 0 },
         }
     }
@@ -120,14 +108,14 @@ namespace zultree3 {
     // ---- when
 
     // Why a command can't be used. `question`: it would have to ask something first.
-    enum Hindrance: u8 { none, no_repo, not_there, no_remote, detached, no_upstream, nothing_to_push, diverged, running }
+    enum Hindrance: u8 { none, no_repo, not_there, no_remote, detached, no_upstream, nothing_to_push, diverged, running, no_way }
 
     fn can_use { app: App, command: Command, repo: u64 } -> bool { return find_hindrance{ app, command, repo } == Hindrance::none }
 
     fn find_hindrance { app: App, command: Command, repo: u64 } -> Hindrance {
-        if let slot = get_slot{ command } { return if app.store.hotkeys[slot] == 0 { Hindrance::no_repo } else { Hindrance::none } }
+        if command == Command::back or command == Command::forward { return if can_go{ app, by = if command == Command::back { -1 } else { 1 } } { Hindrance::none } else { Hindrance::no_way } }
         match command {
-            add_repo | new_repo | new_group | settings | quit | reset_layout | show_repos | show_branches | show_history | show_changes | show_commit | show_diff => { return Hindrance::none }
+            add_repo | new_repo | new_group | settings | quit | reset_layout | show_repos | show_branches | show_history | show_changes | show_commit | show_diff | diff_split | diff_wrap | diff_blanks | diff_whole => { return Hindrance::none }
             else => {}
         }
         let facts = get_facts{ app, repo } ifnull { return Hindrance::no_repo }
@@ -160,7 +148,7 @@ namespace zultree3 {
 
     fn get_hindrance_words { lang: l10n::Lang, why: Hindrance } -> []u8 {
         return match why {
-            none | running => "",
+            none | running | no_way => "",
             no_repo => tr::hindered_no_repo{ lang }, not_there => tr::hindered_not_there{ lang }, no_remote => tr::hindered_no_remote{ lang },
             detached => tr::hindered_detached{ lang }, no_upstream => tr::hindered_no_upstream{ lang }, nothing_to_push => tr::hindered_nothing_to_push{ lang },
             diverged => tr::hindered_diverged{ lang },
@@ -173,18 +161,16 @@ namespace zultree3 {
     fn run_command { mut app: App, command: Command, repo: u64 } {
         if not can_use{ app, command, repo } { return }
         note_change{ &app }
-        if let slot = get_slot{ command } {
-            pick_repo{ &app, repo = app.store.hotkeys[slot] }
-            return
-        }
         if let tab = get_panel{ command } {
             if is_in_front{ tabs = app.tabs, tab } { hide_panel{ tabs = &app.tabs, tab } } else { show_panel{ tabs = &app.tabs, tab } }
             return
         }
         let to = if repo == 0 { app.store.active } else { repo }
         match command {
-            add_repo => { app.wish = Wish{ kind = WishKind::pick_open, .. } }
-            new_repo => { app.wish = Wish{ kind = WishKind::pick_new, .. } }
+            add_repo | new_repo => {
+                app.repos.add_to = 0
+                app.wish = Wish{ kind = if command == Command::add_repo { WishKind::pick_open } else { WishKind::pick_new }, .. }
+            }
             new_group => { start_group{ &app } }
             settings => { open_settings{ &app } }
             quit => { app.quit = true }
@@ -198,9 +184,15 @@ namespace zultree3 {
             reveal => { wish_for{ &app, kind = WishKind::reveal, repo = to } }
             terminal => { wish_for{ &app, kind = WishKind::terminal, repo = to } }
             web => { wish_for{ &app, kind = WishKind::web, repo = to } }
-            copy_path => { wish_for{ &app, kind = WishKind::copy, repo = to } }
+            copy_path => {
+                wish_for{ &app, kind = WishKind::copy, repo = to }
+                say_done{ &app, repo = 0, title = tr::done_copy_path{ lang = app.lang } }
+            }
             rename => { start_rename{ &app, key = make_repo_key{ repo = to } } }
             remove => { open_remove{ &app, repo = to } }
+            diff_split | diff_wrap | diff_blanks | diff_whole => { toggle_diff{ &app, command } }
+            back => { go{ &app, by = -1 } }
+            forward => { go{ &app, by = 1 } }
             reset_layout => { reset_tabs{ tabs = &app.tabs } }
             else => {}
         }
@@ -267,6 +259,14 @@ namespace zultree3 {
                 }
             }
             ui::end{ &ui, scope }
+        }
+        ui::add_spacer{ &ui }
+        // Back and Forward, through History, Changes and the opened tabs.
+        for command in [Command::back, Command::forward] {
+            let info = find_info{ command }
+            let words = get_words{ &ui, command }
+            let tip = write_tip{ &ui, words, keys = get_keys{ app, command } }
+            if add_flat_button{ &ui, name = if command == Command::back { "go back" } else { "go forward" }, icon = info.icon ifnull ui::lucide::chevron_left, tip, enabled = can_use{ app, command, repo = 0 } } { run_command{ &app, command, repo = 0 } }
         }
         ui::end{ &ui, scope = bar }
     }

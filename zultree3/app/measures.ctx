@@ -1,0 +1,56 @@
+// Sizes the user set by dragging, kept in the store as notes of the window: a line of numbers under a
+// name. One that can't be read, or that isn't there, is left as it was given.
+
+namespace zultree3 {
+    // Whether it was there, and as many numbers as `into` takes.
+    fn read_numbers { store: store::Store, key: []u8, into: []mut f32 } -> bool {
+        let text = store::get_note{ store, repo = 0, key } ifnull { return false }
+        return part_numbers{ text, into }
+    }
+
+    fn part_numbers { text: []u8, into: []mut f32 } -> bool {
+        let mut at: usize = 0
+        for i in 0..into.len {
+            if at >= text.len { return false }
+            let len = git::find_byte{ text = text[at..], byte = ' ' } ifnull (text.len - at)
+            let n = std::json::decode_f64{ text = text[at..at + len] } iferr { return false }
+            if not (n > -1000000.0 and n < 1000000.0) { return false }
+            into[i] = @as(f32, n)
+            at = at + len + 1
+        }
+        return at >= text.len
+    }
+
+    fn keep_numbers { mut store: store::Store, key: []u8, numbers: []f32 } {
+        let mut text = git::make_text{ heap = store.heap }
+        defer std::list::free{ list = &text }
+        for n at i in numbers { git::push_fmt{ into = &text, text = @fmt("{}{:.2}", if i == 0 { "" } else { " " }, n) } iferr { return } }
+        store::set_note{ &store, repo = 0, key, value = std::list::items{ list = text } } iferr {}
+    }
+
+    // ---- the main window
+
+    // `place` is where it is when it is not maximised, and `maximized` whether it was, over that.
+    struct WindowPlace { known: bool = false, place: ui::Placement = ui::Placement{ .. }, maximized: bool = false }
+
+    const WINDOW_PLACE: []u8 = "window"
+    const WINDOW_MONITOR: []u8 = "window monitor"
+
+    // Null where it was never kept, or can't be read.
+    fn read_window_place { store: store::Store } -> ?WindowPlace {
+        let mut n: [5]f32 = [0.0; 5]
+        if not read_numbers{ store, key = WINDOW_PLACE, into = n[..] } or n[2] < 1.0 or n[3] < 1.0 { return null }
+        let mut place = ui::Placement{ x = n[0], y = n[1], width = n[2], height = n[3], .. }
+        let name = store::get_note{ store, repo = 0, key = WINDOW_MONITOR } ifnull ""
+        let len = @min(name.len, place.monitor.len)
+        std::slice::copy(u8){ dst = place.monitor[..len], src = name[..len] }
+        place.monitor_len = @as(u8, len)
+        return WindowPlace{ known = true, place, maximized = n[4] > 0.0 }
+    }
+
+    fn keep_window_place { mut store: store::Store, place: WindowPlace } {
+        let p = place.place
+        keep_numbers{ &store, key = WINDOW_PLACE, numbers = [p.x, p.y, p.width, p.height, if place.maximized { 1.0 } else { 0.0 }] }
+        store::set_note{ &store, repo = 0, key = WINDOW_MONITOR, value = p.monitor[..@min(@as(usize, p.monitor_len), p.monitor.len)] } iferr {}
+    }
+}

@@ -145,7 +145,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 4. Folder watching in std.
 - [x] 5. `store/` and `work/`.
 - [x] 6. The app: window, dock, menu, status bar, settings, the Repos tab.
-- [ ] 7. Branches, History, Commit and Diff tabs, and opened tabs.
+- [x] 7. Branches, History, Commit and Diff tabs, and opened tabs.
 - [ ] 8. The Changes tab: staging, discarding, committing, amending.
 - [ ] 9. Clone, fetch, pull, push; branch, remote, tag and stash dialogs.
 - [ ] 10. Merge, rebase, cherry-pick, revert, reset and conflicts.

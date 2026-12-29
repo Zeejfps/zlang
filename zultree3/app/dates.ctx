@@ -1,0 +1,75 @@
+// When something was: how long ago in a word or two, and the date in full, year first, which reads
+// the same in every language. No window: dates_test.ctx tests it without one.
+
+namespace zultree3 {
+    enum Age: u8 { now, minutes, hours, days, weeks, months, years }
+
+    struct Ago { age: Age, count: i64 }
+
+    // Seconds since 1970 both. What is to come, by a clock that is wrong, is now.
+    fn measure_ago { now: i64, then: i64 } -> Ago {
+        let s = @max(now - then ifoverflow 0, 0)
+        if s < 60 { return Ago{ age = Age::now, count = 0 } }
+        if s < 3600 { return Ago{ age = Age::minutes, count = s / 60 } }
+        if s < 86400 { return Ago{ age = Age::hours, count = s / 3600 } }
+        let days = s / 86400
+        if days < 14 { return Ago{ age = Age::days, count = days } }
+        if days < 60 { return Ago{ age = Age::weeks, count = days / 7 } }
+        if days < 365 { return Ago{ age = Age::months, count = days / 30 } }
+        return Ago{ age = Age::years, count = days / 365 }
+    }
+
+    // How long until measure_ago says something else, in seconds.
+    fn measure_change { now: i64, then: i64 } -> i64 {
+        let s = @max(now - then ifoverflow 0, 0)
+        let step: i64 = if s < 3600 { 60 } else if s < 86400 { 3600 } else { 86400 }
+        return step - s % step
+    }
+
+    fn write_ago { mut ui: ui::Ui, now: u64, then: i64 } -> []u8 from ui {
+        let lang = ui.lang
+        let a = measure_ago{ now = @saturate(i64, now), then }
+        let count = a.count
+        match a.age {
+            now => { return tr::ago_now{ lang } }
+            minutes => { ui::write_fmt{ &ui, text = tr::ago_minutes{ lang, count, _ } } }
+            hours => { ui::write_fmt{ &ui, text = tr::ago_hours{ lang, count, _ } } }
+            days => { ui::write_fmt{ &ui, text = tr::ago_days{ lang, count, _ } } }
+            weeks => { ui::write_fmt{ &ui, text = tr::ago_weeks{ lang, count, _ } } }
+            months => { ui::write_fmt{ &ui, text = tr::ago_months{ lang, count, _ } } }
+            years => { ui::write_fmt{ &ui, text = tr::ago_years{ lang, count, _ } } }
+        }
+        return ui::take_text{ &ui }
+    }
+
+    struct Date { year: i64, month: i64, day: i64, hour: i64, minute: i64 }
+
+    // The date at `seconds` since 1970, where the clocks are `zone` minutes ahead of UTC. Times that no
+    // calendar needs, millions of years off, are held to where the sums still go.
+    fn find_date { seconds: i64, zone: i32 } -> Date {
+        let at = @clamp(seconds, -62135596800, 253402300799) + @as(i64, zone) * 60
+        let mut days = at / 86400
+        let mut rest = at % 86400
+        if rest < 0 {
+            rest = rest + 86400
+            days = days - 1
+        }
+        // Counted from 1 March of the year 0, so that a leap day is a year's last.
+        let from = days + 719468
+        let era = (if from >= 0 { from } else { from - 146096 }) / 146097
+        let day_of_era = from - era * 146097
+        let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+        let turned = (5 * day_of_year + 2) / 153
+        let month = if turned < 10 { turned + 3 } else { turned - 9 }
+        return Date{ year = year_of_era + era * 400 + @as(i64, month <= 2), month, day = day_of_year - (153 * turned + 2) / 5 + 1, hour = rest / 3600, minute = rest % 3600 / 60 }
+    }
+
+    // `2026-12-28 10:00 +01:00`, by the clock of whoever did it.
+    fn write_moment { mut ui: ui::Ui, at: git::Moment } -> []u8 from ui {
+        let d = find_date{ seconds = at.seconds, zone = at.zone }
+        let ahead = if at.zone < 0 { -at.zone } else { at.zone }
+        ui::write_fmt{ &ui, text = @fmt("{:04}-{:02}-{:02} {:02}:{:02} {}{:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute, if at.zone < 0 { "-" } else { "+" }, ahead / 60, ahead % 60) }
+        return ui::take_text{ &ui }
+    }
+}

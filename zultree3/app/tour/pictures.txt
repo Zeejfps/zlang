@@ -1,6 +1,7 @@
+# The panels as they come, a file's diff, and the other sorts of things a repo can show.
 frames 5
 shot {shot}.png
-key digit_2 ctrl
+click "repos/#2"
 frames 3
 click "repo.fetch"
 frames 3
@@ -23,9 +24,32 @@ frames 3
 shot {shot}-settings-diffs.png
 key escape
 frames 3
-key digit_4 ctrl
-key digit_3 ctrl
+click "repos/#1"
+frames 3
+click "commits/#13/Commit"
+frames 4
+click "commit/files/#1"
+frames 4
+shot {shot}-diff.png
+key s alt
+frames 3
+click "open in tab"
+frames 4
+key s alt
+click "commits/#6/Commit"
+key enter
+frames 4
+shot {shot}-opened.png
+click "repos/#6"
+frames 4
+move 640 500
+wheel -40
+frames 3
+shot {shot}-atlas.png
+click "repos/#3"
 frames 3
 key digit_4 alt
 frames 3
+click "changes/#1"
+frames 4
 shot {shot}-orchard.png

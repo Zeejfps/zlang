@@ -1,0 +1,212 @@
+// The commit graph, a row at a time: git/lanes.ctx says which lines a row has, and this draws them.
+//
+// Every line runs to the row's very top or bottom, on whole pixels, so rows with nothing between them
+// join without a trace at any scale. A line is of its lane's colour, dashed where the commit it comes
+// from is a stash or is on a remote only.
+//
+//   a line down its lane          straight, from top to bottom, or from or to the dot
+//   a branch that began here      from the dot across, and up its lane in a quarter turn
+//   a merge into a lane there is  from the dot across, and down it in a quarter turn
+//   a merge of a branch that      an S from the dot to the next row's, which is a row high: each of the
+//   starts in the next row        two rows draws it whole and is clipped to itself
+//
+// The dot: full for a commit, hollow for a stash and for a commit that is only on a remote.
+//
+// Lanes are LANE units apart as far as there is room for them (half of the column). Those past that
+// come closer and closer together, and none is ever drawn past the end. Where a lane is depends on its
+// number and the column's width alone, never on how many lanes there are: so nothing moves as more of
+// the history is read.
+
+namespace zultree3 {
+    const LANE: f32 = 14.0
+    const LANES_MOST: f32 = 240.0
+
+    // GitBench's hues, and the same darker, to be seen on white.
+    const LANES_DARK: [_]u32 = [0x5865F2, 0xEB459E, 0x57F287, 0xFEE75C, 0xED4245, 0x9B59B6, 0xE67E22, 0x1ABC9C, 0x3498DB, 0xE91E63, 0x2ECC71, 0xF1C40F]
+    const LANES_LIGHT: [_]u32 = [0x4F5BE0, 0xD6338A, 0x1FA653, 0xC79A00, 0xD9363A, 0x8A48A6, 0xD06A10, 0x12947B, 0x2580BE, 0xC2185B, 0x239A56, 0xB8900A]
+
+    // `height`: a row's, in pixels; `line`: a line's width, `dot`: a dot's, whole pixels and both odd or
+    // both even, so that they have one middle; `middle`: how far down a row that is. `even` lanes are
+    // LANE apart, those after them share `rest` units more.
+    struct GraphLook { scale: f32, height: i32, line: i32, dot: i32, middle: f32, even: u32, rest: f32, light: bool }
+
+    // `room`: the column's width in pixels.
+    fn make_graph_look { ui: ui::Ui, height: i32, room: i32 } -> GraphLook {
+        let scale = ui::get_scale{ ui }
+        let most = @clamp(@as(f32, room) / scale * 0.5, 56.0, LANES_MOST)
+        let even = @as(u32, most * 0.6 / LANE)
+        let line = ui::to_pixels{ ui, length = 2.0 }
+        let mut dot = ui::to_pixels{ ui, length = 9.0 }
+        if (dot - line) % 2 != 0 { dot = dot + 1 }
+        return GraphLook{ scale, height, line, dot, middle = @as(f32, (height - dot) / 2) + @as(f32, dot) * 0.5, even, rest = most - @as(f32, even) * LANE, light = ui.theme.surface.r > 128 }
+    }
+
+    // How far lane `lane` is from the first, in units.
+    fn measure_lane { look: GraphLook, lane: u32 } -> f32 {
+        if lane <= look.even { return @as(f32, lane) * LANE }
+        let past = @as(f32, lane - look.even)
+        return @as(f32, look.even) * LANE + look.rest * past / (past + look.rest / LANE)
+    }
+
+    // The middle of the lane, in pixels: such that a line there has both its edges on whole ones.
+    fn find_lane_x { look: GraphLook, lane: u32 } -> f32 {
+        return @as(f32, @as(i32, (measure_lane{ look, lane } + 7.0) * look.scale)) + @as(f32, look.line % 2) * 0.5
+    }
+
+    // A dot's width at the lane: less where the lanes are close.
+    fn get_dot { look: GraphLook, lane: u32 } -> i32 {
+        let apart = @as(i32, (measure_lane{ look, lane = lane + 1 } - measure_lane{ look, lane }) * look.scale)
+        let mut dot = @min(look.dot, @max(apart, look.dot * 3 / 5))
+        if (dot - look.line) % 2 != 0 { dot = dot - 1 }
+        return @max(dot, look.line)
+    }
+
+    fn get_lane_color { look: GraphLook, lane: u32 } -> ui::Color {
+        return paint{ hex = if look.light { LANES_LIGHT[@as(usize, lane) % LANES_LIGHT.len] } else { LANES_DARK[@as(usize, lane) % LANES_DARK.len] } }
+    }
+
+    // ---- what a row has
+
+    // Whether the row's commit is the merge of a branch that begins in the next row, on `lane`.
+    fn opens_lane { found: work::Found, lane: u32 } -> bool {
+        let row = found.row ifnull { return false }
+        if lane == row.lane { return false }
+        for l in git::get_passing{ graph = found.graph.*, row } { if l.lane == lane { return false } }
+        for l in git::get_parent_lines{ graph = found.graph.*, row } { if l.lane == lane { return true } }
+        return false
+    }
+
+    fn opens_any { found: ?work::Found } -> bool {
+        let f = found ifnull { return false }
+        let row = f.row ifnull { return false }
+        for l in git::get_parent_lines{ graph = f.graph.*, row } { if opens_lane{ found = f, lane = l.lane } { return true } }
+        return false
+    }
+
+    fn find_widest_lane { above: ?work::Found, found: work::Found } -> u32 {
+        let row = found.row ifnull { return 0 }
+        let mut widest = row.lane
+        for l in git::get_incoming{ graph = found.graph.*, row } { widest = @max(widest, l.lane) }
+        for l in git::get_passing{ graph = found.graph.*, row } { widest = @max(widest, l.lane) }
+        for l in git::get_parent_lines{ graph = found.graph.*, row } { widest = @max(widest, l.lane) }
+        // An S that comes in from the row above starts at its dot.
+        if opens_any{ found = above } { if let a = above { if let r = a.row { widest = @max(widest, r.lane) } } }
+        return widest
+    }
+
+    // Where the row's words begin, in pixels.
+    fn get_graph_width { look: GraphLook, widest: u32 } -> i32 {
+        return @as(i32, find_lane_x{ look, lane = widest } + @as(f32, look.dot) * 0.5 + 7.0 * look.scale)
+    }
+
+    // ---- drawing, in the element open now, which is as high as the row
+
+    struct Stroke { color: ui::Color, dashed: bool }
+
+    fn paint_stroke { mut ui: ui::Ui, look: GraphLook, points: [4]ui::CurvePoint, stroke: Stroke } {
+        // As many dashes to half a row as come nearest to 6 units each, so that they go on evenly.
+        let half = @as(f32, look.height) * 0.5
+        let period = half / @max(@as(f32, @round(i32, half / (6.0 * look.scale))), 1.0)
+        ui::paint_curve{ &ui, points, width = @as(f32, look.line), color = stroke.color, cap = ui::Cap::butt, dash = if stroke.dashed { ui::Dash{ on = period * 0.58, off = period * 0.42 } } else { ui::Dash{ .. } } }
+    }
+
+    fn paint_straight { mut ui: ui::Ui, look: GraphLook, x0: f32, y0: f32, x1: f32, y1: f32, stroke: Stroke } {
+        let a = ui::CurvePoint{ x = x0, y = y0 }
+        let b = ui::CurvePoint{ x = x1, y = y1 }
+        let near = ui::CurvePoint{ x = x0 + (x1 - x0) / 3.0, y = y0 + (y1 - y0) / 3.0 }
+        let far = ui::CurvePoint{ x = x0 + (x1 - x0) * 2.0 / 3.0, y = y0 + (y1 - y0) * 2.0 / 3.0 }
+        paint_stroke{ &ui, look, points = [a, near, far, b], stroke }
+    }
+
+    // How far along its tangent a quarter turn's inner points are, of its radius: the stroke is then a
+    // quarter of a circle to a hundredth.
+    const TURN: f32 = 0.4142
+
+    // From the dot across to lane `to`, and along it to `end`, the row's top or bottom.
+    fn paint_swoop { mut ui: ui::Ui, look: GraphLook, x0: f32, x1: f32, end: f32, stroke: Stroke } {
+        let y = look.middle
+        let way: f32 = if x1 > x0 { 1.0 } else { -1.0 }
+        let down = end - y
+        let radius = @min(if down > 0.0 { down } else { -down }, (x1 - x0) * way)
+        let from = x1 - way * radius
+        if (from - x0) * way > 0.5 { paint_straight{ &ui, look, x0, y0 = y, x1 = from, y1 = y, stroke } }
+        paint_stroke{ &ui, look, points = [
+            ui::CurvePoint{ x = from, y }, ui::CurvePoint{ x = from + way * radius * TURN, y }, ui::CurvePoint{ x = x1, y = end - down * TURN }, ui::CurvePoint{ x = x1, y = end },
+        ], stroke }
+    }
+
+    // The S from the dot at `x0`, `y0` to the one a row below at `x1`.
+    fn paint_shift { mut ui: ui::Ui, look: GraphLook, x0: f32, y0: f32, x1: f32, stroke: Stroke } {
+        let h = @as(f32, look.height)
+        let half = h * 0.5
+        let way: f32 = if x1 > x0 { 1.0 } else { -1.0 }
+        let y1 = y0 + h
+        let mid = y0 + half
+        if (x1 - x0) * way <= h {
+            paint_stroke{ &ui, look, points = [ui::CurvePoint{ x = x0, y = y0 }, ui::CurvePoint{ x = x0, y = mid }, ui::CurvePoint{ x = x1, y = mid }, ui::CurvePoint{ x = x1, y = y1 }], stroke }
+            return
+        }
+        // Two quarter turns, and a level run between them.
+        let a = x0 + way * half
+        let b = x1 - way * half
+        paint_stroke{ &ui, look, points = [ui::CurvePoint{ x = x0, y = y0 }, ui::CurvePoint{ x = x0, y = y0 + half * TURN }, ui::CurvePoint{ x = a - way * half * TURN, y = mid }, ui::CurvePoint{ x = a, y = mid }], stroke }
+        paint_straight{ &ui, look, x0 = a, y0 = mid, x1 = b, y1 = mid, stroke }
+        paint_stroke{ &ui, look, points = [ui::CurvePoint{ x = b, y = mid }, ui::CurvePoint{ x = b + way * half * TURN, y = mid }, ui::CurvePoint{ x = x1, y = y1 - half * TURN }, ui::CurvePoint{ x = x1, y = y1 }], stroke }
+    }
+
+    // The S that comes in from the row above.
+    fn paint_shifts_from { mut ui: ui::Ui, look: GraphLook, above: work::Found } {
+        let row = above.row ifnull { return }
+        for l in git::get_parent_lines{ graph = above.graph.*, row } {
+            if not opens_lane{ found = above, lane = l.lane } { continue }
+            paint_shift{ &ui, look, x0 = find_lane_x{ look, lane = row.lane }, y0 = look.middle - @as(f32, look.height), x1 = find_lane_x{ look, lane = l.lane }, stroke = Stroke{ color = get_lane_color{ look, lane = l.lane }, dashed = l.dashed } }
+        }
+    }
+
+    // `back`: what the row is filled with.
+    fn paint_graph_row { mut ui: ui::Ui, look: GraphLook, above: ?work::Found, found: work::Found, back: ui::Color } {
+        let row = found.row ifnull { return }
+        let graph = found.graph.*
+        let h = @as(f32, look.height)
+        let x = find_lane_x{ look, lane = row.lane }
+        let own = get_lane_color{ look, lane = row.lane }
+        let hollow = found.commit.stash or found.commit.remote_only
+        if let a = above { paint_shifts_from{ &ui, look, above = a } }
+        for l in git::get_passing{ graph, row } {
+            let at = find_lane_x{ look, lane = l.lane }
+            let covered = if let a = above { opens_lane{ found = a, lane = l.lane } } else { false }
+            // Under an S the lane's own line begins where that ends.
+            paint_straight{ &ui, look, x0 = at, y0 = if covered { look.middle } else { 0.0 }, x1 = at, y1 = h, stroke = Stroke{ color = get_lane_color{ look, lane = l.lane }, dashed = l.dashed } }
+        }
+        let covered = if let a = above { opens_lane{ found = a, lane = row.lane } } else { false }
+        if row.joined and not covered { paint_straight{ &ui, look, x0 = x, y0 = 0.0, x1 = x, y1 = look.middle, stroke = Stroke{ color = own, dashed = row.joined_dashed } } }
+        for l in git::get_incoming{ graph, row } { paint_swoop{ &ui, look, x0 = x, x1 = find_lane_x{ look, lane = l.lane }, end = 0.0, stroke = Stroke{ color = get_lane_color{ look, lane = l.lane }, dashed = l.dashed } } }
+        for l in git::get_parent_lines{ graph, row } {
+            let to = find_lane_x{ look, lane = l.lane }
+            let stroke = Stroke{ color = get_lane_color{ look, lane = l.lane }, dashed = l.dashed }
+            if l.lane == row.lane { paint_straight{ &ui, look, x0 = x, y0 = look.middle, x1 = x, y1 = h, stroke } } else if opens_lane{ found, lane = l.lane } { paint_shift{ &ui, look, x0 = x, y0 = look.middle, x1 = to, stroke } } else { paint_swoop{ &ui, look, x0 = x, x1 = to, end = h, stroke } }
+        }
+        paint_dot{ &ui, look, x, size = get_dot{ look, lane = row.lane }, color = own, hollow, back }
+    }
+
+    fn paint_dot { mut ui: ui::Ui, look: GraphLook, x: f32, size: i32, color: ui::Color, hollow: bool, back: ui::Color } {
+        let half = @as(f32, size) * 0.5
+        let rect = ui::Rect{ x = @as(i32, x - half), y = @as(i32, look.middle - half), w = size, h = size }
+        let radius = ui::round{ radius = half }
+        // Hollow, it hides the line that goes through it.
+        ui::paint_rect{ &ui, rect, style = if hollow { ui::RectStyle{ fill = back, border = ui::stroke{ width = look.line }, border_color = ui::color_sides{ color }, radius, .. } } else { ui::RectStyle{ fill = color, radius, .. } } }
+    }
+
+    // The lanes that go on below the last commit read, so that it doesn't look like the end.
+    fn paint_lanes_after { mut ui: ui::Ui, look: GraphLook, above: work::Found } {
+        let row = above.row ifnull { return }
+        let h = @as(f32, look.height)
+        paint_shifts_from{ &ui, look, above }
+        for part in [git::get_passing{ graph = above.graph.*, row }, git::get_parent_lines{ graph = above.graph.*, row }] {
+            for l in part {
+                let at = find_lane_x{ look, lane = l.lane }
+                paint_straight{ &ui, look, x0 = at, y0 = if opens_lane{ found = above, lane = l.lane } { look.middle } else { 0.0 }, x1 = at, y1 = h, stroke = Stroke{ color = get_lane_color{ look, lane = l.lane }, dashed = l.dashed } }
+            }
+        }
+    }
+}

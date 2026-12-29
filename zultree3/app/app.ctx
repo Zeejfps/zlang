@@ -2,7 +2,7 @@
 // the host: the windows, the tasks, the files, the clock.
 //
 //   App               all the state; made by the host, which also does what is wished for (Wish)
-//   show_window       a window's frame: the main one's (root 0) menu, toolbar, dock, status bar,
+//   show_window       a window's frame: the main one's (root 0) menu, dock, status bar,
 //                     notices and dialog, or a floating one's dock
 //   Facts, get_facts  what the bars and the commands go by, of one repo
 //   act               an action for a repo, whose end becomes a notice (notices.ctx)
@@ -15,7 +15,14 @@
 //   branches.ctx, history.ctx, changes.ctx, commit.ctx, diff.ctx, opened.ctx    a panel each, one fn
 //   dialog.ctx        the frame of a dialog                      dialogs.ctx    the dialogs
 //   settings.ctx      the settings dialog                        look.ctx       what the panels share
-//   toolbar.ctx, status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
+//   views.ctx         what the panels keep of each repo, and what links them
+//   picks.ctx         what is picked, and Back and Forward
+//   history.ctx       has graph.ctx (the lanes) and badges.ctx
+//   branches.ctx      has sync_bar.ctx (Fetch, Pull, Push) and ref_rows.ctx
+//   commit_pane.ctx, commit_text.ctx    a commit, for commit.ctx and opened.ctx
+//   diff_pane.ctx, diff_other.ctx       a file's diff, for diff.ctx and opened.ctx
+//   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
+//   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 
 use std::{Fs, fs, heap, list}
 
@@ -34,6 +41,7 @@ namespace zultree3 {
         notices: Notices,
         dialog: Dialog,
         details: Details,
+        views: Views,
         keys: [COMMAND_COUNT]ui::Shortcut,
         wish: Wish = Wish{ .. },
         wish_text: git::Text,
@@ -42,13 +50,14 @@ namespace zultree3 {
         lang: l10n::Lang,
         time: f64 = 0.0,                // seconds, the desk's, which a script moves
         now: u64 = 0,                   // unix seconds
+        live: bool = false,             // it goes on; a run given its time has only that one
         changes: u64 = 0,               // goes up when a window's frame changed what others show
         quit: bool = false,
     }
 
     fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, windows: bool, lang: l10n::Lang } -> App {
         let mut app = App{
-            heap, store, work, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, details = make_details{ heap },
+            heap, store, work, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, details = make_details{ heap }, views = make_views{ heap },
             keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, dropped = git::make_text{ heap }, windows, lang, ..
         }
         read_shortcuts{ store = app.store, into = app.keys[..] }
@@ -69,6 +78,7 @@ namespace zultree3 {
         try work::list_repo{ work = &app.work, repo = repo.id, path = repo.path, under = repo.under }
         // Its worktrees and submodules, for the arrow that unfolds them.
         work::show_inside{ work = &app.work, repo = repo.id, on = true }
+        apply_history{ &app, repo = repo.id }
     }
 
     fn give_profiles { mut app: App } -> ! {
@@ -149,6 +159,8 @@ namespace zultree3 {
         work::activate{ work = &app.work, repo }
         app.repos.cursor = make_repo_key{ repo }
         app.repos.reveal = true
+        // History or Changes, as that repo was left.
+        if let view = find_view{ &app, repo } { if (view.trail.here == TAB_HISTORY or view.trail.here == TAB_CHANGES) and has_panel{ tabs = app.tabs, tab = view.trail.here } { bring_panel{ tabs = &app.tabs, tab = view.trail.here } } }
         note_change{ &app }
     }
 
@@ -164,6 +176,13 @@ namespace zultree3 {
             if app.windows { for &c in list::items{ list = app.wish_text } { if c == '/' { c = '\\' } } }
         }
         if made { app.wish = Wish{ kind } } else { note_no_page{ &app, repo } }
+    }
+
+    // An address to open in the browser.
+    fn wish_address { mut app: App, url: []u8 } {
+        list::clear{ list = &app.wish_text }
+        _ = git::add_text{ text = &app.wish_text, bytes = url } iferr { return }
+        app.wish = Wish{ kind = WishKind::web }
     }
 
     // The page of the branch's remote, or of the first: false where it has none, as a folder.
@@ -205,11 +224,12 @@ namespace zultree3 {
         if has_entry{ &fs, heap = app.heap, folder, name = ".git" } { list_folder{ &app, path = folder, under = 0 } } else { act{ &app, repo = 0, action = work::Action::init{ path = folder, branch = "" } } }
     }
 
-    // Lists the repository at `path`, or finds it in the list, and makes it active.
+    // Lists the repository at `path`, or finds it in the list, and makes it active. A new one goes into
+    // the group whose heading asked for it.
     fn list_folder { mut app: App, path: []u8, under: u64 } {
         let own = store::copy_text{ heap = app.heap, text = path } iferr { return }
         defer store::free_text{ heap = app.heap, text = own }
-        let id = store::add_repo{ store = &app.store, name = get_folder_name{ path = own }, path = own, group = 0, under, windows = app.windows } iferr err{ error } {
+        let id = store::add_repo{ store = &app.store, name = get_folder_name{ path = own }, path = own, group = if under == 0 { app.repos.add_to } else { 0 }, under, windows = app.windows } iferr err{ error } {
             match error {
                 store::listed{ repo } => { pick_repo{ &app, repo } }
                 else => { note_trouble{ &app, error } }
@@ -302,7 +322,6 @@ namespace zultree3 {
         let welcome = store::count_repos{ store = app.store } == 0
         if root == 0 {
             show_menu_bar{ &ui, &app }
-            if not welcome { show_toolbar{ &ui, &app } }
         }
         if root == 0 and welcome { show_welcome{ &ui, &app } } else { show_dock{ &ui, &fs, &app, root, windows, active } }
         if root == 0 {
@@ -327,7 +346,7 @@ namespace zultree3 {
             show_note{ &ui, icon = ui::lucide::panels_top_left, title = tr::dock_empty{ lang }, hint = tr::dock_empty_hint{ lang } }
             return
         }
-        let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.tabs.layout, root, opts = ui::DockOpts{ windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, least = ui::DockLeast{ w = 160.0, h = 100.0, share = 0.35 }, .. } }
+        let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.tabs.layout, root, opts = ui::DockOpts{ windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, least = ui::DockLeast{ w = 160.0, h = 100.0, share = 0.37 }, .. } }
         if app.tabs.want != 0 {
             if ui::focus_dock_tab{ &ui, &dock, tab = app.tabs.want } { app.tabs.want = 0 }
         }
@@ -340,11 +359,13 @@ namespace zultree3 {
                     } else {
                         let label = name_opened{ &ui, app, tab = id }
                         ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
+                        let tip = write_opened_tip{ &ui, app, tab = id }
+                        ui::set_dock_tab_tip{ &ui, &dock, tip }
                     }
                 }
                 panel{ id } => {
                     if id == TAB_REPOS {
-                        show_repos{ &ui, &fs, &app }
+                        show_repos{ &ui, &app }
                     } else if id == TAB_BRANCHES {
                         show_branches{ &ui, &app }
                     } else if id == TAB_HISTORY {
@@ -368,5 +389,6 @@ namespace zultree3 {
             note_change{ &app }
         }
         note_focused{ tabs = &app.tabs, group = if dock.pressed != ui::DOCK_NONE { dock.pressed } else if active { dock.keyed } else { ui::DOCK_NONE } }
+        follow_tabs{ &app }
     }
 }

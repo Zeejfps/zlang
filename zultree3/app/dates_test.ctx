@@ -1,0 +1,39 @@
+// Dates, and how long ago.
+
+use std::Test
+
+namespace zultree3_tests {
+    #test
+    fn dates_are_the_calendars { mut t: Test } {
+        @expect(&t, zultree3::find_date{ seconds = 0, zone = 0 } == zultree3::Date{ year = 1970, month = 1, day = 1, hour = 0, minute = 0 })
+        @expect(&t, zultree3::find_date{ seconds = 1798448400, zone = 60 } == zultree3::Date{ year = 2026, month = 12, day = 28, hour = 10, minute = 0 })
+        @expect(&t, zultree3::find_date{ seconds = 951782399, zone = 0 } == zultree3::Date{ year = 2000, month = 2, day = 28, hour = 23, minute = 59 })
+        @expect(&t, zultree3::find_date{ seconds = 951782400, zone = 0 } == zultree3::Date{ year = 2000, month = 2, day = 29, hour = 0, minute = 0 })
+        // Before 1970, and across a year's end by the zone alone.
+        @expect(&t, zultree3::find_date{ seconds = -1, zone = 0 } == zultree3::Date{ year = 1969, month = 12, day = 31, hour = 23, minute = 59 })
+        @expect(&t, zultree3::find_date{ seconds = 1767225600, zone = -330 } == zultree3::Date{ year = 2025, month = 12, day = 31, hour = 18, minute = 30 })
+        // Nonsense is held to what a calendar has.
+        @expect(&t, zultree3::find_date{ seconds = 9223372036854775807, zone = 0 }.year == 9999)
+        @expect(&t, zultree3::find_date{ seconds = -9223372036854775807, zone = 0 }.year == 1)
+    }
+
+    #test
+    fn ages_are_in_the_largest_unit { mut t: Test } {
+        let now: i64 = 1798448400
+        for case in [
+            Aged{ ago = 0, age = zultree3::Age::now, count = 0 }, Aged{ ago = 59, age = zultree3::Age::now, count = 0 }, Aged{ ago = -500, age = zultree3::Age::now, count = 0 },
+            Aged{ ago = 60, age = zultree3::Age::minutes, count = 1 }, Aged{ ago = 3599, age = zultree3::Age::minutes, count = 59 }, Aged{ ago = 3600, age = zultree3::Age::hours, count = 1 },
+            Aged{ ago = 86400, age = zultree3::Age::days, count = 1 }, Aged{ ago = 13 * 86400, age = zultree3::Age::days, count = 13 }, Aged{ ago = 14 * 86400, age = zultree3::Age::weeks, count = 2 },
+            Aged{ ago = 60 * 86400, age = zultree3::Age::months, count = 2 }, Aged{ ago = 800 * 86400, age = zultree3::Age::years, count = 2 },
+        ] {
+            @expect(&t, zultree3::measure_ago{ now, then = now - case.ago } == zultree3::Ago{ age = case.age, count = case.count })
+            // It says the same until then, and something else after.
+            let next = zultree3::measure_change{ now, then = now - case.ago }
+            @expect(&t, next > 0 and next <= 86400)
+        }
+        @expect(&t, zultree3::measure_change{ now, then = now - 90 } == 30)
+        @expect(&t, zultree3::measure_change{ now, then = now - 5400 } == 1800)
+    }
+
+    struct Aged { ago: i64, age: zultree3::Age, count: i64 }
+}

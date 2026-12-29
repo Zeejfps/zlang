@@ -1,0 +1,129 @@
+// What a commit says: who made it and when, its message, its hash and its parents'. All of its words
+// can be selected.
+
+use std::{list, utf8}
+
+namespace zultree3 {
+    // GitBench's hues, dark enough for white letters.
+    const AVATARS: [_]u32 = [0x5865F2, 0xB83580, 0x2D8447, 0x827324, 0xD23B40, 0x9B59B6, 0xA95C19, 0x14826C]
+
+    const AVATAR_SIZE: f32 = 36.0
+
+    fn show_commit_text { mut ui: ui::Ui, app: App, pane: *mut CommitPane, details: git::Details } {
+        let t = ui.theme
+        let lang = ui.lang
+        if pane.text_of != pane.made {
+            // Another commit begins at its top.
+            pane.text_of = pane.made
+            pane.select = ui::make_text_selection{}
+            let id = ui::make_id{ ui, name = "commit text" }
+            ui::set_scroll{ &ui, id, x = 0, y = 0 }
+        }
+        let name = git::view{ text = details.text, span = details.author.name }
+        let email = git::view{ text = details.text, span = details.author.email }
+        let message = git::view{ text = details.text, span = details.message }
+        let subject = git::get_first_line{ text = message }
+        let body = trim_breaks{ text = message[subject.len..] }
+
+        let box = ui::begin_scroll{ &ui, id = "commit text", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 9.0, .. }, .. } }
+        let scope = ui::begin_selection{ &ui, id = "message", select = &pane.select, rows = null, opts = ui::SelectOpts{ .. } }
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 12.0, align_y = ui::Align::center, .. } }
+        add_avatar{ &ui, name, email }
+        let lines = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 1.0, .. } }
+        // Each is a row of the selection, as they are read; what a copy has is their texts.
+        let mut texts: [6][]u8 = [""; 6]
+        if email.len > 0 and name.len > 0 { ui::write_fmt{ &ui, text = @fmt("{} <{}>", name, email) } } else { ui::write_fmt{ &ui, text = @fmt("{}{}", name, email) } }
+        texts[0] = ui::take_text{ &ui }
+        texts[1] = write_moment{ &ui, at = details.author.at }
+        ui::add_selectable_text{ &ui, key = 0, part = 0, text = texts[0], style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_selectable_text{ &ui, key = 1, part = 0, text = texts[1], style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = lines }
+        ui::end{ &ui, scope = head }
+        texts[2] = subject
+        texts[3] = body
+        if subject.len > 0 { ui::add_selectable_text{ &ui, key = 2, part = 0, text = subject, style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        if body.len > 0 { ui::add_selectable_text{ &ui, key = 3, part = 0, text = body, style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        let mut hex: [git::HEX_MOST]u8
+        ui::write_fmt{ &ui, text = @fmt("{} {}", tr::commit_hash{ lang }, git::format_oid{ oid = details.oid, into = hex[..] }) }
+        texts[4] = ui::take_text{ &ui }
+        texts[5] = write_parents{ &ui, app, details }
+        for k in 4..6 { ui::add_selectable_text{ &ui, key = @as(u64, k), part = 0, text = texts[k], style = ui::TextStyle{ color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        let mut copy = ui::end_selection{ &ui, select = &pane.select }
+        if ui::add_selection_menu{ &ui, select = &pane.select, rows = null, selecting = scope, target = ui::NO_ID } { copy = true }
+        if copy { ui::copy_selection{ &ui, select = &pane.select, rows = null, text_of = get_said{ texts = texts[..], _ } } }
+        ui::end{ &ui, scope = box }
+    }
+
+    fn get_said { texts: [][]u8, mut ui: ui::Ui, key: u64, part: u32 } -> ?[]u8 { return if part == 0 and key < texts.len { texts[key] } else { null } }
+
+    fn write_parents { mut ui: ui::Ui, app: App, details: git::Details } -> []u8 from ui {
+        let lang = ui.lang
+        let mut b = utf8::builder{ realloc = std::heap::alloc, heap = app.heap }
+        defer utf8::free{ b = &b }
+        let parents = list::items{ list = details.parents }
+        for p at i in parents {
+            let mut hex: [git::HEX_MOST]u8
+            utf8::push_fmt{ &b, text = @fmt("{}{}", if i == 0 { "" } else { ", " }, git::format_oid{ oid = p, into = hex[..] }[..7]) } iferr {}
+        }
+        ui::write_fmt{ &ui, text = @fmt("{} {}", tr::commit_parents{ lang }, if parents.len == 0 { tr::commit_no_parents{ lang } } else { utf8::view{ b }.bytes }) }
+        return ui::take_text{ &ui }
+    }
+
+    // Without the empty lines it begins with, and the breaks at its end.
+    fn trim_breaks { text: []u8 } -> []u8 from text {
+        let mut from: usize = 0
+        for c at i in text {
+            if c == '\n' { from = i + 1 }
+            if c != '\n' and c != '\r' and c != ' ' and c != '\t' { break }
+        }
+        return git::trim_end{ text = text[from..] }
+    }
+
+    // ---- the author's initials on a disc
+
+    fn add_avatar { mut ui: ui::Ui, name: []u8, email: []u8 } {
+        let seed = if email.len > 0 { email } else { name }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = AVATAR_SIZE }, height = ui::fix{ size = AVATAR_SIZE }, align_x = ui::Align::center, align_y = ui::Align::center, fill = paint{ hex = AVATARS[pick_avatar{ seed }] }, radius = ui::round{ radius = AVATAR_SIZE * 0.5 }, .. } }
+        let mut buf: [8]u8
+        let letters = find_initials{ text = if git::trim{ text = name }.len > 0 { name } else { email }, into = buf[..] }
+        ui::write_fmt{ &ui, text = @fmt("{}", letters) }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = ui.theme.font_size + 2.0, color = paint{ hex = 0xFFFFFF }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // The same for an address however its letters are written.
+    fn pick_avatar { seed: []u8 } -> usize {
+        let mut h: u32 = 0
+        for c in seed { h = h *% 31 +% @as(u32, std::ascii::to_lower{ c }) }
+        return @as(usize, h) % AVATARS.len
+    }
+
+    // The first letters of the first two words, `?` for none; into 8 bytes.
+    fn find_initials { text: []u8, into: []mut u8 } -> []u8 from into {
+        let mut n: usize = 0
+        let mut words: usize = 0
+        let mut fresh = true
+        let mut i: usize = 0
+        while i < text.len and words < 2 {
+            let c = text[i]
+            if c == ' ' or c == '.' or c == '_' or c == '-' or c == '@' {
+                fresh = true
+                i = i + 1
+                continue
+            }
+            let end = ui::text::step_char{ text, at = i, encoding = ui::Encoding::utf8 }
+            if fresh and n + (end - i) <= into.len {
+                for b in text[i..end] {
+                    into[n] = std::ascii::to_upper{ c = b }
+                    n = n + 1
+                }
+                words = words + 1
+            }
+            fresh = false
+            i = end
+        }
+        if n > 0 { return into[..n] }
+        into[0] = '?'
+        return into[..1]
+    }
+}

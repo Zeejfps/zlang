@@ -1,0 +1,14 @@
+# History read on as its end is come to: End goes to the last commit read, and by the next time there
+# are more after it.
+frames 4
+click "repos/#6"
+frames 4
+click "commits/#0/Commit"
+key end
+frames 3
+expect "commits/#499" selected
+key end
+frames 3
+expect "commits/#999" selected
+key page_up
+frames 2

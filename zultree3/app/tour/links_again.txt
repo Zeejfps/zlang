@@ -1,0 +1,10 @@
+frames 4
+# The opened tabs came back: what is opened again goes to the one there is.
+click "repos/#1"
+frames 3
+key digit_3 alt
+frames 3
+click "commits/#3/Commit"
+key enter
+frames 4
+expect "#257/.close"

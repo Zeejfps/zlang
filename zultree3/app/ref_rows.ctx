@@ -1,0 +1,199 @@
+// The Branches tab's rows: local branches, each remote's, and stashes, in folders by the `/` in their
+// names. No window: ref_rows_test.ctx tests them without one.
+//
+//   make_ref_rows     the rows of a repo's refs, with what is folded
+//   toggle_ref_fold, fold_below, write_folds, read_folds
+//
+// A row's key is made of its section and its whole name, so the cursor and the folds are the same
+// ones after a refresh, and after the program was closed.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    enum RefKind: u8 { section, remote, folder, branch, remote_branch, stash }
+    enum RefSection: u8 { local, remotes, stashes }
+
+    // `index`: the ref's place in its list of git::Refs (a remote's too); a folder's is its first
+    // ref's. Its words are bytes `from` to `to` of that ref's name. `last` and `continues` are its
+    // guide lines (ui::add_tree_guides).
+    struct RefRow { kind: RefKind, section: RefSection, index: u32 = 0, from: u32 = 0, to: u32 = 0, depth: u32 = 0, last: bool = true, continues: u64 = 0, folded: bool = false, key: u64 = 0 }
+
+    struct NamedRef { index: u32, name: []u8 }
+
+    // `folded` are the keys of the rows that are.
+    struct RefTree { rows: list::List(RefRow, heap::Heap), folded: list::List(u64, heap::Heap) }
+
+    fn make_ref_tree { heap: *mut heap::Heap } -> RefTree {
+        return RefTree{ rows = list::new(RefRow){ realloc = heap::alloc, heap }, folded = list::new(u64){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_ref_tree { mut tree: RefTree } {
+        list::free{ list = &tree.rows }
+        list::free{ list = &tree.folded }
+    }
+
+    // FNV-1a: it is written to disk, so it is the same in every version.
+    fn hash_ref { section: RefSection, group: []u8, name: []u8 } -> u64 {
+        let mut h: u64 = (14695981039346656037 ^ @as(u64, @as(u8, section))) *% 1099511628211
+        for part in [group, name] {
+            for c in part { h = (h ^ @as(u64, c)) *% 1099511628211 }
+            h = (h ^ 0xFF) *% 1099511628211
+        }
+        return h
+    }
+
+    fn is_ref_folded { tree: RefTree, key: u64 } -> bool {
+        for k in list::items{ list = tree.folded } { if k == key { return true } }
+        return false
+    }
+
+    fn toggle_ref_fold { mut tree: RefTree, key: u64 } {
+        for k at i in list::items{ list = tree.folded } {
+            if k != key { continue }
+            store::drop_at(u64){ list = &tree.folded, at = i }
+            return
+        }
+        list::push{ list = &tree.folded, item = key } iferr {}
+    }
+
+    fn can_fold { row: RefRow } -> bool { return row.kind == RefKind::section or row.kind == RefKind::remote or row.kind == RefKind::folder }
+
+    // Local and Remote are there with nothing in them too.
+    fn make_ref_rows { mut tree: RefTree, refs: git::Refs } -> ! {
+        list::clear{ list = &tree.rows }
+        let mut names = list::new(NamedRef){ realloc = heap::alloc, heap = tree.rows.heap }
+        defer list::free{ list = &names }
+
+        for b at i in list::items{ list = refs.branches } { try add_name{ &names, refs, span = b.name, index = i } }
+        if try open_ref_section{ &tree, section = RefSection::local } { try add_level{ &tree, names = list::items{ list = names }, kind = RefKind::branch, section = RefSection::local, group = "", from = 0, depth = 1, continues = 0 } }
+
+        if try open_ref_section{ &tree, section = RefSection::remotes } {
+            for r at i in list::items{ list = refs.remotes } {
+                list::clear{ list = &names }
+                for b at k in list::items{ list = refs.remote_branches } { if b.remote == i { try add_name{ &names, refs, span = b.name, index = k } } }
+                let group = git::view{ text = refs.text, span = r.name }
+                let key = hash_ref{ section = RefSection::remotes, group, name = "" }
+                let folded = is_ref_folded{ tree, key }
+                let last = i + 1 == refs.remotes.len
+                try list::push{ list = &tree.rows, item = RefRow{ kind = RefKind::remote, section = RefSection::remotes, index = @as(u32, i), to = @as(u32, group.len), depth = 1, last, folded, key, .. } }
+                if not folded { try add_level{ &tree, names = list::items{ list = names }, kind = RefKind::remote_branch, section = RefSection::remotes, group, from = 0, depth = 2, continues = @as(u64, not last) } }
+            }
+        }
+
+        if refs.stashes.len == 0 or not try open_ref_section{ &tree, section = RefSection::stashes } { return }
+        // A stash's message is no path. Two may say the same: they are told apart by their commits.
+        for s at i in list::items{ list = refs.stashes } {
+            try list::push{ list = &tree.rows, item = RefRow{ kind = RefKind::stash, section = RefSection::stashes, index = @as(u32, i), to = @as(u32, s.message.len), depth = 1, last = i + 1 == refs.stashes.len, key = hash_ref{ section = RefSection::stashes, group = "", name = s.oid.bytes[..s.oid.len] }, .. } }
+        }
+    }
+
+    // Folds or unfolds the row and all the folders in it.
+    fn fold_below { mut tree: RefTree, refs: git::Refs, row: RefRow, folded: bool } -> ! {
+        // What is folded away has no rows: so all of it is unfolded first.
+        let mut whole = make_ref_tree{ heap = tree.rows.heap }
+        defer free_ref_tree{ tree = &whole }
+        try make_ref_rows{ tree = &whole, refs }
+        let mut inside = false
+        for r in list::items{ list = whole.rows } {
+            if inside and r.depth <= row.depth { break }
+            if r.key == row.key { inside = true }
+            if inside and can_fold{ row = r } and is_ref_folded{ tree, key = r.key } != folded { toggle_ref_fold{ &tree, key = r.key } }
+        }
+    }
+
+    fn add_name { mut names: list::List(NamedRef, heap::Heap), refs: git::Refs, span: git::Span, index: usize } -> ! {
+        try list::push{ list = &names, item = NamedRef{ index = @as(u32, index), name = git::view{ text = refs.text, span } } }
+    }
+
+    // A section's heading; whether what is in it is to follow.
+    fn open_ref_section { mut tree: RefTree, section: RefSection } -> !bool {
+        let key = hash_ref{ section, group = "", name = "" }
+        let folded = is_ref_folded{ tree, key }
+        try list::push{ list = &tree.rows, item = RefRow{ kind = RefKind::section, section, folded, key, .. } }
+        return not folded
+    }
+
+    // The rows of `names`, which have the same first `from` bytes and are in git's order, by name, so
+    // that a folder's are together.
+    fn add_level { mut tree: RefTree, names: []NamedRef, kind: RefKind, section: RefSection, group: []u8, from: usize, depth: u32, continues: u64 } -> ! {
+        let mut i: usize = 0
+        while i < names.len {
+            let name = names[i].name
+            let slash = git::find_byte{ text = name[from..], byte = '/' } ifnull {
+                try list::push{ list = &tree.rows, item = RefRow{ kind, section, index = names[i].index, from = @as(u32, from), to = @as(u32, name.len), depth, last = i + 1 == names.len, continues, key = hash_ref{ section, group, name }, .. } }
+                i = i + 1
+                continue
+            }
+            let to = from + slash
+            let mut end = i + 1
+            while end < names.len and git::starts_with{ text = names[end].name, prefix = name[..to + 1] } { end = end + 1 }
+            let last = end == names.len
+            // With its `/`, which no branch's name ends in.
+            let key = hash_ref{ section, group, name = name[..to + 1] }
+            let folded = is_ref_folded{ tree, key }
+            try list::push{ list = &tree.rows, item = RefRow{ kind = RefKind::folder, section, index = names[i].index, from = @as(u32, from), to = @as(u32, to), depth, last, continues, folded, key, .. } }
+            if not folded { try add_level{ &tree, names = names[i..end], kind, section, group, from = to + 1, depth = depth + 1, continues = if last or depth > 64 { continues } else { continues | (@as(u64, 1) << @as(u64, depth - 1)) } } }
+            i = end
+        }
+    }
+
+    fn find_ref_row { rows: []RefRow, key: u64 } -> ?usize {
+        for r at i in rows { if r.key == key { return i } }
+        return null
+    }
+
+    // The whole name of the row's ref, or of its first; empty for a section.
+    fn get_ref_name { refs: git::Refs, row: RefRow } -> []u8 from refs {
+        let i = @as(usize, row.index)
+        let span = match row.kind {
+            section => { return "" }
+            remote => list::items{ list = refs.remotes }[i].name,
+            branch => list::items{ list = refs.branches }[i].name,
+            remote_branch => list::items{ list = refs.remote_branches }[i].name,
+            stash => list::items{ list = refs.stashes }[i].message,
+            folder => match row.section {
+                local => list::items{ list = refs.branches }[i].name,
+                remotes => list::items{ list = refs.remote_branches }[i].name,
+                stashes => list::items{ list = refs.stashes }[i].message,
+            },
+        }
+        return git::view{ text = refs.text, span }
+    }
+
+    // The commit a row's ref is on; null for one that is on none, as a folder.
+    fn get_ref_commit { refs: git::Refs, row: RefRow } -> ?git::Oid {
+        let i = @as(usize, row.index)
+        return match row.kind {
+            section | remote | folder => null,
+            branch => list::items{ list = refs.branches }[i].tip,
+            remote_branch => list::items{ list = refs.remote_branches }[i].tip,
+            stash => list::items{ list = refs.stashes }[i].oid,
+        }
+    }
+
+    // ---- the folds, as text
+
+    fn write_folds { tree: RefTree, mut into: git::Text } -> ! {
+        for k at i in list::items{ list = tree.folded } { try git::push_fmt{ &into, text = @fmt("{}{:x}", if i == 0 { "" } else { " " }, k) } }
+    }
+
+    // What isn't a key is left out.
+    fn read_folds { mut tree: RefTree, text: []u8 } -> ! {
+        list::clear{ list = &tree.folded }
+        let mut at: usize = 0
+        while at < text.len {
+            let len = git::find_byte{ text = text[at..], byte = ' ' } ifnull (text.len - at)
+            let mut key: u64 = 0
+            let mut good = len > 0 and len <= 16
+            for c in text[at..at + len] {
+                let digit = git::read_hex{ c } ifnull {
+                    good = false
+                    break
+                }
+                key = (key <<% 4) | @as(u64, digit)
+            }
+            if good { try list::push{ list = &tree.folded, item = key } }
+            at = at + len + 1
+        }
+    }
+}

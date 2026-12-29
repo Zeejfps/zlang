@@ -24,9 +24,9 @@ namespace zultree3 {
     const TAB_OPENED: u64 = 256
 
     // Widths of the default layout, in logical units; the middle takes the rest.
-    const REPOS_WIDTH: f32 = 250.0
-    const BRANCHES_WIDTH: f32 = 220.0
-    const SIDE_WIDTH: f32 = 440.0
+    const REPOS_WIDTH: f32 = 210.0
+    const BRANCHES_WIDTH: f32 = 258.0
+    const SIDE_WIDTH: f32 = 430.0
 
     // What an opened tab shows. A path is from the repository's top folder.
     union Shown { commit{ oid: git::Oid }, diff{ source: git::Source, path: []u8, from: ?[]u8 } }
@@ -39,6 +39,7 @@ namespace zultree3 {
         opened: list::List(Opened, heap::Heap),
         next: u64 = TAB_OPENED,
         last: u64 = 0,                  // the opened tab focused last, 0 for none
+        group: u8 = ui::DOCK_NONE,      // the group focused last
         want: u64 = 0,                  // the tab to focus in its window's next frame
         raise: ?u8 = null,              // the root whose window is to come forward
     }
@@ -116,6 +117,12 @@ namespace zultree3 {
         focus_tab{ &tabs, tab }
     }
 
+    // Brings a tab to the front without giving it the keyboard.
+    fn bring_panel { mut tabs: Tabs, tab: u64 } {
+        if ui::is_dock_tab_hidden{ layout = tabs.layout, tab } { _ = ui::reveal_dock_tab{ layout = &tabs.layout, tab } }
+        _ = ui::show_dock_tab{ layout = &tabs.layout, tab }
+    }
+
     fn focus_tab { mut tabs: Tabs, tab: u64 } {
         let group = ui::find_dock_group{ layout = tabs.layout, tab } ifnull { return }
         tabs.want = tab
@@ -183,8 +190,15 @@ namespace zultree3 {
     // After a window's dock was walked: the tab in front in the group that has the focus.
     fn note_focused { mut tabs: Tabs, group: u8 } {
         if not ui::is_dock_group{ layout = tabs.layout, node = group } { return }
+        tabs.group = group
         let tab = tabs.layout.nodes[group].shown
         if tab >= TAB_OPENED { tabs.last = tab }
+    }
+
+    // The tab in front in the group focused last.
+    fn get_focused_tab { tabs: Tabs } -> ?u64 {
+        if not ui::is_dock_group{ layout = tabs.layout, node = tabs.group } { return null }
+        return tabs.layout.nodes[tabs.group].shown
     }
 
     // ---- on disk

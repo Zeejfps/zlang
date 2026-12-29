@@ -199,12 +199,11 @@ namespace demo {
         try store::set_settings{ store = &s, settings }
         let work = try store::add_group{ store = &s, name = "Work" }
         let maps = try store::add_group{ store = &s, name = "Maps and data" }
-        let mut slot: usize = 0
+        let mut first = true
         for each in [Listed{ name = "harbor", group = work }, Listed{ name = "lantern", group = work }, Listed{ name = "orchard", group = work }, Listed{ name = "quarry", group = work }, Listed{ name = "atlas", group = maps }, Listed{ name = "blank", group = 0 }, Listed{ name = "gone", group = 0 }] {
             let repo = try store::add_repo{ store = &s, name = each.name, path = try store::join_texts{ heap = d.heap, texts = [d.root, "/repos/", each.name] }, group = each.group, under = 0, windows = false }
-            if slot < 3 { try store::set_hotkey{ store = &s, slot, repo } }
-            if slot == 0 { try store::set_active{ store = &s, repo } }
-            slot = slot + 1
+            if first { try store::set_active{ store = &s, repo } }
+            first = false
         }
         _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "Harbor work", author = "Ann Example", email = "ann@harbor.example", ssh_key = "", matches = [store::Match{ host = "git.harbor.example", owner = "" }] } }
         try store::write{ &fs, store = &s }

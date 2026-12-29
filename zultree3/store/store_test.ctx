@@ -52,7 +52,6 @@ namespace store_tests {
         try store::set_note{ store = &s, repo = b, key = "folds", value = "1 2 3" }
         try store::set_note{ store = &s, repo = 0, key = "columns", value = "wide" }
         try store::set_shortcut{ store = &s, name = "commit", keys = "ctrl+enter" }
-        try store::set_hotkey{ store = &s, slot = 2, repo = a }
         try store::set_settings{ store = &s, settings = store::Settings{ theme = store::Theme::light, language = "de", scale = 1.5, fetch_minutes = 0, diff = store::DiffView{ split = true, blanks = store::Blanks::all, .. }, .. } }
         @expect(&t, store::check_dirty{ store = &s, now = 7 } == 7)
         @expect(&t, store::check_dirty{ store = &s, now = 9 } == 7)
@@ -74,7 +73,6 @@ namespace store_tests {
         @expect(&t, store::get_note{ store = r, repo = 0, key = "columns" } == "wide")
         @expect(&t, store::get_note{ store = r, repo = a, key = "folds" } == null)
         @expect(&t, store::get_shortcut{ store = r, name = "commit" } == "ctrl+enter")
-        @expect(&t, r.hotkeys[2] == a)
         @expect(&t, r.settings.language == "de")
         @expect(&t, r.settings.theme == store::Theme::light)
         @expect(&t, r.settings.scale == 1.5)
@@ -102,8 +100,6 @@ namespace store_tests {
         @expect(&t, s.settings.language == "fr")
         @expect(&t, s.settings.theme == store::Theme::system)
         @expect(&t, s.active == 0)
-        @expect(&t, s.hotkeys[0] == 2)
-        @expect(&t, s.hotkeys[1] == 0)
         // Reading changes nothing, and what was wrong is kept beside the first file that is written.
         @expect(&t, store::check_dirty{ store = &s, now = 1 } == null)
         @expect(&t, try store::add_group{ store = &s, name = "next" } == 10)
@@ -198,15 +194,11 @@ namespace store_tests {
         let deep = try store::add_repo{ store = &s, name = "deep", path = "C:/tree/sub", group = 0, under = tree, windows = true }
         let b = try store::add_repo{ store = &s, name = "b", path = "C:/b", group = 0, under = 0, windows = true }
         try store::set_draft{ store = &s, repo = deep, message = "m", amend = false }
-        try store::set_hotkey{ store = &s, slot = 0, repo = tree }
-        try store::set_hotkey{ store = &s, slot = 1, repo = tree }
-        @expect(&t, s.hotkeys[0] == 0)
         try store::set_active{ store = &s, repo = tree }
         try store::remove_repo{ store = &s, repo = a }
         @expect(&t, store::count_repos{ store = s } == 1)
         @expect(&t, store::get_repo{ store = s, at = 0 }.id == b)
         @expect(&t, s.active == 0)
-        @expect(&t, s.hotkeys[1] == 0)
         @expect(&t, s.notes.len == 0)
         store::free{ store = &s }
         @expect(&t, heap::count_live{ mem }.bytes == before.bytes)

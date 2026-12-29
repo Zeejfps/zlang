@@ -1,15 +1,12 @@
-// The settings, the shortcuts the user has changed, and the repos on Ctrl+1 to Ctrl+9.
+// The settings, and the shortcuts the user has changed.
 //
 //   set_settings          all of them at once; `store.settings` is them now
 //   set_shortcut, get_shortcut, reset_shortcuts   opaque to the store: the app says what a name and
 //                         its keys mean
-//   set_hotkey            a repo on a slot; `store.hotkeys` is them now
 
 use std::{arena, json, list}
 
 namespace store {
-    const HOTKEYS: usize = 9
-
     #json_gen::codec
     enum Theme: u8 { system, dark, light }
 
@@ -34,9 +31,6 @@ namespace store {
     struct Shortcut { name: []u8, keys: []u8 }
 
     struct HeldShortcut { block: []mut u8, shortcut: Shortcut }
-
-    // A slot past the last.
-    error no_slot
 
     fn set_settings { mut store: Store, settings: Settings } -> ! {
         if store.settings == settings { return }
@@ -93,16 +87,6 @@ namespace store {
         if store.shortcuts.len == 0 { return }
         for s in list::items{ list = store.shortcuts } { free_text{ heap = store.heap, text = s.block } }
         list::clear{ list = &store.shortcuts }
-        store.dirty = true
-    }
-
-    // Puts the repo on `slot`, from 0, and off any other it was on; `repo` 0 empties the slot.
-    fn set_hotkey { mut store: Store, slot: usize, repo: u64 } -> ! {
-        if slot >= HOTKEYS { return no_slot }
-        if repo != 0 and find_repo_at{ store, repo } == null { return no_repo }
-        if store.hotkeys[slot] == repo { return }
-        if repo != 0 { for &key in store.hotkeys[..] { if key == repo { key = 0 } } }
-        store.hotkeys[slot] = repo
         store.dirty = true
     }
 

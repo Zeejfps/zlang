@@ -5,7 +5,6 @@
 //   say_done, say_failed       adds one
 //   take_reports               the actions that have ended, as Work tells of them; a later step says
 //                              how an action of its own ended in describe_end
-//   find_last_failure          for the status bar
 //   show_notices
 
 use std::{heap, list}
@@ -92,13 +91,6 @@ namespace zultree3 {
     fn find_notice { app: App, id: u64 } -> ?usize {
         for n at i in list::items{ list = app.notices.all } { if n.id == id { return i } }
         return null
-    }
-
-    // The failure said last and not dismissed: its place in the list.
-    fn find_last_failure { app: App } -> ?usize {
-        let mut last: ?usize = null
-        for n at i in list::items{ list = app.notices.all } { if n.failed { last = i } }
-        return last
     }
 
     // Something of the app's own failed, as for want of memory.

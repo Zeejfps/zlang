@@ -5,7 +5,7 @@
 //   check_dirty, write    whether something isn't written yet, and since when; writing it
 //   repos.ctx             the repos and groups, their order, what is kept of each
 //   profiles.ctx          the profiles, and which one a remote's URL is
-//   settings.ctx          the settings, changed shortcuts, hotkeys
+//   settings.ctx          the settings, changed shortcuts
 //   file.ctx              a file read and written whole, as the store's own is: for the dock's layout
 //
 // Everything is in one file, `store.json`. A change is made in memory at once and only marks the
@@ -51,7 +51,6 @@ namespace store {
         settings: Settings,
         language: []mut u8,                             // Settings.language's bytes
         shortcuts: list::List(HeldShortcut, heap::Heap),
-        hotkeys: [HOTKEYS]u64,
         dirty: bool,
         since: ?u64,                                    // when check_dirty first saw it dirty
         keep_old: bool,                                 // the file is to be copied before it is written over
@@ -66,7 +65,6 @@ namespace store {
             notes = list::new(HeldNote){ realloc = heap::alloc, heap },
             settings = Settings{ .. }, language = no_text{},
             shortcuts = list::new(HeldShortcut){ realloc = heap::alloc, heap },
-            hotkeys = [0; HOTKEYS],
             dirty = false, since = null, keep_old = false, ..
         }
     }
@@ -116,7 +114,6 @@ namespace store {
         list::clear{ list = &store.shortcuts }
         store.settings = Settings{ .. }
         store.language = no_text{}
-        store.hotkeys = [0; HOTKEYS]
         store.next_id = 1
         store.active = 0
     }
@@ -168,7 +165,7 @@ namespace store {
     struct ReadFile {
         version: u32, next_id: u64 = 1, active: u64 = 0,
         repos: []json::Raw = [], groups: []json::Raw = [], profiles: []json::Raw = [], notes: []json::Raw = [],
-        settings: ?json::Raw = null, shortcuts: []json::Raw = [], hotkeys: []json::Raw = [],
+        settings: ?json::Raw = null, shortcuts: []json::Raw = [],
     }
 
     // Only as much as every version has.
@@ -179,7 +176,7 @@ namespace store {
     struct WrittenFile {
         version: u32, next_id: u64, active: u64,
         groups: []SavedGroup, repos: []Repo, profiles: []Profile, notes: []Note,
-        settings: Settings, shortcuts: []Shortcut, hotkeys: []u64,
+        settings: Settings, shortcuts: []Shortcut,
     }
 
     // Two entries can't have one id, and none is 0 or past the count.
@@ -212,14 +209,6 @@ namespace store {
         for raw in file.notes { left_out = left_out + count_error{ done = read_note_entry{ &store, &scratch, raw } } }
         for raw in file.shortcuts { left_out = left_out + count_error{ done = read_shortcut_entry{ &store, &scratch, raw } } }
         if let raw = file.settings { left_out = left_out + count_error{ done = read_settings_entry{ &store, &scratch, raw } } }
-        for raw at i in file.hotkeys {
-            if i >= HOTKEYS { break }
-            let repo = json::decode_u64{ text = raw.text } iferr {
-                left_out = left_out + 1
-                continue
-            }
-            if find_repo_at{ store, repo } != null { store.hotkeys[i] = repo }
-        }
         if find_repo_at{ store, repo = file.active } != null { store.active = file.active }
         store.condition = Condition::good{ left_out }
         store.keep_old = left_out > 0
@@ -255,11 +244,10 @@ namespace store {
         let mut shortcuts = list::new(Shortcut){ realloc = heap::alloc, heap }
         defer list::free{ list = &shortcuts }
         for s in list::items{ list = store.shortcuts } { try list::push{ list = &shortcuts, item = s.shortcut } }
-        let hotkeys = store.hotkeys
         try write_written_file{ &writer, value = WrittenFile{
             version = VERSION, next_id = store.next_id, active = store.active,
             groups = list::items{ list = groups }, repos = list::items{ list = repos }, profiles = list::items{ list = profiles }, notes = list::items{ list = notes },
-            settings = store.settings, shortcuts = list::items{ list = shortcuts }, hotkeys = hotkeys[..],
+            settings = store.settings, shortcuts = list::items{ list = shortcuts },
         } }
     }
 }

@@ -7,7 +7,7 @@
 //                   mark of it is; null where it would change nothing
 //   do_move         does it
 
-use std::{heap, list}
+use std::{ascii, heap, list}
 
 namespace zultree3 {
     // A worktree or a submodule of the repo `under`, as git tells of it. Its texts are Work's.
@@ -22,7 +22,7 @@ namespace zultree3 {
     // `loose` is the heading of the repos in no group, which is there when there are groups too.
     // `inside` is a worktree or a submodule that isn't opened yet; one that is is a `repo`.
     union Row {
-        group{ id: u64, name: []u8, folded: bool, count: u32 },
+        group{ id: u64, name: []u8, folded: bool },
         loose,
         repo{ id: u64, fold: Fold, place: Place },
         inside{ inside: Inside, place: Place },
@@ -47,58 +47,36 @@ namespace zultree3 {
 
     fn is_unfolded { store: store::Store, repo: u64 } -> bool { return store::get_note{ store, repo, key = UNFOLDED } != null }
 
-    // Fills `into`. `filter` leaves the repos with that in their names or folders, or with such a
-    // one under them, whatever is folded.
-    fn make_rows { store: store::Store, insides: []Inside, filter: []u8, windows: bool, mut into: list::List(Row, heap::Heap) } -> ! {
+    // Fills `into`. The heading of the repos in no group is there when there is a group too.
+    fn make_rows { store: store::Store, insides: []Inside, windows: bool, mut into: list::List(Row, heap::Heap) } -> ! {
         list::clear{ list = &into }
         let grouped = store::count_groups{ store } > 0
         for g in 0..store::count_groups{ store } {
             let group = store::get_group{ store, at = g }
-            let at = into.len
-            let folded = group.folded and filter.len == 0
-            try list::push{ list = &into, item = Row::group{ id = group.id, name = group.name, folded, count = count_in{ store, group = group.id } } }
-            if not folded { try add_repos{ store, insides, filter, windows, group = group.id, &into } }
-            // With a filter, only the groups that have something.
-            if filter.len > 0 and into.len == at + 1 { _ = list::pop{ list = &into } }
+            try list::push{ list = &into, item = Row::group{ id = group.id, name = group.name, folded = group.folded } }
+            if not group.folded { try add_repos{ store, insides, windows, group = group.id, &into } }
         }
         let at = into.len
         if grouped { try list::push{ list = &into, item = Row::loose } }
-        try add_repos{ store, insides, filter, windows, group = 0, &into }
+        try add_repos{ store, insides, windows, group = 0, &into }
         if grouped and into.len == at + 1 { _ = list::pop{ list = &into } }
     }
 
-    fn count_in { store: store::Store, group: u64 } -> u32 {
-        let mut n: u32 = 0
-        for i in 0..store::count_repos{ store } {
-            let r = store::get_repo{ store, at = i }
-            if r.under == 0 and r.group == group { n = n + 1 }
-        }
-        return n
-    }
-
-    fn add_repos { store: store::Store, insides: []Inside, filter: []u8, windows: bool, group: u64, mut into: list::List(Row, heap::Heap) } -> ! {
+    fn add_repos { store: store::Store, insides: []Inside, windows: bool, group: u64, mut into: list::List(Row, heap::Heap) } -> ! {
         for i in 0..store::count_repos{ store } {
             let r = store::get_repo{ store, at = i }
             if r.under != 0 or r.group != group { continue }
-            if filter.len > 0 and not is_match{ store, insides, filter, repo = r } { continue }
             try add_repo_row{ store, insides, windows, repo = r, place = Place{ .. }, &into }
         }
-    }
-
-    fn is_match { store: store::Store, insides: []Inside, filter: []u8, repo: store::Repo } -> bool {
-        if has_part{ text = repo.name, part = filter } or has_part{ text = get_folder_name{ path = repo.path }, part = filter } { return true }
-        for x in insides { if x.under == repo.id and has_part{ text = get_folder_name{ path = x.path }, part = filter } { return true } }
-        for i in 0..store::count_repos{ store } {
-            let r = store::get_repo{ store, at = i }
-            if r.under == repo.id and has_part{ text = r.name, part = filter } { return true }
-        }
-        return false
     }
 
     // Letters of either case are alike.
     fn has_part { text: []u8, part: []u8 } -> bool {
         if part.len > text.len { return false }
-        for i in 0..text.len - part.len + 1 { if store::is_same_word{ a = text[i..i + part.len], b = part } { return true } }
+        if part.len == 0 { return true }
+        // Most places differ at the first letter: that is looked at by itself, as it is quick.
+        let first = ascii::to_lower{ c = part[0] }
+        for i in 0..text.len - part.len + 1 { if ascii::to_lower{ c = text[i] } == first and store::is_same_word{ a = text[i..i + part.len], b = part } { return true } }
         return false
     }
 

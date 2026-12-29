@@ -2,12 +2,10 @@
 frames 4
 text "status repo" harbor
 text "status branch" main
-text "#1/name" harbor
-# By hotkey, and by a click.
-key digit_3 ctrl
+text "repos/#1/name" harbor
+click "repos/#3"
 frames 3
 text "status repo" orchard
-text "status operation" "Merging, 2 conflicts"
 click "repos/#4"
 frames 3
 text "status repo" quarry
@@ -22,12 +20,12 @@ key enter
 frames 3
 text "status repo" quarry-docs
 text "status branch" docs
-text "#6/name" quarry-docs
+text "repos/#6/name" quarry-docs
 key left
 frames 1
 key left
 frames 2
-text "#6/name" atlas
+text "repos/#6/name" atlas
 # Renamed in place, and left as it was.
 key f2
 frames 3
@@ -36,59 +34,51 @@ type "stones"
 frames 2
 key enter
 frames 2
-text "#4/name" stones
+text "repos/#4/name" stones
 key f2
 frames 3
 type "x"
 frames 1
 key escape
 frames 2
-text "#4/name" stones
+text "repos/#4/name" stones
 # lantern to the top of its group.
-move 80 195
+move 80 153
 frames 2
 down
 frames 1
-move 80 190
+move 80 148
 frames 1
-move 80 162
+move 80 120
 frames 3
 up
 frames 3
-text "#1/name" lantern
-text "#2/name" harbor
+text "repos/#1/name" lantern
+text "repos/#2/name" harbor
 # harbor into the other group, by its heading.
-move 80 195
+move 80 153
 frames 2
 down
 frames 1
-move 80 200
+move 80 158
 frames 1
-move 80 267
+move 80 225
 frames 3
 up
 frames 3
-text "#5/name" harbor
+text "repos/#5/name" harbor
 # Escape puts one back.
-move 80 171
+move 80 129
 frames 2
 down
 frames 1
-move 80 200
+move 80 158
 frames 2
 key escape
 frames 2
 up
 frames 2
-text "#1/name" lantern
-# The filter.
-click "filter repos"
-type "atl"
-frames 3
-text "#1/name" atlas
-key escape
-frames 3
-text "#1/name" lantern
+text "repos/#1/name" lantern
 # Removed, after a question; Enter alone isn't a yes.
 click "repos/#1"
 frames 3
@@ -97,19 +87,40 @@ frames 3
 expect "remove repo/go" enabled
 click "remove repo/cancel"
 frames 3
-text "#1/name" lantern
+text "repos/#1/name" lantern
 key delete
 frames 3
 click "remove repo/go"
 frames 3
-text "#1/name" orchard
-# A new group, its name typed at once.
-click "add repo"
+text "repos/#1/name" orchard
+# A group's own Add button, there while the pointer is on its heading.
+move 80 105
+frames 2
+click "add here"
 frames 3
-click "file.new-group"
+expect "file.new"
+key escape
+frames 2
+# A new group, from the menu of the room below the rows, its name typed at once.
+move 80 700
+frames 1
+down 1
+up 1
+frames 2
+click "repo menu/file.new-group"
 frames 3
 key a ctrl
 type "Third"
 frames 1
 key enter
 frames 3
+# Every group folded, and unfolded.
+move 80 700
+frames 1
+down 1
+up 1
+frames 2
+click "collapse all"
+frames 3
+click "repos/#0"
+frames 2

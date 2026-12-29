@@ -1,35 +1,243 @@
-// The Branches tab: the active repo's branches by name, with what each is ahead and behind.
+// The Branches tab: the branch HEAD is on over Fetch, Pull and Push, and the active repo's branches and
+// stashes as a tree (ref_rows.ctx).
+//
+// A click on a branch or a stash goes to its commit in History; on a heading or a folder it folds it.
+// Keys, while the tree has them: up and down move, left and right fold and unfold, Enter does what a
+// click does, the Menu key opens the row's menu.
 
 use std::list
 
 namespace zultree3 {
+    const REF_MENU: []u8 = "ref menu"
+
     fn show_branches { mut ui: ui::Ui, mut app: App } {
         let t = ui.theme
-        let lang = ui.lang
         if show_place{ &ui, app } { return }
-        let seen = work::get_refs{ work = app.work, repo = app.store.active }
-        let refs = see_data(git::Refs){ seen }
-        if is_waiting{ &ui, name = "branches", known = refs != null, failed = seen is failed } { return }
-        let r = refs ifnull { return }
-        let all = list::items{ list = r.branches }
-        if all.len == 0 {
-            show_note{ &ui, icon = ui::lucide::git_branch, title = tr::branches_none{ lang }, hint = tr::branches_none_hint{ lang } }
+        let repo = app.store.active
+        let view = find_view{ &app, repo } ifnull { return }
+        let id = ui::make_id{ ui, name = "branches panel" }
+        let width = if let r = ui::get_rect{ ui, id } { r.w } else { ui::to_pixels{ ui, length = BRANCHES_WIDTH } }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ bottom = 6.0, .. }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        show_branch_label{ &ui, app }
+        show_sync_bar{ &ui, &app, room = width }
+        ui::end{ &ui, scope = head }
+        let seen = work::get_refs{ work = app.work, repo }
+        let known = see_data(git::Refs){ seen }
+        if not is_waiting{ &ui, name = "branches", known = known != null, failed = seen is failed } {
+            if let refs = known { show_refs{ &ui, &app, view, refs, version = get_refs_version{ app, repo } } }
+        }
+        ui::end{ &ui, scope = panel }
+    }
+
+    // `on main`, or `at (detached HEAD)`. In a narrow panel the small word goes first.
+    fn show_branch_label { mut ui: ui::Ui, app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 10.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center, .. } }
+        if let f = get_facts{ app, repo = 0 } {
+            if f.known {
+                let ink = if f.detached { t.warning } else { t.success }
+                let words = if f.detached { tr::branch_detached{ lang } } else { f.branch }
+                ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size + 3.0, color = ink }
+                ui::add_text{ &ui, text = if f.detached { tr::branch_at{ lang } } else { tr::branch_on{ lang } }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+                add_cut_text{ &ui, name = "branch on", text = words, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = t.font_size + 2.0, color = if f.detached { t.warning } else { t.text }, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                let id = ui::make_id{ ui, name = "branch on" }
+                ui::describe_text{ &ui, id, role = ui::Role::label, label = "branch on", value = 0.0, flags = 0, text = words }
+            }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    fn show_refs { mut ui: ui::Ui, mut app: App, view: *mut View, refs: *git::Refs, version: u64 } {
+        if view.refs_of != version {
+            view.refs_of = version
+            make_ref_rows{ tree = &view.refs, refs = refs.* } iferr err{ error } { note_trouble{ &app, error } }
+        }
+        let rows = list::items{ list = view.refs.rows }
+        let region = ui::make_id{ ui, name = "refs" }
+        if app.views.branches_of != view.repo {
+            app.views.branches_of = view.repo
+            ui::set_scroll{ &ui, id = region, x = 0, y = view.refs_y }
+        }
+        let shown = begin_lines{ &ui, name = "refs", count = rows.len }
+        if shown.picked >= 0 { view.cursor = rows[shown.picked].key }
+        if view.reveal {
+            view.reveal = false
+            if let at = find_ref_row{ rows, key = view.cursor } { reveal_row{ &ui, list = shown, at } }
+        }
+        let mut fold: ?RefRow = null
+        let mut go: ?RefRow = null
+        if shown.focused { take_ref_keys{ &ui, view, fold = &fold, go = &go } }
+        let mut target = ui::NO_ID
+        for i in shown.first..shown.last {
+            let r = rows[i]
+            let el = ui::begin_list_row{ &ui, list = shown, index = i, selected = r.key == view.cursor }
+            show_ref_row{ &ui, app, refs, row = r, selected = el.selected, id = el.id }
+            ui::end{ &ui, scope = el.scope }
+            if el.context {
+                view.cursor = r.key
+                target = el.id
+            }
+            if shown.focused and r.key == view.cursor and ui::take_key{ &ui, key = ui::Key::menu, mods = 0 } { ui::open_popup_on{ &ui, id = REF_MENU, anchor = el.id, side = ui::PopupSide::below } }
+            // A key that moved the cursor here is no click.
+            if (el.clicked and shown.picked != @as(i64, i)) or (shown.activated and shown.cursor == @as(i64, i)) {
+                view.cursor = r.key
+                if can_fold{ row = r } { fold = r } else { go = r }
+            }
+        }
+        ui::end{ &ui, scope = shown.scope }
+        if let v = ui::get_scroll_now{ ui, id = region } { view.refs_y = v.y }
+        if let r = fold {
+            toggle_ref_fold{ tree = &view.refs, key = r.key }
+            note_folds{ &app, view }
+        }
+        if let r = go {
+            if let oid = get_ref_commit{ refs = refs.*, row = r } {
+                bring_panel{ tabs = &app.tabs, tab = TAB_HISTORY }
+                go_to_commit{ &app, repo = view.repo, oid }
+            }
+        }
+        show_ref_menu{ &ui, &app, view, refs, target }
+    }
+
+    fn note_folds { mut app: App, view: *mut View } {
+        view.refs_of = 0
+        keep_folds{ &app, view }
+        note_change{ &app }
+    }
+
+    fn take_ref_keys { mut ui: ui::Ui, view: *mut View, mut fold: ?RefRow, mut go: ?RefRow } {
+        let rows = list::items{ list = view.refs.rows }
+        let at = find_ref_row{ rows, key = view.cursor } ifnull { return }
+        let r = rows[at]
+        let folds = can_fold{ row = r }
+        if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } {
+            if folds and r.folded { fold = r } else if folds and at + 1 < rows.len { move_ref_cursor{ view, to = at + 1 } }
+        }
+        if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } {
+            if folds and not r.folded { fold = r } else {
+                let mut up = at
+                while up > 0 and rows[up].depth >= r.depth { up = up - 1 }
+                move_ref_cursor{ view, to = up }
+            }
+        }
+        if ui::take_key{ &ui, key = ui::Key::space, mods = 0 } { if folds { fold = r } else { go = r } }
+    }
+
+    fn move_ref_cursor { view: *mut View, to: usize } {
+        view.cursor = list::items{ list = view.refs.rows }[to].key
+        view.reveal = true
+    }
+
+    // ---- a row
+
+    fn show_ref_row { mut ui: ui::Ui, app: App, refs: *git::Refs, row: RefRow, selected: bool, id: ui::Id } {
+        let t = ui.theme
+        let lang = ui.lang
+        let name_id = ui::make_id{ ui, name = "name" }
+        if row.kind == RefKind::section {
+            _ = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = 14.0 }
+            let words = match row.section { local => tr::branches_local{ lang }, remotes => tr::branches_remote{ lang }, stashes => tr::branches_stashes{ lang } }
+            add_heading{ &ui, text = words, selected }
+            ui::describe_text{ &ui, id = name_id, role = ui::Role::label, label = "name", value = 0.0, flags = 0, text = words }
             return
         }
-        let lines = begin_lines{ &ui, name = "branches", count = all.len }
-        for i in lines.first..lines.last {
-            let b = all[i]
-            let row = ui::begin_list_row{ &ui, list = lines, index = i, selected = false }
-            ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size, color = if b.current { t.success } else { t.text_muted } }
-            ui::add_text{ &ui, text = git::view{ text = r.text, span = b.name }, style = ui::TextStyle{ font = if b.current { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }, color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
-            ui::add_spacer{ &ui }
-            if b.tracking is remote{ ahead, behind } {
-                if behind > 0 { add_count{ &ui, icon = ui::lucide::arrow_down, count = behind, color = t.text_muted } }
-                if ahead > 0 { add_count{ &ui, icon = ui::lucide::arrow_up, count = ahead, color = t.text_muted } }
-            }
-            ui::end{ &ui, scope = row.scope }
+        {
+            let guides = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, .. } }
+            ui::add_tree_guides{ &ui, depth = row.depth, continues = row.continues, last = row.last, guides = ui::TreeGuides{ step = 16.0, at = 6.0, tick = true, .. } }
+            ui::end{ &ui, scope = guides }
         }
-        ui::end{ &ui, scope = lines.scope }
+        let whole = get_ref_name{ refs = refs.*, row }
+        let text = if @as(usize, row.to) <= whole.len { whole[row.from..row.to] } else { "" }
+        // A branch's icon is green when it follows one of a remote, amber when that is gone. One that is
+        // checked out in another worktree can't be here, and is dimmed.
+        let mut icon = ui::lucide::git_branch
+        let mut color = if selected { t.text } else { t.text_muted }
+        let mut ink = t.text
+        let mut current = false
+        let mut elsewhere = false
+        if can_fold{ row } {
+            _ = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = 12.0 }
+            icon = if row.folded { ui::lucide::folder } else { ui::lucide::folder_open }
+            if row.kind == RefKind::remote { ink = if selected { t.text } else { t.text_muted } }
+        }
+        if row.kind == RefKind::stash { icon = ui::lucide::archive }
+        if row.kind == RefKind::branch {
+            let b = list::items{ list = refs.branches }[row.index]
+            current = b.current
+            elsewhere = b.worktree != null and not b.current
+            color = match b.tracking { remote => t.success, gone => t.warning, none | local => t.text_disabled }
+            if b.tracking is gone { icon = ui::lucide::cloud_off }
+            if elsewhere and not selected { ink = t.text_disabled }
+        }
+        if row.kind != RefKind::remote { ui::add_icon{ &ui, icon, size = t.font_size, color } }
+        let font = if current { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }
+        // Without an id: a press on it is the row's.
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ font, color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = slot }
+        ui::describe_text{ &ui, id = name_id, role = ui::Role::label, label = "name", value = 0.0, flags = (if current { ui::NODE_SELECTED } else { 0 }) | (if elsewhere { ui::NODE_DISABLED } else { 0 }), text }
+        // What is beside the name takes about this much at most.
+        let beside = ui::to_pixels{ ui, length = 40.0 + 16.0 * @as(f32, row.depth) + (if row.kind == RefKind::branch { 50.0 } else { 0.0 }) }
+        if let r = ui::get_rect{ ui, id } { if ui::measure_text{ &ui, font, size = ui::to_font_size{ ui, size = t.font_size }, text } > r.w - beside { ui::add_tooltip{ &ui, anchor = id, text = whole } } }
+        if row.kind == RefKind::branch { show_branch_sync{ &ui, app, tracking = list::items{ list = refs.branches }[row.index].tracking, current } }
+    }
+
+    // Capitals, small and muted: a heading of the tree, here and in Repos.
+    fn add_heading { mut ui: ui::Ui, text: []u8, selected: bool } {
+        let t = ui.theme
+        ui::write_fmt{ &ui, text = write_capitals{ text, _ } }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = t.font_size - 2.0, color = if selected { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    // What the branch is ahead and behind; a spinner instead while that is being changed.
+    fn show_branch_sync { mut ui: ui::Ui, app: App, tracking: git::Tracking, current: bool } {
+        let t = ui.theme
+        if current {
+            if let f = get_facts{ app, repo = 0 } {
+                if is_doing{ facts = f, command = Command::pull } or is_doing{ facts = f, command = Command::push } {
+                    add_spinner{ &ui, size = t.font_size, color = t.text_muted }
+                    return
+                }
+            }
+        }
+        let mut a: u32 = 0
+        let mut b: u32 = 0
+        match tracking {
+            remote{ ahead, behind } | local{ ahead, behind } => {
+                a = ahead
+                b = behind
+            }
+            none | gone => {}
+        }
+        if a > 0 { add_count{ &ui, icon = ui::lucide::arrow_up, count = a, color = t.success } }
+        if b > 0 { add_count{ &ui, icon = ui::lucide::arrow_down, count = b, color = t.warning } }
+    }
+
+    // ---- the menu of a heading or a folder
+
+    fn show_ref_menu { mut ui: ui::Ui, mut app: App, view: *mut View, refs: *git::Refs, target: ui::Id } {
+        let lang = ui.lang
+        let rows = list::items{ list = view.refs.rows }
+        let row: ?RefRow = if let at = find_ref_row{ rows, key = view.cursor } { rows[at] } else { null }
+        // A branch and a stash have only what is done to them, which goes here with its dialogs.
+        let has = if let r = row { can_fold{ row = r } } else { false }
+        if not has {
+            if ui::is_popup_open{ ui, id = REF_MENU } { ui::close_popup{ &ui } }
+            return
+        }
+        let menu = ui::begin_context_menu{ &ui, id = REF_MENU, target, opts = ui::Opts{ .. } }
+        if menu.open {
+            let mut all: ?bool = null
+            if ui::add_menu_item{ &ui, label = tr::expand_all{ lang }, opts = ui::Opts{ id = "expand all", icon = ui::lucide::chevron_down, .. } } { all = false }
+            if ui::add_menu_item{ &ui, label = tr::collapse_all{ lang }, opts = ui::Opts{ id = "collapse all", icon = ui::lucide::chevron_right, .. } } { all = true }
+            if let folded = all {
+                if let r = row { fold_below{ tree = &view.refs, refs = refs.*, row = r, folded } iferr err{ error } { note_trouble{ &app, error } } }
+                note_folds{ &app, view }
+            }
+        }
+        ui::end{ &ui, scope = menu }
     }
 
     // Whether there is nothing to show yet, which it then says, quietly, or that git failed.

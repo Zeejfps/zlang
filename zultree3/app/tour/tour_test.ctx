@@ -50,6 +50,8 @@ namespace tour_tests {
         let mut all = list::new(Running){ realloc = heap::alloc, heap = &h }
         for tour in [
             Tour{ name = "repos", script = "repos.txt", .. },
+            Tour{ name = "links", script = "links.txt", .. },
+            Tour{ name = "seek", script = "seek.txt", .. },
             Tour{ name = "behind", script = "pull.txt", repo = "repos/behind", .. },
             Tour{ name = "ahead", script = "push.txt", repo = "repos/ahead", .. },
             Tour{ name = "locked", script = "locked.txt", repo = "repos/locked", .. },
@@ -70,7 +72,9 @@ namespace tour_tests {
         @expect(&t, broken == "{\"version\":")
         // What was closed in one run is closed in the next.
         let again = try start{ &t, &proc, &fs, d, app, tour = Tour{ name = "layout", script = "layout_again.txt", data = "kept", .. } }
+        let opened = try start{ &t, &proc, &fs, d, app, tour = Tour{ name = "links", script = "links_again.txt", data = "kept", .. } }
         try finish{ &t, &proc, &fs, &d, run = again }
+        try finish{ &t, &proc, &fs, &d, run = opened }
         // What the scripts did to the repositories.
         try demo::git{ &proc, &fs, &d, at = "repos/behind", args = ["diff", "--quiet", "HEAD", "origin/main"] }
         try demo::git{ &proc, &fs, &d, at = "repos/ahead", args = ["fetch", "-q"] }

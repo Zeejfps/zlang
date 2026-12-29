@@ -8,8 +8,8 @@ window-title = zultree
 menu-file = File
 menu-repo = Repository
 menu-view = View
-command-open = Open repository…
-command-new = New repository…
+command-open = Open from Folder…
+command-new = New Repository…
 command-new-group = New group
 command-settings = Settings…
 command-quit = Quit
@@ -20,13 +20,12 @@ command-refresh = Refresh
 command-reveal = Open folder
 command-terminal = Open terminal
 command-web = Open in browser
-command-copy-path = Copy path
-command-rename = Rename
-command-remove = Remove from the list…
+command-copy-path = Copy Path
+command-rename = Rename repo
+command-remove = Remove repo
+command-back = Back
+command-forward = Forward
 command-reset-layout = Reset layout
-# The keys that go to a repository, by their number.
-# @arg slot: i64
-command-go = Go to repository { $slot }
 
 ## Why a command can't be used, in its button's tooltip.
 hindered-no-repo = No repository is open
@@ -55,22 +54,17 @@ note-not-repository = This folder is no Git repository
 note-failed = Git couldn't read this
 
 ## Repos.
-repos-filter = Filter
-repos-add-tip = Add a repository or a group
-repos-no-match = Nothing matches
+repos-add = Add Repository
 # The heading of the repositories that are in no group.
 repos-loose = Not in a group
-repo-open = Open
-repo-move = Move to group
-repo-hotkey = Hotkey
+repo-switch-worktree = Switch to worktree
+repo-switch-submodule = Switch to submodule
+repo-rename-worktree = Rename worktree
 group-new = New group
-group-fold = Fold
-group-unfold = Unfold
-group-remove = Remove the group
-# After a submodule's path in its tooltip.
-inside-not-set-up = , not initialised
-# After a worktree's path in its tooltip.
-inside-gone = , its folder is gone
+group-rename = Rename group
+group-remove = Delete group
+expand-all = Expand All
+collapse-all = Collapse All
 # Where a detached HEAD is.
 # @arg commit: []u8
 head-at = at { $commit }
@@ -80,27 +74,8 @@ welcome-title = No repositories yet
 welcome-hint = Open one from your computer or make a new one. You can also drop a folder here.
 
 ## The status bar.
-status-detached-tip = HEAD is on a commit, not on a branch
-status-unborn-tip = This branch has no commit yet
-status-not-watching = Not watching
-status-not-watching-tip = Changes on disk aren't seen as they happen. They are looked for when the window gets the focus.
-status-out-of-watches = The system has no more watches to give, so changes on disk aren't seen as they happen. They are looked for when the window gets the focus.
-status-fetch-failed = The last fetch in the background failed
 status-stop = Stop
 status-no-identity = No identity
-status-no-identity-tip = Git has no name to commit as
-operation-merge = Merging
-operation-rebase = Rebasing
-operation-am = Applying patches
-operation-cherry-pick = Cherry-picking
-operation-revert = Reverting
-operation-bisect = Bisecting
-operation-conflicts = Conflicts
-# @arg count: i64
-operation-left = { $count ->
-    [one] one conflict
-   *[other] { $count } conflicts
-}
 doing-fetch = Fetching
 doing-pull = Pulling
 doing-push = Pushing
@@ -117,6 +92,7 @@ done-pull = Pulled
 done-pull-nothing = Already up to date
 done-push = Pushed
 done-push-nothing = Nothing to push
+done-copy-path = Path copied
 done-lock = The lock is removed: try again
 failed-fetch = Fetch failed
 failed-pull = Pull failed
@@ -202,11 +178,63 @@ settings-blanks-all = Ignore them
 settings-wrap = Wrap long lines
 settings-whole = Show the whole file
 
-## Branches, History, Changes, Commit and Diff.
-branches-none = No branches yet
-branches-none-hint = The first commit makes one.
-history-none = No commits yet
-history-none-hint = They appear here as they are made.
+## How long ago something was.
+ago-now = just now
+# @arg count: i64
+ago-minutes = { $count }m ago
+# @arg count: i64
+ago-hours = { $count }h ago
+# @arg count: i64
+ago-days = { $count }d ago
+# @arg count: i64
+ago-weeks = { $count }w ago
+# @arg count: i64
+ago-months = { $count }mo ago
+# @arg count: i64
+ago-years = { $count }y ago
+
+## Branches.
+# Before the branch's name: `on main`.
+branch-on = on
+# Before what follows, in place of a branch's name: `at (detached HEAD)`.
+branch-at = at
+branch-detached = (detached HEAD)
+branches-local = Local
+branches-remote = Remote
+branches-stashes = Stashes
+
+## History.
+history-commit = Commit
+history-author = Author
+history-hash = Hash
+history-date = Date
+history-filter = Filter commits…
+filter-clear = Clear filter
+history-hide-remote = Hide remote-only branches
+history-show-remote = Show remote-only branches
+history-none = No commits.
+# While a commit is looked for, further and further back.
+# @arg commit: []u8
+# @arg count: i64
+goal-looking = Looking for { $commit }: { $count } commits read
+# @arg commit: []u8
+goal-missing = { $commit } isn't in the history shown
+
+## Commit.
+commit-none = Select a commit to view details.
+commit-gone = The commit isn't there
+# The heading of the files the commit changed.
+# @arg count: i64
+commit-files = Changes ({ $count })
+commit-no-files = No files changed
+files-toggle = Toggle list / tree view
+# Before the commit's whole hash.
+commit-hash = Commit:
+# Before its parents' hashes.
+commit-parents = Parents:
+commit-no-parents = (none)
+
+## Changes.
 changes-none = Nothing has changed
 changes-none-hint = Changes appear here as files are saved.
 # @arg count: i64
@@ -218,18 +246,50 @@ changes-conflicts = { $count ->
 changes-staged = Staged ({ $count })
 # @arg count: i64
 changes-unstaged = Not staged ({ $count })
+
+## Diff.
+diff-none = Select a file to view diff.
+diff-failed = Git couldn't read this diff
+diff-preview = Toggle preview
+diff-open-tab = Open in its own tab
+diff-lfs = Git LFS
+diff-find = Find
+diff-blanks = Ignore whitespace
+# @arg old: []u8
+# @arg new: []u8
+diff-renamed = Renamed: { $old } → { $new }
+# @arg old: []u8
+# @arg new: []u8
+diff-mode = Mode: { $old } → { $new }
+diff-nothing = No textual changes
+diff-binary = Binary file not shown
+diff-lfs-title = Kept in Git LFS
+diff-large = This diff is very long
+diff-show-large = Show it anyway
+diff-too-large = It is too long to show.
+picture-before = Previous version
+picture-after = Current version
+picture-unreadable = This picture can't be read
+picture-large = This picture is too large to show
+picture-not-fetched = Git LFS hasn't fetched this picture
+# @arg new: []u8
+module-added = The submodule is added at { $new }
+# @arg old: []u8
+module-removed = The submodule is removed, from { $old }
+# @arg old: []u8
+# @arg new: []u8
+module-moved = The submodule moves from { $old } to { $new }
+module-changed = It has changes of its own that aren't committed.
+module-unknown = Its commits aren't here to list: fetch in the submodule first.
 # @arg count: i64
-commit-files = { $count ->
-    [one] One file
-   *[other] { $count } files
+module-more = { $count ->
+    [one] and one more
+   *[other] and { $count } more
 }
-diff-none = No file is picked
-diff-none-hint = Pick one in Changes or Commit.
-# @arg count: i64
-diff-lines = { $count ->
-    [one] One line
-   *[other] { $count } lines
-}
+# Which diff of a file a tab shows, in its tooltip.
+diff-of-unstaged = not staged
+diff-of-staged = staged
+diff-of-conflict = in conflict
 
 ## The titles of the system's folder picker.
 pick-open = Open a repository

@@ -1,0 +1,169 @@
+// Badges, the Branches tab's rows, and what else is worked out of refs and commits with no window.
+
+use std::{Mem, Test, heap, list}
+
+namespace zultree3_tests {
+    fn add { mut refs: git::Refs, text: []u8 } -> !git::Span { return try git::add_text{ text = &refs.text, bytes = text } }
+
+    struct Local { name: []u8, tip: u8, follows: ?[]u8 = null, ahead: u32 = 0, behind: u32 = 0, current: bool = false }
+
+    // One remote, `origin`, with main on 1, feature/a on 2 and feature/b on 3; tag v1 on 1; two stashes
+    // that say the same.
+    fn make_refs { heap: *mut heap::Heap, locals: []Local } -> !git::Refs {
+        let mut refs = git::make_refs{ heap }
+        for l in locals {
+            let name = try add{ &refs, text = l.name }
+            let tracking = if let f = l.follows { git::Tracking::remote{ remote = 0, branch = try add{ &refs, text = f }, ahead = l.ahead, behind = l.behind } } else { git::Tracking::none }
+            try list::push{ list = &refs.branches, item = git::Branch{ name, tip = make_oid{ byte = l.tip }, tracking, current = l.current, worktree = null } }
+        }
+        let empty = git::Span{ at = 0, len = 0 }
+        try list::push{ list = &refs.remotes, item = git::Remote{ name = try add{ &refs, text = "origin" }, fetch_url = empty, push_url = empty, main = null } }
+        for full at i in ["origin/feature/a", "origin/feature/b", "origin/main"] {
+            let span = try add{ &refs, text = full }
+            let tips: [3]u8 = [2, 3, 1]
+            try list::push{ list = &refs.remote_branches, item = git::RemoteBranch{ remote = 0, name = git::skip{ span, count = 7 }, full = span, tip = make_oid{ byte = tips[i] } } }
+        }
+        try list::push{ list = &refs.tags, item = git::Tag{ name = try add{ &refs, text = "v1" }, object = make_oid{ byte = 1 }, target = make_oid{ byte = 1 }, annotated = false } }
+        for tip in [8, 9] { try list::push{ list = &refs.stashes, item = git::Stash{ oid = make_oid{ byte = @as(u8, tip) }, message = try add{ &refs, text = "wip" }, branch = null, time = 0, base = null, snapshots = [null, null] } } }
+        return refs
+    }
+
+    // `main* v1`: a star for level with what it follows, a tilde for apart from it.
+    fn write_badges { heap: *mut heap::Heap, refs: git::Refs, tip: u8 } -> ![]u8 {
+        let mut badges = zultree3::make_badges{ heap }
+        defer zultree3::free_badges{ &badges }
+        try zultree3::fill_badges{ &badges, refs }
+        let mut out = git::make_text{ heap }
+        let mut at = zultree3::find_first_badge{ badges, commit = make_oid{ byte = tip } }
+        while at != zultree3::NO_BADGE {
+            let badge = list::items{ list = badges.all }[at]
+            at = badge.next
+            try git::push_fmt{ into = &out, text = @fmt("{}{}{}", if out.len > 0 { " " } else { "" }, zultree3::get_badge_name{ refs, badge }, if badge.kind != zultree3::BadgeKind::branch { "" } else { match badge.standing { level => "*", apart => "~", untracked => "" } }) }
+        }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn a_branch_answers_for_the_remotes_on_its_commit { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let locals: [4]Local = [
+            Local{ name = "feature/a", tip = 2, .. }, Local{ name = "fix", tip = 1, .. },
+            Local{ name = "main", tip = 1, follows = "main", current = true, .. }, Local{ name = "other", tip = 5, follows = "feature/b", ahead = 1, .. },
+        ]
+        let refs = try make_refs{ heap = &h, locals = locals[..] }
+        // The current branch first; the remote's main is said by it, and feature/a by its name alone.
+        @expect(&t, try write_badges{ heap = &h, refs, tip = 1 } == "main* fix v1")
+        @expect(&t, try write_badges{ heap = &h, refs, tip = 2 } == "feature/a*")
+        @expect(&t, try write_badges{ heap = &h, refs, tip = 3 } == "origin/feature/b")
+        @expect(&t, try write_badges{ heap = &h, refs, tip = 5 } == "other~")
+        @expect(&t, try write_badges{ heap = &h, refs, tip = 8 } == "stash")
+        @expect(&t, try write_badges{ heap = &h, refs, tip = 7 } == "")
+    }
+
+    // `[LOCAL] main .a`: a dot for each level past the first, `+` for what is folded.
+    fn write_refs { heap: *mut heap::Heap, tree: zultree3::RefTree, refs: git::Refs } -> ![]u8 {
+        let mut out = git::make_text{ heap }
+        for r at i in list::items{ list = tree.rows } {
+            if i > 0 { try git::push_fmt{ into = &out, text = @fmt(" ") } }
+            for _ in 1..@max(r.depth, 1) { try git::push_fmt{ into = &out, text = @fmt(".") } }
+            let name = zultree3::get_ref_name{ refs, row = r }
+            if r.kind == zultree3::RefKind::section { try git::push_fmt{ into = &out, text = @fmt("[{}]", match r.section { local => "local", remotes => "remote", stashes => "stashes" }) } } else { try git::push_fmt{ into = &out, text = @fmt("{}{}", name[r.from..r.to], if r.kind == zultree3::RefKind::folder { "/" } else { "" }) } }
+            if r.folded { try git::push_fmt{ into = &out, text = @fmt("+") } }
+        }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn refs_are_a_tree_with_folds { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let locals: [5]Local = [Local{ name = "a-b", tip = 1, .. }, Local{ name = "a/b", tip = 1, .. }, Local{ name = "a/c/d", tip = 1, .. }, Local{ name = "a0", tip = 1, .. }, Local{ name = "main", tip = 4, current = true, .. }]
+        let refs = try make_refs{ heap = &h, locals = locals[..] }
+        let mut tree = zultree3::make_ref_tree{ heap = &h }
+        try zultree3::make_ref_rows{ &tree, refs }
+        @expect(&t, try write_refs{ heap = &h, tree, refs } == "[local] a-b a/ .b .c/ ..d a0 main [remote] origin .feature/ ..a ..b .main [stashes] wip wip")
+        let rows = list::items{ list = tree.rows }
+        // Every key is of one row, the two stashes' too.
+        for a at i in rows { for b in rows[i + 1..] { @expect(&t, a.key != b.key) } }
+        // The lines: a/ goes on to a0, c/ is its last, and past that a/'s line goes on.
+        @expect(&t, not rows[2].last and rows[4].last and rows[5].last and rows[5].continues == 1)
+        zultree3::toggle_ref_fold{ &tree, key = rows[2].key }
+        try zultree3::make_ref_rows{ &tree, refs }
+        @expect(&t, try write_refs{ heap = &h, tree, refs } == "[local] a-b a/+ a0 main [remote] origin .feature/ ..a ..b .main [stashes] wip wip")
+        // All of a section, whatever was folded in it; and all of it back.
+        try zultree3::fold_below{ &tree, refs, row = list::items{ list = tree.rows }[0], folded = true }
+        try zultree3::make_ref_rows{ &tree, refs }
+        @expect(&t, try write_refs{ heap = &h, tree, refs } == "[local]+ [remote] origin .feature/ ..a ..b .main [stashes] wip wip")
+        // Folds are kept as text, and what is no fold in it is left out.
+        let mut text = git::make_text{ heap = &h }
+        try zultree3::write_folds{ tree, into = &text }
+        let mut back = zultree3::make_ref_tree{ heap = &h }
+        try zultree3::read_folds{ tree = &back, text = list::items{ list = text } }
+        @expect(&t, back.folded.len == 3)
+        try zultree3::make_ref_rows{ tree = &back, refs }
+        @expect(&t, try write_refs{ heap = &h, tree = back, refs } == "[local]+ [remote] origin .feature/ ..a ..b .main [stashes] wip wip")
+        try zultree3::read_folds{ tree = &back, text = "zz 12345678901234567 " }
+        @expect(&t, back.folded.len == 0)
+        try zultree3::fold_below{ &tree, refs, row = list::items{ list = tree.rows }[0], folded = false }
+        @expect(&t, tree.folded.len == 0)
+    }
+
+    #test
+    fn the_filter_looks_in_subjects_authors_and_hashes { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut log = git::make_log{ heap = &h }
+        let subject = try git::add_text{ text = &log.text, bytes = "Warn before Low water" }
+        let author = try git::add_text{ text = &log.text, bytes = "Bo Lindqvist" }
+        let mut oid = make_oid{ byte = 0xAB }
+        oid.bytes[1] = 0x1C
+        let commit = git::Commit{ oid, first_parent = 0, parent_count = 0, author, email = author, subject, author_time = 0, commit_time = 0, remote_only = false, stash = false }
+        for found in ["low", "BO L", "ab1", "AB1c", "water"] { @expect(&t, zultree3::is_wanted{ log, commit, filter = found }) }
+        for missed in ["high", "b1c", "ab1d", "waters"] { @expect(&t, not zultree3::is_wanted{ log, commit, filter = missed }) }
+    }
+
+    #test
+    fn narrow_tables_take_from_the_date_first { mut t: Test } {
+        let set: [3]f32 = [120.0, 70.0, 80.0]
+        @expect(&t, zultree3::fit_columns{ set, room = 600.0 } == set)
+        @expect(&t, zultree3::fit_columns{ set, room = 400.0 } == [120.0, 70.0, 60.0])
+        @expect(&t, zultree3::fit_columns{ set, room = 370.0 } == [120.0, 60.0, 40.0])
+        // Less than that, and one after another goes.
+        @expect(&t, zultree3::fit_columns{ set, room = 200.0 } == [40.0, 40.0, 0.0])
+        @expect(&t, zultree3::fit_columns{ set, room = 100.0 } == [0.0, 0.0, 0.0])
+        @expect(&t, zultree3::fit_columns{ set, room = 210.0 } == [40.0, 40.0, 40.0])
+    }
+
+    #test
+    fn lanes_are_apart_and_never_past_the_end { mut t: Test } {
+        for even in [2, 5, 10] {
+            let look = zultree3::GraphLook{ scale = 1.0, height = 24, line = 2, dot = 10, middle = 12.0, even = @as(u32, even), rest = 40.0, light = false }
+            let mut last: f32 = -1.0
+            for lane in 0..400 {
+                let x = zultree3::measure_lane{ look, lane = @as(u32, lane) }
+                @expect(&t, x > last and x < @as(f32, even) * zultree3::LANE + 40.0)
+                if lane > 0 and lane <= even { @expect(&t, x - last == zultree3::LANE) }
+                last = x
+            }
+        }
+    }
+
+    #test
+    fn initials_are_of_two_words { mut t: Test } {
+        let mut buf: [8]u8
+        for case in [Named{ text = "Ann Example", want = "AE" }, Named{ text = "bo.lindqvist@x.y", want = "BL" }, Named{ text = "zee", want = "Z" }, Named{ text = "Élan vital d'or", want = "ÉV" }, Named{ text = " - ", want = "?" }, Named{ text = "", want = "?" }] {
+            @expect(&t, zultree3::find_initials{ text = case.text, into = buf[..] } == case.want)
+        }
+        @expect(&t, zultree3::pick_avatar{ seed = "Ann@Example.com" } == zultree3::pick_avatar{ seed = "ann@example.com" })
+    }
+
+    struct Named { text: []u8, want: []u8 }
+
+    #test
+    fn headings_are_in_capitals { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        for case in [Named{ text = "Local", want = "LOCAL" }, Named{ text = "Entfernt für übung ß ÷", want = "ENTFERNT FÜR ÜBUNG ß ÷" }, Named{ text = "Ветки, ярлыки", want = "ВЕТКИ, ЯРЛЫКИ" }, Named{ text = "分支", want = "分支" }] {
+            let mut out = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &out, text = zultree3::write_capitals{ text = case.text, _ } }
+            @expect(&t, list::items{ list = out } == case.want)
+        }
+    }
+}
