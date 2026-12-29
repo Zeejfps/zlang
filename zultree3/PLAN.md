@@ -150,6 +150,8 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 9. Clone, fetch, pull, push; branch, remote, tag and stash dialogs.
 - [x] 10. Merge, rebase, cherry-pick, revert, reset and conflicts.
 - [ ] 11. Worktrees, submodules, identity profiles and repo icons.
+- [ ] 11b. GitHub accounts: sign in with the browser, several at once, through Git Credential Manager,
+      which keeps the tokens; a profile names its account, and fetch, pull, push and clone use it.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.
