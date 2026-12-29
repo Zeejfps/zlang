@@ -290,6 +290,7 @@ fn run {
     d.provider = ui_fonts::get_provider{ lib = &lib }
     // Other tests go on beside a headless run, and so does the user.
     if d.headless { ui_sdl::keep_clipboard_apart{ host = &d.host } }
+    shell.app.outside.stands_in = d.headless
     // The app asks before it goes while a shell runs.
     d.ask_quit = true
     // A large terminal of many colours is more than a frame has room for at first.
@@ -537,6 +538,7 @@ fn wake_window { mut sdl: ui_sdl::Waking, waker: ui_sdl::Waker, mut woken: work:
 
 // `acts`: with what was asked to be done.
 fn is_settled { app: zultree3::App, acts: bool } -> bool {
+    if acts and app.dialog.ticket == zultree3::TICKET_WAITS and term::count_closing{ terminals = app.terminals.crew } > 0 { return false }
     if app.work.unsettled or acts and app.work.waiting.len > 0 { return false }
     for j in list::items{ list = app.work.jobs } { if work::is_read{ kind = j.kind } or acts and j.kind == work::Kind::act { return false } }
     for e in list::items{ list = app.work.repos } { if e.standing == work::Standing::unknown or (e.standing == work::Standing::there and e.watching is not_yet) { return false } }
@@ -565,17 +567,17 @@ fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl,
             shell.picking = kind
         }
         copy => { ui::copy_text{ &ui, text } }
-        web => { if not ui_sdl::open_url{ &sdl, url = text } { zultree3::note_not_opened{ app = &app.*, what = text } } }
+        web => { if not zultree3::open_outside{ outside = &app.outside, &sdl, url = text } { zultree3::note_not_opened{ app = &app.*, what = text } } }
         reveal => {
             let mut buf: [12400]u8
-            let opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false }
+            let opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { zultree3::open_outside{ outside = &app.outside, &sdl, url } } else { false }
             if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
         }
         edit => {
             let mut buf: [12400]u8
-            let mut opened = zultree3::open_editor{ &proc, path = text } iferr { false }
+            let mut opened = zultree3::open_editor{ &proc, outside = &app.outside, path = text } iferr { false }
             // One that opening would run isn't given to the system.
-            if not opened and not zultree3::is_run_when_opened{ path = text } { opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false } }
+            if not opened and not zultree3::is_run_when_opened{ path = text } { opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { zultree3::open_outside{ outside = &app.outside, &sdl, url } } else { false } }
             if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
         }
         link => {
@@ -587,12 +589,12 @@ fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl,
             if termview::write_link_path{ url = text, windows = app.windows, into = &path } {
                 let own = list::items{ list = path }
                 let found = fs::get_kind{ &fs, path = own } iferr { fs::Kind::other }
-                if found == fs::Kind::file { opened = zultree3::open_editor{ &proc, path = own } iferr { false } }
-                if not opened and (found == fs::Kind::directory or (found == fs::Kind::file and not zultree3::is_run_when_opened{ path = own })) { opened = if let url = zultree3::write_file_url{ path = own, into = buf[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false } }
+                if found == fs::Kind::file { opened = zultree3::open_editor{ &proc, outside = &app.outside, path = own } iferr { false } }
+                if not opened and (found == fs::Kind::directory or (found == fs::Kind::file and not zultree3::is_run_when_opened{ path = own })) { opened = if let url = zultree3::write_file_url{ path = own, into = buf[..] } iferr null { zultree3::open_outside{ outside = &app.outside, &sdl, url } } else { false } }
             }
             if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
         }
-        terminal => { zultree3::open_terminal{ &proc, path = text } iferr { zultree3::note_not_opened{ app = &app.*, what = text } } }
+        terminal => { zultree3::open_terminal{ &proc, outside = &app.outside, path = text } iferr { zultree3::note_not_opened{ app = &app.*, what = text } } }
     }
 }
 

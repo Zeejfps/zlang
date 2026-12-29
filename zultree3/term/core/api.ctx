@@ -67,6 +67,9 @@ namespace term {
     // Closes it as a terminal's window is closed (pty::close), in its own time.
     fn close { mut terminals: Terminals, session: *mut Session }
 
+    // Those closed whose programs haven't all ended yet. The window is woken when one has.
+    fn count_closing { terminals: Terminals } -> usize
+
     // Closes all there are, side by side, and waits until nothing of them is left: a grace and a second at most.
     fn quit { mut terminals: Terminals, mut threads: Threads, mut group: task::Group ends }
 

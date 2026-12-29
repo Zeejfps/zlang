@@ -32,9 +32,10 @@ namespace term {
 
     struct Terminals { heap: *mut heap::Heap, door: *mut Door, all: list::List(*mut Session, heap::Heap) }
 
+    // `kept`: the sessions there still are, closed ones too.
     // Between the sessions' tasks and the one that wakes the window: that one alone has the window's `wake`, a
     // bound function, which no struct can hold.
-    struct Door { lock: mutex::Mutex, rings: condition::Condition, rung: bool = false, stop: bool = false }
+    struct Door { lock: mutex::Mutex, rings: condition::Condition, rung: bool = false, stop: bool = false, kept: usize = 0 }
 
     struct Session {
         heap: *mut heap::Heap,
@@ -207,12 +208,27 @@ namespace term {
             vt::close{ terminal = emulator }
             return error
         }
+        count_session{ door = terminals.door, more = true }
         task::start_concurrent_in{ &threads, &group, run = keep_session{ &proc, &fs, &threads, &clock, address = @addr(session), _ } } iferr err{ error } {
+            count_session{ door = terminals.door, more = false }
             free_session{ session }
             return error
         }
         try! list::push{ list = &terminals.all, item = session }
         return session
+    }
+
+    fn count_session { door: *mut Door, more: bool } {
+        mutex::lock{ mutex = &door.lock }
+        door.kept = if more { door.kept + 1 } else { door.kept - 1 }
+        mutex::unlock{ mutex = &door.lock }
+    }
+
+    fn count_closing { terminals: Terminals } -> usize {
+        let door = terminals.door
+        mutex::lock{ mutex = &door.lock }
+        defer mutex::unlock{ mutex = &door.lock }
+        return door.kept - terminals.all.len
     }
 
     fn try_make { heap: *mut heap::Heap, door: *mut Door, emulator: *mut vt::Terminal, options: Options } -> !*mut Session {

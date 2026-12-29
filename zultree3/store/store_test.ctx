@@ -55,7 +55,7 @@ namespace store_tests {
         try store::set_note{ store = &s, repo = b, key = "folds", value = "1 2 3" }
         try store::set_note{ store = &s, repo = 0, key = "columns", value = "wide" }
         try store::set_shortcut{ store = &s, name = "commit", keys = "ctrl+enter" }
-        try store::set_settings{ store = &s, settings = store::Settings{ theme = store::Theme::light, language = "de", scale = 1.5, fetch_minutes = 0, diff = store::DiffView{ split = true, blanks = store::Blanks::all, .. }, .. } }
+        try store::set_settings{ store = &s, settings = store::Settings{ theme = store::Theme::light, language = "de", scale = 1.5, fetch_minutes = 0, diff = store::DiffView{ split = true, blanks = store::Blanks::all, .. }, terminal = store::TerminalView{ size = 16, lines = 1000, shell = "cmd /k x" }, .. } }
         @expect(&t, store::check_dirty{ store = &s, now = 7 } == 7)
         @expect(&t, store::check_dirty{ store = &s, now = 9 } == 7)
         try store::write{ &fs, store = &s }
@@ -79,6 +79,7 @@ namespace store_tests {
         @expect(&t, r.settings.language == "de")
         @expect(&t, r.settings.theme == store::Theme::light)
         @expect(&t, r.settings.scale == 1.5)
+        @expect(&t, r.settings.terminal == store::TerminalView{ size = 16, lines = 1000, shell = "cmd /k x" })
         @expect(&t, r.settings.diff.blanks == store::Blanks::all)
         let p = store::get_profile{ store = r, at = 0 }
         @expect(&t, p.matches == [store::Match{ host = "github.com", owner = "ann" }] and p.account == store::Account{ .. })
@@ -111,12 +112,13 @@ namespace store_tests {
         let mut h = heap::new{ &mem }
         let place = try start{ &proc, &fs, heap = &h, name = "wrong" }
         defer end{ &fs, place }
-        let text: []u8 = "{\"version\":1,\"next_id\":3,\"active\":77,\"later\":[1],\"groups\":[{\"id\":1,\"name\":\"g\"},{\"id\":1,\"name\":\"twice\"}],\"repos\":[{\"id\":2,\"name\":\"a\",\"path\":\"/a\",\"group\":1},{\"id\":\"x\"},7,{\"id\":9,\"name\":\"b\",\"path\":\"/b\",\"group\":55},{\"id\":10,\"name\":\"c\",\"path\":\"/c\",\"under\":44}],\"settings\":{\"theme\":\"pink\",\"scale\":2,\"language\":\"fr\"},\"hotkeys\":[2,99]}"
+        let text: []u8 = "{\"version\":1,\"next_id\":3,\"active\":77,\"later\":[1],\"groups\":[{\"id\":1,\"name\":\"g\"},{\"id\":1,\"name\":\"twice\"}],\"repos\":[{\"id\":2,\"name\":\"a\",\"path\":\"/a\",\"group\":1},{\"id\":\"x\"},7,{\"id\":9,\"name\":\"b\",\"path\":\"/b\",\"group\":55},{\"id\":10,\"name\":\"c\",\"path\":\"/c\",\"under\":44}],\"settings\":{\"theme\":\"pink\",\"scale\":2,\"language\":\"fr\",\"terminal\":{\"size\":1000,\"lines\":7}},\"hotkeys\":[2,99]}"
         try store::write_file{ &fs, heap = &h, dir = place.dir, name = "store.json", bytes = text }
         let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
         @expect(&t, s.condition == store::Condition::good{ left_out = 5 })
         @expect(&t, try show{ store = s, heap = &h } == "g/a Sans groupe/b")
         @expect(&t, s.settings.scale == 2.0)
+        @expect(&t, s.settings.terminal == store::TerminalView{ .. })
         @expect(&t, s.settings.language == "fr")
         @expect(&t, s.settings.theme == store::Theme::system)
         @expect(&t, s.active == 0)

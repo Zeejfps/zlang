@@ -53,10 +53,11 @@ namespace zultree3 {
         remove_module{ repo: u64 },
         profiles{ profile: u64 },       // the one that is shown, 0 for none
         customize{ repo: u64 },
+        rename_terminal{ tab: u64 },
         paste_lines{ tab: u64, lines: usize },      // into a terminal; `text` is the first
     }
 
-    // `ticket`: the action it waits for, 0 for none. `gist` and `words`: how that failed.
+    // `ticket`: the action it waits for, 0 for none, TICKET_WAITS for the end of shells (terminals.ctx). `gist` and `words`: how that failed.
     struct Dialog {
         kind: DialogKind = DialogKind::none,
         title: git::Text, text: git::Text,
@@ -218,6 +219,7 @@ namespace zultree3 {
             remove_module{ repo } => { show_remove_module{ &ui, &app, repo } }
             profiles{ profile } => { show_profiles{ &ui, &app, profile } }
             customize{ repo } => { show_customize{ &ui, &fs, &app, repo } }
+            rename_terminal{ tab } => { show_rename_terminal{ &ui, &app, tab } }
             paste_lines{ tab, lines } => { show_paste{ &ui, &app, tab, lines } }
         }
         show_losing{ &ui, &app }

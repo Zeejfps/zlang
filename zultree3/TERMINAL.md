@@ -10,16 +10,23 @@ As GitBench's terminal, with every terminal a tab of the dock.
 - **New terminal** starts a shell in the active repo's folder, or in the worktree or folder it was
   asked for from. Each terminal is a tab of its own, so two can stand side by side or float.
 - A terminal stays on its repo. Its label is the title its program gives, or the program's name; the
-  repo's name is added when it isn't the active one. Rename, and back to the automatic name.
+  repo's name is added when it isn't the active one. Its tab's menu has Rename, and Use automatic name once it is
+  renamed; a blank name does the same.
 - Colours from our theme, dark and light; 256 and 24-bit colours; bold, italic, underlines, links.
 - Scrollback, kept through a resize, which wraps lines again. Typing goes back to the bottom.
 - Selection by letter, word and line, copy, paste. Pasting several lines into a shell that would run
   them at once asks first: run every line, or paste as one.
 - Keyboard and mouse as programs expect, with their newer protocols. While a terminal has the
   keyboard, the app's own shortcuts give way, but for a few that can't be meant for the program.
-- Links are underlined under the pointer and open with Ctrl+click.
+- Links are underlined under the pointer and open with Ctrl+click: those a program marks as links (OSC 8), to a page
+  (http, https) or to a file or folder of this machine. A file that opening would run goes to a text editor. An
+  address in plain text is no link.
+- Settings, for all terminals at once: the font's size (10 to 24, 13 at first), the lines of scrollback (1,000 to
+  100,000, 5,000 at first), and the shell: a command, blank for the user's own shell. Size and scrollback hold for
+  terminals that run; the shell for new ones.
 - When the shell ends the tab says so and offers a new one. Closing a tab, a repo or the app with a
-  shell running asks first.
+  shell running asks first. So does removing a worktree or a submodule with a shell inside; the shell ends before
+  the folder goes.
 - Open in Terminal on a file or a repo opens it here. The system's own terminal stays in the
   Repository menu.
 - Terminals aren't started again when the app is; their tabs go with it.
@@ -75,7 +82,8 @@ link.
   screens compared with the ones checked by hand there. Differences are looked at one by one.
 - The pty: echo, exit codes, resize, a program that writes without end, one that ends while it is
   written to, cancel at any point, no process or handle left behind.
-- The tab: scripted, over a small program of ours that writes what the test says.
+- The tab: scripted, over a small program of ours that writes what the test says. A headless run opens nothing
+  outside itself: it says what it would have opened (`outside`).
 
 ## Steps
 
@@ -85,12 +93,23 @@ link.
 - [x] T3. The cell grid in `ui/`.
 - [x] T4. `term/`: sessions.
 - [x] T5. The tab: starting, drawing, keyboard, mouse, selection, paste, scrolling.
-- [ ] T6. The rest: titles, renaming, links, the dialogs, the menus' items, settings (font size, lines
+- [x] T6. The rest: titles, renaming, links, the dialogs, the menus' items, settings (font size, lines
       of scrollback, the shell), and a pass with real programs.
 - [ ] T7. Linux, and what can be checked for the Mac from here.
+
+## Known
+
+- On Windows, git without a pager (`git --no-pager log`, `git add -p`) shows accented letters wrongly. It writes
+  UTF-8 to a console whose code page isn't, 437 for one. That is git's and the console's; GitBench
+  does nothing about it either. `chcp 65001` in the shell puts it right. With a pager they are right.
+- On Windows, a resize while a program runs may cut a row that is wider, and fill its end with its last colour: the
+  console host sends it so.
+- Git Bash and Python's prompt lose emoji that are typed. PowerShell, cmd and Node have them.
 
 ## Open
 
 - `terminal_mouse.txt` once failed as the wheel's three reports never came to the program, after all of the
   buttons' had. 1 of about 15 runs of `works_shells_in_tabs`, with 40 programs running; none of 640 runs of the
-  same script by itself. Not explained.
+  same script by itself. Not explained. ConPTY lost none of 12000 such writes of three reports.
+  A headless run would have taken what the system sent its hidden window of the user's mouse and keys, a pointer that
+  leaves among them, which loses a turn of the wheel. It was never seen to get any; it takes none since T6.

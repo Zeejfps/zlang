@@ -45,6 +45,8 @@ struct DockScene {
     long: u64,                      // a tab whose label is LONG_TITLE (0: none)
     tipped: u64 = 0,                // a tab with a tooltip of its own (0: none)
     tab_most: f32,                  // the dock's DockOpts.tab_most
+    said: u64 = 0, says: []u8 = "", // a tab whose label is `says` (0: none)
+    iconed: u64 = 0,                // a tab with an icon (0: none)
 }
 
 // A label of 300 characters, far wider than a tab may be (ui::DOCK_TAB_MOST).
@@ -75,7 +77,8 @@ fn show_dock_scene { mut ui: ui::Ui, mut s: DockScene } {
         match dock.step {
             tab{ id } => {
                 let dot: ?ui::Color = if id == 3 { t.success } else { null }
-                ui::set_dock_tab{ &ui, &dock, label = get_scene_label{ long = s.long, id }, dot, closable = id != 1 }
+                ui::set_dock_tab{ &ui, &dock, label = if id == s.said { s.says } else { get_scene_label{ long = s.long, id } }, dot, closable = id != 1 }
+                if id == s.iconed { ui::set_dock_tab_icon{ &dock, icon = ui::lucide::square_terminal } }
                 if id == s.tipped { ui::set_dock_tab_tip{ &ui, &dock, tip = OWN_TIP } }
                 if id == s.hides { ui::keep_dock_tab_hidden{ &dock } }
                 let g = dock.group

@@ -10,7 +10,7 @@
 // A terminal's shell is started once its tab was drawn, as only then its size is known, and ends with its tab. A
 // tab isn't kept for the next run (write_tabs).
 
-use std::{Clock, Fs, Proc, Threads, heap, list, task}
+use std::{Clock, Fs, Proc, Threads, fs, heap, list, task}
 
 namespace zultree3 {
     // What new terminals run: the user's shell, unless the program was told otherwise (main.ctx's --shell and
@@ -23,6 +23,9 @@ namespace zultree3 {
     struct Terminal {
         tab: u64, repo: u64, number: u64,           // `number`: the first opened is 1
         folder: git::Text,
+        given: git::Text,                           // the name the user gave it, empty for none
+        named: u64 = 0,                             // the name its tab has, hashed
+        lines: u32 = 0,                             // the history its session was told to keep
         session: ?*mut term::Session = null,
         state: term::State,
         view: termview::View = termview::View{ .. },
@@ -78,7 +81,7 @@ namespace zultree3 {
         }) ifnull { return }
         let mut own = make_text_of{ heap = app.heap, text = if folder.len > 0 { folder } else { found.path } }
         if app.windows { for &c in list::items{ list = own } { if c == '/' { c = '\\' } } }
-        let made = std::alloc::new(Terminal, heap::Heap){ realloc = heap::alloc, heap = app.heap, value = Terminal{ tab, repo, state = term::State::starting, number = app.terminals.next, folder = own, .. } } iferr { return }
+        let made = std::alloc::new(Terminal, heap::Heap){ realloc = heap::alloc, heap = app.heap, value = Terminal{ tab, repo, state = term::State::starting, number = app.terminals.next, folder = own, given = git::make_text{ heap = app.heap }, .. } } iferr { return }
         list::push{ list = &app.terminals.all, item = made } iferr { return }
         app.terminals.next = app.terminals.next + 1
         note_change{ &app }
@@ -97,6 +100,7 @@ namespace zultree3 {
         store::drop_at(*mut Terminal){ list = &app.terminals.all, at }
         if let s = t.session { term::close{ terminals = &app.terminals.crew, session = s } }
         list::free{ list = &t.folder }
+        list::free{ list = &t.given }
         std::alloc::free(Terminal, heap::Heap){ realloc = heap::alloc, heap = app.heap, p = t }
     }
 
@@ -135,6 +139,16 @@ namespace zultree3 {
             }
             let s = t.session ifnull { continue }
             if take_told{ &app, t, s } { changed = true }
+            // A title may be set many times a second, and to what it was.
+            let named = @hash(get_own_name{ app, t })
+            if named != t.named {
+                t.named = named
+                redraw_names{ app, redraw }
+            }
+            if t.lines != app.store.settings.terminal.lines {
+                t.lines = app.store.settings.terminal.lines
+                term::set_scrollback{ session = s, lines = t.lines }
+            }
             // One that isn't in front costs a wake at its first change, and no more until it is.
             let root = find_shown_root{ app, tab = t.tab } ifnull {
                 termview::leave{ view = &t.view, session = s }
@@ -145,7 +159,16 @@ namespace zultree3 {
                 redraw{ root }
             }
         }
+        if follow_removal{ &app } { changed = true }
         return changed
+    }
+
+    // The windows that have a terminal's tab, in front or not, and the one of the dialog that names them.
+    fn redraw_names { app: App, redraw: &fn{ root: u8 } } {
+        let mut done = [false; ui::DOCK_ROOTS]
+        if app.terminals.ending.up { done[0] = true }
+        for t in list::items{ list = app.terminals.all } { if let group = ui::find_dock_group{ layout = app.tabs.layout, tab = t.tab } { done[ui::find_dock_root{ layout = app.tabs.layout, node = group }] = true } }
+        for on at i in done { if on { redraw{ root = @as(u8, i) } } }
     }
 
     // The root of the window that shows the tab; null while another tab is in front of it.
@@ -159,19 +182,61 @@ namespace zultree3 {
         mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut library: vt::Library, mut group: task::Group, mut app: App, t: *mut Terminal, size: vt::Size,
     } {
         let choice = app.terminals.choice
-        let run = if let bytes = choice.replay { term::Run::recording{ bytes, ends = null } } else if choice.argv.len > 0 { term::Run::program{ argv = choice.argv } } else { term::Run::shell }
+        let command: []u8 = app.store.settings.terminal.shell
+        let mut buf: [COMMAND_MOST]u8
+        let mut words: [COMMAND_WORDS][]u8
+        // A path with blanks in it needs no quotes where it is all there is.
+        let whole = command.len > 0 and (fs::get_kind{ &fs, path = command } iferr fs::Kind::other) == fs::Kind::file
+        let mut count: usize = 0
+        let mut at: usize = 0
+        let mut used: usize = 0
+        while not whole and count < words.len {
+            words[count] = take_word{ text = command, &at, into = buf[..], &used } ifnull { break }
+            count = count + 1
+        }
+        let run = choose_run{ choice, own = if whole { [command] } else { words[..count] } }
         let mut own = size
         if choice.replay != null {
             own.columns = REPLAY_COLUMNS
             own.rows = REPLAY_ROWS
         }
-        t.session = term::open{ &proc, &fs, &threads, &clock, &library, terminals = &app.terminals.crew, &group, options = term::Options{ run, folder = list::items{ list = t.folder }, version = "3", size = own, theme = make_terminal_theme{ dark = t.dark }, .. } } iferr err{ error } {
+        t.lines = app.store.settings.terminal.lines
+        t.session = term::open{ &proc, &fs, &threads, &clock, &library, terminals = &app.terminals.crew, &group, options = term::Options{ run, folder = list::items{ list = t.folder }, version = "3", size = own, theme = make_terminal_theme{ dark = t.dark }, scrollback = t.lines, .. } } iferr err{ error } {
             t.state = term::State::failed{ why = error }
             return
         }
     }
 
-    // What it told since the last time.
+    // The program told at the start goes before the setting's, and that before the user's shell.
+    fn choose_run { choice: ShellChoice, own: [][]u8 } -> term::Run {
+        if let bytes = choice.replay { return term::Run::recording{ bytes, ends = null } }
+        if choice.argv.len > 0 { return term::Run::program{ argv = choice.argv } }
+        return if own.len > 0 { term::Run::program{ argv = own } } else { term::Run::shell }
+    }
+
+    const COMMAND_WORDS: usize = 64
+    const COMMAND_MOST: usize = 8192
+
+    // The next word of a command from `at`, null after the last: blanks are between them, but inside `"`. Its letters go
+    // `into` a buffer, after the `used` there are; what there is no room for is left out.
+    fn take_word { text: []u8, mut at: usize, into: []mut u8, mut used: usize } -> ?[]u8 {
+        while at < text.len and is_blank_letter{ c = text[at] } { at = at + 1 }
+        if at == text.len { return null }
+        let from = used
+        let mut quoted = false
+        while at < text.len and (quoted or not is_blank_letter{ c = text[at] }) {
+            if text[at] == '"' { quoted = not quoted } else if used < into.len {
+                into[used] = text[at]
+                used = used + 1
+            }
+            at = at + 1
+        }
+        return into[from..used]
+    }
+
+    fn is_blank_letter { c: u8 } -> bool { return c == ' ' or c == '\t' }
+
+    // What it told since the last time: whether anything of it is shown but its name.
     fn take_told { mut app: App, t: *mut Terminal, s: *mut term::Session } -> bool {
         let news = term::take_news{ session = s }
         if news.state { t.state = term::get_state{ session = s } }
@@ -183,13 +248,14 @@ namespace zultree3 {
             app.terminals.clipped = true
         }
         if let ask = news.ask { if not open_paste{ &app, t, lines = ask.lines, first = ask.first } { term::answer_paste{ session = s, answer = term::Answer::nothing } } }
-        return news.state or news.title or news.ask != null
+        return news.state or news.ask != null
     }
 
     // ---- its name
 
-    // What the program calls itself, else its name, else what every one is called.
+    // What the user named it, else what the program calls itself, else the program's name, else what every one is called.
     fn get_own_name { app: App, t: *Terminal } -> []u8 {
+        if t.given.len > 0 { return list::items{ list = t.given } }
         let s = t.session ifnull { return tr::terminal_name{ lang = app.lang } }
         let title = trim_title{ title = term::get_title{ session = s } }
         if title.len > 0 { return title }
@@ -242,13 +308,87 @@ namespace zultree3 {
     // The label whole, and the folder the shell is in, as far as it tells, else where it was started.
     fn write_terminal_tip { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
         let t = find_terminal{ app, tab } ifnull { return "" }
-        let mut folder: []u8 = list::items{ list = t.folder }
-        if let s = t.session {
-            let told = term::get_folder{ session = s }
-            if told.path.len > 0 and told.host.len == 0 { folder = told.path }
-        }
+        let folder = get_shell_folder{ t }
         ui::write_fmt{ &ui, text = @fmt("{}\n{}\n{}", get_own_name{ app, t }, folder, get_repo_name{ app, repo = t.repo }) }
         return ui::take_text{ &ui }
+    }
+
+    // An empty name gives it back to its program.
+    fn name_by_user { mut app: App, t: *mut Terminal, name: []u8 } {
+        set_text{ into = &t.given, text = git::trim{ text = name } }
+        note_change{ &app }
+    }
+
+    // ---- those in a folder that is to go
+
+    // On Windows a folder that a program is in can't be removed: so what runs in one that is to go ends first
+    // (worktree_dialogs.ctx, module_dialogs.ctx).
+    //
+    //   is_in_folder, count_inside     the terminals that are inside, by where the shell says it is, else by where it began,
+    //                                  and those of a repo that is
+    //   remove_after_shells            closes them, and has the dialog that is up do its removal once they have ended
+
+    // A dialog's ticket while it waits for shells to end.
+    const TICKET_WAITS: u64 = 0xFFFFFFFFFFFFFFFF
+
+    // Whether `path` is `folder` or in it.
+    fn is_in_folder { path: []u8, folder: []u8, windows: bool } -> bool {
+        let base = git::trim_separators{ path = folder }
+        if base.len == 0 or path.len < base.len or not git::is_same_path{ a = path[..base.len], b = base, windows } { return false }
+        return path.len == base.len or path[base.len] == '/' or (windows and path[base.len] == '\\')
+    }
+
+    fn is_inside { app: App, t: *Terminal, folder: []u8 } -> bool {
+        if not is_live{ terminal = t.* } { return false }
+        let repo = store::find_repo{ store = app.store, repo = t.repo }
+        if let r = repo { if is_in_folder{ path = r.path, folder, windows = app.windows } { return true } }
+        return is_in_folder{ path = get_shell_folder{ t }, folder, windows = app.windows }
+    }
+
+    // The folder the shell is in, as far as it tells, else where it was started.
+    fn get_shell_folder { t: *Terminal } -> []u8 {
+        if let s = t.session {
+            let told = term::get_folder{ session = s }
+            if told.path.len > 0 and told.host.len == 0 { return told.path }
+        }
+        return list::items{ list = t.folder }
+    }
+
+    fn count_inside { app: App, folder: []u8 } -> usize {
+        let mut count: usize = 0
+        for t in list::items{ list = app.terminals.all } { count = count + @as(usize, is_inside{ app, t, folder }) }
+        return count
+    }
+
+    fn remove_after_shells { mut app: App, folder: []u8 } {
+        if count_inside{ app, folder } == 0 {
+            start_removal{ &app }
+            return
+        }
+        for t in list::items{ list = app.terminals.all } { if is_inside{ app, t, folder } { _ = ui::close_dock_tab{ layout = &app.tabs.layout, tab = t.tab } } }
+        drop_closed{ tabs = &app.tabs }
+        app.dialog.stopping = false
+        app.dialog.ticket = TICKET_WAITS
+        note_change{ &app }
+    }
+
+    // After those closed were let go of. Whether the wait is over.
+    fn follow_removal { mut app: App } -> bool {
+        if app.dialog.ticket != TICKET_WAITS { return false }
+        let stopped = app.dialog.stopping
+        if not stopped and term::count_closing{ terminals = app.terminals.crew } > 0 { return false }
+        app.dialog.ticket = 0
+        app.dialog.stopping = false
+        if not stopped { start_removal{ &app } }
+        note_change{ &app }
+        return true
+    }
+
+    fn start_removal { mut app: App } {
+        let path = see_text{ text = app.dialog.form.more }
+        let force = app.dialog.form.checks[0]
+        if app.dialog.kind is remove_worktree{ repo } { start_dialog_action{ &app, repo, action = work::Action::remove_worktree{ path, force } } }
+        if app.dialog.kind is remove_module{ repo } { start_dialog_action{ &app, repo, action = work::Action::remove_submodule{ path, force } } }
     }
 
     // ---- its colours

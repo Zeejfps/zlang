@@ -40,8 +40,22 @@ namespace tour_tests {
         let float: [4][]u8 = ["--theme", "dark", "--shots", shots]
         let mouse: [3][]u8 = ["raw", "say=\\e[?1002h\\e[?1006hon ", "echo"]
         let wheel: [3][]u8 = ["raw", "say=\\e[?1049h\\e[?1007h\\e[Hfull ", "echo"]
+        // Links to what is there, and to what isn't.
+        try demo::make_folder{ &fs, d, path = "/links" }
+        for name in ["links/a b.txt", "links/run.bat"] { try demo::write{ &fs, d, path = name, bytes = "x\n" } }
+        let base = try store::join_texts{ heap = &h, texts = [if git::is_windows{ &proc } { "file:///" } else { "file://" }, root] }
+        let mut written = git::make_text{ heap = &h }
+        try git::push_fmt{ into = &written, text = @fmt("say=") }
+        for link in [["https://example.com/a?b=1&c=%20d", "page"], [try store::join_texts{ heap = &h, texts = [base, "/repos"] }, "folder"], [try store::join_texts{ heap = &h, texts = [base, "/links/a%20b.txt"] }, "text"], [try store::join_texts{ heap = &h, texts = [base, "/links/run.bat"] }, "bat"], [try store::join_texts{ heap = &h, texts = [base, "/links/none"] }, "gone"], ["mailto:a@b.c", "mail"]] {
+            try git::push_fmt{ into = &written, text = @fmt("\\e]8;;{}\\e\\\\{}\\e]8;;\\e\\\\ ", link[0], link[1]) }
+        }
+        try git::push_fmt{ into = &written, text = @fmt("https://plain.example\\r\\n") }
+        let links: [2][]u8 = [list::items{ list = written }, "prompt"]
         let mut all = list::new(Running){ realloc = heap::alloc, heap = &h }
         for tour in [
+            ShellTour{ script = "terminal_names.txt", more = dark[..], .. },
+            ShellTour{ script = "terminal_links.txt", steps = links[..], more = dark[..] },
+            ShellTour{ script = "terminal_settings.txt", more = light[..], .. },
             ShellTour{ script = "terminal_keys.txt", more = dark[..], .. },
             ShellTour{ script = "terminal_select.txt", more = dark[..], .. },
             ShellTour{ script = "terminal_paste.txt", more = dark[..], .. },

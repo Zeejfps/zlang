@@ -24,6 +24,19 @@ namespace zultree3_tests {
         @expect(&t, get_group{ tabs, tab = zultree3::TAB_COMMIT } != get_group{ tabs, tab = zultree3::TAB_DIFF })
     }
 
+    // No two panels have the same; what is opened has that of the panel it is like.
+    #test
+    fn every_tab_has_an_icon { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tabs = zultree3::make_tabs{ heap = &h }
+        for a in zultree3::PANELS { for b in zultree3::PANELS { @expect(&t, a == b or zultree3::get_tab_icon{ tabs, tab = a } != zultree3::get_tab_icon{ tabs, tab = b }) } }
+        let commit = try zultree3::open_tab{ &tabs, repo = 1, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 1 } } } ifnull 0
+        let diff = try zultree3::open_tab{ &tabs, repo = 1, shown = zultree3::Shown::diff{ source = git::Source::staged, path = "a", from = null } } ifnull 0
+        let terminal = try zultree3::open_tab{ &tabs, repo = 1, shown = zultree3::Shown::terminal } ifnull 0
+        @expect(&t, zultree3::get_tab_icon{ tabs, tab = commit } == zultree3::get_tab_icon{ tabs, tab = zultree3::TAB_COMMIT } and zultree3::get_tab_icon{ tabs, tab = diff } == zultree3::get_tab_icon{ tabs, tab = zultree3::TAB_DIFF })
+        @expect(&t, zultree3::get_tab_icon{ tabs, tab = terminal } == ui::lucide::square_terminal)
+    }
+
     #test
     fn a_panel_hides_and_comes_back { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }

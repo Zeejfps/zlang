@@ -428,6 +428,7 @@ worktree-remove-title = Remove worktree
 worktree-remove-body = Remove worktree '{ $name }'? Its branch stays.
 worktree-remove-force = Remove even if dirty
 worktree-remove-note = Git refuses if the worktree has uncommitted changes. Tick the box to remove it anyway.
+worktree-remove-terminal = A shell is still running here. Removing the worktree ends it.
 worktree-remove-busy = Removing the worktree
 worktree-unlock = Unlock worktree
 # In a row's tooltip, under its path.
@@ -466,6 +467,7 @@ module-remove-title = Deinit submodule
 module-remove-body = Deinit and remove submodule '{ $name }'?
 module-remove-note = Its files go, and its removal is staged for your next commit.
 module-remove-force = Deinit even if dirty
+module-remove-terminal = A shell is still running here. Removing the submodule ends it.
 module-remove-busy = Removing the submodule
 # @arg count: i64
 modules-head = Submodules ({ $count })
@@ -587,6 +589,20 @@ settings-blanks-amount = Ignore their amount
 settings-blanks-all = Ignore them
 settings-wrap = Wrap long lines
 settings-whole = Show the whole file
+settings-terminals = Terminal
+settings-terminal-size = Font size
+settings-terminal-size-note = Apart from the rest of the app.
+settings-terminal-lines = Scrollback
+settings-terminal-lines-note = Lines kept above the screen.
+# @arg count: i64
+settings-terminal-line-count = { $count ->
+    [one] { $count } line
+   *[other] { $count } lines
+}
+settings-terminal-shell = Shell
+# In the field while it is blank.
+settings-terminal-shell-own = Your system's shell
+settings-terminal-shell-note = What new terminals run: a program, with its arguments after it.
 
 ## How long ago something was.
 ago-now = just now
@@ -1132,6 +1148,11 @@ terminal-top = Scroll to the top
 terminal-bottom = Scroll to the bottom
 terminal-close = Close terminal
 terminal-leave = Leave the terminal
+terminal-rename = Rename…
+terminal-reset-name = Use automatic name
+terminal-rename-title = Rename terminal
+terminal-rename-label = Name
+terminal-rename-note = Leave blank to follow whatever is running in it.
 # Asked before shells that run are ended: by closing their tabs, or the app.
 # @arg count: i64
 terminal-end-title = { $count ->

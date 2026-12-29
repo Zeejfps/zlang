@@ -214,3 +214,30 @@ fn keeps_a_clipboard_of_its_own { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sd
     let got: []u8 = desk.host.paste[..desk.host.paste_len]
     @expect(&t, got == "one two" and not ui_sdl::read_clipboard_image{ &sdl, host = &desk.host })
 }
+
+// What the system sends a headless run's hidden window of the user's mouse and keys changes nothing: the pointer stays where
+// the script has it, and what the script turned of the wheel is all there is.
+#test
+fn a_headless_run_takes_no_input_of_the_users { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    let mut uis: [1]ui::Ui = [try ui::make(arena::Arena){ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }]
+    let mut seen = Seen{ woken = 0, ticks = 0, frames = 0 }
+    settle{ &desk, &sdl, &io, &fs, uis = uis[..], &seen }
+    _ = ui_test::move_pointer{ ui = &uis[0], x = 30, y = 40 }
+    _ = ui_test::turn_wheel{ ui = &uis[0], dx = 0.0, dy = 1.0 }
+    let id = desk.host.windows[0].id
+    let none = [@as(u8, 0); 56]
+    let mut raws: [4]ui_sdl::RawEvent
+    for &raw in raws { raw.padding = none }
+    raws[0].motion = ui_sdl::MouseMotionEvent{ kind = ui_sdl::MOUSEMOTION, timestamp = 0, window_id = id, which = 0, state = 0, x = 5, y = 6, xrel = 0, yrel = 0 }
+    raws[1].wheel = ui_sdl::MouseWheelEvent{ kind = ui_sdl::MOUSEWHEEL, timestamp = 0, window_id = id, which = 0, x = 0, y = -1, direction = 0, precise_x = 0.0, precise_y = -1.0, mouse_x = 0, mouse_y = 0 }
+    raws[2].key = ui_sdl::KeyboardEvent{ kind = ui_sdl::KEYDOWN, timestamp = 0, window_id = id, state = 1, repeat = 0, padding2 = 0, padding3 = 0, keysym = ui_sdl::Keysym{ scancode = 4, sym = 'a', mods = 0, unused = 0 } }
+    raws[3].window = ui_sdl::WindowEvent{ kind = ui_sdl::WINDOWEVENT, timestamp = 0, window_id = id, event = ui_sdl::WINDOWEVENT_LEAVE, padding1 = 0, padding2 = 0, padding3 = 0, data1 = 0, data2 = 0 }
+    for raw in raws { @expect(&t, ui_sdl::push_event{ waking = &sdl, raw, coalesce = false }) }
+    _ = ui_desk::step{ &desk, &sdl, &io, &fs, uis = uis[..], timeout = 0, program = count_turn{ &seen, _ } }
+    @expect(&t, seen.frames == 0)
+    let now = uis[0].input.pending
+    @expect(&t, now.inside and now.x == 30 and now.y == 40 and now.wheel_y == 1.0)
+}

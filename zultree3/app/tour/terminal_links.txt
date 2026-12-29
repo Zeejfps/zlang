@@ -1,0 +1,80 @@
+# Ctrl and a click open a page, a folder and a file, which the headless run only says (`outside`). The program's
+# links are `page folder text bat gone mail`, and after them an address it wrote as plain text.
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+frames 3
+# without Ctrl it selects
+hold
+move 1028 500
+frames 1
+shot {shot}-over.png
+down
+frames 1
+up
+frames 3
+text "outside" ""
+hold ctrl
+down
+frames 1
+up
+frames 3
+text "outside" "open https://example.com/a?b=1&c=%20d"
+shot {shot}.png
+move 1068 500
+frames 1
+down
+frames 1
+up
+frames 3
+await "outside" "/repos"
+move 1124 500
+frames 1
+down
+frames 1
+up
+frames 3
+await "outside" "b.txt"
+# pressed on one and let go elsewhere: nothing
+move 1028 500
+frames 1
+down
+frames 1
+move 1068 500
+frames 1
+up
+frames 3
+await "outside" "b.txt"
+# one that would run goes to an editor
+move 1164 500
+frames 1
+down
+frames 1
+up
+frames 3
+await "outside" "run.bat"
+await "outside" "start "
+# one that isn't there, one of another sort, and plain text open nothing
+move 1196 500
+frames 1
+down
+frames 1
+up
+frames 3
+await "outside" "run.bat"
+expect "failed"
+move 1236 500
+frames 1
+down
+frames 1
+up
+frames 3
+await "outside" "run.bat"
+move 1300 500
+frames 1
+down
+frames 1
+up
+hold
+frames 3
+await "outside" "run.bat"

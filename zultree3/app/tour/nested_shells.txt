@@ -1,0 +1,28 @@
+# 0 the group 1 it; unfolded: 2 the worktree old. A shell in it ends before its folder goes, and one of `it` stays.
+frames 5
+click "repos/#1"
+frames 2
+key right
+frames 4
+text "repos/#2/name" old
+key t ctrl shift
+await "terminal 1" "fake>"
+click "repos/#2"
+frames 4
+text "status branch" old
+key t ctrl shift
+await "terminal 2" "fake>"
+type "folder"
+key enter
+await "terminal 2" "old]."
+click "repos/#2"
+frames 3
+key delete
+frames 6
+text "remove worktree/status" "A shell is still running here. Removing the worktree ends it."
+shot {shot}.png
+click "remove worktree/go"
+frames 12
+text "status repo" it
+expect "terminal 1"
+shot {shot}-after.png

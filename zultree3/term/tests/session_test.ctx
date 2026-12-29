@@ -414,6 +414,30 @@ namespace term_tests {
         }
     }
 
+    // What waits for closed ones to be gone is woken when they are.
+    #test
+    fn counts_those_that_close { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, mut library: vt::Library } -> ! {
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut world = try make_world{ &t, &mem }
+        let mut crew = task::Group{ .. }
+        defer term::quit{ terminals = &world.terminals, &threads, group = &crew }
+        try term::start{ &threads, terminals = &world.terminals, group = &crew, wake = ring{ &bell, _ } }
+        let mut one = try open_fake{ &proc, &fs, &threads, &clock, &library, world = &world, &crew, steps = ["prompt"] }
+        let mut two = try open_fake{ &proc, &fs, &threads, &clock, &library, world = &world, &crew, steps = ["prompt"] }
+        try wait_until{ &threads, &bell, v = &one, ready = has_begun{ _ } }
+        try wait_until{ &threads, &bell, v = &two, ready = has_begun{ _ } }
+        @expect(&t, term::count_closing{ terminals = world.terminals } == 0)
+        term::close{ terminals = &world.terminals, session = one.s }
+        while true {
+            let seen = sync::get(u64){ guarded = &bell }
+            if term::count_closing{ terminals = world.terminals } == 0 { break }
+            _ = task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = await_ring{ &threads, &bell, seen, _ } } iferr { return too_late }
+        }
+        // The other goes on.
+        type_text{ s = two.s, text = "size\r" }
+        try wait_until{ &threads, &bell, v = &two, ready = shows{ text = "size 1", _ } }
+    }
+
     // Hundreds leave no process, handle, thread or memory.
     #test
     fn leaves_nothing_behind { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, mut library: vt::Library } -> ! {

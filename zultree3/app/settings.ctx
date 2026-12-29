@@ -2,9 +2,9 @@
 // once, and the store writes it.
 
 namespace zultree3 {
-    enum SettingsPage: u8 { looks, repos, diffs }
+    enum SettingsPage: u8 { looks, repos, diffs, terminals }
 
-    const PAGES: [_]SettingsPage = [SettingsPage::looks, SettingsPage::repos, SettingsPage::diffs]
+    const PAGES: [_]SettingsPage = [SettingsPage::looks, SettingsPage::repos, SettingsPage::diffs, SettingsPage::terminals]
 
     // Percent of the monitor's own scale, which 100 is.
     const SCALE_COUNT: usize = 9
@@ -14,15 +14,23 @@ namespace zultree3 {
     const FETCH_TIMES: [FETCH_TIME_COUNT]u32 = [0, 1, 5, 10, 15, 30, 60]
     const CONTEXT_COUNT: usize = 6
     const CONTEXTS: [CONTEXT_COUNT]u32 = [0, 1, 3, 5, 10, 25]
+    // GitBench's sizes for code, in logical units.
+    const SIZE_COUNT: usize = 11
+    const SIZES: [SIZE_COUNT]u32 = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24]
+    const HISTORY_COUNT: usize = 5
+    const HISTORIES: [HISTORY_COUNT]u32 = [1000, 5000, 10000, 50000, 100000]
     // The languages there are words in, each by its own name, after the system's.
     struct LanguageName { tag: []u8, name: []u8 }
     const LANGUAGE_COUNT: usize = 1
     const LANGUAGES: [LANGUAGE_COUNT]LanguageName = [LanguageName{ tag = "en", name = "English" }]
 
-    fn open_settings { mut app: App } { _ = open_dialog{ &app, kind = DialogKind::settings{ page = SettingsPage::looks }, title = "", text = "" } }
+    fn open_settings { mut app: App } {
+        if not open_form{ &app, kind = DialogKind::settings{ page = SettingsPage::looks }, title = "" } { return }
+        set_text{ into = &app.dialog.form.name, text = app.store.settings.terminal.shell }
+    }
 
     fn get_page_name { lang: l10n::Lang, page: SettingsPage } -> []u8 {
-        return match page { looks => tr::settings_looks{ lang }, repos => tr::settings_repos{ lang }, diffs => tr::settings_diffs{ lang } }
+        return match page { looks => tr::settings_looks{ lang }, repos => tr::settings_repos{ lang }, diffs => tr::settings_diffs{ lang }, terminals => tr::settings_terminals{ lang } }
     }
 
     fn show_settings { mut ui: ui::Ui, mut app: App, page: SettingsPage } {
@@ -94,6 +102,32 @@ namespace zultree3 {
                 _ = ui::add_checkbox{ &ui, label = tr::settings_wrap{ lang }, value = &s.diff.wrap, opts = ui::Opts{ id = "wrap", .. } }
                 _ = ui::add_checkbox{ &ui, label = tr::settings_whole{ lang }, value = &s.diff.whole_file, opts = ui::Opts{ id = "whole", .. } }
             }
+            terminals => {
+                let mut texts: [SIZE_COUNT][]u8
+                for n at i in SIZES {
+                    ui::write_fmt{ &ui, text = @fmt("{} px", n) }
+                    texts[i] = ui::take_text{ &ui }
+                }
+                let was = find_nearest{ among = SIZES[..], value = s.terminal.size }
+                let mut at = was
+                add_setting{ &ui, label = tr::settings_terminal_size{ lang }, note = tr::settings_terminal_size_note{ lang }, field = add_choice{ name = "terminal size", items = texts[..], value = &at, _ } }
+                if at != was { s.terminal.size = SIZES[at] }
+                let mut lines: [HISTORY_COUNT][]u8
+                for n at i in HISTORIES {
+                    ui::write_fmt{ &ui, text = tr::settings_terminal_line_count{ lang, count = @as(i64, n), _ } }
+                    lines[i] = ui::take_text{ &ui }
+                }
+                let had = find_nearest{ among = HISTORIES[..], value = s.terminal.lines }
+                let mut now = had
+                add_setting{ &ui, label = tr::settings_terminal_lines{ lang }, note = tr::settings_terminal_lines_note{ lang }, field = add_choice{ name = "terminal lines", items = lines[..], value = &now, _ } }
+                if now != had { s.terminal.lines = HISTORIES[now] }
+                let f = &app.dialog.form
+                let whole = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 6.0, .. } }
+                add_setting{ &ui, label = tr::settings_terminal_shell{ lang }, note = tr::settings_terminal_shell_note{ lang }, field = add_nothing{ _ } }
+                _ = add_bare_field{ &ui, name = "terminal shell", text = &f.name, hint = tr::settings_terminal_shell_own{ lang }, enabled = true }
+                ui::end{ &ui, scope = whole }
+                s.terminal.shell = see_name{ text = f.name }
+            }
         }
         ui::end{ &ui, scope = col }
         ui::end{ &ui, scope = both }
@@ -111,6 +145,12 @@ namespace zultree3 {
         let mut best: i32 = 0
         for s at i in SCALES { if get_gap{ a = @as(f32, s), b = percent } < get_gap{ a = @as(f32, SCALES[best]), b = percent } { best = @as(i32, i) } }
         return best
+    }
+
+    fn find_nearest { among: []u32, value: u32 } -> i32 {
+        let mut best: usize = 0
+        for n at i in among { if @max(n, value) - @min(n, value) < @max(among[best], value) - @min(among[best], value) { best = i } }
+        return @as(i32, best)
     }
 
     fn get_gap { a: f32, b: f32 } -> f32 { return if a > b { a - b } else { b - a } }
@@ -131,6 +171,9 @@ namespace zultree3 {
         field{ &ui }
         ui::end{ &ui, scope = row }
     }
+
+    // For one whose field is under it.
+    fn add_nothing { mut ui: ui::Ui } { _ = ui }
 
     fn add_choice { mut ui: ui::Ui, name: []u8, items: [][]u8, mut value: i32 } {
         _ = ui::add_combo{ &ui, label = name, &value, items, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 170.0 }, .. }, .. } }

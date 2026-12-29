@@ -53,7 +53,10 @@ namespace term {
         for request in list::items{ list = k.requests } { free_request{ heap = s.heap, request } }
         list::free{ list = &k.requests }
         if let text = k.asked { free_bytes{ heap = s.heap, bytes = text } }
+        let door = s.door
         free_session{ session = s }
+        count_session{ door, more = false }
+        wake{ door }
     }
 
     fn keep_program { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, s: *mut Session, mut k: Keeping } {

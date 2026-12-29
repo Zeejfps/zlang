@@ -1,4 +1,4 @@
-// What is asked about terminals, in GitBench's words: whether a shell that still runs may end, by closing its
+// What is asked about terminals, in GitBench's words: a name for one; whether a shell that still runs may end, by closing its
 // tab, several at once, or the app; and whether the lines of a paste are to run.
 //
 // A shell that only waits at its prompt is asked about too, as GitBench does: what it holds (its history, its
@@ -123,6 +123,29 @@ namespace zultree3 {
             drop_closed{ tabs = &app.tabs }
         }
         close_ending{ &app }
+    }
+
+    // ---- its name
+
+    fn open_rename_terminal { mut app: App, t: *mut Terminal } {
+        if not open_form{ &app, kind = DialogKind::rename_terminal{ tab = t.tab }, title = tr::terminal_rename_title{ lang = app.lang } } { return }
+        set_text{ into = &app.dialog.form.name, text = get_own_name{ app, t } }
+    }
+
+    fn show_rename_terminal { mut ui: ui::Ui, mut app: App, tab: u64 } {
+        let lang = ui.lang
+        let t = find_terminal{ app, tab } ifnull {
+            close_dialog{ &app }
+            return
+        }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "rename terminal", title = tr::terminal_rename_title{ lang }, size = FrameSize{ width = 440.0, height = 170.0 }, busy = false }
+        let entered = add_noted_field{ &ui, name = "terminal name", label = tr::terminal_rename_label{ lang }, text = &f.name, hint = "", note = tr::terminal_rename_note{ lang }, enabled = true }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_rename{ lang }, plain = true, entered, .. } }
+        if pressed == Pressed::none { return }
+        if pressed == Pressed::go { name_by_user{ &app, t, name = see_text{ text = f.name } } }
+        t.view.take_focus = true
+        close_dialog{ &app }
     }
 
     // ---- a paste of several lines

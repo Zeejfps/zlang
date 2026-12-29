@@ -7,10 +7,28 @@
 //   Linux     $TERMINAL, else x-terminal-emulator
 //
 // Each is started in the folder, which no command line carries but macOS's.
+//
+// All that has the system open something goes through an Outside, which in a headless run only says what it would be:
+// no script opens a browser.
 
-use std::{Proc, proc, slice}
+use std::{Proc, list, proc, slice}
 
 namespace zultree3 {
+    // `stands_in`: nothing is opened, and `said` is what was asked for last: `open URL`, or `start` and the words.
+    struct Outside { stands_in: bool = false, said: git::Text }
+
+    fn open_outside { mut outside: Outside, mut sdl: ui_sdl::Sdl, url: []u8 } -> bool {
+        if not outside.stands_in { return ui_sdl::open_url{ &sdl, url } }
+        say_outside{ &outside, how = "open", words = [url] }
+        return true
+    }
+
+    fn say_outside { mut outside: Outside, how: []u8, words: [][]u8 } {
+        list::clear{ list = &outside.said }
+        git::push_fmt{ into = &outside.said, text = @fmt("{}", how) } iferr {}
+        for word in words { git::push_fmt{ into = &outside.said, text = @fmt(" {}", word) } iferr {} }
+    }
+
     error url_too_long
 
     // The `file:` URL of the folder at `path` (absolute; `\` read as `/`), into `into`: every byte
@@ -41,19 +59,19 @@ namespace zultree3 {
     }
 
     // A terminal started in the folder at `path` .
-    fn open_terminal { mut proc: Proc, path: []u8 } -> ! {
+    fn open_terminal { mut proc: Proc, mut outside: Outside, path: []u8 } -> ! {
         match proc::os{ &proc } {
             windows => {
-                start_detached{ &proc, argv = ["wt", "-d", "."], dir = path } iferr err{ error } {
+                start_detached{ &proc, &outside, argv = ["wt", "-d", "."], dir = path } iferr err{ error } {
                     if not (error is proc::not_found) { return error }
-                    try start_detached{ &proc, argv = ["cmd.exe", "/c", "start", "cmd.exe"], dir = path }
+                    try start_detached{ &proc, &outside, argv = ["cmd.exe", "/c", "start", "cmd.exe"], dir = path }
                 }
             }
-            macos => { try start_detached{ &proc, argv = ["open", "-a", "Terminal", path], dir = path } }
+            macos => { try start_detached{ &proc, &outside, argv = ["open", "-a", "Terminal", path], dir = path } }
             linux => {
                 let named = proc::env{ &proc, name = "TERMINAL" } ifnull ""
                 let program: []u8 = if named.len > 0 { named } else { "x-terminal-emulator" }
-                try start_detached{ &proc, argv = [program], dir = path }
+                try start_detached{ &proc, &outside, argv = [program], dir = path }
             }
         }
     }
@@ -69,20 +87,24 @@ namespace zultree3 {
 
     // The text file at `path` in the system's editor for text: false where it is the program the system
     // has for such a file that is to open it. One that opening would run goes to a plain editor.
-    fn open_editor { mut proc: Proc, path: []u8 } -> !bool {
+    fn open_editor { mut proc: Proc, mut outside: Outside, path: []u8 } -> !bool {
         match proc::os{ &proc } {
             windows => {
                 if not is_run_when_opened{ path } { return false }
-                try start_detached{ &proc, argv = ["notepad.exe", path], dir = "" }
+                try start_detached{ &proc, &outside, argv = ["notepad.exe", path], dir = "" }
             }
-            macos => { try start_detached{ &proc, argv = ["open", "-t", path], dir = "" } }
-            linux => { if is_run_when_opened{ path } { try start_detached{ &proc, argv = ["gnome-text-editor", path], dir = "" } } else { return false } }
+            macos => { try start_detached{ &proc, &outside, argv = ["open", "-t", path], dir = "" } }
+            linux => { if is_run_when_opened{ path } { try start_detached{ &proc, &outside, argv = ["gnome-text-editor", path], dir = "" } } else { return false } }
         }
         return true
     }
 
     // `argv` started in `dir` on its own, with no streams of this program's, and let go of.
-    fn start_detached { mut proc: Proc, argv: [][]u8, dir: []u8 } -> ! {
+    fn start_detached { mut proc: Proc, mut outside: Outside, argv: [][]u8, dir: []u8 } -> ! {
+        if outside.stands_in {
+            say_outside{ &outside, how = "start", words = argv }
+            return
+        }
         let options = proc::Options{ dir, stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore, detached = true, leftovers = proc::Leftovers::keep, .. }
         let mut child = try proc::spawn{ &proc, argv, options }
         proc::release{ &proc, &child }

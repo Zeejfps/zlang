@@ -39,6 +39,78 @@ namespace zultree3_tests {
     fn get_tab { app: zultree3::App, at: usize } -> u64 { return list::items{ list = app.terminals.all }[at].tab }
     fn has_tab { app: zultree3::App, tab: u64 } -> bool { return ui::find_dock_tab_at{ layout = app.tabs.layout, tab } != null }
 
+    // The user's name goes before the program's, and blank gives it back.
+    #test
+    fn a_name_of_the_users_stays { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_bare_app{ &proc, &fs, &mem, heap = &h }
+        let repo = store::get_repo{ store = app.store, at = 0 }.id
+        for _ in 0..2 { zultree3::new_terminal{ &app, repo, folder = "", group = null } }
+        let one = list::items{ list = app.terminals.all }[0]
+        let own = zultree3::get_own_name{ app, t = one }
+        @expect(&t, own == "Terminal" and zultree3::count_alike{ app, t = one } == 1)
+        zultree3::name_by_user{ &app, t = one, name = "  tests " }
+        @expect(&t, zultree3::get_own_name{ app, t = one } == "tests" and zultree3::count_alike{ app, t = one } == 0)
+        zultree3::name_by_user{ &app, t = one, name = " " }
+        @expect(&t, zultree3::get_own_name{ app, t = one } == own)
+    }
+
+    #test
+    fn a_command_is_words { mut t: Test } {
+        for c in [["pwsh -NoLogo", "pwsh|-NoLogo|"], ["  \"C:\\Program Files\\Git\\bin\\bash.exe\"  --login\t-i ", "C:\\Program Files\\Git\\bin\\bash.exe|--login|-i|"], ["a \"\" b\"c d\"e", "a||bc de|"], ["\"open", "open|"], ["  ", ""], ["", ""]] {
+            let mut buf: [64]u8
+            let mut all: [64]u8
+            let mut n: usize = 0
+            let mut at: usize = 0
+            let mut used: usize = 0
+            while true {
+                let word = zultree3::take_word{ text = c[0], &at, into = buf[..], &used } ifnull { break }
+                for b in word {
+                    all[n] = b
+                    n = n + 1
+                }
+                all[n] = '|'
+                n = n + 1
+            }
+            let whole: []u8 = all[..n]
+            @expect(&t, whole == c[1])
+        }
+        // More than there is room for is cut, and the program goes on.
+        let mut small: [3]u8
+        let mut at: usize = 0
+        let mut used: usize = 0
+        @expect(&t, zultree3::take_word{ text = "abcdef g", &at, into = small[..], &used } == "abc")
+    }
+
+    // What the program was told goes first: a test never runs the setting's shell, nor the user's.
+    #test
+    fn a_terminal_runs_what_was_chosen { mut t: Test } {
+        let own: [2][]u8 = ["bash", "-i"]
+        let told: [1][]u8 = ["fake"]
+        @expect(&t, zultree3::choose_run{ choice = zultree3::ShellChoice{ .. }, own = [] } is shell)
+        @expect(&t, zultree3::choose_run{ choice = zultree3::ShellChoice{ .. }, own = own[..] } is program{ argv } and argv.len == 2)
+        @expect(&t, zultree3::choose_run{ choice = zultree3::ShellChoice{ argv = told[..], .. }, own = own[..] } is program{ argv } and argv.len == 1)
+        @expect(&t, zultree3::choose_run{ choice = zultree3::ShellChoice{ replay = "x", .. }, own = own[..] } is recording)
+    }
+
+    #test
+    fn a_folder_has_what_is_in_it { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        for path in ["C:/work/old", "c:\\Work\\OLD\\src", "C:/work/old/"] { @expect(&t, zultree3::is_in_folder{ path, folder = "C:/work/old/", windows = true }) }
+        for path in ["C:/work/older", "C:/work", "", "D:/work/old"] { @expect(&t, not zultree3::is_in_folder{ path, folder = "C:/work/old", windows = true }) }
+        @expect(&t, zultree3::is_in_folder{ path = "/a/b", folder = "/a", windows = false } and not zultree3::is_in_folder{ path = "/A/b", folder = "/a", windows = false } and not zultree3::is_in_folder{ path = "/a\\b", folder = "/a", windows = false } and not zultree3::is_in_folder{ path = "/a", folder = "", windows = false })
+        // Of a repo that is there, and in a folder of it from another repo's terminal; one that has ended holds nothing.
+        let mut h = heap::new{ &mem }
+        let mut app = try make_bare_app{ &proc, &fs, &mem, heap = &h }
+        let a = store::get_repo{ store = app.store, at = 0 }.id
+        let b = store::get_repo{ store = app.store, at = 1 }.id
+        zultree3::new_terminal{ &app, repo = a, folder = "elsewhere", group = null }
+        zultree3::new_terminal{ &app, repo = b, folder = "a/src", group = null }
+        zultree3::new_terminal{ &app, repo = b, folder = "", group = null }
+        @expect(&t, zultree3::count_inside{ app, folder = "a" } == 2)
+        list::items{ list = app.terminals.all }[1].state = term::State::exited{ code = 0 }
+        @expect(&t, zultree3::count_inside{ app, folder = "a" } == 1)
+    }
+
     // A tab whose shell runs is closed once that is agreed to, whoever closes it.
     #test
     fn a_running_shell_is_asked_about { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {

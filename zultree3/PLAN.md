@@ -25,7 +25,8 @@ saved. View > Reset layout puts it back.
 
 ### Panels
 
-Each exists once, hides when closed, and comes back from the View menu or its key.
+Every tab has an icon before its name, in the strip and wherever else it is named (`get_tab_icon`).
+Each panel exists once, hides when closed, and comes back from the View menu or its key.
 
 | Tab | Shows |
 |---|---|

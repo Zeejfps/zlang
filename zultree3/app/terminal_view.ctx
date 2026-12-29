@@ -24,7 +24,7 @@ namespace zultree3 {
         let all = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, clip = true, .. } }
         ui::write_fmt{ &ui, text = @fmt("terminal {}", t.number) }
         let label = ui::take_text{ &ui }
-        let look = termview::Look{ fonts, size = theme.font_size, theme = make_terminal_theme{ dark = t.dark }, selection = get_picked_color{ theme }, link = theme.accent, label, told = app.terminals.told }
+        let look = termview::Look{ fonts, size = @as(f32, app.store.settings.terminal.size), theme = make_terminal_theme{ dark = t.dark }, selection = get_picked_color{ theme }, link = theme.accent, label, told = app.terminals.told }
         let place = termview::Seat{ front = app.terminals.front, keyed = seat.keyed, holder = seat.strip, now = app.time }
         let asked = termview::show{ &ui, view = &t.view, session = t.session, look, seat = place, keys = pick_use{ app = &app, _ } }
         if asked.sized { note_change{ &app } }
@@ -33,7 +33,10 @@ namespace zultree3 {
         // Once the dock has been walked (show_dock).
         if asked.own != null { app.terminals.leaving = t.tab }
         show_terminal_menu{ &ui, app, t, target = if asked.menu { asked.id } else { ui::NO_ID }, seat, ended }
-        if app.terminals.told { tell_copied{ &ui, app } }
+        if app.terminals.told {
+            tell{ &ui, label = "copied", text = list::items{ list = app.terminals.clip } }
+            tell{ &ui, label = "terminal name", text = get_own_name{ app, t } }
+        }
         if ended { show_terminal_end{ &ui, t } } else { show_starting{ &ui, t } }
         ui::end{ &ui, scope = all }
     }
@@ -85,12 +88,23 @@ namespace zultree3 {
         ui::end{ &ui, scope = menu }
     }
 
-    // For a script: what was copied last, as `copied`.
-    fn tell_copied { mut ui: ui::Ui, app: App } {
-        let id = ui::make_id{ ui, name = "copied" }
+    // For a script to read, as a node of its own.
+    fn tell { mut ui: ui::Ui, label: []u8, text: []u8 } {
+        let id = ui::make_id{ ui, name = label }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ .. }, .. } }
         ui::end{ &ui, scope = el }
-        ui::describe_text{ &ui, id, role = ui::Role::none, label = "copied", value = 0.0, flags = 0, text = list::items{ list = app.terminals.clip } }
+        ui::describe_text{ &ui, id, role = ui::Role::none, label, value = 0.0, flags = 0, text }
+    }
+
+    // What its tab's menu has besides the dock's own, in the dock's `tab` step.
+    fn add_terminal_items { mut ui: ui::Ui, mut app: App, mut dock: ui::Dock, t: *mut Terminal } {
+        let lang = ui.lang
+        let menu = ui::begin_dock_tab_menu{ &ui, &dock }
+        if menu.open {
+            if ui::add_menu_item{ &ui, label = tr::terminal_rename{ lang }, opts = ui::Opts{ id = "rename terminal", icon = ui::lucide::pencil_line, .. } } { open_rename_terminal{ &app, t } }
+            if t.given.len > 0 { if ui::add_menu_item{ &ui, label = tr::terminal_reset_name{ lang }, opts = ui::Opts{ id = "reset terminal name", icon = ui::lucide::undo, .. } } { name_by_user{ &app, t, name = "" } } }
+        }
+        ui::end{ &ui, scope = menu }
     }
 
     // A word over the empty screen of a shell that takes long to come.

@@ -172,7 +172,7 @@ namespace zultree3 {
         add_path{ &ui, text = path }
         show_ignored{ &ui, &app, repo, folder = path }
         add_form_check{ &ui, name = "worktree force", label = tr::worktree_remove_force{ lang }, value = &f.checks[0], enabled = not busy }
-        let mut idle = Status::hint{ text = tr::worktree_remove_note{ lang } }
+        let mut idle = if count_inside{ app, folder = path } > 0 { Status::ask{ text = tr::worktree_remove_terminal{ lang } } } else { Status::hint{ text = tr::worktree_remove_note{ lang } } }
         let mut locked = false
         if let w = find_worktree{ app, repo, path } { if let why = w.locked {
             locked = true
@@ -186,7 +186,7 @@ namespace zultree3 {
         let status = if locked and not busy { idle } else { get_status{ app, busy = tr::worktree_remove_busy{ lang }, idle } }
         let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, can_go = not locked, danger = true, also = if locked { tr::worktree_unlock{ lang } } else { "" }, status, fresh, .. } }
         if pressed == Pressed::go {
-            start_dialog_action{ &app, repo, action = work::Action::remove_worktree{ path, force = f.checks[0] } }
+            remove_after_shells{ &app, folder = path }
             return
         }
         if pressed == Pressed::also {

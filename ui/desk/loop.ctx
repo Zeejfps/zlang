@@ -179,7 +179,7 @@ namespace ui_desk {
             first = false
             let routed = next ifnull { break }
             let event = routed.event
-            if event is other { continue }
+            if event is other or (desk.headless and is_users{ event }) { continue }
             if event is quit {
                 // Asked of the program where it decides (desk.ask_quit): its reply quits.
                 if desk.ask_quit and uis.len > 0 {
@@ -221,6 +221,10 @@ namespace ui_desk {
         }
         return any
     }
+
+    // Whether an event is of the user's hands: the pointer, the keys, files let go, the focus. A headless run has none of
+    // these but its script's, whatever the system sends its hidden windows.
+    fn is_users { event: ui_sdl::Event } -> bool { return event is motion | leave | button | wheel | key | text | drop_begin | drop_file | drop_end | focus }
 
     // One frame of window `slot`, staged and drawn: into the offscreen target when headless, into
     // the window (then shown) otherwise. False when the backend failed.

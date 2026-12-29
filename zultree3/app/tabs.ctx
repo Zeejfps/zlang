@@ -5,6 +5,7 @@
 //                         shows, and stays on that
 //   make_default_layout   PLAN.md's picture
 //   open_tab              a commit or a diff in a tab of its own; the one there is, if there is one
+//   get_tab_icon          what is before a tab's name, wherever that is shown
 //   add_opened            a tab more, whatever there is: a terminal's (terminals.ctx)
 //   show_panel, hide_panel, reset_tabs, close_tabs_of
 //   write_tabs, read_tabs     as text, for layout.json
@@ -63,6 +64,16 @@ namespace zultree3 {
     fn find_opened { tabs: Tabs, tab: u64 } -> ?Opened {
         for o in list::items{ list = tabs.opened } { if o.tab == tab { return o } }
         return null
+    }
+
+    // Changes and History have GitBench's. An opened tab has the icon of the panel that shows the same.
+    fn get_tab_icon { tabs: Tabs, tab: u64 } -> ui::Icon {
+        if let o = find_opened{ tabs, tab } { return match o.shown { commit => ui::lucide::git_commit_horizontal, diff => ui::lucide::file_diff, terminal => ui::lucide::square_terminal } }
+        if tab == TAB_REPOS { return ui::lucide::folder_git_2 }
+        if tab == TAB_BRANCHES { return ui::lucide::git_branch }
+        if tab == TAB_HISTORY { return ui::lucide::scroll_text }
+        if tab == TAB_CHANGES { return ui::lucide::file_pen_line }
+        return if tab == TAB_COMMIT { ui::lucide::git_commit_horizontal } else { ui::lucide::file_diff }
     }
 
     // ---- the default layout

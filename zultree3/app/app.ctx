@@ -66,6 +66,7 @@ namespace zultree3 {
         keys: [COMMAND_COUNT]ui::Shortcut,
         wish: Wish = Wish{ .. },
         wish_text: git::Text,
+        outside: Outside,               // launch.ctx
         dropped: git::Text,             // folders dropped on the window, a NUL after each
         windows: bool,                  // the paths are Windows'
         lang: l10n::Lang,
@@ -79,7 +80,7 @@ namespace zultree3 {
     fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, terminals: Terminals, windows: bool, lang: l10n::Lang } -> App {
         let mut app = App{
             heap, store, work, terminals, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
-            keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, dropped = git::make_text{ heap }, windows, lang, ..
+            keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, outside = Outside{ said = git::make_text{ heap }, .. }, dropped = git::make_text{ heap }, windows, lang, ..
         }
         read_shortcuts{ store = app.store, into = app.keys[..] }
         return app
@@ -365,6 +366,7 @@ namespace zultree3 {
         }
         ui::end{ &ui, scope = screen }
         if root == 0 {
+            if app.terminals.told { tell{ &ui, label = "outside", text = list::items{ list = app.outside.said } } }
             show_dialog{ &ui, &fs, &app }
             drop_draft{ &ui, &app }
         }
@@ -405,7 +407,9 @@ namespace zultree3 {
                         ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
                         let tip = write_opened_tip{ &ui, app, tab = id }
                         ui::set_dock_tab_tip{ &ui, &dock, tip }
+                        if let t = find_terminal{ app, tab = id } { add_terminal_items{ &ui, &app, &dock, t } }
                     }
+                    ui::set_dock_tab_icon{ &dock, icon = get_tab_icon{ tabs = app.tabs, tab = id } }
                     // In the strips opened tabs are in, where one more goes.
                     if new and has_opened[dock.group] { ui::set_dock_strip_button{ &ui, &dock, icon = ui::lucide::square_terminal, tip = new_tip, key = 0 } }
                 }

@@ -625,7 +625,7 @@ ui/
     complete.ctx the completion list (12.18): take_completion_keys (CompletionKey), add_completion_list
                 (Completion: the row picked, closed), COMPLETION_ROWS
     menu.ctx    begin_menu_bar, begin_menu (a bar's title or a submenu), add_menu_item, add_menu_check, add_menu_radio (one chosen of a set: a round mark),
-                add_menu_dot_item (an item marked by a dot of a colour, 12.18), add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
+                add_menu_dot_item (an item marked by a dot of a colour, 12.18), add_menu_icon_item (its icon in the mark column, its check mark at the end), add_menu_separator, begin_context_menu, begin_button_menu (below a button); an item's `opts.shortcut` is drawn in a shortcut column and
                 works with its menu closed (a closed menu gives an open, silent scope on a frame with strokes left)
     drag.ctx    Payload, Drop, begin_drag (the ghost in the front overlay), follow_drag (a drag without its ghost),
                 begin_drag_card and place_drag_card (the ghost where its source draws it), accept_drop, is_dragging,
@@ -663,7 +663,7 @@ ui/
                 its tooltip the whole label, the strip measuring, the drag's ghost and the ▾ list, DOCK_LIST_MOST tabs
                 wide (never wider than the window), by it; a tab never narrower than its controls need, whatever the most; `windows`: the DockWindows the docks of several windows share), DockStep, Dock, begin_dock,
                 next_dock (a loop: `dock.step` is a tab's header, a panel or a kept group's empty content), set_dock_tab,
-                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden, set_dock_tab_tip (a tab's tooltip, when that is not its label), set_dock_strip_button (a program's button after
+                begin_dock_tab_menu, focus_dock_tab, keep_dock_tab_hidden, set_dock_tab_tip (a tab's tooltip, when that is not its label), set_dock_tab_icon (an icon before its label), set_dock_strip_button (a program's button after
                 a group's tabs, a tab stop: `strip_clicked` and `strip_key` after the loop), get_dock_strip_height; groups as framed cards (the focused
                 one told by its tab's accent line, every frame the border), strips in the chrome (a row of every tab that scrolls, faded where tabs are
                 past its ends; the shown tab's line along its foot; ▾ list of every tab, ⋮ menu), drags (drag.ctx), drops, keys; across

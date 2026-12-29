@@ -1,0 +1,66 @@
+# The name of a terminal's tab: its program's, then the user's, whatever the program says, then the program's again.
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+await "terminal name" "faketerm"
+type "say=\e]0;building the docs\a\x2e\n"
+key enter
+await "terminal name" "building the docs"
+frames 2
+move 1130 470
+down 1
+frames 1
+up 1
+frames 3
+shot {shot}-menu.png
+expect "rename terminal" enabled
+click "rename terminal"
+frames 4
+expect "rename terminal/terminal name" focused
+text "rename terminal/terminal name" "building the docs"
+type " the long way round "
+frames 2
+shot {shot}-dialog.png
+key enter
+frames 4
+expect "terminal 1" focused
+await "terminal name" "the long way round"
+type "say=\e]0;testing\a\x2e\x2e\n"
+key enter
+frames 2
+wait 0.3
+text "terminal name" "the long way round"
+frames 2
+shot {shot}.png
+# The menu's own way back, to what the program says now; and an empty name, which is the same.
+move 1130 470
+down 1
+frames 1
+up 1
+frames 3
+shot {shot}-menu-named.png
+click "reset terminal name"
+frames 4
+text "terminal name" "testing"
+move 1130 470
+down 1
+frames 1
+up 1
+frames 3
+click "rename terminal"
+frames 4
+type "mine"
+key enter
+frames 3
+text "terminal name" "mine"
+move 1130 470
+down 1
+frames 1
+up 1
+frames 3
+click "rename terminal"
+frames 4
+type " "
+key enter
+frames 3
+text "terminal name" "testing"

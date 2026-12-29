@@ -53,6 +53,7 @@ namespace store {
         notes: list::List(HeldNote, heap::Heap),
         settings: Settings,
         language: []mut u8,                             // Settings.language's bytes
+        shell: []mut u8,                                // Settings.terminal.shell's
         shortcuts: list::List(HeldShortcut, heap::Heap),
         dirty: bool,
         since: ?u64,                                    // when check_dirty first saw it dirty
@@ -66,7 +67,7 @@ namespace store {
             groups = list::new(HeldGroup){ realloc = heap::alloc, heap },
             profiles = list::new(HeldProfile){ realloc = heap::alloc, heap },
             notes = list::new(HeldNote){ realloc = heap::alloc, heap },
-            settings = Settings{ .. }, language = no_text{},
+            settings = Settings{ .. }, language = no_text{}, shell = no_text{},
             shortcuts = list::new(HeldShortcut){ realloc = heap::alloc, heap },
             dirty = false, since = null, keep_old = false, ..
         }
@@ -115,6 +116,7 @@ namespace store {
         for n in list::items{ list = store.notes } { free_text{ heap = store.heap, text = n.block } }
         for s in list::items{ list = store.shortcuts } { free_text{ heap = store.heap, text = s.block } }
         free_text{ heap = store.heap, text = store.language }
+        free_text{ heap = store.heap, text = store.shell }
         list::clear{ list = &store.repos }
         list::clear{ list = &store.groups }
         list::clear{ list = &store.profiles }
@@ -122,6 +124,7 @@ namespace store {
         list::clear{ list = &store.shortcuts }
         store.settings = Settings{ .. }
         store.language = no_text{}
+        store.shell = no_text{}
         store.next_id = 1
         store.active = 0
     }

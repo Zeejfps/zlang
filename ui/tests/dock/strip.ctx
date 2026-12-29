@@ -386,6 +386,94 @@ fn check_drop_shown { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
     @expect(&t, r.d.unclean == 0)
 }
 
+// ---- labels that change, and icons
+
+// Output shown at the row's end. Its label longer: whole in view again. Shorter by a letter or two, then longer up to
+// what it was, over and over: nothing moves. Much shorter: the tab is too. One before it longer: in view still. Scrolled away by the
+// wheel, it stays so while its label goes to and fro.
+#test
+fn follows_labels_that_change_at_scale_1 { mut t: Test, mut mem: Mem } -> ! { try check_changing_labels{ &t, &mem, scale = 1.0 } }
+#test
+fn follows_labels_that_change_at_scale_1_5 { mut t: Test, mut mem: Mem } -> ! { try check_changing_labels{ &t, &mem, scale = 1.5 } }
+
+fn check_changing_labels { mut t: Test, mut mem: Mem, scale: f32 } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale }
+    let show = show_dock_scene{ &r.s, _ }
+    r.s.said = 6
+    r.s.says = "Output"
+    r.s.focus = 6
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 3 }
+    let first = find_rect{ ui = r.ui, path = "#6" }
+    r.s.says = "Output 1234"
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    let wide = find_rect{ ui = r.ui, path = "#6" }
+    @expect(&t, wide.w > first.w and is_in_view{ ui = r.ui, path = "#6" })
+    for says in ["Output 123", "Output 1234", "Output 123"] {
+        r.s.says = says
+        ui_test::step_frame{ &r.d, &r.ui, show }
+        @expect(&t, find_rect{ ui = r.ui, path = "#6" } == wide)
+    }
+    turn_over_row{ &r.d, &r.ui, &r.s, dx = -5.0, dy = 0.0 }
+    @expect(&t, get_row{ ui = r.ui }.x == 0)
+    for says in ["Output 1234", "Output 123"] {
+        r.s.says = says
+        ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    }
+    @expect(&t, get_row{ ui = r.ui }.x == 0)
+    r.s.says = "Output"
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    @expect(&t, find_rect{ ui = r.ui, path = "#6" }.w == first.w)
+    r.s.focus = 6
+    r.s.said = 2
+    r.s.says = "Search for more"
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 3 }
+    @expect(&t, is_in_view{ ui = r.ui, path = "#6" })
+    @expect(&t, r.d.unclean == 0)
+}
+
+// An icon is before the label, in its colour, and the tab as much wider; the others are as they were.
+#test
+fn draws_an_icon_before_a_label { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale = 1.0 }
+    let show = show_dock_scene{ &r.s, _ }
+    let plain = find_rect{ ui = r.ui, path = "#5" }
+    let other = find_rect{ ui = r.ui, path = "#4" }
+    r.s.iconed = 5
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    let own = find_rect{ ui = r.ui, path = "#5" }
+    let t2 = r.ui.theme
+    let side = ui::to_pixels{ ui = r.ui, length = ui::get_dock_icon_width{ theme = t2 } }
+    @expect(&t, own.w == plain.w + side + ui::to_pixels{ ui = r.ui, length = t2.gap * ui::DOCK_TAB_GAP } and find_rect{ ui = r.ui, path = "#4" } == other)
+    // Its drag's preview has it too.
+    let at = find_point{ r = find_group_rect{ ui = r.ui, g = 0 }, u = 0.5, v = 0.5 }
+    @require(&t, drag_tab{ &r.d, &r.ui, &r.s, path = "#5", x = at.x, y = at.y })
+    ui_test::step_frames{ &r.d, &r.ui, show, count = 2 }
+    @expect(&t, (find_ghost_tab{ ui = r.ui } ifnull ui::Rect{ .. }).w == own.w)
+    drop_tab{ &r.d, &r.ui, &r.s }
+    @expect(&t, r.d.unclean == 0)
+}
+
+// In a group too narrow for a tab its label is cut, to nothing at last, and its icon is whole.
+#test
+fn cuts_a_label_before_its_icon { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut r = try make_rig{ &heap, scale = 1.0 }
+    let show = show_dock_scene{ &r.s, _ }
+    r.s.iconed = 1
+    r.s.long = 1
+    for wide in [200.0, 120.0, 90.0] {
+        r.s.layout.nodes[2].sizes[0] = ui::SplitSize::keep{ size = wide }
+        ui_test::step_frames{ &r.d, &r.ui, show, count = 3 }
+        // The room for the icon and what is around it.
+        let t2 = r.ui.theme
+        let least = ui::to_pixels{ ui = r.ui, length = t2.padding * (ui::DOCK_TAB_LEFT + ui::DOCK_TAB_RIGHT) + ui::get_dock_icon_width{ theme = t2 } }
+        @expect(&t, find_rect{ ui = r.ui, path = "#1" }.w >= least)
+    }
+    @expect(&t, r.d.unclean == 0)
+}
+
 // ---- drags
 
 #test

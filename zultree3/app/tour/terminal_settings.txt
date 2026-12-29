@@ -1,0 +1,35 @@
+# The terminals' settings: they hold for one that runs, and are kept.
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+frames 3
+click "menu file"
+frames 3
+click "file.settings"
+frames 4
+click "Terminal"
+frames 3
+shot {shot}-dialog.png
+click "terminal size"
+frames 3
+shot {shot}-sizes.png
+click "18 px"
+frames 3
+click "terminal lines"
+frames 3
+click "1,000 lines"
+frames 3
+click "terminal shell"
+type "no-such-shell -x"
+frames 3
+shot {shot}.png
+key escape
+frames 4
+click "terminal 1"
+type "lines=20000"
+key enter
+await "terminal 1" "line 019999."
+key home ctrl shift
+await "terminal 1" "line 018"
+frames 3
+shot {shot}-large.png

@@ -18,14 +18,19 @@ namespace store {
     #json_gen::codec
     struct DiffView { split: bool = false, wrap: bool = false, whole_file: bool = false, context: u32 = 3, blanks: Blanks = Blanks::exact }
 
+    // How terminals are: the text's size in logical units, the lines of history kept, and the command that starts
+    // the shell, empty for the user's own.
+    #json_gen::codec
+    struct TerminalView { size: u32 = 13, lines: u32 = 5000, shell: []u8 = "" }
+
     // `language` is a tag, empty for the system's. `scale` 0 is the monitor's. `fetch_minutes` is how
     // long between fetches in the background, 0 for none.
     #json_gen::codec
-    struct Settings { theme: Theme = Theme::system, language: []u8 = "", scale: f32 = 0.0, fetch_minutes: u32 = 0, diff: DiffView = DiffView{ .. }, tree: bool = true }
+    struct Settings { theme: Theme = Theme::system, language: []u8 = "", scale: f32 = 0.0, fetch_minutes: u32 = 0, diff: DiffView = DiffView{ .. }, tree: bool = true, terminal: TerminalView = TerminalView{ .. } }
 
     // The same as read: a setting that is wrong is the default, and the others stay.
     #json_gen::codec
-    struct ReadSettings { theme: ?json::Raw = null, language: ?json::Raw = null, scale: ?json::Raw = null, fetch_minutes: ?json::Raw = null, diff: ?json::Raw = null, tree: ?json::Raw = null }
+    struct ReadSettings { theme: ?json::Raw = null, language: ?json::Raw = null, scale: ?json::Raw = null, fetch_minutes: ?json::Raw = null, diff: ?json::Raw = null, tree: ?json::Raw = null, terminal: ?json::Raw = null }
 
     #json_gen::codec
     struct Shortcut { name: []u8, keys: []u8 }
@@ -40,10 +45,17 @@ namespace store {
 
     fn put_settings { mut store: Store, settings: Settings } -> ! {
         let language = try copy_text{ heap = store.heap, text = settings.language }
+        let shell = copy_text{ heap = store.heap, text = settings.terminal.shell } iferr err{ error } {
+            free_text{ heap = store.heap, text = language }
+            return error
+        }
         free_text{ heap = store.heap, text = store.language }
+        free_text{ heap = store.heap, text = store.shell }
         store.language = language
+        store.shell = shell
         store.settings = settings
         store.settings.language = language
+        store.settings.terminal.shell = shell
     }
 
     fn find_shortcut_at { store: Store, name: []u8 } -> ?usize {
@@ -110,6 +122,7 @@ namespace store {
         if let r = read.fetch_minutes { wrong = wrong + count_error{ done = take_minutes{ raw = r, into = &out.fetch_minutes } } }
         if let r = read.diff { wrong = wrong + count_error{ done = take_diff{ raw = r, &scratch, into = &out.diff } } }
         if let r = read.tree { wrong = wrong + count_error{ done = take_bool{ raw = r, into = &out.tree } } }
+        if let r = read.terminal { wrong = wrong + count_error{ done = take_terminal{ raw = r, &scratch, into = &out.terminal } } }
         try put_settings{ &store, settings = out }
         if wrong > 0 { return bad_setting }
     }
@@ -124,6 +137,17 @@ namespace store {
     fn take_diff { raw: json::Raw, mut scratch: arena::Arena, mut into: DiffView } -> ! {
         let mut reader = json::Reader{ input = raw.text, .. }
         into = try read_diff_view{ &reader, heap = &scratch, realloc = arena::alloc }
+    }
+
+    const SIZE_LEAST: u32 = 6
+    const SIZE_MOST: u32 = 72
+    const LINES_MOST: u32 = 1000000
+
+    fn take_terminal { raw: json::Raw, mut scratch: arena::Arena, mut into: TerminalView } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let read = try read_terminal_view{ &reader, heap = &scratch, realloc = arena::alloc }
+        if read.size < SIZE_LEAST or read.size > SIZE_MOST or read.lines > LINES_MOST { return bad_setting }
+        into = read
     }
 
     fn take_text { raw: json::Raw, mut scratch: arena::Arena, mut into: []u8 } -> ! {

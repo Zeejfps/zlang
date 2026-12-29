@@ -58,9 +58,11 @@
 // by its tab shown's accent line, below); the splits' bars
 // between groups draw no rule, so the groups stand apart by the gap. A strip is
 // get_dock_strip_height high, filled with the theme's chrome and ruled along its foot.
-// A strip: each tab its label, a dot when the program gives a colour, and a close button (when the
+// A strip: each tab its label, an icon before it when the program gives one (`set_dock_tab_icon`, in
+// the label's colour), a dot when it gives a colour, and a close button (when the
 // tab is closable) drawn while the pointer is over the tab and on the tab shown. Every tab is in
-// the strip, in order, at its own width, never wider than `DockOpts.tab_most` (220 units unless
+// the strip, in order, at its own width (kept while its label gets up to DOCK_SLACK units narrower, so
+// that a label that changes many times a second, a spinner in it, moves nothing), never wider than `DockOpts.tab_most` (220 units unless
 // the program says: a longer label is cut with dots, and the tab's tooltip is the whole label; the
 // strip's measures, the drag's ghost and a drop's preview take the width so held), nor than the
 // row (cut to it, its label likewise), in a row (`.tabs`, a scroll region with no bar, core/scroll.ctx's `ScrollLook`)
@@ -73,8 +75,8 @@
 // view), each label whole up to DOCK_LIST_MOST tabs' most and cut with dots past it; at the
 // strip's end ⋮ opens the group's menu; neither scrolls. The tab shown is brought
 // whole into view, clear of the fades, whenever it changes (a click, the list, a key, a drop, a
-// new tab, focus_dock_tab) and when the strip takes the focus; a click on a tab partly hidden
-// does the same. While a tab is dragged over the window, each row keeps room at its end for what
+// new tab, focus_dock_tab), when it gets wider or one before it does, and when the strip takes the focus;
+// a click on a tab partly hidden does the same. While a tab is dragged over the window, each row keeps room at its end for what
 // is dragged, a join previewed at a strip's end scrolls that row to its end, and the pointer
 // within DOCK_FADE units of a row's end (or past it in the strip) scrolls it that way, faster the
 // further in. The offset is the region's state, under the group's ids, so it lasts while the
@@ -166,6 +168,11 @@ namespace ui {
     // How deep a strip's fades are (where its tabs run past an end of its row), and how near an
     // end of the row a drag's pointer scrolls it, in logical units.
     const DOCK_FADE: f32 = 24.0
+    // The column a tab's icon is in the middle of, so that labels begin alike, in logical units: 16, or the icon's
+    // own size where that is more.
+    const DOCK_ICON: f32 = 16.0
+    // How much narrower a tab's label may get before the tab does, in logical units (above).
+    const DOCK_SLACK: f32 = 12.0
     // The widest a tab is unless the program says (`DockOpts.tab_most`), in logical units: the
     // zultree wireframes' 220. A wider label is cut with dots, its tooltip the whole of it.
     const DOCK_TAB_MOST: f32 = 220.0
@@ -204,8 +211,8 @@ namespace ui {
     union DockStep { none, tab{ id: u64 }, panel{ id: u64 }, empty{ group: u8 } }
 
     // A tab's header as the program gave it this frame; `tip`: its tooltip when that is not its label
-    // (set_dock_tab_tip); `menu`: its menu was begun.
-    struct DockLabel { text: Span = Span{ .. }, tip: Span = Span{ .. }, dot: ?Color = null, closable: bool = true, menu: bool = false }
+    // (set_dock_tab_tip); `icon`: before its label (set_dock_tab_icon); `menu`: its menu was begun.
+    struct DockLabel { text: Span = Span{ .. }, tip: Span = Span{ .. }, icon: ?Icon = null, dot: ?Color = null, closable: bool = true, menu: bool = false }
 
     // A button the program puts in a group's strip right after its tabs (a new tab of the
     // group's kind): its icon, its tooltip and the program's key for it, which a click gives back
@@ -505,6 +512,21 @@ namespace ui {
         name_dock_tab{ &dock, tab = dock.tabs[k], info = dock.labels[k] }
     }
 
+    // An icon before the label of the tab being asked for, after its set_dock_tab.
+    fn set_dock_tab_icon { mut dock: Dock, icon: Icon } {
+        if dock.phase == DOCK_GHOST and dock.ghost_asked < dock.ghost_count {
+            let tab = dock.ghosts[dock.ghost_asked]
+            let mut info = find_dock_name{ dock, tab }
+            info.icon = icon
+            name_dock_tab{ &dock, tab, info }
+            return
+        }
+        if dock.phase != DOCK_ASK or dock.asked >= dock.count { return }
+        let k = @as(usize, dock.asked)
+        dock.labels[k].icon = icon
+        name_dock_tab{ &dock, tab = dock.tabs[k], info = dock.labels[k] }
+    }
+
     // A button in the strip of the group being asked for, right after its tabs, with `icon` and
     // `tip` (copied, so it may be a buffer of the program's): a new tab of the group's kind. Called
     // in a `tab` step; once is enough for the group, the last call's icon, tip and key win. A click
@@ -761,12 +783,14 @@ namespace ui {
         let button = to_pixels{ ui, length = side }
         let added = dock.strip_button
         let add_room = if added != null { button } else { 0 }
-        let least = to_pixels{ ui, length = t.control_height }
+        // An icon is never cut: the label goes first.
+        let mut least = to_pixels{ ui, length = t.control_height }
+        for k in 0..count { if dock.labels[k].icon != null { least = pick_max_i32{ a = least, b = to_pixels{ ui, length = t.padding * (DOCK_TAB_LEFT + DOCK_TAB_RIGHT) + get_dock_icon_width{ theme = t } } } } }
         let strip_height = get_dock_strip_height{ theme = t }
         let mut widths: [256]i32
         let mut at: usize = count
         for k in 0..count {
-            widths[k] = measure_dock_header{ &ui, info = dock.labels[k], most }
+            widths[k] = hold_dock_width{ &ui, dock, tab = dock.tabs[k], width = measure_dock_header{ &ui, info = dock.labels[k], most } }
             if dock.tabs[k] == shown { at = k }
         }
         let mut listed = false
@@ -827,7 +851,10 @@ namespace ui {
                 for k in 0..count {
                     let scope = push_key{ &ui, key = dock.tabs[k] }
                     let mut on = dock.tabs[k] == shown
-                    if add_menu_check{ &ui, label = get_text{ ui, span = dock.labels[k].text }, value = &on, opts = Opts{ .. } } {
+                    let label = get_text{ ui, span = dock.labels[k].text }
+                    // With its icon the check mark is at the item's end.
+                    let picked = if let icon = dock.labels[k].icon { add_menu_icon_item{ &ui, label, check = on, opts = Opts{ icon, .. } } } else { add_menu_check{ &ui, label, value = &on, opts = Opts{ .. } } }
+                    if picked {
                         // The tab shown is brought into view here; another is when it is shown.
                         if dock.tabs[k] == shown {
                             if let v = view { scroll_to_dock_header{ &ui, region, widths = widths[..count], k, view = v, fade } }
@@ -881,6 +908,22 @@ namespace ui {
         return seen.i[1] != 0 and seen.i[1] != @as(i64, serial)
     }
 
+    // The width tab `tab` is drawn at, whose label needs `width` pixels: what it had while that is up to
+    // DOCK_SLACK units more. State under its header's "\x00wide" part: i[0] the width, f[0] the scale it is at.
+    fn hold_dock_width { mut ui: Ui, dock: Dock, tab: u64, width: i32 } -> i32 {
+        let scope = push_dock_header{ &ui, dock, tab }
+        let id = make_part_id{ id = make_id{ ui, name = "\x00tab" }, part = "\x00wide" }
+        end{ &ui, scope }
+        let mut v = load_state{ &ui, id }
+        let scale = get_scale{ ui }
+        let had = v.i[0]
+        if v.f[0] == scale and had > @as(i64, width) and had - @as(i64, width) <= @as(i64, to_pixels{ ui, length = DOCK_SLACK }) { return @as(i32, had) }
+        v.f[0] = scale
+        v.i[0] = @as(i64, width)
+        store_state{ &ui, id, values = v }
+        return width
+    }
+
     // Cuts each of `widths` to `room` pixels, never below `least`; their sum after.
     fn cut_dock_headers { widths: []mut i32, room: i64, least: i32 } -> i64 {
         let most = @max(room, @as(i64, least))
@@ -895,9 +938,11 @@ namespace ui {
     // The strip's scroll offset before its row is begun (state under `region`'s "\x00seen" part:
     // i[0] the tab shown the last time it was looked at, i[1] the group's serial (another serial at
     // the node's index: all of it afresh, the offset 0), f[2] 1 while the strip had the keyboard
-    // focus, f[0] the scale, f[1] whether the program's strip button was there, 1, or not, 2):
+    // focus, f[0] the scale, f[1] whether the program's strip button was there, 1, or not, 2, f[3] where the
+    // header of the tab shown ended in the row, pixels):
     // kept in logical units when the scale changes; the header of tab `at` (the tab shown) brought
-    // whole into view when the tab shown changed, the strip button came or went (`button`: it is
+    // whole into view when the tab shown changed, it ends further on than it did (it or one before it got wider),
+    // the strip button came or went (`button`: it is
     // there), or the strip took the focus, the one `clicked` when it was clicked; and while a
     // drag's pointer (`drag`) is near an
     // end of the row (within a fade of it, or past it in the strip), scrolled that way, as a
@@ -908,6 +953,7 @@ namespace ui {
     fn keep_dock_strip_place { mut ui: Ui, mut dock: Dock, region: Id, widths: []i32, at: usize, clicked: ?usize, view: ?i32, fade: i32, focused: bool, drag: ?Point, button: bool } {
         let seen_id = make_part_id{ id = region, part = "\x00seen" }
         let mut seen = load_state{ &ui, id = seen_id }
+        let zoomed = seen.f[0] != get_scale{ ui }
         // Another group at this node's index (a serial of its own) starts afresh: nothing of the
         // last one's row, its offset or what it had looked at, is its.
         let serial = @as(i64, get_dock_serial{ layout = dock.layout.*, node = dock.group })
@@ -930,7 +976,11 @@ namespace ui {
         // brought into view again.
         let had = seen.f[1]
         seen.f[1] = if button { 1.0 } else { 2.0 }
-        let moved = had != 0.0 and had != seen.f[1]
+        let mut end: i64 = 0
+        for w at j in widths { if j <= at { end = end + @as(i64, w) } }
+        let grew = not zoomed and @as(f32, end) > seen.f[3]
+        seen.f[3] = @as(f32, end)
+        let moved = grew or (had != 0.0 and had != seen.f[1])
         if let v = view {
             if let k = clicked {
                 scroll_to_dock_header{ &ui, region, widths, k, view = v, fade }
@@ -1019,9 +1069,9 @@ namespace ui {
         return to_pixels{ ui, length = dock.opts.tab_most }
     }
 
-    // The width of a tab's header, pixels: its label and padding, its dot, the room of its close
+    // The width of a tab's header, pixels: its label and padding, its dot, its icon, the room of its close
     // button; at most `most` (its label then cut with dots), but never less than its controls
-    // need (its padding, its dot, its close button and the gaps, and the dots of a label cut to
+    // need (its padding, its dot, its icon, its close button and the gaps, and the dots of a label cut to
     // nothing) however small `most` is, nor less than a control's height.
     fn measure_dock_header { mut ui: Ui, info: DockLabel, most: i32 } -> i32 {
         let t = ui.theme
@@ -1031,6 +1081,7 @@ namespace ui {
         let pads = add_pixels{ a = to_pixels{ ui, length = t.padding * DOCK_TAB_LEFT }, b = to_pixels{ ui, length = t.padding * DOCK_TAB_RIGHT } }
         let mut controls = add_pixels{ a = pads, b = measure_text{ &ui, font = t.font, size, text = text::DOTS } }
         if info.dot != null { controls = add_pixels{ a = controls, b = add_pixels{ a = to_pixels{ ui, length = DOCK_DOT }, b = gap } } }
+        if info.icon != null { controls = add_pixels{ a = controls, b = add_pixels{ a = to_pixels{ ui, length = get_dock_icon_width{ theme = t } }, b = gap } } }
         if info.closable { controls = add_pixels{ a = controls, b = add_pixels{ a = to_pixels{ ui, length = DOCK_CLOSE_SIDE }, b = gap } } }
         let dots = measure_text{ &ui, font = t.font, size, text = text::DOTS }
         let words = measure_text{ &ui, font = t.font, size, text = label }
@@ -1069,7 +1120,7 @@ namespace ui {
         end{ &ui, scope }
     }
 
-    // A tab's header as it looks, `width` pixels wide and the strip high: its dot, its label cut to
+    // A tab's header as it looks, `width` pixels wide and the strip high: its dot, its icon, its label cut to
     // fit, and, for a tab that closes, its close button (`close`, the button's interaction) or, with
     // none, the button's room left empty. `on`: the tab shown, its label in the text colour (the
     // others muted) and a line DOCK_LINE thick along its bottom, over the strip's rule: the focus
@@ -1103,6 +1154,7 @@ namespace ui {
             end{ &ui, scope = dot }
         }
         let color = if on or ghost != null { t.text } else { t.text_muted }
+        if let icon = info.icon { add_dock_icon{ &ui, icon, color } }
         add_text{ &ui, text = label, style = TextStyle{ color, overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         if info.closable and ghost == null {
             if let it = close {
@@ -1113,6 +1165,15 @@ namespace ui {
         }
         if ring { add_focus_ring{ &ui, radius = t.radius } }
         end{ &ui, scope = header }
+    }
+
+    fn get_dock_icon_width { theme: Theme } -> f32 { return pick_max_f32{ a = DOCK_ICON, b = get_mark_size{ theme } } }
+
+    fn add_dock_icon { mut ui: Ui, icon: Icon, color: Color } {
+        let t = ui.theme
+        let column = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size = get_dock_icon_width{ theme = t } }, align_x = Align::center, align_y = Align::center, .. } }
+        add_icon{ &ui, icon, size = get_mark_size{ theme = t }, color }
+        end{ &ui, scope = column }
     }
 
     // ---- the end of the walk
@@ -1608,11 +1669,14 @@ namespace ui {
         // border is inside the padding).
         let pads = 2 * to_pixels{ ui, length = t.padding }
         let room = pick_max_i32{ a = 0, b = sub_pixels{ a = get_dock_tab_most{ ui, dock }, b = pads } }
-        let text = pick_min_i32{ a = measure_text{ &ui, font = t.font, size, text = label }, b = room }
-        let width = add_pixels{ a = text, b = pads }
+        let gap = to_pixels{ ui, length = t.gap * DOCK_TAB_GAP }
+        let mark = if info.icon != null { add_pixels{ a = to_pixels{ ui, length = get_dock_icon_width{ theme = t } }, b = gap } } else { 0 }
+        let text = pick_min_i32{ a = measure_text{ &ui, font = t.font, size, text = label }, b = pick_max_i32{ a = 0, b = sub_pixels{ a = room, b = mark } } }
+        let width = add_pixels{ a = add_pixels{ a = text, b = mark }, b = pads }
         let height = add_pixels{ a = measure_line{ &ui, font = t.font, size }.height, b = 2 * to_pixels{ ui, length = t.padding * 0.5 } }
         let card = begin_drag_card{ &ui, at = place_drag_card{ ui, at, width, height } }
-        let line = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix_pixels{ size = text }, .. } }
+        let line = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix_pixels{ size = add_pixels{ a = text, b = mark } }, gap = t.gap * DOCK_TAB_GAP, align_y = Align::center, .. } }
+        if let icon = info.icon { add_dock_icon{ &ui, icon, color = t.text } }
         add_text{ &ui, text = label, style = TextStyle{ overflow = Overflow::ellipsis, .. }, box = Box{ width = GROW, .. } }
         end{ &ui, scope = line }
         end{ &ui, scope = card }
