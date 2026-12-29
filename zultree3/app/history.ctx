@@ -59,13 +59,13 @@ namespace zultree3 {
 
     fn show_history_bar { mut ui: ui::Ui, mut app: App, view: *mut View } {
         let lang = ui.lang
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 6.0, right = 4.0, top = 4.0, bottom = 4.0 }, gap = 4.0, align_y = ui::Align::center, .. } }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 4.0 }, gap = 4.0, align_y = ui::Align::center, .. } }
         let before = view.filter_len
         add_filter{ &ui, name = FILTER_FIELD, hint = tr::history_filter{ lang }, text = view.filter[..], len = &view.filter_len }
         // Back in the whole history, the commit picked is shown.
         if before > 0 and view.filter_len == 0 { if let oid = view.oid { view.goal = Goal{ oid, since = app.time, .. } } }
         let hides = view.no_remote_only
-        if add_flat_toggle{ &ui, name = "remote only", icon = ui::lucide::list_filter, tip = if hides { tr::history_show_remote{ lang } } else { tr::history_hide_remote{ lang } }, on = hides } {
+        if add_flat_toggle{ &ui, name = "remote only", icon = if hides { ui::lucide::cloud_off } else { ui::lucide::cloud }, tip = if hides { tr::history_show_remote{ lang } } else { tr::history_hide_remote{ lang } }, on = hides } {
             view.no_remote_only = not hides
             store::set_note{ store = &app.store, repo = view.repo, key = NO_REMOTE_ONLY, value = if hides { "" } else { "1" } } iferr {}
             apply_history{ &app, repo = view.repo }
