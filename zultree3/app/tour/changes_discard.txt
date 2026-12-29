@@ -4,7 +4,7 @@ key digit_4 alt
 frames 4
 click "tree files/#0"
 frames 4
-move 1200 153
+move 1200 183
 frames 2
 click "a.txt/#0/Discard"
 frames 3
@@ -12,7 +12,7 @@ shot {shot}-hunk.png
 # Enter alone is no yes: it is Cancel's.
 key enter
 frames 2
-move 1200 153
+move 1200 183
 frames 2
 click "a.txt/#0/Discard"
 frames 3
@@ -50,3 +50,10 @@ frames 8
 text "staged" "0 of 2 files staged"
 expect "tree files/#1" selected
 shot {shot}-end.png
+# The toolbar's button is for all of them, whatever is selected.
+click "discard all"
+frames 3
+expect "discard/discard files/#0/ticked" checked
+expect "discard/discard files/#1/ticked" checked
+key escape
+frames 2

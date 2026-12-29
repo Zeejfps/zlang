@@ -6,7 +6,7 @@ click "tree files/#0"
 key menu
 frames 4
 expect "files menu/stage"
-move 530 130
+move 530 160
 frames 1
 shot {shot}-menu.png
 shot {root}/hold.png

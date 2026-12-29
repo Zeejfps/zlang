@@ -9,10 +9,10 @@ shot {root}/hold.png
 await "staged" "of 2"
 expect "tree files/#0" selected
 # Nothing goes on moving after.
-frames 2
+frames 4
 wake none
 # While it is asked whether to discard, the file changes.
-move 1200 153
+move 1200 183
 frames 2
 click "a.txt/#0/Discard"
 frames 3
@@ -23,7 +23,7 @@ expect "discard part/go" disabled
 shot {shot}-changed.png
 key escape
 frames 3
-move 1200 153
+move 1200 183
 frames 2
 click "a.txt/#0/Discard"
 frames 3

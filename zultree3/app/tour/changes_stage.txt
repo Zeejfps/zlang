@@ -7,7 +7,7 @@ value "tree files/#6/check" 1
 # A hunk of a.txt, which a click in the tree goes to: it is staged in part, and the diff stays as it is.
 click "tree files/#3"
 frames 4
-move 1200 153
+move 1200 183
 frames 2
 shot {shot}-hunk.png
 click "a.txt/#0/Stage"
@@ -15,7 +15,7 @@ frames 1
 value "a.txt/check" 0.5
 frames 5
 # The new line 20 alone, picked by its number.
-move 800 418
+move 800 448
 frames 1
 down
 frames 1
@@ -25,7 +25,7 @@ shot {shot}-lines.png
 click "a.txt/line actions/Stage lines"
 frames 5
 # The first hunk taken back: that is all it has now.
-move 1200 153
+move 1200 183
 frames 2
 click "a.txt/#0/Unstage"
 frames 5

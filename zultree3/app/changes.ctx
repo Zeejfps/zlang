@@ -1,6 +1,7 @@
-// The Changes tab: the files that aren't as the last commit has them, in their tree and beside it one under the
-// other with their diffs (files_pane.ctx); each says whether it is staged. Under them the commit box
-// (commit_box.ctx), or in its place the operation in progress (operation.ctx). In a narrow tab the tree isn't there.
+// The Changes tab: its toolbar, and under it the files that aren't as the last commit has them, in their tree and
+// beside it one under the other with their diffs (files_pane.ctx); each says whether it is staged. Under them the
+// commit box (commit_box.ctx), or in its place the operation in progress (operation.ctx). In a narrow tab the tree
+// isn't there.
 //
 // Keys, while the tree has them: Space and Enter stage what is selected, or take it back, Delete asks to discard
 // it; the rest is the list's (ui's row_selection.ctx) and its tree's (diffview's files_view.ctx). The files' own
@@ -23,6 +24,7 @@ namespace zultree3 {
         let width = @as(f32, room) / scale
         let height = @as(f32, if app.views.changes_height > 0 { app.views.changes_height } else { ui.info.height }) / scale
         let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        show_changes_bar{ &ui, &app }
         if has_no_files{ app, repo = view.repo } {
             show_note{ &ui, icon = ui::lucide::folder_git_2, title = tr::changes_bare{ lang }, hint = "" }
         } else if follow_changes{ &app, view } {
@@ -43,6 +45,20 @@ namespace zultree3 {
     fn has_no_files { app: App, repo: u64 } -> bool {
         let state = work::get_state{ work = app.work, repo } ifnull { return false }
         return if state.place is there{ repo = found } { found.top is bare } else { false }
+    }
+
+    // The tab's toolbar: what is done to all that has changed. At the left, as there is no title, over the tree's
+    // arrows.
+    fn show_changes_bar { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = HEAD_OVER_TREE, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        for command in [Command::stash, Command::discard_all] {
+            let why = find_hindrance{ app, command, repo = 0 }
+            let words = get_words{ &ui, command }
+            let tip = write_hindered_tip{ &ui, words, keys = get_keys{ app, command }, why = get_hindrance_words{ lang = ui.lang, why } }
+            if add_flat_button{ &ui, name = if command == Command::stash { "stash changes" } else { "discard all" }, icon = find_info{ command }.icon ifnull ui::lucide::trash, tip, enabled = why == Hindrance::none } { run_command{ &app, command, repo = 0 } }
+        }
+        ui::end{ &ui, scope = row }
     }
 
     // Git couldn't say what has changed, or hasn't yet.
@@ -79,7 +95,6 @@ namespace zultree3 {
         let area = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
         if pane.lists.files.len == 0 {
             clear_files_pane{ &ui, work = &app.work, pane = &pane.files }
-            show_stack_head{ &ui, &app, view, narrow = false }
             show_note{ &ui, icon = ui::lucide::circle_check, title = tr::changes_none{ lang = ui.lang }, hint = tr::changes_none_hint{ lang = ui.lang } }
         } else if room >= ui::to_pixels{ ui, length = FILES_BESIDE } {
             let mut sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = 0.0 }; 2]
@@ -206,12 +221,6 @@ namespace zultree3 {
         let head = begin_part_head{ &ui, left = HEAD_OVER_CARDS }
         if narrow { add_all_buttons{ &ui, &app, view } }
         add_view_buttons{ &ui, &app, pane = &pane.files, any = pane.lists.files.len > 0 }
-        for command in [Command::stash, Command::discard_all] {
-            let why = find_hindrance{ app, command, repo = 0 }
-            let words = get_words{ &ui, command }
-            let tip = write_hindered_tip{ &ui, words, keys = get_keys{ app, command }, why = get_hindrance_words{ lang = ui.lang, why } }
-            if add_flat_button{ &ui, name = if command == Command::stash { "stash changes" } else { "discard all" }, icon = find_info{ command }.icon ifnull ui::lucide::trash, tip, enabled = why == Hindrance::none } { run_command{ &app, command, repo = 0 } }
-        }
         ui::end{ &ui, scope = head }
     }
 

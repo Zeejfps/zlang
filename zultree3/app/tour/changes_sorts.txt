@@ -7,7 +7,7 @@ text "staged" "4 of 8 files staged"
 # One line of a file git doesn't have: it is staged in part.
 click "tree files/#5"
 frames 5
-move 800 194
+move 800 224
 frames 1
 down
 frames 1
@@ -21,7 +21,7 @@ value "tides.csv/check" 0.5
 # All of one: that is the file's own discarding, by the trash.
 click "tree files/#11"
 frames 5
-move 1200 153
+move 1200 183
 frames 2
 click "todo.txt/#0/Discard"
 frames 3
@@ -49,7 +49,7 @@ wheel -3
 frames 3
 key b alt
 frames 5
-move 1200 153
+move 1200 183
 frames 2
 expect "berth.ctx/#0/refusal"
 shot {shot}-refusal.png
