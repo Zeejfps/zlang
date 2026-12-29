@@ -2,9 +2,10 @@
 // have are form.ctx's. Those of Changes are in discard.ctx and operation.ctx, of branches in
 // branch_dialogs.ctx and clean_dialog.ctx, of remotes in sync_dialogs.ctx, of tags and stashes in
 // tag_dialogs.ctx and stash_dialogs.ctx, those that merge, rebase and reset in merge_dialogs.ctx and
-// reset_dialog.ctx, and Clone is clone_dialog.ctx's.
+// reset_dialog.ctx, of worktrees and submodules in worktree_dialogs.ctx and module_dialogs.ctx, the
+// identity profiles in profiles_dialog.ctx, a repo's icon in icon_dialog.ctx, and Clone is clone_dialog.ctx's.
 
-use std::{heap, list}
+use std::{Fs, heap, list}
 
 namespace zultree3 {
     // What the dialog up is of.
@@ -44,6 +45,14 @@ namespace zultree3 {
         merge{ repo: u64 },
         rebase{ repo: u64 },
         reset{ repo: u64, from: git::Oid, to: git::Oid },
+        // `repo` is the one they are under.
+        add_worktree{ repo: u64 },
+        remove_worktree{ repo: u64 },
+        add_module{ repo: u64 },
+        update_modules{ repo: u64 },
+        remove_module{ repo: u64 },
+        profiles{ profile: u64 },       // the one that is shown, 0 for none
+        customize{ repo: u64 },
     }
 
     // `ticket`: the action it waits for, 0 for none. `gist` and `words`: how that failed.
@@ -92,7 +101,7 @@ namespace zultree3 {
     fn close_dialog { mut app: App } {
         app.dialog.kind = DialogKind::none
         app.dialog.ticket = 0
-        for which in [SEAT_LEFT, SEAT_PREVIEW] { work::leave{ work = &app.work, seat = make_seat{ tab = 0, which } } }
+        for which in [SEAT_LEFT, SEAT_PREVIEW, SEAT_IGNORED] { work::leave{ work = &app.work, seat = make_seat{ tab = 0, which } } }
         note_change{ &app }
     }
 
@@ -125,6 +134,8 @@ namespace zultree3 {
             push_after_pull{ &app, repo }
             return true
         } }
+        // Unlocked, and now to be removed.
+        if app.dialog.kind is remove_worktree and report.action is unlock_worktree { return true }
         close_dialog{ &app }
         // What follows from it.
         if end is done or end is partly or report.action is init | clone { say_end{ &app, report, end } }
@@ -153,7 +164,7 @@ namespace zultree3 {
 
     // ---- the dialogs
 
-    fn show_dialog { mut ui: ui::Ui, mut app: App } {
+    fn show_dialog { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
         match app.dialog.kind {
             none => {}
             remove_repo{ repo } => { show_remove{ &ui, &app, repo } }
@@ -184,6 +195,13 @@ namespace zultree3 {
             merge{ repo } => { show_merge{ &ui, &app, repo } }
             rebase{ repo } => { show_rebase{ &ui, &app, repo } }
             reset{ repo, from, to } => { show_reset{ &ui, &app, repo, from, to } }
+            add_worktree{ repo } => { show_add_worktree{ &ui, &fs, &app, repo } }
+            remove_worktree{ repo } => { show_remove_worktree{ &ui, &app, repo } }
+            add_module{ repo } => { show_add_module{ &ui, &app, repo } }
+            update_modules{ repo } => { show_update_modules{ &ui, &app, repo } }
+            remove_module{ repo } => { show_remove_module{ &ui, &app, repo } }
+            profiles{ profile } => { show_profiles{ &ui, &app, profile } }
+            customize{ repo } => { show_customize{ &ui, &fs, &app, repo } }
         }
         show_losing{ &ui, &app }
         if app.details.open { show_details{ &ui, &app } }

@@ -1,5 +1,10 @@
-// What the repository is in the middle of, over the lists of Changes: a merge, a rebase and the like,
-// how far it is, and Continue, Skip and Abort. Abort asks first, and says what is lost.
+// What the repository is in the middle of, at the bottom of Changes: a merge, a rebase and the like, how far
+// it is, and Continue, Skip and Abort. Abort asks first, and says what is lost.
+//
+//   show_operation_panel      in the commit box's place, for what goes on commit by commit, and a bisect
+//   show_operation_status     what it is and how it stands: the panel's first line, and the commit box's
+//                             for a merge and for files in conflict, which end with a commit
+//   add_abort_button          the panel's, and beside the commit box's Commit
 
 namespace zultree3 {
     // `unmerged`: files are in conflict with no operation, as a stash leaves them.
@@ -15,16 +20,32 @@ namespace zultree3 {
     // Whether it goes on by itself, commit after commit. A merge ends with the user's commit.
     fn goes_by_steps { kind: OperationKind } -> bool { return kind != OperationKind::merge and kind != OperationKind::unmerged and kind != OperationKind::bisect }
 
-    fn show_operation { mut ui: ui::Ui, mut app: App, view: *mut View, ongoing: *work::Ongoing, width: f32 } {
+    // How wide what the status says is, in pixels: beside it there is room for something else, or not.
+    fn measure_operation_status { mut ui: ui::Ui, ongoing: *work::Ongoing } -> i32 {
+        let t = ui.theme
+        let kind = find_operation_kind{ operation = ongoing.operation } ifnull { return 0 }
+        let small = ui::to_font_size{ ui, size = get_small{ theme = t } }
+        let title = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = get_operation_title{ lang = ui.lang, kind } }
+        let words = write_operation_detail{ &ui, operation = &ongoing.operation, busy = false }
+        return ui::to_pixels{ ui, length = 30.0 } + @max(title, ui::measure_text{ &ui, font = t.font, size = small, text = words })
+    }
+
+    fn write_operation_detail { mut ui: ui::Ui, operation: *git::Operation, busy: bool } -> []u8 from ui {
+        let lang = ui.lang
+        if busy { ui::write_fmt{ &ui, text = @fmt("{}", tr::operation_busy{ lang }) } } else if operation.conflicts > 0 { ui::write_fmt{ &ui, text = tr::operation_in_conflict{ lang, count = @as(i64, operation.conflicts), _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::operation_resolved{ lang }) } }
+        return ui::take_text{ &ui }
+    }
+
+    // `Rebase in progress · feature → main`, and under it what of its conflicts is left.
+    fn show_operation_status { mut ui: ui::Ui, ongoing: *work::Ongoing, busy: bool } {
         let t = ui.theme
         let lang = ui.lang
         let o = &ongoing.operation
         let kind = find_operation_kind{ operation = o.* } ifnull { return }
         let small = get_small{ theme = t }
-        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 8.0, top = 8.0, bottom = 8.0 }, gap = 8.0, fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 10.0, align_y = ui::Align::center, .. } }
         if kind != OperationKind::bisect { ui::add_icon{ &ui, icon = if o.conflicts > 0 { ui::lucide::triangle_alert } else { ui::lucide::circle_check }, size = 20.0, color = if o.conflicts > 0 { t.warning } else { t.success } } }
-        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 2.0, .. } }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 1.0, .. } }
         let title = get_operation_title{ lang, kind }
         let of = write_operation_context{ &ui, operation = o }
         {
@@ -36,24 +57,47 @@ namespace zultree3 {
         let title_id = ui::make_id{ ui, name = "operation" }
         ui::describe_text{ &ui, id = title_id, role = ui::Role::label, label = "operation", value = @as(f32, o.conflicts), flags = 0, text = title }
         if kind != OperationKind::bisect {
-            if o.conflicts > 0 { ui::write_fmt{ &ui, text = tr::operation_in_conflict{ lang, count = @as(i64, o.conflicts), _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::operation_resolved{ lang }) } }
-            let words = ui::take_text{ &ui }
+            let words = write_operation_detail{ &ui, operation = o, busy }
             add_cut_text{ &ui, name = "operation detail", text = words, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
         }
-        let subject = get_operation_subject{ operation = o }
-        if subject.len > 0 {
-            ui::write_fmt{ &ui, text = tr::operation_commit{ lang, name = subject, _ } }
-            let words = ui::take_text{ &ui }
-            add_cut_text{ &ui, name = "operation commit", text = words, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        }
-        show_operation_steps{ &ui, operation = o }
         ui::end{ &ui, scope = col }
-        // Beside what is said of it, or in a narrow panel under that.
-        let beside = width >= (if goes_by_steps{ kind } { 520.0 } else { 340.0 })
-        if beside { show_operation_buttons{ &ui, &app, view, kind, conflicts = o.conflicts } }
         ui::end{ &ui, scope = row }
-        if not beside { show_operation_buttons{ &ui, &app, view, kind, conflicts = o.conflicts } }
+    }
+
+    // As high as the commit box is with nothing in it, so that the lists above stay as they were when one
+    // takes the other's place.
+    fn show_operation_panel { mut ui: ui::Ui, mut app: App, view: *mut View, ongoing: *work::Ongoing, width: f32, height: f32 } {
+        let t = ui.theme
+        let o = &ongoing.operation
+        let kind = find_operation_kind{ operation = o.* } ifnull { return }
+        let busy = is_operating{ app, repo = view.repo }
+        let least = measure_commit_box{ &ui, height }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = least, .. }, padding = ui::inset{ by = 8.0 }, gap = 8.0, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, .. } }
+        show_operation_status{ &ui, ongoing, busy }
+        // The buttons at the bottom right, where the commit box's is; what the operation stands at beside
+        // them, or over them in a narrow panel.
+        ui::add_spacer{ &ui }
+        let beside = @as(f32, measure_operation_buttons{ &ui, kind }) / ui::get_scale{ ui } + 180.0 <= width
+        let subject = get_operation_subject{ operation = o }
+        if not beside { show_operation_place{ &ui, operation = o, subject } }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = t.control_height, .. }, gap = 10.0, align_y = ui::Align::center, .. } }
+        if beside { show_operation_place{ &ui, operation = o, subject } } else { ui::add_spacer{ &ui } }
+        if busy { add_spinner{ &ui, size = t.font_size + 4.0, color = t.text_muted } } else { show_operation_buttons{ &ui, &app, view, kind, conflicts = o.conflicts } }
+        ui::end{ &ui, scope = row }
         ui::end{ &ui, scope = panel }
+    }
+
+    // The commit it stands at, and how many there are.
+    fn show_operation_place { mut ui: ui::Ui, operation: *git::Operation, subject: []u8 } {
+        let t = ui.theme
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 2.0, .. } }
+        if subject.len > 0 {
+            ui::write_fmt{ &ui, text = tr::operation_commit{ lang = ui.lang, name = subject, _ } }
+            let words = ui::take_text{ &ui }
+            add_cut_text{ &ui, name = "operation commit", text = words, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        }
+        show_operation_steps{ &ui, operation }
+        ui::end{ &ui, scope = col }
     }
 
     fn get_operation_title { lang: l10n::Lang, kind: OperationKind } -> []u8 {
@@ -114,18 +158,27 @@ namespace zultree3 {
     }
 
     fn show_operation_buttons { mut ui: ui::Ui, mut app: App, view: *mut View, kind: OperationKind, conflicts: u32 } {
-        let t = ui.theme
         let lang = ui.lang
-        let busy = is_operating{ app, repo = view.repo }
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. } }
-        if is_slow{ &ui, name = "operating", waiting = busy } { add_spinner{ &ui, size = t.font_size + 2.0, color = t.text_muted } }
         if goes_by_steps{ kind } {
             let ready = conflicts == 0
-            if ui::add_primary_button{ &ui, label = tr::button_continue{ lang }, opts = ui::Opts{ id = "continue", enabled = ready and not busy, tip = if ready { "" } else { tr::hindered_conflicts{ lang } }, .. } } { act{ &app, repo = view.repo, action = work::Action::continue_operation } }
-            if ui::add_button{ &ui, label = tr::button_skip{ lang }, opts = ui::Opts{ id = "skip", enabled = not busy, tip = tr::operation_skip_tip{ lang }, .. } } { act{ &app, repo = view.repo, action = work::Action::skip_operation } }
+            if add_look_button{ &ui, name = "continue", label = tr::button_continue{ lang }, icon = ui::lucide::chevrons_right, look = ButtonLook::filled, enabled = ready, tip = if ready { "" } else { tr::hindered_conflicts{ lang } } } { act{ &app, repo = view.repo, action = work::Action::continue_operation } }
+            if add_look_button{ &ui, name = "skip", label = tr::button_skip{ lang }, icon = null, look = ButtonLook::outline, enabled = true, tip = tr::operation_skip_tip{ lang } } { act{ &app, repo = view.repo, action = work::Action::skip_operation } }
         }
-        if ui::add_button{ &ui, label = tr::button_abort{ lang }, opts = ui::Opts{ id = "abort", enabled = not busy, .. } } { open_abort{ &app, repo = view.repo, doing = kind } }
+        add_abort_button{ &ui, &app, repo = view.repo, kind, enabled = true }
         ui::end{ &ui, scope = row }
+    }
+
+    fn add_abort_button { mut ui: ui::Ui, mut app: App, repo: u64, kind: OperationKind, enabled: bool } {
+        if add_look_button{ &ui, name = "abort", label = tr::button_abort{ lang = ui.lang }, icon = ui::lucide::x, look = ButtonLook::danger, enabled, tip = "" } { open_abort{ &app, repo, doing = kind } }
+    }
+
+    // In pixels, all of them.
+    fn measure_operation_buttons { mut ui: ui::Ui, kind: OperationKind } -> i32 {
+        let lang = ui.lang
+        let abort = measure_look_button{ &ui, label = tr::button_abort{ lang }, icon = true }
+        if not goes_by_steps{ kind } { return abort }
+        return abort + measure_look_button{ &ui, label = tr::button_continue{ lang }, icon = true } + measure_look_button{ &ui, label = tr::button_skip{ lang }, icon = false } + 2 * ui::to_pixels{ ui, length = 6.0 }
     }
 
     // ---- giving it up

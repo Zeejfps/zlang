@@ -1,0 +1,112 @@
+// The dialogs of submodules: adding one, bringing one or all of them to their commits, and taking one out of
+// the repository.
+
+use std::list
+
+namespace zultree3 {
+    // In the form `name` is its address, `more` its folder in the repository, `branch` the one it follows.
+    fn open_add_module { mut app: App, repo: u64 } { _ = open_form{ &app, kind = DialogKind::add_module{ repo }, title = tr::module_add_title{ lang = app.lang } } }
+
+    fn show_add_module { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let enabled = not busy
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "add submodule", title = tr::module_add_title{ lang }, size = FrameSize{ width = 520.0, height = 390.0 }, busy }
+        let mut entered = add_form_field{ &ui, name = "module url", label = tr::form_url{ lang }, text = &f.name, hint = "", enabled }
+        if add_noted_field{ &ui, name = "module path", label = tr::module_path{ lang }, text = &f.more, hint = "", note = tr::module_path_note{ lang }, enabled } { entered = true }
+        if add_noted_field{ &ui, name = "module branch", label = tr::module_branch{ lang }, text = &f.branch, hint = "", note = tr::module_branch_note{ lang }, enabled } { entered = true }
+        if add_form_tick{ &ui, name = "module force", label = tr::module_force{ lang }, value = &f.checks[0], enabled } { entered = true }
+        let url = see_name{ text = f.name }
+        let path = see_name{ text = f.more }
+        let branch = see_name{ text = f.branch }
+        let bad = check_name{ lang, name = branch }
+        let status = if busy { get_progress_status{ &ui, app, repo, words = tr::module_add_busy{ lang } } } else { get_form_status{ app, busy = "", bad, idle = Status::nothing } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_add{ lang }, can_go = url.len > 0 and path.len > 0 and (branch.len == 0 or is_name{ name = branch }), status, entered, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::add_submodule{ url, path, branch, force = f.checks[0] } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // `path` is the submodule's in the repository, empty for all of them.
+    fn open_update_modules { mut app: App, repo: u64, path: []u8 } {
+        if not open_form{ &app, kind = DialogKind::update_modules{ repo }, title = if path.len > 0 { tr::module_update_one{ lang = app.lang } } else { tr::module_update_all{ lang = app.lang } } } { return }
+        set_text{ into = &app.dialog.form.more, text = path }
+        app.dialog.form.checks[0] = true
+    }
+
+    const UPDATE_WAYS: [3]git::UpdateMode = [git::UpdateMode::checkout, git::UpdateMode::merge, git::UpdateMode::rebase]
+
+    fn show_update_modules { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let enabled = not busy
+        let f = &app.dialog.form
+        let path = see_text{ text = f.more }
+        let title = if path.len > 0 { tr::module_update_one{ lang } } else { tr::module_update_all{ lang } }
+        let frame = begin_frame{ &ui, name = "update submodules", title, size = FrameSize{ width = 500.0, height = 430.0 }, busy }
+        if path.len > 0 { ui::write_fmt{ &ui, text = tr::module_update_one_body{ lang, name = path, _ } } } else { ui::write_fmt{ &ui, text = tr::module_update_all_body{ lang, name = get_repo_name{ app, repo }, _ } } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        let mut entered = add_form_tick{ &ui, name = "module init", label = tr::module_init{ lang }, value = &f.checks[0], enabled }
+        if add_form_tick{ &ui, name = "module recurse", label = tr::worktree_recurse{ lang }, value = &f.checks[1], enabled } { entered = true }
+        add_form_label{ &ui, label = tr::form_strategy{ lang } }
+        for mode at i in UPDATE_WAYS {
+            let label = match mode { checkout => tr::module_by_checkout{ lang }, merge => tr::strategy_merge{ lang }, rebase => tr::strategy_rebase{ lang } }
+            let id = match mode { checkout => "module checkout", merge => "module merge", rebase => "module rebase" }
+            if take_enter{ &ui, name = id } { entered = true }
+            _ = ui::add_radio{ &ui, label, value = &f.choice, choice = @as(i32, i), opts = ui::Opts{ id, enabled, .. } }
+        }
+        add_form_note{ &ui, text = tr::module_update_note{ lang } }
+        let fresh = take_fresh{ &app }
+        let status = if busy { get_progress_status{ &ui, app, repo, words = tr::module_update_busy{ lang } } } else { get_form_status{ app, busy = "", bad = null, idle = Status::nothing } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_update{ lang }, status, fresh, entered, .. } }
+        if pressed == Pressed::go {
+            let one: [1][]u8 = [path]
+            start_dialog_action{ &app, repo, action = work::Action::update_submodules{ paths = one[..if path.len > 0 { 1 } else { 0 }], options = git::UpdateOptions{ mode = UPDATE_WAYS[@clamp(f.choice, 0, 2)], init = f.checks[0], recursive = f.checks[1], remote = false } } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // `path` as above; `folder` in full.
+    fn open_remove_module { mut app: App, repo: u64, path: []u8, folder: []u8 } {
+        if not open_form{ &app, kind = DialogKind::remove_module{ repo }, title = tr::module_remove_title{ lang = app.lang } } { return }
+        set_text{ into = &app.dialog.form.more, text = path }
+        set_text{ into = &app.dialog.form.last, text = folder }
+    }
+
+    fn show_remove_module { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let path = see_text{ text = f.more }
+        let frame = begin_still_frame{ &ui, name = "remove submodule", title = tr::module_remove_title{ lang }, size = FrameSize{ width = 540.0, height = 420.0 }, busy }
+        ui::write_fmt{ &ui, text = tr::module_remove_body{ lang, name = path, _ } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        add_form_note{ &ui, text = tr::module_remove_note{ lang } }
+        if is_module_there{ app, repo, path } { show_ignored{ &ui, &app, repo, folder = see_text{ text = f.last } } } else {
+            let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+            ui::end{ &ui, scope = room }
+        }
+        add_form_check{ &ui, name = "module force", label = tr::module_remove_force{ lang }, value = &f.checks[0], enabled = not busy }
+        let fresh = take_fresh{ &app }
+        let status = get_status{ app, busy = tr::module_remove_busy{ lang }, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_deinit{ lang }, danger = true, status, fresh, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::remove_submodule{ path, force = f.checks[0] } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // Whether it has files here: without them git would list those of the repository around it.
+    fn is_module_there { app: App, repo: u64, path: []u8 } -> bool {
+        let subs = see_data(git::Submodules){ seen = work::get_submodules{ work = app.work, repo } } ifnull { return false }
+        for s in list::items{ list = subs.all } { if git::view{ text = subs.text, span = s.path } == path { return not (s.state is not_initialised) } }
+        return false
+    }
+}

@@ -1,0 +1,232 @@
+// The dialogs of worktrees: a new one, and the removal of one, which a submodule's shares what it says of
+// ignored files with (module_dialogs.ctx).
+//
+//   open_add_worktree       beside the repository, in a folder named after it and the new branch
+//   name_worktree_folder    that name. Pure
+//   open_remove_worktree    says which ignored files go with it, and unlocks it first where it is locked
+//   show_ignored            the ignored files of a folder that is to go, as a list
+
+use std::{Fs, ascii, fs, list}
+
+namespace zultree3 {
+    const SEAT_IGNORED: u64 = 15
+    const IGNORED_MOST: usize = 500
+    // As many names are tried for a new folder where there is one of the name already.
+    const NAMES_TRIED: u32 = 100
+
+    // ---- a new one
+
+    // In the form `more` is the folder it goes into, `last` its own folder's name, `was` that as it was last
+    // made up, `branch` where it starts and `name` the new branch.
+    fn open_add_worktree { mut app: App, repo: u64 } {
+        let found = store::find_repo{ store = app.store, repo } ifnull { return }
+        if not open_form{ &app, kind = DialogKind::add_worktree{ repo }, title = tr::worktree_title{ lang = app.lang } } { return }
+        let f = &app.dialog.form
+        set_text{ into = &f.more, text = get_parent_folder{ path = found.path } }
+        set_text{ into = &f.branch, text = "HEAD" }
+        f.checks = [false, true, true]
+        f.step = 0
+    }
+
+    fn get_parent_folder { path: []u8 } -> []u8 from path {
+        let folder = trim_folder{ path }
+        let cut = find_last_separator{ path = folder } ifnull { return folder }
+        return trim_folder{ path = folder[..cut + 1] }
+    }
+
+    // `harbor-feature-tides` for the branch `feature/tides` of `harbor`, and `harbor-worktree` without one: a
+    // `/` in it would be a folder more. `number` from 2 comes after it.
+    fn name_worktree_folder { repo: []u8, branch: []u8, number: u32, mut into: git::Text } -> ! {
+        list::clear{ list = &into }
+        try git::push_fmt{ &into, text = @fmt("{}-", repo) }
+        let from = into.len
+        for c in branch {
+            // Letters past ASCII are bytes from 128.
+            let keep = ascii::is_alpha{ c } or ascii::is_digit{ c } or c == '.' or c == '_' or c == '-' or c >= 128
+            if not keep and into.len == from { continue }
+            let next: u8 = if keep { c } else { '-' }
+            if next == '-' and into.len > from and list::items{ list = into }[into.len - 1] == '-' { continue }
+            try list::push{ list = &into, item = next }
+        }
+        while into.len > from and (list::items{ list = into }[into.len - 1] == '-' or list::items{ list = into }[into.len - 1] == '.') { into.len = into.len - 1 }
+        if into.len == from { try git::push_fmt{ &into, text = @fmt("worktree") } }
+        if number > 1 { try git::push_fmt{ &into, text = @fmt("-{}", number) } }
+    }
+
+    // The folder's name goes with the branch's while it is as it was last made up; `step` counts what it was
+    // made from, so that the disk is looked at only when that is another.
+    fn follow_worktree_name { mut fs: Fs, app: *mut App, repo: store::Repo } -> ! {
+        let f = &app.dialog.form
+        if f.step > 0 and see_text{ text = f.last } != see_text{ text = f.was } { return }
+        let made = @hash(see_name{ text = f.name }) ^ (@hash(see_name{ text = f.more }) *% 31)
+        if f.step > 0 and f.made == made { return }
+        f.step = 1
+        f.made = made
+        let mut name = git::make_text{ heap = app.heap }
+        defer list::free{ list = &name }
+        for number in 1..NAMES_TRIED {
+            try name_worktree_folder{ repo = get_folder_name{ path = repo.path }, branch = see_name{ text = f.name }, number, into = &name }
+            if not has_entry{ &fs, heap = app.heap, folder = git::trim_separators{ path = see_name{ text = f.more } }, name = see_text{ text = name } } { break }
+        }
+        set_text{ into = &f.last, text = see_text{ text = name } }
+        set_text{ into = &f.was, text = see_text{ text = name } }
+    }
+
+    // A folder's path with a way to look for it. Whether Enter was pressed in it.
+    fn add_folder_field { mut ui: ui::Ui, mut app: App, name: []u8, label: []u8, note: []u8, kind: WishKind, enabled: bool } -> bool {
+        let f = &app.dialog.form
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
+        add_form_label{ &ui, label }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. } }
+        let entered = add_bare_field{ &ui, name, text = &f.more, hint = "", enabled }
+        if ui::add_button{ &ui, label = tr::button_browse{ lang = ui.lang }, opts = ui::Opts{ id = "browse", enabled, .. } } {
+            set_text{ into = &app.wish_text, text = see_name{ text = f.more } }
+            app.wish = Wish{ kind }
+        }
+        ui::end{ &ui, scope = row }
+        add_form_note{ &ui, text = note }
+        ui::end{ &ui, scope = col }
+        return entered
+    }
+
+    fn show_add_worktree { mut ui: ui::Ui, mut fs: Fs, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let found = store::find_repo{ store = app.store, repo } ifnull {
+            close_dialog{ &app }
+            return
+        }
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "add worktree", title = tr::worktree_title{ lang }, size = FrameSize{ width = 520.0, height = 540.0 }, busy }
+        let enabled = not busy
+        let mut entered = add_folder_field{ &ui, &app, name = "worktree parent", label = tr::worktree_into{ lang }, note = tr::worktree_into_note{ lang }, kind = WishKind::pick_worktree, enabled }
+        follow_worktree_name{ &fs, app = &app, repo = found } iferr {}
+        if add_form_field{ &ui, name = "worktree name", label = tr::clone_name{ lang }, text = &f.last, hint = "", enabled } { entered = true }
+        if add_noted_field{ &ui, name = "worktree start", label = tr::create_branch_start{ lang }, text = &f.branch, hint = "", note = tr::worktree_start_note{ lang }, enabled } { entered = true }
+        if add_noted_field{ &ui, name = "worktree branch", label = tr::worktree_branch{ lang }, text = &f.name, hint = "", note = tr::worktree_branch_note{ lang }, enabled } { entered = true }
+        if add_form_tick{ &ui, name = "worktree force", label = tr::worktree_force{ lang }, value = &f.checks[0], enabled } { entered = true }
+        if add_form_tick{ &ui, name = "worktree init", label = tr::worktree_init{ lang }, value = &f.checks[1], enabled } { entered = true }
+        if add_form_tick{ &ui, name = "worktree recurse", label = tr::worktree_recurse{ lang }, value = &f.checks[2], enabled = enabled and f.checks[1] } { entered = true }
+        let parent = see_name{ text = f.more }
+        let folder = see_name{ text = f.last }
+        let start = see_name{ text = f.branch }
+        let branch = see_name{ text = f.name }
+        let mut bad = check_new_name{ app, repo, of = NameOf::branch, name = branch, but = "" }
+        if parent.len > 0 and not fs::is_absolute{ path = parent } { bad = tr::clone_not_whole{ lang } } else if folder.len > 0 and not is_folder_name{ name = folder, windows = app.windows } { bad = tr::clone_bad_name{ lang } }
+        let status = if busy { get_progress_status{ &ui, app, repo, words = tr::worktree_busy{ lang } } } else { get_form_status{ app, busy = "", bad, idle = Status::nothing } }
+        let can_go = bad == null and parent.len > 0 and folder.len > 0 and start.len > 0 and (branch.len == 0 or is_name{ name = branch })
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_create{ lang }, can_go, status, entered, .. } }
+        if pressed == Pressed::go {
+            let mut path = git::make_text{ heap = app.heap }
+            defer list::free{ list = &path }
+            git::push_fmt{ into = &path, text = @fmt("{}/{}", git::trim_separators{ path = parent }, folder) } iferr { return }
+            let submodules = if not f.checks[1] { git::WithSubmodules::no } else if f.checks[2] { git::WithSubmodules::all } else { git::WithSubmodules::first }
+            start_dialog_action{ &app, repo, action = work::Action::add_worktree{ path = see_text{ text = path }, options = git::WorktreeOptions{ start, branch, force = f.checks[0], submodules } } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // A field with a line under it.
+    fn add_noted_field { mut ui: ui::Ui, name: []u8, label: []u8, mut text: git::Text, hint: []u8, note: []u8, enabled: bool } -> bool {
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
+        let entered = add_form_field{ &ui, name, label, &text, hint, enabled }
+        add_form_note{ &ui, text = note }
+        ui::end{ &ui, scope = col }
+        return entered
+    }
+
+    // How far an action of the repo's is that talks to a remote, for the dialog that did it.
+    fn get_progress_status { mut ui: ui::Ui, app: App, repo: u64, words: []u8 } -> Status from ui and words {
+        if app.dialog.stopping { return Status::busy{ text = tr::dialog_stopping{ lang = ui.lang } } }
+        let state = work::get_state{ work = app.work, repo } ifnull { return Status::busy{ text = words } }
+        let running = state.running ifnull { return Status::busy{ text = words } }
+        let p = running.progress ifnull { return Status::busy{ text = words } }
+        return write_progress{ &ui, progress = p, other = words }
+    }
+
+    // ---- removing one
+
+    // The one in the folder `path`, of the repo `under`.
+    fn open_remove_worktree { mut app: App, under: u64, path: []u8, name: []u8 } {
+        if not open_form{ &app, kind = DialogKind::remove_worktree{ repo = under }, title = tr::worktree_remove_title{ lang = app.lang } } { return }
+        set_text{ into = &app.dialog.form.more, text = path }
+        set_text{ into = &app.dialog.form.name, text = name }
+    }
+
+    fn find_worktree { app: App, repo: u64, path: []u8 } -> ?git::Worktree {
+        let trees = see_data(git::Worktrees){ seen = work::get_worktrees{ work = app.work, repo } } ifnull { return null }
+        for w in list::items{ list = trees.all } { if git::is_same_path{ a = git::view{ text = trees.text, span = w.path }, b = path, windows = app.windows } { return w } }
+        return null
+    }
+
+    fn show_remove_worktree { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let path = see_text{ text = f.more }
+        let frame = begin_still_frame{ &ui, name = "remove worktree", title = tr::worktree_remove_title{ lang }, size = FrameSize{ width = 540.0, height = 420.0 }, busy }
+        ui::write_fmt{ &ui, text = tr::worktree_remove_body{ lang, name = see_text{ text = f.name }, _ } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        add_path{ &ui, text = path }
+        show_ignored{ &ui, &app, repo, folder = path }
+        add_form_check{ &ui, name = "worktree force", label = tr::worktree_remove_force{ lang }, value = &f.checks[0], enabled = not busy }
+        let mut idle = Status::hint{ text = tr::worktree_remove_note{ lang } }
+        let mut locked = false
+        if let w = find_worktree{ app, repo, path } { if let why = w.locked {
+            locked = true
+            let trees = see_data(git::Worktrees){ seen = work::get_worktrees{ work = app.work, repo } } ifnull { return }
+            let reason = git::view{ text = trees.text, span = why }
+            if reason.len > 0 { ui::write_fmt{ &ui, text = tr::worktree_locked_why{ lang, reason, _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::worktree_locked{ lang }) } }
+            idle = Status::ask{ text = ui::take_text{ &ui } }
+        } }
+        let fresh = take_fresh{ &app }
+        // That it is locked is what matters, whatever went wrong before.
+        let status = if locked and not busy { idle } else { get_status{ app, busy = tr::worktree_remove_busy{ lang }, idle } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, can_go = not locked, danger = true, also = if locked { tr::worktree_unlock{ lang } } else { "" }, status, fresh, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::remove_worktree{ path, force = f.checks[0] } }
+            return
+        }
+        if pressed == Pressed::also {
+            start_dialog_action{ &app, repo, action = work::Action::unlock_worktree{ path } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // What git ignores in the folder goes with it, and it has no copy of any of it.
+    fn show_ignored { mut ui: ui::Ui, mut app: App, repo: u64, folder: []u8 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let seen = work::ask{ work = &app.work, seat = make_seat{ tab = 0, which = SEAT_IGNORED }, repo, ask = work::Ask::ignored{ folder, most = IGNORED_MOST } }
+        let mut count: usize = 0
+        let mut shown: usize = 0
+        let known = see_data(work::Answer){ seen }
+        if let answer = known { if answer.* is ignored{ ignored } {
+            count = ignored.count
+            shown = ignored.first.len
+        } }
+        if count > 0 { ui::write_fmt{ &ui, text = tr::ignored_files{ lang, count = @as(i64, count), _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", if known != null { tr::ignored_none{ lang } } else if seen is failed { tr::ignored_unknown{ lang } } else { tr::ignored_looking{ lang } }) } }
+        let words = ui::take_text{ &ui }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 4.0, .. } }
+        let id = ui::make_id{ ui, name = "ignored" }
+        let head = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
+        ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = if count > 0 { t.warning } else { t.text_muted }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = head }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "ignored", value = @as(f32, count), flags = 0, text = words }
+        if count > 0 {
+            let rows = ui::begin_list{ &ui, id = "ignored files", count = @saturate(u32, shown), row_height = t.row_height, opts = ui::Opts{ .. } }
+            if let answer = known { if answer.* is ignored{ ignored } { for i in rows.first..rows.last {
+                let row = ui::begin_list_row{ &ui, list = rows, index = i, selected = false }
+                let name = git::view{ text = ignored.text, span = list::items{ list = ignored.first }[i] }
+                ui::add_icon{ &ui, icon = if name.len > 0 and name[name.len - 1] == '/' { ui::lucide::folder } else { ui::lucide::file }, size = t.font_size, color = t.text_muted }
+                add_cut_text{ &ui, name = "ignored name", text = name, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::end{ &ui, scope = row.scope }
+            } } }
+            ui::end{ &ui, scope = rows.scope }
+        }
+        ui::end{ &ui, scope = col }
+    }
+}

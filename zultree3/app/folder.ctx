@@ -18,6 +18,16 @@ namespace zultree3 {
         return into[..base.len + tail.len]
     }
 
+    // The user's `.ssh`, into `into`; empty where it can't be told.
+    fn find_key_folder { mut proc: Proc, into: []mut u8 } -> []u8 from into {
+        let home = proc::env{ &proc, name = if proc::os{ &proc } == std::Os::windows { "USERPROFILE" } else { "HOME" } } ifnull { return "" }
+        let tail: []u8 = "/.ssh"
+        if home.len + tail.len > into.len { return "" }
+        slice::copy(u8){ dst = into[..home.len], src = home }
+        slice::copy(u8){ dst = into[home.len..home.len + tail.len], src = tail }
+        return into[..home.len + tail.len]
+    }
+
     // Makes `dir` and each folder on the way to it that is not there, past its root: a drive's
     // (`C:\`), a share's (`\\server\share`), or a device path's (`\\?\C:`, `\\?\UNC\server\share`),
     // whose parts are no folders to make.

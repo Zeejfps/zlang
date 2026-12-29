@@ -1,0 +1,87 @@
+# 0 the group 1 it; unfolded: 2 a 3 b 4 c, and the worktrees 5 gone 6 old
+frames 5
+click "repos/#1"
+frames 2
+key right
+frames 4
+text "repos/#6/name" old
+expect "repos/#5/name" disabled
+expect "repos/#4/name" disabled
+shot {shot}-rows.png
+click "repos/#1"
+frames 2
+key menu
+frames 3
+shot {shot}-menu.png
+click "repo menu/prune worktrees"
+frames 5
+text "repos/#5/name" old
+key menu
+frames 2
+click "repo menu/new worktree"
+frames 5
+text "add worktree/worktree name" it-worktree
+click "add worktree/worktree branch"
+type "feature/tides"
+frames 3
+text "add worktree/worktree name" it-feature-tides
+shot {shot}-add.png
+key enter
+frames 8
+text "repos/#5/name" it-feature-tides
+# The same again: the branch is there, and so is the folder.
+key menu
+frames 2
+click "repo menu/new worktree"
+frames 5
+click "add worktree/worktree name"
+key a ctrl
+type "it-feature-tides"
+frames 2
+key enter
+frames 6
+text "add worktree/status" "There is something in that folder already."
+shot {shot}-add-failed.png
+click "add worktree/worktree branch"
+type "feature/tides"
+frames 3
+text "add worktree/status" "There is a branch of that name already."
+key escape
+frames 3
+# Another name for the old one, and back.
+click "repos/#6"
+frames 5
+text "status branch" old
+key f2
+frames 2
+key a ctrl
+type "ancient"
+key enter
+frames 3
+text "repos/#6/name" ancient
+key menu
+frames 3
+shot {shot}-tree-menu.png
+click "repo menu/reset name"
+frames 3
+text "repos/#6/name" old
+# Locked, with a file of its own, and ignored ones.
+key delete
+frames 6
+value "remove worktree/ignored" 2
+expect "remove worktree/cancel" focused
+expect "remove worktree/go" disabled
+text "remove worktree/status" "The worktree is locked: on a stick. Unlock it to remove it."
+shot {shot}-remove.png
+click "remove worktree/also"
+frames 6
+expect "remove worktree/go" enabled
+click "remove worktree/go"
+frames 6
+text "remove worktree/status" "Files in it are changed or new, and would be lost."
+shot {shot}-remove-failed.png
+click "remove worktree/worktree force"
+click "remove worktree/go"
+frames 8
+text "status repo" it
+expect "repos/#5/name"

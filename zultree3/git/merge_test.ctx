@@ -155,7 +155,10 @@ namespace git_merge_tests {
         @expect(&t, try git::commit{ &proc, &fs, said = &s.said, dir = s.dir, message = "his", options = git::CommitOptions{ empty = true, .. } } is done)
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = who[..] } == "Bob Örn, bob@example.com")
         @expect(&t, git::make_profile_env{ heap = &h, profile = git::Profile{ name = "a\nb", email = "x", .. } } is git::bad_name)
-        @expect(&t, git::make_profile_env{ heap = &h, profile = git::Profile{ name = "", email = "x", .. } } is git::bad_name)
+        // One with no name yet leaves that to git.
+        let mut nameless = try git::make_profile_env{ heap = &h, profile = git::Profile{ name = "", email = "x", .. } }
+        @expect(&t, nameless.entries.len == 2 and list::items{ list = nameless.entries }[0] == "GIT_AUTHOR_EMAIL=x")
+        git::free_profile_env{ env = &nameless }
         git::free_profile_env{ env = &own }
     }
 

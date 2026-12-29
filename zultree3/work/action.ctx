@@ -80,7 +80,8 @@ namespace work {
         write_commit_graph{ paths: bool },
         remove_lock{ path: []u8, sure: bool },
         // These have no repo yet: they are given to `act` with repo 0
-        clone{ url: []u8, path: []u8, options: git::CloneOptions },
+        // `profile`: the one it is done as; 0: the one its URL matches.
+        clone{ url: []u8, path: []u8, options: git::CloneOptions, profile: u64 },
         init{ path: []u8, branch: []u8 },
     }
 
@@ -203,7 +204,7 @@ namespace work {
             use_untracked_cache => Action::use_untracked_cache,
             write_commit_graph{ paths } => Action::write_commit_graph{ paths },
             remove_lock{ path, sure } => Action::remove_lock{ path = try keep_text{ keep, text = path }, sure },
-            clone{ url, path, options } => Action::clone{ url = try keep_text{ keep, text = url }, path = try keep_text{ keep, text = path }, options = try keep_clone{ keep, options } },
+            clone{ url, path, options, profile } => Action::clone{ url = try keep_text{ keep, text = url }, path = try keep_text{ keep, text = path }, options = try keep_clone{ keep, options }, profile },
             init{ path, branch } => Action::init{ path = try keep_text{ keep, text = path }, branch = try keep_text{ keep, text = branch } },
         }
     }

@@ -496,10 +496,14 @@ fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl,
     let text = list::items{ list = app.wish_text }
     match kind {
         none => {}
-        pick_open | pick_new | pick_clone => {
-            let clones = kind == zultree3::WishKind::pick_clone
-            let title = if clones { tr::pick_clone{ lang = shell.lang } } else if kind == zultree3::WishKind::pick_new { tr::pick_new{ lang = shell.lang } } else { tr::pick_open{ lang = shell.lang } }
-            let asked = ui_sdl::ask_folder{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW, title, start = if clones { text } else { "" } }
+        pick_open | pick_new | pick_clone | pick_worktree | pick_key | pick_icon => {
+            let lang = shell.lang
+            let title = match kind { pick_clone => tr::pick_clone{ lang }, pick_new => tr::pick_new{ lang }, pick_worktree => tr::pick_worktree{ lang }, pick_key => tr::pick_key{ lang }, pick_icon => tr::pick_icon{ lang }, else => tr::pick_open{ lang } }
+            let mut start: []u8 = if kind == zultree3::WishKind::pick_clone or kind == zultree3::WishKind::pick_worktree or kind == zultree3::WishKind::pick_key { text } else { "" }
+            // Where ssh has its keys.
+            let mut keys: [4096]u8
+            if kind == zultree3::WishKind::pick_key and start.len == 0 { start = zultree3::find_key_folder{ &proc, into = keys[..] } }
+            let asked = if kind == zultree3::WishKind::pick_key or kind == zultree3::WishKind::pick_icon { ui_sdl::ask_file{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW, title, start } } else { ui_sdl::ask_folder{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW, title, start } }
             if asked != ui_sdl::FolderAsk::asked and asked != ui_sdl::FolderAsk::kept { return }
             shell.ticket = ui_sdl::get_folder_ticket{ host = desk.host, window = ui_sdl::MAIN_WINDOW }
             shell.picking = kind
@@ -529,11 +533,13 @@ fn take_folder { mut shell: Shell, mut fs: Fs, path: ?[]u8 } {
     shell.ticket = 0
     let picked = path ifnull { return }
     let app = shell.app
-    if kind == zultree3::WishKind::pick_clone {
-        zultree3::take_clone_folder{ app = &app.*, path = picked }
-        return
+    match kind {
+        pick_clone | pick_worktree => { zultree3::take_picked_folder{ app = &app.*, path = picked } }
+        pick_key => { zultree3::take_key_file{ app = &app.*, path = picked } }
+        pick_icon => { zultree3::take_icon_file{ &fs, app = &app.*, path = picked } }
+        pick_open => { open_path{ &fs, app = &app.*, path = picked } }
+        else => { zultree3::make_repo_in{ &fs, app = &app.*, path = picked } }
     }
-    if kind == zultree3::WishKind::pick_open { open_path{ &fs, app = &app.*, path = picked } } else { zultree3::make_repo_in{ &fs, app = &app.*, path = picked } }
 }
 
 fn open_path { mut fs: Fs, mut app: zultree3::App, path: []u8 } {

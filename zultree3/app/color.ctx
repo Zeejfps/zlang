@@ -1,0 +1,66 @@
+// Colours a user picks. No window: color_test.ctx.
+//
+//   Hsv              hue (0 to 360), how strong and how bright (0 to 1)
+//   to_hsv, to_rgb   a gray has no hue of its own: it keeps the one before
+//   read_hex, write_hex     `#6195E8`, `6195e8` or `#69E`
+//   needs_dark_mark  whether a mark on the colour is seen better in black
+
+use std::{math as libm}
+
+namespace zultree3 {
+    struct Hsv { hue: f32 = 0.0, strength: f32 = 0.0, bright: f32 = 0.0 }
+
+    // GitBench's.
+    const FOLDER_COLORS: [_]u32 = [0xE66B70, 0xE9954E, 0xD5AD42, 0x70B572, 0x48B4A0, 0x48A8C3, 0x6195E8, 0x8584E8, 0xAC7CDE, 0xD97BB5, 0xAB8875, 0x969BA7]
+
+    fn to_rgb { color: Hsv } -> u32 {
+        let h = @clamp(color.hue, 0.0, 360.0) / 60.0
+        let mut rgb: u32 = 0
+        for n in [5.0, 3.0, 1.0] {
+            let mut k: f32 = @as(f32, n) + h
+            while k >= 6.0 { k = k - 6.0 }
+            let part = color.bright - color.bright * color.strength * @max(0.0, @min(@min(k, 4.0 - k), 1.0))
+            rgb = rgb << 8 | @as(u32, @round_saturate(u8, part * 255.0))
+        }
+        return rgb
+    }
+
+    fn to_hsv { rgb: u32, before: Hsv } -> Hsv {
+        let r = @as(f32, rgb >> 16 & 255) / 255.0
+        let g = @as(f32, rgb >> 8 & 255) / 255.0
+        let b = @as(f32, rgb & 255) / 255.0
+        let most = @max(r, @max(g, b))
+        let gap = most - @min(r, @min(g, b))
+        let mut hue = before.hue
+        if gap > 0.0 {
+            hue = 60.0 * (if most == r { (g - b) / gap } else if most == g { (b - r) / gap + 2.0 } else { (r - g) / gap + 4.0 })
+            if hue < 0.0 { hue = hue + 360.0 }
+        }
+        return Hsv{ hue, strength = if most == 0.0 { before.strength } else { gap / most }, bright = most }
+    }
+
+    fn read_hex { text: []u8 } -> ?u32 {
+        let mut hex = git::trim{ text }
+        if hex.len > 0 and hex[0] == '#' { hex = hex[1..] }
+        if hex.len != 3 and hex.len != 6 { return null }
+        let mut rgb: u32 = 0
+        for c in hex {
+            let digit = @as(u32, git::read_hex{ c } ifnull { return null })
+            rgb = rgb << 4 | digit
+            if hex.len == 3 { rgb = rgb << 4 | digit }
+        }
+        return rgb
+    }
+
+    fn write_hex(E: error) { put: std::fmt::Put(E), rgb: u32 } -> E! { return @fmt(put, "#{:06X}", rgb) }
+
+    fn needs_dark_mark { rgb: u32 } -> bool {
+        let mut light: f32 = 0.0
+        let weights: [3]f32 = [0.2126, 0.7152, 0.0722]
+        for w at i in weights {
+            let c = @as(f32, rgb >> (16 - 8 * @as(u32, i)) & 255) / 255.0
+            light = light + w * (if c <= 0.04045 { c / 12.92 } else { libm::powf{ x = (c + 0.055) / 1.055, y = 2.4 } })
+        }
+        return light > 0.179
+    }
+}

@@ -27,6 +27,10 @@
 //   commit_pane.ctx, commit_text.ctx    a commit, for commit.ctx and opened.ctx
 //   diff_pane.ctx, diff_other.ctx       a file's diff, for diff.ctx and opened.ctx; diff_acts.ctx its hunks
 //   conflict_pane.ctx over conflict.ctx    a file in conflict, in place of its diff
+//   identity.ctx      who the user is, in the status bar; profiles_dialog.ctx the identity profiles
+//   worktree_dialogs.ctx, module_dialogs.ctx, module_section.ctx    worktrees and submodules
+//   icon_dialog.ctx   a repo's own icon, over color.ctx and repo_icons.ctx
+//   detached.ctx      HEAD on no branch, over the branches        leftovers.ctx  what a crash left
 //   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
 //   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 
@@ -34,7 +38,7 @@ use std::{Fs, fs, heap, list}
 
 namespace zultree3 {
     // What the host is to do after the frame. The path or the URL is in App.wish_text.
-    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, reveal, terminal, web, copy, edit }
+    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, pick_worktree, pick_key, pick_icon, reveal, terminal, web, copy, edit }
 
     struct Wish { kind: WishKind = WishKind::none }
 
@@ -50,6 +54,9 @@ namespace zultree3 {
         losing: Losing = Losing{ .. },
         drop_after: DropAfter = DropAfter{ .. },
         moving: Moving = Moving{ .. },
+        asking_profile: u64 = 0, asking_fresh: bool = false,       // the profile to be deleted, asked about
+        icons: Icons, icon: IconDraft = IconDraft{ .. },
+        sweep: Sweep,
         views: Views,
         keys: [COMMAND_COUNT]ui::Shortcut,
         wish: Wish = Wish{ .. },
@@ -66,7 +73,7 @@ namespace zultree3 {
 
     fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, windows: bool, lang: l10n::Lang } -> App {
         let mut app = App{
-            heap, store, work, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, details = make_details{ heap }, views = make_views{ heap },
+            heap, store, work, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
             keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, dropped = git::make_text{ heap }, windows, lang, ..
         }
         read_shortcuts{ store = app.store, into = app.keys[..] }
@@ -175,13 +182,18 @@ namespace zultree3 {
 
     // Wishes for what is done with the repo's folder, or with its remote's page.
     fn wish_for { mut app: App, kind: WishKind, repo: u64 } {
-        list::clear{ list = &app.wish_text }
         let found = store::find_repo{ store = app.store, repo } ifnull { return }
+        wish_for_path{ &app, kind, repo, path = found.path, url = "" }
+    }
+
+    // The same of a folder that needn't be listed. `url`: its remote's, where it isn't the one of `repo`.
+    fn wish_for_path { mut app: App, kind: WishKind, repo: u64, path: []u8, url: []u8 } {
+        list::clear{ list = &app.wish_text }
         let mut made = true
         if kind == WishKind::web {
-            made = write_page{ &app, repo } iferr { return }
+            made = if url.len > 0 { git::write_web_url{ url, into = &app.wish_text } iferr { return } != null } else { write_page{ &app, repo } iferr { return } }
         } else {
-            _ = git::add_text{ text = &app.wish_text, bytes = found.path } iferr { return }
+            _ = git::add_text{ text = &app.wish_text, bytes = path } iferr { return }
             if app.windows { for &c in list::items{ list = app.wish_text } { if c == '/' { c = '\\' } } }
         }
         if made { app.wish = Wish{ kind } } else { note_no_page{ &app, repo } }
@@ -235,23 +247,27 @@ namespace zultree3 {
 
     // Lists the repository at `path`, or finds it in the list, and makes it active. A new one goes into
     // the group whose heading asked for it, or the first.
-    fn list_folder { mut app: App, path: []u8, under: u64 } {
-        let own = store::copy_text{ heap = app.heap, text = path } iferr { return }
+    fn list_folder { mut app: App, path: []u8, under: u64 } { if let repo = take_folder_in{ &app, path, under } { pick_repo{ &app, repo } } }
+
+    // The same, without making it active: the repo.
+    fn take_folder_in { mut app: App, path: []u8, under: u64 } -> ?u64 {
+        let own = store::copy_text{ heap = app.heap, text = path } iferr { return null }
         defer store::free_text{ heap = app.heap, text = own }
         let id = store::add_repo{ store = &app.store, name = get_folder_name{ path = own }, path = own, group = if under == 0 { app.repos.add_to } else { 0 }, under, windows = app.windows } iferr err{ error } {
             match error {
-                store::listed{ repo } => { pick_repo{ &app, repo } }
+                store::listed{ repo } => { return repo }
                 else => { note_trouble{ &app, error } }
             }
-            return
+            return null
         }
-        let repo = store::find_repo{ store = app.store, repo = id } ifnull { return }
+        let repo = store::find_repo{ store = app.store, repo = id } ifnull { return null }
         list_repo{ &app, repo } iferr err{ error } { note_trouble{ &app, error } }
-        pick_repo{ &app, repo = id }
+        note_change{ &app }
+        return id
     }
 
-    // Takes the repo off the list, with what is under it and what was opened of it. The one after it
-    // becomes active if it was.
+    // Takes the repo off the list, with what is under it and what was opened of it. If it was active the one
+    // after it is then, or the one that it was under.
     fn forget_repo { mut app: App, repo: u64 } {
         let mut next: u64 = 0
         let active = app.store.active
@@ -262,6 +278,7 @@ namespace zultree3 {
                 if i < at or next == 0 or (store::find_repo_at{ store = app.store, repo = next } ifnull 0) < at { next = r.id }
             }
         }
+        if let r = store::find_repo{ store = app.store, repo } { if r.under != 0 { next = r.under } }
         store::remove_repo{ store = &app.store, repo } iferr { return }
         // Whatever the store no longer has, those under it too.
         let mut i: usize = 0
@@ -327,6 +344,7 @@ namespace zultree3 {
     fn show_window { mut ui: ui::Ui, mut fs: Fs, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
         take_keys{ &ui, &app, reach = Reach::window, repo = 0 }
+        follow_icons{ &ui, &fs, &app }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         let welcome = store::count_repos{ store = app.store } == 0
         if root == 0 {
@@ -336,11 +354,15 @@ namespace zultree3 {
         if root == 0 {
             follow_moving{ &app }
             follow_aside{ &app }
+            follow_leftovers{ &app }
             show_status_bar{ &ui, &app }
             show_notices{ &ui, &app }
         }
         ui::end{ &ui, scope = screen }
-        if root == 0 { show_dialog{ &ui, &app } }
+        if root == 0 {
+            show_dialog{ &ui, &fs, &app }
+            drop_draft{ &ui, &app }
+        }
         // A folder let go anywhere is opened.
         if let drop = ui::take_file_drop{ &ui } {
             for i in 0..drop.count {

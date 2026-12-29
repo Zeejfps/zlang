@@ -218,7 +218,7 @@ namespace zultree3 {
                 say_done{ &app, repo = 0, title = tr::done_copy_path{ lang = app.lang }, words = "" }
             }
             rename => { start_rename{ &app, key = make_repo_key{ repo = to } } }
-            remove => { open_remove{ &app, repo = to } }
+            remove => { ask_remove{ &app, repo = to } }
             diff_split | diff_wrap | diff_blanks | diff_whole => { toggle_diff{ &app, command } }
             back => { go{ &app, by = -1 } }
             forward => { go{ &app, by = 1 } }

@@ -1,0 +1,43 @@
+use std::{Mem, Test, heap, list}
+
+namespace zultree3_tests {
+    #test
+    fn a_color_comes_back { mut t: Test } {
+        for rgb in zultree3::FOLDER_COLORS { @expect(&t, zultree3::to_rgb{ color = zultree3::to_hsv{ rgb, before = zultree3::Hsv{ .. } } } == rgb) }
+        for rgb in [0x000000, 0xFFFFFF, 0x808080, 0xFF0000, 0x00FF00, 0x0000FF, 0xFF00FF] { @expect(&t, zultree3::to_rgb{ color = zultree3::to_hsv{ rgb, before = zultree3::Hsv{ hue = 200.0, strength = 0.5, .. } } } == rgb) }
+        // Black keeps the hue and the strength that were picked.
+        let black = zultree3::to_hsv{ rgb = 0, before = zultree3::Hsv{ hue = 200.0, strength = 0.5, bright = 1.0 } }
+        @expect(&t, black.hue == 200.0 and black.strength == 0.5 and black.bright == 0.0)
+    }
+
+    #test
+    fn hex_is_read_as_it_is_typed { mut t: Test } {
+        @expect(&t, zultree3::read_hex{ text = " #6195e8 " } == 0x6195E8 and zultree3::read_hex{ text = "69E" } == 0x6699EE)
+        for text in ["", "#", "#6195E", "teal", "#6195E8F", "#GG0000"] { @expect(&t, zultree3::read_hex{ text } == null) }
+        @expect(&t, zultree3::needs_dark_mark{ rgb = 0xFFFFFF } and not zultree3::needs_dark_mark{ rgb = 0x202020 })
+    }
+
+    fn name_folder { mut heap: heap::Heap, branch: []u8, number: u32 } -> ![]u8 {
+        let mut out = git::make_text{ heap = &heap }
+        try zultree3::name_worktree_folder{ repo = "harbor", branch, number, into = &out }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn a_worktree_is_named_after_its_branch { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        @expect(&t, try name_folder{ heap = &h, branch = "", number = 1 } == "harbor-worktree")
+        @expect(&t, try name_folder{ heap = &h, branch = "feature/tides", number = 1 } == "harbor-feature-tides")
+        @expect(&t, try name_folder{ heap = &h, branch = "/a//b*/", number = 3 } == "harbor-a-b-3")
+        @expect(&t, try name_folder{ heap = &h, branch = "fähre/1.2.", number = 1 } == "harbor-fähre-1.2")
+    }
+
+    #test
+    fn an_icon_file_is_read { mut t: Test } {
+        // One picture of 16 and one of 32, whose places are after the head.
+        let ico: []u8 = "\x00\x00\x01\x00\x02\x00\x10\x10\x00\x00\x01\x00\x20\x00\x02\x00\x00\x00\x26\x00\x00\x00\x20\x20\x00\x00\x01\x00\x20\x00\x03\x00\x00\x00\x28\x00\x00\x00abcde"
+        @expect(&t, (zultree3::find_icon_part{ bytes = ico } ifnull "") == "cde")
+        @expect(&t, (zultree3::find_icon_part{ bytes = ico[..ico.len - 1] } ifnull "") == "ab")
+        @expect(&t, zultree3::find_icon_part{ bytes = "\x89PNG and some more of it" } == null)
+    }
+}

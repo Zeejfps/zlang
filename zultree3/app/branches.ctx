@@ -26,7 +26,10 @@ namespace zultree3 {
         let seen = work::get_refs{ work = app.work, repo }
         let known = see_data(git::Refs){ seen }
         if not is_waiting{ &ui, name = "branches", known = known != null, failed = seen is failed } {
-            if let refs = known { show_refs{ &ui, &app, view, refs, version = get_refs_version{ app, repo } } }
+            if let refs = known {
+                show_detached{ &ui, &app, repo, refs }
+                show_refs{ &ui, &app, view, refs, version = get_refs_version{ app, repo } }
+            }
         }
         ui::end{ &ui, scope = panel }
     }

@@ -1,0 +1,14 @@
+# In the commit box's place, with what goes on commit by commit.
+frames 4
+key digit_4 alt
+frames 6
+expect "operation"
+expect "continue"
+expect "skip"
+expect "abort" enabled
+shot {shot}.png
+click "abort"
+frames 4
+expect "abort/cancel" focused
+key escape
+frames 2

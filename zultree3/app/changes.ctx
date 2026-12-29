@@ -1,5 +1,6 @@
-// The Changes tab: the operation in progress (operation.ctx), the files not staged and those that are,
-// side by side or, in a narrow panel, one over the other, and the commit box (commit_box.ctx).
+// The Changes tab: the files not staged and those that are, side by side or, in a narrow panel, one over
+// the other, and under them the commit box (commit_box.ctx), or in its place the operation in progress
+// (operation.ctx).
 //
 // Keys, while a list has them: Enter stages what is selected, or takes it back, Delete asks to discard
 // it, Space goes to its diff; the rest is the list's (ui's row_selection.ctx) and its tree's
@@ -35,9 +36,9 @@ namespace zultree3 {
             show_note{ &ui, icon = ui::lucide::folder_git_2, title = tr::changes_bare{ lang }, hint = "" }
         } else if follow_changes{ &app, view } {
             let operation = see_operation{ app, view }
-            if let o = operation { show_operation{ &ui, &app, view, ongoing = o, width } }
+            show_module_section{ &ui, &app, repo = view.repo }
             show_sides{ &ui, &app, view, width }
-            if has_commit_box{ operation } { show_commit_box{ &ui, &app, view, operation, width, height } }
+            if has_commit_box{ operation } { show_commit_box{ &ui, &app, view, operation, width, height } } else if let o = operation { show_operation_panel{ &ui, &app, view, ongoing = o, width, height } }
         } else {
             show_no_status{ &ui, &app, repo = view.repo }
         }

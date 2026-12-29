@@ -1,0 +1,245 @@
+// What is done to worktrees and submodules, the identity profiles, a repo's icon, HEAD on no branch and
+// what a crash left, looked at afterwards with git: each test makes a small repository in a folder of its
+// own, and runs the app on it by a script (nested_*.txt).
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, thread}
+
+namespace tour_tests {
+    // The repository `it` with three submodules, `libs/a` at its commit, `libs/b` at the one before and
+    // `libs/c` not here; an ignored folder `out`, and all logs.
+    fn make_nest { mut t: Test, mut proc: Proc, mut fs: Fs, mut clock: Clock, heap: *mut heap::Heap, name: []u8 } -> !?Bench {
+        let mut b = try make_bench{ &t, &proc, &fs, &clock, heap, name } ifnull { return null }
+        try git_at{ &proc, &fs, &b, at = ".", args = ["init", "-q", "lib"] }
+        for n in ["1", "2"] {
+            try demo::write{ &fs, d = b.d, path = "lib/l.txt", bytes = n }
+            try git_at{ &proc, &fs, &b, at = "lib", args = ["add", "l.txt"] }
+            try git_at{ &proc, &fs, &b, at = "lib", args = ["commit", "-q", "-m", "Lib"] }
+        }
+        try git_at{ &proc, &fs, &b, at = ".", args = ["clone", "-q", "--bare", "lib", "lib.git"] }
+        try put{ &fs, b, name = "a.txt", bytes = "1\n" }
+        try put{ &fs, b, name = ".gitignore", bytes = "out/\n*.log\n" }
+        for path in ["libs/a", "libs/b", "libs/c"] { try do_git{ &proc, &fs, &b, args = ["submodule", "--quiet", "add", try store::join_texts{ heap, texts = [b.d.root, "/lib.git"] }, path] } }
+        try commit_all{ &proc, &fs, &b, message = "First" }
+        try do_git{ &proc, &fs, &b, args = ["submodule", "--quiet", "deinit", "libs/c"] }
+        try git_at{ &proc, &fs, &b, at = "repos/it/libs/b", args = ["checkout", "-q", "HEAD~1"] }
+        return b
+    }
+
+    fn is_at { mut fs: Fs, b: Bench, path: []u8 } -> !bool { return fs::get_kind{ &fs, path = try store::join_texts{ heap = b.d.heap, texts = [b.d.root, "/", path] } } is ok }
+
+    fn read_store { mut fs: Fs, b: Bench, name: []u8 } -> ![]u8 { return try fs::read_all{ &fs, heap = b.d.heap, realloc = heap::alloc, path = try store::join_texts{ heap = b.d.heap, texts = [b.d.root, "/data-", name, "/store.json"] } } }
+
+    #test
+    fn adds_and_removes_worktrees { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_nest{ &t, &proc, &fs, &clock, heap = &h, name = "trees" } ifnull { return }
+        // One that is locked, has files of its own, and ones git ignores; and one whose folder is gone.
+        try do_git{ &proc, &fs, &b, args = ["worktree", "add", "-q", "-b", "old", "../old"] }
+        try demo::make_folder{ &fs, d = b.d, path = "/repos/old/out" }
+        for name in ["repos/old/out/a.o", "repos/old/build.log", "repos/old/mine.txt"] { try demo::write{ &fs, d = b.d, path = name, bytes = "x\n" } }
+        try do_git{ &proc, &fs, &b, args = ["worktree", "lock", "--reason", "on a stick", "../old"] }
+        try do_git{ &proc, &fs, &b, args = ["worktree", "add", "-q", "-b", "gone", "../gone"] }
+        demo::remove_tree{ &fs, d = b.d, dir = try store::join_texts{ heap = &h, texts = [b.d.root, "/repos/gone"] } }
+        try drive{ &t, &proc, &fs, &b, script = "nested_trees.txt", name = "nested-trees", data = "" }
+        @expect(&t, try is_at{ &fs, b, path = "repos/it-feature-tides/libs/a/l.txt" })
+        @expect(&t, try ask{ &proc, &fs, &b, args = ["-C", "../it-feature-tides", "symbolic-ref", "--short", "HEAD"] } == "feature/tides")
+        @expect(&t, not try is_at{ &fs, b, path = "repos/old" })
+        // The branch stays, and all that is left of worktrees is the new one.
+        @expect(&t, try ask{ &proc, &fs, &b, args = ["branch", "--format=%(refname:short)"] } == "feature/tides\ngone\nmain\nold")
+        let listed = try ask{ &proc, &fs, &b, args = ["worktree", "list", "--porcelain"] }
+        @expect(&t, git::find_text{ text = listed, part = "/repos/old" } == null and git::find_text{ text = listed, part = "/repos/gone" } == null and git::find_text{ text = listed, part = "locked" } == null)
+        clear_bench{ &fs, b }
+    }
+
+    #test
+    fn adds_updates_and_removes_submodules { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_nest{ &t, &proc, &fs, &clock, heap = &h, name = "modules" } ifnull { return }
+        try put{ &fs, b, name = "libs/a/mine.txt", bytes = "mine\n" }
+        try drive{ &t, &proc, &fs, &b, script = "nested_modules.txt", name = "nested-modules", data = "" }
+        // c is here now and b where it was recorded; a is gone, its removal staged, and d is new.
+        let status = try ask{ &proc, &fs, &b, args = ["submodule", "status"] }
+        @expect(&t, git::find_text{ text = status, part = "libs/a" } == null and git::find_text{ text = status, part = "+" } == null and git::find_text{ text = status, part = "-" } == null)
+        @expect(&t, not try is_there{ &fs, b, name = "libs/a/l.txt" } and try is_there{ &fs, b, name = "libs/c/l.txt" } and try is_there{ &fs, b, name = "libs/d/l.txt" })
+        @expect(&t, try ask{ &proc, &fs, &b, args = ["status", "--porcelain"] } == "M  .gitmodules\nR  libs/a -> libs/d")
+        clear_bench{ &fs, b }
+    }
+
+    #test
+    fn commits_as_the_profile { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_bench{ &t, &proc, &fs, &clock, heap = &h, name = "profiles" } ifnull { return }
+        try put{ &fs, b, name = "a.txt", bytes = "1\n" }
+        try commit_all{ &proc, &fs, &b, message = "First" }
+        try git_at{ &proc, &fs, &b, at = ".", args = ["clone", "-q", "--bare", REPO, "remotes/it.git"] }
+        try do_git{ &proc, &fs, &b, args = ["remote", "add", "origin", "https://git.example/harbor-co/it.git"] }
+        for name in ["b.txt", "c.txt", "d.txt"] { try put{ &fs, b, name, bytes = "1\n" } }
+        try drive{ &t, &proc, &fs, &b, script = "nested_profiles.txt", name = "nested-profiles", data = "" }
+        // As the one the remote's address matches, as the one pinned, and as the first again, now written.
+        @expect(&t, try ask{ &proc, &fs, &b, args = ["log", "--format=%an <%ae> %s"] } == "Ann at Work <ann@work.example> Third\nAnn at Home <ann@home.example> Second\nAnn at Work <ann@work.example> First of mine\nAnn Example <ann@example.com> First")
+        @expect(&t, try ask{ &proc, &fs, &b, args = ["config", "--local", "user.email"] } == "ann@work.example")
+        // The clone is pinned to the one it was done as.
+        let kept = try read_store{ &fs, b, name = "nested-profiles" }
+        @expect(&t, git::find_text{ text = kept, part = "/repos/copy\",\"group\":1,\"under\":0,\"profile\":0" } == null and git::find_text{ text = kept, part = "/repos/copy" } != null)
+        @expect(&t, git::find_text{ text = kept, part = "New Profile" } == null)
+        clear_bench{ &fs, b }
+    }
+
+    #test
+    fn keeps_a_repos_icon { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_bench{ &t, &proc, &fs, &clock, heap = &h, name = "icons" } ifnull { return }
+        try put_picture{ &fs, b, name = "wide.png", size = 200, r = 40, g = 160, blue = 90 }
+        try put{ &fs, b, name = "none.png", bytes = "no picture" }
+        try commit_all{ &proc, &fs, &b, message = "First" }
+        try drive{ &t, &proc, &fs, &b, script = "nested_icon.txt", name = "nested-icon", data = "" }
+        let kept = try read_store{ &fs, b, name = "nested-icon" }
+        @expect(&t, git::find_text{ text = kept, part = "\"icon color\",\"value\":\"#48B4A0\"" } != null)
+        // The picture is the app's own, whatever becomes of the file, and no larger than it need be.
+        let at = git::find_text{ text = kept, part = "\"icon image\",\"value\":\"" } ifnull {
+            @expect(&t, false)
+            return
+        }
+        let name = kept[at + 22..at + 42]
+        let own: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try store::join_texts{ heap = &h, texts = [b.d.root, "/data-nested-icon/icons/", name] } }
+        @require(&t, own.len > 24)
+        @expect(&t, own[16..24] == "\x00\x00\x00\x80\x00\x00\x00\x80")
+        clear_bench{ &fs, b }
+    }
+
+    #test
+    fn leaves_no_commit_on_no_branch { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_nest{ &t, &proc, &fs, &clock, heap = &h, name = "loose" } ifnull { return }
+        // `it` at a commit of its own, `libs/a` at the tip of its branch.
+        try do_git{ &proc, &fs, &b, args = ["checkout", "-q", "--detach"] }
+        try do_git{ &proc, &fs, &b, args = ["commit", "-q", "--allow-empty", "-m", "Lonely"] }
+        try git_at{ &proc, &fs, &b, at = "repos/it/libs/a", args = ["checkout", "-q", "--detach"] }
+        try drive{ &t, &proc, &fs, &b, script = "nested_loose.txt", name = "nested-loose", data = "" }
+        @expect(&t, try ask{ &proc, &fs, &b, args = ["log", "-1", "--format=%s", "kept"] } == "Lonely")
+        @expect(&t, try ask{ &proc, &fs, &b, args = ["symbolic-ref", "--short", "HEAD"] } == "kept")
+        @expect(&t, try ask{ &proc, &fs, &b, args = ["-C", "libs/a", "symbolic-ref", "--short", "HEAD"] } == "main")
+        clear_bench{ &fs, b }
+    }
+
+    #test
+    fn clears_away_what_a_crash_left { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_bench{ &t, &proc, &fs, &clock, heap = &h, name = "crash" } ifnull { return }
+        try put{ &fs, b, name = "a.txt", bytes = "1\n" }
+        try commit_all{ &proc, &fs, &b, message = "First" }
+        // As a clone makes its own folder, whose program has ended; and one that only looks like it.
+        let token: []u8 = "zultree3-1a2b-3c4d"
+        let mut own = git::make_text{ heap = &h }
+        try git::push_own_path{ into = &own, parent = try store::join_texts{ heap = &h, texts = [b.d.root, "/repos"] }, token }
+        try fs::make_dir{ &fs, path = list::items{ list = own } }
+        _ = try fs::write_all{ &fs, path = try store::join_texts{ heap = &h, texts = [list::items{ list = own }, "/owner"] }, bytes = token }
+        try demo::make_folder{ &fs, d = b.d, path = "/repos/.z3-mine" }
+        try demo::write{ &fs, d = b.d, path = "repos/.z3-mine/a.txt", bytes = "mine\n" }
+        // A note of changes put aside that names nothing.
+        try put{ &fs, b, name = ".git/MERGE_AUTOSTASH", bytes = "1111111111111111111111111111111111111111\n" }
+        try drive{ &t, &proc, &fs, &b, script = "nested_crash.txt", name = "nested-crash", data = "" }
+        @expect(&t, not (fs::get_kind{ &fs, path = list::items{ list = own } } is ok))
+        @expect(&t, try is_at{ &fs, b, path = "repos/.z3-mine/a.txt" })
+        @expect(&t, not try is_there{ &fs, b, name = ".git/MERGE_AUTOSTASH" })
+        clear_bench{ &fs, b }
+    }
+
+    // A worktree that is stopped while git writes its files, once the user has saved something there.
+    #test
+    fn says_why_a_folder_stays { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_bench{ &t, &proc, &fs, &clock, heap = &h, name = "stays" } ifnull { return }
+        let root = b.d.root
+        try demo::write{ &fs, d = b.d, path = "slow.sh", bytes = try store::join_texts{ heap = &h, texts = ["cat\nif [ -e '", root, "/go' ]; then echo > '", root, "/began'; sleep 20; fi\n"] } }
+        try demo::write{ &fs, d = b.d, path = "git.config", bytes = try store::join_texts{ heap = &h, texts = [demo::GIT_CONFIG, "[filter \"slow\"]\n\tclean = cat\n\tsmudge = sh ", root, "/slow.sh\n"] } }
+        try put{ &fs, b, name = ".gitattributes", bytes = "s filter=slow\n" }
+        try put{ &fs, b, name = "s", bytes = "slow\n" }
+        try commit_all{ &proc, &fs, &b, message = "First" }
+        try demo::write{ &fs, d = b.d, path = "go", bytes = "" }
+        let hold = try store::join_texts{ heap = &h, texts = [root, "/hold.png"] }
+        let run = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = "nested-stays", script = "nested_stays.txt", data = "", repo = REPO, more = ["--unsettled", "--hold", hold], .. } }
+        wait_for_hold{ &fs, &threads, hold }
+        for _ in 0..1500 {
+            if try is_at{ &fs, b, path = "began" } { break }
+            thread::sleep{ &threads, nanoseconds = 10000000 }
+        }
+        try demo::write{ &fs, d = b.d, path = "repos/it-worktree/mine.txt", bytes = "mine\n" }
+        try fs::remove{ &fs, path = hold }
+        // Stopped by then, which takes git a moment.
+        wait_for_hold{ &fs, &threads, hold }
+        thread::sleep{ &threads, nanoseconds = 3000000000 }
+        try fs::remove{ &fs, path = hold }
+        try finish{ &t, &proc, &fs, d = &b.d, run }
+        @expect(&t, try is_at{ &fs, b, path = "repos/it-worktree/mine.txt" })
+        clear_bench{ &fs, b }
+    }
+
+    // Every dialog of these, dark and light, at both scales.
+    #test
+    fn nested_dialogs_have_their_look { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_nest{ &t, &proc, &fs, &clock, heap = &h, name = "nested-looks" } ifnull { return }
+        try do_git{ &proc, &fs, &b, args = ["worktree", "add", "-q", "-b", "old", "../old"] }
+        try demo::write{ &fs, d = b.d, path = "repos/old/build.log", bytes = "x\n" }
+        let mut runs = list::new(Running){ realloc = heap::alloc, heap = &h }
+        let dark: [4][]u8 = ["--theme", "dark", "--size", "1100x700"]
+        let light: [6][]u8 = ["--theme", "light", "--scale", "1.5", "--size", "1100x700"]
+        for large in [false, true] { try list::push{ list = &runs, item = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = if large { "nested-light-1.5x" } else { "nested-dark" }, script = "nested_looks.txt", data = "", repo = REPO, more = if large { light[..] } else { dark[..] } } } } }
+        for r in list::items{ list = runs } { try finish{ &t, &proc, &fs, d = &b.d, run = r } }
+        clear_bench{ &fs, b }
+    }
+
+    const OPERATIONS: [_][]u8 = ["rebase", "pick", "revert", "am", "bisect", "merge", "unmerged"]
+
+    fn make_operation { mut proc: Proc, mut fs: Fs, mut b: Bench, name: []u8 } -> ! {
+        let at = try store::join_texts{ heap = b.d.heap, texts = ["repos/", name] }
+        try git_at{ &proc, &fs, &b, at = "repos", args = ["clone", "-q", "it", name] }
+        try git_at{ &proc, &fs, &b, at, args = ["branch", "-q", "side", "origin/side"] }
+        if name == "rebase" {
+            try git_at{ &proc, &fs, &b, at, args = ["checkout", "-q", "side"] }
+            _ = try ask{ &proc, &fs, &b, args = ["-C", try store::join_texts{ heap = b.d.heap, texts = ["../", name] }, "rebase", "main"] }
+            return
+        }
+        let to = try store::join_texts{ heap = b.d.heap, texts = ["../", name] }
+        if name == "pick" { _ = try ask{ &proc, &fs, &b, args = ["-C", to, "cherry-pick", "side~1"] } }
+        if name == "revert" {
+            try git_at{ &proc, &fs, &b, at, args = ["commit", "-q", "--allow-empty", "-m", "More"] }
+            _ = try ask{ &proc, &fs, &b, args = ["-C", to, "revert", "--no-commit", "HEAD~1"] }
+            try demo::write{ &fs, d = b.d, path = try store::join_texts{ heap = b.d.heap, texts = [at, "/.git/REVERT_HEAD"] }, bytes = try ask{ &proc, &fs, &b, args = ["-C", to, "rev-parse", "HEAD~1"] } }
+        }
+        if name == "am" {
+            try git_at{ &proc, &fs, &b, at, args = ["format-patch", "-q", "-2", "side", "-o", "../patches"] }
+            _ = try ask{ &proc, &fs, &b, args = ["-C", to, "am", "../patches/0001-Side.patch", "../patches/0002-Side-again.patch"] }
+        }
+        if name == "bisect" { try git_at{ &proc, &fs, &b, at, args = ["bisect", "start", "HEAD", "HEAD~1"] } }
+        if name == "merge" { _ = try ask{ &proc, &fs, &b, args = ["-C", to, "merge", "side"] } }
+        if name == "unmerged" {
+            try demo::write{ &fs, d = b.d, path = try store::join_texts{ heap = b.d.heap, texts = [at, "/a.txt"] }, bytes = "stashed\n" }
+            try git_at{ &proc, &fs, &b, at, args = ["stash", "-q"] }
+            try demo::write{ &fs, d = b.d, path = try store::join_texts{ heap = b.d.heap, texts = [at, "/a.txt"] }, bytes = "other\n" }
+            try git_at{ &proc, &fs, &b, at, args = ["commit", "-q", "-a", "-m", "Other"] }
+            _ = try ask{ &proc, &fs, &b, args = ["-C", to, "stash", "apply"] }
+        }
+    }
+
+    // Each at the bottom of Changes, wide and narrow.
+    #test
+    fn shows_every_operation { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut b = try make_bench{ &t, &proc, &fs, &clock, heap = &h, name = "operations" } ifnull { return }
+        try make_two_sides{ &proc, &fs, &b, count = 2 }
+        for name in OPERATIONS { try make_operation{ &proc, &fs, &b, name } }
+        let wide: [4][]u8 = ["--theme", "dark", "--size", "1500x620"]
+        let narrow: [6][]u8 = ["--theme", "light", "--scale", "1.5", "--size", "760x620"]
+        let mut runs = list::new(Running){ realloc = heap::alloc, heap = &h }
+        for name in OPERATIONS { for small in [false, true] {
+            let whole = try store::join_texts{ heap = &h, texts = ["operation-", name, if small { "-narrow" } else { "" }] }
+            let repo = try store::join_texts{ heap = &h, texts = ["repos/", name] }
+            let steps = name != "merge" and name != "unmerged" and name != "bisect"
+            try list::push{ list = &runs, item = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = whole, script = if steps { "operation_steps.txt" } else if name == "bisect" { "operation_bisect.txt" } else { "operation_commit.txt" }, data = "", repo, more = if small { narrow[..] } else { wide[..] } } } }
+        } }
+        for r in list::items{ list = runs } { try finish{ &t, &proc, &fs, d = &b.d, run = r } }
+        clear_bench{ &fs, b }
+    }
+}
