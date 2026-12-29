@@ -13,6 +13,8 @@ namespace zultree3 {
     const NAME_MOST: usize = 256
     const REPO_MENU: []u8 = "repo menu"
     const NO_ROW: u64 = 6
+    // A repo's row begins so much further in than its group's heading.
+    const REPO_INDENT: f32 = 10.0
 
     // A name being changed in its row; `key` 0 for none. `fresh`: its field is to take the keys.
     struct Rename { key: u64 = 0, text: [NAME_MOST]u8 = [0; NAME_MOST], len: usize = 0, fresh: bool = false, held: bool = false }
@@ -90,7 +92,7 @@ namespace zultree3 {
 
     // The ways to add a repo, into `group`, 0 for none.
     fn add_adding_items { mut ui: ui::Ui, mut app: App, group: u64 } {
-        for command in [Command::add_repo, Command::new_repo] {
+        for command in [Command::add_repo, Command::clone_repo, Command::new_repo] {
             let info = find_info{ command }
             let label = get_words{ &ui, command }
             if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = info.name, icon = info.icon, .. } } {
@@ -164,9 +166,9 @@ namespace zultree3 {
                 while up > 0 {
                     up = up - 1
                     let above = rows[up]
-                    if above is group | loose or (depth > 0 and get_place{ row = above }.depth < depth) { break }
+                    if above is group or (depth > 0 and get_place{ row = above }.depth < depth) { break }
                 }
-                if not (row is group | loose) and not (up == 0 and depth == 0 and rows[0] is repo) { move_cursor{ &app, to = up } }
+                move_cursor{ &app, to = up }
             }
         }
         if ui::take_key{ &ui, key = ui::Key::space, mods = 0 } { ask.opened = row }
@@ -203,7 +205,6 @@ namespace zultree3 {
             group => { toggle_fold{ &app, row } }
             repo{ id } => { pick_repo{ &app, repo = id } }
             inside{ inside } => { if inside.usable { list_folder{ &app, path = inside.path, under = inside.under } } }
-            loose => {}
         }
         note_change{ &app }
     }
@@ -224,7 +225,7 @@ namespace zultree3 {
         match row {
             group{ id, name, folded } => {
                 on_arrow = true
-                _ = add_arrow{ &ui, fold = if folded { Fold::folded } else { Fold::open }, name = "fold", slot = 14.0 }
+                _ = add_arrow{ &ui, fold = if folded { Fold::folded } else { Fold::open }, name = "fold", slot = 18.0 }
                 if renaming { show_rename{ &ui, &app, list } } else {
                     add_heading{ &ui, text = name, selected = el.selected }
                     // Over the row, or the button in it.
@@ -242,13 +243,10 @@ namespace zultree3 {
                     }
                 }
             }
-            loose => {
-                add_room{ &ui, pixels = ui::to_pixels{ ui, length = 14.0 } }
-                add_heading{ &ui, text = tr::repos_loose{ lang = ui.lang }, selected = el.selected }
-            }
             repo{ id, fold, place } => {
                 add_guides{ &ui, place }
                 // Under another, only one that unfolds has room for the arrow, as the lines lead to it.
+                if place.depth == 0 { add_room{ &ui, pixels = ui::to_pixels{ ui, length = REPO_INDENT - ui.theme.gap } } }
                 if place.depth == 0 or fold != Fold::none { on_arrow = add_arrow{ &ui, fold, name = "fold", slot = 14.0 } }
                 show_repo_row{ &ui, &app, list, repo = id, place, renaming }
             }
@@ -258,7 +256,7 @@ namespace zultree3 {
             }
         }
         if row is repo{ id } { if id == app.store.active { mark_active{ &ui, height = list.row } } }
-        if let l = landing { if l.at == index { mark_landing{ &ui, id = el.id, l, height = list.row, indent = if row is group | loose or l.into { 0.0 } else { 8.0 } } } }
+        if let l = landing { if l.at == index { mark_landing{ &ui, id = el.id, l, height = list.row, indent = if row is group or l.into { 0.0 } else { 8.0 } } } }
         // Its tooltip, but while a menu or a drag is on.
         if not renaming and not ui::is_dragging{ &ui } { add_row_tip{ &ui, app, row, anchor = el.id } }
         ui::end{ &ui, scope = el.scope }
@@ -301,7 +299,7 @@ namespace zultree3 {
 
     fn add_guides { mut ui: ui::Ui, place: Place } {
         if place.depth == 0 { return }
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. } }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, padding = ui::Insets{ left = 22.0 + REPO_INDENT, .. }, .. } }
         ui::add_tree_guides{ &ui, depth = place.depth, continues = place.continues, last = place.last, guides = ui::TreeGuides{ step = 16.0, at = 6.0, tick = true, .. } }
         ui::end{ &ui, scope = row }
     }
@@ -331,7 +329,7 @@ namespace zultree3 {
     // then it isn't known whether anything changed.
     fn find_mark { app: App, facts: Facts } -> RepoMark {
         if facts.place is failed { return RepoMark::failed }
-        for n in list::items{ list = app.notices.all } { if n.failed and n.repo == facts.repo.id { return RepoMark::failed } }
+        for n in list::items{ list = app.notices.all } { if n.tone == Tone::failed and n.repo == facts.repo.id { return RepoMark::failed } }
         let working = if let r = facts.running { not r.background } else { false }
         if working or facts.waiting > 0 or facts.place is unknown or (facts.place is there and not facts.known) { return RepoMark::busy }
         return if facts.changed { RepoMark::changed } else { RepoMark::none }
@@ -530,7 +528,7 @@ namespace zultree3 {
         start_rename_as{ &app, key = make_group_key{ group }, name }
     }
 
-    // Its repos stay, in none.
+    // Its repos go to the group after it.
     fn remove_group { mut app: App, group: u64 } {
         store::remove_group{ store = &app.store, group } iferr {}
         note_change{ &app }
@@ -543,23 +541,22 @@ namespace zultree3 {
         let menu = ui::begin_context_menu{ &ui, id = REPO_MENU, target, opts = ui::Opts{ .. } }
         if menu.open {
             let rows = list::items{ list = app.repos.rows }
-            let row = if let at = find_row{ rows, key = app.repos.menu } { rows[at] } else { Row::loose }
-            match row {
+            let found: ?Row = if let at = find_row{ rows, key = app.repos.menu } { rows[at] } else { null }
+            if let row = found { match row {
                 repo{ id, place } => { add_repo_items{ &ui, &app, repo = id, own = place.depth == 0 } }
                 inside{ inside } => { if ui::add_menu_item{ &ui, label = if inside.submodule { tr::repo_switch_submodule{ lang } } else { tr::repo_switch_worktree{ lang } }, opts = ui::Opts{ id = "switch", icon = if inside.submodule { ui::lucide::package } else { ui::lucide::git_branch }, enabled = inside.usable, .. } } { open_row{ &app, row } } }
                 group{ id, name } => {
                     add_adding_menu{ &ui, &app, group = id }
                     if ui::add_menu_item{ &ui, label = tr::group_rename{ lang }, opts = ui::Opts{ id = "group rename", icon = ui::lucide::pencil_line, shortcut = get_keys{ app, command = Command::rename }, .. } } { start_rename_as{ &app, key = make_group_key{ group = id }, name } }
-                    if ui::add_menu_item{ &ui, label = tr::group_remove{ lang }, opts = ui::Opts{ id = "group remove", icon = ui::lucide::trash_2, shortcut = get_keys{ app, command = Command::remove }, .. } } { open_remove_group{ &app, group = id } }
+                    if store::count_groups{ store = app.store } > 1 { if ui::add_menu_item{ &ui, label = tr::group_remove{ lang }, opts = ui::Opts{ id = "group remove", icon = ui::lucide::trash_2, shortcut = get_keys{ app, command = Command::remove }, .. } } { open_remove_group{ &app, group = id } } }
                     add_command_item{ &ui, &app, command = Command::new_group, repo = 0 }
                     add_folding_items{ &ui, &app }
                 }
-                loose => {
-                    add_adding_menu{ &ui, &app, group = 0 }
-                    ui::add_menu_separator{ &ui }
-                    add_command_item{ &ui, &app, command = Command::new_group, repo = 0 }
-                    add_folding_items{ &ui, &app }
-                }
+            } } else {
+                add_adding_menu{ &ui, &app, group = 0 }
+                ui::add_menu_separator{ &ui }
+                add_command_item{ &ui, &app, command = Command::new_group, repo = 0 }
+                add_folding_items{ &ui, &app }
             }
         } else if target == ui::NO_ID and app.repos.menu != 0 and not is_menu_up{ ui, key = app.repos.menu } {
             app.repos.menu = 0

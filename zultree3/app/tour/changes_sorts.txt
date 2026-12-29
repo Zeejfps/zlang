@@ -64,7 +64,7 @@ drop 100 400 "{root}/repos/it"
 frames 6
 expect "amend" disabled
 value "staged/title" 0
-click "repos/#0"
+click "repos/#1"
 frames 6
 expect "amend" checked
 value "staged/title" 8

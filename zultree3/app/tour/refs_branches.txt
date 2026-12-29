@@ -1,0 +1,154 @@
+# 0 [Local] 1 both 2 feature/ 3 one 4 gone 5 lone 6 main 7 stale 8 [Remote] 9 origin 10 far 11 feature/ 12 one 13 main.
+frames 5
+text "refs/#5/name" lone
+text "refs/#10/name" far
+# A new branch, whose name is looked at as it is typed.
+click "repo.new-branch"
+frames 3
+expect "create branch/branch name" focused
+expect "create branch/go" disabled
+type "my branch"
+frames 2
+text "create branch/status" "A name can't have a space in it."
+shot {shot}-bad-name.png
+key a ctrl
+type "lone"
+frames 2
+text "create branch/status" "There is a branch of that name already."
+key a ctrl
+type "fresh/one"
+frames 2
+expect "create branch/go" enabled
+shot {shot}-create.png
+# A start that is a branch and a tag is refused.
+click "create branch/branch start"
+frames 1
+key a ctrl
+type "both"
+frames 2
+text "create branch/status" "A branch and a tag are both called that. Write refs/heads/ or refs/tags/ before it."
+key a ctrl
+type "no-such-commit"
+frames 2
+key enter
+frames 4
+expect "create branch/details"
+shot {shot}-create-failed.png
+key a ctrl
+type "main"
+frames 1
+key enter
+frames 4
+text "branch on" "fresh/one"
+# 3 [fresh/] ... so every row after it is two further: 2 feature/ 3 one 4 fresh/ 5 one 6 gone 7 lone 8 main 9 stale.
+text "refs/#5/name" one
+click "refs/#5"
+frames 3
+key menu
+frames 3
+expect "ref menu/delete" disabled
+expect "ref menu/checkout" disabled
+shot {shot}-menu.png
+click "ref menu/rename"
+frames 3
+expect "rename branch/new name" focused
+expect "rename branch/go" disabled
+type "main"
+frames 2
+text "rename branch/status" "There is a branch of that name already."
+shot {shot}-rename.png
+key a ctrl
+type "fresh/two"
+frames 1
+key enter
+frames 4
+text "branch on" "fresh/two"
+# Forward, without a checkout.
+click "refs/#9"
+frames 3
+key menu
+frames 3
+shot {shot}-menu-forward.png
+click "ref menu/forward"
+frames 4
+# With commits that nothing else has: it stays, until that is ticked.
+click "refs/#7"
+frames 3
+key menu
+frames 2
+click "ref menu/delete"
+frames 3
+# Enter is Cancel's.
+expect "delete branch/cancel" focused
+click "delete branch/go"
+frames 4
+expect "delete branch/details"
+shot {shot}-delete-failed.png
+click "delete branch/force"
+frames 1
+click "delete branch/go"
+frames 4
+# 7 is main now. One with its remote's.
+click "refs/#3"
+frames 3
+key menu
+frames 2
+click "ref menu/delete"
+frames 3
+click "delete branch/force"
+click "delete branch/also remote"
+frames 2
+shot {shot}-delete.png
+click "delete branch/go"
+frames 4
+# 0 [Local] 1 both 2 fresh/ 3 two 4 gone 5 main 6 stale 7 [Remote] 8 origin 9 far 10 main.
+text "refs/#4/name" gone
+text "refs/#9/name" far
+# The folder's own menu, and cleaning up.
+click "refs/#0"
+click "refs/#0"
+frames 3
+key menu
+frames 3
+shot {shot}-menu-local.png
+click "ref menu/clean"
+frames 3
+expect "clean/clean branches/#0/ticked" checked
+click "clean/clean never"
+frames 2
+shot {shot}-clean.png
+# 0 both 1 gone
+text "clean/clean branches/#0/ticked" both
+click "clean/go"
+frames 4
+# 0 [Local] 1 fresh/ 2 two 3 main 4 stale 5 [Remote] 6 origin 7 far 8 main
+text "refs/#7/name" far
+# A remote's, by a double click.
+click "refs/#7"
+key enter
+frames 3
+expect "checkout remote/local name" focused
+shot {shot}-checkout.png
+key enter
+frames 4
+text "branch on" far
+# 0 [Local] 1 far 2 fresh/ 3 two 4 main 5 stale 6 [Remote] 7 origin 8 far 9 main
+click "refs/#6"
+click "refs/#6"
+frames 2
+key menu
+frames 3
+shot {shot}-menu-remotes.png
+key escape
+frames 2
+click "refs/#8"
+frames 2
+key menu
+frames 2
+click "ref menu/delete"
+frames 3
+shot {shot}-delete-remote.png
+key enter
+frames 3
+text "refs/#8/name" far
+shot {shot}-end.png

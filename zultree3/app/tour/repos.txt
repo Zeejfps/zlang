@@ -1,4 +1,4 @@
-# The Repos tab: rows are 0 [Work] 1 harbor 2 lantern 3 orchard 4 quarry 5 [Maps] 6 atlas 7 [-] 8 blank 9 gone.
+# The Repos tab: rows are 0 [Work] 1 harbor 2 lantern 3 orchard 4 quarry 5 [Maps] 6 atlas 7 [Ungrouped] 8 blank 9 gone.
 frames 4
 text "status repo" harbor
 text "status branch" main

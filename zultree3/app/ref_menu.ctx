@@ -1,0 +1,195 @@
+// What is done to a row of Branches: by a double click or Enter, and by its menu, which has GitBench's items
+// in its order.
+
+use std::list
+
+namespace zultree3 {
+    // Whether HEAD is on its way to another branch: until it is there none other is gone to.
+    fn is_moving { app: App, repo: u64 } -> bool {
+        let facts = get_facts{ app, repo } ifnull { return false }
+        return get_moving_head{ facts } != null
+    }
+
+    fn get_branch { refs: *git::Refs, row: RefRow } -> git::Branch { return list::items{ list = refs.branches }[row.index] }
+
+    fn is_elsewhere { branch: git::Branch } -> bool { return branch.worktree != null and not branch.current }
+
+    // A branch is checked out, where another worktree has it that one is gone to; a remote's is too, by a
+    // local one of its name; a stash is applied, and may then be dropped.
+    fn use_ref { mut app: App, repo: u64, refs: *git::Refs, row: RefRow } {
+        match row.kind {
+            branch => {
+                let b = get_branch{ refs, row }
+                if b.current { return }
+                if is_elsewhere{ branch = b } {
+                    go_to_worktree{ &app, repo, refs, branch = b }
+                    return
+                }
+                if not is_moving{ app, repo } { act{ &app, repo, action = work::Action::checkout_branch{ name = git::view{ text = refs.text, span = b.name } } } }
+            }
+            remote_branch => { if not is_moving{ app, repo } { checkout_remote_branch{ &app, repo, remote = get_remote_name{ refs, row }, branch = get_ref_name{ refs = refs.*, row } } } }
+            stash => { start_apply{ &app, repo, oid = list::items{ list = refs.stashes }[row.index].oid, drops = true } }
+            section | remote | folder => {}
+        }
+    }
+
+    fn go_to_worktree { mut app: App, repo: u64, refs: *git::Refs, branch: git::Branch } {
+        let place = branch.worktree ifnull { return }
+        let own = store::find_repo{ store = app.store, repo } ifnull { return }
+        list_folder{ &app, path = git::view{ text = refs.text, span = place }, under = if own.under == 0 { own.id } else { own.under } }
+    }
+
+    fn get_remote_name { refs: *git::Refs, row: RefRow } -> []u8 from refs {
+        let at = if row.kind == RefKind::remote { row.index } else { list::items{ list = refs.remote_branches }[row.index].remote }
+        return git::view{ text = refs.text, span = list::items{ list = refs.remotes }[at].name }
+    }
+
+    fn show_ref_menu { mut ui: ui::Ui, mut app: App, view: *mut View, refs: *git::Refs, target: ui::Id } {
+        let rows = list::items{ list = view.refs.rows }
+        let found: ?RefRow = if let at = find_ref_row{ rows, key = view.cursor } { rows[at] } else { null }
+        let row = found ifnull {
+            if ui::is_popup_open{ ui, id = REF_MENU } { ui::close_popup{ &ui } }
+            return
+        }
+        let menu = ui::begin_context_menu{ &ui, id = REF_MENU, target, opts = ui::Opts{ .. } }
+        if menu.open {
+            match row.kind {
+                branch => { add_branch_items{ &ui, &app, repo = view.repo, refs, row } }
+                remote_branch => { add_remote_branch_items{ &ui, &app, repo = view.repo, refs, row } }
+                stash => { add_stash_items{ &ui, &app, repo = view.repo, refs, row } }
+                section | remote | folder => { add_heading_items{ &ui, &app, view, refs, row } }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    fn add_branch_items { mut ui: ui::Ui, mut app: App, repo: u64, refs: *git::Refs, row: RefRow } {
+        let lang = ui.lang
+        let b = get_branch{ refs, row }
+        let name = git::view{ text = refs.text, span = b.name }
+        let elsewhere = is_elsewhere{ branch = b }
+        let free = not is_moving{ app, repo }
+        if elsewhere { if ui::add_menu_item{ &ui, label = tr::repo_switch_worktree{ lang }, opts = ui::Opts{ id = "switch", icon = ui::lucide::git_branch, .. } } { go_to_worktree{ &app, repo, refs, branch = b } } }
+        if ui::add_menu_item{ &ui, label = tr::button_checkout{ lang }, opts = ui::Opts{ id = "checkout", icon = ui::lucide::git_branch, enabled = free and not b.current and not elsewhere, .. } } { use_ref{ &app, repo, refs, row } }
+        let mut remote: []u8 = ""
+        let mut branch: []u8 = ""
+        if b.tracking is remote{ remote = at, branch = followed, behind } {
+            remote = git::view{ text = refs.text, span = list::items{ list = refs.remotes }[at].name }
+            branch = git::view{ text = refs.text, span = followed }
+            if not b.current {
+                ui::write_fmt{ &ui, text = tr::branch_forward{ lang, remote, branch, _ } }
+                let label = ui::take_text{ &ui }
+                if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "forward", icon = ui::lucide::arrow_down_to_line, enabled = free and not elsewhere and behind > 0, .. } } { act{ &app, repo, action = work::Action::fast_forward{ name, remote, branch } } }
+            }
+        }
+        if ui::add_menu_item{ &ui, label = tr::branch_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil_line, enabled = free, .. } } { open_rename_branch{ &app, repo, name } }
+        if ui::add_menu_item{ &ui, label = tr::branch_delete{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash, enabled = free and not b.current and not elsewhere, .. } } { open_delete_branch{ &app, repo, name, remote, branch } }
+    }
+
+    fn add_remote_branch_items { mut ui: ui::Ui, mut app: App, repo: u64, refs: *git::Refs, row: RefRow } {
+        let lang = ui.lang
+        if ui::add_menu_item{ &ui, label = tr::button_checkout{ lang }, opts = ui::Opts{ id = "checkout", icon = ui::lucide::git_branch, enabled = not is_moving{ app, repo }, .. } } { use_ref{ &app, repo, refs, row } }
+        if ui::add_menu_item{ &ui, label = tr::branch_delete_remote{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash, .. } } { open_delete_remote{ &app, repo, remote = get_remote_name{ refs, row }, branch = get_ref_name{ refs = refs.*, row }, oid = list::items{ list = refs.remote_branches }[row.index].tip } }
+    }
+
+    fn add_stash_items { mut ui: ui::Ui, mut app: App, repo: u64, refs: *git::Refs, row: RefRow } {
+        let lang = ui.lang
+        let oid = list::items{ list = refs.stashes }[row.index].oid
+        // Kept after it, unlike by a double click, as Delete is beside it.
+        if ui::add_menu_item{ &ui, label = tr::stash_apply{ lang }, opts = ui::Opts{ id = "apply", icon = ui::lucide::archive, .. } } { start_apply{ &app, repo, oid, drops = false } }
+        if ui::add_menu_item{ &ui, label = tr::branch_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil_line, .. } } { open_rename_stash{ &app, repo, oid } }
+        if ui::add_menu_item{ &ui, label = tr::branch_delete{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash, .. } } { open_drop_stash{ &app, repo, oid, applied = false } }
+    }
+
+    fn has_refs_in { refs: *git::Refs, row: RefRow } -> bool {
+        if row.kind == RefKind::folder { return true }
+        if row.kind == RefKind::remote {
+            for b in list::items{ list = refs.remote_branches } { if b.remote == row.index { return true } }
+            return false
+        }
+        return match row.section { local => refs.branches.len > 0, remotes => refs.remotes.len > 0, stashes => refs.stashes.len > 0 }
+    }
+
+    // Of a section, a remote or a folder.
+    fn add_heading_items { mut ui: ui::Ui, mut app: App, view: *mut View, refs: *git::Refs, row: RefRow } {
+        let lang = ui.lang
+        let repo = view.repo
+        let mut above = false
+        if row.section == RefSection::local {
+            // With its `/`; the whole section is the folder without a name.
+            let folder = if row.kind == RefKind::folder { get_ref_name{ refs = refs.*, row }[..row.to + 1] } else { "" }
+            if ui::add_menu_item{ &ui, label = tr::branch_new{ lang }, opts = ui::Opts{ id = "new branch", icon = ui::lucide::git_branch_plus, enabled = not is_moving{ app, repo }, .. } } { open_create_branch{ &app, repo, folder } }
+            if has_clean{ refs = refs.*, folder } { if ui::add_menu_item{ &ui, label = tr::branch_clean{ lang }, opts = ui::Opts{ id = "clean", icon = ui::lucide::trash, .. } } { open_clean{ &app, repo, folder } } }
+            above = true
+        }
+        if row.kind == RefKind::section and row.section == RefSection::remotes {
+            if ui::add_menu_item{ &ui, label = tr::remote_add{ lang }, opts = ui::Opts{ id = "add remote", icon = ui::lucide::cloud_download, .. } } { open_add_remote{ &app, repo } }
+            above = true
+        }
+        if row.kind == RefKind::remote {
+            let name = get_remote_name{ refs, row }
+            ui::write_fmt{ &ui, text = tr::remote_edit{ lang, name, _ } }
+            let label = ui::take_text{ &ui }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "edit remote", icon = ui::lucide::pencil_line, .. } } { open_edit_remote{ &app, repo, name, url = git::view{ text = refs.text, span = list::items{ list = refs.remotes }[row.index].fetch_url } } }
+            above = true
+        }
+        if not has_refs_in{ refs, row } { return }
+        if above { ui::add_menu_separator{ &ui } }
+        let mut all: ?bool = null
+        if ui::add_menu_item{ &ui, label = tr::expand_all{ lang }, opts = ui::Opts{ id = "expand all", icon = ui::lucide::chevron_down, .. } } { all = false }
+        if ui::add_menu_item{ &ui, label = tr::collapse_all{ lang }, opts = ui::Opts{ id = "collapse all", icon = ui::lucide::chevron_right, .. } } { all = true }
+        if let folded = all {
+            fold_below{ tree = &view.refs, refs = refs.*, row, folded } iferr err{ error } { note_trouble{ &app, error } }
+            note_folds{ &app, view }
+        }
+    }
+
+    // ---- the menu of a commit in History
+
+    const COMMIT_MENU: []u8 = "commit menu"
+
+    // The tags on it first, each with what is done to it; then what is made here.
+    fn show_commit_menu { mut ui: ui::Ui, mut app: App, view: *mut View, target: ui::Id } {
+        let lang = ui.lang
+        let repo = view.repo
+        let menu = ui::begin_context_menu{ &ui, id = COMMIT_MENU, target, opts = ui::Opts{ .. } }
+        if menu.open { if let oid = view.menu_oid {
+            if let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } {
+                let mut any = false
+                for tag at i in list::items{ list = refs.tags } {
+                    if tag.target != oid { continue }
+                    any = true
+                    let name = git::view{ text = refs.text, span = tag.name }
+                    let key = ui::push_key{ &ui, key = @as(u64, i) }
+                    let sub = ui::begin_menu{ &ui, label = name, opts = ui::Opts{ id = "tag", icon = ui::lucide::tag, .. } }
+                    if sub.open { if ui::add_menu_item{ &ui, label = tr::commit_delete_tag{ lang }, opts = ui::Opts{ id = "delete tag", icon = ui::lucide::trash, .. } } { open_delete_tag{ &app, repo, name } } }
+                    ui::end{ &ui, scope = sub }
+                    ui::end{ &ui, scope = key }
+                }
+                if any { ui::add_menu_separator{ &ui } }
+                if refs.head is detached and refs.branches.len > 0 {
+                    let sub = ui::begin_menu{ &ui, label = tr::commit_move_branch{ lang }, opts = ui::Opts{ id = "move branch", icon = ui::lucide::git_branch, .. } }
+                    if sub.open {
+                        for b at i in list::items{ list = refs.branches } {
+                            let name = git::view{ text = refs.text, span = b.name }
+                            let key = ui::push_key{ &ui, key = @as(u64, i) }
+                            if ui::add_menu_item{ &ui, label = name, opts = ui::Opts{ id = "to branch", icon = ui::lucide::git_branch, enabled = b.worktree == null, .. } } { ask_move_branch{ &app, repo, name, from = b.tip, to = oid } }
+                            ui::end{ &ui, scope = key }
+                        }
+                    }
+                    ui::end{ &ui, scope = sub }
+                }
+            }
+            if ui::add_menu_item{ &ui, label = tr::commit_create_branch{ lang }, opts = ui::Opts{ id = "create branch", icon = ui::lucide::git_branch, .. } } { open_create_branch_at{ &app, repo, oid } }
+            if ui::add_menu_item{ &ui, label = tr::commit_create_tag{ lang }, opts = ui::Opts{ id = "create tag", icon = ui::lucide::tag, .. } } { open_create_tag{ &app, repo, oid } }
+            ui::add_menu_separator{ &ui }
+            if ui::add_menu_item{ &ui, label = tr::commit_copy_hash{ lang }, opts = ui::Opts{ id = "copy hash", icon = ui::lucide::copy, .. } } {
+                let mut hex: [git::HEX_MOST]u8
+                set_text{ into = &app.wish_text, text = git::format_oid{ oid, into = hex[..] } }
+                app.wish = Wish{ kind = WishKind::copy }
+                say_done{ &app, repo = 0, title = tr::done_copy_hash{ lang }, words = "" }
+            }
+        } }
+        ui::end{ &ui, scope = menu }
+    }
+}

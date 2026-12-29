@@ -1,0 +1,59 @@
+frames 4
+key digit_4 alt
+frames 4
+# Unstaged: 0 a 1 b 2 new
+click "unstaged/files/#0"
+hold ctrl
+click "unstaged/files/#2"
+hold
+frames 2
+click "stash changes"
+frames 3
+expect "stash/stash message" focused
+expect "stash/go" disabled
+expect "stash/discard files/#0/ticked" checked
+expect "stash/discard files/#1/ticked" unchecked
+expect "stash/discard files/#3/ticked" unchecked
+type "two of them"
+frames 2
+shot {shot}-create.png
+key enter
+frames 5
+value "unstaged/title" 1
+# The other by the files' menu, with git's own message.
+click "unstaged/files/#0"
+key menu
+frames 3
+shot {shot}-files-menu.png
+click "files menu/stash"
+frames 5
+value "unstaged/title" 0
+# 0 [Local] 1 main 2 [Remote] 3 origin 4 main 5 [Stashes] 6 b's 7 two of them
+click "refs/#6"
+frames 3
+key menu
+frames 3
+shot {shot}-menu.png
+click "ref menu/rename"
+frames 3
+type "only b"
+frames 2
+shot {shot}-rename.png
+key enter
+frames 5
+text "refs/#6/name" "only b"
+click "refs/#7"
+key enter
+frames 5
+shot {shot}-drop.png
+click "drop stash/go"
+frames 5
+click "refs/#6"
+frames 2
+key menu
+frames 2
+click "ref menu/delete"
+frames 3
+shot {shot}-delete.png
+key enter
+frames 3

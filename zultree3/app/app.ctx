@@ -15,13 +15,14 @@
 //   branches.ctx, history.ctx, changes.ctx, commit.ctx, diff.ctx, opened.ctx    a panel each, one fn
 //   changes.ctx       has change_lists.ctx (what is listed), change_acts.ctx (what is done), operation.ctx,
 //                     commit_box.ctx over commit_words.ctx, and discard.ctx
-//   dialog.ctx        the frame of a dialog                      dialogs.ctx    the dialogs
+//   dialog.ctx        the frame of a dialog                      dialogs.ctx    the dialogs, and which file has each
+//   form.ctx          the fields of a dialog                     losing.ctx     what an action would lose
 //   outcomes.ctx      how an action ended, in words
 //   settings.ctx      the settings dialog                        look.ctx       what the panels share
 //   views.ctx         what the panels keep of each repo, and what links them
 //   picks.ctx         what is picked, and Back and Forward
 //   history.ctx       has graph.ctx (the lanes) and badges.ctx
-//   branches.ctx      has sync_bar.ctx (Fetch, Pull, Push) and ref_rows.ctx
+//   branches.ctx      has sync_bar.ctx (Fetch, Pull, Push, New branch), ref_rows.ctx and ref_menu.ctx
 //   commit_pane.ctx, commit_text.ctx    a commit, for commit.ctx and opened.ctx
 //   diff_pane.ctx, diff_other.ctx       a file's diff, for diff.ctx and opened.ctx; diff_acts.ctx its hunks
 //   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
@@ -31,7 +32,7 @@ use std::{Fs, fs, heap, list}
 
 namespace zultree3 {
     // What the host is to do after the frame. The path or the URL is in App.wish_text.
-    enum WishKind: u8 { none, pick_open, pick_new, reveal, terminal, web, copy }
+    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, reveal, terminal, web, copy }
 
     struct Wish { kind: WishKind = WishKind::none }
 
@@ -44,6 +45,9 @@ namespace zultree3 {
         notices: Notices,
         dialog: Dialog,
         details: Details,
+        losing: Losing = Losing{ .. },
+        drop_after: DropAfter = DropAfter{ .. },
+        moving: Moving = Moving{ .. },
         views: Views,
         keys: [COMMAND_COUNT]ui::Shortcut,
         wish: Wish = Wish{ .. },
@@ -228,7 +232,7 @@ namespace zultree3 {
     }
 
     // Lists the repository at `path`, or finds it in the list, and makes it active. A new one goes into
-    // the group whose heading asked for it.
+    // the group whose heading asked for it, or the first.
     fn list_folder { mut app: App, path: []u8, under: u64 } {
         let own = store::copy_text{ heap = app.heap, text = path } iferr { return }
         defer store::free_text{ heap = app.heap, text = own }
@@ -328,6 +332,8 @@ namespace zultree3 {
         }
         if root == 0 and welcome { show_welcome{ &ui, &app } } else { show_dock{ &ui, &fs, &app, root, windows, active } }
         if root == 0 {
+            follow_moving{ &app }
+            follow_aside{ &app }
             show_status_bar{ &ui, &app }
             show_notices{ &ui, &app }
         }

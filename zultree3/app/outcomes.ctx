@@ -1,37 +1,67 @@
 // How an action ended, in words: the one place that says so. A notice says it (notices.ctx), or the
 // dialog that did the action (dialogs.ctx).
 //
-// To tell of another outcome: an arm in describe_outcome, or in one of the fns it asks. What names a
-// file or a branch is written into `text`.
+// To tell of another outcome: an arm in describe_outcome, or in one of the fns it asks; none has an
+// arm for the rest, so the compiler asks for it. What names a file or a branch is written into `text`.
 
 use std::list
 
 namespace zultree3 {
-    // `quiet`: nothing need be said, as the app shows it. `stopped`: the user asked for that. `wrong`:
-    // it didn't do what it was asked, or not all of it; `help` is what may be done about it.
-    union End { quiet, done{ text: []u8 }, stopped, wrong{ line: []u8, help: Help, help_text: []u8 } }
+    // What may be done about how it ended: `help_text` is the lock's file, for one that is in the way.
+    union Help { none, remove_lock{ sure: bool }, open_terminal, make_branch{ oid: git::Oid }, show_stash{ oid: git::Oid } }
 
-    fn make_wrong { line: []u8 } -> End from line { return End::wrong{ line, help = Help::none, help_text = "" } }
+    // `quiet`: nothing need be said, as the app shows it. `stopped`: the user asked for that. `asks`:
+    // nothing was done, as something would be lost (losing.ctx). `partly`: it was done, and there is
+    // something the user must know of it. `wrong`: it wasn't done, or not what matters. `words` are git's own, empty
+    // where they say no more than the line.
+    union End {
+        quiet, done{ text: []u8 }, stopped, asks,
+        partly{ title: []u8, line: []u8, words: []u8, help: Help },
+        wrong{ line: []u8, words: []u8, help: Help, help_text: []u8 },
+    }
 
-    fn is_well { end: End } -> bool { return end is quiet or end is done }
+    fn make_wrong { line: []u8, words: []u8 } -> End from line and words { return End::wrong{ line, words, help = Help::none, help_text = "" } }
+
+    fn make_partly { title: []u8, line: []u8, words: []u8 } -> End from title and line and words { return End::partly{ title, line, words, help = Help::none } }
+
+    // Whether what was asked for was done.
+    fn is_well { end: End } -> bool { return end is quiet or end is done or end is partly }
 
     // `text` is room for what has a name in it; the End lasts as long as that and the report.
     fn describe_outcome { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from report and text {
         let words = list::items{ list = report.words }
         match report.outcome {
-            failed{ fault } => {
-                if fault is stopped { return End::stopped }
-                let lock = list::items{ list = report.lock }
-                let help = match fault { locked => if lock.len > 0 { Help::remove_lock } else { Help::none }, needs_sign_in => if report.repo != 0 { Help::open_terminal } else { Help::none }, else => Help::none }
-                return End::wrong{ line = get_fault_line{ lang, fault, words }, help, help_text = lock }
+            would_lose => { return End::asks }
+            failed{ fault } => { return describe_fault{ lang, report, fault } }
+            done => { return if report.action is fetch { End::done{ text = tr::done_fetch{ lang } } } else { End::quiet } }
+            not_done => { return describe_not_done{ lang, action = report.action, words } }
+            switched{ how } => { return describe_switched{ lang, how, words, &text } }
+            attached{ how } => {
+                return match how {
+                    switched{ how = switched } => describe_switched{ lang, how = switched, words, &text },
+                    diverged => make_wrong{ line = tr::attach_diverged{ lang }, words },
+                    no_branch => make_wrong{ line = tr::branch_gone{ lang }, words },
+                    not_detached => End::quiet,
+                }
             }
+            forwarded{ how } => {
+                match how {
+                    done => { return End::quiet }
+                    up_to_date => { return End::done{ text = tr::done_pull_nothing{ lang } } }
+                    diverged => { return make_wrong{ line = tr::forward_diverged{ lang }, words } }
+                    checked_out{ path } => { git::push_fmt{ into = &text, text = tr::branch_elsewhere{ lang, path = git::view{ text = report.words, span = path }, _ } } iferr {} }
+                }
+                return make_wrong{ line = list::items{ list = text }, words }
+            }
+            deleted => { return describe_deleted{ lang, report, &text } }
             committed{ how } => {
                 return match how {
                     done => End::done{ text = tr::done_commit{ lang } },
-                    nothing_staged => make_wrong{ line = if report.action is commit{ options } and options.amend { tr::commit_empty{ lang } } else { tr::hindered_nothing_staged{ lang } } },
-                    no_message => make_wrong{ line = tr::hindered_no_title{ lang } },
-                    conflicts => make_wrong{ line = tr::hindered_conflicts{ lang } },
-                    no_identity => make_wrong{ line = tr::commit_no_identity{ lang } },
+                    stash_conflicts => make_partly{ title = tr::done_commit{ lang }, line = tr::aside_conflicts{ lang }, words },
+                    nothing_staged => make_wrong{ line = if report.action is commit{ options } and options.amend { tr::commit_empty{ lang } } else { tr::hindered_nothing_staged{ lang } }, words },
+                    no_message => make_wrong{ line = tr::hindered_no_title{ lang }, words },
+                    conflicts => make_wrong{ line = tr::hindered_conflicts{ lang }, words },
+                    no_identity => make_wrong{ line = tr::commit_no_identity{ lang }, words },
                 }
             }
             discarded{ how } => {
@@ -40,74 +70,294 @@ namespace zultree3 {
                     in_the_way{ path } => { git::push_fmt{ into = &text, text = tr::discard_in_the_way{ lang, path = git::view{ text = report.words, span = path }, _ } } iferr {} }
                     not_thrown{ path } => { git::push_fmt{ into = &text, text = tr::discard_not_thrown{ lang, path = git::view{ text = report.words, span = path }, _ } } iferr {} }
                 }
-                return make_wrong{ line = list::items{ list = text } }
+                // The words are that name.
+                return make_wrong{ line = list::items{ list = text }, words = "" }
             }
-            applied{ how } => { return if how is done { End::quiet } else { make_wrong{ line = tr::patch_no_match{ lang } } } }
-            aborted{ how } => { return match how { done => End::quiet, nothing => make_wrong{ line = tr::operation_none{ lang } }, stuck => make_wrong{ line = tr::abort_stuck{ lang } } } }
-            merged{ how } => { return describe_merged{ lang, how } }
-            pulled{ how } => { return describe_pulled{ lang, how } }
-            pushed{ how } => {
+            applied{ how } => { return match how { done => End::quiet, no_match => make_wrong{ line = tr::patch_no_match{ lang }, words } } }
+            aborted{ how } => {
                 return match how {
-                    done => End::done{ text = tr::done_push{ lang } },
-                    up_to_date => End::done{ text = tr::done_push_nothing{ lang } },
-                    moved => make_wrong{ line = tr::push_moved{ lang } },
-                    refused => make_wrong{ line = tr::push_refused{ lang } },
-                    no_upstream => make_wrong{ line = tr::hindered_no_upstream{ lang } },
+                    done => End::quiet,
+                    nothing => make_wrong{ line = tr::operation_none{ lang }, words },
+                    stuck => make_wrong{ line = tr::abort_stuck{ lang }, words },
+                    moved => make_partly{ title = tr::abort_over{ lang }, line = tr::abort_moved{ lang }, words },
                 }
             }
+            merged{ how } => { return describe_merged{ lang, how, words } }
+            pulled{ how } => { return describe_pulled{ lang, how, words } }
+            pushed{ how } => { return describe_pushed{ lang, how, action = report.action, words } }
+            remote_edited{ how } => {
+                return match how {
+                    done => End::quiet,
+                    exists => make_wrong{ line = tr::remote_exists{ lang }, words },
+                    several_urls => make_wrong{ line = tr::remote_several_urls{ lang }, words },
+                }
+            }
+            resolved{ how } => {
+                match how {
+                    done => { return End::quiet }
+                    not_conflicted => { return make_wrong{ line = tr::resolve_over{ lang }, words } }
+                    no_text => { return make_wrong{ line = tr::resolve_no_text{ lang }, words } }
+                    in_the_way{ path } => { git::push_fmt{ into = &text, text = tr::resolve_in_the_way{ lang, path = git::view{ text = report.words, span = path }, _ } } iferr {} }
+                }
+                return make_wrong{ line = list::items{ list = text }, words = "" }
+            }
+            stashed{ how } => {
+                return match how {
+                    done => End::done{ text = tr::done_stash{ lang } },
+                    nothing => make_wrong{ line = tr::stash_nothing{ lang }, words },
+                    not_cleared{ oid } => End::partly{ title = tr::done_stash{ lang }, line = tr::stash_not_cleared{ lang }, words, help = Help::show_stash{ oid } },
+                }
+            }
+            stash_applied{ how } => { return describe_applied{ lang, how, action = report.action, words } }
+            tagged => { return describe_tagged{ lang, report, &text } }
+            worktree_added{ how } => {
+                match how {
+                    done{ warned } => { return if warned { make_partly{ title = tr::worktree_added{ lang }, line = tr::warned_after{ lang }, words } } else { End::quiet } }
+                    not_empty => { return make_wrong{ line = tr::folder_not_empty{ lang }, words } }
+                    branch_exists => { return make_wrong{ line = tr::branch_exists{ lang }, words } }
+                    in_worktree{ path } => { git::push_fmt{ into = &text, text = tr::branch_elsewhere{ lang, path = git::view{ text = report.words, span = path }, _ } } iferr {} }
+                }
+                return make_wrong{ line = list::items{ list = text }, words }
+            }
+            worktree_removed{ how } => {
+                match how {
+                    done => { return End::quiet }
+                    not_one => { return make_wrong{ line = tr::worktree_not_one{ lang }, words } }
+                    locked => { return make_wrong{ line = tr::worktree_locked{ lang }, words } }
+                    changed => { return make_wrong{ line = tr::folder_changed{ lang }, words } }
+                    has_submodules => { return make_wrong{ line = tr::worktree_has_submodules{ lang }, words } }
+                    left{ path } => { git::push_fmt{ into = &text, text = tr::worktree_left{ lang, path = git::view{ text = report.words, span = path }, _ } } iferr {} }
+                }
+                return make_partly{ title = tr::worktree_removed{ lang }, line = list::items{ list = text }, words }
+            }
+            module_removed{ how } => {
+                return match how {
+                    done => End::quiet,
+                    changed => make_wrong{ line = tr::folder_changed{ lang }, words },
+                    list_changed => make_wrong{ line = tr::module_list_changed{ lang }, words },
+                }
+            }
+            // The app asks for it by itself, and does as well without.
+            cached => { return End::quiet }
             lock_removed{ how } => {
                 return match how {
                     done | gone => End::done{ text = tr::done_lock{ lang } },
-                    not_a_lock => make_wrong{ line = tr::lock_not_one{ lang } },
-                    held => make_wrong{ line = tr::lock_held{ lang } },
-                    git_runs => End::wrong{ line = tr::lock_git_runs{ lang }, help = Help::remove_lock_sure, help_text = if report.action is remove_lock{ path } { path } else { "" } },
+                    not_a_lock => make_wrong{ line = tr::lock_not_one{ lang }, words },
+                    held => make_wrong{ line = tr::lock_held{ lang }, words },
+                    git_runs => End::wrong{ line = tr::lock_git_runs{ lang }, words, help = Help::remove_lock{ sure = true }, help_text = if report.action is remove_lock{ path } { path } else { "" } },
                 }
             }
-            else => {}
+            cloned{ how } => {
+                return match how {
+                    done{ warned } => if warned { make_partly{ title = tr::clone_warned{ lang }, line = tr::warned_after{ lang }, words } } else { End::quiet },
+                    not_empty => make_wrong{ line = tr::folder_not_empty{ lang }, words },
+                }
+            }
         }
-        return if report.action is fetch { End::done{ text = tr::done_fetch{ lang } } } else { End::quiet }
+    }
+
+    fn describe_fault { lang: l10n::Lang, report: *work::Report, fault: work::Fault } -> End from report {
+        let words = list::items{ list = report.words }
+        if fault is stopped { return End::stopped }
+        let lock = list::items{ list = report.lock }
+        let help = match fault { locked => if lock.len > 0 { Help::remove_lock{ sure = false } } else { Help::none }, needs_sign_in => if report.repo != 0 { Help::open_terminal } else { Help::none }, else => Help::none }
+        let mut line = get_fault_line{ lang, fault, words }
+        // There is no repository yet to fetch in.
+        if report.action is clone { if fault is needs_sign_in{ why } { line = match why { no_password => tr::fault_clone_no_password{ lang }, host => tr::fault_clone_host{ lang }, refused | key => line } } }
+        return End::wrong{ line, words, help, help_text = lock }
+    }
+
+    // Of an action whose fn says no: that says there why.
+    fn describe_not_done { lang: l10n::Lang, action: work::Action, words: []u8 } -> End from words {
+        return match action {
+            // It is a repository already.
+            init => End::quiet,
+            rename_branch => make_wrong{ line = tr::branch_exists{ lang }, words },
+            add_remote => make_wrong{ line = tr::remote_exists{ lang }, words },
+            drop_stash | rename_stash => make_wrong{ line = tr::stash_gone{ lang }, words },
+            clear_operation => make_wrong{ line = tr::operation_none{ lang }, words },
+            add_submodule => make_wrong{ line = tr::folder_not_empty{ lang }, words },
+            // Its commit was staged already.
+            stage_submodule => End::quiet,
+            deinit_submodule => make_wrong{ line = tr::folder_changed{ lang }, words },
+            else => make_wrong{ line = tr::failed_other{ lang }, words },
+        }
+    }
+
+    fn describe_switched { lang: l10n::Lang, how: git::Switched, words: []u8, mut text: git::Text } -> End from words and text {
+        match how {
+            done{ warned, left } => {
+                if let oid = left {
+                    let mut hex: [git::HEX_MOST]u8
+                    git::push_fmt{ into = &text, text = tr::switch_left{ lang, commit = git::format_oid{ oid, into = hex[..] }[..7], _ } } iferr {}
+                    return End::partly{ title = tr::done_switch{ lang }, line = list::items{ list = text }, words = if warned { words } else { "" }, help = Help::make_branch{ oid } }
+                }
+                return if warned { make_partly{ title = tr::done_switch{ lang }, line = tr::warned_after{ lang }, words } } else { End::quiet }
+            }
+            exists => { return make_wrong{ line = tr::branch_exists{ lang }, words } }
+            would_overwrite => { return make_wrong{ line = tr::pull_would_overwrite{ lang }, words } }
+            in_worktree{ path } => {
+                git::push_fmt{ into = &text, text = tr::branch_elsewhere{ lang, path = words[path.at..path.at + path.len], _ } } iferr {}
+                return make_wrong{ line = list::items{ list = text }, words }
+            }
+        }
     }
 
     // Of an operation that was gone on with.
-    fn describe_merged { lang: l10n::Lang, how: git::Merged } -> End {
+    fn describe_merged { lang: l10n::Lang, how: git::Merged, words: []u8 } -> End from words {
         return match how {
             done | up_to_date => End::quiet,
-            conflicts => make_wrong{ line = tr::operation_conflicts{ lang } },
-            stopped => make_wrong{ line = tr::operation_stopped{ lang } },
-            stash_conflicts => make_wrong{ line = tr::pull_stash_conflicts{ lang } },
-            would_overwrite => make_wrong{ line = tr::pull_would_overwrite{ lang } },
-            busy | not_fast_forward | needs_parent => make_wrong{ line = tr::pull_busy{ lang } },
-            nothing => make_wrong{ line = tr::operation_none{ lang } },
+            conflicts => make_wrong{ line = tr::operation_conflicts{ lang }, words },
+            stopped => make_wrong{ line = tr::operation_stopped{ lang }, words },
+            stash_conflicts => make_partly{ title = tr::operation_over{ lang }, line = tr::aside_conflicts{ lang }, words },
+            would_overwrite => make_wrong{ line = tr::pull_would_overwrite{ lang }, words },
+            busy | not_fast_forward | needs_parent => make_wrong{ line = tr::pull_busy{ lang }, words },
+            nothing => make_wrong{ line = tr::operation_none{ lang }, words },
         }
     }
 
-    fn describe_pulled { lang: l10n::Lang, how: git::Pulled } -> End {
-        match how {
-            merged{ how = merged } => {
-                return match merged {
-                    done => End::done{ text = tr::done_pull{ lang } },
-                    up_to_date | nothing => End::done{ text = tr::done_pull_nothing{ lang } },
-                    conflicts | stopped => make_wrong{ line = tr::pull_conflicts{ lang } },
-                    stash_conflicts => make_wrong{ line = tr::pull_stash_conflicts{ lang } },
-                    would_overwrite => make_wrong{ line = tr::pull_would_overwrite{ lang } },
-                    busy => make_wrong{ line = tr::pull_busy{ lang } },
-                    not_fast_forward | needs_parent => make_wrong{ line = tr::pull_diverged{ lang } },
+    fn describe_pulled { lang: l10n::Lang, how: git::Pulled, words: []u8 } -> End from words {
+        return match how {
+            merged{ how = merged } => match merged {
+                done => End::done{ text = tr::done_pull{ lang } },
+                up_to_date | nothing => End::done{ text = tr::done_pull_nothing{ lang } },
+                conflicts | stopped => make_partly{ title = tr::pull_stopped{ lang }, line = tr::pull_conflicts{ lang }, words },
+                stash_conflicts => make_partly{ title = tr::done_pull{ lang }, line = tr::aside_conflicts{ lang }, words },
+                would_overwrite => make_wrong{ line = tr::pull_would_overwrite{ lang }, words },
+                busy => make_wrong{ line = tr::pull_busy{ lang }, words },
+                not_fast_forward | needs_parent => make_wrong{ line = tr::pull_diverged{ lang }, words },
+            },
+            modules_left => make_partly{ title = tr::done_pull{ lang }, line = tr::pull_modules_left{ lang }, words },
+            diverged => make_wrong{ line = tr::pull_diverged{ lang }, words },
+            no_upstream => make_wrong{ line = tr::hindered_no_upstream{ lang }, words },
+            gone => make_wrong{ line = tr::pull_gone{ lang }, words },
+            detached => make_wrong{ line = tr::hindered_detached{ lang }, words },
+        }
+    }
+
+    fn describe_pushed { lang: l10n::Lang, how: git::Pushed, action: work::Action, words: []u8 } -> End from words {
+        return match how {
+            done => End::done{ text = tr::done_push{ lang } },
+            up_to_date => End::done{ text = tr::done_push_nothing{ lang } },
+            moved => make_wrong{ line = if action is publish { tr::publish_moved{ lang } } else if action is push{ force } and force is lease { tr::force_moved{ lang } } else { tr::push_moved{ lang } }, words },
+            refused => make_wrong{ line = tr::push_refused{ lang }, words },
+            no_upstream => make_wrong{ line = tr::hindered_no_upstream{ lang }, words },
+        }
+    }
+
+    fn describe_applied { lang: l10n::Lang, how: git::StashApplied, action: work::Action, words: []u8 } -> End from words {
+        return match how {
+            applied{ how = merged } => match merged {
+                done | up_to_date | nothing => End::done{ text = tr::done_apply{ lang } },
+                conflicts | stopped | stash_conflicts => make_partly{ title = tr::done_apply{ lang }, line = tr::apply_conflicts{ lang }, words },
+                would_overwrite => make_wrong{ line = tr::apply_would_overwrite{ lang }, words },
+                busy | not_fast_forward | needs_parent => make_wrong{ line = tr::hindered_conflicts{ lang }, words },
+            },
+            gone => make_wrong{ line = tr::stash_gone{ lang }, words },
+            index_conflicts => make_wrong{ line = tr::apply_index{ lang }, words },
+            not_dropped => End::partly{ title = tr::done_apply{ lang }, line = tr::apply_not_dropped{ lang }, words, help = if action is pop_stash{ oid } { Help::show_stash{ oid } } else { Help::none } },
+        }
+    }
+
+    // ---- several at once, each with an end of its own
+
+    // Why a branch or a tag wasn't deleted, or not pushed: null where it was.
+    fn get_end_line { lang: l10n::Lang, end: git::RefEnd } -> ?[]u8 {
+        return match end {
+            not_asked | done | up_to_date | missing => null,
+            exists => tr::tag_other{ lang },
+            moved => tr::delete_moved{ lang },
+            not_merged => tr::delete_not_merged{ lang },
+            checked_out => tr::delete_checked_out{ lang },
+            refused => tr::push_refused{ lang },
+            needs_sign_in{ why } => get_fault_line{ lang, fault = work::Fault::needs_sign_in{ why }, words = "" },
+            failed => tr::failed_other{ lang },
+        }
+    }
+
+    // `NAME: why`, and git's own words under it, a line each, added to `text`.
+    fn add_end { lang: l10n::Lang, name: []u8, where: []u8, end: git::Ended, words: git::Text, mut text: git::Text } {
+        let why = get_end_line{ lang, end = end.end } ifnull { return }
+        git::push_fmt{ into = &text, text = @fmt("{}{}{}: {}\n", where, if where.len > 0 { "/" } else { "" }, name, why) } iferr {}
+        let said = git::trim{ text = git::view{ text = words, span = end.words } }
+        if said.len > 0 { git::push_fmt{ into = &text, text = @fmt("{}\n\n", said) } iferr {} }
+    }
+
+    fn describe_deleted { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from text {
+        let deleted{ each } = report.outcome else { return End::quiet }
+        let delete_branches{ unwanted } = report.action else { return End::quiet }
+        let all = list::items{ list = each.all }
+        let mut gone: i64 = 0
+        let mut failed: i64 = 0
+        let mut first: ?[]u8 = null
+        for d at i in all {
+            let u = unwanted[i]
+            add_end{ lang, name = u.local, where = "", end = d.local, words = each.text, &text }
+            add_end{ lang, name = u.branch, where = u.remote, end = d.remote, words = each.text, &text }
+            for end in [d.local.end, d.remote.end] {
+                if end is done or end is missing { gone = gone + 1 }
+                if let why = get_end_line{ lang, end } {
+                    failed = failed + 1
+                    if first == null { first = why }
                 }
             }
-            diverged => { return make_wrong{ line = tr::pull_diverged{ lang } } }
-            no_upstream => { return make_wrong{ line = tr::hindered_no_upstream{ lang } } }
-            gone => { return make_wrong{ line = tr::pull_gone{ lang } } }
-            detached => { return make_wrong{ line = tr::hindered_detached{ lang } } }
         }
+        let why = first ifnull { return End::done{ text = if gone == 1 { tr::done_delete{ lang } } else { tr::done_delete_many{ lang } } } }
+        let cut = text.len
+        // One alone says why; of several the line has the count, and the words each.
+        if failed > 1 { git::push_fmt{ into = &text, text = tr::delete_left{ lang, count = failed, _ } } iferr {} }
+        let whole = list::items{ list = text }
+        let line = if failed > 1 { whole[cut..] } else { why }
+        let words = git::trim{ text = whole[..cut] }
+        return if gone == 0 { make_wrong{ line, words } } else { make_partly{ title = tr::done_delete_some{ lang }, line, words } }
+    }
+
+    fn describe_tagged { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from report and text {
+        let tagged{ here, remotes } = report.outcome else { return End::quiet }
+        let mut name: []u8 = ""
+        let mut to: [][]u8 = []
+        let mut title: []u8 = ""
+        match report.action {
+            create_tag{ name = own, remotes = them } => {
+                if not here { return make_wrong{ line = tr::tag_exists{ lang }, words = list::items{ list = report.words } } }
+                name = own
+                to = them
+                title = tr::done_tag{ lang }
+            }
+            push_tag{ name = own, remotes = them } => {
+                name = own
+                to = them
+                title = tr::done_push{ lang }
+            }
+            delete_tag{ name = own, remotes = them } => {
+                name = own
+                to = them
+                title = tr::done_delete_tag{ lang }
+            }
+            else => {}
+        }
+        let mut why: ?[]u8 = null
+        for end at i in list::items{ list = remotes.all } {
+            add_end{ lang, name, where = to[i], end, words = remotes.text, &text }
+            if why == null { why = get_end_line{ lang, end = end.end } }
+        }
+        let first = why ifnull { return End::done{ text = title } }
+        let cut = text.len
+        if report.action is delete_tag { git::push_fmt{ into = &text, text = tr::tag_not_deleted{ lang, why = first, _ } } iferr {} } else { git::push_fmt{ into = &text, text = tr::tag_not_pushed{ lang, why = first, _ } } iferr {} }
+        let whole = list::items{ list = text }
+        return make_partly{ title, line = whole[cut..], words = git::trim{ text = whole[..cut] } }
     }
 
     // What the action was to do and didn't.
     fn get_failed_title { lang: l10n::Lang, action: work::Action } -> []u8 {
         return match action {
-            fetch => tr::failed_fetch{ lang }, pull => tr::failed_pull{ lang }, push => tr::failed_push{ lang }, init => tr::failed_init{ lang }, remove_lock => tr::failed_lock{ lang },
+            fetch => tr::failed_fetch{ lang }, pull => tr::failed_pull{ lang }, push | publish => tr::failed_push{ lang }, init => tr::failed_init{ lang }, remove_lock => tr::failed_lock{ lang }, clone => tr::failed_clone{ lang },
             stage => tr::failed_stage{ lang }, unstage => tr::failed_unstage{ lang }, discard => tr::failed_discard{ lang }, commit => tr::failed_commit{ lang },
             apply_patch{ to, reverse } => if to == git::Target::disk { tr::failed_discard{ lang } } else if reverse { tr::failed_unstage{ lang } } else { tr::failed_stage{ lang } },
             continue_operation => tr::failed_continue{ lang }, skip_operation => tr::failed_skip{ lang }, abort_operation | clear_operation => tr::failed_abort{ lang },
+            checkout_branch | checkout_remote | checkout_commit | attach_head => tr::failed_checkout{ lang }, create_branch => tr::failed_create_branch{ lang }, move_branch => tr::failed_move_branch{ lang },
+            fast_forward => tr::failed_forward{ lang }, delete_branches => tr::failed_delete{ lang },
+            create_stash => tr::failed_stash{ lang }, apply_stash | pop_stash => tr::failed_apply{ lang },
             else => tr::failed_other{ lang },
         }
     }

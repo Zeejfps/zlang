@@ -1,0 +1,270 @@
+// The dialogs of remotes: what to do when a pull or a push can't go on by itself, publishing a branch, and
+// a remote's name and address.
+//
+//   start_push      pushes, or asks first: where to for a branch that follows none, and whether to write
+//                   over the remote's where both have commits
+//   ask_on          the dialog that an action's end asks for, in place of a notice
+
+use std::list
+
+namespace zultree3 {
+    fn start_push { mut app: App, repo: u64 } {
+        let facts = get_facts{ app, repo } ifnull { return }
+        if facts.detached or facts.branch.len == 0 { return }
+        if not facts.upstream {
+            _ = open_publish{ &app, repo }
+            return
+        }
+        if facts.ahead > 0 and facts.behind > 0 {
+            if let theirs = find_upstream_tip{ app, repo } { if let ours = facts.commit {
+                _ = open_form{ &app, kind = DialogKind::force_push{ repo, theirs, ours }, title = tr::force_title{ lang = app.lang } }
+                return
+            } }
+        }
+        act{ &app, repo, action = work::Action::push{ name = facts.branch, force = git::Force::no } }
+    }
+
+    // The commit the remote's branch is at that HEAD's branch follows, as last fetched.
+    fn find_upstream_tip { app: App, repo: u64 } -> ?git::Oid {
+        let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } ifnull { return null }
+        for b in list::items{ list = refs.branches } {
+            if not b.current { continue }
+            let remote{ remote, branch } = b.tracking else { return null }
+            for r in list::items{ list = refs.remote_branches } { if r.remote == remote and git::view{ text = refs.text, span = r.name } == git::view{ text = refs.text, span = branch } { return r.tip } }
+        }
+        return null
+    }
+
+    // Whether a dialog was opened for how the action ended: only for the repo that is looked at, with no
+    // other dialog up.
+    fn ask_on { mut app: App, report: *work::Report } -> bool {
+        if report.repo != app.store.active or not (app.dialog.kind is none) or app.details.open or app.losing.report != null { return false }
+        match report.outcome {
+            pulled{ how } => {
+                if not (report.action is pull{ strategy == git::Strategy::ask }) or not (how is diverged) { return false }
+                return open_form{ &app, kind = DialogKind::reconcile{ repo = report.repo }, title = tr::reconcile_title{ lang = app.lang } }
+            }
+            pushed{ how } => {
+                let push{ force } = report.action else { return false }
+                if how is no_upstream { return open_publish{ &app, repo = report.repo } }
+                if not (how is moved) or not (force is no) { return false }
+                return open_form{ &app, kind = DialogKind::push_rejected{ repo = report.repo }, title = tr::rejected_title{ lang = app.lang } }
+            }
+            else => { return false }
+        }
+    }
+
+    // ---- both sides have commits
+
+    // Whether Enter was pressed on one.
+    fn add_strategies { mut ui: ui::Ui, strategies: []git::Strategy, mut choice: i32, enabled: bool } -> bool {
+        let lang = ui.lang
+        let mut entered = false
+        add_form_label{ &ui, label = tr::form_strategy{ lang } }
+        for s at i in strategies {
+            let label = match s { merge | ask => tr::strategy_merge{ lang }, rebase => tr::strategy_rebase{ lang }, forward_only => tr::strategy_forward{ lang } }
+            let id = match s { merge | ask => "merge", rebase => "rebase", forward_only => "forward" }
+            if take_enter{ &ui, name = id } { entered = true }
+            _ = ui::add_radio{ &ui, label, value = &choice, choice = @as(i32, i), opts = ui::Opts{ id, enabled, .. } }
+        }
+        return entered
+    }
+
+    const PULL_WAYS: [3]git::Strategy = [git::Strategy::merge, git::Strategy::rebase, git::Strategy::forward_only]
+
+    fn show_reconcile { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "reconcile", title = tr::reconcile_title{ lang }, size = FrameSize{ width = 480.0, height = 400.0 }, busy }
+        let facts = get_facts{ app, repo }
+        ui::write_fmt{ &ui, text = tr::reconcile_body{ lang, name = if let x = facts { x.branch } else { "" }, _ } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        let entered = add_strategies{ &ui, strategies = PULL_WAYS[..], choice = &f.choice, enabled = not busy }
+        add_form_note{ &ui, text = tr::reconcile_note{ lang } }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::doing_pull{ lang }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::command_pull{ lang }, status, fresh, entered, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::pull{ strategy = PULL_WAYS[f.choice], autostash = false } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    const REJECTED_WAYS: [2]git::Strategy = [git::Strategy::rebase, git::Strategy::merge]
+
+    fn show_push_rejected { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "push rejected", title = tr::rejected_title{ lang }, size = FrameSize{ width = 480.0, height = 350.0 }, busy }
+        let facts = get_facts{ app, repo }
+        ui::write_fmt{ &ui, text = tr::rejected_body{ lang, name = if let x = facts { x.branch } else { "" }, _ } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        let entered = add_strategies{ &ui, strategies = REJECTED_WAYS[..], choice = &f.choice, enabled = not busy }
+        add_form_note{ &ui, text = tr::rejected_note{ lang } }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = if f.step == 0 { tr::doing_pull{ lang } } else { tr::doing_push{ lang } }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_pull_push{ lang }, status, fresh, entered, .. } }
+        if pressed == Pressed::go {
+            f.step = 0
+            start_dialog_action{ &app, repo, action = work::Action::pull{ strategy = REJECTED_WAYS[f.choice], autostash = false } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn push_after_pull { mut app: App, repo: u64 } {
+        app.dialog.form.step = 1
+        let name = if let facts = get_facts{ app, repo } { facts.branch } else { "" }
+        let own = make_text_of{ heap = app.heap, text = name }
+        let mut text = own
+        defer list::free{ list = &text }
+        start_dialog_action{ &app, repo, action = work::Action::push{ name = see_text{ text }, force = git::Force::no } }
+    }
+
+    // `theirs` is what the user is shown, and what the remote's branch must still be at.
+    fn show_force_push { mut ui: ui::Ui, mut app: App, repo: u64, theirs: git::Oid, ours: git::Oid } {
+        let lang = ui.lang
+        let facts = get_facts{ app, repo } ifnull {
+            close_dialog{ &app }
+            return
+        }
+        let frame = begin_still_frame{ &ui, name = "force push", title = tr::force_title{ lang }, size = FrameSize{ width = 560.0, height = 400.0 }, busy = is_busy{ app } }
+        ui::write_fmt{ &ui, text = tr::force_body{ lang, name = facts.branch, ahead = @as(i64, facts.ahead), behind = @as(i64, facts.behind), _ } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        add_form_label{ &ui, label = tr::force_list{ lang } }
+        show_left_commits{ &ui, &app, repo, old = theirs, new = ours }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::doing_push{ lang }, bad = null, idle = Status::hint{ text = tr::force_note{ lang } } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_force{ lang }, danger = true, status, fresh, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::push{ name = facts.branch, force = git::Force::lease{ expected = theirs } } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // ---- the first push
+
+    fn open_publish { mut app: App, repo: u64 } -> bool {
+        let facts = get_facts{ app, repo } ifnull { return false }
+        if facts.branch.len == 0 { return false }
+        let name = make_text_of{ heap = app.heap, text = facts.branch }
+        let mut own = name
+        defer list::free{ list = &own }
+        if not open_form{ &app, kind = DialogKind::publish{ repo }, title = tr::publish_title{ lang = app.lang } } { return false }
+        let f = &app.dialog.form
+        set_text{ into = &f.branch, text = see_text{ text = own } }
+        f.checks[0] = true
+        if let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } { for r at i in list::items{ list = refs.remotes } { if git::view{ text = refs.text, span = r.name } == "origin" { f.choice = @as(i32, i) } } }
+        return true
+    }
+
+    const REMOTES_SHOWN: usize = 64
+
+    fn show_publish { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "publish", title = tr::publish_title{ lang }, size = FrameSize{ width = 480.0, height = 280.0 }, busy }
+        add_words{ &ui, text = tr::publish_body{ lang } }
+        add_form_line{ &ui, name = "publish branch", label = tr::form_branch{ lang }, icon = ui::lucide::git_branch, text = see_text{ text = f.branch } }
+        let mut names: [REMOTES_SHOWN][]u8 = [""; REMOTES_SHOWN]
+        let mut count: usize = 0
+        if let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } {
+            for r in list::items{ list = refs.remotes } {
+                if count == REMOTES_SHOWN { break }
+                names[count] = git::view{ text = refs.text, span = r.name }
+                count = count + 1
+            }
+        }
+        let row = begin_form_row{ &ui, label = tr::form_to{ lang } }
+        if count == 0 {
+            f.choice = 0
+            ui::add_text{ &ui, text = tr::publish_none{ lang }, style = ui::TextStyle{ color = ui.theme.text_muted, .. }, box = ui::Box{ .. } }
+        } else {
+            f.choice = @clamp(f.choice, 0, @as(i32, count) - 1)
+            _ = ui::add_combo{ &ui, label = "publish remote", value = &f.choice, items = names[..count], opts = ui::Opts{ enabled = not busy, box = ui::Box{ width = ui::GROW, .. }, .. } }
+        }
+        ui::end{ &ui, scope = row }
+        let entered = add_form_tick{ &ui, name = "track", label = tr::publish_track{ lang }, value = &f.checks[0], enabled = not busy }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::doing_push{ lang }, bad = null, idle = if count == 0 { Status::ask{ text = tr::publish_no_remotes{ lang } } } else { Status::nothing } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_publish{ lang }, can_go = count > 0, status, fresh, entered, .. } }
+        if pressed == Pressed::go {
+            let name = see_text{ text = f.branch }
+            start_dialog_action{ &app, repo, action = work::Action::publish{ name, remote = names[f.choice], branch = name, follow = f.checks[0] } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // ---- a remote
+
+    fn open_add_remote { mut app: App, repo: u64 } {
+        if not open_form{ &app, kind = DialogKind::edit_remote{ repo, add = true }, title = tr::remote_add_title{ lang = app.lang } } { return }
+        set_text{ into = &app.dialog.form.name, text = "origin" }
+    }
+
+    fn open_edit_remote { mut app: App, repo: u64, name: []u8, url: []u8 } {
+        if not open_form{ &app, kind = DialogKind::edit_remote{ repo, add = false }, title = tr::remote_edit_title{ lang = app.lang } } { return }
+        let f = &app.dialog.form
+        set_text{ into = &f.name, text = name }
+        set_text{ into = &f.more, text = url }
+        set_text{ into = &f.remote, text = name }
+        set_text{ into = &f.was, text = url }
+    }
+
+    // How the URL reaches its remote: 0 https, 1 ssh, -1 for a folder and what isn't one yet.
+    fn find_transport { url: []u8 } -> i32 {
+        let parts = git::part_url{ url } ifnull { return -1 }
+        return match parts.kind { http | https => 0, ssh => 1, git => -1 }
+    }
+
+    fn show_edit_remote { mut ui: ui::Ui, mut app: App, repo: u64, add: bool } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let title = if add { tr::remote_add_title{ lang } } else { tr::remote_edit_title{ lang } }
+        let frame = begin_frame{ &ui, name = "edit remote", title, size = FrameSize{ width = 520.0, height = 290.0 }, busy }
+        add_words{ &ui, text = if add { tr::remote_add_body{ lang } } else { tr::remote_edit_body{ lang } } }
+        let mut entered = add_form_field{ &ui, name = "remote name", label = tr::remote_name{ lang }, text = &f.name, hint = "", enabled = not busy }
+        {
+            let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
+            add_form_label{ &ui, label = tr::form_url{ lang } }
+            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. } }
+            if add_bare_field{ &ui, name = "remote url", text = &f.more, hint = "", enabled = not busy } { entered = true }
+            let was = find_transport{ url = see_name{ text = f.more } }
+            let mut way = was
+            _ = ui::add_combo{ &ui, label = "transport", value = &way, items = ["HTTPS", "SSH"], opts = ui::Opts{ enabled = not busy and was >= 0, box = ui::Box{ width = ui::fix{ size = 92.0 }, .. }, .. } }
+            if way != was and way >= 0 { turn_url{ &app, to = if way == 0 { git::Transport::https } else { git::Transport::ssh } } }
+            ui::end{ &ui, scope = row }
+            ui::end{ &ui, scope = col }
+        }
+        let name = see_name{ text = f.name }
+        let url = see_name{ text = f.more }
+        let old = see_text{ text = f.remote }
+        let bad = check_new_name{ app, repo, of = NameOf::remote, name, but = old }
+        let changed = name != old or url != see_text{ text = f.was }
+        let status = get_form_status{ app, busy = tr::remote_busy{ lang }, bad, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = if add { tr::button_add{ lang } } else { tr::button_save{ lang } }, can_go = bad == null and is_name{ name } and url.len > 0 and changed, status, entered, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = if add { work::Action::add_remote{ name, url } } else { work::Action::edit_remote{ name = old, new = name, url } } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn turn_url { mut app: App, to: git::Transport } {
+        let mut fresh = git::make_text{ heap = app.heap }
+        let made = git::convert_url{ url = see_name{ text = app.dialog.form.more }, to, into = &fresh } iferr null
+        if made != null { set_text{ into = &app.dialog.form.more, text = see_text{ text = fresh } } }
+        list::free{ list = &fresh }
+        note_change{ &app }
+    }
+}

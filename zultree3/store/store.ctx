@@ -15,11 +15,14 @@
 //
 // Reading (Condition says how it went):
 //
-//   no file                       an empty store
+//   no file                       a store with one group and no repo
 //   an entry that is wrong        is left out, and the others are kept; the file as it was is copied
 //                                 to store.json.old before it is written over
 //   not JSON, can't be read, or   an empty store that is never written: the file stays as it is
 //   a later version's
+//
+// Every repo is in a group, but for one under another, and there is always a group: a new store has one,
+// whose name the caller gives, and a file with repos in none (as older ones had) has one more, for them.
 //
 // Repos, groups and profiles have ids from one count, which only goes up: an id is never used again,
 // and 0 is none. Texts the store gives last until its next change.
@@ -70,8 +73,9 @@ namespace store {
     }
 
     // The store kept in the folder `dir`, which needn't be there. It fails only without memory: what
-    // went wrong with the file is in `condition`.
-    fn load { mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, dir: []u8 } -> !Store {
+    // went wrong with the file is in `condition`. `ungrouped` names the group that is made where one is
+    // missing, in the language that the settings say (Settings.language).
+    fn load { mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, dir: []u8, ungrouped: &fn{ language: []u8 } -> []u8 } -> !Store {
         let mut store = try make_store{ heap, dir }
         read_store{ &fs, &mem, &store } iferr err{ error } {
             clear{ &store }
@@ -83,6 +87,10 @@ namespace store {
                 json::malformed{ at } => { store.condition = Condition::unreadable{ why = Trouble::malformed{ at } } }
                 else => { store.condition = Condition::unreadable{ why = Trouble::cannot_read } }
             }
+        }
+        gather_repos{ &store, name = ungrouped{ language = store.settings.language } } iferr err{ error } {
+            free{ &store }
+            return error
         }
         store.dirty = false
         return store

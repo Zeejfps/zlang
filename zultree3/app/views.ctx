@@ -38,12 +38,14 @@ namespace zultree3 {
         moved: bool = false,                // the table is to be scrolled to its place
         goal: ?Goal = null, filter: [FILTER_MOST]u8 = [0; FILTER_MOST], filter_len: usize = 0,
         badges: Badges,
+        menu_oid: ?git::Oid = null,         // the commit its menu was opened on
         no_remote_only: bool = false,
         // Branches
         refs: RefTree, refs_of: u64 = 0, cursor: u64 = 0, reveal: bool = false, refs_y: i32 = 0,
     }
 
-    struct Views { heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), diff: DiffPane, history_of: u64 = 0, branches_of: u64 = 0, changes_of: u64 = 0, changes_rect: ui::Rect = ui::Rect{ .. } }
+    // `told`: the stash the user was last told of that git had put aside.
+    struct Views { told: ?git::Oid = null, heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), diff: DiffPane, history_of: u64 = 0, branches_of: u64 = 0, changes_of: u64 = 0, changes_rect: ui::Rect = ui::Rect{ .. } }
 
     fn make_views { heap: *mut heap::Heap } -> Views {
         return Views{ heap, all = list::new(*mut View){ realloc = heap::alloc, heap }, panes = list::new(*mut Pane){ realloc = heap::alloc, heap }, diff = make_diff_pane{ heap, tab = TAB_DIFF }, .. }

@@ -49,7 +49,7 @@ namespace zultree3_tests {
     #test
     fn sizes_are_read_as_kept { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
         let mut h = heap::new{ &mem }
-        let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder" }
+        let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder", ungrouped = zultree3_tests::name_first{ _ } }
         let mut got: [3]f32 = [1.0, 2.0, 3.0]
         @expect(&t, not zultree3::read_numbers{ store, key = "x", into = got[..] })
         zultree3::keep_numbers{ &store, key = "x", numbers = [0.0, 112.5, -7.25] }

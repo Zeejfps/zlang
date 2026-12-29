@@ -1,0 +1,39 @@
+# 0 On no branch 1 Side 2 Second 3 First, and HEAD on no branch
+frames 5
+text "branch on" "(detached HEAD)"
+shot {shot}.png
+click "commits/#1/Commit"
+frames 2
+key menu
+frames 2
+click "commit menu/move branch"
+frames 3
+shot {shot}-menu.png
+# main, which has a commit that Side hasn't.
+click "move branch/#0/to branch"
+frames 4
+expect "move branch/cancel" focused
+shot {shot}-move.png
+key escape
+frames 3
+click "commits/#2/Commit"
+frames 2
+key menu
+frames 2
+click "commit menu/move branch"
+frames 3
+click "move branch/#1/to branch"
+frames 4
+click "move branch/go"
+frames 5
+text "branch on" side
+shot {shot}-left.png
+click "help"
+frames 3
+type "saved"
+frames 1
+click "create branch/branch checkout"
+frames 1
+expect "create branch/branch checkout" unchecked
+key enter
+frames 4

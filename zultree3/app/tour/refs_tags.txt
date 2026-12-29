@@ -1,0 +1,44 @@
+# 0 Second 1 First
+frames 5
+click "commits/#1/Commit"
+frames 3
+key menu
+frames 3
+shot {shot}-menu.png
+click "commit menu/create tag"
+frames 3
+expect "create tag/tag name" focused
+type "old"
+frames 2
+text "create tag/status" "There is a tag of that name already."
+key a ctrl
+type "v1.0"
+click "create tag/tag message/scroll"
+type "The first"
+key enter
+key enter
+type "With a body."
+frames 2
+shot {shot}-create.png
+click "create tag/go"
+frames 4
+click "commits/#0/Commit"
+frames 3
+key menu
+frames 3
+click "commit menu/#0/tag"
+frames 3
+click "delete tag"
+frames 3
+click "delete tag/also remotes"
+frames 2
+shot {shot}-delete.png
+click "delete tag/go"
+frames 4
+# The hash of a commit.
+click "commits/#0/Commit"
+frames 2
+key menu
+frames 2
+click "commit menu/copy hash"
+frames 3

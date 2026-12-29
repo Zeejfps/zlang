@@ -3,7 +3,7 @@
 //
 //   FOLDER/
 //     git.config           what git goes by here (GIT_CONFIG_GLOBAL)
-//     app/store.json       an app-data folder that lists the repositories in two groups
+//     app/store.json       an app-data folder that lists the repositories in three groups
 //     repos/harbor         branches, merges, tags, stashes; staged, unstaged, untracked and
 //                          renamed files; an icon; a remote whose address goes nowhere
 //     repos/lantern        two commits ahead of its remote and three behind
@@ -200,23 +200,28 @@ namespace demo {
     // ---- the store
 
     fn list_repos { mut fs: Fs, mut mem: Mem, d: Demo } -> ! {
-        let mut s = try store::load{ &fs, &mem, heap = d.heap, dir = try store::join_texts{ heap = d.heap, texts = [d.root, "/app"] } }
+        let mut s = try store::load{ &fs, &mem, heap = d.heap, dir = try store::join_texts{ heap = d.heap, texts = [d.root, "/app"] }, ungrouped = name_ungrouped{ _ } }
         defer store::free{ store = &s }
         let mut settings = s.settings
         // Harbor's remote goes nowhere, so nothing is fetched by itself.
         settings.fetch_minutes = 0
         try store::set_settings{ store = &s, settings }
+        // The one a new store has, after those of the user's own.
+        let rest = store::get_group{ store = s, at = 0 }.id
         let work = try store::add_group{ store = &s, name = "Work" }
         let maps = try store::add_group{ store = &s, name = "Maps and data" }
         let mut first = true
-        for each in [Listed{ name = "harbor", group = work }, Listed{ name = "lantern", group = work }, Listed{ name = "orchard", group = work }, Listed{ name = "quarry", group = work }, Listed{ name = "atlas", group = maps }, Listed{ name = "blank", group = 0 }, Listed{ name = "gone", group = 0 }] {
+        for each in [Listed{ name = "harbor", group = work }, Listed{ name = "lantern", group = work }, Listed{ name = "orchard", group = work }, Listed{ name = "quarry", group = work }, Listed{ name = "atlas", group = maps }, Listed{ name = "blank", group = rest }, Listed{ name = "gone", group = rest }] {
             let repo = try store::add_repo{ store = &s, name = each.name, path = try store::join_texts{ heap = d.heap, texts = [d.root, "/repos/", each.name] }, group = each.group, under = 0, windows = false }
             if first { try store::set_active{ store = &s, repo } }
             first = false
         }
+        try store::move_group{ store = &s, group = rest, before = 0 }
         _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "Harbor work", author = "Ann Example", email = "ann@harbor.example", ssh_key = "", matches = [store::Match{ host = "git.harbor.example", owner = "" }] } }
         try store::write{ &fs, store = &s }
     }
+
+    fn name_ungrouped { language: []u8 } -> []u8 { return "Ungrouped" }
 
     struct Listed { name: []u8, group: u64 }
 }

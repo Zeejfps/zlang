@@ -1,0 +1,137 @@
+// Cleaning up: the local branches whose branch on the remote is gone, and those that were never pushed,
+// to be deleted together, each with a tick of its own.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // `gone`: it followed a remote's that isn't there any more; otherwise it was never pushed. `spared`: its
+    // own tick was taken away. The name is in the form's `last`.
+    struct CleanRow { name: git::Span, gone: bool, spared: bool = false }
+
+    // One git would refuse isn't offered: the current one, and one another worktree has.
+    fn can_clean { refs: git::Refs, branch: git::Branch, folder: []u8 } -> bool {
+        return (branch.tracking is none | gone) and not branch.current and branch.worktree == null and git::starts_with{ text = git::view{ text = refs.text, span = branch.name }, prefix = folder }
+    }
+
+    fn has_clean { refs: git::Refs, folder: []u8 } -> bool {
+        for b in list::items{ list = refs.branches } { if can_clean{ refs, branch = b, folder } { return true } }
+        return false
+    }
+
+    // `folder`: only those whose names begin so, as `feature/`.
+    fn open_clean { mut app: App, repo: u64, folder: []u8 } {
+        let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } ifnull { return }
+        if not open_form{ &app, kind = DialogKind::clean{ repo }, title = tr::clean_title{ lang = app.lang } } { return }
+        let f = &app.dialog.form
+        set_text{ into = &f.branch, text = folder }
+        for b in list::items{ list = refs.branches } {
+            if not can_clean{ refs = refs.*, branch = b, folder } { continue }
+            let name = git::add_text{ text = &f.last, bytes = git::view{ text = refs.text, span = b.name } } iferr { return }
+            let gone = b.tracking is gone
+            list::push{ list = &f.rows, item = CleanRow{ name, gone, .. } } iferr { return }
+            // What was pushed is most often merged; what never was may be work that is only here.
+            if gone { f.checks[0] = true }
+        }
+    }
+
+    fn is_in_clean { form: *mut Form, row: CleanRow } -> bool { return form.checks[if row.gone { 0 } else { 1 }] }
+
+    fn count_clean { form: *mut Form, gone: bool } -> usize {
+        let mut n: usize = 0
+        for r in list::items{ list = form.rows } { if r.gone == gone { n = n + 1 } }
+        return n
+    }
+
+    fn show_clean { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_still_frame{ &ui, name = "clean", title = tr::clean_title{ lang }, size = FrameSize{ width = 560.0, height = 540.0 }, busy }
+        add_words{ &ui, text = tr::clean_body{ lang } }
+        let folder = see_text{ text = f.branch }
+        if folder.len > 0 {
+            ui::write_fmt{ &ui, text = tr::clean_scope{ lang, folder, _ } }
+            let words = ui::take_text{ &ui }
+            add_form_note{ &ui, text = words }
+        }
+        let gone = count_clean{ form = f, gone = true }
+        let never = count_clean{ form = f, gone = false }
+        if gone > 0 {
+            ui::write_fmt{ &ui, text = tr::clean_gone{ lang, count = @as(i64, gone), _ } }
+            let label = ui::take_text{ &ui }
+            add_form_check{ &ui, name = "clean gone", label, value = &f.checks[0], enabled = not busy }
+        }
+        if never > 0 {
+            ui::write_fmt{ &ui, text = tr::clean_never{ lang, count = @as(i64, never), _ } }
+            let label = ui::take_text{ &ui }
+            add_form_check{ &ui, name = "clean never", label, value = &f.checks[1], enabled = not busy }
+        }
+        add_form_check{ &ui, name = "force", label = tr::clean_force{ lang }, value = &f.checks[2], enabled = not busy }
+        add_form_note{ &ui, text = tr::clean_force_note{ lang } }
+        let count = @as(i64, count_cleaned{ form = f })
+        if count == 0 { ui::write_fmt{ &ui, text = @fmt("{}", tr::clean_none{ lang }) } } else { ui::write_fmt{ &ui, text = tr::clean_count{ lang, count, _ } } }
+        let head = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = head, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        show_clean_list{ &ui, &app, enabled = not busy }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::delete_busy{ lang }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_delete{ lang }, can_go = count > 0, danger = true, status, fresh, .. } }
+        if pressed == Pressed::go {
+            delete_cleaned{ &app, repo } iferr err{ error } { note_trouble{ &app, error } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn count_cleaned { form: *mut Form } -> usize {
+        let mut n: usize = 0
+        for r in list::items{ list = form.rows } { if is_in_clean{ form, row = r } and not r.spared { n = n + 1 } }
+        return n
+    }
+
+    fn delete_cleaned { mut app: App, repo: u64 } -> ! {
+        let f = &app.dialog.form
+        let mut unwanted = list::new(git::Unwanted){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &unwanted }
+        for r in list::items{ list = f.rows } {
+            if not is_in_clean{ form = f, row = r } or r.spared { continue }
+            try list::push{ list = &unwanted, item = git::Unwanted{ local = git::view{ text = f.last, span = r.name }, force = f.checks[2], .. } }
+        }
+        start_dialog_action{ &app, repo, action = work::Action::delete_branches{ unwanted = list::items{ list = unwanted } } }
+    }
+
+    // A row for each that its sort is ticked for; a click, or Space, spares it.
+    fn show_clean_list { mut ui: ui::Ui, mut app: App, enabled: bool } {
+        let t = ui.theme
+        let f = &app.dialog.form
+        let rows = list::items{ list = f.rows }
+        let mut count: usize = 0
+        for r in rows { if is_in_clean{ form = f, row = r } { count = count + 1 } }
+        let shown = ui::begin_list{ &ui, id = "clean branches", count = @saturate(u32, count), row_height = t.row_height, opts = ui::Opts{ enabled, .. } }
+        let mut hit: ?usize = null
+        let keyed = shown.focused and shown.cursor >= 0 and ui::take_key{ &ui, key = ui::Key::space, mods = 0 }
+        let mut at: u32 = 0
+        for r at place in rows {
+            if not is_in_clean{ form = f, row = r } { continue }
+            let i = at
+            at = at + 1
+            if keyed and shown.cursor == i { hit = place }
+            if i < shown.first or i >= shown.last { continue }
+            let row = ui::begin_list_row{ &ui, list = shown, index = i, selected = false }
+            if row.clicked and shown.picked != @as(i64, i) { hit = place }
+            let name = git::view{ text = f.last, span = r.name }
+            ui::add_icon{ &ui, icon = if r.spared { ui::lucide::square } else { ui::lucide::square_check }, size = t.font_size + 1.0, color = if r.spared { t.text_muted } else { t.text } }
+            ui::add_icon{ &ui, icon = if r.gone { ui::lucide::cloud_off } else { ui::lucide::git_branch }, size = t.font_size, color = if r.gone { t.warning } else { t.text_disabled } }
+            ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            let mark = ui::make_id{ ui, name = "ticked" }
+            ui::describe_text{ &ui, id = mark, role = ui::Role::checkbox, label = "ticked", value = 0.0, flags = if r.spared { 0 } else { ui::NODE_CHECKED }, text = name }
+            ui::end{ &ui, scope = row.scope }
+        }
+        ui::end{ &ui, scope = shown.scope }
+        if let place = hit {
+            rows[place].spared = not rows[place].spared
+            ui::set_animating{ &ui }
+        }
+    }
+}

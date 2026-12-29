@@ -16,11 +16,11 @@ namespace zultree3 {
     // As many are shown; the older ones wait their turn.
     const NOTICES_SHOWN: usize = 4
 
-    // What helps: the lock's file is in `help_text`.
-    enum Help: u8 { none, remove_lock, remove_lock_sure, open_terminal }
+    // `warned`: it was done, and there is something to know of it.
+    enum Tone: u8 { done, warned, failed }
 
     // `until` 0: until it is dismissed.
-    struct Notice { id: u64, failed: bool, title: git::Text, line: git::Text, words: git::Text, repo: u64, help: Help, help_text: git::Text, until: f64 }
+    struct Notice { id: u64, tone: Tone, title: git::Text, line: git::Text, words: git::Text, repo: u64, help: Help, help_text: git::Text, until: f64 }
 
     struct Notices { heap: *mut heap::Heap, all: list::List(Notice, heap::Heap), next: u64 = 1 }
 
@@ -46,14 +46,18 @@ namespace zultree3 {
         let heap = app.heap
         // The same again takes the place of the one before.
         let name = get_repo_name{ app, repo }
-        add_notice{ &app, notice = Notice{ id = 0, failed = false, title = write_title{ heap, name, title }, line = git::make_text{ heap }, words = make_text_of{ heap, text = git::trim{ text = words } }, repo, help = Help::none, help_text = git::make_text{ heap }, until = app.time + NOTICE_TIME } }
+        add_notice{ &app, notice = Notice{ id = 0, tone = Tone::done, title = write_title{ heap, name, title }, line = git::make_text{ heap }, words = make_text_of{ heap, text = git::trim{ text = words } }, repo, help = Help::none, help_text = git::make_text{ heap }, until = app.time + NOTICE_TIME } }
     }
 
     // `line` says what is the matter, `words` are git's, of which the details show all.
-    fn say_failed { mut app: App, repo: u64, title: []u8, line: []u8, words: []u8, help: Help, help_text: []u8 } {
+    fn say_failed { mut app: App, repo: u64, title: []u8, line: []u8, words: []u8, help: Help, help_text: []u8 } { say_line{ &app, repo, tone = Tone::failed, title, line, words, help, help_text } }
+
+    fn say_warned { mut app: App, repo: u64, title: []u8, line: []u8, words: []u8, help: Help } { say_line{ &app, repo, tone = Tone::warned, title, line, words, help, help_text = "" } }
+
+    fn say_line { mut app: App, repo: u64, tone: Tone, title: []u8, line: []u8, words: []u8, help: Help, help_text: []u8 } {
         let heap = app.heap
         let name = get_repo_name{ app, repo }
-        add_notice{ &app, notice = Notice{ id = 0, failed = true, title = write_title{ heap, name, title }, line = make_text_of{ heap, text = line }, words = make_text_of{ heap, text = words }, repo, help, help_text = make_text_of{ heap, text = help_text }, until = 0.0 } }
+        add_notice{ &app, notice = Notice{ id = 0, tone, title = write_title{ heap, name, title }, line = make_text_of{ heap, text = line }, words = make_text_of{ heap, text = words }, repo, help, help_text = make_text_of{ heap, text = help_text }, until = 0.0 } }
     }
 
     fn get_repo_name { app: App, repo: u64 } -> []u8 from app {
@@ -65,7 +69,7 @@ namespace zultree3 {
         let mut own = notice
         // One that says the same takes the place of the one before.
         for n at i in list::items{ list = app.notices.all } {
-            if n.repo != own.repo or n.failed != own.failed or not work::is_same_text{ a = n.title, b = own.title } { continue }
+            if n.repo != own.repo or n.tone != own.tone or not work::is_same_text{ a = n.title, b = own.title } { continue }
             drop_notice{ &app, at = i }
             break
         }
@@ -146,8 +150,19 @@ namespace zultree3 {
             let end = describe_outcome{ lang = app.lang, report = &report, &text }
             // The files that were on their way are there, or are put back.
             settle_changes{ &app, report = &report, end }
-            // A dialog that waits for it says itself how it went.
-            if not take_dialog_report{ &app, report = &report, end } { say_end{ &app, report = &report, end } }
+            // What git had put aside is told of whatever else is.
+            if let stash = report.aside { say_aside{ &app, repo = report.repo, stash } }
+            if end is asks {
+                // It is asked about, and its report kept for that.
+                list::free{ list = &text }
+                let of_dialog = report.ticket == app.dialog.ticket
+                if of_dialog { app.dialog.ticket = 0 }
+                open_losing{ &app, report, of_dialog }
+                continue
+            }
+            // A dialog that waits for it says itself how it went, or one asks what is to be done.
+            if not take_dialog_report{ &app, report = &report, end } and not ask_on{ &app, report = &report } { say_end{ &app, report = &report, end } }
+            ask_to_drop{ &app, report = &report, end }
             list::free{ list = &text }
             work::free_report{ &report }
         }
@@ -159,23 +174,48 @@ namespace zultree3 {
         let mut whole = write_title{ heap = app.heap, name = get_repo_name{ app, repo }, title }
         defer list::free{ list = &whole }
         for n at i in list::items{ list = app.notices.all } {
-            if not n.failed or n.repo != repo or not work::is_same_text{ a = n.title, b = whole } { continue }
+            if n.tone != Tone::failed or n.repo != repo or not work::is_same_text{ a = n.title, b = whole } { continue }
             drop_notice{ &app, at = i }
             return
         }
     }
 
+    // Changes that git had put aside for something, and that aren't back: they are in the list of stashes.
+    // Once for each.
+    fn say_aside { mut app: App, repo: u64, stash: git::Oid } {
+        if app.views.told == stash { return }
+        app.views.told = stash
+        say_warned{ &app, repo, title = tr::aside_title{ lang = app.lang }, line = tr::aside_kept{ lang = app.lang }, words = "", help = Help::show_stash{ oid = stash } }
+    }
+
+    // What the active repo's operation, as it was last read, tells of changes put aside.
+    fn follow_aside { mut app: App } {
+        let ongoing = see_data(work::Ongoing){ seen = work::get_operation{ work = app.work, repo = app.store.active } } ifnull { return }
+        if ongoing.operation.aside is kept{ stash } { say_aside{ &app, repo = app.store.active, stash } }
+    }
+
     fn say_end { mut app: App, report: *work::Report, end: End } {
-        let words = list::items{ list = report.words }
         // That it failed before is over.
         if is_well{ end } { drop_failed{ &app, repo = report.repo, title = get_failed_title{ lang = app.lang, action = report.action } } }
         match end {
             // What a commit's hooks said is there to read though it was made.
-            done{ text } => { say_done{ &app, repo = report.repo, title = text, words = if report.action is commit { words } else { "" } } }
-            wrong{ line, help, help_text } => { say_failed{ &app, repo = report.repo, title = get_failed_title{ lang = app.lang, action = report.action }, line, words, help, help_text } }
-            quiet | stopped => {}
+            done{ text } => { say_done{ &app, repo = report.repo, title = text, words = if report.action is commit { list::items{ list = report.words } } else { "" } } }
+            partly{ title, line, words, help } => { say_warned{ &app, repo = report.repo, title, line, words, help } }
+            wrong{ line, words, help, help_text } => { say_failed{ &app, repo = report.repo, title = get_failed_title{ lang = app.lang, action = report.action }, line, words, help, help_text } }
+            quiet | stopped | asks => {}
         }
-        if report.action is init{ path } { if is_well{ end } { list_folder{ &app, path, under = 0 } } }
+        if report.action is init{ path } | clone{ path } { if is_well{ end } { list_folder{ &app, path, under = 0 } } }
+    }
+
+    // Its row in Branches, and its commit in History.
+    fn go_to_stash { mut app: App, repo: u64, oid: git::Oid } {
+        pick_repo{ &app, repo }
+        let view = find_view{ &app, repo } ifnull { return }
+        view.cursor = hash_ref{ section = RefSection::stashes, group = "", name = oid.bytes[..oid.len] }
+        view.reveal = true
+        show_panel{ tabs = &app.tabs, tab = TAB_BRANCHES }
+        bring_panel{ tabs = &app.tabs, tab = TAB_HISTORY }
+        go_to_commit{ &app, repo, oid }
     }
 
     // ---- the stack, recorded last in the window's own tree, so that it is over the panels, takes
@@ -205,7 +245,7 @@ namespace zultree3 {
         let t = ui.theme
         let lang = ui.lang
         let id = ui::make_id{ ui, name = "notice" }
-        let ink = if n.failed { t.danger } else { t.success }
+        let ink = match n.tone { done => t.success, warned => t.warning, failed => t.danger }
         let mut gone = false
         // Notices take the pointer, so that what is under one isn't pressed through it.
         _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
@@ -215,24 +255,26 @@ namespace zultree3 {
         } }
         {
             let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, align_y = ui::Align::center, .. } }
-            ui::add_icon{ &ui, icon = if n.failed { ui::lucide::circle_alert } else { ui::lucide::circle_check }, size = t.font_size + 2.0, color = ink }
+            ui::add_icon{ &ui, icon = match n.tone { done => ui::lucide::circle_check, warned => ui::lucide::triangle_alert, failed => ui::lucide::circle_alert }, size = t.font_size + 2.0, color = ink }
             ui::end{ &ui, scope = slot }
         }
         let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 4.0, .. } }
         {
             let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height - 4.0 }, align_y = ui::Align::center, .. } }
-            add_cut_text{ &ui, name = "title", text = list::items{ list = n.title }, style = ui::TextStyle{ color = t.text, font = if n.failed { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            add_cut_text{ &ui, name = "title", text = list::items{ list = n.title }, style = ui::TextStyle{ color = t.text, font = if n.tone != Tone::done { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }, .. }, box = ui::Box{ width = ui::GROW, .. } }
             if add_flat_button{ &ui, name = "dismiss", icon = ui::lucide::x, tip = tr::notice_dismiss{ lang }, enabled = true } { gone = true }
             ui::end{ &ui, scope = head }
         }
         if n.line.len > 0 { ui::add_text{ &ui, text = cut_long{ text = list::items{ list = n.line } }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 8.0, .. }, .. } } }
-        if n.words.len > 0 or n.help != Help::none {
+        if n.words.len > 0 or not (n.help is none) {
             let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, padding = ui::Insets{ top = 4.0, .. }, .. } }
-            let words = match n.help { none => "", remove_lock => tr::notice_remove_lock{ lang }, remove_lock_sure => tr::notice_remove_lock_sure{ lang }, open_terminal => tr::command_terminal{ lang } }
+            let words = match n.help { none => "", remove_lock{ sure } => if sure { tr::notice_remove_lock_sure{ lang } } else { tr::notice_remove_lock{ lang } }, open_terminal => tr::command_terminal{ lang }, make_branch => tr::notice_make_branch{ lang }, show_stash => tr::notice_show_stash{ lang } }
             if words.len > 0 {
                 if ui::add_button{ &ui, label = words, opts = ui::Opts{ id = "help", .. } } {
                     match n.help {
-                        remove_lock | remove_lock_sure => { act{ &app, repo = n.repo, action = work::Action::remove_lock{ path = list::items{ list = n.help_text }, sure = n.help == Help::remove_lock_sure } } }
+                        remove_lock{ sure } => { act{ &app, repo = n.repo, action = work::Action::remove_lock{ path = list::items{ list = n.help_text }, sure } } }
+                        make_branch{ oid } => { open_create_branch_at{ &app, repo = n.repo, oid } }
+                        show_stash{ oid } => { go_to_stash{ &app, repo = n.repo, oid } }
                         open_terminal => { wish_for{ &app, kind = WishKind::terminal, repo = n.repo } }
                         none => {}
                     }
@@ -246,7 +288,7 @@ namespace zultree3 {
         }
         ui::end{ &ui, scope = col }
         ui::end{ &ui, scope = card }
-        ui::describe{ &ui, id, role = ui::Role::label, label = if n.failed { "failed" } else { "done" }, value = @as(f32, n.id), flags = 0 }
+        ui::describe{ &ui, id, role = ui::Role::label, label = match n.tone { done => "done", warned => "warned", failed => "failed" }, value = @as(f32, n.id), flags = 0 }
         if n.until > 0.0 and not gone {
             // It stays while the pointer is on it.
             let left = @as(f32, n.until - app.time)

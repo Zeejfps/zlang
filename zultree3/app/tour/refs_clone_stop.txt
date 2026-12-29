@@ -1,0 +1,20 @@
+frames 4
+click "file.clone"
+frames 3
+type "file:///{root}/remotes/it.git"
+key tab
+frames 1
+type "{root}/plain"
+click "clone/clone name"
+key a ctrl
+type "slow"
+frames 2
+key enter
+# The window's time goes faster than git's: it is waited for until that says how far it is.
+wait 60
+expect "clone/go" disabled
+text "clone/status" "The remote prepares: 45%"
+value "clone/progress" 0.45
+shot {shot}.png
+key escape
+frames 4

@@ -4,7 +4,7 @@ use std::{Mem, Test, heap, list}
 
 namespace zultree3_tests {
     fn make_report { heap: *mut heap::Heap, action: work::Action, outcome: work::Outcome, words: []u8 } -> work::Report {
-        return work::Report{ ticket = 1, repo = 1, action, outcome, words = zultree3::make_text_of{ heap, text = words }, lock = git::make_text{ heap }, keep = work::make_keep{ heap } }
+        return work::Report{ ticket = 1, repo = 1, action, outcome, words = zultree3::make_text_of{ heap, text = words }, lock = git::make_text{ heap }, aside = null, keep = work::make_keep{ heap } }
     }
 
     #test
@@ -14,7 +14,7 @@ namespace zultree3_tests {
         let mut text = git::make_text{ heap = &h }
         let patch = work::Action::apply_patch{ patch = "", to = git::Target::disk, reverse = true }
         let mut report = make_report{ heap = &h, action = patch, outcome = work::Outcome::applied{ how = git::Applied::no_match }, words = "error: patch failed" }
-        @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } == zultree3::make_wrong{ line = tr::patch_no_match{ lang } })
+        @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } == zultree3::make_wrong{ line = tr::patch_no_match{ lang }, words = "error: patch failed" })
         @expect(&t, zultree3::get_failed_title{ lang, action = patch } == tr::failed_discard{ lang })
         report.outcome = work::Outcome::applied{ how = git::Applied::done }
         @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } is quiet)
@@ -30,5 +30,54 @@ namespace zultree3_tests {
         list::free{ list = &text }
         work::free_report{ report = &report }
         work::free_report{ report = &thrown }
+    }
+
+    #test
+    fn what_is_done_and_what_is_left_are_told_apart { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let lang = l10n::pick_tag{ tag = "en" }
+        let mut text = git::make_text{ heap = &h }
+        let mut oid = git::Oid{ .. }
+        oid.len = 20
+        let go = work::Action::checkout_branch{ name = "x" }
+        let mut left = make_report{ heap = &h, action = go, outcome = work::Outcome::switched{ how = git::Switched::done{ warned = false, left = oid } }, words = "" }
+        let end = zultree3::describe_outcome{ lang, report = &left, &text }
+        // The branch was gone to, and there is a commit to keep.
+        @expect(&t, zultree3::is_well{ end } and end is partly)
+        if end is partly{ help } { @expect(&t, help == zultree3::Help::make_branch{ oid }) }
+        left.outcome = work::Outcome::would_lose{ losses = git::make_losses{ heap = &h } }
+        let asks = zultree3::describe_outcome{ lang, report = &left, &text }
+        @expect(&t, asks is asks and not zultree3::is_well{ end = asks })
+
+        // Of two branches one stays: that is said, by its name.
+        let unwanted: [2]git::Unwanted = [git::Unwanted{ local = "a", .. }, git::Unwanted{ local = "b", .. }]
+        let mut each = git::make_deletions{ heap = &h }
+        for how in [git::RefEnd::done, git::RefEnd::not_merged] { list::push{ list = &each.all, item = git::Deleted{ local = git::Ended{ end = how, words = git::Span{ at = 0, len = 0 } }, remote = git::make_ended{} } } iferr {} }
+        let mut some = make_report{ heap = &h, action = work::Action::delete_branches{ unwanted = unwanted[..] }, outcome = work::Outcome::deleted{ each }, words = "" }
+        list::clear{ list = &text }
+        let part = zultree3::describe_outcome{ lang, report = &some, &text }
+        @expect(&t, part is partly)
+        if part is partly{ line, words } { @expect(&t, line == tr::delete_not_merged{ lang } and git::starts_with{ text = words, prefix = "b: " }) }
+        // What helps with a sign-in is another thing before there is a repository.
+        let fault = work::Outcome::failed{ fault = work::Fault::needs_sign_in{ why = git::SignIn::no_password } }
+        let mut clone = make_report{ heap = &h, action = work::Action::clone{ url = "u", path = "p", options = git::CloneOptions{ .. } }, outcome = fault, words = "" }
+        clone.repo = 0
+        let cloned = zultree3::describe_outcome{ lang, report = &clone, &text }
+        if cloned is wrong{ line } { @expect(&t, line == tr::fault_clone_no_password{ lang }) } else { @expect(&t, false) }
+        list::free{ list = &text }
+        work::free_report{ report = &left }
+        work::free_report{ report = &some }
+        work::free_report{ report = &clone }
+    }
+
+    #test
+    fn a_clones_folder_is_named_by_its_address { mut t: Test } {
+        for case in [
+            ["https://host/user/repo.git", "repo"], ["git@host:user/repo.git", "repo"], ["host:repo", "repo"], ["https://host/user/repo/", "repo"],
+            ["C:\\code\\x\\", "x"], ["  /srv/a.GIT/ ", "a"], ["", ""],
+        ] { @expect(&t, zultree3::find_clone_name{ url = case[0] } == case[1]) }
+        for name in ["a", "a.b", "a b"] { @expect(&t, zultree3::is_folder_name{ name, windows = true }) }
+        for name in ["..", "a/b", "a:b", "a.", "a\\b"] { @expect(&t, not zultree3::is_folder_name{ name, windows = true }) }
+        @expect(&t, zultree3::is_folder_name{ name = "a:b", windows = false })
     }
 }

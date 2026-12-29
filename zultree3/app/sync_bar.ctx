@@ -1,25 +1,15 @@
-// Fetch, Pull and Push at the right of the Branches tab's head, for the active repo: icons, with the
-// commits there are to pull and to push beside theirs. The commands are the table's (commands.ctx).
-//
-// An icon has room beside it for a count of two digits, whether there is one or not, so none moves
-// when a count comes or goes. That is little enough to be the space between two icons, and what the
-// branch's name before them does without.
+// Fetch, Pull, Push and New branch at the right of the Branches tab's head, for the active repo: icons
+// alone. How many commits there are to pull and to push is in their tooltips, on the branch's row and in
+// the status bar. The commands are the table's (commands.ctx).
 
 namespace zultree3 {
-    const SYNC: [3]Command = [Command::fetch, Command::pull, Command::push]
+    const SYNC: [4]Command = [Command::fetch, Command::pull, Command::push, Command::new_branch]
     const SYNC_GAP: f32 = 2.0
-    const COUNT_ROOM: f32 = 7.0
 
     fn get_sync_side { theme: ui::Theme } -> f32 { return theme.control_height - 4.0 }
 
-    fn get_sync_slot { theme: ui::Theme, command: Command } -> f32 { return get_sync_side{ theme } + (if command == Command::fetch { 0.0 } else { COUNT_ROOM }) }
-
     // How wide all of them are.
-    fn get_sync_width { theme: ui::Theme } -> f32 {
-        let mut width = -SYNC_GAP
-        for command in SYNC { width = width + get_sync_slot{ theme, command } + SYNC_GAP }
-        return width
-    }
+    fn get_sync_width { theme: ui::Theme } -> f32 { return @as(f32, SYNC.len) * (get_sync_side{ theme } + SYNC_GAP) - SYNC_GAP }
 
     fn show_sync_bar { mut ui: ui::Ui, mut app: App } {
         let mut ahead: u32 = 0
@@ -33,29 +23,22 @@ namespace zultree3 {
         ui::end{ &ui, scope = row }
     }
 
+    // Dimmed where there is nothing for it to do, which its tooltip says.
     fn add_sync_button { mut ui: ui::Ui, mut app: App, command: Command, count: u32 } {
         let t = ui.theme
         let lang = ui.lang
         let info = find_info{ command }
         let why = find_hindrance{ app, command, repo = 0 }
         let enabled = why == Hindrance::none
-        let busy = why == Hindrance::running
         let id = ui::make_id{ ui, name = info.name }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
-        let side = get_sync_side{ theme = t }
+        let side = ui::fix{ size = get_sync_side{ theme = t } }
         let size = t.font_size + 1.0
-        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = get_sync_slot{ theme = t, command } }, height = ui::fix{ size = side }, .. } }
-        // The plate has the count on it when there is one.
-        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = if count > 0 { ui::GROW } else { ui::fix{ size = side } }, height = ui::GROW, padding = ui::Insets{ left = (side - size) * 0.5, .. }, gap = 1.0, align_y = ui::Align::center, fill = get_flat_fill{ theme = t, it, enabled }, radius = ui::round{ radius = t.radius }, .. } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = side, height = side, align_x = ui::Align::center, align_y = ui::Align::center, fill = get_flat_fill{ theme = t, it, enabled }, radius = ui::round{ radius = t.radius }, .. } }
         // While it runs its icon turns where it is.
-        if busy { add_spinner{ &ui, size, color = t.text } } else { ui::add_icon{ &ui, icon = info.icon, size, color = if not enabled { t.text_disabled } else if it.hovered { t.text } else { t.text_muted } } }
-        if count > 0 {
-            if count > 99 { ui::write_fmt{ &ui, text = @fmt("99+") } } else { ui::write_fmt{ &ui, text = @fmt("{}", count) } }
-            ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = t.font_size - 3.0, color = if command == Command::pull { t.warning } else { t.success }, .. }, box = ui::Box{ .. } }
-        }
+        if why == Hindrance::running { add_spinner{ &ui, size, color = t.text } } else { ui::add_icon{ &ui, icon = info.icon, size, color = if not enabled { t.text_disabled } else if it.hovered { t.text } else { t.text_muted } } }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = el }
-        ui::end{ &ui, scope = slot }
         ui::describe{ &ui, id, role = ui::Role::button, label = info.name, value = @as(f32, count), flags = if enabled { 0 } else { ui::NODE_DISABLED } }
         if count > 0 { if command == Command::pull { ui::write_fmt{ &ui, text = tr::sync_pull{ lang, count = @as(i64, count), _ } } } else { ui::write_fmt{ &ui, text = tr::sync_push{ lang, count = @as(i64, count), _ } } } } else { ui::write_fmt{ &ui, text = @fmt("{}", get_words{ &ui, command }) } }
         let words = ui::take_text{ &ui }

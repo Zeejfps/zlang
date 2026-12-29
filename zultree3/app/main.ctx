@@ -16,6 +16,7 @@
 //   --timing             when it stops, how long its frames took: made, laid out and handed to GL
 //   --hold PATH          a scripted run stands still while a file is at PATH, for another program to do
 //                        something meanwhile that the app is to see
+//   --unsettled          a scripted run waits for what is read, and not for what is done: to see it on its way
 //   --headless, --script PATH, --frames N, --shot PATH, --font PATH, --icons PATH    as every
 //                        program on ui/desk takes them (ui/desk/options.ctx)
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree3-dock-NAME.png
@@ -38,14 +39,14 @@ const WRITE_AFTER: u64 = 1000000000
 // The longest a scripted frame waits for git, in nanoseconds.
 const PATIENCE: u64 = 20000000000
 
-struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null }
+struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false }
 
 fn main {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--hold PATH] [--font PATH] [--icons PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH]" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -78,12 +79,12 @@ fn main {
     let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
 
     let mut h = heap::new{ &mem }
-    let store = store::load{ &fs, &mem, heap = &h, dir = folder } iferr err{ error } {
+    let system_lang = ui_sdl::get_preferred_languages{ &sdl }
+    let store = store::load{ &fs, &mem, heap = &h, dir = folder, ungrouped = name_ungrouped{ forced = opts.host.lang, system = system_lang, _ } } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree3: can't read the store in {}: {}\n", folder, error) }
         return 1
     }
     say_condition{ &io, folder, condition = store.condition }
-    let system_lang = ui_sdl::get_preferred_languages{ &sdl }
     let lang = choose_language{ forced = opts.host.lang, language = store.settings.language, system = system_lang }
     _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
 
@@ -106,7 +107,7 @@ fn main {
     zultree3::note_condition{ &app }
     if let path = opts.repo { open_path{ &fs, &app, path } }
     let mut log: [16384]u8
-    let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, hold = opts.hold, timing = opts.timing, times = list::new(u32){ realloc = heap::alloc, heap = &h }, .. }
+    let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, hold = opts.hold, unsettled = opts.unsettled, timing = opts.timing, times = list::new(u32){ realloc = heap::alloc, heap = &h }, .. }
     let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, &bell, &woken, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         1
@@ -129,6 +130,8 @@ fn say_condition { mut io: Io, folder: []u8, condition: store::Condition } {
     }
 }
 
+fn name_ungrouped { forced: ?[]u8, system: l10n::Lang, language: []u8 } -> []u8 { return tr::repos_ungrouped{ lang = choose_language{ forced, language, system } } }
+
 fn choose_language { forced: ?[]u8, language: []u8, system: l10n::Lang } -> l10n::Lang {
     if let tag = forced { return l10n::pick_tag{ tag } }
     return if language.len > 0 { l10n::pick_tag{ tag = language } } else { system }
@@ -139,6 +142,11 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
     let mut i: usize = 0
     while i < args.len {
         if args[i] == "--size" { o.sized = true }
+        if args[i] == "--unsettled" {
+            o.unsettled = true
+            i = i + 1
+            continue
+        }
         if args[i] == "--timing" {
             o.timing = true
             i = i + 1
@@ -235,7 +243,7 @@ struct Shell {
     scale: f32, zoom: f32 = 0.0,        // --scale's, and what the windows have
     clock_now: u64,                     // --now's; 0: the clock's
     frozen: bool,
-    scripted: bool, hold: ?[]u8 = null,      // --hold's
+    scripted: bool, hold: ?[]u8 = null, unsettled: bool = false,      // --hold's and --unsettled's
     saved: u64 = 0,
     timing: bool, began: u64 = 0, times: list::List(u32, heap::Heap),     // --timing's: when the frame began, and what each took, in microseconds
     ticket: u32 = 0, picking: zultree3::WishKind = zultree3::WishKind::none,    // the folder picker that is open
@@ -454,7 +462,7 @@ fn settle_work { mut shell: Shell, mut fs: Fs, mut threads: Threads, mut clock: 
         _ = zultree3::take_reports{ app = &app.* }
         let now = clock::read_monotonic{ &clock }
         let held = if let path = shell.hold { fs::get_kind{ &fs, path } is ok } else { false }
-        if (is_settled{ app = app.* } and not held) or now >= until { return }
+        if (is_settled{ app = app.*, acts = not shell.unsettled } and not held) or now >= until { return }
         _ = task::run_within{ cancel = &threads, nanoseconds = if held { HOLD_LOOK } else { until - now }, run = wait_for_wake{ &threads, &woken, seen, _ } } iferr {}
     }
 }
@@ -471,9 +479,10 @@ fn wake_window { mut sdl: ui_sdl::Waking, waker: ui_sdl::Waker, mut woken: work:
     work::ring{ bell = &woken }
 }
 
-fn is_settled { app: zultree3::App } -> bool {
-    if app.work.unsettled or app.work.waiting.len > 0 { return false }
-    for j in list::items{ list = app.work.jobs } { if work::is_read{ kind = j.kind } or j.kind == work::Kind::act { return false } }
+// `acts`: with what was asked to be done.
+fn is_settled { app: zultree3::App, acts: bool } -> bool {
+    if app.work.unsettled or acts and app.work.waiting.len > 0 { return false }
+    for j in list::items{ list = app.work.jobs } { if work::is_read{ kind = j.kind } or acts and j.kind == work::Kind::act { return false } }
     for e in list::items{ list = app.work.repos } { if e.standing == work::Standing::unknown or (e.standing == work::Standing::there and e.watching is not_yet) { return false } }
     return true
 }
@@ -487,9 +496,10 @@ fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl,
     let text = list::items{ list = app.wish_text }
     match kind {
         none => {}
-        pick_open | pick_new => {
-            let title = if kind == zultree3::WishKind::pick_new { tr::pick_new{ lang = shell.lang } } else { tr::pick_open{ lang = shell.lang } }
-            let asked = ui_sdl::ask_folder{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW, title, start = "" }
+        pick_open | pick_new | pick_clone => {
+            let clones = kind == zultree3::WishKind::pick_clone
+            let title = if clones { tr::pick_clone{ lang = shell.lang } } else if kind == zultree3::WishKind::pick_new { tr::pick_new{ lang = shell.lang } } else { tr::pick_open{ lang = shell.lang } }
+            let asked = ui_sdl::ask_folder{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW, title, start = if clones { text } else { "" } }
             if asked != ui_sdl::FolderAsk::asked and asked != ui_sdl::FolderAsk::kept { return }
             shell.ticket = ui_sdl::get_folder_ticket{ host = desk.host, window = ui_sdl::MAIN_WINDOW }
             shell.picking = kind
@@ -512,6 +522,10 @@ fn take_folder { mut shell: Shell, mut fs: Fs, path: ?[]u8 } {
     shell.ticket = 0
     let picked = path ifnull { return }
     let app = shell.app
+    if kind == zultree3::WishKind::pick_clone {
+        zultree3::take_clone_folder{ app = &app.*, path = picked }
+        return
+    }
     if kind == zultree3::WishKind::pick_open { open_path{ &fs, app = &app.*, path = picked } } else { zultree3::make_repo_in{ &fs, app = &app.*, path = picked } }
 }
 

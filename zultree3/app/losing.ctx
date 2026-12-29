@@ -1,0 +1,141 @@
+// What an action would lose: git did nothing, and names what it has no copy of (git/losses.ctx). The
+// dialog lists it by name and asks whether to go on all the same. It is over whatever dialog did the
+// action, which stays as it is under it: back in that one after Cancel, busy again after going on.
+// If there is something else to lose by then it asks again.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // `report` is the action's, held until it is answered. `of_dialog`: the dialog under it did it.
+    struct Losing { report: ?work::Report = null, of_dialog: bool = false, fresh: bool = false }
+
+    const LOSS_KINDS: [_]git::LossKind = [git::LossKind::file, git::LossKind::folder, git::LossKind::link, git::LossKind::commit, git::LossKind::submodule]
+    const SEAT_LOSS: u64 = 1
+    // As many commits are asked for their subjects at a time.
+    const LOSS_SEATS: u64 = 12
+
+    // Takes the report, which is freed when it is answered.
+    fn open_losing { mut app: App, report: work::Report, of_dialog: bool } {
+        close_losing{ &app }
+        app.losing = Losing{ report, of_dialog, fresh = true }
+        app.tabs.raise = 0
+        note_change{ &app }
+    }
+
+    fn close_losing { mut app: App } {
+        if let held = app.losing.report {
+            let mut own = held
+            work::free_report{ report = &own }
+        }
+        app.losing = Losing{ .. }
+        for k in 0..LOSS_SEATS { work::leave{ work = &app.work, seat = make_seat{ tab = 0, which = SEAT_LOSS + k } } }
+        note_change{ &app }
+    }
+
+    // The action again, with leave to lose what was listed.
+    fn go_on_losing { mut app: App } {
+        let report = app.losing.report ifnull { return }
+        let would_lose{ losses } = report.outcome else { return }
+        let ticket = work::act_anyway{ work = &app.work, repo = report.repo, action = report.action, losses } iferr err{ error } {
+            note_trouble{ &app, error }
+            0
+        }
+        if app.losing.of_dialog { app.dialog.ticket = ticket }
+        if app.drop_after.ticket == report.ticket { app.drop_after.ticket = ticket }
+        close_losing{ &app }
+    }
+
+    fn get_losing_words { lang: l10n::Lang, action: work::Action } -> []u8 {
+        return match action {
+            checkout_branch | checkout_remote | checkout_commit | create_branch | move_branch | attach_head => tr::losing_switch{ lang },
+            pull => tr::losing_pull{ lang },
+            create_stash => tr::losing_stash{ lang },
+            apply_stash | pop_stash => tr::losing_apply{ lang },
+            delete_tag => tr::losing_tag{ lang },
+            else => tr::losing_other{ lang },
+        }
+    }
+
+    fn get_loss_heading { lang: l10n::Lang, kind: git::LossKind } -> []u8 {
+        return match kind { file => tr::losing_files{ lang }, folder => tr::losing_folders{ lang }, link => tr::losing_links{ lang }, commit => tr::losing_commits{ lang }, submodule => tr::losing_submodules{ lang } }
+    }
+
+    fn get_loss_icon { kind: git::LossKind } -> ui::Icon {
+        return match kind { file => ui::lucide::file, folder => ui::lucide::folder, link => ui::lucide::link, commit => ui::lucide::git_commit_horizontal, submodule => ui::lucide::package }
+    }
+
+    // The row at `index` of the list, which has a heading over each kind there is any of: `loss` null for a
+    // heading.
+    struct LossRow { kind: git::LossKind, loss: ?git::Loss }
+
+    fn count_losses { losses: git::Losses, kind: git::LossKind } -> usize {
+        let mut n: usize = 0
+        for l in list::items{ list = losses.all } { if l.kind == kind { n = n + 1 } }
+        return n
+    }
+
+    fn list_losses { losses: git::Losses, mut into: list::List(LossRow, heap::Heap) } -> ! {
+        for kind in LOSS_KINDS {
+            if count_losses{ losses, kind } == 0 { continue }
+            try list::push{ list = &into, item = LossRow{ kind, loss = null } }
+            for l in list::items{ list = losses.all } { if l.kind == kind { try list::push{ list = &into, item = LossRow{ kind, loss = l } } } }
+        }
+    }
+
+    fn show_losing { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        let t = ui.theme
+        let report = app.losing.report ifnull { return }
+        let would_lose{ losses } = report.outcome else { return }
+        let frame = begin_still_frame{ &ui, name = "losing", title = tr::losing_title{ lang }, size = FrameSize{ width = 560.0, height = 420.0 }, busy = false }
+        add_words{ &ui, text = get_losing_words{ lang, action = report.action } }
+        let mut rows = list::new(LossRow){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &rows }
+        list_losses{ losses, into = &rows } iferr {}
+        let shown = ui::begin_list{ &ui, id = "losses", count = @saturate(u32, rows.len), row_height = t.row_height, opts = ui::Opts{ .. } }
+        for i in shown.first..shown.last {
+            let r = list::items{ list = rows }[i]
+            let row = ui::begin_list_row{ &ui, list = shown, index = i, selected = false }
+            show_loss_row{ &ui, &app, repo = report.repo, losses, row = r, seat = @as(u64, i - shown.first) }
+            ui::end{ &ui, scope = row.scope }
+        }
+        ui::end{ &ui, scope = shown.scope }
+        let fresh = app.losing.fresh
+        app.losing.fresh = false
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_anyway{ lang }, danger = true, fresh, status = Status::ask{ text = tr::losing_note{ lang } }, .. } }
+        if pressed == Pressed::go { go_on_losing{ &app } }
+        if pressed == Pressed::close { close_losing{ &app } }
+    }
+
+    fn show_loss_row { mut ui: ui::Ui, mut app: App, repo: u64, losses: git::Losses, row: LossRow, seat: u64 } {
+        let t = ui.theme
+        let loss = row.loss ifnull {
+            ui::write_fmt{ &ui, text = @fmt("{} ({})", get_loss_heading{ lang = ui.lang, kind = row.kind }, count_losses{ losses, kind = row.kind }) }
+            let words = ui::take_text{ &ui }
+            ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            return
+        }
+        add_room{ &ui, pixels = ui::to_pixels{ ui, length = 12.0 } }
+        ui::add_icon{ &ui, icon = get_loss_icon{ kind = row.kind }, size = t.font_size, color = t.text_muted }
+        let name = git::view{ text = losses.text, span = loss.name }
+        let id = ui::make_id{ ui, name = "loss" }
+        if row.kind == git::LossKind::commit {
+            if let oid = loss.commit {
+                let mut subject: []u8 = find_subject{ app, repo, oid }
+                if subject.len == 0 and seat < LOSS_SEATS {
+                    if let answer = see_data(work::Answer){ seen = work::ask{ work = &app.work, seat = make_seat{ tab = 0, which = SEAT_LOSS + seat }, repo, ask = work::Ask::commit{ oid } } } { if answer.* is commit{ details } { subject = git::get_first_line{ text = git::view{ text = details.text, span = details.message } } } }
+                }
+                add_commit_words{ &ui, oid, subject }
+                ui::describe_text{ &ui, id, role = ui::Role::label, label = "loss", value = 0.0, flags = 0, text = subject }
+                return
+            }
+        }
+        add_cut_text{ &ui, name = "loss name", text = name, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if let oid = loss.commit {
+            let mut hex: [git::HEX_MOST]u8
+            ui::write_fmt{ &ui, text = @fmt("{}", git::format_oid{ oid, into = hex[..] }[..7]) }
+            ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }, size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+        }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "loss", value = 0.0, flags = 0, text = name }
+    }
+}

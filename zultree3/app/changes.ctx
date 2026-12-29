@@ -54,10 +54,12 @@ namespace zultree3 {
         let t = ui.theme
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
         ui::add_spacer{ &ui }
-        let why = find_hindrance{ app, command = Command::discard_all, repo = 0 }
-        let words = get_words{ &ui, command = Command::discard_all }
-        let tip = write_hindered_tip{ &ui, words, keys = get_keys{ app, command = Command::discard_all }, why = get_hindrance_words{ lang = ui.lang, why } }
-        if add_flat_button{ &ui, name = "discard all", icon = ui::lucide::trash, tip, enabled = why == Hindrance::none } { run_command{ &app, command = Command::discard_all, repo = 0 } }
+        for command in [Command::stash, Command::discard_all] {
+            let why = find_hindrance{ app, command, repo = 0 }
+            let words = get_words{ &ui, command }
+            let tip = write_hindered_tip{ &ui, words, keys = get_keys{ app, command }, why = get_hindrance_words{ lang = ui.lang, why } }
+            if add_flat_button{ &ui, name = if command == Command::stash { "stash changes" } else { "discard all" }, icon = find_info{ command }.icon ifnull ui::lucide::trash, tip, enabled = why == Hindrance::none } { run_command{ &app, command, repo = 0 } }
+        }
         ui::end{ &ui, scope = row }
     }
 
@@ -234,6 +236,11 @@ namespace zultree3 {
                     ui::write_fmt{ &ui, text = tr::files_discard{ lang, count, _ } }
                     let words = ui::take_text{ &ui }
                     if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "discard", icon = ui::lucide::trash, shortcut = get_menu_keys{ &ui, app, command = Command::discard_files }, .. } } { run_command{ &app, command = Command::discard_files, repo = 0 } }
+                }
+                if count > 0 {
+                    ui::write_fmt{ &ui, text = tr::files_stash{ lang, count, _ } }
+                    let words = ui::take_text{ &ui }
+                    if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "stash", icon = ui::lucide::archive, .. } } { stash_chosen{ &app, view } }
                 }
                 if ui::add_menu_item{ &ui, label = tr::changes_view{ lang }, opts = ui::Opts{ id = "view", icon = ui::lucide::scroll_text, shortcut = get_menu_keys{ &ui, app, command = Command::view_file }, .. } } { run_command{ &app, command = Command::view_file, repo = 0 } }
                 ui::add_menu_separator{ &ui }

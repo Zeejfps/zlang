@@ -1,0 +1,21 @@
+frames 5
+value "repo.push" 1
+value "repo.pull" 1
+shot {shot}-head.png
+click "repo.push"
+frames 4
+expect "force push/cancel" focused
+shot {shot}.png
+click "force push/go"
+frames 4
+shot {shot}-moved.png
+key escape
+frames 2
+click "repo.fetch"
+frames 4
+value "repo.pull" 2
+click "repo.push"
+frames 4
+click "force push/go"
+frames 4
+expect "repo.push" disabled

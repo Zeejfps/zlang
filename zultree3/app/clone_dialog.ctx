@@ -1,0 +1,105 @@
+// Cloning: the address, the folder it goes into and the name of its own there, which follows the address
+// until it is typed over. The repository is listed and shown when it is there; one that fails or is
+// stopped leaves the disk as it was.
+
+use std::{fs, list}
+
+namespace zultree3 {
+    fn open_clone { mut app: App } { _ = open_form{ &app, kind = DialogKind::clone, title = tr::clone_title{ lang = app.lang } } }
+
+    // The folder's name as `git clone` makes it: the last part of the address, without `.git`.
+    fn find_clone_name { url: []u8 } -> []u8 from url {
+        let mut text = trim_marks{ text = git::trim{ text = url } }
+        if text.len >= 4 and git::starts_with_any_case{ text = text[text.len - 4..], prefix = ".git" } { text = trim_marks{ text = text[..text.len - 4] } }
+        let mut from: usize = 0
+        for c at i in text { if c == '/' or c == '\\' or c == ':' { from = i + 1 } }
+        return git::trim{ text = text[from..] }
+    }
+
+    fn trim_marks { text: []u8 } -> []u8 from text {
+        let mut n = text.len
+        while n > 0 and (text[n - 1] == '/' or text[n - 1] == '\\') { n = n - 1 }
+        return text[..n]
+    }
+
+    // The folder's name goes with the address while it is as it was last made from one.
+    fn follow_clone_name { form: *mut Form } {
+        if see_text{ text = form.last } != see_text{ text = form.was } { return }
+        let name = find_clone_name{ url = see_text{ text = form.name } }
+        if name == see_text{ text = form.was } { return }
+        set_text{ into = &form.last, text = name }
+        set_text{ into = &form.was, text = name }
+    }
+
+    fn show_clone { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "clone", title = tr::clone_title{ lang }, size = FrameSize{ width = 520.0, height = 330.0 }, busy }
+        let mut entered = add_form_field{ &ui, name = "clone url", label = tr::form_url{ lang }, text = &f.name, hint = "https://github.com/user/repo.git", enabled = not busy }
+        {
+            let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
+            add_form_label{ &ui, label = tr::clone_into{ lang } }
+            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. } }
+            if add_bare_field{ &ui, name = "clone parent", text = &f.more, hint = "", enabled = not busy } { entered = true }
+            if ui::add_button{ &ui, label = tr::button_browse{ lang }, opts = ui::Opts{ id = "browse", enabled = not busy, .. } } {
+                set_text{ into = &app.wish_text, text = see_name{ text = f.more } }
+                app.wish = Wish{ kind = WishKind::pick_clone }
+            }
+            ui::end{ &ui, scope = row }
+            add_form_note{ &ui, text = tr::clone_into_note{ lang } }
+            ui::end{ &ui, scope = col }
+        }
+        follow_clone_name{ form = f }
+        if add_form_field{ &ui, name = "clone name", label = tr::clone_name{ lang }, text = &f.last, hint = "", enabled = not busy } { entered = true }
+        let url = see_name{ text = f.name }
+        let parent = see_name{ text = f.more }
+        let name = see_name{ text = f.last }
+        let mut bad: ?[]u8 = null
+        if parent.len > 0 and not fs::is_absolute{ path = parent } { bad = tr::clone_not_whole{ lang } } else if name.len > 0 and not is_folder_name{ name, windows = app.windows } { bad = tr::clone_bad_name{ lang } }
+        let status = if busy { get_clone_status{ &ui, app } } else { get_form_status{ app, busy = "", bad, idle = Status::nothing } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_clone{ lang }, can_go = bad == null and url.len > 0 and parent.len > 0 and name.len > 0, status, entered, .. } }
+        if pressed == Pressed::go {
+            let mut path = git::make_text{ heap = app.heap }
+            defer list::free{ list = &path }
+            git::push_fmt{ into = &path, text = @fmt("{}/{}", git::trim_separators{ path = parent }, name) } iferr { return }
+            start_dialog_action{ &app, repo = 0, action = work::Action::clone{ url, path = see_text{ text = path }, options = git::CloneOptions{ .. } } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // Whether one folder can be called that.
+    fn is_folder_name { name: []u8, windows: bool } -> bool {
+        if name == "." or name == ".." { return false }
+        for c in name {
+            if c < ' ' or c == '/' { return false }
+            if windows and git::find_byte{ text = "\\:*?\"<>|", byte = c } != null { return false }
+        }
+        return not windows or name[name.len - 1] != '.'
+    }
+
+    fn get_phase_words { lang: l10n::Lang, phase: git::Phase } -> []u8 {
+        return match phase {
+            enumerating | counting | compressing => tr::phase_prepare{ lang },
+            receiving => tr::phase_receive{ lang }, resolving => tr::phase_resolve{ lang }, checking_out | filtering => tr::phase_files{ lang },
+            writing | other => tr::doing_clone{ lang },
+        }
+    }
+
+    fn get_clone_status { mut ui: ui::Ui, app: App } -> Status from ui {
+        let lang = ui.lang
+        if app.dialog.stopping { return Status::busy{ text = tr::dialog_stopping{ lang } } }
+        let running = work::get_clone{ work = app.work } ifnull { return Status::busy{ text = tr::doing_clone{ lang } } }
+        let p = running.progress ifnull { return Status::busy{ text = tr::doing_clone{ lang } } }
+        let words = get_phase_words{ lang, phase = p.phase }
+        if p.total == 0 { ui::write_fmt{ &ui, text = @fmt("{}", words) } } else if p.bytes == 0 { ui::write_fmt{ &ui, text = @fmt("{}: {}%", words, p.percent) } } else { ui::write_fmt{ &ui, text = @fmt("{}: {}%, {:.1} MB", words, p.percent, @as(f32, p.bytes) / 1048576.0) } }
+        return Status::going{ text = ui::take_text{ &ui }, part = @as(f32, p.percent) / 100.0 }
+    }
+
+    // What the folder picker answered.
+    fn take_clone_folder { mut app: App, path: []u8 } {
+        if app.dialog.kind is clone and not is_busy{ app } { set_text{ into = &app.dialog.form.more, text = path } }
+        note_change{ &app }
+    }
+}

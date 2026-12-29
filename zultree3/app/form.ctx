@@ -1,0 +1,222 @@
+// The fields of a dialog: what they hold, how they look, and what is said of a name as it is typed.
+//
+//   Form              the fields of the dialog that is up; open_form empties them
+//   add_form_field    a line of text under its label
+//   add_form_check, add_form_note, add_form_line, add_form_choice
+//   check_name        what is wrong with a name, null for nothing
+//   get_form_status   the dialog's status: what git does or said, then the name, then a hint
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // `name`, `more` and `last` are the fields from the top, `was` what one of them said as the dialog was
+    // opened, or was last filled with by itself. `remote` and `branch` are what the dialog is of.
+    struct Form {
+        name: git::Text, more: git::Text, last: git::Text, was: git::Text, remote: git::Text, branch: git::Text,
+        checks: [3]bool = [false; 3], choice: i32 = 0,
+        body: ui::TextEdit,
+        rows: list::List(CleanRow, heap::Heap),         // clean_dialog.ctx's
+        step: u8 = 0,
+    }
+
+    fn make_form { heap: *mut heap::Heap } -> Form {
+        return Form{
+            name = git::make_text{ heap }, more = git::make_text{ heap }, last = git::make_text{ heap }, was = git::make_text{ heap }, remote = git::make_text{ heap }, branch = git::make_text{ heap },
+            body = ui::make_text_edit{ heap }, rows = list::new(CleanRow){ realloc = heap::alloc, heap }, ..
+        }
+    }
+
+    // open_dialog, with every field empty.
+    fn open_form { mut app: App, kind: DialogKind, title: []u8 } -> bool {
+        if not open_dialog{ &app, kind, title, text = "" } { return false }
+        let f = &app.dialog.form
+        for text in [&f.name, &f.more, &f.last, &f.was, &f.remote, &f.branch] { list::clear{ list = &text.* } }
+        f.checks = [false; 3]
+        f.choice = 0
+        f.step = 0
+        list::clear{ list = &f.rows }
+        ui::set_edit_text{ edit = &f.body, text = "" } iferr {}
+        ui::clear_edit_history{ edit = &f.body }
+        return true
+    }
+
+    fn see_text { text: git::Text } -> []u8 from text { return list::items{ list = text } }
+
+    // What a user types around a name isn't of it.
+    fn see_name { text: git::Text } -> []u8 from text { return git::trim{ text = list::items{ list = text } } }
+
+    fn add_form_label { mut ui: ui::Ui, label: []u8 } {
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = ui.theme.text_muted, size = get_small{ theme = ui.theme }, .. }, box = ui::Box{ .. } }
+    }
+
+    // Whether Enter was pressed in it.
+    fn add_form_field { mut ui: ui::Ui, name: []u8, label: []u8, mut text: git::Text, hint: []u8, enabled: bool } -> bool {
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
+        add_form_label{ &ui, label }
+        let entered = add_bare_field{ &ui, name, &text, hint, enabled }
+        ui::end{ &ui, scope = col }
+        return entered
+    }
+
+    fn add_bare_field { mut ui: ui::Ui, name: []u8, mut text: git::Text, hint: []u8, enabled: bool } -> bool {
+        // Room for all that this frame may put in it.
+        let more = TITLE_ROOM + ui::count_typed{ ui } + ui::count_paste{ ui }
+        list::reserve{ list = &text, extra = more } iferr { return false }
+        let mut buf = ui::TextBuf{ bytes = text.items, len = text.len }
+        let entered = ui::add_text_field{ &ui, label = name, text = &buf, rules = ui::TextRules{ hint, .. }, opts = ui::Opts{ enabled, box = ui::Box{ width = ui::GROW, .. }, .. } }
+        text.len = buf.len
+        return entered
+    }
+
+    fn add_form_check { mut ui: ui::Ui, name: []u8, label: []u8, mut value: bool, enabled: bool } {
+        _ = ui::add_checkbox{ &ui, label, &value, opts = ui::Opts{ id = name, enabled, .. } }
+    }
+
+    // The same in a dialog that is no danger: Enter is the main button's there, and Space the tick's.
+    // Whether Enter was pressed on it.
+    fn add_form_tick { mut ui: ui::Ui, name: []u8, label: []u8, mut value: bool, enabled: bool } -> bool {
+        let entered = take_enter{ &ui, name }
+        add_form_check{ &ui, name, label, &value, enabled }
+        return entered
+    }
+
+    fn take_enter { mut ui: ui::Ui, name: []u8 } -> bool {
+        let id = ui::make_id{ ui, name }
+        return ui::is_focused{ ui, id } and ui::take_key{ &ui, key = ui::Key::enter, mods = 0 }
+    }
+
+    // A line or more of what the dialog does, smaller.
+    fn add_form_note { mut ui: ui::Ui, text: []u8 } {
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ui.theme.text_muted, size = get_small{ theme = ui.theme }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    // A label, and beside it an icon and what it is of.
+    fn add_form_line { mut ui: ui::Ui, name: []u8, label: []u8, icon: ui::Icon, text: []u8 } {
+        let t = ui.theme
+        let row = begin_form_row{ &ui, label }
+        ui::add_icon{ &ui, icon, size = t.font_size + 1.0, color = t.text_muted }
+        add_cut_text{ &ui, name, text, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = row }
+    }
+
+    fn begin_form_row { mut ui: ui::Ui, label: []u8 } -> ui::Scope {
+        let t = ui.theme
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, gap = 8.0, align_y = ui::Align::center, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ width = ui::fix{ size = 90.0 }, .. } }
+        return row
+    }
+
+    // ---- names
+
+    enum NameOf: u8 { branch, tag, remote }
+
+    // What is wrong with a name that is typed. One that is empty or ends with a `/` is still being typed,
+    // and nothing is wrong with it: it can't be used yet all the same (is_name).
+    fn check_name { lang: l10n::Lang, name: []u8 } -> ?[]u8 {
+        return match git::check_ref_name{ name } {
+            none | empty | ends_with_slash => null,
+            has_space => tr::name_space{ lang }, has_control => tr::name_control{ lang }, has_sign => tr::name_sign{ lang },
+            has_double_dot => tr::name_double_dot{ lang }, has_at_brace => tr::name_at_brace{ lang }, has_empty_part => tr::name_empty_part{ lang },
+            starts_with_dash => tr::name_dash{ lang }, part_starts_with_dot => tr::name_part_dot{ lang }, ends_with_dot => tr::name_end_dot{ lang },
+            part_ends_with_lock => tr::name_lock{ lang }, is_reserved => tr::name_reserved{ lang },
+        }
+    }
+
+    // What is wrong with the name of a new `of`, that it is taken too. `but`: a name that may stay.
+    fn check_new_name { app: App, repo: u64, of: NameOf, name: []u8, but: []u8 } -> ?[]u8 {
+        let lang = app.lang
+        if let why = check_name{ lang, name } { return why }
+        if name.len == 0 or name == but { return null }
+        let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } ifnull { return null }
+        return match of {
+            branch => if find_branch{ refs = refs.*, name } != null { tr::branch_exists{ lang } } else { null },
+            tag => if find_tag{ refs = refs.*, name } != null { tr::tag_exists{ lang } } else { null },
+            remote => if find_remote{ refs = refs.*, name } != null { tr::remote_exists{ lang } } else { null },
+        }
+    }
+
+    fn is_name { name: []u8 } -> bool { return git::check_ref_name{ name } == git::NameProblem::none }
+
+    fn find_branch { refs: git::Refs, name: []u8 } -> ?git::Branch {
+        for b in list::items{ list = refs.branches } { if git::view{ text = refs.text, span = b.name } == name { return b } }
+        return null
+    }
+
+    fn find_tag { refs: git::Refs, name: []u8 } -> ?git::Tag {
+        for t in list::items{ list = refs.tags } { if git::view{ text = refs.text, span = t.name } == name { return t } }
+        return null
+    }
+
+    fn find_remote { refs: git::Refs, name: []u8 } -> ?git::Remote {
+        for r in list::items{ list = refs.remotes } { if git::view{ text = refs.text, span = r.name } == name { return r } }
+        return null
+    }
+
+    // The branch `branch` of the remote `remote`, as last fetched.
+    fn find_remote_branch { refs: git::Refs, remote: []u8, branch: []u8 } -> ?git::RemoteBranch {
+        for b in list::items{ list = refs.remote_branches } {
+            if git::view{ text = refs.text, span = b.name } == branch and git::view{ text = refs.text, span = list::items{ list = refs.remotes }[b.remote].name } == remote { return b }
+        }
+        return null
+    }
+
+    // ---- the status
+
+    fn get_form_status { app: App, busy: []u8, bad: ?[]u8, idle: Status } -> Status from app and busy and bad and idle {
+        if app.dialog.ticket == 0 { if let text = bad { return Status::bad{ text } } }
+        return get_status{ app, busy, idle }
+    }
+
+    fn is_busy { app: App } -> bool { return app.dialog.ticket != 0 }
+
+    // Whether the dialog has just opened, once.
+    fn take_fresh { mut app: App } -> bool {
+        let fresh = app.dialog.fresh
+        app.dialog.fresh = false
+        return fresh
+    }
+
+    // ---- commits in a list
+
+    // The commits that `old` has and `new` hasn't, a line each: what a push by force writes over, or a branch
+    // that moves loses. Work's reader of what a submodule's pointer brings and leaves reads them, on the
+    // repository itself.
+    fn show_left_commits { mut ui: ui::Ui, mut app: App, repo: u64, old: git::Oid, new: git::Oid } {
+        let t = ui.theme
+        let seen = work::ask{ work = &app.work, seat = make_seat{ tab = 0, which = SEAT_LEFT }, repo, ask = work::Ask::moved_submodule{ path = ".", old, new, most = LEFT_MOST } }
+        let known = see_data(work::Answer){ seen }
+        let mut count: usize = 0
+        if let answer = known { if answer.* is moved_submodule{ log } { for c in list::items{ list = log.commits } { if not c.added { count = count + 1 } } } }
+        let shown = ui::begin_list{ &ui, id = "commits left", count = @saturate(u32, count), row_height = t.row_height, opts = ui::Opts{ .. } }
+        let mut at: usize = 0
+        if let answer = known { if answer.* is moved_submodule{ log } { for c in list::items{ list = log.commits } {
+            if c.added { continue }
+            let i = at
+            at = at + 1
+            if i < shown.first or i >= shown.last { continue }
+            let row = ui::begin_list_row{ &ui, list = shown, index = @as(u32, i), selected = false }
+            add_commit_words{ &ui, oid = c.oid, subject = git::view{ text = log.text, span = c.subject } }
+            ui::end{ &ui, scope = row.scope }
+        } } }
+        ui::end{ &ui, scope = shown.scope }
+    }
+
+    const SEAT_LEFT: u64 = 0
+    const LEFT_MOST: usize = 500
+
+    // `1a2b3c4  Its subject`, cut where there is no room.
+    fn add_commit_words { mut ui: ui::Ui, oid: git::Oid, subject: []u8 } {
+        let t = ui.theme
+        let mut hex: [git::HEX_MOST]u8
+        ui::write_fmt{ &ui, text = @fmt("{}", git::format_oid{ oid, into = hex[..] }[..7]) }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }, size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = subject, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    // A commit's subject, from the history as far as it is read; empty where it isn't there.
+    fn find_subject { app: App, repo: u64, oid: git::Oid } -> []u8 from app {
+        let history = see_data(work::History){ seen = work::get_history{ work = app.work, repo } } ifnull { return "" }
+        for page in list::items{ list = history.pages } { for c in list::items{ list = page.log.commits } { if c.oid == oid { return git::view{ text = page.log.text, span = c.subject } } } }
+        return ""
+    }
+}

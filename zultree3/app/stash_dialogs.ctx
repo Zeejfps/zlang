@@ -1,0 +1,181 @@
+// The dialogs of stashes: making one of the files picked, dropping one, and giving one another message.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // A stash that is being applied and is to be asked about once it is: whether to drop it.
+    struct DropAfter { ticket: u64 = 0, oid: git::Oid = git::Oid{ .. } }
+
+    // Whether there is anything to stash; files in conflict can't be.
+    fn has_changes { app: App, repo: u64 } -> bool {
+        if let f = get_facts{ app, repo } { if not f.changed { return false } }
+        let status = see_data(git::Status){ seen = work::get_status{ work = app.work, repo } } ifnull { return true }
+        return status.unstaged.len + status.staged.len > 0
+    }
+
+    // The files picked in Changes are ticked, all where none are.
+    fn open_stash { mut app: App, repo: u64 } {
+        let view = find_view{ &app, repo } ifnull { return }
+        if not follow_changes{ &app, view } { return }
+        if not open_form{ &app, kind = DialogKind::stash{ repo }, title = tr::stash_title{ lang = app.lang } } { return }
+        let sides = &view.changes.lists.sides
+        let which: []u32 = if view.changes.side == UNSTAGED { get_chosen{ pane = &view.changes } } else { [] }
+        fill_stash{ into = &app.dialog.files, unstaged = list::items{ list = sides[UNSTAGED].files }, staged = list::items{ list = sides[STAGED].files }, which } iferr err{ error } {
+            close_dialog{ &app }
+            note_trouble{ &app, error }
+        }
+    }
+
+    // A file on both sides is there once, as it is on disk.
+    fn fill_stash { mut into: DiscardFiles, unstaged: []diffview::ChangeFile, staged: []diffview::ChangeFile, which: []u32 } -> ! {
+        try fill_discard{ &into, files = unstaged, which }
+        for f in staged {
+            let mut there = false
+            for g in unstaged { if g.path == f.path { there = true } }
+            if there or f.status == diffview::FileStatus::conflicted { continue }
+            let mut own = f
+            own.path = try work::keep_text{ keep = &into.keep, text = f.path }
+            own.from = try work::keep_text{ keep = &into.keep, text = f.from }
+            try list::push{ list = &into.files, item = own }
+            try list::push{ list = &into.ticked, item = which.len == 0 }
+        }
+        count_ticked{ files = &into }
+    }
+
+    fn show_stash { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let files = &app.dialog.files
+        let frame = begin_still_frame{ &ui, name = "stash", title = tr::stash_title{ lang }, size = FrameSize{ width = 560.0, height = 500.0 }, busy }
+        let mut entered = add_form_field{ &ui, name = "stash message", label = tr::form_message{ lang }, text = &f.name, hint = "", enabled = not busy }
+        ui::write_fmt{ &ui, text = tr::discard_files{ lang, count = @as(i64, files.count), total = @as(i64, files.files.len), _ } }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } }
+        show_discard_list{ &ui, files, enabled = not busy }
+        if add_form_tick{ &ui, name = "keep staged", label = tr::stash_keep{ lang }, value = &f.checks[0], enabled = not busy } { entered = true }
+        let message = see_name{ text = f.name }
+        let status = get_form_status{ app, busy = tr::stash_busy{ lang }, bad = null, idle = if message.len == 0 { Status::hint{ text = tr::stash_needs_message{ lang } } } else { Status::nothing } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::command_stash{ lang }, can_go = files.count > 0 and message.len > 0, status, entered, .. } }
+        if pressed == Pressed::go {
+            stash_ticked{ &app, repo, message } iferr err{ error } { note_trouble{ &app, error } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn stash_ticked { mut app: App, repo: u64, message: []u8 } -> ! {
+        let files = &app.dialog.files
+        let mut paths = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &paths }
+        let mut untracked = false
+        for f at i in list::items{ list = files.files } { if list::items{ list = files.ticked }[i] { try add_stash_paths{ file = f, into = &paths, untracked = &untracked } } }
+        // Of all of them git is told no paths: it takes no path of a file whose deletion is staged.
+        let all = files.count == files.files.len
+        start_dialog_action{ &app, repo, action = work::Action::create_stash{ options = git::StashOptions{ message, untracked, keep_index = app.dialog.form.checks[0], paths = if all { [] } else { list::items{ list = paths } } } } }
+    }
+
+    fn add_stash_paths { file: diffview::ChangeFile, mut into: list::List([]u8, heap::Heap), mut untracked: bool } -> ! {
+        if is_thrown{ file } { untracked = true }
+        try list::push{ list = &into, item = file.path }
+        if file.status == diffview::FileStatus::renamed and file.from.len > 0 { try list::push{ list = &into, item = file.from } }
+    }
+
+    // The files picked, at once and with git's own message.
+    fn stash_chosen { mut app: App, view: *mut View } {
+        let pane = &view.changes
+        let files = list::items{ list = pane.lists.sides[pane.side].files }
+        let mut paths = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &paths }
+        let mut untracked = false
+        for i in get_chosen{ pane } {
+            if files[i].status == diffview::FileStatus::conflicted { continue }
+            add_stash_paths{ file = files[i], into = &paths, &untracked } iferr { return }
+        }
+        if paths.len == 0 { return }
+        act{ &app, repo = view.repo, action = work::Action::create_stash{ options = git::StashOptions{ untracked, paths = list::items{ list = paths }, .. } } }
+    }
+
+    // ---- applying
+
+    // `drops`: once it is applied, with no conflict, it is asked whether to drop it.
+    fn start_apply { mut app: App, repo: u64, oid: git::Oid, drops: bool } {
+        let ticket = work::act{ work = &app.work, repo, action = work::Action::apply_stash{ oid, index = false } } iferr err{ error } {
+            note_trouble{ &app, error }
+            return
+        }
+        app.drop_after = if drops { DropAfter{ ticket, oid } } else { DropAfter{ .. } }
+    }
+
+    fn ask_to_drop { mut app: App, report: *work::Report, end: End } {
+        if app.drop_after.ticket == 0 or app.drop_after.ticket != report.ticket { return }
+        let oid = app.drop_after.oid
+        app.drop_after = DropAfter{ .. }
+        if end is done and app.dialog.kind is none and report.repo == app.store.active { open_drop_stash{ &app, repo = report.repo, oid, applied = true } }
+    }
+
+    // The stash's message, as the list has it; its place in the list with it.
+    struct StashAt { index: usize, message: []u8 }
+
+    fn find_stash_at { app: App, repo: u64, oid: git::Oid } -> ?StashAt from app {
+        let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } ifnull { return null }
+        for s at i in list::items{ list = refs.stashes } { if s.oid == oid { return StashAt{ index = i, message = git::view{ text = refs.text, span = s.message } } } }
+        return null
+    }
+
+    fn open_drop_stash { mut app: App, repo: u64, oid: git::Oid, applied: bool } {
+        let found = find_stash_at{ app, repo, oid }
+        let mut name = make_text_of{ heap = app.heap, text = if let s = found { s.message } else { "" } }
+        defer list::free{ list = &name }
+        if not open_form{ &app, kind = DialogKind::drop_stash{ repo, oid, applied }, title = if applied { tr::drop_title{ lang = app.lang } } else { tr::delete_stash_title{ lang = app.lang } } } { return }
+        set_text{ into = &app.dialog.form.name, text = see_text{ text = name } }
+    }
+
+    fn show_drop_stash { mut ui: ui::Ui, mut app: App, repo: u64, oid: git::Oid, applied: bool } {
+        let lang = ui.lang
+        let title = if applied { tr::drop_title{ lang } } else { tr::delete_stash_title{ lang } }
+        let frame = begin_frame{ &ui, name = "drop stash", title, size = FrameSize{ width = 440.0, height = 220.0 }, busy = is_busy{ app } }
+        let name = see_text{ text = app.dialog.form.name }
+        if applied { ui::write_fmt{ &ui, text = tr::drop_applied{ lang, name, _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", name) } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        add_form_note{ &ui, text = if applied { tr::drop_note{ lang } } else { tr::delete_stash_note{ lang } } }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::delete_busy{ lang }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = if applied { tr::button_drop{ lang } } else { tr::button_delete{ lang } }, away = if applied { tr::button_keep{ lang } } else { "" }, danger = true, status, fresh, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::drop_stash{ oid } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn open_rename_stash { mut app: App, repo: u64, oid: git::Oid } {
+        let found = find_stash_at{ app, repo, oid } ifnull { return }
+        let mut name = make_text_of{ heap = app.heap, text = found.message }
+        defer list::free{ list = &name }
+        if not open_form{ &app, kind = DialogKind::rename_stash{ repo, oid }, title = tr::rename_stash_title{ lang = app.lang } } { return }
+        set_text{ into = &app.dialog.form.name, text = see_text{ text = name } }
+        set_text{ into = &app.dialog.form.was, text = see_text{ text = name } }
+    }
+
+    fn show_rename_stash { mut ui: ui::Ui, mut app: App, repo: u64, oid: git::Oid } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "rename stash", title = tr::rename_stash_title{ lang }, size = FrameSize{ width = 460.0, height = 240.0 }, busy }
+        let was = see_text{ text = f.was }
+        ui::write_fmt{ &ui, text = tr::renaming{ lang, name = was, _ } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        let entered = add_form_field{ &ui, name = "stash name", label = tr::rename_stash_label{ lang }, text = &f.name, hint = "", enabled = not busy }
+        let name = see_name{ text = f.name }
+        let status = get_form_status{ app, busy = tr::rename_busy{ lang }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_rename{ lang }, can_go = name.len > 0 and name != was, status, entered, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::rename_stash{ oid, message = name } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+}

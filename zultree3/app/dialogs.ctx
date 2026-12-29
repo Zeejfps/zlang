@@ -1,5 +1,7 @@
-// The dialogs, one at a time over the main window. How to add one: the top of dialog.ctx. Those of
-// Changes are in discard.ctx and operation.ctx.
+// The dialogs, one at a time over the main window. How to add one: the top of dialog.ctx; the fields they
+// have are form.ctx's. Those of Changes are in discard.ctx and operation.ctx, of branches in
+// branch_dialogs.ctx and clean_dialog.ctx, of remotes in sync_dialogs.ctx, of tags and stashes in
+// tag_dialogs.ctx and stash_dialogs.ctx, and Clone is clone_dialog.ctx's.
 
 use std::{heap, list}
 
@@ -17,6 +19,26 @@ namespace zultree3 {
         discard_part{ repo: u64, tab: u64, version: u64, all: bool, lines: bool },
         // `stuck`: git couldn't, and is to forget the operation instead.
         abort{ repo: u64, doing: OperationKind, stuck: bool },
+        clone,
+        create_branch{ repo: u64 },
+        checkout_remote{ repo: u64 },
+        rename_branch{ repo: u64 },
+        delete_branch{ repo: u64 },
+        // While each is at the commit it was at when this was opened.
+        delete_remote{ repo: u64, oid: git::Oid },
+        clean{ repo: u64 },
+        move_branch{ repo: u64, from: git::Oid, to: git::Oid },
+        reconcile{ repo: u64 },
+        push_rejected{ repo: u64 },
+        force_push{ repo: u64, theirs: git::Oid, ours: git::Oid },
+        publish{ repo: u64 },
+        edit_remote{ repo: u64, add: bool },
+        create_tag{ repo: u64, oid: git::Oid },
+        delete_tag{ repo: u64 },
+        stash{ repo: u64 },
+        // `applied`: it was just now, and is asked about for that.
+        drop_stash{ repo: u64, oid: git::Oid, applied: bool },
+        rename_stash{ repo: u64, oid: git::Oid },
     }
 
     // `ticket`: the action it waits for, 0 for none. `gist` and `words`: how that failed.
@@ -25,7 +47,8 @@ namespace zultree3 {
         title: git::Text, text: git::Text,
         ticket: u64 = 0, stopping: bool = false,
         gist: git::Text, words: git::Text,
-        patch: git::Text, files: DiscardFiles,
+        patch: git::Text, files: DiscardFiles, form: Form,
+        fresh: bool = false,            // it has just opened
     }
 
     // git's words, whole, over whatever else is up, which stays as it is.
@@ -36,7 +59,7 @@ namespace zultree3 {
     }
 
     fn make_dialog { heap: *mut heap::Heap } -> Dialog {
-        return Dialog{ title = git::make_text{ heap }, text = git::make_text{ heap }, gist = git::make_text{ heap }, words = git::make_text{ heap }, patch = git::make_text{ heap }, files = make_discard_files{ heap }, .. }
+        return Dialog{ title = git::make_text{ heap }, text = git::make_text{ heap }, gist = git::make_text{ heap }, words = git::make_text{ heap }, patch = git::make_text{ heap }, files = make_discard_files{ heap }, form = make_form{ heap }, .. }
     }
 
     // One that is busy isn't put away for another.
@@ -48,6 +71,7 @@ namespace zultree3 {
         list::clear{ list = &app.dialog.words }
         app.dialog.kind = kind
         app.dialog.stopping = false
+        app.dialog.fresh = true
         app.tabs.raise = 0
         note_change{ &app }
         return true
@@ -63,6 +87,7 @@ namespace zultree3 {
     fn close_dialog { mut app: App } {
         app.dialog.kind = DialogKind::none
         app.dialog.ticket = 0
+        work::leave{ work = &app.work, seat = make_seat{ tab = 0, which = SEAT_LEFT } }
         note_change{ &app }
     }
 
@@ -84,16 +109,20 @@ namespace zultree3 {
         if app.dialog.ticket == 0 or report.ticket != app.dialog.ticket { return false }
         app.dialog.ticket = 0
         note_change{ &app }
-        if end is wrong{ line } {
+        if end is wrong{ line, words } {
             set_text{ into = &app.dialog.gist, text = line }
-            // Of an outcome that names a file the words are that name, which the line has.
-            set_text{ into = &app.dialog.words, text = if report.outcome is discarded { "" } else { list::items{ list = report.words } } }
+            set_text{ into = &app.dialog.words, text = words }
             if app.dialog.kind is abort{ repo, doing } { if report.outcome is aborted{ how } { if how is stuck { app.dialog.kind = DialogKind::abort{ repo, doing, stuck = true } } } }
             return true
         }
+        // Pulled, and now pushed.
+        if app.dialog.kind is push_rejected{ repo } { if end is done and report.action is pull {
+            push_after_pull{ &app, repo }
+            return true
+        } }
         close_dialog{ &app }
         // What follows from it.
-        if end is done or report.action is init { say_end{ &app, report, end } }
+        if end is done or end is partly or report.action is init | clone { say_end{ &app, report, end } }
         return true
     }
 
@@ -129,7 +158,26 @@ namespace zultree3 {
             discard{ repo } => { show_discard{ &ui, &app, repo } }
             discard_part{ repo, tab, version, lines } => { show_discard_part{ &ui, &app, repo, tab, version, lines } }
             abort{ repo, doing, stuck } => { show_abort{ &ui, &app, repo, doing, stuck } }
+            clone => { show_clone{ &ui, &app } }
+            create_branch{ repo } => { show_create_branch{ &ui, &app, repo } }
+            checkout_remote{ repo } => { show_checkout_remote{ &ui, &app, repo } }
+            rename_branch{ repo } => { show_rename_branch{ &ui, &app, repo } }
+            delete_branch{ repo } => { show_delete_branch{ &ui, &app, repo } }
+            delete_remote{ repo, oid } => { show_delete_remote{ &ui, &app, repo, oid } }
+            clean{ repo } => { show_clean{ &ui, &app, repo } }
+            move_branch{ repo, from, to } => { show_move_branch{ &ui, &app, repo, from, to } }
+            reconcile{ repo } => { show_reconcile{ &ui, &app, repo } }
+            push_rejected{ repo } => { show_push_rejected{ &ui, &app, repo } }
+            force_push{ repo, theirs, ours } => { show_force_push{ &ui, &app, repo, theirs, ours } }
+            publish{ repo } => { show_publish{ &ui, &app, repo } }
+            edit_remote{ repo, add } => { show_edit_remote{ &ui, &app, repo, add } }
+            create_tag{ repo, oid } => { show_create_tag{ &ui, &app, repo, oid } }
+            delete_tag{ repo } => { show_delete_tag{ &ui, &app, repo } }
+            stash{ repo } => { show_stash{ &ui, &app, repo } }
+            drop_stash{ repo, oid, applied } => { show_drop_stash{ &ui, &app, repo, oid, applied } }
+            rename_stash{ repo, oid } => { show_rename_stash{ &ui, &app, repo, oid } }
         }
+        show_losing{ &ui, &app }
         if app.details.open { show_details{ &ui, &app } }
     }
 
@@ -164,7 +212,8 @@ namespace zultree3 {
         answer_frame{ &app, pressed }
     }
 
-    fn open_remove_group { mut app: App, group: u64 } { _ = open_dialog{ &app, kind = DialogKind::remove_group{ group }, title = tr::group_remove{ lang = app.lang }, text = "" } }
+    // The last one stays.
+    fn open_remove_group { mut app: App, group: u64 } { if store::count_groups{ store = app.store } > 1 { _ = open_dialog{ &app, kind = DialogKind::remove_group{ group }, title = tr::group_remove{ lang = app.lang }, text = "" } } }
 
     fn show_remove_group { mut ui: ui::Ui, mut app: App, group: u64 } {
         let lang = ui.lang

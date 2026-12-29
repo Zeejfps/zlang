@@ -1,0 +1,106 @@
+# Every dialog that only has to be opened, on one repository that others look at too: nothing is done.
+# 0 [Local] 1 feature/ 2 one 3 gone 4 lone 5 main 6 [Remote] 7 origin 8 far 9 feature/ 10 one 11 main 12 [Stashes] 13 a stash
+frames 5
+shot {shot}-panels.png
+click "repo.new-branch"
+frames 2
+type "feature/a name"
+frames 3
+shot {shot}-create.png
+key escape
+frames 2
+click "refs/#2"
+key menu
+frames 2
+shot {shot}-menu.png
+click "ref menu/rename"
+frames 3
+shot {shot}-rename.png
+key escape
+frames 2
+click "refs/#2"
+key menu
+frames 2
+click "ref menu/delete"
+frames 3
+shot {shot}-delete.png
+key escape
+frames 2
+click "refs/#0"
+click "refs/#0"
+key menu
+frames 2
+click "ref menu/clean"
+frames 3
+shot {shot}-clean.png
+key escape
+frames 2
+click "refs/#8"
+key enter
+frames 3
+shot {shot}-checkout.png
+key escape
+frames 2
+key menu
+frames 2
+click "ref menu/delete"
+frames 3
+shot {shot}-delete-remote.png
+key escape
+frames 2
+click "refs/#7"
+click "refs/#7"
+key menu
+frames 2
+click "ref menu/edit remote"
+frames 3
+shot {shot}-remote.png
+key escape
+frames 2
+click "refs/#13"
+key menu
+frames 2
+click "ref menu/rename"
+frames 3
+shot {shot}-rename-stash.png
+key escape
+frames 2
+click "refs/#13"
+key menu
+frames 2
+click "ref menu/delete"
+frames 3
+shot {shot}-delete-stash.png
+key escape
+frames 2
+click "repo.push"
+frames 5
+shot {shot}-force.png
+key escape
+frames 2
+click "commits/#1/Commit"
+key menu
+frames 3
+shot {shot}-commit-menu.png
+click "commit menu/create tag"
+frames 3
+shot {shot}-tag.png
+key escape
+frames 2
+key digit_4 alt
+frames 4
+click "stash changes"
+frames 3
+shot {shot}-stash.png
+key escape
+frames 2
+click "add repo"
+frames 2
+shot {shot}-add.png
+click "file.clone"
+frames 2
+type "https://example.com/a/quite-long-name-of-a-repository.git"
+frames 3
+shot {shot}-clone.png
+key escape
+frames 3

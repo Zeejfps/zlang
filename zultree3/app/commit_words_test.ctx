@@ -39,7 +39,7 @@ namespace zultree3_tests {
         @expect(&t, not try zultree3::follow_commit_mode{ &words, merge = "Merge branch 'x'\n", other = false, head = one })
 
         // Kept over a restart, with whose they are.
-        let mut store = try store::load{ &fs, &mem, heap, dir = "no/such/folder" }
+        let mut store = try store::load{ &fs, &mem, heap, dir = "no/such/folder", ungrouped = zultree3_tests::name_first{ _ } }
         let repo = try store::add_repo{ &store, name = "a", path = "/r/a", group = 0, under = 0, windows = false }
         try zultree3::keep_words{ &store, repo, &words }
         let mut again = zultree3::make_commit_words{ heap }

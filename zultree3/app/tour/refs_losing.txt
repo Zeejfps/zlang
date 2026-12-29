@@ -1,0 +1,44 @@
+# 0 [Local] 1 main 2 other
+frames 5
+text "refs/#2/name" other
+click "refs/#2"
+key enter
+frames 4
+expect "losing/cancel" focused
+text "losing/losses/#1/loss" build.log
+text "losing/losses/#3/loss" "out/"
+shot {shot}-files.png
+# Enter is no yes.
+key enter
+frames 3
+text "branch on" main
+click "refs/#2"
+key enter
+frames 4
+click "losing/go"
+frames 4
+text "branch on" other
+# The tag's commit: its row in History is the first.
+click "commits/#0/Commit"
+frames 3
+key menu
+frames 3
+shot {shot}-commit-menu.png
+click "commit menu/#0/tag"
+frames 3
+click "delete tag"
+frames 3
+shot {shot}-delete-tag.png
+click "delete tag/go"
+frames 4
+text "losing/losses/#1/loss" "Only the tag has this"
+shot {shot}-commits.png
+click "losing/cancel"
+frames 3
+# Back in the dialog that asked.
+expect "delete tag/go" enabled
+click "delete tag/go"
+frames 4
+click "losing/go"
+frames 4
+shot {shot}-end.png

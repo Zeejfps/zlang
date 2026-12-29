@@ -1,4 +1,4 @@
-# A group is deleted after a question, and its repos stay, in none.
+# A group is deleted after a question, and its repos go to the one after it.
 frames 4
 move 80 105
 frames 1
@@ -20,4 +20,4 @@ frames 3
 click "remove group/go"
 frames 3
 text "repos/#1/name" atlas
-text "repos/#3/name" harbor
+text "repos/#2/name" harbor

@@ -9,6 +9,7 @@ menu-file = File
 menu-repo = Repository
 menu-view = View
 command-open = Open from Folder…
+command-clone = Clone Repository…
 command-new = New Repository…
 command-new-group = New group
 command-settings = Settings…
@@ -16,6 +17,8 @@ command-quit = Quit
 command-fetch = Fetch
 command-pull = Pull
 command-push = Push
+command-new-branch = New branch
+command-stash = Stash
 # The same with how many commits, in the button's tooltip.
 # @arg count: i64
 sync-pull = { $count ->
@@ -45,7 +48,8 @@ hindered-no-remote = The repository has no remote
 hindered-detached = HEAD isn't on a branch
 hindered-no-upstream = The branch follows none on a remote
 hindered-nothing-to-push = Nothing to push
-hindered-diverged = The remote's branch has new commits: pull first
+hindered-nothing-to-pull = Nothing to pull
+hindered-moving = Another branch is being checked out
 
 ## The tabs.
 tab-repos = Repos
@@ -66,8 +70,8 @@ note-failed = Git couldn't read this
 
 ## Repos.
 repos-add = Add Repository
-# The heading of the repositories that are in no group.
-repos-loose = Not in a group
+# The name of the first group, until the user gives it another.
+repos-ungrouped = Ungrouped
 repo-switch-worktree = Switch to worktree
 repo-switch-submodule = Switch to submodule
 repo-rename-worktree = Rename worktree
@@ -76,7 +80,7 @@ group-rename = Rename group
 group-remove = Delete group
 # @arg name: []u8
 group-remove-body = Delete the group “{ $name }”?
-group-remove-note = Its repositories stay in the list, in no group.
+group-remove-note = Its repositories stay in the list, and move to another group.
 expand-all = Expand All
 collapse-all = Collapse All
 # Where a detached HEAD is.
@@ -85,7 +89,7 @@ head-at = at { $commit }
 
 ## Welcome.
 welcome-title = No repositories yet
-welcome-hint = Open one from your computer or make a new one. You can also drop a folder here.
+welcome-hint = Open one from your computer, clone one, or make a new one. You can also drop a folder here.
 
 ## The status bar.
 status-stop = Stop
@@ -101,6 +105,8 @@ notice-dismiss = Dismiss
 notice-details = Show details
 notice-remove-lock = Remove lock
 notice-remove-lock-sure = Remove it anyway
+notice-make-branch = Create branch
+notice-show-stash = Show stash
 done-fetch = Fetched
 done-pull = Pulled
 done-pull-nothing = Already up to date
@@ -111,6 +117,15 @@ done-copy-full = Full path copied
 done-copy-name = File name copied
 done-commit = Commit created
 done-discard = Changes discarded
+done-copy-hash = Hash copied
+done-stash = Changes stashed
+done-apply = Stash applied
+done-tag = Tag created
+done-delete-tag = Tag deleted
+done-delete = Branch deleted
+done-delete-many = Branches deleted
+done-delete-some = Some branches are deleted
+done-switch = Checked out
 done-lock = The lock is removed: try again
 failed-fetch = Fetch failed
 failed-pull = Pull failed
@@ -128,22 +143,88 @@ failed-lock = The lock wasn't removed
 failed-web = No page to open
 failed-web-line = The remote has no address on the web.
 failed-not-folder = Not a folder
+failed-clone = Clone failed
+failed-checkout = Checkout failed
+failed-create-branch = The branch wasn't created
+failed-move-branch = The branch wasn't reset
+failed-forward = Fast-forward failed
+failed-delete = Delete failed
+failed-stash = Stash failed
+failed-apply = Stash apply failed
 failed-other = That didn't work
 fault-locked = Another Git is at work here, or one stopped and left its lock behind.
 fault-no-git = Git isn't installed, or isn't on the PATH.
-fault-bad-name = Git can't take a name like that.
+fault-bad-name = Git can't take a name like that, or a branch and a tag both have it.
 fault-no-password = The remote wants you to sign in, and no password is stored. Fetch once in a terminal to sign in.
 fault-refused = The remote refused the name or the password, or you may not do this there.
 fault-key = The remote takes none of your SSH keys.
 fault-host = SSH doesn't know this server yet. Fetch once in a terminal to accept its key.
-pull-conflicts = It was merged with conflicts, which are to be resolved.
-pull-stash-conflicts = Your changes conflict with what came.
+fault-clone-no-password = The remote wants you to sign in, and no password is stored. Clone it once in a terminal to sign in.
+fault-clone-host = SSH doesn't know this server yet. Connect to it once in a terminal to accept its key.
+pull-stopped = Pulled, with conflicts
+pull-conflicts = Files are in conflict. Resolve them in Changes, or abort there.
+pull-modules-left = The branch has moved, but its submodules couldn't be moved with it.
+aside-title = Your changes are in a stash
+aside-kept = Git had put them aside and couldn't bring them back. Nothing of them is lost: apply the stash when you are ready.
+aside-conflicts = Your changes that were put aside are in conflict with it. They are in the files, and in a stash too.
+operation-over = Done
+warned-after = It is done, but something after it failed. The details say what.
 pull-would-overwrite = Files you have changed would be overwritten. Commit or stash them first.
 pull-busy = Another operation is in progress.
 pull-diverged = Both sides have new commits: they have to be merged or rebased.
 pull-gone = The branch it follows isn't on the remote any more.
 push-moved = The remote's branch has commits you don't have: pull first.
 push-refused = The remote didn't take it.
+publish-moved = The remote has a branch of that name already, with other commits.
+force-moved = The remote's branch has moved since, so nothing was overwritten. Fetch, and look again.
+branch-exists = There is a branch of that name already.
+branch-gone = There is no branch of that name any more.
+# @arg path: []u8
+branch-elsewhere = The branch is checked out in another worktree, at { $path }.
+attach-diverged = The branch has commits that HEAD doesn't have.
+forward-diverged = The branch has commits of its own, so it can't be fast-forwarded.
+# @arg commit: []u8
+switch-left = Commit { $commit }, which you were on, is on no branch now. Make one there to keep it.
+delete-moved = Someone has pushed to it since the last fetch. Fetch, and look again.
+delete-not-merged = No other branch or tag has all of its commits.
+delete-checked-out = A worktree has it checked out.
+# @arg count: i64
+delete-left = { $count ->
+    [one] One of them stays
+   *[other] { $count } of them stay
+}
+tag-exists = There is a tag of that name already.
+tag-other = There is another tag of that name there.
+# @arg why: []u8
+tag-not-pushed = It isn't pushed everywhere. { $why }
+# @arg why: []u8
+tag-not-deleted = It isn't deleted everywhere. { $why }
+remote-exists = There is a remote of that name already.
+remote-several-urls = This remote has more than one URL, which one can't take the place of. Change them in the repository's config.
+stash-nothing = There is nothing to stash.
+stash-gone = The stash isn't in the list any more.
+stash-not-cleared = The stash has all of it, but some files couldn't be put back, as another program has them open. The details say which.
+apply-conflicts = Files are in conflict with it. Resolve them in Changes. The stash is still in the list.
+apply-would-overwrite = Files you have changed, or that Git doesn't know, are in the way. The details list them.
+apply-index = What it had staged doesn't fit what is staged now.
+apply-not-dropped = The stash couldn't be dropped, so it is still in the list.
+resolve-over = The file isn't in conflict any more.
+resolve-no-text = The two sides can't be put together: one of them is no text.
+# @arg path: []u8
+resolve-in-the-way = Something else is where { $path } goes.
+folder-not-empty = There is something in that folder already.
+folder-changed = Files in it are changed or new, and would be lost.
+worktree-added = Worktree added
+worktree-removed = Worktree removed
+worktree-not-one = There is no worktree there any more.
+worktree-locked = The worktree is locked: unlock it first.
+worktree-has-submodules = It has submodules, so Git wants to be told to remove it all the same.
+# @arg path: []u8
+worktree-left = { $path } couldn't be deleted, as another program has it open. Git has forgotten the worktree.
+module-list-changed = .gitmodules has changes that aren't staged. Stage them or take them back first.
+clone-warned = Cloned, with warnings
+abort-over = The operation is over
+abort-moved = HEAD had been moved since it began, so Git took nothing back: commits and files are as they were left.
 lock-not-one = That file is no lock of this repository.
 lock-held = A program still has the lock open.
 lock-git-runs = Git is running on this computer, maybe in this repository. Remove the lock only if you know it isn't.
@@ -160,6 +241,22 @@ button-abort = Abort
 button-reset = Reset
 button-init = Create repository
 button-copy-all = Copy all
+button-create = Create
+button-create-push = Create and Push
+button-checkout = Checkout
+button-rename = Rename
+button-add = Add
+button-save = Save
+button-clone = Clone
+button-browse = Browse…
+button-publish = Publish
+button-force = Force push
+button-pull-push = Pull and push
+button-move = Reset branch
+button-delete-tag = Delete Tag
+button-drop = Drop
+button-keep = Keep
+button-anyway = Go on anyway
 dialog-stopping = Stopping
 remove-title = Remove from the list
 # @arg name: []u8
@@ -169,6 +266,60 @@ init-title = Not a repository
 init-body = This folder is no Git repository. Make one here?
 init-note = The files in it stay as they are.
 init-busy = Making the repository
+
+## The fields of the dialogs.
+form-url = Repository URL
+form-message = Message
+form-optional = optional
+form-strategy = Strategy
+form-branch = Branch:
+form-to = To:
+form-tag = Tag:
+# @arg name: []u8
+renaming = Renaming '{ $name }'
+rename-busy = Renaming
+delete-busy = Deleting
+
+## What is wrong with a name.
+name-space = A name can't have a space in it.
+name-control = A name can't have a control character in it.
+name-sign = A name can't have any of ~ ^ : ? * [ \ in it.
+name-double-dot = A name can't have “..” in it.
+name-at-brace = A name can't have “@{"{"}” in it.
+name-empty-part = A name can't start with “/”, or have two together.
+name-dash = A name can't start with “-”.
+name-part-dot = A name can't start with “.”, nor what follows a “/”.
+name-end-dot = A name can't end with “.”.
+name-lock = A name can't end with “.lock”.
+name-reserved = Git has that name for itself.
+name-ambiguous = A branch and a tag are both called that. Write refs/heads/ or refs/tags/ before it.
+
+## What an action would lose.
+losing-title = This would be lost
+losing-switch = Git would delete or write over these to check out the other branch, and it has no copy of them.
+losing-pull = Git would delete or write over these to bring in what came, and it has no copy of them.
+losing-stash = Git would delete these to put your changes aside, and the stash wouldn't have them.
+losing-apply = Git would write over these to apply the stash, and it has no copy of them.
+losing-tag = Only this tag keeps the commit. Without it nothing shows the commit any more, and Git deletes it in time.
+losing-other = Git would delete or write over these, and it has no copy of them.
+losing-files = Files that would be gone
+losing-folders = Folders that would be gone, with all in them
+losing-links = Links that would be deleted: what they point to stays
+losing-commits = Commits that no branch or tag would have
+losing-submodules = Submodules at a commit that no branch has
+losing-note = Nothing has been done yet. What is listed can't be brought back.
+
+## Clone.
+clone-title = Clone repository
+clone-into = Clone into
+clone-into-note = Parent folder. The repository is cloned into a new subfolder here.
+clone-name = Folder name
+clone-not-whole = Give the parent folder's whole path.
+clone-bad-name = A folder can't have that name.
+phase-prepare = The remote prepares
+phase-receive = Receiving
+phase-resolve = Putting it together
+phase-files = Writing the files
 
 ## Settings.
 settings-title = Settings
@@ -234,6 +385,125 @@ branch-detached = (detached HEAD)
 branches-local = Local
 branches-remote = Remote
 branches-stashes = Stashes
+# Before the branch's name, while it is being checked out.
+branch-switching = switching to
+branch-new = New branch…
+branch-clean = Clean…
+# @arg remote: []u8
+# @arg branch: []u8
+branch-forward = Fast-forward to '{ $remote }/{ $branch }'
+branch-rename = Rename…
+branch-delete = Delete…
+branch-delete-remote = Delete remote branch…
+stash-apply = Apply
+remote-add = Add remote…
+# @arg name: []u8
+remote-edit = Edit { $name }…
+create-branch-title = Create branch
+create-branch-name = Branch name
+create-branch-start = Starting point
+create-branch-start-hint = Branch, tag, or commit SHA. Leave blank for HEAD.
+create-branch-checkout = Check out after create
+create-branch-busy = Creating the branch
+checkout-title = Checkout branch
+# @arg remote: []u8
+# @arg branch: []u8
+checkout-body = Create a local branch from { $remote }/{ $branch }
+checkout-name = Local branch name
+checkout-track = Track this remote branch
+checkout-busy = Checking out
+rename-branch-title = Rename branch
+rename-branch-name = New name
+delete-branch-title = Delete branch
+# @arg name: []u8
+delete-branch-body = Delete local branch '{ $name }'?
+delete-branch-force = Delete even if not merged
+delete-branch-force-note = Unticked, it stays if no other branch or tag has all of its commits.
+# @arg remote: []u8
+# @arg branch: []u8
+delete-branch-remote = Also delete '{ $branch }' on '{ $remote }'
+delete-remote-title = Delete remote branch
+# @arg remote: []u8
+# @arg branch: []u8
+delete-remote-body = Delete '{ $branch }' from remote '{ $remote }'?
+delete-remote-note = It is deleted for everyone who uses the remote. Your local branches are not affected.
+clean-title = Clean up branches
+clean-body = Delete local branches you no longer need. Review the list below: deleting a branch can't be undone.
+# @arg folder: []u8
+clean-scope = Only branches under { $folder } are listed.
+# @arg count: i64
+clean-gone = Disconnected: upstream branch was deleted ({ $count })
+# @arg count: i64
+clean-never = Never pushed: no upstream set ({ $count })
+clean-force = Delete even if not fully merged
+clean-force-note = When off, branches with commits that no other branch or tag has are skipped instead of deleted.
+# @arg count: i64
+clean-count = { $count ->
+    [one] One branch will be deleted
+   *[other] { $count } branches will be deleted
+}
+clean-none = No branches selected.
+move-title = Reset branch to revision
+# @arg name: []u8
+move-body = Reset '{ $name }' to the selected revision and check it out
+# @arg name: []u8
+move-note = '{ $name }' has these commits, which aren't in that revision. No other branch may have them:
+move-busy = Resetting the branch
+
+## Pull, push and remotes.
+reconcile-title = Reconcile divergent branches
+# @arg name: []u8
+reconcile-body = '{ $name }' and its upstream have both moved on. Choose how to reconcile them, then pull.
+reconcile-note = Merge or rebase may stop on conflicts: Changes will offer Abort. Fast-forward only refuses unless your branch hasn't moved.
+strategy-merge = Merge
+strategy-rebase = Rebase
+strategy-forward = Fast-forward only
+rejected-title = Push rejected
+# @arg name: []u8
+rejected-body = The upstream of '{ $name }' has commits you don't have yet: someone pushed since your last fetch. Pull them in, then push again.
+rejected-note = Rebase replays your commits on top of theirs; merge adds a merge commit. Either may stop on conflicts: Changes will offer Abort, and you can push once they're resolved.
+force-title = Force push?
+# @arg name: []u8
+# @arg ahead: i64
+# @arg behind: i64
+force-body = '{ $name }' has diverged from its upstream: { $ahead } ahead, { $behind } behind. A regular push will be rejected. A force push writes your history over the remote's.
+force-list = Commits on the remote that would be overwritten:
+force-note = It is refused if the remote's branch has moved since your last fetch.
+publish-title = Publish branch
+publish-body = First push: choose a remote and set the upstream.
+publish-track = Track this remote branch (set upstream)
+publish-none = (no remotes)
+publish-no-remotes = The repository has no remote yet. Add one first: right-click Remote in Branches.
+remote-add-title = Add Remote
+remote-edit-title = Remote
+remote-add-body = Add a new remote repository
+remote-edit-body = Edit URL of the remote repository
+remote-name = Remote
+remote-busy = Saving
+
+## Tags.
+tag-title = Create tag
+tag-at = Create tag at:
+tag-name = Tag name
+tag-push = Push to all remotes
+tag-busy = Creating the tag
+delete-tag-title = Delete tag
+delete-tag-body = Delete tag from your repository
+delete-tag-remotes = Delete tag from remote repositories
+
+## Stashes.
+stash-title = Stash changes
+stash-keep = Keep staged changes in index
+stash-needs-message = Give it a message, to know it by.
+stash-busy = Stashing
+drop-title = Drop the stash?
+# @arg name: []u8
+drop-applied = Applied: { $name }
+drop-note = Drop this stash now? This can't be undone.
+delete-stash-title = Delete stash?
+delete-stash-note = This stash will be permanently deleted. This can't be undone.
+rename-stash-title = Rename stash
+rename-stash-label = Description
 
 ## History.
 history-commit = Commit
@@ -245,6 +515,11 @@ filter-clear = Clear filter
 history-hide-remote = Hide remote-only branches
 history-show-remote = Show remote-only branches
 history-none = No commits.
+commit-create-branch = Create branch here…
+commit-create-tag = Create Tag…
+commit-delete-tag = Delete Tag…
+commit-move-branch = Reset branch to here
+commit-copy-hash = Copy hash
 # While a commit is looked for, further and further back.
 # @arg commit: []u8
 # @arg count: i64
@@ -304,6 +579,11 @@ files-unstage = { $count ->
 files-discard = { $count ->
     [one] Discard…
    *[other] Discard { $count } Files…
+}
+# @arg count: i64
+files-stash = { $count ->
+    [one] Stash
+   *[other] Stash { $count } Files
 }
 files-copy-full = Copy Full Path
 files-copy-name = Copy File Name
@@ -439,6 +719,7 @@ diff-of-conflict = in conflict
 ## The titles of the system's folder picker.
 pick-open = Open a repository
 pick-new = Where the new repository goes
+pick-clone = Choose where to clone
 # A folder or a page the system couldn't open.
 failed-open = It couldn't be opened
 

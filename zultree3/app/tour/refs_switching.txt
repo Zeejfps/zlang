@@ -1,0 +1,9 @@
+# 0 [Local] 1 main 2 side, and a hook that takes its time: what is waited for here is the window's time, and not git's.
+frames 5
+click "refs/#2"
+key enter
+wait 0.8
+text "branch on" side
+expect "repo.new-branch" disabled
+expect "repo.push" disabled
+shot {shot}.png

@@ -9,7 +9,7 @@ namespace zultree3 {
         ui::add_text{ &ui, text = tr::welcome_title{ lang }, style = ui::TextStyle{ size = t.font_size * 1.6, color = t.text, .. }, box = ui::Box{ padding = ui::Insets{ top = 8.0, .. }, .. } }
         ui::add_text{ &ui, text = tr::welcome_hint{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ .. } }
         let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 300.0 }, padding = ui::Insets{ top = 16.0, .. }, gap = 6.0, .. } }
-        for command in [Command::add_repo, Command::new_repo] { add_big_button{ &ui, &app, command } }
+        for command in [Command::add_repo, Command::clone_repo, Command::new_repo] { add_big_button{ &ui, &app, command } }
         ui::end{ &ui, scope = col }
         ui::end{ &ui, scope = room }
     }
@@ -27,8 +27,11 @@ namespace zultree3 {
         ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         ui::add_spacer{ &ui }
         let lang = ui.lang
-        ui::write_fmt{ &ui, text = @fmt("{}", ui::write_shortcut{ lang, shortcut = get_keys{ app, command }, _ }) }
-        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, .. }, box = ui::Box{ .. } }
+        let keys = get_keys{ app, command }
+        if keys.key != ui::Key::none {
+            ui::write_fmt{ &ui, text = @fmt("{}", ui::write_shortcut{ lang, shortcut = keys, _ }) }
+            ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, .. }, box = ui::Box{ .. } }
+        }
         if it.focused { ui::add_focus_ring{ &ui, radius = 6.0 } }
         ui::end{ &ui, scope = el }
         ui::describe{ &ui, id, role = ui::Role::button, label = info.name, value = 0.0, flags = 0 }

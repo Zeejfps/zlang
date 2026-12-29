@@ -33,12 +33,14 @@ namespace store_tests {
         return try list::take{ list = &out }
     }
 
+    fn name_first { language: []u8 } -> []u8 { return if language == "fr" { "Sans groupe" } else { "Ungrouped" } }
+
     #test
     fn keeps_everything { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let place = try start{ &proc, &fs, heap = &h, name = "all" }
         defer end{ &fs, place }
-        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
         @expect(&t, s.condition is none)
         @expect(&t, store::check_dirty{ store = &s, now = 5 } == null)
         let work = try store::add_group{ store = &s, name = "work" }
@@ -59,9 +61,9 @@ namespace store_tests {
         @expect(&t, store::check_dirty{ store = &s, now = 9 } == null)
         store::free{ store = &s }
 
-        let mut r = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        let mut r = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
         @expect(&t, r.condition == store::Condition::good{ left_out = 0 })
-        @expect(&t, try show{ store = r, heap = &h } == "work/a b a-tree")
+        @expect(&t, try show{ store = r, heap = &h } == "work/a Ungrouped/b a-tree")
         @expect(&t, (store::find_repo{ store = r, repo = a } ifnull { return }).path == "C:/a \"q\" \\ é")
         @expect(&t, r.active == b)
         @expect(&t, store::get_pinned{ store = r, repo = tree } == me)
@@ -93,20 +95,20 @@ namespace store_tests {
         defer end{ &fs, place }
         let text: []u8 = "{\"version\":1,\"next_id\":3,\"active\":77,\"later\":[1],\"groups\":[{\"id\":1,\"name\":\"g\"},{\"id\":1,\"name\":\"twice\"}],\"repos\":[{\"id\":2,\"name\":\"a\",\"path\":\"/a\",\"group\":1},{\"id\":\"x\"},7,{\"id\":9,\"name\":\"b\",\"path\":\"/b\",\"group\":55},{\"id\":10,\"name\":\"c\",\"path\":\"/c\",\"under\":44}],\"settings\":{\"theme\":\"pink\",\"scale\":2,\"language\":\"fr\"},\"hotkeys\":[2,99]}"
         try store::write_file{ &fs, heap = &h, dir = place.dir, name = "store.json", bytes = text }
-        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
         @expect(&t, s.condition == store::Condition::good{ left_out = 5 })
-        @expect(&t, try show{ store = s, heap = &h } == "g/a b")
+        @expect(&t, try show{ store = s, heap = &h } == "g/a Sans groupe/b")
         @expect(&t, s.settings.scale == 2.0)
         @expect(&t, s.settings.language == "fr")
         @expect(&t, s.settings.theme == store::Theme::system)
         @expect(&t, s.active == 0)
         // Reading changes nothing, and what was wrong is kept beside the first file that is written.
         @expect(&t, store::check_dirty{ store = &s, now = 1 } == null)
-        @expect(&t, try store::add_group{ store = &s, name = "next" } == 10)
+        @expect(&t, try store::add_group{ store = &s, name = "next" } == 11)
         try store::write{ &fs, store = &s }
         @expect(&t, try read{ &fs, place, name = "store.json.old" } == text)
         store::free{ store = &s }
-        s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
         @expect(&t, s.condition == store::Condition::good{ left_out = 0 })
         store::free{ store = &s }
     }
@@ -119,7 +121,7 @@ namespace store_tests {
         let texts: [_][]u8 = ["{\"version\":1,\"repos\":[", "{\"version\":2,\"repos\":{\"by\":\"name\"}}", "", "{\"version\":1} x", "[]"]
         for text at i in texts {
             try store::write_file{ &fs, heap = &h, dir = place.dir, name = "store.json", bytes = text }
-            let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+            let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
             if i == 1 { @expect(&t, s.condition == store::Condition::newer{ version = 2 }) } else { @expect(&t, s.condition is unreadable) }
             _ = try store::add_group{ store = &s, name = "g" }
             @expect(&t, store::check_dirty{ store = &s, now = 1 } == null)
@@ -130,7 +132,7 @@ namespace store_tests {
         // A folder in the file's place.
         try fs::remove{ &fs, path = try store::join{ heap = &h, dir = place.dir, name = "store.json", more = "" } }
         try fs::make_dir{ &fs, path = try store::join{ heap = &h, dir = place.dir, name = "store.json", more = "" } }
-        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
         @expect(&t, s.condition == store::Condition::unreadable{ why = store::Trouble::cannot_read })
         store::free{ store = &s }
     }
@@ -142,7 +144,7 @@ namespace store_tests {
         defer end{ &fs, place }
         // Its folder's parent isn't there.
         let dir = try store::join_texts{ heap = &h, texts = [place.dir, "/none"] }
-        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir, ungrouped = name_first{ _ } }
         _ = try store::add_group{ store = &s, name = "g" }
         @expect(&t, store::check_dirty{ store = &s, now = 3 } == 3)
         @expect(&t, store::write{ &fs, store = &s } is err)
@@ -158,26 +160,32 @@ namespace store_tests {
     fn moves_repos_and_groups { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut s = try store::make_store{ heap = &h, dir = "nowhere" }
+        @expect(&t, store::add_repo{ store = &s, name = "x", path = "x", group = 0, under = 0, windows = false } is store::no_group)
+        let f = try store::add_group{ store = &s, name = "f" }
         let g = try store::add_group{ store = &s, name = "g" }
         let k = try store::add_group{ store = &s, name = "k" }
         let mut ids: [4]u64 = [0; 4]
+        // With no group asked for it is the first.
         for name at i in ["a", "b", "c", "d"] { ids[i] = try store::add_repo{ store = &s, name, path = name, group = 0, under = 0, windows = false } }
-        try store::move_repo{ store = &s, repo = ids[3], group = 0, before = ids[1] }
-        @expect(&t, try show{ store = s, heap = &h } == "a d b c")
-        try store::move_repo{ store = &s, repo = ids[0], group = 0, before = 0 }
-        @expect(&t, try show{ store = s, heap = &h } == "d b c a")
+        try store::move_repo{ store = &s, repo = ids[3], group = f, before = ids[1] }
+        @expect(&t, try show{ store = s, heap = &h } == "f/a f/d f/b f/c")
+        try store::move_repo{ store = &s, repo = ids[0], group = f, before = 0 }
+        @expect(&t, try show{ store = s, heap = &h } == "f/d f/b f/c f/a")
         try store::move_repo{ store = &s, repo = ids[1], group = g, before = 0 }
         try store::move_repo{ store = &s, repo = ids[2], group = g, before = ids[1] }
-        @expect(&t, try show{ store = s, heap = &h } == "d a g/c g/b")
+        @expect(&t, try show{ store = s, heap = &h } == "f/d f/a g/c g/b")
         @expect(&t, store::move_repo{ store = &s, repo = ids[2], group = k, before = ids[1] } is store::no_repo)
-        try store::move_repo{ store = &s, repo = ids[2], group = 0, before = 0 }
-        @expect(&t, try show{ store = s, heap = &h } == "d a g/b c")
+        @expect(&t, store::move_repo{ store = &s, repo = ids[2], group = 0, before = 0 } is store::no_group)
         try store::move_group{ store = &s, group = k, before = g }
-        @expect(&t, store::get_group{ store = s, at = 0 }.name == "k")
-        try store::move_group{ store = &s, group = k, before = 0 }
         @expect(&t, store::get_group{ store = s, at = 1 }.name == "k")
+        // The repos of one that goes come after those of the next; of the last, after those of the one
+        // before it.
+        try store::move_repo{ store = &s, repo = ids[0], group = k, before = 0 }
+        try store::remove_group{ store = &s, group = f }
+        @expect(&t, try show{ store = s, heap = &h } == "g/c g/b k/a k/d")
         try store::remove_group{ store = &s, group = g }
-        @expect(&t, try show{ store = s, heap = &h } == "d a b c")
+        @expect(&t, try show{ store = s, heap = &h } == "k/a k/d k/c k/b")
+        @expect(&t, store::remove_group{ store = &s, group = k } is store::last_group)
         store::free{ store = &s }
     }
 
@@ -186,6 +194,7 @@ namespace store_tests {
         let mut h = heap::new{ &mem }
         let before = heap::count_live{ mem }
         let mut s = try store::make_store{ heap = &h, dir = "nowhere" }
+        _ = try store::add_group{ store = &s, name = "g" }
         let a = try store::add_repo{ store = &s, name = "a", path = "C:/Code/A", group = 0, under = 0, windows = true }
         @expect(&t, store::find_repo_by_path{ store = s, path = "c:\\code\\a\\", windows = true } == a)
         @expect(&t, store::find_repo_by_path{ store = s, path = "c:/code/a", windows = false } == null)
@@ -224,7 +233,7 @@ namespace store_tests {
         defer end{ &fs, place }
         let before = heap::count_live{ mem }
         for round in 0..3 {
-            let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+            let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
             let a = try store::add_repo{ store = &s, name = "a", path = if round == 0 { "/a" } else if round == 1 { "/b" } else { "/c" }, group = 0, under = 0, windows = false }
             _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "p", author = "x", email = "y", matches = [store::Match{ host = "h", .. }], .. } }
             let p = store::get_profile{ store = s, at = 0 }

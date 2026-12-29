@@ -1,0 +1,34 @@
+frames 4
+shot {shot}-welcome.png
+click "file.clone"
+frames 3
+expect "clone/clone url" focused
+type "{root}/remotes/it.git"
+frames 2
+text "clone/clone name" it
+click "clone/clone parent"
+type "plain"
+frames 2
+text "clone/status" "Give the parent folder's whole path."
+click "clone/browse"
+frames 2
+folder "{root}/plain"
+frames 3
+shot {shot}.png
+click "clone/clone url"
+key a ctrl
+type "{root}/remotes/none.git"
+frames 2
+text "clone/clone name" none
+key enter
+frames 4
+expect "clone/details"
+shot {shot}-failed.png
+click "clone/clone url"
+key a ctrl
+type "{root}/remotes/it.git"
+frames 2
+key enter
+frames 6
+text "status repo" it
+shot {shot}-end.png

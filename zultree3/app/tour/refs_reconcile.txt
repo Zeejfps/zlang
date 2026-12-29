@@ -1,0 +1,18 @@
+frames 5
+click "repo.pull"
+frames 5
+expect "reconcile/go" focused
+shot {shot}.png
+click "reconcile/forward"
+frames 1
+# Enter on a choice is the main button's.
+key enter
+frames 5
+text "reconcile/status" "Both sides have new commits: they have to be merged or rebased."
+shot {shot}-failed.png
+click "reconcile/merge"
+frames 1
+key enter
+frames 5
+expect "repo.pull" disabled
+value "repo.push" 2

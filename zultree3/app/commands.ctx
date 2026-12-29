@@ -13,11 +13,11 @@
 
 namespace zultree3 {
     enum Command: u8 {
-        add_repo, new_repo, new_group, settings, quit,
-        fetch, pull, push, refresh, reveal, terminal, web, copy_path, rename, remove,
+        add_repo, clone_repo, new_repo, new_group, settings, quit,
+        fetch, pull, push, new_branch, refresh, reveal, terminal, web, copy_path, rename, remove,
         show_repos, show_branches, show_history, show_changes, show_commit, show_diff, back, forward, reset_layout,
         diff_split, diff_wrap, diff_blanks, diff_whole,
-        move_files, discard_files, view_file, discard_all, commit,
+        move_files, discard_files, view_file, discard_all, stash, commit,
     }
 
     enum Menu: u8 { none, file, repo, view }
@@ -32,11 +32,12 @@ namespace zultree3 {
     const CTRL: u8 = ui::MOD_CTRL
     const CTRL_SHIFT: u8 = ui::MOD_CTRL | ui::MOD_SHIFT
 
-    const COMMAND_COUNT: usize = 33
+    const COMMAND_COUNT: usize = 36
 
     const COMMANDS: [COMMAND_COUNT]CommandInfo = [
         CommandInfo{ command = Command::add_repo, name = "file.open", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::o, mods = CTRL }, menu = Menu::file, .. },
-        CommandInfo{ command = Command::new_repo, name = "file.new", icon = ui::lucide::folder_git_2, keys = ui::Shortcut{ key = ui::Key::n, mods = CTRL }, menu = Menu::file, .. },
+        CommandInfo{ command = Command::clone_repo, name = "file.clone", icon = ui::lucide::folder_git_2, menu = Menu::file, .. },
+        CommandInfo{ command = Command::new_repo, name = "file.new", icon = ui::lucide::folder_plus, keys = ui::Shortcut{ key = ui::Key::n, mods = CTRL }, menu = Menu::file, .. },
         CommandInfo{ command = Command::new_group, name = "file.new-group", icon = ui::lucide::folder_plus, menu = Menu::file, apart = true, .. },
         CommandInfo{ command = Command::settings, name = "file.settings", icon = ui::lucide::settings, keys = ui::Shortcut{ key = ui::Key::comma, mods = CTRL }, menu = Menu::file, apart = true, .. },
         CommandInfo{ command = Command::quit, name = "file.quit", icon = ui::lucide::log_out, keys = ui::Shortcut{ key = ui::Key::q, mods = CTRL }, menu = Menu::file, apart = true, .. },
@@ -44,6 +45,7 @@ namespace zultree3 {
         CommandInfo{ command = Command::fetch, name = "repo.fetch", icon = ui::lucide::cloud_download, keys = ui::Shortcut{ key = ui::Key::f, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
         CommandInfo{ command = Command::pull, name = "repo.pull", icon = ui::lucide::arrow_down_to_line, keys = ui::Shortcut{ key = ui::Key::l, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
         CommandInfo{ command = Command::push, name = "repo.push", icon = ui::lucide::arrow_up_from_line, keys = ui::Shortcut{ key = ui::Key::p, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
+        CommandInfo{ command = Command::new_branch, name = "repo.new-branch", icon = ui::lucide::git_branch_plus, .. },
         CommandInfo{ command = Command::refresh, name = "repo.refresh", icon = ui::lucide::refresh_cw, keys = ui::Shortcut{ key = ui::Key::f5, mods = 0 }, menu = Menu::repo, .. },
         CommandInfo{ command = Command::reveal, name = "repo.open-folder", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::e, mods = CTRL_SHIFT }, menu = Menu::repo, apart = true, .. },
         CommandInfo{ command = Command::terminal, name = "repo.open-terminal", icon = ui::lucide::terminal, keys = ui::Shortcut{ key = ui::Key::t, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
@@ -72,6 +74,7 @@ namespace zultree3 {
         CommandInfo{ command = Command::discard_files, name = "changes.discard", icon = ui::lucide::trash, keys = ui::Shortcut{ key = ui::Key::delete, mods = 0 }, reach = Reach::files, .. },
         CommandInfo{ command = Command::view_file, name = "changes.view", icon = ui::lucide::scroll_text, keys = ui::Shortcut{ key = ui::Key::space, mods = 0 }, reach = Reach::files, .. },
         CommandInfo{ command = Command::discard_all, name = "changes.discard-all", icon = ui::lucide::trash, .. },
+        CommandInfo{ command = Command::stash, name = "changes.stash", icon = ui::lucide::archive, .. },
         CommandInfo{ command = Command::commit, name = "changes.commit", icon = ui::lucide::check, keys = ui::Shortcut{ key = ui::Key::enter, mods = CTRL }, reach = Reach::message, .. },
     ]
 
@@ -92,15 +95,15 @@ namespace zultree3 {
     fn get_words { mut ui: ui::Ui, command: Command } -> []u8 {
         let lang = ui.lang
         return match command {
-            add_repo => tr::command_open{ lang }, new_repo => tr::command_new{ lang }, new_group => tr::command_new_group{ lang },
+            add_repo => tr::command_open{ lang }, clone_repo => tr::command_clone{ lang }, new_repo => tr::command_new{ lang }, new_group => tr::command_new_group{ lang },
             settings => tr::command_settings{ lang }, quit => tr::command_quit{ lang },
-            fetch => tr::command_fetch{ lang }, pull => tr::command_pull{ lang }, push => tr::command_push{ lang }, refresh => tr::command_refresh{ lang },
+            fetch => tr::command_fetch{ lang }, pull => tr::command_pull{ lang }, push => tr::command_push{ lang }, new_branch => tr::command_new_branch{ lang }, refresh => tr::command_refresh{ lang },
             reveal => tr::command_reveal{ lang }, terminal => tr::command_terminal{ lang }, web => tr::command_web{ lang }, copy_path => tr::command_copy_path{ lang },
             rename => tr::command_rename{ lang }, remove => tr::command_remove{ lang },
             back => tr::command_back{ lang }, forward => tr::command_forward{ lang },
             reset_layout => tr::command_reset_layout{ lang },
             diff_split => tr::settings_diff_split{ lang }, diff_wrap => tr::settings_wrap{ lang }, diff_blanks => tr::diff_blanks{ lang }, diff_whole => tr::settings_whole{ lang },
-            move_files => tr::command_move_files{ lang }, discard_files => tr::command_discard_files{ lang }, view_file => tr::changes_view{ lang }, discard_all => tr::changes_discard_all{ lang }, commit => tr::command_commit{ lang },
+            move_files => tr::command_move_files{ lang }, discard_files => tr::command_discard_files{ lang }, view_file => tr::changes_view{ lang }, discard_all => tr::changes_discard_all{ lang }, stash => tr::command_stash{ lang }, commit => tr::command_commit{ lang },
             else => get_panel_name{ lang, tab = get_panel{ command } ifnull 0 },
         }
     }
@@ -116,15 +119,16 @@ namespace zultree3 {
 
     // ---- when
 
-    // Why a command can't be used. `question`: it would have to ask something first.
-    enum Hindrance: u8 { none, no_repo, not_there, no_remote, detached, no_upstream, nothing_to_push, diverged, running, no_way, no_changes }
+    // Why a command can't be used. `moving`: HEAD is on its way to another branch, and what is known is of
+    // the one it leaves.
+    enum Hindrance: u8 { none, no_repo, not_there, no_remote, detached, no_upstream, nothing_to_push, nothing_to_pull, moving, running, no_way, no_changes, nothing_changed }
 
     fn can_use { app: App, command: Command, repo: u64 } -> bool { return find_hindrance{ app, command, repo } == Hindrance::none }
 
     fn find_hindrance { app: App, command: Command, repo: u64 } -> Hindrance {
         if command == Command::back or command == Command::forward { return if can_go{ app, by = if command == Command::back { -1 } else { 1 } } { Hindrance::none } else { Hindrance::no_way } }
         match command {
-            add_repo | new_repo | new_group | settings | quit | reset_layout | show_repos | show_branches | show_history | show_changes | show_commit | show_diff | diff_split | diff_wrap | diff_blanks | diff_whole => { return Hindrance::none }
+            add_repo | clone_repo | new_repo | new_group | settings | quit | reset_layout | show_repos | show_branches | show_history | show_changes | show_commit | show_diff | diff_split | diff_wrap | diff_blanks | diff_whole => { return Hindrance::none }
             else => {}
         }
         let facts = get_facts{ app, repo } ifnull { return Hindrance::no_repo }
@@ -138,23 +142,34 @@ namespace zultree3 {
         if command == Command::reveal or command == Command::terminal { return Hindrance::none }
         if facts.place is not_repository { return Hindrance::not_there }
         if command == Command::web { return if facts.remotes == 0 { Hindrance::no_remote } else { Hindrance::none } }
+        if command == Command::stash { return if has_changes{ app, repo = facts.repo.id } { Hindrance::none } else { Hindrance::nothing_changed } }
         if is_doing{ facts, command } { return Hindrance::running }
-        if facts.remotes == 0 { return Hindrance::no_remote }
-        if command == Command::fetch { return Hindrance::none }
+        if command == Command::new_branch { return if get_moving_head{ facts } != null { Hindrance::moving } else { Hindrance::none } }
+        if command == Command::fetch { return if facts.remotes == 0 { Hindrance::no_remote } else { Hindrance::none } }
+        if get_moving_head{ facts } != null { return Hindrance::moving }
         if facts.detached { return Hindrance::detached }
+        // A branch that follows none is published, by a dialog of its own (sync_dialogs.ctx).
+        if command == Command::push { return if facts.upstream and facts.ahead == 0 { Hindrance::nothing_to_push } else { Hindrance::none } }
+        if facts.remotes == 0 { return Hindrance::no_remote }
         if not facts.upstream { return Hindrance::no_upstream }
-        if command == Command::push {
-            if facts.ahead == 0 { return Hindrance::nothing_to_push }
-            if facts.behind > 0 { return Hindrance::diverged }
-        }
-        return Hindrance::none
+        return if facts.behind == 0 { Hindrance::nothing_to_pull } else { Hindrance::none }
     }
 
     // Whether the repo is being fetched, pulled or pushed for this command.
     fn is_doing { facts: Facts, command: Command } -> bool {
         let running = facts.running ifnull { return false }
         if running.background { return false }
-        return match command { fetch => running.action is fetch, pull => running.action is pull, push => running.action is push, else => false }
+        return match command { fetch => running.action is fetch, pull => running.action is pull, push => running.action is push | publish, else => false }
+    }
+
+    // The branch that HEAD is on its way to; null while it stays where it is.
+    fn get_moving_head { facts: Facts } -> ?[]u8 from facts {
+        let running = facts.running ifnull { return null }
+        return match running.action {
+            checkout_branch{ name } | checkout_remote{ name } | attach_head{ name } => name,
+            create_branch{ name, checkout } | move_branch{ name, checkout } => if checkout { name } else { null },
+            else => null,
+        }
     }
 
     fn get_hindrance_words { lang: l10n::Lang, why: Hindrance } -> []u8 {
@@ -162,7 +177,7 @@ namespace zultree3 {
             none | running | no_way => "",
             no_repo => tr::hindered_no_repo{ lang }, not_there => tr::hindered_not_there{ lang }, no_remote => tr::hindered_no_remote{ lang },
             detached => tr::hindered_detached{ lang }, no_upstream => tr::hindered_no_upstream{ lang }, nothing_to_push => tr::hindered_nothing_to_push{ lang },
-            diverged => tr::hindered_diverged{ lang }, no_changes => tr::hindered_no_changes{ lang },
+            nothing_to_pull => tr::hindered_nothing_to_pull{ lang }, moving => tr::hindered_moving{ lang }, nothing_changed => tr::changes_none{ lang }, no_changes => tr::hindered_no_changes{ lang },
         }
     }
 
@@ -182,15 +197,18 @@ namespace zultree3 {
                 app.repos.add_to = 0
                 app.wish = Wish{ kind = if command == Command::add_repo { WishKind::pick_open } else { WishKind::pick_new }, .. }
             }
+            clone_repo => {
+                app.repos.add_to = 0
+                open_clone{ &app }
+            }
             new_group => { start_group{ &app } }
             settings => { open_settings{ &app } }
             quit => { app.quit = true }
             fetch => { act{ &app, repo = to, action = work::Action::fetch{ options = git::FetchOptions{ .. } } } }
             pull => { act{ &app, repo = to, action = work::Action::pull{ strategy = git::Strategy::ask, autostash = false } } }
-            push => {
-                let facts = get_facts{ app, repo = to } ifnull { return }
-                act{ &app, repo = to, action = work::Action::push{ name = facts.branch, force = git::Force::no } }
-            }
+            push => { start_push{ &app, repo = to } }
+            new_branch => { open_create_branch{ &app, repo = to, folder = "" } }
+            stash => { open_stash{ &app, repo = to } }
             refresh => { work::refresh{ work = &app.work, repo = to } }
             reveal => { wish_for{ &app, kind = WishKind::reveal, repo = to } }
             terminal => { wish_for{ &app, kind = WishKind::terminal, repo = to } }

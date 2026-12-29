@@ -1,7 +1,7 @@
 // The repos and the groups they are in, and what the window keeps of each repo.
 //
 //   add_repo, rename_repo, remove_repo, find_repo, count_repos, get_repo, find_repo_by_path
-//   move_repo             to another place in its group, into another, or out of any
+//   move_repo             to another place in its group, or into another
 //   add_group, rename_group, fold_group, remove_group, move_group
 //   set_active, pin_profile
 //   set_draft, get_draft  the unfinished commit message
@@ -14,7 +14,7 @@
 use std::{arena, heap, json, list}
 
 namespace store {
-    // `group` 0: in none. `under` 0: a repo of its own. `profile` 0: none is pinned.
+    // `group` is 0 only for one that is `under` another; `under` 0: a repo of its own. `profile` 0: none is pinned.
     #json_gen::codec
     struct Repo { id: u64, name: []u8, path: []u8, group: u64 = 0, under: u64 = 0, profile: u64 = 0 }
 
@@ -38,6 +38,8 @@ namespace store {
 
     error no_repo
     error no_group
+    // There is always a group: the last one can't go.
+    error last_group
     // A name or a path of nothing, or a note's key that is the store's own.
     error empty_text
     // The folder is that of the repo `repo` already.
@@ -65,7 +67,7 @@ namespace store {
 
     fn count_repos { store: Store } -> usize { return store.repos.len }
 
-    // The repo at `at` in the order shown, those of every group and of none in one list.
+    // The repo at `at` in the order shown, those of every group in one list.
     fn get_repo { store: Store, at: usize } -> Repo from store {
         return list::items{ list = store.repos }[at].repo
     }
@@ -102,13 +104,14 @@ namespace store {
 
     // ---- changing them
 
-    // Adds the repo at the folder `path`, last in `group` (0: none), or `under` another: its id.
+    // Adds the repo at the folder `path`, last in `group` (0: the first), or `under` another: its id.
     fn add_repo { mut store: Store, name: []u8, path: []u8, group: u64, under: u64, windows: bool } -> !u64 {
         if name.len == 0 or path.len == 0 { return empty_text }
         if let repo = find_repo_by_path{ store, path, windows } { return listed{ repo } }
-        if group != 0 and find_group_at{ store, group } == null { return no_group }
+        if store.groups.len == 0 or group != 0 and find_group_at{ store, group } == null { return no_group }
+        let first = get_group{ store, at = 0 }.id
         if under != 0 and find_repo_at{ store, repo = under } == null { return no_repo }
-        let held = try hold_repo{ heap = store.heap, repo = Repo{ id = store.next_id, name, path, group = if under == 0 { group } else { 0 }, under, .. } }
+        let held = try hold_repo{ heap = store.heap, repo = Repo{ id = store.next_id, name, path, group = if under != 0 { 0 } else if group == 0 { first } else { group }, under, .. } }
         list::push{ list = &store.repos, item = held } iferr err{ error } {
             free_text{ heap = store.heap, text = held.block }
             return error
@@ -161,11 +164,11 @@ namespace store {
         store.dirty = true
     }
 
-    // Moves the repo into `group` (0: out of any), before the repo `before` of that group, or last
+    // Moves the repo into `group`, before the repo `before` of that group, or last
     // for 0. One under another stays there.
     fn move_repo { mut store: Store, repo: u64, group: u64, before: u64 } -> ! {
         let from = find_repo_at{ store, repo } ifnull { return no_repo }
-        if group != 0 and find_group_at{ store, group } == null { return no_group }
+        if find_group_at{ store, group } == null { return no_group }
         let repos = list::items{ list = store.repos }
         if repos[from].repo.under != 0 { return no_repo }
         if before == repo { return }
@@ -243,13 +246,40 @@ namespace store {
         store.dirty = true
     }
 
-    // Takes the group away; its repos stay, in none.
+    // Takes the group away; its repos go after those of the one that comes after it, or of the last.
     fn remove_group { mut store: Store, group: u64 } -> ! {
         let at = find_group_at{ store, group } ifnull { return no_group }
-        for &r in list::items{ list = store.repos } { if r.repo.group == group { r.repo.group = 0 } }
+        if store.groups.len == 1 { return last_group }
         free_text{ heap = store.heap, text = list::items{ list = store.groups }[at].block }
         drop_at(HeldGroup){ list = &store.groups, at }
+        let into = get_group{ store, at = @min(at, store.groups.len - 1) }.id
+        give_repos{ &store, group, into }
         store.dirty = true
+    }
+
+    // The repos of `group`, in their order, after all others, in `into`.
+    fn give_repos { mut store: Store, group: u64, into: u64 } {
+        let repos = list::items{ list = store.repos }
+        let mut i: usize = 0
+        // Each that is moved leaves its place to the one after it.
+        for _ in 0..repos.len {
+            if repos[i].repo.group != group or repos[i].repo.under != 0 {
+                i = i + 1
+                continue
+            }
+            repos[i].repo.group = into
+            shift(HeldRepo){ items = repos, from = i, to = repos.len }
+        }
+    }
+
+    // Once the file is read: the repos that are in no group get one of their own, the last, called `name`;
+    // so does a store without any.
+    fn gather_repos { mut store: Store, name: []u8 } -> ! {
+        let mut loose = store.groups.len == 0
+        for r in list::items{ list = store.repos } { if r.repo.group == 0 and r.repo.under == 0 { loose = true } }
+        if not loose { return }
+        let group = try add_group{ &store, name }
+        for &r in list::items{ list = store.repos } { if r.repo.group == 0 and r.repo.under == 0 { r.repo.group = group } }
     }
 
     // Moves the group before the group `before`, or last for 0.
@@ -349,7 +379,8 @@ namespace store {
         if repo.name.len == 0 or repo.path.len == 0 { return empty_text }
         // One under another comes after it.
         if repo.under != 0 and find_repo_at{ store, repo = repo.under } == null { return no_repo }
-        if find_group_at{ store, group = repo.group } == null { repo.group = 0 }
+        // One in no group is given one by gather_repos.
+        if repo.under != 0 or find_group_at{ store, group = repo.group } == null { repo.group = 0 }
         if find_profile_at{ store, profile = repo.profile } == null { repo.profile = 0 }
         try check_id{ &store, id = repo.id }
         let held = try hold_repo{ heap = store.heap, repo }

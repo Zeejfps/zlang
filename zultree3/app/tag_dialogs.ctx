@@ -1,0 +1,83 @@
+// The dialogs of tags: making one at a commit, and deleting one, here and on the remotes.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    fn open_create_tag { mut app: App, repo: u64, oid: git::Oid } {
+        if not open_form{ &app, kind = DialogKind::create_tag{ repo, oid }, title = tr::tag_title{ lang = app.lang } } { return }
+        app.dialog.form.checks[0] = has_remotes{ app, repo }
+    }
+
+    fn has_remotes { app: App, repo: u64 } -> bool {
+        let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } ifnull { return false }
+        return refs.remotes.len > 0
+    }
+
+    // Every remote's name, where `on`; none otherwise. They are the refs'.
+    fn list_remotes { app: App, repo: u64, on: bool, mut into: list::List([]u8, heap::Heap) } -> ! {
+        if not on { return }
+        let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } ifnull { return }
+        for r in list::items{ list = refs.remotes } { try list::push{ list = &into, item = git::view{ text = refs.text, span = r.name } } }
+    }
+
+    fn show_create_tag { mut ui: ui::Ui, mut app: App, repo: u64, oid: git::Oid } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "create tag", title = tr::tag_title{ lang }, size = FrameSize{ width = 520.0, height = 400.0 }, busy }
+        {
+            let row = begin_form_row{ &ui, label = tr::tag_at{ lang } }
+            add_commit_words{ &ui, oid, subject = find_subject{ app, repo, oid } }
+            ui::end{ &ui, scope = row }
+        }
+        let mut entered = add_form_field{ &ui, name = "tag name", label = tr::tag_name{ lang }, text = &f.name, hint = "", enabled = not busy }
+        {
+            let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 3.0, .. } }
+            add_form_label{ &ui, label = tr::form_message{ lang } }
+            _ = ui::add_text_editor{ &ui, label = "tag message", edit = &f.body, rules = ui::EditorRules{ hint = tr::form_optional{ lang }, min_lines = 5, max_lines = 5, tab = ui::TabKey::focus, .. }, opts = ui::Opts{ enabled = not busy, box = ui::Box{ width = ui::GROW, .. }, .. } }
+            ui::end{ &ui, scope = col }
+        }
+        let any = has_remotes{ app, repo }
+        if add_form_tick{ &ui, name = "tag push", label = tr::tag_push{ lang }, value = &f.checks[0], enabled = not busy and any } { entered = true }
+        let name = see_name{ text = f.name }
+        let bad = check_new_name{ app, repo, of = NameOf::tag, name, but = "" }
+        let status = get_form_status{ app, busy = tr::tag_busy{ lang }, bad, idle = Status::nothing }
+        // As wide as it can be, so that it doesn't move Cancel.
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = if f.checks[0] { tr::button_create_push{ lang } } else { tr::button_create{ lang } }, room = tr::button_create_push{ lang }, can_go = bad == null and is_name{ name }, status, entered, .. } }
+        if pressed == Pressed::go {
+            let mut remotes = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &remotes }
+            list_remotes{ app, repo, on = f.checks[0], into = &remotes } iferr {}
+            start_dialog_action{ &app, repo, action = work::Action::create_tag{ name, oid, message = ui::get_edit_text{ edit = f.body }, remotes = list::items{ list = remotes } } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn open_delete_tag { mut app: App, repo: u64, name: []u8 } {
+        if not open_form{ &app, kind = DialogKind::delete_tag{ repo }, title = tr::delete_tag_title{ lang = app.lang } } { return }
+        set_text{ into = &app.dialog.form.name, text = name }
+    }
+
+    fn show_delete_tag { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_frame{ &ui, name = "delete tag", title = tr::delete_tag_title{ lang }, size = FrameSize{ width = 460.0, height = 230.0 }, busy }
+        add_words{ &ui, text = tr::delete_tag_body{ lang } }
+        let name = see_text{ text = f.name }
+        add_form_line{ &ui, name = "tag", label = tr::form_tag{ lang }, icon = ui::lucide::tag, text = name }
+        add_form_check{ &ui, name = "also remotes", label = tr::delete_tag_remotes{ lang }, value = &f.checks[0], enabled = not busy and has_remotes{ app, repo } }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::delete_busy{ lang }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_delete_tag{ lang }, danger = true, status, fresh, .. } }
+        if pressed == Pressed::go {
+            let mut remotes = list::new([]u8){ realloc = heap::alloc, heap = app.heap }
+            defer list::free{ list = &remotes }
+            list_remotes{ app, repo, on = f.checks[0], into = &remotes } iferr {}
+            start_dialog_action{ &app, repo, action = work::Action::delete_tag{ name, remotes = list::items{ list = remotes } } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+}

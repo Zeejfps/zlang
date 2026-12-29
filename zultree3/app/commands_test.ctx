@@ -31,7 +31,7 @@ namespace zultree3_tests {
     #test
     fn the_users_keys_are_over_the_tables { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
         let mut h = heap::new{ &mem }
-        let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder" }
+        let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder", ungrouped = zultree3_tests::name_first{ _ } }
         try store::set_shortcut{ &store, name = "repo.fetch", keys = "f9" }
         try store::set_shortcut{ &store, name = "repo.pull", keys = "" }
         try store::set_shortcut{ &store, name = "repo.push", keys = "nonsense" }

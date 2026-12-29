@@ -1,0 +1,57 @@
+frames 5
+click "repo.push"
+frames 4
+expect "push rejected/go" focused
+shot {shot}.png
+key enter
+frames 6
+expect "repo.push" disabled
+# A branch that follows none is published.
+click "repo.new-branch"
+frames 3
+type "fresh"
+key enter
+frames 4
+expect "repo.push" enabled
+click "repo.push"
+frames 3
+shot {shot}-publish.png
+key enter
+frames 4
+expect "repo.push" disabled
+# 0 [Local] 1 fresh 2 main 3 [Remote] 4 origin
+click "refs/#3"
+click "refs/#3"
+frames 2
+key menu
+frames 2
+click "ref menu/add remote"
+frames 3
+text "edit remote/status" "There is a remote of that name already."
+type "copy"
+key tab
+frames 1
+type "https://example.com/a/b.git"
+frames 2
+shot {shot}-add-remote.png
+key enter
+frames 4
+# 3 [Remote] 4 copy 5 origin
+text "refs/#4/name" copy
+click "refs/#4"
+click "refs/#4"
+frames 2
+key menu
+frames 2
+click "ref menu/edit remote"
+frames 3
+expect "edit remote/go" disabled
+click "edit remote/transport"
+frames 2
+key down
+key enter
+frames 3
+text "edit remote/remote url" "git@example.com:a/b.git"
+shot {shot}-edit-remote.png
+click "edit remote/go"
+frames 4

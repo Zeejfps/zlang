@@ -19,16 +19,12 @@ namespace zultree3 {
     // Where a row is in the tree. Bit k of `continues`: a line goes on past it, k + 1 levels deep.
     struct Place { depth: u32 = 0, last: bool = false, continues: u64 = 0 }
 
-    // `loose` is the heading of the repos in no group, which is there when there are groups too.
     // `inside` is a worktree or a submodule that isn't opened yet; one that is is a `repo`.
     union Row {
         group{ id: u64, name: []u8, folded: bool },
-        loose,
         repo{ id: u64, fold: Fold, place: Place },
         inside{ inside: Inside, place: Place },
     }
-
-    const LOOSE_KEY: u64 = 2
 
     fn make_repo_key { repo: u64 } -> u64 { return repo * 4 }
     fn make_group_key { group: u64 } -> u64 { return group * 4 + 1 }
@@ -36,7 +32,6 @@ namespace zultree3 {
     fn get_row_key { row: Row } -> u64 {
         return match row {
             group{ id } => make_group_key{ group = id },
-            loose => LOOSE_KEY,
             repo{ id } => make_repo_key{ repo = id },
             inside{ inside } => @hash(inside.path) | 3,
         }
@@ -47,19 +42,14 @@ namespace zultree3 {
 
     fn is_unfolded { store: store::Store, repo: u64 } -> bool { return store::get_note{ store, repo, key = UNFOLDED } != null }
 
-    // Fills `into`. The heading of the repos in no group is there when there is a group too.
+    // Fills `into`: every group's heading, and the repos in it unless it is folded.
     fn make_rows { store: store::Store, insides: []Inside, windows: bool, mut into: list::List(Row, heap::Heap) } -> ! {
         list::clear{ list = &into }
-        let grouped = store::count_groups{ store } > 0
         for g in 0..store::count_groups{ store } {
             let group = store::get_group{ store, at = g }
             try list::push{ list = &into, item = Row::group{ id = group.id, name = group.name, folded = group.folded } }
             if not group.folded { try add_repos{ store, insides, windows, group = group.id, &into } }
         }
-        let at = into.len
-        if grouped { try list::push{ list = &into, item = Row::loose } }
-        try add_repos{ store, insides, windows, group = 0, &into }
-        if grouped and into.len == at + 1 { _ = list::pop{ list = &into } }
     }
 
     fn add_repos { store: store::Store, insides: []Inside, windows: bool, group: u64, mut into: list::List(Row, heap::Heap) } -> ! {
@@ -135,7 +125,7 @@ namespace zultree3 {
 
     union Dragged { repo{ id: u64 }, group{ id: u64 } }
 
-    // As store::move_repo and move_group take it: 0 for no group, and for last.
+    // As store::move_repo and move_group take it: `before` 0 for last.
     union Move { repo{ id: u64, group: u64, before: u64 }, group{ id: u64, before: u64 } }
 
     // The mark is a line at the top of the row `at`, or at its bottom with `below`; `into`: the row is
@@ -154,13 +144,12 @@ namespace zultree3 {
     }
 
     fn find_repo_landing { store: store::Store, rows: []Row, id: u64, at: ?usize, lower: bool } -> ?Landing {
-        // Past the last row it is out of any group.
-        let i = at ifnull { return Landing{ move = Move::repo{ id, group = 0, before = 0 }, at = rows.len - 1, below = true, .. } }
+        // Past the last row it goes last in the last group.
+        let i = at ifnull { return Landing{ move = Move::repo{ id, group = store::get_group{ store, at = store::count_groups{ store } - 1 }.id, before = 0 }, at = rows.len - 1, below = true, .. } }
         match rows[i] {
             group{ id = group, folded } => {
                 return Landing{ move = Move::repo{ id, group, before = if folded { 0 } else { find_first{ store, group } } }, at = i, below = true, into = true }
             }
-            loose => { return Landing{ move = Move::repo{ id, group = 0, before = find_first{ store, group = 0 } }, at = i, below = true, into = true } }
             repo | inside => {}
         }
         // What is under a repo counts as the repo's lower half.
@@ -180,16 +169,13 @@ namespace zultree3 {
         if at == null or not (rows[head] is group) {
             while head > 0 {
                 head = head - 1
-                if rows[head] is group | loose { break }
+                if rows[head] is group { break }
             }
         }
-        let group{ id = over } = rows[head] else {
-            // Among the repos in no group, which come last: after every group.
-            return if rows[head] is loose { Landing{ move = Move::group{ id, before = 0 }, at = head, below = false, .. } } else { null }
-        }
+        let group{ id = over } = rows[head] else { return null }
         if at == head and not lower { return Landing{ move = Move::group{ id, before = over }, at = head, below = false, .. } }
         let mut end = head
-        while end + 1 < rows.len and not (rows[end + 1] is group | loose) { end = end + 1 }
+        while end + 1 < rows.len and not (rows[end + 1] is group) { end = end + 1 }
         let next = (store::find_group_at{ store, group = over } ifnull { return null }) + 1
         return Landing{ move = Move::group{ id, before = if next < store::count_groups{ store } { store::get_group{ store, at = next }.id } else { 0 } }, at = end, below = true, .. }
     }

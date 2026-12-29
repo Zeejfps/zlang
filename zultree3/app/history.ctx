@@ -12,7 +12,8 @@
 // the view. What it leaves out has no lines to it, so the graph isn't drawn then.
 //
 // Keys, while the table has them: up and down pick the next commit, Enter opens it in a tab of its own,
-// as a double click does, and Ctrl+F goes to the filter.
+// as a double click does, the Menu key opens the commit's menu (ref_menu.ctx), and Ctrl+F goes to the
+// filter.
 
 use std::list
 
@@ -233,6 +234,7 @@ namespace zultree3 {
         }
         let look = make_graph_look{ ui, height = table.list.row, room = table.widths[0] }
         let mut opened: ?git::Oid = null
+        let mut target = ui::NO_ID
         let mut youngest: i64 = -1
         for i in table.first..table.last {
             let mut row = ui::begin_select_table_row{ &ui, table, index = i, keys, select = &view.select }
@@ -240,6 +242,14 @@ namespace zultree3 {
                 show_commit_row{ &ui, app, view, history, row = &row, look, found, at = list::items{ list = view.rows }[i], shown }
                 youngest = @max(youngest, found.commit.author_time)
                 if row.activated { opened = found.commit.oid }
+                if row.context {
+                    view.menu_oid = found.commit.oid
+                    target = row.id
+                }
+                if table.list.focused and row.selected and ui::take_key{ &ui, key = ui::Key::menu, mods = 0 } {
+                    view.menu_oid = found.commit.oid
+                    ui::open_popup_on{ &ui, id = COMMIT_MENU, anchor = row.id, side = ui::PopupSide::below }
+                }
             } else {
                 ui::next_cell{ &ui, row = &row }
                 let cell = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, clip = true, .. } }
@@ -254,6 +264,7 @@ namespace zultree3 {
         }
         ui::end{ &ui, scope = table.scope }
         if view.select.version != before { take_selected{ &app, view, history } }
+        show_commit_menu{ &ui, &app, view, target }
         if let oid = opened { open_commit{ &app, repo = view.repo, oid } }
         note_top{ ui, view, rows_id }
         if history.more and @as(usize, table.last + NEAR) >= keys.len { work::read_more{ work = &app.work, repo = view.repo, of_search = false } }

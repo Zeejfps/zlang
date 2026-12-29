@@ -5,12 +5,8 @@ click "repos/#2"
 frames 3
 click "repo.fetch"
 frames 3
-click "repo.pull"
-frames 3
 shot {shot}-notices.png
 wait 5
-click "#2/dismiss"
-frames 3
 click "menu repo"
 frames 3
 shot {shot}-menu.png
