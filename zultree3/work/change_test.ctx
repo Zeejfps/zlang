@@ -53,6 +53,7 @@ namespace change_tests {
     #test
     fn gives_what_it_kept_back { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
+        try scene::fill_spares{ &mem }
         let before = heap::count_live{ mem }
         let mut keep = work::make_keep{ heap = &h }
         let mut name: [3]u8 = ['a', 'b', 'c']
@@ -70,6 +71,7 @@ namespace change_tests {
     #test
     fn takes_buffers_that_go { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
+        try scene::fill_spares{ &mem }
         let before = heap::count_live{ mem }
         let mut work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
         {

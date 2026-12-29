@@ -1,5 +1,7 @@
 # Nothing is waited for but what the test holds it at.
-wait 60
+await "status branch" ""
+await "status identity" ""
+wait 5
 click "status identity"
 frames 3
 click "identity menu/manage profiles"

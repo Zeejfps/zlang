@@ -65,6 +65,9 @@ namespace zultree3_tests {
         @expect(&t, zultree3::find_said{ words = "remote: hello\nfatal: no such branch\nmore" } == "no such branch")
         @expect(&t, zultree3::find_said{ words = "\nsomething\nelse" } == "something")
         @expect(&t, zultree3::find_said{ words = "" } == "")
-        @expect(&t, zultree3::get_folder_name{ path = "C:\\code\\x\\" } == "x" and zultree3::get_folder_name{ path = "/a/b" } == "b" and zultree3::get_folder_name{ path = "C:\\" } == "C:\\")
+        @expect(&t, zultree3::get_folder_name{ path = "/a/b" } == "b" and zultree3::get_folder_name{ path = "/a/b/" } == "b" and zultree3::get_folder_name{ path = "/" } == "/")
+        // A `\` is a letter of a name anywhere but on Windows.
+        let own = std::target::OS == std::Os::windows
+        @expect(&t, zultree3::get_folder_name{ path = "C:\\code\\x\\" } == (if own { "x" } else { "C:\\code\\x\\" }) and zultree3::get_folder_name{ path = "C:\\" } == "C:\\")
     }
 }

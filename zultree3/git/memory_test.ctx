@@ -69,6 +69,7 @@ namespace git_memory_tests {
         try scene::write{ &fs, &s, path = "new", bytes = "3\n" }
         let git_dir = try scene::join{ heap = &h, a = s.dir, b = ".git" }
         let nowhere = try scene::join{ heap = &h, a = s.root, b = "nowhere" }
+        try scene::fill_spares{ &mem }
         let mut kept = true
         for _ in 0..6 {
             let before = heap::count_live{ mem }

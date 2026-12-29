@@ -5,20 +5,24 @@
 #   kotor/tools/ctxc run kotor/tools/gffdump -- ARGS...
 #   kotor/tools/ctxc exe kotor -o kotor/out/kotor.exe
 #
-# It puts MSYS2's mingw64 first on PATH: Git Bash's own /mingw64/bin shadows gcc's DLLs, and gcc
-# then fails without a message.
+# On Windows it puts MSYS2's mingw64 first on PATH: Git Bash's own /mingw64/bin shadows gcc's DLLs, and
+# gcc then fails without a message. On Linux and macOS it uses cc.
 set -e
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 CTX="$ROOT/ctxlang"
-export PATH="/g/Dev/msys64/mingw64/bin:$PATH"
 export CTX_HOME="$CTX"
-EXE="$CTX/build/ctxc-boot.exe"
-if [ ! -f "$EXE" ] || [ "$CTX/bootstrap/ctxc.windows.c" -nt "$EXE" ] || [ "$CTX/ctxc/rt/ctxrt.c" -nt "$EXE" ] || [ "$CTX/ctxc/rt/ctxrt.h" -nt "$EXE" ] || [ "$CTX/ctxc/rt/ctxfloat.c" -nt "$EXE" ] || [ "$CTX/ctxc/rt/ctxthread.c" -nt "$EXE" ]; then
+case "$(uname -s)" in
+  Linux) BOOT=ctxc.linux.c; EXE="$CTX/build/ctxc-boot"; CC=cc; LINK=(-lm -lpthread) ;;
+  Darwin) BOOT=ctxc.macos.c; EXE="$CTX/build/ctxc-boot"; CC=cc; LINK=(-lm -Wl,-stack_size,0x10000000) ;;
+  *) BOOT=ctxc.windows.c; EXE="$CTX/build/ctxc-boot.exe"; CC=gcc; LINK=(-lm -Wl,--stack,268435456)
+     export PATH="/g/Dev/msys64/mingw64/bin:$PATH" ;;
+esac
+if [ ! -f "$EXE" ] || [ "$CTX/bootstrap/$BOOT" -nt "$EXE" ] || [ "$CTX/ctxc/rt/ctxrt.c" -nt "$EXE" ] || [ "$CTX/ctxc/rt/ctxrt.h" -nt "$EXE" ] || [ "$CTX/ctxc/rt/ctxfloat.c" -nt "$EXE" ] || [ "$CTX/ctxc/rt/ctxthread.c" -nt "$EXE" ]; then
   mkdir -p "$CTX/build"
-  echo "kotor/tools/ctxc: building ctxc from bootstrap/ctxc.windows.c ..." >&2
-  gcc -std=gnu11 -O1 -w -fwrapv -fno-optimize-sibling-calls -fno-strict-aliasing -I"$CTX/ctxc/rt" \
-    "$CTX/bootstrap/ctxc.windows.c" "$CTX/ctxc/rt/ctxrt.c" "$CTX/ctxc/rt/ctxfloat.c" "$CTX/ctxc/rt/ctxthread.c" -lm -Wl,--stack,268435456 -o "$EXE.$$.tmp"
+  echo "kotor/tools/ctxc: building ctxc from bootstrap/$BOOT ..." >&2
+  "$CC" -std=gnu11 -O1 -w -fwrapv -fno-optimize-sibling-calls -fno-strict-aliasing -I"$CTX/ctxc/rt" \
+    "$CTX/bootstrap/$BOOT" "$CTX/ctxc/rt/ctxrt.c" "$CTX/ctxc/rt/ctxfloat.c" "$CTX/ctxc/rt/ctxthread.c" "${LINK[@]}" -o "$EXE.$$.tmp"
   mv -f "$EXE.$$.tmp" "$EXE"
 fi
 exec "$EXE" "$@"

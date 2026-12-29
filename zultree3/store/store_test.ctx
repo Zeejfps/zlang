@@ -212,6 +212,7 @@ namespace store_tests {
     #test
     fn finds_and_removes_repos { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
+        try scene::fill_spares{ &mem }
         let before = heap::count_live{ mem }
         let mut s = try store::make_store{ heap = &h, dir = "nowhere" }
         _ = try store::add_group{ store = &s, name = "g" }
@@ -252,6 +253,7 @@ namespace store_tests {
         let mut h = heap::new{ &mem }
         let place = try start{ &proc, &fs, heap = &h, name = "leaks" }
         defer end{ &fs, place }
+        try scene::fill_spares{ &mem }
         let mut kept = true
         for round in 0..8 {
             let before = heap::count_live{ mem }

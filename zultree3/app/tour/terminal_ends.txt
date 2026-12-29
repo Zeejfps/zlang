@@ -13,12 +13,16 @@ shot {shot}.png
 await "terminal 1" "some words"
 key enter
 frames 3
+await "terminal 1" "fake>"
 type "exit=0"
 await "terminal 1" "fake> exit=0"
 expect "terminal 1" focused
 key enter
 await "ended" "The shell exited."
 click "restart"
+frames 3
+# Typed before the shell asks, it may be shown before that.
+await "terminal 1" "fake>"
 type "size"
 await "terminal 1" "fake> size"
 expect "terminal 1" focused

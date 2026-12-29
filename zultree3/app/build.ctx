@@ -19,6 +19,7 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     for dir in ["../git", "../store", "../work", "../../json_gen/codec", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/picture", "../../image/core", "../../ui/code", "../../syntax/core", "../../ui/markdown", "../../md/core", "../diffview/core", "../../ui/stage", "../../ui/fonts", "../../ui/gl", "../../ui/desk", "../../ui/test", "../../png", "../term/core", "../termview/core"] {
         build::add_sources{ &b, exe, dir }
     }
+    build::add_sources{ &b, exe, dir = if build::os{ &b } == std::Os::windows { "../trash_calls/windows" } else { "../trash_calls/posix" } }
     // The emulator's library, which vt/get_library.sh gets: without it this says so.
     if not vt_build::add{ &b, &fs, &mem, exe, dir = "../vt" } { return 1 }
     ui_sdl_build::add_sources{ &b, exe, dir = "../../ui/sdl" }

@@ -1,7 +1,7 @@
 // What an action says it did is what it did: whatever a hook writes, whatever a message has in it, and
 // whichever of two things has a name.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, task, test}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, task}
 
 namespace git_outcome_tests {
     fn start { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
@@ -141,7 +141,7 @@ namespace git_outcome_tests {
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "says-merge" } ifnull { return }
         defer scene::end{ &fs, &s }
         let remote = try scene::add_origin{ &proc, &fs, &t, &s }
-        if git::is_windows{ &proc } { for name in ["post-merge", "post-checkout", "post-rewrite"] { try scene::write_hook{ &fs, &s, name, body = "echo 'Already up to date.'\necho 'Everything is up to date.' >&2\n" } } }
+        for name in ["post-merge", "post-checkout", "post-rewrite"] { try scene::write_hook{ &proc, &fs, &s, name, body = "echo 'Already up to date.'\necho 'Everything is up to date.' >&2\n" } }
         try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
         try scene::commit{ &proc, &fs, &t, &s, path = "b", bytes = "1\n", message = "theirs" }
         try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
@@ -260,8 +260,7 @@ namespace git_outcome_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "says-ssh" } ifnull { return }
         defer scene::end{ &fs, &s }
-        if not git::is_windows{ &proc } { test::skip{ &t, why = "a script that stands in for ssh needs no mark to run only on Windows" } }
-        try scene::write{ &fs, &s, path = "bin/tunnel", bytes = "#!/bin/sh\necho \"$SSH_ASKPASS_REQUIRE $GIT_TERMINAL_PROMPT\" > asked\necho > began\nsleep 8\necho > ended\n" }
+        try scene::write_script{ &proc, &fs, &s, path = "bin/tunnel", body = "echo \"$SSH_ASKPASS_REQUIRE $GIT_TERMINAL_PROMPT\" > asked\necho > began\nsleep 8\necho > ended\n" }
         let mut command = git::make_text{ heap = &h }
         try git::push_quoted{ into = &command, text = try scene::join{ heap = &h, a = s.dir, b = "bin/tunnel" } }
         try git::write_setting{ &proc, &fs, said = &s.said, dir = s.dir, key = "core.sshCommand", value = list::items{ list = command } }

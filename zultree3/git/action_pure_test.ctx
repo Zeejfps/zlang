@@ -118,6 +118,7 @@ namespace git_action_pure_tests {
     fn actions_give_their_memory_back { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         // The system keeps some memory of its own from first use, so a leak is what every round keeps.
+        try scene::fill_spares{ &mem }
         let mut kept = true
         for _ in 0..4 {
             let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "action-memory" } ifnull { return }

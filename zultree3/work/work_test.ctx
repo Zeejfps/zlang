@@ -576,6 +576,26 @@ namespace work_tests {
         work::free{ &work }
     }
 
+    // As many tasks at once as the work here ever has, so that each is on a thread of its own.
+    const AT_ONCE: u64 = 32
+
+    fn are_all { value: u64 } -> bool { return value >= AT_ONCE }
+
+    fn fill_own_spares { mut mem: Mem, mut threads: Threads, mut count: work::Bell } -> ! {
+        try scene::fill_spares{ &mem }
+        work::ring{ bell = &count }
+        try sync::when{ &threads, guarded = &count, ready = are_all{ _ }, run = work::go_on{ _ } }
+    }
+
+    // scene::fill_spares, for each of the threads that tasks run on: they are kept from one task to the next.
+    fn fill_all_spares { mut mem: Mem, mut threads: Threads } -> ! {
+        let mut count = sync::make(u64){ &threads, value = 0 }
+        let mut group = task::Group{ .. }
+        for _ in 0..AT_ONCE { try task::start_concurrent_in{ &threads, &group, run = fill_own_spares{ &mem, &threads, &count, _ } } }
+        try task::wait_all{ &threads, &group }
+        try scene::fill_spares{ &mem }
+    }
+
     // Quit while it reads, acts and clones, at one point after another; and all memory is given back.
     // The system keeps some for each thread it adds, so a leak is what every pass over the points keeps.
     #test
@@ -591,7 +611,10 @@ namespace work_tests {
         let mut kept = true
         for round in 0..30 {
             let point = round % 6
-            if point == 0 { before = heap::count_live{ mem } }
+            if point == 0 {
+                try fill_all_spares{ &mem, &threads }
+                before = heap::count_live{ mem }
+            }
             {
                 let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env, fetch_every = SECOND / 20, .. } }
                 let mut bell = sync::make(u64){ &threads, value = 0 }
@@ -617,6 +640,7 @@ namespace work_tests {
                 work::free{ &work }
             }
             scene::remove_tree{ &fs, heap = &h, dir = to }
+            if point == 5 { try fill_all_spares{ &mem, &threads } }
             if point == 5 and heap::count_live{ mem } <= before {
                 kept = false
                 break

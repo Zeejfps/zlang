@@ -1,7 +1,7 @@
 // What stays and what goes of a clone, a worktree and a submodule that are stopped where the user can see
 // them already; where they go; and what a crash leaves.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, task, test}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, task}
 
 namespace git_leftover_tests {
     // A repository whose file `s` takes git 20 seconds to write while there is a file `go` in the scene's
@@ -59,6 +59,8 @@ namespace git_leftover_tests {
                 @expect(&t, git::get_message{ said = s.said } == "")
             }
             @require(&t, began)
+            // For what git has said to be read.
+            std::thread::sleep{ &threads, nanoseconds = 3 * git::LOOK_EVERY }
             for name in ["go", "began"] { try fs::remove{ &fs, path = try scene::join{ heap, a = s.root, b = name } } }
             @expect(&t, try is_there{ &fs, heap, dir = folder, path = "a" } and not try is_there{ &fs, heap, dir = folder, path = "z" })
             match saves {
@@ -86,7 +88,6 @@ namespace git_leftover_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "stop-clone" } ifnull { return }
         defer scene::end{ &fs, &s }
-        if not git::is_windows{ &proc } { test::skip{ &t, why = "a filter needs a mark to run only on Windows" } }
         try fs::make_dir{ &fs, path = try scene::join{ heap = &h, a = s.root, b = "outside" } }
         for saves in [Saves::half, Saves::new, Saves::ignored, Saves::edited, Saves::committed, Saves::linked] {
             let copy = try scene::join{ heap = &h, a = s.root, b = "copy" }
@@ -108,7 +109,6 @@ namespace git_leftover_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "stop-module" } ifnull { return }
         defer scene::end{ &fs, &s }
-        if not git::is_windows{ &proc } { test::skip{ &t, why = "a filter needs a mark to run only on Windows" } }
         let holder = try scene::join{ heap = &h, a = s.root, b = "holder" }
         try scene::run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["init", "-q", "holder"] }
         try scene::run_in{ &proc, &fs, &t, &s, dir = holder, args = ["submodule", "--quiet", "add", s.dir, "sub"] }
@@ -136,7 +136,6 @@ namespace git_leftover_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "stop-tree" } ifnull { return }
         defer scene::end{ &fs, &s }
-        if not git::is_windows{ &proc } { test::skip{ &t, why = "a filter needs a mark to run only on Windows" } }
         for saves in [Saves::half, Saves::new, Saves::ignored, Saves::edited, Saves::committed] {
             let tree = try scene::join{ heap = &h, a = s.root, b = "tree" }
             try stop_making{ &t, &proc, &fs, &threads, &clock, &s, dir = s.dir, path = tree, what = git_half_tests::Ours::worktree{ branch = "side" }, folder = tree, saves }
@@ -163,7 +162,6 @@ namespace git_leftover_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "place-link" } ifnull { return }
         defer scene::end{ &fs, &s }
-        if not git::is_windows{ &proc } { test::skip{ &t, why = "makes a junction" } }
         let tell = git::tell_no_one
         for name in ["clone", "tree"] {
             let link = try scene::concat{ heap = &h, a = try scene::join{ heap = &h, a = s.root, b = name }, b = "-link" }

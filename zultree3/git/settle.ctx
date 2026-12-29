@@ -125,6 +125,17 @@ namespace git {
         try push_fmt{ &into, text = @fmt("zultree3-{:x}-{:x}", mark.group, mark.started) }
     }
 
+    // About 30 ms, between two tries: a git's start on Windows. Elsewhere that takes a millisecond or two.
+    fn wait_a_little { mut proc: Proc, mut fs: Fs, said: Said } -> ! {
+        if not is_windows{ &proc } {
+            _ = try proc::run{ &proc, argv = ["sleep", "0.03"], env = [] }
+            return
+        }
+        let mut token = make_text{ heap = said.heap }
+        defer list::free{ list = &token }
+        try make_token{ &proc, &fs, said, into = &token }
+    }
+
     // Makes `folder` and those on the way to it, and notes those that weren't there.
     fn make_own_folders { mut fs: Fs, mut said: Said, folder: []u8 } -> ! {
         for i in 1..folder.len + 1 {
@@ -224,14 +235,11 @@ namespace git {
     // that was there, empty, when prepare_beside looked makes room, if it is empty still.
     fn put_in_place { mut proc: Proc, mut fs: Fs, said: Said, from: []u8, to: []u8 } -> ! {
         for one in list::items{ list = said.undos.all } { if one.undo is emptied and view{ text = said.undos.text, span = one.path } == to { fs::remove_dir{ &fs, path = to } iferr {} } }
-        let mut token = make_text{ heap = said.heap }
-        defer list::free{ list = &token }
         for i in 0..MOVE_TRIES {
             if fs::rename{ &fs, from, to } is err{ error } {
                 if try look_at{ &fs, path = to } != null { return in_place }
                 if i + 1 == MOVE_TRIES or not (error is fs::permission_denied | fs::other) { return error }
-                // A git's start is a wait too.
-                try make_token{ &proc, &fs, said, into = &token }
+                try wait_a_little{ &proc, &fs, said }
                 continue
             }
             return
@@ -289,8 +297,8 @@ namespace git {
     // Says that `name` stays.
     fn leave { mut said: Said, name: []u8 } -> ! { try push_fmt{ into = &said.left_over, text = @fmt("{}\n", name) } }
 
-    // How often a folder of our own is deleted that a program has something open in. A git's start is the wait
-    // between.
+    // How often a folder of our own is deleted that a program has something open in (wait_a_little
+    // between).
     const DELETE_TRIES: usize = 25
 
     fn undo_one { mut proc: Proc, mut fs: Fs, mut said: Said, undo: Undo, dir: []u8, path: []u8, token: []u8 } -> ! {
@@ -301,13 +309,11 @@ namespace git {
             own => {
                 let mut left = make_text{ heap }
                 defer list::free{ list = &left }
-                let mut token = make_text{ heap }
-                defer list::free{ list = &token }
                 // A git that has failed may be over before what it had started there, and Windows deletes no
                 // folder that a program is in.
                 for i in 0..DELETE_TRIES {
                     if try delete_tree{ &fs, heap, dir = path, &left } { return }
-                    if i + 1 < DELETE_TRIES { try make_token{ &proc, &fs, said, into = &token } }
+                    if i + 1 < DELETE_TRIES { try wait_a_little{ &proc, &fs, said } }
                 }
                 try leave{ &said, name = path }
             }
@@ -402,7 +408,7 @@ namespace git {
         try act_well{ &proc, &fs, &said, dir, doing = "take the branch back", call = Call{ args = ["update-ref", "-d", ref, format_oid{ oid = at, into = hex[..] }], .. } }
     }
 
-    // How often the lock of an index is tried for, or its file's deletion. A git's start is the wait between.
+    // How often the lock of an index is tried for, or its file's deletion (wait_a_little between).
     const LOCK_TRIES: usize = 100
 
     // Locks, as git does, the index of the repository that the submodule noted at `at`, the last, is of, and
@@ -422,8 +428,6 @@ namespace git {
         // All that could fail once it is locked.
         try list::reserve{ list = &said.undos.all, extra = 1 }
         let own = try add_text{ text = &said.undos.text, bytes = list::items{ list = path } }
-        let mut token = make_text{ heap }
-        defer list::free{ list = &token }
         let mut before = make_text{ heap }
         defer list::free{ list = &before }
         let mut now = make_text{ heap }
@@ -437,7 +441,7 @@ namespace git {
             if out.len > 0 { return false }
             let file = fs::open{ &fs, path = list::items{ list = path }, mode = fs::Mode::create } iferr err{ error } {
                 if not (error is fs::exists | fs::permission_denied) { return error }
-                if i + 1 < LOCK_TRIES { try make_token{ &proc, &fs, said, into = &token } }
+                if i + 1 < LOCK_TRIES { try wait_a_little{ &proc, &fs, said } }
                 continue
             }
             list::at{ list = said.undos.all, i = at }.* = Noted{ undo = Undo::index_lock, dir = note.dir, path = own, token = note.token }
@@ -465,12 +469,10 @@ namespace git {
 
     // Deletes the lock file at `path`, which a virus scanner may have for a moment. False if it stays.
     fn remove_index_lock { mut proc: Proc, mut fs: Fs, said: Said, path: []u8 } -> !bool {
-        let mut token = make_text{ heap = said.heap }
-        defer list::free{ list = &token }
         for _ in 0..LOCK_TRIES {
             fs::remove{ &fs, path } iferr err{ error } {
                 if error is fs::not_found { return true }
-                try make_token{ &proc, &fs, said, into = &token }
+                try wait_a_little{ &proc, &fs, said }
                 continue
             }
             return true
@@ -514,11 +516,14 @@ namespace git {
     fn wait_for_end { mut proc: Proc, said: Said } {
         let strays = said.strays ifnull { return }
         let mut child = strays.child ifnull { return }
+        let mark: ?proc::GroupMark = if is_windows{ &proc } or child.group == 0 { null } else { proc::mark_group{ &proc, child } iferr { null } }
         let ended = proc::wait_for{ &proc, &child, nanoseconds = END_MOST } iferr { null }
         if ended == null {
             proc::kill{ &proc, child } iferr {}
             proc::release{ &proc, &child }
         }
+        // What it had started ends by itself, a moment before or after it.
+        if let some = mark { for _ in 0..LOCK_TRIES { if not (proc::end_group{ &proc, mark = some } iferr { false }) { break } } }
         strays.child = null
     }
 

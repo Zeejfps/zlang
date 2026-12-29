@@ -6,7 +6,8 @@
 // apartment for as long. The shell deletes for good, and says nothing, what its bin can't take: a
 // file on a network share, one larger than the bin, any at all where the user has turned the bin
 // off. So the shell is given a listener (Sink) that is asked before each delete and refuses one
-// that isn't to the bin.
+// that isn't to the bin. The few calls that are linked, and not looked up as it runs, are in
+// ../../trash_calls: a folder for Windows and one for the others, which have none of them.
 //
 // Linux: the freedesktop.org trash. The file is renamed into the user's own trash folder, or, from
 // another file system, into `.Trash-UID` at the top of that one; never copied. A note beside it
@@ -64,9 +65,6 @@ namespace trash {
         return refused
     }
 
-    #c_symbol{ name = "MoveFileExW" }
-    extern fn move_file { mut fs: Fs, from: *u16, to: *u16, flags: u32 } -> i32
-
     // Where recycle_odd puts the file at `path`, a verbatim one, in `into` (emptied first): `foo~1`.
     fn write_plain { path: []u8, k: i32, mut into: git::Text } -> ! {
         list::clear{ list = &into }
@@ -117,11 +115,6 @@ namespace trash {
     const S_OK: i32 = 0
     const E_NOINTERFACE: i32 = -2147467262
     const E_ABORT: i32 = -2147467260
-
-    #c_symbol{ name = "LoadLibraryW" }
-    extern fn load_library { mut fs: Fs, name: *u16 } -> ?*mut u8
-    #c_symbol{ name = "GetProcAddress" }
-    extern fn find_call { mut fs: Fs, library: *mut u8, name: cstr } -> ?*u8
 
     type CoInitialize = extern fn{ mut fs: Fs, reserved: ?*u8, flags: u32 } -> i32
     type CoUninitialize = extern fn{ mut fs: Fs }

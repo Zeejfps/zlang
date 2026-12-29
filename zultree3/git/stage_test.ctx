@@ -166,6 +166,8 @@ namespace git_stage_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "many-paths" } ifnull { return }
         defer scene::end{ &fs, &s }
+        // Git for Windows takes no path of more than 260 characters without it, and the temporary folder may be a long one.
+        try scene::git{ &proc, &fs, &t, &s, args = ["config", "core.longpaths", "true"] }
         let mut paths = git::make_args{ heap = &h }
         for i in 0..400 {
             let mut name = git::make_text{ heap = &h }

@@ -26,7 +26,10 @@ namespace zultree3_tests {
 
     #test
     fn a_programs_path_is_shown_as_its_name { mut t: Test } {
-        for c in [["C:\\Windows\\System32\\cmd.exe", "cmd"], ["C:\\Program Files\\PowerShell\\7\\pwsh.EXE", "pwsh"], ["me@box: ~/src", "me@box: ~/src"], ["npm run a.exe", "npm run a.exe"], ["vim C:\\a.exe", "vim C:\\a.exe"], ["", ""]] { @expect(&t, zultree3::trim_title{ title = c[0] } == c[1]) }
+        // Only Windows' console has a path for a title, and only there is `\` between its parts.
+        let own = std::target::OS == std::Os::windows
+        for c in [["C:\\Windows\\System32\\cmd.exe", "cmd"], ["C:\\Program Files\\PowerShell\\7\\pwsh.EXE", "pwsh"]] { @expect(&t, zultree3::trim_title{ title = c[0] } == (if own { c[1] } else { c[0] })) }
+        for c in [["me@box: ~/src", "me@box: ~/src"], ["npm run a.exe", "npm run a.exe"], ["vim C:\\a.exe", "vim C:\\a.exe"], ["", ""]] { @expect(&t, zultree3::trim_title{ title = c[0] } == c[1]) }
     }
 
     fn make_bare_app { mut proc: Proc, mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap } -> !zultree3::App {

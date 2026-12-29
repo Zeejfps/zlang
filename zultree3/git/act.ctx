@@ -117,14 +117,16 @@ namespace git {
     // Ends an action's git at once, with all it started. On Windows what a shell of git's has started
     // (a hook's programs, ssh) is no part of the group that ends together: such a shell takes its
     // children out of it. They are found by who started them, while that runs, so another program is
-    // left to end them all, and settle waits until it has. `alone`: what it has started goes on.
+    // left to end them all, and settle waits until it has. Elsewhere they are told to end here, which takes
+    // them a moment too: settle waits for that. `alone`: what it has started goes on.
     fn stop_action { mut proc: Proc, said: Said, child: proc::Child, alone: bool } {
         let mut own = child
         if alone {
             // Without its group it is ended by itself.
             own.group = 0
             proc::kill{ &proc, child = own } iferr {}
-            own.group = child.group
+            // The Job Object is still to be let go of; elsewhere settle would end what is left of a group.
+            if is_windows{ &proc } { own.group = child.group }
             if let strays = said.strays {
                 if strays.child == null {
                     strays.child = own
@@ -143,6 +145,14 @@ namespace git {
             }
         }
         proc::kill{ &proc, child } iferr {}
+        if not is_windows{ &proc } {
+            if let strays = said.strays {
+                if strays.child == null {
+                    strays.child = child
+                    return
+                }
+            }
+        }
         proc::release{ &proc, child = &own }
     }
 

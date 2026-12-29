@@ -196,8 +196,8 @@ fn sets_a_clipboard_longer_than_the_hosts_buffer { mut t: Test, mut mem: Mem, mu
     let cut_before = desk.host.cut
     ui_sdl::read_clipboard{ &sdl, host = &desk.host }
     let whole = @as(u64, desk.host.paste_len) + (desk.host.cut - cut_before)
-    // every byte reached the OS's clipboard
-    @expect(&t, whole == @as(u64, n))
+    // every byte that the OS's clipboard takes reached it
+    @expect(&t, whole == @as(u64, @min(n, ui_sdl::get_most_copy{ &sdl })))
 }
 
 // A host with a clipboard of its own gives back what was copied there and doesn't touch the system's.
