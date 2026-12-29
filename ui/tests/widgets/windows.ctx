@@ -1117,6 +1117,38 @@ fn opens_a_context_menu_at_the_pointer { mut t: Test, mut io: Io, mut mem: Mem }
     @expect(&t, d.unclean == 0)
 }
 
+// A list of three rows with a context menu for the row that said `context`.
+fn show_row_menu { mut ui: ui::Ui, mut asked: i32 } {
+    let list = ui::begin_list{ &ui, id = "rows", count = 3, row_height = 20.0, opts = ui::Opts{ .. } }
+    let mut target = ui::NO_ID
+    for i in list.first..list.last {
+        let row = ui::begin_list_row{ &ui, list, index = i, selected = false }
+        if row.context {
+            target = row.id
+            asked = @as(i32, i)
+        }
+        ui::end{ &ui, scope = row.scope }
+    }
+    ui::end{ &ui, scope = list.scope }
+    let menu = ui::begin_context_menu{ &ui, id = "row menu", target, opts = ui::Opts{ .. } }
+    if menu.open { _ = ui::add_menu_item{ &ui, label = "Copy", opts = ui::Opts{ .. } } }
+    ui::end{ &ui, scope = menu }
+}
+
+// The row has asked for the press before the menu does, and the button is held for some frames, as
+// a hand holds it.
+#test
+fn opens_a_rows_context_menu_while_the_button_is_held { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap, dark = true }
+    let mut d = try make_driver{ &heap, width = 320, height = 240, scale = 1.0 }
+    let mut asked: i32 = -1
+    ui_test::step_frame{ &d, &ui, show = show_row_menu{ &asked, _ } }
+    click_right{ &d, &ui, x = 60, y = 30, show = show_row_menu{ &asked, _ } }
+    @expect(&t, asked == 1 and has_node{ ui, path = "row menu/Copy" })
+    @expect(&t, d.unclean == 0)
+}
+
 // The chosen radio item is checked and has its round mark, the other neither; picking the other
 // chooses it and closes the menu, and the menu opened again shows it chosen.
 fn check_radio_items { mut t: Test, mut mem: Mem, scale: f32 } -> ! {

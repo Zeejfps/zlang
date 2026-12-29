@@ -289,7 +289,9 @@ namespace ui {
         let mut first = false
         if target != NO_ID and opts.enabled {
             let it = press{ &ui, id = target, opts = PressOpts{ focusable = false, button = 1, .. } }
-            if it.pressed {
+            // The target may have asked for its presses itself this frame, as a list's row does, and
+            // so have had this one.
+            if it.pressed or (is_pressed{ ui, button = 1 } and get_hover{ ui } == target) {
                 open_popup{ &ui, id }
                 opened = true
             }
