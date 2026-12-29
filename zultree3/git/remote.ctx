@@ -34,12 +34,13 @@ namespace git {
         return git_failed{ step = "add the remote" }
     }
 
-    // Gives the remote `name` another name, its fetched branches with it, and another URL; one that
-    // is as it was is left.
+    // Gives the remote `name` another name, its fetched branches with it, and another URL (as it is to be
+    // set: Remote.url, and not the ones git makes of it); one that is as it was is left, and so is the URL
+    // where `url` is empty.
     fn edit_remote { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, new: []u8, url: []u8 } -> !RemoteEdited {
         try check_remote_name{ name }
         try check_remote_name{ name = new }
-        try check_url{ url }
+        if url.len > 0 { try check_url{ url } }
         let heap = said.heap
         let mut key = make_text{ heap }
         defer list::free{ list = &key }
@@ -51,7 +52,7 @@ namespace git {
         if code > 1 { return git_failed{ step = "read the remote's URL" } }
         let mut fields = Fields{ text = list::items{ list = urls }, .. }
         let mut count: usize = 0
-        let mut same = false
+        let mut same = url.len == 0
         while true {
             let span = next_field{ &fields } ifnull { break }
             count = count + 1

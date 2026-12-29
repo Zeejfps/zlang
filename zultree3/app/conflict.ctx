@@ -1,0 +1,223 @@
+// A file in conflict, taken apart: its conflicts, the side taken in each until that is written, and the
+// lines to be shown of it. No window: conflict_test.ctx tests it without one.
+//
+//   KeptPicks          every choice made and not written yet, by what its conflict says: so it is there
+//                      again after another file was looked at, and is dropped where the conflict was edited
+//   ConflictText       a file's parts and their choices; read_conflict_text makes it
+//   write_joined       the file with the choices in it, byte for byte
+//   fill_conflict_doc  its two versions as a diff, a hunk a conflict
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // `file` and `clash` are hashes: of the repo and the path, and of the conflict's bytes with its markers
+    // and how many like it come before it.
+    struct KeptPick { repo: u64, file: u64, clash: u64, pick: git::Pick }
+
+    // `version` goes up at every change.
+    struct KeptPicks { all: list::List(KeptPick, heap::Heap), version: u64 = 1 }
+
+    fn make_kept_picks { heap: *mut heap::Heap } -> KeptPicks { return KeptPicks{ all = list::new(KeptPick){ realloc = heap::alloc, heap }, .. } }
+
+    fn find_pick { kept: KeptPicks, file: u64, clash: u64 } -> git::Pick {
+        for k in list::items{ list = kept.all } { if k.file == file and k.clash == clash { return k.pick } }
+        return git::Pick::open
+    }
+
+    // `open` takes a choice back.
+    fn keep_pick { mut kept: KeptPicks, pick: KeptPick } -> ! {
+        kept.version = kept.version + 1
+        for k at i in list::items{ list = kept.all } {
+            if k.file != pick.file or k.clash != pick.clash { continue }
+            store::drop_at(KeptPick){ list = &kept.all, at = i }
+            break
+        }
+        if pick.pick != git::Pick::open { try list::push{ list = &kept.all, item = pick } }
+    }
+
+    // `file` 0: all of the repo's.
+    fn drop_picks { mut kept: KeptPicks, repo: u64, file: u64 } {
+        let mut i: usize = 0
+        while i < kept.all.len {
+            let k = list::items{ list = kept.all }[i]
+            if k.repo == repo and (file == 0 or k.file == file) { store::drop_at(KeptPick){ list = &kept.all, at = i } } else { i = i + 1 }
+        }
+        kept.version = kept.version + 1
+    }
+
+    // `keys` and `picks`: one for each conflict, those that are tangled too, whose picks stay open. The
+    // parts are of the text it was read from.
+    struct ConflictText { parts: git::FileParts, keys: list::List(u64, heap::Heap), picks: list::List(git::Pick, heap::Heap), tangled: usize = 0 }
+
+    fn make_conflict_text { heap: *mut heap::Heap } -> ConflictText {
+        return ConflictText{ parts = list::new(git::FilePart){ realloc = heap::alloc, heap }, keys = list::new(u64){ realloc = heap::alloc, heap }, picks = list::new(git::Pick){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn free_conflict_text { mut of: ConflictText } {
+        list::free{ list = &of.parts }
+        list::free{ list = &of.keys }
+        list::free{ list = &of.picks }
+    }
+
+    fn read_conflict_text { mut of: ConflictText, text: []u8, sides: git::SideTexts, kept: KeptPicks, file: u64 } -> ! {
+        list::clear{ list = &of.keys }
+        list::clear{ list = &of.picks }
+        of.tangled = 0
+        _ = try git::split_by_sides{ text, sides, parts = &of.parts }
+        for part in list::items{ list = of.parts } {
+            let whole = match part { text => continue, clash{ clash } => clash.whole, tangled{ whole = own } => own }
+            let hash = @hash(git::cut{ text, span = whole })
+            let mut key = hash
+            while has_key{ of, key } { key = key *% 31 +% 1 }
+            try list::push{ list = &of.keys, item = key }
+            if part is tangled { of.tangled = of.tangled + 1 }
+            try list::push{ list = &of.picks, item = if part is tangled { git::Pick::open } else { find_pick{ kept, file, clash = key } } }
+        }
+    }
+
+    fn has_key { of: ConflictText, key: u64 } -> bool {
+        for k in list::items{ list = of.keys } { if k == key { return true } }
+        return false
+    }
+
+    fn count_open { of: ConflictText } -> usize {
+        let mut n: usize = 0
+        for p in list::items{ list = of.picks } { if p == git::Pick::open { n = n + 1 } }
+        return n
+    }
+
+    // The first open conflict after `from`, or else the first there is.
+    fn find_open { of: ConflictText, from: usize } -> ?usize {
+        let picks = list::items{ list = of.picks }
+        for i in 0..picks.len {
+            let at = (from + 1 + i) % picks.len
+            if picks[at] == git::Pick::open { return at }
+        }
+        return null
+    }
+
+    // The file as it would be written: every end of a line as it was.
+    fn write_joined { of: ConflictText, text: []u8, mut into: git::Text } -> ! {
+        try git::join_conflicts{ text, parts = list::items{ list = of.parts }, choices = list::items{ list = of.picks }, &into }
+    }
+
+    // ---- as a diff
+
+    // Lines of `text`, added to `lines` as `kind`; how many.
+    fn push_input { text: []u8, kind: diffview::LineKind, mut lines: list::List(diffview::InputLine, heap::Heap) } -> !u32 {
+        let mut at: usize = 0
+        let mut n: u32 = 0
+        while at < text.len {
+            let line = git::get_line{ text, at }
+            let ends = text[line.next - 1] == '\n'
+            try list::push{ list = &lines, item = diffview::InputLine{ kind, text = text[at..if ends { line.next - 1 } else { line.next }], no_newline = not ends } }
+            at = line.next
+            n = n + 1
+        }
+        return n
+    }
+
+    fn count_text_lines { text: []u8 } -> u32 {
+        let mut n: u32 = 0
+        for c in text { if c == '\n' { n = n + 1 } }
+        return if text.len > 0 and text[text.len - 1] != '\n' { n + 1 } else { n }
+    }
+
+    // The lines around a conflict that show at first.
+    const CONFLICT_CONTEXT: u32 = 3
+
+    // The file with ours in every open conflict against the same with theirs. A conflict that has its lines
+    // is a hunk of those alone, which are no change. What was opened of the lines between stays so.
+    fn fill_conflict_doc { doc: *mut diffview::DiffDoc, of: ConflictText, text: []u8 } -> ! {
+        let heap = doc.heap
+        let mut lines = list::new(diffview::InputLine){ realloc = heap::alloc, heap }
+        defer list::free{ list = &lines }
+        let mut hunks = list::new(diffview::InputHunk){ realloc = heap::alloc, heap }
+        defer list::free{ list = &hunks }
+        // Where each hunk's lines start, as the list still grows.
+        let mut firsts = list::new(usize){ realloc = heap::alloc, heap }
+        defer list::free{ list = &firsts }
+        let mut whole = git::make_text{ heap }
+        defer list::free{ list = &whole }
+        let mut old: u32 = 1
+        let mut new: u32 = 1
+        let mut i: usize = 0
+        for part in list::items{ list = of.parts } {
+            let mut olds: u32 = 0
+            let mut news: u32 = 0
+            let first = lines.len
+            match part {
+                text{ span } => {
+                    let own = git::cut{ text, span }
+                    _ = try git::add_text{ text = &whole, bytes = own }
+                    let n = count_text_lines{ text = own }
+                    old = old + n
+                    new = new + n
+                    continue
+                }
+                tangled{ whole = span } => {
+                    let own = git::cut{ text, span }
+                    _ = try git::add_text{ text = &whole, bytes = own }
+                    olds = try push_input{ text = own, kind = diffview::LineKind::context, &lines }
+                    news = olds
+                }
+                clash{ clash } => {
+                    let pick = list::items{ list = of.picks }[i]
+                    if pick == git::Pick::open {
+                        let theirs = git::cut{ text, span = clash.theirs }
+                        olds = try push_input{ text = git::cut{ text, span = clash.ours }, kind = diffview::LineKind::removed, &lines }
+                        news = try push_input{ text = theirs, kind = diffview::LineKind::added, &lines }
+                        _ = try git::add_text{ text = &whole, bytes = theirs }
+                    } else {
+                        try git::join_conflicts{ text, parts = [part], choices = [pick], into = &whole }
+                        // The bytes it was joined of, as `whole` may move.
+                        let taken = get_taken{ clash, pick }
+                        for span in taken { if let s = span { olds = olds + try push_input{ text = git::cut{ text, span = s }, kind = diffview::LineKind::context, &lines } } }
+                        news = olds
+                    }
+                }
+            }
+            i = i + 1
+            // A side with no lines names the line before it.
+            try list::push{ list = &hunks, item = diffview::InputHunk{ old_start = if olds == 0 { old - 1 } else { old }, old_count = olds, new_start = if news == 0 { new - 1 } else { new }, new_count = news, .. } }
+            try list::push{ list = &firsts, item = first }
+            old = old + olds
+            new = new + news
+        }
+        let all: []diffview::InputLine = list::items{ list = lines }
+        let starts = list::items{ list = firsts }
+        for &h at k in list::items{ list = hunks } { h.lines = all[starts[k]..if k + 1 < starts.len { starts[k + 1] } else { all.len }] }
+
+        let mut open = list::new(diffview::OpenGap){ realloc = heap::alloc, heap }
+        defer list::free{ list = &open }
+        for o in list::items{ list = doc.open } { try list::push{ list = &open, item = o } }
+        let same = doc.has_text and doc.hunks.len == hunks.len
+        let place = diffview::find_kept_place{ doc = doc.*, side = diffview::DiffSide::new }
+        try diffview::set_diff_hunks{ doc, facts = diffview::FileFacts{ .. }, hunks = list::items{ list = hunks } }
+        doc.sides = true
+        if same { doc.view.keep = place }
+        _ = try diffview::set_new_text{ doc, text = list::items{ list = whole } }
+        for g in 0..doc.open.len {
+            let gap = diffview::get_gap{ doc = doc.*, gap = g }
+            let mut o = if same { list::items{ list = open }[g] } else { diffview::OpenGap{ top = if g == 0 { 0 } else { CONFLICT_CONTEXT }, bottom = if g == hunks.len { 0 } else { CONFLICT_CONTEXT } } }
+            // Hiding one line takes the room of one.
+            if gap.last - gap.first + 1 <= @as(i64, o.top) + @as(i64, o.bottom) + 1 { o.top = @as(u32, @max(gap.last - gap.first + 1, 0)) }
+            list::items{ list = doc.open }[g] = o
+        }
+    }
+
+    // The sides whose lines a choice takes, in order.
+    fn get_taken { clash: git::Clash, pick: git::Pick } -> [2]?git::Span {
+        return match pick {
+            ours => [clash.ours, null], theirs => [clash.theirs, null], base => [clash.base, null],
+            ours_then_theirs => [clash.ours, clash.theirs], theirs_then_ours => [clash.theirs, clash.ours],
+            open | neither => [null, null],
+        }
+    }
+
+    // The names git has after the markers of the first conflict, for sides nothing else names.
+    fn get_marker_names { of: ConflictText, text: []u8 } -> [2][]u8 from text {
+        for part in list::items{ list = of.parts } { if part is clash{ clash } { return [git::cut{ text, span = clash.our_name }, git::cut{ text, span = clash.their_name }] } }
+        return ["", ""]
+    }
+}

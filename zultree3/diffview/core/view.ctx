@@ -38,18 +38,27 @@ namespace diffview {
     // A line of more bytes than this has marks across it (LineMark), this far apart.
     const MARK_STEP: usize = 512
 
-    // What a program lets its user do to a hunk or to the lines picked: `id` is the program's.
-    struct DiffAction { id: u32, label: []u8, icon: ?ui::Icon = null, tip: []u8 = "", danger: bool = false }
+    // What a program lets its user do to a hunk or to the lines picked: `id` is the program's. `most`: the
+    // widest its label is, in logical units, cut with dots there; 0 for as wide as it needs.
+    struct DiffAction { id: u32, label: []u8, icon: ?ui::Icon = null, tip: []u8 = "", danger: bool = false, most: f32 = 0.0 }
 
     // An item of the program's own in the code's menu, under Copy and Select all: `checked` for one that
     // is on or off, `keys` the shortcut it shows, which the program works.
     struct DiffMenuItem { id: u32, label: []u8, checked: ?bool = null, icon: ?ui::Icon = null, keys: ui::Shortcut = ui::Shortcut{ .. }, enabled: bool = true }
 
+    // How a hunk with a title stands: which actions it has (DiffOpts), and its look. `stuck`: none.
+    enum HunkState: u8 { open, done, stuck }
+
+    // The title of a hunk, where hunks have one (DiffShape.titled): its words. `current`: the one the
+    // program's user is at.
+    struct HunkTitle { text: []u8, state: HunkState = HunkState::open, current: bool = false }
+
     // `can_open`: the program can give the file's new text when asked (DiffAsk::text), so hidden
-    // lines have what opens them. Lines can be picked where there are `line_actions`.
+    // lines have what opens them. Lines can be picked where there are `line_actions`. `titles`: each hunk's, and at
+    // its right end, always there, the actions of those that are open and of those that are done.
     struct DiffOpts {
         shape: DiffShape = DiffShape{ .. }, can_open: bool = false,
-        hunk_actions: []DiffAction = [], line_actions: []DiffAction = [], menu: []DiffMenuItem = [],
+        hunk_actions: []DiffAction = [], line_actions: []DiffAction = [], menu: []DiffMenuItem = [], titles: []HunkTitle = [], open_actions: []DiffAction = [], done_actions: []DiffAction = [],
         box: ui::Box = ui::Box{ .. },
     }
 
@@ -68,7 +77,7 @@ namespace diffview {
     // of long ones; how often the rows were made (`made`) and for what; the layout, in pixels: a
     // line's height, the text's in it, a header's, all the rows', the widest line, how far one
     // character of plain ASCII goes (0 in a font where they differ); where it was scrolled to and how
-    // much showed in the last frame; the row to go to in the next; the line that is to stay where it
+    // much showed in the last frame; the row to go to in the next, or the titled hunk to bring into view; the line that is to stay where it
     // was, of a diff read again (refresh.ctx); each side's selection and the side used last.
     struct DiffView {
         rows: list::List(ViewRow, heap::Heap), hunks: list::List(RowRange, heap::Heap),
@@ -76,7 +85,7 @@ namespace diffview {
         breaks: list::List(u32, heap::Heap), marks: list::List(LineMark, heap::Heap),
         made: u32 = 0, shape: DiffShape = DiffShape{ .. }, doc_shape: u32 = 0, laid: LaidFor = LaidFor{ .. }, layouts: u32 = 0,
         line_h: i32 = 1, text_h: i32 = 1, header_h: i32 = 1, total: i32 = 0, widest: i32 = 0, advance: f32 = 0.0,
-        y: i32 = 0, view_h: i32 = 0, go_to: ?u32 = null, keep: ?KeptPlace = null,
+        y: i32 = 0, view_h: i32 = 0, go_to: ?u32 = null, go_to_hunk: ?u32 = null, keep: ?KeptPlace = null,
         select: [2]ui::TextSelection = [ui::TextSelection{ .. }, ui::TextSelection{ .. }], side: u32 = 1,
     }
 
@@ -328,6 +337,19 @@ namespace diffview {
         return true
     }
 
+    // Brings titled hunk `hunk` into view, unless its title and its first lines are.
+    fn show_hunk { mut doc: DiffDoc, hunk: u32 } { doc.view.go_to_hunk = hunk }
+
+    // Where the view, which is at `y`, belongs for that.
+    fn find_hunk_y { doc: DiffDoc, hunk: u32, y: i32 } -> i32 {
+        for r in list::items{ list = doc.view.rows } {
+            if not r.title or r.hunk != hunk { continue }
+            let seen = r.y >= y and r.y + doc.view.header_h + doc.view.line_h * 4 <= y + doc.view.view_h
+            return if seen { y } else { r.y - doc.view.view_h / 4 }
+        }
+        return y
+    }
+
     // ---- the view
 
     fn show_diff { mut ui: ui::Ui, id: []u8, mut doc: DiffDoc, opts: DiffOpts } -> DiffAsk {
@@ -370,6 +392,10 @@ namespace diffview {
             doc.view.go_to = null
             if @as(usize, to) < rows_n { y = list::items{ list = doc.view.rows }[to].y - seen.view_h / 4 }
         }
+        if let hunk = doc.view.go_to_hunk {
+            doc.view.go_to_hunk = null
+            y = find_hunk_y{ doc, hunk, y }
+        }
         y = @clamp(y, 0, @max(total - seen.view_h, 0))
         ui::set_scroll{ &ui, id = view_id, x = 0, y }
         doc.view.y = y
@@ -394,7 +420,7 @@ namespace diffview {
             if r.kind == RowKind::header {
                 let on = hovered != null and r.hunk == hovered and r.y >= y
                 if on { shown_in_header = true }
-                let asked = show_header{ &ui, &doc, r, width = seen.view_w, actions = if on { opts.hunk_actions } else { [] }, opts }
+                let asked = if r.title { show_title{ &ui, doc, r, width = seen.view_w, opts } } else { show_header{ &ui, &doc, r, width = seen.view_w, actions = if on { opts.hunk_actions } else { [] }, opts } }
                 if asked is none {} else { ask = asked }
             }
             at = at + 1
@@ -523,18 +549,23 @@ namespace diffview {
 
     // ---- drawing
 
-    fn get_line_fill { theme: ui::Theme, kind: LineKind } -> ?ui::Color {
+    // Of two versions to choose from neither is the one before, so they have no red.
+    fn get_side_ink { theme: ui::Theme, kind: LineKind } -> ui::Color { return if kind == LineKind::removed { theme.info } else { theme.success } }
+
+    fn get_line_fill { theme: ui::Theme, kind: LineKind, sides: bool } -> ?ui::Color {
+        if sides and kind != LineKind::context { return ui::mix_color{ a = theme.field, b = get_side_ink{ theme, kind }, amount = 0.16 } }
         return match kind { context => null, added => ui::get_diff_added{ theme }, removed => ui::get_diff_removed{ theme } }
     }
 
-    fn get_line_ink { theme: ui::Theme, kind: LineKind } -> ui::Color {
+    fn get_line_ink { theme: ui::Theme, kind: LineKind, sides: bool } -> ui::Color {
+        if sides and kind != LineKind::context { return get_side_ink{ theme, kind } }
         return match kind { context => theme.text_muted, added => ui::get_diff_added_text{ theme }, removed => ui::get_diff_removed_text{ theme } }
     }
 
     // The words changed within a line: its fill some way towards its ink.
-    fn get_word_fill { theme: ui::Theme, kind: LineKind } -> ui::Color {
-        let fill = get_line_fill{ theme, kind } ifnull theme.field
-        return ui::mix_color{ a = fill, b = get_line_ink{ theme, kind }, amount = 0.3 }
+    fn get_word_fill { theme: ui::Theme, kind: LineKind, sides: bool } -> ui::Color {
+        let fill = get_line_fill{ theme, kind, sides } ifnull theme.field
+        return ui::mix_color{ a = fill, b = get_line_ink{ theme, kind, sides }, amount = 0.3 }
     }
 
     // The rows' fills, numbers and signs, from pixel `lo` to `hi`.
@@ -561,14 +592,15 @@ namespace diffview {
                     continue
                 }
                 let l = get_line{ doc, line }
-                let ink = get_line_ink{ theme = t, kind = l.kind }
+                let ink = get_line_ink{ theme = t, kind = l.kind, sides = doc.sides }
                 let picked = line < FILE_LINE and is_line_picked{ doc, line }
-                if let fill = get_line_fill{ theme = t, kind = l.kind } {
+                if let fill = get_line_fill{ theme = t, kind = l.kind, sides = doc.sides } {
                     ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = s.w, h }, style = ui::RectStyle{ fill, .. } }
                     let under = if picked { ui::mix_color{ a = fill, b = t.accent, amount = 0.65 } } else { ui::mix_color{ a = fill, b = ink, amount = 0.08 } }
                     ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = s.numbers, h }, style = ui::RectStyle{ fill = under, .. } }
                     if picked { ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = mark, h }, style = ui::RectStyle{ fill = t.accent, .. } } }
-                    let sign: []u8 = if l.kind == LineKind::added { "+" } else { "-" }
+                    // Of two versions, as git's own markers have them.
+                    let sign: []u8 = if l.kind == LineKind::added { if doc.sides { ">" } else { "+" } } else if doc.sides { "<" } else { "-" }
                     ui::paint_text{ &ui, font, size, x = s.x + s.numbers + pad, y = r.y + drop, text = sign, color = ink }
                 } else {
                     ui::paint_rect{ &ui, rect = ui::Rect{ x = s.x, y = r.y, w = s.numbers, h }, style = ui::RectStyle{ fill = chrome, .. } }
@@ -752,7 +784,7 @@ namespace diffview {
                 let x = ui::sub_pixels{ a = cut.x, b = shift }
                 let shown = code[l.code + cut.lo..l.code + cut.hi]
                 let place = CutPlace{ cut, x, y, h = line_h, font, size }
-                let word_fill = get_word_fill{ theme = t, kind = l.kind }
+                let word_fill = get_word_fill{ theme = t, kind = l.kind, sides = doc.sides }
                 for w in words { paint_part{ &ui, shown, place, lo = @as(u32, w.start), hi = @as(u32, w.end), fill = word_fill } }
                 let mut j = m
                 while j < found.len and found[j].row == row_at {
@@ -855,7 +887,7 @@ namespace diffview {
         if some and (doc.has_text or opts.can_open) {
             let few = if let n = hidden { n <= GAP_STEP } else { false }
             let above = gap > 0
-            let below = r.hunk != NO_LINE
+            let below = gap < doc.hunks.len
             if above and not few { if add_small_button{ &ui, name = "down", icon = ui::lucide::chevron_down, tip = tr::diff_open_down_tip{ lang } } { ask_open{ &doc, gap, how = GapOpen::down } } }
             if below and not few { if add_small_button{ &ui, name = "up", icon = ui::lucide::chevron_up, tip = tr::diff_open_up_tip{ lang } } { ask_open{ &doc, gap, how = GapOpen::up } } }
             if add_small_button{ &ui, name = "all", icon = ui::lucide::unfold_vertical, tip = tr::diff_open_all_tip{ lang } } { ask_open{ &doc, gap, how = GapOpen::all } }
@@ -878,6 +910,32 @@ namespace diffview {
         if let action = add_actions{ &ui, actions } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = r.hunk } } }
         ui::end{ &ui, scope = el }
         ui::end{ &ui, scope }
+        return ask
+    }
+
+    // A hunk's title: its words, and its actions in what room those leave.
+    fn show_title { mut ui: ui::Ui, doc: DiffDoc, r: ViewRow, width: i32, opts: DiffOpts } -> DiffAsk {
+        let t = ui.theme
+        if @as(usize, r.hunk) >= opts.titles.len { return DiffAsk::none }
+        let title = opts.titles[r.hunk]
+        let done = title.state == HunkState::done
+        let mut ask = DiffAsk::none
+        let named = ui::push_id{ &ui, name = "titles" }
+        let scope = ui::push_key{ &ui, key = @as(u64, r.hunk) }
+        let id = ui::make_id{ ui, name = "title" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            pixels = ui::Rect{ x = 0, y = r.y, w = width, h = doc.view.header_h }, clip = true, padding = ui::Insets{ left = 10.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center,
+            fill = ui::mix_color{ a = t.field, b = if done { t.text_muted } else { t.warning }, amount = 0.12 }, ..
+        } }
+        if title.current { ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = ui::to_pixels{ ui, length = 3.0 }, h = doc.view.header_h }, style = ui::RectStyle{ fill = t.accent, .. } } }
+        ui::add_icon{ &ui, icon = if done { ui::lucide::check } else { ui::lucide::triangle_alert }, size = t.font_size, color = if done { t.success } else { t.warning } }
+        ui::add_text{ &ui, text = title.text, style = ui::TextStyle{ size = t.font_size * 0.85, color = if done { t.text_muted } else { t.text }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::add_spacer{ &ui }
+        if let action = add_actions{ &ui, actions = match title.state { open => opts.open_actions, done => opts.done_actions, stuck => [] } } { ask = DiffAsk::action{ id = action, pick = DiffPick::hunk{ hunk = r.hunk } } }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "title", value = @as(f32, r.hunk), flags = if done { ui::NODE_CHECKED } else { 0 }, text = title.text }
+        ui::end{ &ui, scope }
+        ui::end{ &ui, scope = named }
         return ask
     }
 
@@ -928,7 +986,7 @@ namespace diffview {
                 fill = if it.held and it.hovered { ui::get_control_pressed{ theme = t } } else if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control },
                 border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, .. } }
             if let icon = a.icon { ui::add_icon{ &ui, icon, size = t.font_size * 0.85, color = ink } }
-            ui::add_text{ &ui, text = a.label, style = ui::TextStyle{ size = t.font_size * 0.85, color = ink, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = a.label, style = ui::TextStyle{ size = t.font_size * 0.85, color = ink, overflow = if a.most > 0.0 { ui::Overflow::ellipsis } else { ui::Overflow::clip }, .. }, box = ui::Box{ width = if a.most > 0.0 { ui::Size{ kind = ui::SizeKind::fit, max = a.most, .. } } else { ui::Size{ .. } }, .. } }
             ui::end{ &ui, scope = el }
             ui::describe{ &ui, id, role = ui::Role::button, label = a.label, value = 0.0, flags = 0 }
             if a.tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = a.tip } }

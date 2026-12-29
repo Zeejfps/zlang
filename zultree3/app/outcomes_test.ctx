@@ -1,6 +1,6 @@
 // How an action ended, in words.
 
-use std::{Mem, Test, heap, list}
+use std::{Fs, Mem, Proc, Test, heap, list}
 
 namespace zultree3_tests {
     fn make_report { heap: *mut heap::Heap, action: work::Action, outcome: work::Outcome, words: []u8 } -> work::Report {
@@ -79,5 +79,47 @@ namespace zultree3_tests {
         for name in ["a", "a.b", "a b"] { @expect(&t, zultree3::is_folder_name{ name, windows = true }) }
         for name in ["..", "a/b", "a:b", "a.", "a\\b"] { @expect(&t, not zultree3::is_folder_name{ name, windows = true }) }
         @expect(&t, zultree3::is_folder_name{ name = "a:b", windows = false })
+    }
+
+    #test
+    fn an_operation_that_stops_is_no_failure { mut t: Test, mut mem: Mem } {
+        let mut h = heap::new{ &mem }
+        let lang = l10n::pick_tag{ tag = "en" }
+        let mut text = git::make_text{ heap = &h }
+        let squash = work::Action::merge{ name = "x", options = git::MergeOptions{ squash = true, .. } }
+        let plain = work::Action::merge{ name = "x", options = git::MergeOptions{ .. } }
+        for action in [plain, squash, work::Action::rebase{ onto = "x", autostash = false }, work::Action::cherry_pick{ oids = [], parent = 0 }, work::Action::revert{ oids = [], parent = 0 }, work::Action::continue_operation] {
+            let mut report = make_report{ heap = &h, action, outcome = work::Outcome::merged{ how = git::Merged::conflicts }, words = "" }
+            @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } is partly and zultree3::ends_in_changes{ report = &report })
+            report.outcome = work::Outcome::merged{ how = git::Merged::needs_parent }
+            @expect(&t, zultree3::describe_outcome{ lang, report = &report, &text } == zultree3::make_wrong{ line = tr::merge_parent{ lang }, words = "" } and not zultree3::ends_in_changes{ report = &report })
+            report.outcome = work::Outcome::merged{ how = git::Merged::done }
+            let end = zultree3::describe_outcome{ lang, report = &report, &text }
+            // Only what a squash has done isn't in History.
+            @expect(&t, if zultree3::is_squash{ action } { end is done and zultree3::ends_in_changes{ report = &report } } else { end is quiet })
+            work::free_report{ &report }
+        }
+        let mut failed = make_report{ heap = &h, action = plain, outcome = work::Outcome::failed{ fault = work::Fault::ambiguous_name }, words = "" }
+        @expect(&t, zultree3::describe_outcome{ lang, report = &failed, &text } == zultree3::make_wrong{ line = tr::name_ambiguous{ lang }, words = "" })
+        work::free_report{ report = &failed }
+        list::free{ list = &text }
+    }
+
+    fn name_group { language: []u8 } -> []u8 { return if language.len > 0 { "Rest" } else { "Ungrouped" } }
+
+    #test
+    fn what_an_action_left_behind_is_told { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let store = try store::load{ &fs, &mem, heap = &h, dir = "no such folder", ungrouped = name_group{ _ } }
+        let work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
+        let mut app = zultree3::make_app{ heap = &h, store, work, windows = true, lang = l10n::pick_tag{ tag = "en" } }
+        let mut report = make_report{ heap = &h, action = work::Action::fetch{ options = git::FetchOptions{ .. } }, outcome = work::Outcome::failed{ fault = work::Fault::stopped }, words = "" }
+        report.repo = 0
+        report.left_over = zultree3::make_text_of{ heap = &h, text = "C:/code/half\n" }
+        try list::push{ list = &app.work.reports, item = report }
+        @expect(&t, zultree3::take_reports{ &app })
+        @require(&t, app.notices.all.len == 1)
+        let notice = list::items{ list = app.notices.all }[0]
+        @expect(&t, notice.tone == zultree3::Tone::warned and zultree3::see_text{ text = notice.words } == "C:/code/half\n")
     }
 }

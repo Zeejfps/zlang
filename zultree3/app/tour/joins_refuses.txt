@@ -1,0 +1,48 @@
+# 0 [Local] 1 ahead 2 main 3 same
+frames 5
+click "refs/#3"
+key menu
+frames 2
+click "ref menu/merge"
+frames 4
+text "merge/preview" "'same' has nothing new: there is nothing to merge"
+shot {shot}-done.png
+key escape
+frames 2
+click "refs/#1"
+key menu
+frames 2
+click "ref menu/merge"
+frames 4
+text "merge/preview" "No conflicts: the branch only moves forward"
+click "merge/go"
+frames 5
+# Refused for the change there is: the dialog stays, and says so.
+expect "merge/go" enabled
+text "merge/status" "Files you have changed would be overwritten. Commit or stash them first."
+shot {shot}.png
+key escape
+frames 2
+key digit_4 alt
+frames 5
+click "unstaged/files/#0"
+key delete
+frames 3
+click "discard/go"
+frames 5
+value "unstaged/title" 0
+# As one, staged for a commit of its own.
+click "refs/#1"
+key menu
+frames 2
+click "ref menu/merge"
+frames 4
+click "merge option"
+frames 2
+key end
+key enter
+frames 2
+value "merge option" 3
+click "merge/go"
+frames 6
+value "staged/title" 1

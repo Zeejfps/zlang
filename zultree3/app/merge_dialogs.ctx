@@ -1,0 +1,183 @@
+// The dialogs that bring two branches together, each with what would come of it before it is done.
+//
+//   open_merge     another branch, or a remote's, into the one HEAD is on
+//   open_rebase    the branch HEAD is on, onto another
+//
+// The other branch goes to git in full (refs/heads/x), as a tag may have its name too.
+
+use std::list
+
+namespace zultree3 {
+    const SEAT_PREVIEW: u64 = 13
+
+    // A branch as the user sees it, and as git is to have it.
+    struct RefNames { shown: git::Text, full: git::Text }
+
+    fn free_ref_names { mut names: RefNames } {
+        list::free{ list = &names.shown }
+        list::free{ list = &names.full }
+    }
+
+    // Of a row of Branches that is a branch or a remote's.
+    fn name_ref { app: App, refs: *git::Refs, row: RefRow } -> RefNames {
+        let mut out = RefNames{ shown = git::make_text{ heap = app.heap }, full = git::make_text{ heap = app.heap } }
+        let name = get_ref_name{ refs = refs.*, row }
+        if row.kind == RefKind::remote_branch {
+            let remote = get_remote_name{ refs, row }
+            git::push_fmt{ into = &out.shown, text = @fmt("{}/{}", remote, name) } iferr {}
+            git::push_fmt{ into = &out.full, text = @fmt("refs/remotes/{}/{}", remote, name) } iferr {}
+        } else {
+            git::push_fmt{ into = &out.shown, text = @fmt("{}", name) } iferr {}
+            git::push_fmt{ into = &out.full, text = @fmt("refs/heads/{}", name) } iferr {}
+        }
+        return out
+    }
+
+    // Merge and Rebase, in the menu of a branch HEAD isn't on. With a detached HEAD there is none to merge
+    // into.
+    fn add_merge_items { mut ui: ui::Ui, mut app: App, repo: u64, refs: *git::Refs, row: RefRow, free: bool } {
+        let lang = ui.lang
+        let facts = get_facts{ app, repo } ifnull { return }
+        if facts.branch.len == 0 or facts.unborn { return }
+        let target = facts.branch
+        let mut names = name_ref{ app, refs, row }
+        defer free_ref_names{ &names }
+        let source = see_text{ text = names.shown }
+        ui::write_fmt{ &ui, text = tr::branch_merge{ lang, source, target, _ } }
+        let merge = ui::take_text{ &ui }
+        if ui::add_menu_item{ &ui, label = merge, opts = ui::Opts{ id = "merge", icon = ui::lucide::git_merge, enabled = free, .. } } { open_merge{ &app, repo, names, target } }
+        ui::write_fmt{ &ui, text = tr::branch_rebase{ lang, source = target, target = source, _ } }
+        let rebase = ui::take_text{ &ui }
+        if ui::add_menu_item{ &ui, label = rebase, opts = ui::Opts{ id = "rebase", icon = ui::lucide::git_merge, enabled = free, .. } } { open_rebase{ &app, repo, names, target } }
+    }
+
+    fn open_merge { mut app: App, repo: u64, names: RefNames, target: []u8 } { open_joining{ &app, kind = DialogKind::merge{ repo }, title = tr::merge_title{ lang = app.lang }, names, target } }
+
+    fn open_rebase { mut app: App, repo: u64, names: RefNames, target: []u8 } { open_joining{ &app, kind = DialogKind::rebase{ repo }, title = tr::rebase_title{ lang = app.lang }, names, target } }
+
+    fn open_joining { mut app: App, kind: DialogKind, title: []u8, names: RefNames, target: []u8 } {
+        let mut own = make_text_of{ heap = app.heap, text = target }
+        defer list::free{ list = &own }
+        if not open_form{ &app, kind, title } { return }
+        let f = &app.dialog.form
+        set_text{ into = &f.name, text = see_text{ text = names.shown } }
+        set_text{ into = &f.branch, text = see_text{ text = names.full } }
+        set_text{ into = &f.was, text = see_text{ text = own } }
+    }
+
+    const MERGE_WAYS: [4]git::MergeOptions = [
+        git::MergeOptions{ forward = git::Forward::allow, squash = false, commit = true, autostash = false },
+        git::MergeOptions{ forward = git::Forward::never, squash = false, commit = true, autostash = false },
+        git::MergeOptions{ forward = git::Forward::only, squash = false, commit = true, autostash = false },
+        git::MergeOptions{ forward = git::Forward::allow, squash = true, commit = true, autostash = false },
+    ]
+
+    fn show_merge { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_still_frame{ &ui, name = "merge", title = tr::merge_title{ lang }, size = FrameSize{ width = 520.0, height = 410.0 }, busy }
+        add_form_line{ &ui, name = "merge source", label = tr::merge_source{ lang }, icon = ui::lucide::git_branch, text = see_text{ text = f.name } }
+        add_form_line{ &ui, name = "merge target", label = tr::merge_target{ lang }, icon = ui::lucide::git_branch, text = see_text{ text = f.was } }
+        let row = begin_form_row{ &ui, label = tr::merge_option{ lang } }
+        _ = ui::add_combo{ &ui, label = "merge option", value = &f.choice, items = [tr::merge_default{ lang }, tr::merge_commit{ lang }, tr::merge_forward{ lang }, tr::merge_squash{ lang }], opts = ui::Opts{ enabled = not busy, box = ui::Box{ width = ui::GROW, .. }, .. } }
+        ui::end{ &ui, scope = row }
+        let way = MERGE_WAYS[@clamp(f.choice, 0, 3)]
+        show_preview{ &ui, &app, repo, rebases = false, only_forward = way.forward == git::Forward::only }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::merge_busy{ lang }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_merge{ lang }, status, fresh, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::merge{ name = see_text{ text = f.branch }, options = way } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn show_rebase { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_still_frame{ &ui, name = "rebase", title = tr::rebase_title{ lang }, size = FrameSize{ width = 520.0, height = 450.0 }, busy }
+        add_words{ &ui, text = tr::rebase_body{ lang } }
+        add_form_line{ &ui, name = "rebase source", label = tr::rebase_source{ lang }, icon = ui::lucide::git_branch, text = see_text{ text = f.was } }
+        add_form_line{ &ui, name = "rebase target", label = tr::rebase_target{ lang }, icon = ui::lucide::git_branch, text = see_text{ text = f.name } }
+        let entered = add_form_tick{ &ui, name = "autostash", label = tr::rebase_autostash{ lang }, value = &f.checks[0], enabled = not busy }
+        show_preview{ &ui, &app, repo, rebases = true, only_forward = false }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::rebase_busy{ lang }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_rebase{ lang }, status, fresh, entered, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::rebase{ onto = see_text{ text = f.branch }, autostash = f.checks[0] } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // ---- what would come of it
+
+    enum Tint: u8 { quiet, good, warns }
+
+    // A line with what git foresees, and under it the files that would be in conflict. It has all the room
+    // that is left, whatever there is to say.
+    fn show_preview { mut ui: ui::Ui, mut app: App, repo: u64, rebases: bool, only_forward: bool } {
+        let t = ui.theme
+        let lang = ui.lang
+        let f = &app.dialog.form
+        let other = see_text{ text = f.branch }
+        let seen = work::ask{ work = &app.work, seat = make_seat{ tab = 0, which = SEAT_PREVIEW }, repo, ask = if rebases { work::Ask::preview_rebase{ onto = other } } else { work::Ask::preview_merge{ name = other } } }
+        let mut tint = Tint::quiet
+        let mut preview: ?git::Preview = null
+        if let answer = see_data(work::Answer){ seen } { if answer.* is preview{ preview = found } { preview = found } }
+        let mut words: []u8 = ""
+        let mut files: usize = 0
+        if let p = preview {
+            files = p.files.len
+            let name = see_text{ text = f.name }
+            match p.outlook {
+                up_to_date => { if rebases { ui::write_fmt{ &ui, text = tr::preview_rebase_done{ lang, name, _ } } } else { ui::write_fmt{ &ui, text = tr::preview_merge_done{ lang, name, _ } } } }
+                fast_forward => {
+                    tint = Tint::good
+                    ui::write_fmt{ &ui, text = @fmt("{}", tr::preview_forward{ lang }) }
+                }
+                clean => {
+                    tint = if only_forward { Tint::warns } else { Tint::good }
+                    ui::write_fmt{ &ui, text = @fmt("{}", if only_forward { tr::preview_not_forward{ lang } } else if rebases { tr::preview_rebase_clean{ lang } } else { tr::preview_merge_clean{ lang } }) }
+                }
+                conflicts => {
+                    tint = Tint::warns
+                    let count = @as(i64, files)
+                    if only_forward { ui::write_fmt{ &ui, text = @fmt("{}", tr::preview_not_forward{ lang }) } } else if rebases { ui::write_fmt{ &ui, text = tr::preview_rebase_conflicts{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::preview_merge_conflicts{ lang, count, _ } } }
+                }
+                unrelated => {
+                    tint = Tint::warns
+                    ui::write_fmt{ &ui, text = @fmt("{}", tr::preview_unrelated{ lang }) }
+                }
+                unknown => { ui::write_fmt{ &ui, text = @fmt("{}", tr::preview_unknown{ lang }) } }
+            }
+            words = ui::take_text{ &ui }
+        } else { words = if seen is failed { tr::preview_failed{ lang } } else { tr::preview_wait{ lang } } }
+        let id = ui::make_id{ ui, name = "preview" }
+        let col = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 4.0, padding = ui::Insets{ top = 4.0, .. }, clip = true, .. } }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::start, .. } }
+        let ink = match tint { quiet => t.text_muted, good => t.success, warns => t.warning }
+        if preview == null and not (seen is failed) { add_spinner{ &ui, size = t.font_size + 1.0, color = ink } } else { ui::add_icon{ &ui, icon = match tint { quiet => ui::lucide::info, good => ui::lucide::circle_check, warns => ui::lucide::triangle_alert }, size = t.font_size + 2.0, color = ink } }
+        ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = ink, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = row }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "preview", value = @as(f32, files), flags = 0, text = words }
+        let mut replays = false
+        if let p = preview { replays = rebases and (p.outlook == git::Outlook::clean or p.outlook == git::Outlook::conflicts) }
+        if replays { add_form_note{ &ui, text = tr::preview_rebase_steps{ lang } } }
+        if files > 0 and not only_forward { if let p = preview {
+            let shown = ui::begin_list{ &ui, id = "conflicts", count = @saturate(u32, files), row_height = t.row_height, opts = ui::Opts{ .. } }
+            for i in shown.first..shown.last {
+                let line = ui::begin_list_row{ &ui, list = shown, index = i, selected = false }
+                ui::add_icon{ &ui, icon = ui::lucide::file_warning, size = t.font_size, color = t.danger }
+                add_cut_text{ &ui, name = "conflict", text = git::view{ text = p.text, span = list::items{ list = p.files }[i] }, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                ui::end{ &ui, scope = line.scope }
+            }
+            ui::end{ &ui, scope = shown.scope }
+        } }
+        ui::end{ &ui, scope = col }
+    }
+}

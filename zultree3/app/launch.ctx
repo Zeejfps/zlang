@@ -1,4 +1,4 @@
-// Opening a folder in the system's file manager, and a terminal in it, each on its own: a detached
+// Opening a folder in the system's file manager, a terminal in it, and a file in an editor, each on its own: a detached
 // process, let go of at once.
 //
 //   Windows   Windows Terminal (`wt -d .`) where it is installed, else a console of cmd
@@ -56,6 +56,29 @@ namespace zultree3 {
                 try start_detached{ &proc, argv = [program], dir = path }
             }
         }
+    }
+
+    // Endings whose files the system runs when they are opened, somewhere or other.
+    const RUN_ENDINGS: [_][]u8 = ["exe", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msc", "scr", "lnk", "reg", "hta", "jar", "py", "pyw", "pl", "rb", "php", "sh", "bash", "command", "tool", "desktop", "url", "ahk"]
+
+    fn is_run_when_opened { path: []u8 } -> bool {
+        let dot = git::find_last_byte{ text = path, byte = '.' } ifnull { return false }
+        for ending in RUN_ENDINGS { if store::is_same_word{ a = path[dot + 1..], b = ending } { return true } }
+        return false
+    }
+
+    // The text file at `path` in the system's editor for text: false where it is the program the system
+    // has for such a file that is to open it. One that opening would run goes to a plain editor.
+    fn open_editor { mut proc: Proc, path: []u8 } -> !bool {
+        match proc::os{ &proc } {
+            windows => {
+                if not is_run_when_opened{ path } { return false }
+                try start_detached{ &proc, argv = ["notepad.exe", path], dir = "" }
+            }
+            macos => { try start_detached{ &proc, argv = ["open", "-t", path], dir = "" } }
+            linux => { if is_run_when_opened{ path } { try start_detached{ &proc, argv = ["gnome-text-editor", path], dir = "" } } else { return false } }
+        }
+        return true
     }
 
     // `argv` started in `dir` on its own, with no streams of this program's, and let go of.

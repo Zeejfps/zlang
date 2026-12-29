@@ -1,0 +1,31 @@
+# 0 [Local] 1 main 2 side
+frames 6
+expect "warned"
+shot {shot}-offer.png
+click "dismiss"
+frames 2
+# A merge can't be while they are there, and then they are offered again.
+click "refs/#2"
+key menu
+frames 2
+click "ref menu/merge"
+frames 4
+click "merge/go"
+frames 6
+text "merge/status" "Another operation is in progress, files are in conflict, or changes that Git put aside are still waiting to be kept."
+shot {shot}-busy.png
+key escape
+frames 3
+click "help"
+frames 6
+shot {shot}-kept.png
+click "help"
+frames 6
+shot {shot}-stash.png
+click "refs/#2"
+key menu
+frames 2
+click "ref menu/merge"
+frames 4
+click "merge/go"
+frames 6

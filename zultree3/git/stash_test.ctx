@@ -15,6 +15,29 @@ namespace git_stash_action_tests {
     }
 
     #test
+    fn stashes_a_staged_deletion_and_a_rename { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "stash-gone" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        for path in ["gone", "old", "kept"] { try scene::commit{ &proc, &fs, &t, &s, path, bytes = path, message = path } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["rm", "-q", "gone"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["mv", "old", "new"] }
+        try scene::write{ &fs, &s, path = "kept", bytes = "changed" }
+        let oid = try stash{ &t, &proc, &fs, &s, options = git::StashOptions{ message = "some", paths = ["gone", "new", "old"], .. } }
+        // What wasn't picked is as it was, and the rest as HEAD has it.
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == " M kept")
+        @expect(&t, try git::apply_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = false } is applied{ how == git::Merged::done })
+        @expect(&t, not try scene::is_there{ &fs, &s, path = "gone" } and not try scene::is_there{ &fs, &s, path = "old" } and try scene::read{ &fs, &s, path = "new" } == "old")
+        // Kept staged, they stay so; and where git makes no stash.
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-A", "gone", "old", "new"] }
+        _ = try stash{ &t, &proc, &fs, &s, options = git::StashOptions{ message = "kept", keep_index = true, paths = ["gone", "new", "old"], .. } }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["status", "--porcelain", "--no-renames"] } == "D  gone\n M kept\nA  new\nD  old")
+        try scene::write{ &fs, &s, path = ".git/refs/stash.lock", bytes = "" }
+        @expect(&t, git::create_stash{ &proc, &fs, said = &s.said, dir = s.dir, options = git::StashOptions{ paths = ["gone"], .. } } is err)
+        @expect(&t, git::starts_with{ text = try scene::ask{ &proc, &fs, &t, &s, args = ["status", "--porcelain", "--no-renames"] }, prefix = "D  gone\n" })
+    }
+
+    #test
     fn stashes_by_their_commit { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "stash-actions" } ifnull { return }

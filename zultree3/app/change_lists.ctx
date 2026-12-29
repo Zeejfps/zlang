@@ -24,8 +24,9 @@ namespace zultree3 {
     //   stage, unstage               they are on the other side
     //   stage_part, unstage_part     some of their lines are, and the files on both
     //   discard                      they are as they were
+    //   resolve                      those in conflict aren't any more; how they are staged git has to say
     //   commit                       nothing is staged any more
-    enum MoveKind: u8 { stage, unstage, stage_part, unstage_part, discard, commit }
+    enum MoveKind: u8 { stage, unstage, stage_part, unstage_part, discard, resolve, commit }
 
     // `ended`: its action has, when the status and the amended commit's files were of these versions.
     struct FileMove { ticket: u64, kind: MoveKind, keep: work::Keep, paths: [][]u8, ended: bool = false, status: u64 = 0, amend: u64 = 0 }
@@ -154,7 +155,6 @@ namespace zultree3 {
         }
         lists.of = of
         lists.version = lists.version + 1
-        lists.conflicts = status.conflicts.len
         for k in 0..2 {
             let from = if k == STAGED and amend != null { lists.amended.files[k] } else { lists.known.files[k] }
             let into = &lists.sides[k].whole
@@ -166,6 +166,8 @@ namespace zultree3 {
             for m in list::items{ list = lists.moves } { try apply_move{ heap = lists.heap, sides = &lists.sides, kind = m.kind, paths = m.paths } }
             for &side in lists.sides { try sort_listed{ heap = lists.heap, files = &side.whole, tree } }
         }
+        lists.conflicts = 0
+        for f in list::items{ list = lists.sides[UNSTAGED].whole } { if f.status == diffview::FileStatus::conflicted { lists.conflicts = lists.conflicts + 1 } }
         for &side in lists.sides {
             list::clear{ list = &side.files }
             for f in list::items{ list = side.whole } { try list::push{ list = &side.files, item = diffview::ChangeFile{ path = f.path, from = f.from ifnull "", submodule = f.submodule, status = f.status, mode_only = f.mode_only, .. } } }
@@ -221,6 +223,10 @@ namespace zultree3 {
         let mut moved = map::make([]u8, bool){ realloc = heap::alloc, heap }
         defer map::free{ m = &moved }
         for p in paths { try map::put{ m = &moved, key = p, value = true } }
+        if kind == MoveKind::resolve {
+            take_resolved{ files = &sides[UNSTAGED].whole, moved }
+            return
+        }
         let from: usize = if kind == MoveKind::unstage or kind == MoveKind::unstage_part { STAGED } else { UNSTAGED }
         let mut taken = list::new(ListedFile){ realloc = heap::alloc, heap }
         defer list::free{ list = &taken }
@@ -261,6 +267,17 @@ namespace zultree3 {
             }
             to.len = n
         }
+    }
+
+    fn take_resolved { files: *mut list::List(ListedFile, heap::Heap), moved: map::Map([]u8, bool, heap::Heap) } {
+        let all = list::items{ list = files.* }
+        let mut n: usize = 0
+        for f in all {
+            if f.status == diffview::FileStatus::conflicted and map::has{ m = moved, key = f.path } { continue }
+            all[n] = f
+            n = n + 1
+        }
+        files.len = n
     }
 
     // The files of `moved` in `files`, into `taken`, and unless one `stays` out of `files`. Those in

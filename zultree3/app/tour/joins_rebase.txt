@@ -1,0 +1,51 @@
+# 0 [Local] 1 main 2 side, which HEAD is on.
+frames 5
+click "refs/#1"
+key menu
+frames 2
+click "ref menu/rebase"
+frames 4
+value "rebase/preview" 2
+shot {shot}-dialog.png
+key enter
+frames 5
+# A change that isn't committed is in the way.
+text "rebase/status" "Files you have changed would be overwritten. Commit or stash them first."
+shot {shot}-refused.png
+click "autostash"
+frames 2
+click "rebase/go"
+frames 6
+text "operation" "Rebase in progress"
+value "operation" 1
+click "dismiss"
+frames 2
+click "unstaged/files/#0"
+frames 5
+text "conflict/mine" main
+text "conflict/theirs" side
+shot {shot}.png
+click "titles/#0/both"
+frames 3
+click "conflict/resolve"
+frames 6
+value "operation" 0
+click "continue"
+frames 8
+value "operation" 1
+shot {shot}-again.png
+click "dismiss"
+frames 2
+# By the files' menu, without looking.
+click "unstaged/files/#0"
+key menu
+frames 3
+shot {shot}-files-menu.png
+click "files menu/choose theirs"
+frames 6
+value "operation" 0
+click "continue"
+frames 8
+value "unstaged/title" 1
+value "staged/title" 0
+expect "amend"

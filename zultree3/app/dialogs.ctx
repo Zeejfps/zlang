@@ -1,7 +1,8 @@
 // The dialogs, one at a time over the main window. How to add one: the top of dialog.ctx; the fields they
 // have are form.ctx's. Those of Changes are in discard.ctx and operation.ctx, of branches in
 // branch_dialogs.ctx and clean_dialog.ctx, of remotes in sync_dialogs.ctx, of tags and stashes in
-// tag_dialogs.ctx and stash_dialogs.ctx, and Clone is clone_dialog.ctx's.
+// tag_dialogs.ctx and stash_dialogs.ctx, those that merge, rebase and reset in merge_dialogs.ctx and
+// reset_dialog.ctx, and Clone is clone_dialog.ctx's.
 
 use std::{heap, list}
 
@@ -39,6 +40,10 @@ namespace zultree3 {
         // `applied`: it was just now, and is asked about for that.
         drop_stash{ repo: u64, oid: git::Oid, applied: bool },
         rename_stash{ repo: u64, oid: git::Oid },
+        // merge_dialogs.ctx and reset_dialog.ctx. `from`: where HEAD was as it was opened.
+        merge{ repo: u64 },
+        rebase{ repo: u64 },
+        reset{ repo: u64, from: git::Oid, to: git::Oid },
     }
 
     // `ticket`: the action it waits for, 0 for none. `gist` and `words`: how that failed.
@@ -87,7 +92,7 @@ namespace zultree3 {
     fn close_dialog { mut app: App } {
         app.dialog.kind = DialogKind::none
         app.dialog.ticket = 0
-        work::leave{ work = &app.work, seat = make_seat{ tab = 0, which = SEAT_LEFT } }
+        for which in [SEAT_LEFT, SEAT_PREVIEW] { work::leave{ work = &app.work, seat = make_seat{ tab = 0, which } } }
         note_change{ &app }
     }
 
@@ -176,6 +181,9 @@ namespace zultree3 {
             stash{ repo } => { show_stash{ &ui, &app, repo } }
             drop_stash{ repo, oid, applied } => { show_drop_stash{ &ui, &app, repo, oid, applied } }
             rename_stash{ repo, oid } => { show_rename_stash{ &ui, &app, repo, oid } }
+            merge{ repo } => { show_merge{ &ui, &app, repo } }
+            rebase{ repo } => { show_rebase{ &ui, &app, repo } }
+            reset{ repo, from, to } => { show_reset{ &ui, &app, repo, from, to } }
         }
         show_losing{ &ui, &app }
         if app.details.open { show_details{ &ui, &app } }

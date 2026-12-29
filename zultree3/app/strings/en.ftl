@@ -107,6 +107,7 @@ notice-remove-lock = Remove lock
 notice-remove-lock-sure = Remove it anyway
 notice-make-branch = Create branch
 notice-show-stash = Show stash
+notice-keep-aside = Put in a stash
 done-fetch = Fetched
 done-pull = Pulled
 done-pull-nothing = Already up to date
@@ -127,6 +128,14 @@ done-delete-many = Branches deleted
 done-delete-some = Some branches are deleted
 done-switch = Checked out
 done-lock = The lock is removed: try again
+done-merge = Merged
+done-squash = The merge is staged as one change
+done-rebase = Rebased
+stopped-merge = Merged, with conflicts
+stopped-rebase = The rebase stopped at a commit
+stopped-cherry-pick = The cherry-pick stopped
+stopped-revert = The revert stopped
+stopped-again = It stopped at the next commit
 failed-fetch = Fetch failed
 failed-pull = Pull failed
 failed-push = Push failed
@@ -151,10 +160,17 @@ failed-forward = Fast-forward failed
 failed-delete = Delete failed
 failed-stash = Stash failed
 failed-apply = Stash apply failed
+failed-merge = Merge failed
+failed-rebase = Rebase failed
+failed-cherry-pick = Cherry-pick failed
+failed-revert = Revert failed
+failed-reset = Reset failed
+failed-resolve = Resolve conflict failed
+failed-aside = The changes weren't put in a stash
 failed-other = That didn't work
 fault-locked = Another Git is at work here, or one stopped and left its lock behind.
 fault-no-git = Git isn't installed, or isn't on the PATH.
-fault-bad-name = Git can't take a name like that, or a branch and a tag both have it.
+fault-bad-name = Git can't take a name like that.
 fault-no-password = The remote wants you to sign in, and no password is stored. Fetch once in a terminal to sign in.
 fault-refused = The remote refused the name or the password, or you may not do this there.
 fault-key = The remote takes none of your SSH keys.
@@ -166,11 +182,21 @@ pull-conflicts = Files are in conflict. Resolve them in Changes, or abort there.
 pull-modules-left = The branch has moved, but its submodules couldn't be moved with it.
 aside-title = Your changes are in a stash
 aside-kept = Git had put them aside and couldn't bring them back. Nothing of them is lost: apply the stash when you are ready.
+aside-left-title = Changes of yours are put aside
+aside-left = Git put your changes aside for a merge that didn't finish, and only it knows where they are. If no merge is running, put them in the stashes: nothing is lost by it, and until then nothing can be merged.
+aside-none = Nothing is put aside any more.
+left-over-title = Something was left behind
+left-over = It had begun to make this, which isn't sure to be its own, or can't be deleted. The details name it.
 aside-conflicts = Your changes that were put aside are in conflict with it. They are in the files, and in a stash too.
 operation-over = Done
 warned-after = It is done, but something after it failed. The details say what.
 pull-would-overwrite = Files you have changed would be overwritten. Commit or stash them first.
 pull-busy = Another operation is in progress.
+merge-hindered = Another operation is in progress, files are in conflict, or changes that Git put aside are still waiting to be kept.
+merge-conflicts = Files are in conflict. Resolve them in Changes, or abort there.
+merge-stopped = It stopped without a conflict. Changes says where it is.
+squash-conflicts = Files are in conflict. Resolve them in Changes, and commit.
+merge-parent = It is a merge commit. Git would have to be told which of its parents to go by, which can't be done here.
 pull-diverged = Both sides have new commits: they have to be merged or rebased.
 pull-gone = The branch it follows isn't on the remote any more.
 push-moved = The remote's branch has commits you don't have: pull first.
@@ -300,7 +326,14 @@ losing-switch = Git would delete or write over these to check out the other bran
 losing-pull = Git would delete or write over these to bring in what came, and it has no copy of them.
 losing-stash = Git would delete these to put your changes aside, and the stash wouldn't have them.
 losing-apply = Git would write over these to apply the stash, and it has no copy of them.
-losing-tag = Only this tag keeps the commit. Without it nothing shows the commit any more, and Git deletes it in time.
+losing-tag = Only this tag keeps what is listed. Without it nothing shows those commits any more, and Git deletes them in time.
+losing-remote = Only the remote's branch keeps what is listed, as last fetched. Without it nothing shows those commits any more.
+# After a commit that is named: how many before it would be lost with it.
+# @arg count: i64
+losing-more = { $count ->
+    [one] and one before it
+   *[other] and { $count } before it
+}
 losing-other = Git would delete or write over these, and it has no copy of them.
 losing-files = Files that would be gone
 losing-folders = Folders that would be gone, with all in them
@@ -395,6 +428,12 @@ branch-forward = Fast-forward to '{ $remote }/{ $branch }'
 branch-rename = Rename…
 branch-delete = Delete…
 branch-delete-remote = Delete remote branch…
+# @arg source: []u8
+# @arg target: []u8
+branch-merge = Merge { $source } into { $target }…
+# @arg source: []u8
+# @arg target: []u8
+branch-rebase = Rebase { $source } onto { $target }…
 stash-apply = Apply
 remote-add = Add remote…
 # @arg name: []u8
@@ -480,6 +519,78 @@ remote-add-body = Add a new remote repository
 remote-edit-body = Edit URL of the remote repository
 remote-name = Remote
 remote-busy = Saving
+
+## Merge, rebase and reset.
+merge-title = Merge branch
+merge-source = Merge:
+merge-target = Into:
+merge-option = Merge option:
+merge-default = Default: fast-forward if possible
+merge-commit = Always create a merge commit
+merge-forward = Fast-forward only, or fail
+merge-squash = Squash: stage the changes for a new commit
+merge-busy = Merging
+button-merge = Merge
+rebase-title = Rebase
+rebase-body = Copy commits from one branch to another
+rebase-source = Rebase:
+rebase-target = On:
+rebase-autostash = Stash and reapply local changes
+rebase-busy = Rebasing
+button-rebase = Rebase
+# What a merge or a rebase would come to, asked before it is done.
+preview-wait = Looking ahead
+preview-merge-clean = Merge can be done without conflicts
+preview-rebase-clean = Rebase can be done without conflicts
+# @arg count: i64
+preview-merge-conflicts = { $count ->
+    [one] Merge will produce conflicts in one file
+   *[other] Merge will produce conflicts in { $count } files
+}
+# @arg count: i64
+preview-rebase-conflicts = { $count ->
+    [one] Rebase will produce conflicts in one file
+   *[other] Rebase will produce conflicts in { $count } files
+}
+preview-rebase-steps = The commits were looked at as one. Replayed one by one they can still meet others.
+# @arg name: []u8
+preview-merge-done = '{ $name }' has nothing new: there is nothing to merge
+# @arg name: []u8
+preview-rebase-done = It is on '{ $name }' already: there is nothing to rebase
+preview-forward = No conflicts: the branch only moves forward
+preview-not-forward = Both sides have new commits, so it can't be fast-forwarded
+preview-unrelated = The two have no commit in common, and Git won't merge them
+preview-unknown = This Git can't look ahead: that takes version 2.38
+preview-failed = Git couldn't look ahead
+# @arg name: []u8
+commit-reset-branch = Reset { $name } to here
+commit-reset-detached = Reset to this commit
+commit-cherry-pick = Cherry-pick
+commit-revert = Revert
+reset-title = Reset to revision
+# @arg name: []u8
+reset-body = Move the '{ $name }' branch HEAD to the selected revision
+reset-body-detached = Move HEAD to the selected revision
+reset-to = Move to:
+reset-mode = Reset type:
+reset-soft = Soft: keep all changes, stage differences
+reset-mixed = Mixed: keep all changes, unstage differences
+reset-hard = Hard: discard all local changes
+# What becomes of the changes there are now.
+# @arg staged: i64
+# @arg unstaged: i64
+reset-soft-note = Staged now: { $staged }. Not staged: { $unstaged }. Both stay as they are, and what the commits left behind did is staged with them.
+# @arg staged: i64
+# @arg unstaged: i64
+reset-mixed-note = Staged now: { $staged }. Not staged: { $unstaged }. All of them stay in the files, and nothing is staged any more.
+# @arg staged: i64
+# @arg unstaged: i64
+reset-hard-note = Staged now: { $staged }. Not staged: { $unstaged }. All of them are lost, and can't be brought back. Files Git doesn't have stay.
+reset-hard-none = There are no changes to lose. Files Git doesn't have stay.
+# The heading of a list of commits.
+reset-left = Commits this leaves behind:
+reset-left-none = It leaves no commit behind.
+reset-busy = Resetting
 
 ## Tags.
 tag-title = Create tag
@@ -587,6 +698,21 @@ files-stash = { $count ->
 }
 files-copy-full = Copy Full Path
 files-copy-name = Copy File Name
+# @arg count: i64
+files-choose-mine = { $count ->
+    [one] Choose Mine
+   *[other] Choose Mine for { $count } Files
+}
+# @arg count: i64
+files-choose-theirs = { $count ->
+    [one] Choose Theirs
+   *[other] Choose Theirs for { $count } Files
+}
+# @arg count: i64
+files-mark-resolved = { $count ->
+    [one] Mark as Resolved
+   *[other] Mark { $count } as Resolved
+}
 files-open-folder = Open Containing Folder
 files-open-terminal = Open in Terminal
 
@@ -711,6 +837,61 @@ module-more = { $count ->
     [one] and one more
    *[other] and { $count } more
 }
+
+## A file in conflict.
+conflict-mine = mine
+conflict-theirs = theirs
+conflict-stashed = the stash
+# The side a revert brings back: the commit's parent.
+# @arg commit: []u8
+conflict-before = before { $commit }
+conflict-added = added
+conflict-deleted = deleted
+conflict-modified = modified
+# @arg number: i64
+# @arg count: i64
+conflict-number = Conflict { $number } of { $count }
+# The same, once a side is taken.
+# @arg number: i64
+# @arg count: i64
+# @arg name: []u8
+conflict-taken = Conflict { $number } of { $count }: { $name }
+# @arg name: []u8
+conflict-take = Take { $name }
+conflict-both = Take both
+conflict-both-taken = both
+conflict-undo = Undo
+conflict-tangled = It can't be told where one side ends here. Take one side's whole file, or edit it.
+# @arg name: []u8
+conflict-choose = Choose { $name }
+conflict-merge-both = Merge both
+conflict-mark = Mark as resolved
+conflict-previous = Previous conflict
+conflict-next = Next conflict
+conflict-editor = Merge in editor
+# @arg count: i64
+conflict-open = { $count ->
+    [one] One conflict is open
+   *[other] { $count } conflicts are open
+}
+conflict-decided = Every conflict has its lines
+conflict-no-markers = There are no conflicts left in the file
+conflict-whole = The whole file, without what the other side changed elsewhere
+# @arg first: []u8
+conflict-union = Both sides' lines in every conflict, { $first } first
+conflict-removes = The file is deleted
+conflict-pick-side = Pick a side
+conflict-pick-any = Pick a side, or both
+conflict-busy = Resolving
+conflict-over = The conflict is over
+conflict-changed-title = Nothing was written
+conflict-changed = The file has changed since it was shown. It is read again: look at it once more.
+conflict-large = This file is too long to show
+# @arg mine: []u8
+# @arg theirs: []u8
+conflict-module = The submodule is at { $mine } or at { $theirs }
+conflict-link = A link, to one place or the other
+
 # Which diff of a file a tab shows, in its tooltip.
 diff-of-unstaged = not staged
 diff-of-staged = staged

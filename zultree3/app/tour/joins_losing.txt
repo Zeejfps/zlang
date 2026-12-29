@@ -1,0 +1,23 @@
+frames 6
+key digit_4 alt
+frames 5
+click "stash changes"
+frames 3
+type "all of it"
+frames 2
+click "stash/go"
+frames 6
+expect "losing/cancel" focused
+text "losing/losses/#1/loss" k.txt
+shot {shot}-stash.png
+key enter
+frames 3
+key escape
+frames 3
+click "repo.pull"
+frames 6
+expect "losing/cancel" focused
+text "losing/losses/#1/loss" theirs.txt
+shot {shot}-pull.png
+click "losing/go"
+frames 8

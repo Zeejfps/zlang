@@ -44,11 +44,12 @@ namespace zultree3 {
         refs: RefTree, refs_of: u64 = 0, cursor: u64 = 0, reveal: bool = false, refs_y: i32 = 0,
     }
 
-    // `told`: the stash the user was last told of that git had put aside.
-    struct Views { told: ?git::Oid = null, heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), diff: DiffPane, history_of: u64 = 0, branches_of: u64 = 0, changes_of: u64 = 0, changes_rect: ui::Rect = ui::Rect{ .. } }
+    // `told`: the stash the user was last told of that git had put aside, and `told_left` the one that was
+    // last offered to be made of what is aside still. `picks`: what was chosen in conflicts (conflict.ctx).
+    struct Views { told: ?git::Oid = null, told_left: ?git::Oid = null, picks: KeptPicks, heap: *mut heap::Heap, all: list::List(*mut View, heap::Heap), panes: list::List(*mut Pane, heap::Heap), diff: DiffPane, history_of: u64 = 0, branches_of: u64 = 0, changes_of: u64 = 0, changes_rect: ui::Rect = ui::Rect{ .. } }
 
     fn make_views { heap: *mut heap::Heap } -> Views {
-        return Views{ heap, all = list::new(*mut View){ realloc = heap::alloc, heap }, panes = list::new(*mut Pane){ realloc = heap::alloc, heap }, diff = make_diff_pane{ heap, tab = TAB_DIFF }, .. }
+        return Views{ heap, picks = make_kept_picks{ heap }, all = list::new(*mut View){ realloc = heap::alloc, heap }, panes = list::new(*mut Pane){ realloc = heap::alloc, heap }, diff = make_diff_pane{ heap, tab = TAB_DIFF }, .. }
     }
 
     const NO_REMOTE_ONLY: []u8 = "hide remote-only"

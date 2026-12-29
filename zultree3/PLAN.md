@@ -148,7 +148,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 7. Branches, History, Commit and Diff tabs, and opened tabs.
 - [x] 8. The Changes tab: staging, discarding, committing, amending.
 - [x] 9. Clone, fetch, pull, push; branch, remote, tag and stash dialogs.
-- [ ] 10. Merge, rebase, cherry-pick, revert, reset and conflicts.
+- [x] 10. Merge, rebase, cherry-pick, revert, reset and conflicts.
 - [ ] 11. Worktrees, submodules, identity profiles and repo icons.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to

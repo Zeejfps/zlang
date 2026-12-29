@@ -1,0 +1,18 @@
+frames 5
+click "commits/#1/Commit"
+key menu
+frames 3
+click "commit menu/reset"
+frames 4
+click "reset/reset type"
+frames 2
+key down
+key enter
+frames 2
+click "reset/go"
+frames 5
+expect "reset/go" enabled
+text "reset/status" "Another Git is at work here, or one stopped and left its lock behind."
+shot {shot}.png
+key escape
+frames 2

@@ -1,0 +1,589 @@
+// A file in conflict, in the Diff tab and in a tab of its own: whose the two sides are, each conflict with
+// its lines of both and what can be taken of them, and the button that writes what was chosen and marks the
+// file as resolved.
+//
+//   show_conflict     draws it, and says when the file is to be opened in a tab of its own
+//
+// A side is taken for the whole file by its card, or in one conflict by that one's title. Nothing is
+// written before the button is pressed; then the file is read once more, and if it isn't what is shown any
+// more nothing is written either.
+//
+// What can't be put together of both, as pictures, links, submodules and a file that a side has deleted,
+// has only the cards.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    const SEAT_CONFLICT: u64 = 9
+    const SEAT_COMMITS: u64 = 10        // and 11
+    const SEAT_CHECK: u64 = 12
+
+    // What kind of file it is, for how it is shown.
+    enum ConflictKind: u8 { wait, over, failed, lines, deleted, large, binary, lfs, picture, link, module }
+
+    enum ConflictAct: u32 { ours, theirs, both, undo }
+
+    // `of`: which file. `made`: the answer and the choices its lines were made from. `whole`: the cards
+    // that are ticked, ours and theirs. `current`: the conflict one is at. `checking`: the button was
+    // pressed, and the file is being read again: which reading that is, and `way` what is to be done then.
+    // `ticket`: it is being written.
+    struct ConflictPane {
+        of: u64 = 0, made: ConflictMade = ConflictMade{ .. }, text: ConflictText,
+        whole: [2]bool = [false, false], current: usize = 0, checking: usize = 0, turn: usize = 0, ticket: u64 = 0, way: ConflictWay = ConflictWay::none,
+        pictures_of: [2]u64 = [0, 0],
+    }
+
+    struct ConflictMade { version: u64 = 0, picks: u64 = 0 }
+
+    fn make_conflict_pane { heap: *mut heap::Heap } -> ConflictPane { return ConflictPane{ text = make_conflict_text{ heap }, .. } }
+
+    // A side as its card says it. `oid`: a commit of it, null where there is none to show.
+    struct ConflictSide { name: []u8 = "", oid: ?git::Oid = null, change: diffview::FileStatus = diffview::FileStatus::modified }
+
+    // ---- what it is
+
+    fn find_conflict { app: App, repo: u64, path: []u8 } -> ?git::Conflict {
+        let status = see_data(git::Status){ seen = work::get_status{ work = app.work, repo } } ifnull { return null }
+        for c in list::items{ list = status.conflicts } { if git::view{ text = status.text, span = c.path } == path { return c } }
+        return null
+    }
+
+    fn has_mode { conflict: git::Conflict, mode: u32 } -> bool {
+        for side in [conflict.ours, conflict.theirs] { if let v = side { if v.mode == mode { return true } } }
+        return false
+    }
+
+    fn find_conflict_kind { app: App, repo: u64, path: []u8, conflict: ?git::Conflict, seen: work::Seen(work::Answer) } -> ConflictKind {
+        let c = conflict ifnull { return if work::get_status{ work = app.work, repo } is never { ConflictKind::wait } else { ConflictKind::over } }
+        if has_mode{ conflict = c, mode = git::MODE_SUBMODULE } { return ConflictKind::module }
+        if has_mode{ conflict = c, mode = git::MODE_LINK } { return ConflictKind::link }
+        if c.ours == null or c.theirs == null { return ConflictKind::deleted }
+        let answer = see_data(work::Answer){ seen } ifnull { return if seen is failed { ConflictKind::failed } else { ConflictKind::wait } }
+        let conflict{ versions } = answer.* else { return ConflictKind::over }
+        let mut kind = ConflictKind::lines
+        for found in [versions.versions.ours, versions.versions.theirs] {
+            match found {
+                bytes{ span } => {
+                    let bytes = git::view{ text = versions.text, span }
+                    if git::read_lfs_pointer{ bytes } != null { kind = ConflictKind::lfs } else if git::is_binary{ bytes } and kind == ConflictKind::lines { kind = ConflictKind::binary }
+                }
+                too_large => { if kind == ConflictKind::lines { kind = if is_picture_path{ path } { ConflictKind::binary } else { ConflictKind::large } } }
+                missing | link => {}
+            }
+        }
+        if (kind == ConflictKind::binary or kind == ConflictKind::lfs) and is_picture_path{ path } { return ConflictKind::picture }
+        if kind != ConflictKind::lines { return kind }
+        return match versions.disk { bytes{ span } => if span.len > DIFF_MOST { ConflictKind::large } else { ConflictKind::lines }, too_large => ConflictKind::large, missing | link => ConflictKind::lines }
+    }
+
+    fn get_disk_text { versions: work::Conflicted } -> []u8 from versions { return if versions.disk is bytes{ span } { git::view{ text = versions.text, span } } else { "" } }
+
+    fn get_version_text { versions: work::Conflicted, found: git::Found } -> []u8 from versions { return if found is bytes{ span } { git::view{ text = versions.text, span } } else { "" } }
+
+    fn write_short { mut ui: ui::Ui, oid: git::Oid } -> []u8 from ui {
+        let mut hex: [git::HEX_MOST]u8
+        ui::write_fmt{ &ui, text = @fmt("{}", git::format_oid{ oid, into = hex[..] }[..7]) }
+        return ui::take_text{ &ui }
+    }
+
+    // Ours is where HEAD is, in a rebase what the commits go onto; theirs is what comes in. `marks`: what git
+    // wrote after the markers, for one that no operation tells of.
+    fn name_sides { mut ui: ui::Ui, app: App, repo: u64, conflict: ?git::Conflict, marks: [2][]u8 } -> [2]ConflictSide from ui and app and marks {
+        let lang = ui.lang
+        let mut out = [ConflictSide{ name = tr::conflict_mine{ lang }, .. }, ConflictSide{ name = tr::conflict_theirs{ lang }, .. }]
+        if let c = conflict {
+            for v at i in [c.ours, c.theirs] { out[i].change = if v == null { diffview::FileStatus::deleted } else if c.base == null { diffview::FileStatus::added } else { diffview::FileStatus::modified } }
+        }
+        if let facts = get_facts{ app, repo } {
+            out[0].oid = facts.commit
+            if facts.branch.len > 0 { out[0].name = facts.branch } else if let oid = facts.commit { out[0].name = write_short{ &ui, oid } }
+        }
+        let ongoing = see_data(work::Ongoing){ seen = work::get_operation{ work = app.work, repo } } ifnull { return out }
+        let text = ongoing.operation.text
+        let mut from: ?git::About = null
+        match ongoing.operation.doing {
+            merge{ commit } => { from = commit }
+            cherry_pick{ commit } => { from = commit }
+            rebase{ branch, onto, stopped } => {
+                if let o = onto { out[0].name = if let n = o.name { git::view{ text, span = n } } else { write_short{ &ui, oid = o.oid } } }
+                from = stopped
+                if let b = branch {
+                    out[1].name = git::view{ text, span = b }
+                    if let s = stopped { out[1].oid = s.oid }
+                    return out
+                }
+            }
+            revert{ commit } => {
+                if let c = commit {
+                    ui::write_fmt{ &ui, text = tr::conflict_before{ lang, commit = write_short{ &ui, oid = c.oid }, _ } }
+                    out[1].name = ui::take_text{ &ui }
+                    out[1].oid = c.oid
+                }
+                return out
+            }
+            // A stash's, or a squash's, which git's markers name.
+            nothing | bisect => { if marks[1] == "Stashed changes" { out[1].name = tr::conflict_stashed{ lang } } else if marks[1].len > 0 { out[1].name = marks[1] } }
+            am => { if marks[1].len > 0 { out[1].name = marks[1] } }
+        }
+        if let c = from {
+            out[1].oid = c.oid
+            out[1].name = if let n = c.name { git::view{ text, span = n } } else { write_short{ &ui, oid = c.oid } }
+        }
+        return out
+    }
+
+    // ---- the view
+
+    fn show_conflict { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, file: PickedFile, own: bool } -> bool {
+        let lang = ui.lang
+        let c = &pane.conflict
+        let path = file.path
+        let of = hash_file{ repo, file }
+        if c.of != of {
+            c.of = of
+            c.made = ConflictMade{ .. }
+            c.whole = [false, false]
+            c.current = 0
+            c.checking = 0
+            c.ticket = 0
+            c.pictures_of = [0, 0]
+            drop_doc{ heap = app.heap, pane }
+            pane.of = 0
+            for k in 0..2 { work::leave{ work = &app.work, seat = pane.hold.seat + k } }
+        }
+        let conflict = find_conflict{ app, repo, path }
+        // A submodule's versions are commits, which are no files to read.
+        let module = if let x = conflict { has_mode{ conflict = x, mode = git::MODE_SUBMODULE } } else { false }
+        let seen = if module or conflict == null { work::Seen(work::Answer)::never } else { work::ask{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_CONFLICT }, repo, ask = work::Ask::conflict{ path, most = FILE_MOST } } }
+        let kind = find_conflict_kind{ app, repo, path, conflict, seen }
+        let mut versions: ?work::Conflicted = null
+        if let answer = see_data(work::Answer){ seen } { if answer.* is conflict{ versions = found } { versions = found } }
+        let mut marks: [2][]u8 = ["", ""]
+        if kind == ConflictKind::lines { if let v = versions {
+            follow_conflict{ &app, pane, path, file = of, versions = v, version = get_version{ seen } } iferr err{ error } { note_trouble{ &app, error } }
+            marks = get_marker_names{ of = c.text, text = get_disk_text{ versions = v } }
+        } }
+        if c.checking > 0 { if let v = versions { finish_check{ &app, pane, repo, path, versions = v } } else if kind == ConflictKind::over or kind == ConflictKind::failed { c.checking = 0 } }
+
+        let id = ui::make_id{ ui, name = "conflict pane" }
+        let rect = ui::get_rect{ ui, id }
+        let width = if let r = rect { @as(f32, r.w) / ui::get_scale{ ui } } else { 600.0 }
+        // In a low view the cards leave their commits to the tooltip.
+        let low = if let r = rect { @as(f32, r.h) / ui::get_scale{ ui } < 400.0 } else { false }
+        let panel = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        let named = ui::push_id{ &ui, name = "conflict" }
+        let count = if kind == ConflictKind::lines { c.text.picks.len } else { 0 }
+        let open = show_conflict_head{ &ui, &app, pane, repo, path, count, there = kind == ConflictKind::lines or kind == ConflictKind::deleted or kind == ConflictKind::large, own }
+        match kind {
+            wait => { show_wait{ &ui, slow = is_slow{ &ui, name = "conflict wait", waiting = true } } }
+            over => { show_note{ &ui, icon = ui::lucide::circle_check, title = tr::conflict_over{ lang }, hint = "" } }
+            failed => { show_note{ &ui, icon = ui::lucide::circle_alert, title = tr::diff_failed{ lang }, hint = if seen is failed{ why } { git::get_first_line{ text = list::items{ list = why.words } } } else { "" } } }
+            lines | deleted | large | binary | lfs | picture | link | module => {
+                let sides = name_sides{ &ui, app, repo, conflict, marks }
+                show_side_cards{ &ui, &app, pane, repo, sides, joins = kind == ConflictKind::lines or kind == ConflictKind::large, width, low }
+                show_conflict_bar{ &ui, &app, pane, repo, path, kind, sides, width }
+                show_conflict_body{ &ui, &app, pane, repo, path, kind, conflict, versions, sides, width }
+            }
+        }
+        ui::end{ &ui, scope = named }
+        ui::end{ &ui, scope = panel }
+        return open
+    }
+
+    // The parts and the lines made again, when the file or a choice is another.
+    fn follow_conflict { mut app: App, pane: *mut DiffPane, path: []u8, file: u64, versions: work::Conflicted, version: u64 } -> ! {
+        let c = &pane.conflict
+        let made = ConflictMade{ version, picks = app.views.picks.version }
+        if c.made == made and pane.doc != null { return }
+        c.made = made
+        let text = get_disk_text{ versions }
+        let v = versions.versions
+        try read_conflict_text{ of = &c.text, text, sides = git::SideTexts{ base = get_version_text{ versions, found = v.base }, ours = get_version_text{ versions, found = v.ours }, theirs = get_version_text{ versions, found = v.theirs } }, kept = app.views.picks, file }
+        if c.current >= c.text.picks.len { c.current = 0 }
+        let doc = pane.doc ifnull { try std::alloc::new(diffview::DiffDoc, heap::Heap){ realloc = heap::alloc, heap = app.heap, value = diffview::make_diff_doc{ heap = app.heap, path, old_path = "" } } }
+        let first = pane.doc == null
+        pane.doc = doc
+        try fill_conflict_doc{ doc, of = c.text, text }
+        if first and count_open{ of = c.text } > 0 {
+            c.current = find_open{ of = c.text, from = c.text.picks.len - 1 } ifnull 0
+            diffview::show_hunk{ doc, hunk = @as(u32, c.current) }
+        }
+    }
+
+    // The path, and what is done to the view and the file.
+    fn show_conflict_head { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, count: usize, there: bool, own: bool } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let c = &pane.conflict
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = t.control_height + 2.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center,
+            border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, ..
+        } }
+        add_file_path{ &ui, path }
+        let mut step: usize = 0
+        if add_flat_button{ &ui, name = "previous conflict", icon = ui::lucide::arrow_up, tip = tr::conflict_previous{ lang }, enabled = count > 1 } { step = count - 1 }
+        if add_flat_button{ &ui, name = "next conflict", icon = ui::lucide::arrow_down, tip = tr::conflict_next{ lang }, enabled = count > 1 } { step = 1 }
+        if step > 0 {
+            c.current = (c.current + step) % count
+            if let doc = pane.doc { diffview::show_hunk{ doc, hunk = @as(u32, c.current) } }
+            ui::set_animating{ &ui }
+        }
+        if add_flat_button{ &ui, name = "merge in editor", icon = ui::lucide::square_pen, tip = tr::conflict_editor{ lang }, enabled = there } { wish_for_file{ &app, repo, path } }
+        let words = get_words{ &ui, command = Command::diff_whole }
+        let tip = write_tip{ &ui, words, keys = get_keys{ app, command = Command::diff_whole } }
+        if add_flat_toggle{ &ui, name = "whole", icon = ui::lucide::file_text, tip, on = app.store.settings.diff.whole_file } { toggle_diff{ &app, command = Command::diff_whole } }
+        let mut open = false
+        if not own { open = add_flat_button{ &ui, name = "open in tab", icon = ui::lucide::external_link, tip = tr::diff_open_tab{ lang }, enabled = true } }
+        ui::end{ &ui, scope = head }
+        return open
+    }
+
+    // ---- the sides
+
+    fn get_side_color { theme: ui::Theme, side: usize } -> ui::Color { return diffview::get_side_ink{ theme, kind = if side == 0 { diffview::LineKind::removed } else { diffview::LineKind::added } } }
+
+    // Beside each other, or in a narrow view one under the other. `joins`: both can be ticked.
+    fn show_side_cards { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, sides: [2]ConflictSide, joins: bool, width: f32, low: bool } {
+        let t = ui.theme
+        let c = &pane.conflict
+        let busy = c.checking > 0 or c.ticket != 0
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = if width >= 480.0 { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, padding = ui::inset{ by = 8.0 }, gap = 8.0, .. } }
+        for side at i in sides {
+            if not show_side_card{ &ui, &app, pane, repo, side, at = i, enabled = not busy, low, wide = if width >= 480.0 { ui::fix{ size = (width - 24.0) / 2.0 } } else { ui::GROW } } { continue }
+            c.whole[i] = not c.whole[i]
+            if not joins and c.whole[i] { c.whole[1 - i] = false }
+            note_change{ &app }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // Whether it was clicked, or ticked with a key.
+    fn show_side_card { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, side: ConflictSide, at: usize, enabled: bool, low: bool, wide: ui::Size } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let small = get_small{ theme = t }
+        let on = pane.conflict.whole[at]
+        let name: []u8 = if at == 0 { "mine" } else { "theirs" }
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let fill = if it.held and enabled { ui::get_control_pressed{ theme = t } } else if it.hovered and enabled { ui::get_control_hovered{ theme = t } } else { t.control }
+        let card = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = wide, padding = ui::Insets{ left = 12.0, right = 10.0, top = 6.0, bottom = 6.0 }, gap = 3.0, fill, border = ui::color_sides{ color = if on { t.accent } else { t.border } }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius }, clip = true, .. } }
+        {
+            // The colour its lines have below.
+            let edge = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ .. }, width = ui::fix{ size = 4.0 }, height = ui::take{ part = 1.0 }, fill = get_side_color{ theme = t, side = at }, .. } }
+            ui::end{ &ui, scope = edge }
+        }
+        let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon = if on { ui::lucide::square_check } else { ui::lucide::square }, size = t.font_size + 2.0, color = if on { t.accent } else { t.text_muted } }
+        ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size, color = t.text_muted }
+        ui::add_text{ &ui, text = side.name, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        let word = if at == 0 { tr::conflict_mine{ lang } } else { tr::conflict_theirs{ lang } }
+        if side.name != word { ui::add_text{ &ui, text = word, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ .. } } }
+        ui::add_spacer{ &ui }
+        let look = diffview::get_status_look{ theme = t, file = diffview::ChangeFile{ path = "", from = "", status = side.change, .. } }
+        ui::add_icon{ &ui, icon = look.icon, size = small, color = look.color }
+        ui::add_text{ &ui, text = match side.change { added => tr::conflict_added{ lang }, deleted => tr::conflict_deleted{ lang }, else => tr::conflict_modified{ lang } }, style = ui::TextStyle{ size = small, color = look.color, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = head }
+        let mut subject: []u8 = ""
+        let mut then: ?i64 = null
+        if let oid = side.oid {
+            let seen = work::ask{ work = &app.work, seat = make_seat{ tab = pane.tab, which = SEAT_COMMITS + @as(u64, at) }, repo, ask = work::Ask::commit{ oid } }
+            if let answer = see_data(work::Answer){ seen } { if answer.* is commit{ details } {
+                subject = git::get_first_line{ text = git::view{ text = details.text, span = details.message } }
+                then = details.author.at.seconds
+            } }
+        }
+        if not low { show_side_commit{ &ui, app, oid = side.oid, subject, then } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = card }
+        if low { if let oid = side.oid {
+            let hash = write_short{ &ui, oid }
+            ui::write_fmt{ &ui, text = @fmt("{}\n{}  {}", side.name, hash, subject) }
+            let tip = ui::take_text{ &ui }
+            ui::add_tooltip{ &ui, anchor = id, text = tip }
+        } }
+        ui::describe_text{ &ui, id, role = ui::Role::checkbox, label = name, value = 0.0, flags = (if on { ui::NODE_CHECKED } else { 0 }) | (if enabled { 0 } else { ui::NODE_DISABLED }), text = side.name }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    fn show_side_commit { mut ui: ui::Ui, app: App, oid: ?git::Oid, subject: []u8, then: ?i64 } {
+        let t = ui.theme
+        let small = get_small{ theme = t }
+        let foot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, height = ui::fix{ size = t.font_size * 1.4 }, align_y = ui::Align::center, .. } }
+        if let own = oid {
+            let hash = write_short{ &ui, oid = own }
+            ui::add_text{ &ui, text = hash, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }, size = small, color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::add_text{ &ui, text = subject, style = ui::TextStyle{ size = small, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if let at = then {
+                let ago = write_ago{ &ui, now = app.now, then = at }
+                ui::add_text{ &ui, text = ago, style = ui::TextStyle{ size = small, color = t.text_muted, .. }, box = ui::Box{ .. } }
+            }
+        }
+        ui::end{ &ui, scope = foot }
+    }
+
+    // ---- what they have
+
+    fn show_conflict_body { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, kind: ConflictKind, conflict: ?git::Conflict, versions: ?work::Conflicted, sides: [2]ConflictSide, width: f32 } {
+        let lang = ui.lang
+        match kind {
+            lines => { show_conflicts{ &ui, &app, pane, repo, path, sides, width } }
+            deleted => { show_survivor{ &ui, &app, pane, repo, path, conflict } }
+            large => { show_note{ &ui, icon = ui::lucide::file_text, title = tr::conflict_large{ lang }, hint = "" } }
+            binary => { show_note{ &ui, icon = ui::lucide::binary, title = tr::diff_binary{ lang }, hint = "" } }
+            lfs => { show_note{ &ui, icon = ui::lucide::hard_drive_download, title = tr::diff_lfs_title{ lang }, hint = "" } }
+            link => {
+                let col = begin_quiet{ &ui, icon = ui::lucide::link, title = tr::conflict_link{ lang } }
+                if let v = versions { for found in [v.versions.ours, v.versions.theirs] { add_quiet_line{ &ui, text = get_version_text{ versions = v, found } } } }
+                ui::end{ &ui, scope = col }
+            }
+            picture => { show_conflict_pictures{ &ui, &app, pane, repo, path, sides } }
+            module => { show_conflict_module{ &ui, &app, pane, repo, path, conflict } }
+            wait | over | failed => {}
+        }
+    }
+
+    fn show_conflicts { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, sides: [2]ConflictSide, width: f32 } {
+        let lang = ui.lang
+        let c = &pane.conflict
+        let doc = pane.doc ifnull { return }
+        let count = c.text.picks.len
+        let busy = c.checking > 0 or c.ticket != 0 or c.whole[0] or c.whole[1]
+        let s = app.store.settings.diff
+        let mut items: [5]diffview::DiffMenuItem
+        let full = [write_take{ &ui, name = sides[0].name }, write_take{ &ui, name = sides[1].name }, tr::conflict_both{ lang }]
+        // The names alone where there is little room.
+        let labels = if width >= 480.0 { full } else { [sides[0].name, sides[1].name, tr::conflict_both_taken{ lang }] }
+        let most = share_labels{ &ui, labels, room = width - 206.0 }
+        let take = [
+            diffview::DiffAction{ id = @as(u32, ConflictAct::ours), label = labels[0], tip = full[0], most = most[0], .. },
+            diffview::DiffAction{ id = @as(u32, ConflictAct::theirs), label = labels[1], tip = full[1], most = most[1], .. },
+            diffview::DiffAction{ id = @as(u32, ConflictAct::both), label = labels[2], tip = full[2], most = most[2], .. },
+        ]
+        let undo = [diffview::DiffAction{ id = @as(u32, ConflictAct::undo), label = tr::conflict_undo{ lang }, icon = ui::lucide::undo_2, .. }]
+        // Their words one after another, and where each ends.
+        let mut words = git::make_text{ heap = app.heap }
+        defer list::free{ list = &words }
+        let mut ends = list::new(usize){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &ends }
+        let mut titles = list::new(diffview::HunkTitle){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &titles }
+        let mut i: usize = 0
+        for part in list::items{ list = c.text.parts } {
+            if part is text { continue }
+            let pick = list::items{ list = c.text.picks }[i]
+            let number = @as(i64, i) + 1
+            let taken = match pick { ours => sides[0].name, theirs => sides[1].name, else => tr::conflict_both_taken{ lang } }
+            let state = if part is tangled { diffview::HunkState::stuck } else if pick == git::Pick::open { diffview::HunkState::open } else { diffview::HunkState::done }
+            match state {
+                stuck => { git::push_fmt{ into = &words, text = @fmt("{}", tr::conflict_tangled{ lang }) } iferr { return } }
+                open => { git::push_fmt{ into = &words, text = tr::conflict_number{ lang, number, count = @as(i64, count), _ } } iferr { return } }
+                done => { git::push_fmt{ into = &words, text = tr::conflict_taken{ lang, number, count = @as(i64, count), name = taken, _ } } iferr { return } }
+            }
+            list::push{ list = &ends, item = words.len } iferr { return }
+            list::push{ list = &titles, item = diffview::HunkTitle{ text = "", state, current = i == c.current } } iferr { return }
+            i = i + 1
+        }
+        let all: []u8 = list::items{ list = words }
+        let mut from: usize = 0
+        for &title at k in list::items{ list = titles } {
+            let end = list::items{ list = ends }[k]
+            title.text = all[from..end]
+            from = end
+        }
+        let opts = diffview::DiffOpts{ shape = diffview::DiffShape{ split = s.split, wrap = s.wrap, whole = s.whole_file, titled = true }, can_open = true, menu = make_diff_menu{ &ui, app, into = items[..] }, titles = list::items{ list = titles }, open_actions = if busy { [] } else { take[..] }, done_actions = if busy { [] } else { undo[..] }, .. }
+        let ask = diffview::show_diff{ &ui, id = "diff", doc, opts }
+        if ask is menu{ id } { take_diff_menu{ &ui, &app, doc, id } }
+        if ask is action{ id, pick } { if pick is hunk{ hunk } { take_in_conflict{ &app, pane, repo, at = @as(usize, hunk), act = @as(ConflictAct, id) } } }
+    }
+
+    // How wide each label of a conflict's title may be, in logical units, of `room` for the three: the longer
+    // of the two names is cut first.
+    fn share_labels { mut ui: ui::Ui, labels: [3][]u8, room: f32 } -> [3]f32 {
+        let mut out = [0.0; 3]
+        for &w at i in out { w = @as(f32, ui::measure_text{ &ui, font = ui.theme.font, size = ui::to_font_size{ ui, size = ui.theme.font_size * 0.85 }, text = labels[i] }) / ui::get_scale{ ui } + 1.0 }
+        let left = @max(room - out[2], 48.0)
+        if out[0] + out[1] <= left { return out }
+        let half = left / 2.0
+        if out[0] <= half { out[1] = left - out[0] } else if out[1] <= half { out[0] = left - out[1] } else {
+            out[0] = half
+            out[1] = half
+        }
+        return out
+    }
+
+    fn write_take { mut ui: ui::Ui, name: []u8 } -> []u8 from ui {
+        ui::write_fmt{ &ui, text = tr::conflict_take{ lang = ui.lang, name, _ } }
+        return ui::take_text{ &ui }
+    }
+
+    // A side taken, and on to the next conflict that is open; or that taken back.
+    fn take_in_conflict { mut app: App, pane: *mut DiffPane, repo: u64, at: usize, act: ConflictAct } {
+        let c = &pane.conflict
+        if at >= c.text.keys.len { return }
+        let pick = match act { ours => git::Pick::ours, theirs => git::Pick::theirs, both => git::Pick::ours_then_theirs, undo => git::Pick::open }
+        keep_pick{ kept = &app.views.picks, pick = KeptPick{ repo, file = c.of, clash = list::items{ list = c.text.keys }[at], pick } } iferr err{ error } { note_trouble{ &app, error } }
+        c.current = at
+        list::items{ list = c.text.picks }[at] = pick
+        if act != ConflictAct::undo { if let next = find_open{ of = c.text, from = at } { c.current = next } }
+        if let doc = pane.doc { if c.current != at { diffview::show_hunk{ doc, hunk = @as(u32, c.current) } } }
+        note_change{ &app }
+    }
+
+    // A file that one side has deleted: what the other did to it.
+    fn show_survivor { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, conflict: ?git::Conflict } {
+        let lang = ui.lang
+        let c = conflict ifnull { return }
+        let alone = PickedFile{ source = git::Source::conflicted{ stage = git::Stage::base }, path, from = null }
+        // Both have deleted it, or one gave it another name.
+        if c.base == null or (c.ours == null and c.theirs == null) {
+            show_note{ &ui, icon = ui::lucide::file_x, title = tr::diff_nothing{ lang }, hint = "" }
+            return
+        }
+        let seen = work::ask{ work = &app.work, seat = pane.hold.seat, repo, ask = work::Ask::diff{ source = alone.source, path, from = null, options = get_diff_options{ settings = app.store.settings, insist = false } } }
+        let answer = see_data(work::Answer){ seen } ifnull {
+            show_wait{ &ui, slow = is_slow{ &ui, name = "survivor wait", waiting = true } }
+            return
+        }
+        let diff{ diff } = answer.* else { return }
+        let kind = find_diff_kind{ diff, path }
+        let of = hash_file{ repo, file = alone }
+        if kind != DiffKind::lines {
+            show_other{ &ui, &app, pane, repo, shown = alone, diff, kind, of }
+            return
+        }
+        follow_doc{ &ui, &app, pane, repo, shown = alone, of, diff, version = get_version{ seen } }
+        show_lines{ &ui, &app, pane, repo, shown = alone, diff, old = true }
+    }
+
+    // Each side's picture, as git has it, or as Git LFS does.
+    fn show_conflict_pictures { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, sides: [2]ConflictSide } {
+        let c = &pane.conflict
+        for stage at i in [git::Stage::ours, git::Stage::theirs] {
+            let seen = work::ask{ work = &app.work, seat = make_seat{ tab = pane.tab, which = if i == 0 { SEAT_SIDES } else { SEAT_MODULE } }, repo, ask = work::Ask::sides{ source = git::Source::conflicted{ stage }, path, from = null, most = FILE_MOST } }
+            let version = get_version{ seen }
+            if version == 0 or version == c.pictures_of[i] { continue }
+            c.pictures_of[i] = version
+            pane.pictures_of = 0
+            let answer = see_data(work::Answer){ seen } ifnull { continue }
+            if answer.* is sides{ sides = both } { read_shown_picture{ &ui, heap = app.heap, text = both.text, side = both.old, into = if i == 0 { &pane.old } else { &pane.new } } }
+        }
+        if c.pictures_of[0] == 0 or c.pictures_of[1] == 0 {
+            show_wait{ &ui, slow = is_slow{ &ui, name = "picture wait", waiting = true } }
+            return
+        }
+        lay_pictures{ &ui, &app, pane, titles = [sides[0].name, sides[1].name] }
+    }
+
+    fn show_conflict_module { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, conflict: ?git::Conflict } {
+        let c = conflict ifnull { return }
+        let pointer = git::Pointer{ old = if let v = c.ours { v.oid } else { null }, new = if let v = c.theirs { v.oid } else { null }, dirty = false }
+        show_pointer{ &ui, &app, pane, repo, path, pointer, sides = true }
+    }
+
+    // ---- writing it
+
+    enum ConflictWay: u8 { none, ours, theirs, both, joined, as_is }
+
+    // What the button does now.
+    fn find_way { c: *mut ConflictPane, kind: ConflictKind } -> ConflictWay {
+        if c.whole[0] and c.whole[1] { return ConflictWay::both }
+        if c.whole[0] { return ConflictWay::ours }
+        if c.whole[1] { return ConflictWay::theirs }
+        if kind != ConflictKind::lines { return ConflictWay::none }
+        if c.text.picks.len == 0 { return ConflictWay::as_is }
+        return if count_open{ of = c.text } == 0 { ConflictWay::joined } else { ConflictWay::none }
+    }
+
+    // What the button will do, and the button, which keeps its size: under the cards, where no notice
+    // covers it.
+    fn show_conflict_bar { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, kind: ConflictKind, sides: [2]ConflictSide, width: f32 } {
+        let t = ui.theme
+        let lang = ui.lang
+        let c = &pane.conflict
+        let way = find_way{ c, kind }
+        let busy = c.checking > 0 or c.ticket != 0
+        let mut note: []u8 = ""
+        match way {
+            none => {
+                if kind == ConflictKind::lines { ui::write_fmt{ &ui, text = tr::conflict_open{ lang, count = @as(i64, count_open{ of = c.text }), _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", if kind == ConflictKind::large { tr::conflict_pick_any{ lang } } else { tr::conflict_pick_side{ lang } }) } }
+                note = ui::take_text{ &ui }
+            }
+            ours | theirs => {
+                let side = sides[if way == ConflictWay::ours { 0 } else { 1 }]
+                note = if side.change == diffview::FileStatus::deleted { tr::conflict_removes{ lang } } else { tr::conflict_whole{ lang } }
+            }
+            both => {
+                ui::write_fmt{ &ui, text = tr::conflict_union{ lang, first = sides[0].name, _ } }
+                note = ui::take_text{ &ui }
+            }
+            joined => { note = tr::conflict_decided{ lang } }
+            as_is => { note = tr::conflict_no_markers{ lang } }
+        }
+        let mut label: []u8 = tr::conflict_mark{ lang }
+        if way == ConflictWay::both { label = tr::conflict_merge_both{ lang } }
+        if way == ConflictWay::ours or way == ConflictWay::theirs {
+            ui::write_fmt{ &ui, text = tr::conflict_choose{ lang, name = sides[if way == ConflictWay::ours { 0 } else { 1 }].name, _ } }
+            label = ui::take_text{ &ui }
+        }
+        let beside = width >= 300.0
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = if beside { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 8.0, bottom = 8.0, .. }, gap = if beside { 10.0 } else { 4.0 }, align_y = if beside { ui::Align::center } else { ui::Align::start }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
+        if is_slow{ &ui, name = "resolving", waiting = busy } { add_spinner{ &ui, size = t.font_size + 1.0, color = t.text_muted } }
+        let style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }
+        add_cut_text{ &ui, name = "conflict note", text = if busy { tr::conflict_busy{ lang } } else { note }, style, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = slot }
+        if ui::add_primary_button{ &ui, label, opts = ui::Opts{ id = "resolve", enabled = way != ConflictWay::none and not busy, box = ui::Box{ width = if beside { ui::fix{ size = if width >= 420.0 { 200.0 } else { 150.0 } } } else { ui::GROW }, .. }, .. } } {
+            c.way = way
+            c.turn = c.turn % 1000 + 1
+            c.checking = c.turn
+            // A submodule's files aren't touched, so there is nothing to look at first.
+            if kind == ConflictKind::module { write_conflict{ &app, pane, repo, path, text = "" } }
+            note_change{ &app }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // The file as it is by now, read anew: another `most` is another question. Written if it is what is shown.
+    fn finish_check { mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, versions: work::Conflicted } {
+        let c = &pane.conflict
+        let seat = make_seat{ tab = pane.tab, which = SEAT_CHECK }
+        let seen = work::ask{ work = &app.work, seat, repo, ask = work::Ask::conflict{ path, most = FILE_MOST - c.checking } }
+        if seen is never or is_again{ seen } { return }
+        c.checking = 0
+        let mut same = false
+        if seen is ready{ data } { if data.* is conflict{ versions = now } { same = work::is_same_text{ a = now.text, b = versions.text } and now.versions == versions.versions and now.disk == versions.disk } }
+        if same { write_conflict{ &app, pane, repo, path, text = get_disk_text{ versions } } } else {
+            // What is shown is read again too.
+            work::refresh{ work = &app.work, repo }
+            say_failed{ &app, repo, title = tr::conflict_changed_title{ lang = app.lang }, line = tr::conflict_changed{ lang = app.lang }, words = "", help = Help::none, help_text = "" }
+        }
+        work::leave{ work = &app.work, seat }
+        note_change{ &app }
+    }
+
+    fn write_conflict { mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, text: []u8 } {
+        let c = &pane.conflict
+        let mut joined = git::make_text{ heap = app.heap }
+        defer list::free{ list = &joined }
+        c.checking = 0
+        let action = match c.way {
+            ours => work::Action::take_side{ path, side = git::Side::us }, theirs => work::Action::take_side{ path, side = git::Side::them }, both => work::Action::take_both{ path },
+            as_is => work::Action::mark_resolved{ path },
+            joined => work::Action::resolve{ path, bytes = join_choices{ &app, of = c.text, text, into = &joined } ifnull { return } },
+            none => { return }
+        }
+        c.ticket = ask_action{ &app, repo, action } ifnull { return }
+        if let view = find_view{ &app, repo } { note_resolved{ &app, view, ticket = c.ticket, paths = [path] } }
+    }
+
+    fn join_choices { mut app: App, of: ConflictText, text: []u8, mut into: git::Text } -> ?[]u8 from into {
+        write_joined{ of, text, &into } iferr err{ error } {
+            note_trouble{ &app, error }
+            return null
+        }
+        return list::items{ list = into }
+    }
+
+    fn settle_conflict { pane: *mut DiffPane, ticket: u64 } { if ticket != 0 and pane.conflict.ticket == ticket { pane.conflict.ticket = 0 } }
+}

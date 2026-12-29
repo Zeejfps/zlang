@@ -121,7 +121,7 @@ namespace zultree3 {
 
     // Why a command can't be used. `moving`: HEAD is on its way to another branch, and what is known is of
     // the one it leaves.
-    enum Hindrance: u8 { none, no_repo, not_there, no_remote, detached, no_upstream, nothing_to_push, nothing_to_pull, moving, running, no_way, no_changes, nothing_changed }
+    enum Hindrance: u8 { none, no_repo, not_there, no_remote, detached, no_upstream, nothing_to_push, nothing_to_pull, moving, running, no_way, no_changes, nothing_changed, conflicts }
 
     fn can_use { app: App, command: Command, repo: u64 } -> bool { return find_hindrance{ app, command, repo } == Hindrance::none }
 
@@ -142,7 +142,7 @@ namespace zultree3 {
         if command == Command::reveal or command == Command::terminal { return Hindrance::none }
         if facts.place is not_repository { return Hindrance::not_there }
         if command == Command::web { return if facts.remotes == 0 { Hindrance::no_remote } else { Hindrance::none } }
-        if command == Command::stash { return if has_changes{ app, repo = facts.repo.id } { Hindrance::none } else { Hindrance::nothing_changed } }
+        if command == Command::stash { return if has_conflicts{ app, repo = facts.repo.id } { Hindrance::conflicts } else if has_changes{ app, repo = facts.repo.id } { Hindrance::none } else { Hindrance::nothing_changed } }
         if is_doing{ facts, command } { return Hindrance::running }
         if command == Command::new_branch { return if get_moving_head{ facts } != null { Hindrance::moving } else { Hindrance::none } }
         if command == Command::fetch { return if facts.remotes == 0 { Hindrance::no_remote } else { Hindrance::none } }
@@ -177,7 +177,7 @@ namespace zultree3 {
             none | running | no_way => "",
             no_repo => tr::hindered_no_repo{ lang }, not_there => tr::hindered_not_there{ lang }, no_remote => tr::hindered_no_remote{ lang },
             detached => tr::hindered_detached{ lang }, no_upstream => tr::hindered_no_upstream{ lang }, nothing_to_push => tr::hindered_nothing_to_push{ lang },
-            nothing_to_pull => tr::hindered_nothing_to_pull{ lang }, moving => tr::hindered_moving{ lang }, nothing_changed => tr::changes_none{ lang }, no_changes => tr::hindered_no_changes{ lang },
+            nothing_to_pull => tr::hindered_nothing_to_pull{ lang }, moving => tr::hindered_moving{ lang }, nothing_changed => tr::changes_none{ lang }, no_changes => tr::hindered_no_changes{ lang }, conflicts => tr::hindered_conflicts{ lang },
         }
     }
 

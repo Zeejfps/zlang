@@ -168,8 +168,36 @@ namespace git_branch_tests {
         try git::delete_branches{ &proc, &fs, said = &s.said, dir = s.dir, unwanted = [git::Unwanted{ local = "mine", force = true, remote = "origin", branch = "mine", expected = mine }], &deletions, tell = git::tell_no_one{ _ } }
         let both = list::items{ list = deletions.all }[0]
         @expect(&t, both.local.end is done and both.remote.end is done)
+        // Nothing else has what is on this one.
+        @expect(&t, git::delete_remote_branch{ &proc, &fs, said = &s.said, dir = s.dir, remote = "origin", branch = "second", expected = null, tell = git::tell_no_one{ _ } } is git::would_lose)
+        try scene::accept{ &s }
         @expect(&t, try git::delete_remote_branch{ &proc, &fs, said = &s.said, dir = s.dir, remote = "origin", branch = "second", expected = null, tell = git::tell_no_one{ _ } } is done)
         @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = remote.bare, args = ["for-each-ref", "--format=%(refname)"] } == "refs/heads/main")
+    }
+
+    #test
+    fn a_remotes_branch_with_commits_of_its_own { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "remote-alone" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let remote = try scene::add_origin{ &proc, &fs, &t, &s }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "far"] }
+        for text in ["1", "2", "3"] { try scene::commit{ &proc, &fs, &t, &s, path = "far", bytes = text, message = text } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["push", "-q", "origin", "far"] }
+        // What only stands for it holds nothing.
+        try scene::git{ &proc, &fs, &t, &s, args = ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/far"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "-q", "-D", "far"] }
+        @expect(&t, git::delete_remote_branch{ &proc, &fs, said = &s.said, dir = s.dir, remote = "origin", branch = "far", expected = null, tell = git::tell_no_one{ _ } } is git::would_lose)
+        @require(&t, s.said.losses.all.len == 1)
+        let loss = list::items{ list = s.said.losses.all }[0]
+        @expect(&t, loss.kind == git::LossKind::commit and loss.count == 3)
+        @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = remote.bare, args = ["for-each-ref", "--format=%(refname)"] } == "refs/heads/far\nrefs/heads/main")
+        // With leave it goes.
+        s.said.accept = [git::Accepted{ name = try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "origin/far"] }, commit = loss.commit, digest = 0 }]
+        @expect(&t, try git::delete_remote_branch{ &proc, &fs, said = &s.said, dir = s.dir, remote = "origin", branch = "far", expected = null, tell = git::tell_no_one{ _ } } is done)
+        @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = remote.bare, args = ["for-each-ref", "--format=%(refname)"] } == "refs/heads/main")
+        s.said.accept = []
     }
 
     #test

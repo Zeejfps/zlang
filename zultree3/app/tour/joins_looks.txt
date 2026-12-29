@@ -1,0 +1,54 @@
+# 0 [Local] 1 feature/ 2 tides-and-currents 3 main. In conflict: 0 src 1 berth.ctx 2 notes.txt. Nothing is written.
+frames 5
+click "refs/#2"
+key menu
+frames 3
+shot {shot}-menu.png
+click "ref menu/merge"
+frames 4
+shot {shot}-merge.png
+key escape
+frames 2
+key menu
+frames 3
+click "ref menu/rebase"
+frames 4
+shot {shot}-rebase.png
+key escape
+frames 2
+click "commits/#2/Commit"
+key menu
+frames 3
+shot {shot}-commit-menu.png
+click "commit menu/reset"
+frames 4
+click "reset/reset type"
+frames 2
+key down
+key enter
+frames 2
+shot {shot}-reset.png
+key escape
+frames 3
+key digit_4 alt
+frames 5
+click "unstaged/files/#1"
+frames 6
+shot {shot}-narrow.png
+click "titles/#0/main"
+frames 4
+shot {shot}-taken.png
+click "conflict/theirs"
+frames 3
+shot {shot}-whole.png
+click "conflict/theirs"
+frames 2
+# In a tab of its own, side by side.
+click "open in tab"
+frames 6
+shot {shot}-tab.png
+key s alt
+frames 4
+shot {shot}-split.png
+key s alt
+frames 2

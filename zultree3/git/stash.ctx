@@ -25,6 +25,61 @@ namespace git {
         let heap = said.heap
         try guard_stash{ &proc, &fs, &said, dir, options }
         let before = try ask_commit{ &proc, &fs, said, dir, name = "refs/stash" }
+        // git takes no path that the index doesn't have: a deletion that is staged, as a renamed file's old
+        // name is, is made one that isn't, which the stash has all the same.
+        let mut gone = make_text{ heap }
+        defer list::free{ list = &gone }
+        if options.paths.len > 0 { try unstage_deleted{ &proc, &fs, &said, dir, paths = options.paths, &gone } }
+        let made = push_stash{ &proc, &fs, &said, dir, options, before } iferr err{ error } {
+            if gone.len > 0 { delete_again{ &proc, &fs, said, dir, gone, files = false } iferr {} }
+            return error
+        }
+        if gone.len > 0 and (made is nothing or options.keep_index) { try delete_again{ &proc, &fs, said, dir, gone, files = not (made is nothing) } }
+        return made
+    }
+
+    // Puts those of `paths` whose deletion is staged back in the index as HEAD has them: their names into
+    // `gone`, a NUL after each.
+    fn unstage_deleted { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8, mut gone: Text } -> ! {
+        let heap = said.heap
+        let mut asked = make_text{ heap }
+        defer list::free{ list = &asked }
+        try write_paths{ &proc, paths, into = &asked }
+        let mut wanted = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &wanted }
+        let mut names = Fields{ text = list::items{ list = asked }, .. }
+        while true {
+            let span = next_field{ fields = &names } ifnull { break }
+            try map::put{ m = &wanted, key = cut{ text = names.text, span }, value = true }
+        }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=D", "-z", "--"], .. }, &out } != 0 { return git_failed{ step = "read what is staged" } }
+        let mut own = make_args{ heap }
+        defer list::free{ list = &own }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let span = next_field{ &fields } ifnull { break }
+            let path = cut{ text = fields.text, span }
+            if not map::has{ m = wanted, key = path } { continue }
+            try list::push{ list = &own, item = path }
+            _ = try add_text{ text = &gone, bytes = path }
+            _ = try add_text{ text = &gone, bytes = "\0" }
+        }
+        try unstage{ &proc, &fs, &said, dir, paths = list::items{ list = own }, base = Base::head }
+    }
+
+    // The deletions of `gone` staged again; `files`: git has put the files there, and they go too.
+    fn delete_again { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, gone: Text, files: bool } -> ! {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let stdin = list::items{ list = gone }
+        let call = if files { Call{ args = ["rm", "-q", "-f", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"], stdin, .. } } else { Call{ args = ["update-index", "--force-remove", "-z", "--stdin"], stdin, .. } }
+        try act_well{ &proc, &fs, said = &aside, dir, doing = "stage the deletions again", call }
+    }
+
+    fn push_stash { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, options: StashOptions, before: ?Oid } -> !Stashed {
+        let heap = said.heap
         let mut args = make_args{ heap }
         defer list::free{ list = &args }
         try add_args{ &args, more = ["stash", "push", if options.untracked { "--include-untracked" } else { "--no-include-untracked" }, if options.keep_index { "--keep-index" } else { "--no-keep-index" }] }

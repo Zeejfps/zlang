@@ -1,0 +1,107 @@
+// Moving the branch HEAD is on, or a detached HEAD, to a commit: at once where no file git has is changed and no
+// commit is left behind, and otherwise by a dialog that says what becomes of the changes and lists the
+// commits.
+//
+//   ask_reset        from History's menu; what it leaves is asked of git first (branch_dialogs.ctx)
+
+use std::list
+
+namespace zultree3 {
+    fn ask_reset { mut app: App, repo: u64, to: git::Oid } {
+        if is_busy{ app } { return }
+        let facts = get_facts{ app, repo } ifnull { return }
+        let from = facts.commit ifnull { return }
+        app.moving = Moving{ repo, from, to, resets = true }
+        note_change{ &app }
+    }
+
+    // Git has said whether HEAD's commits are all in the other's history.
+    fn begin_reset { mut app: App, repo: u64, from: git::Oid, to: git::Oid, leaves: bool } {
+        let facts = get_facts{ app, repo } ifnull { return }
+        let now = count_changes{ app, repo }
+        if not leaves and now.staged + now.unstaged == 0 {
+            act{ &app, repo, action = work::Action::reset{ oid = to, mode = git::ResetMode::hard } }
+            return
+        }
+        let mut name = make_text_of{ heap = app.heap, text = facts.branch }
+        defer list::free{ list = &name }
+        if not open_form{ &app, kind = DialogKind::reset{ repo, from, to }, title = tr::reset_title{ lang = app.lang } } { return }
+        set_text{ into = &app.dialog.form.branch, text = see_text{ text = name } }
+        // Mixed: nothing in the files is touched.
+        app.dialog.form.choice = 1
+    }
+
+    // The files with changes that a reset may do something to: one git doesn't have is let be by all three.
+    struct ChangeCount { staged: i64 = 0, unstaged: i64 = 0 }
+
+    fn count_changes { app: App, repo: u64 } -> ChangeCount {
+        let mut out = ChangeCount{ .. }
+        let status = see_data(git::Status){ seen = work::get_status{ work = app.work, repo } } ifnull { return out }
+        out.staged = @as(i64, status.staged.len)
+        out.unstaged = @as(i64, status.conflicts.len)
+        for file in list::items{ list = status.unstaged } { if not (file.change is untracked) { out.unstaged = out.unstaged + 1 } }
+        return out
+    }
+
+    const RESET_WAYS: [3]git::ResetMode = [git::ResetMode::soft, git::ResetMode::mixed, git::ResetMode::hard]
+
+    fn show_reset { mut ui: ui::Ui, mut app: App, repo: u64, from: git::Oid, to: git::Oid } {
+        let lang = ui.lang
+        let busy = is_busy{ app }
+        let f = &app.dialog.form
+        let frame = begin_still_frame{ &ui, name = "reset", title = tr::reset_title{ lang }, size = FrameSize{ width = 560.0, height = 450.0 }, busy }
+        let name = see_text{ text = f.branch }
+        if name.len > 0 { ui::write_fmt{ &ui, text = tr::reset_body{ lang, name, _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::reset_body_detached{ lang }) } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        {
+            let row = begin_form_row{ &ui, label = tr::reset_to{ lang } }
+            add_commit_words{ &ui, oid = to, subject = find_subject{ app, repo, oid = to } }
+            ui::end{ &ui, scope = row }
+        }
+        {
+            let row = begin_form_row{ &ui, label = tr::reset_mode{ lang } }
+            _ = ui::add_combo{ &ui, label = "reset type", value = &f.choice, items = [tr::reset_soft{ lang }, tr::reset_mixed{ lang }, tr::reset_hard{ lang }], opts = ui::Opts{ enabled = not busy, box = ui::Box{ width = ui::GROW, .. }, .. } }
+            ui::end{ &ui, scope = row }
+        }
+        let mode = RESET_WAYS[@clamp(f.choice, 0, 2)]
+        show_reset_note{ &ui, app, repo, mode }
+        if from == to { add_form_label{ &ui, label = tr::reset_left_none{ lang } } } else { add_form_label{ &ui, label = tr::reset_left{ lang } } }
+        if from == to {
+            let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+            ui::end{ &ui, scope = room }
+        } else { show_left_commits{ &ui, &app, repo, old = from, new = to } }
+        let fresh = take_fresh{ &app }
+        let status = get_form_status{ app, busy = tr::reset_busy{ lang }, bad = null, idle = Status::nothing }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_reset{ lang }, danger = true, status, fresh, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo, action = work::Action::reset{ oid = to, mode } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // What the mode does to the changes there are now, in a room of two lines whichever it is.
+    fn show_reset_note { mut ui: ui::Ui, app: App, repo: u64, mode: git::ResetMode } {
+        let t = ui.theme
+        let lang = ui.lang
+        let now = count_changes{ app, repo }
+        let staged = now.staged
+        let unstaged = now.unstaged
+        let loses = mode == git::ResetMode::hard and staged + unstaged > 0
+        match mode {
+            soft => { ui::write_fmt{ &ui, text = tr::reset_soft_note{ lang, staged, unstaged, _ } } }
+            mixed => { ui::write_fmt{ &ui, text = tr::reset_mixed_note{ lang, staged, unstaged, _ } } }
+            hard => { if loses { ui::write_fmt{ &ui, text = tr::reset_hard_note{ lang, staged, unstaged, _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::reset_hard_none{ lang }) } } }
+        }
+        let words = ui::take_text{ &ui }
+        let size = get_small{ theme = t }
+        let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size } }.height) / ui::get_scale{ ui }
+        let id = ui::make_id{ ui, name = "reset note" }
+        let room = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = line * 2.0 }, gap = 8.0, clip = true, .. } }
+        ui::add_icon{ &ui, icon = if loses { ui::lucide::triangle_alert } else { ui::lucide::info }, size = t.font_size, color = if loses { t.warning } else { t.text_muted } }
+        ui::add_text{ &ui, text = words, style = ui::TextStyle{ size, color = if loses { t.warning } else { t.text_muted }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        ui::end{ &ui, scope = room }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "reset note", value = @as(f32, staged + unstaged), flags = 0, text = words }
+    }
+}

@@ -1,0 +1,82 @@
+// A file in conflict taken apart, chosen for, and put together.
+
+use std::{Mem, Test, heap, list}
+
+namespace zultree3_tests {
+    const CONFLICTED: []u8 = "one\r\ntwo\r\n<<<<<<< HEAD\r\nours\r\n=======\r\ntheirs 1\r\ntheirs 2\r\n>>>>>>> side\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nnine\r\nten\r\n<<<<<<< HEAD\r\n=======\r\nadded\r\n>>>>>>> side\r\nlast"
+
+    fn join { heap: *mut heap::Heap, of: zultree3::ConflictText, text: []u8 } -> ![]u8 {
+        let mut out = git::make_text{ heap }
+        try zultree3::write_joined{ of, text, into = &out }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn choices_go_with_their_conflicts { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut kept = zultree3::make_kept_picks{ heap = &h }
+        let mut of = zultree3::make_conflict_text{ heap = &h }
+        let sides = git::SideTexts{ ours = "", theirs = "", .. }
+        try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 5 }
+        @require(&t, of.keys.len == 2)
+        @expect(&t, zultree3::count_open{ of } == 2)
+        // Nothing chosen: the same bytes.
+        @expect(&t, try join{ heap = &h, of, text = CONFLICTED } == CONFLICTED)
+        try zultree3::keep_pick{ &kept, pick = zultree3::KeptPick{ repo = 1, file = 5, clash = list::items{ list = of.keys }[1], pick = git::Pick::theirs } }
+        try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 5 }
+        @expect(&t, zultree3::count_open{ of } == 1 and zultree3::find_open{ of, from = 1 } == 0)
+        // Of another file with the same conflict it is no choice.
+        try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 6 }
+        @expect(&t, zultree3::count_open{ of } == 2)
+        // Edited elsewhere in the file it stays; the conflict itself edited, it is open again.
+        let above = try store::join_texts{ heap = &h, texts = ["zero\r\n", CONFLICTED] }
+        try zultree3::read_conflict_text{ &of, text = above, sides, kept, file = 5 }
+        @expect(&t, list::items{ list = of.picks }[1] == git::Pick::theirs)
+        let other = try store::join_texts{ heap = &h, texts = [CONFLICTED[..CONFLICTED.len - 40], "x\r\nadded\r\n>>>>>>> side\r\nlast"] }
+        try zultree3::read_conflict_text{ &of, text = other, sides, kept, file = 5 }
+        @expect(&t, zultree3::count_open{ of } == of.picks.len)
+        // Both, and theirs: CRLF where it was, and none after the last line.
+        try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 5 }
+        try zultree3::keep_pick{ &kept, pick = zultree3::KeptPick{ repo = 1, file = 5, clash = list::items{ list = of.keys }[0], pick = git::Pick::ours_then_theirs } }
+        try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 5 }
+        @expect(&t, zultree3::find_open{ of, from = 0 } == null)
+        @expect(&t, try join{ heap = &h, of, text = CONFLICTED } == "one\r\ntwo\r\nours\r\ntheirs 1\r\ntheirs 2\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nnine\r\nten\r\nadded\r\nlast")
+        zultree3::drop_picks{ &kept, repo = 1, file = 0 }
+        @expect(&t, kept.all.len == 0)
+        zultree3::free_conflict_text{ &of }
+    }
+
+    #test
+    fn a_conflict_is_a_hunk_of_two_versions { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut kept = zultree3::make_kept_picks{ heap = &h }
+        let mut of = zultree3::make_conflict_text{ heap = &h }
+        let sides = git::SideTexts{ ours = "", theirs = "", .. }
+        let mut doc = diffview::make_diff_doc{ heap = &h, path = "a.txt", old_path = "" }
+        try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 5 }
+        try zultree3::fill_conflict_doc{ doc = &doc, of, text = CONFLICTED }
+        @require(&t, doc.has_text and doc.hunks.len == 2 and doc.lines.len == 4)
+        let hunks = list::items{ list = doc.hunks }
+        @expect(&t, hunks[0].old_start == 3 and hunks[0].old_count == 1 and hunks[0].new_start == 3 and hunks[0].new_count == 2)
+        // Ours has none of the second: it names the line before.
+        @expect(&t, hunks[1].old_start == 11 and hunks[1].old_count == 0 and hunks[1].new_start == 13 and hunks[1].new_count == 1)
+        // The lines around them are open, those far from either aren't.
+        try diffview::make_rows{ &doc, shape = diffview::DiffShape{ titled = true, .. } }
+        let mut titles: usize = 0
+        let mut hidden: usize = 0
+        for r in list::items{ list = doc.view.rows } { if r.kind == diffview::RowKind::header { if r.title { titles = titles + 1 } else { hidden = hidden + 1 } } }
+        @expect(&t, titles == 2 and hidden == 1)
+        // Once taken its lines are no change.
+        try zultree3::keep_pick{ &kept, pick = zultree3::KeptPick{ repo = 1, file = 5, clash = list::items{ list = of.keys }[0], pick = git::Pick::ours } }
+        try zultree3::read_conflict_text{ &of, text = CONFLICTED, sides, kept, file = 5 }
+        try zultree3::fill_conflict_doc{ doc = &doc, of, text = CONFLICTED }
+        @expect(&t, doc.lines.len == 2 and doc.added == 1 and doc.removed == 0 and doc.has_text)
+        diffview::free_diff_doc{ &doc }
+    }
+
+    #test
+    fn a_script_is_not_run_to_be_edited { mut t: Test } {
+        for path in ["a.js", "b/c.PY", "x.cmd", "run.sh"] { @expect(&t, zultree3::is_run_when_opened{ path }) }
+        for path in ["a.txt", "js", "b.js/readme", "c.ctx"] { @expect(&t, not zultree3::is_run_when_opened{ path }) }
+    }
+}

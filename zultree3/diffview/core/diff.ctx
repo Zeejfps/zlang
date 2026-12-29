@@ -16,8 +16,8 @@
 // Lines are named by a u32: a line of the hunks by its place, a line of the file by its place with
 // FILE_LINE set (line 1 is FILE_LINE itself).
 //
-// Not read: a combined diff (`@@@`, what git shows of a conflicted file); a program that shows one
-// gives its parts as hunks.
+// Not read: a combined diff (`@@@`, what git shows of a conflicted file). A program that shows one gives
+// its conflicts as hunks, one side's lines removed and the other's added, and sets `sides`.
 
 use std::{heap, list, slice}
 
@@ -75,7 +75,8 @@ namespace diffview {
     struct DiffGap { first: i64 = 1, last: i64 = 0, delta: i64 = 0, known: bool = true }
 
     // Changes to where things are bump `shape`, which has the view make its rows again. `wants_text`:
-    // hidden lines were asked for; `view_w` is the view's width in the last frame.
+    // hidden lines were asked for; `view_w` is the view's width in the last frame. `sides`: the lines of the
+    // hunks are two versions to choose from, neither the one before: they are drawn so.
     struct DiffDoc {
         heap: *mut heap::Heap,
         path: list::List(u8, heap::Heap), old_path: list::List(u8, heap::Heap), facts: FileFacts = FileFacts{ .. },
@@ -89,7 +90,7 @@ namespace diffview {
         added: u32 = 0, removed: u32 = 0, most: u32 = 0,
         next_old: u32 = 0, next_new: u32 = 0,       // the numbers of the line read next
         named: bool = false,            // the names are the diff's own: the program gave none
-        shape: u32 = 1, wants_text: bool = false, view_w: i32 = -1,
+        shape: u32 = 1, wants_text: bool = false, view_w: i32 = -1, sides: bool = false,
         picks: LinePicks, view: DiffView, find: DiffFind,
     }
 

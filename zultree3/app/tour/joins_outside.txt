@@ -1,0 +1,37 @@
+# In conflict: 0 a.txt 1 b.txt 2 gone.txt
+frames 4
+key digit_4 alt
+frames 6
+click "unstaged/files/#0"
+frames 6
+click "titles/#0/main"
+frames 3
+click "titles/#1/side"
+frames 3
+expect "conflict/resolve" enabled
+# Another program writes the file while it holds here.
+shot {root}/hold.png
+click "conflict/resolve"
+frames 20
+shot {shot}.png
+# Where that was seen, the choices are there still, over what is in the file now.
+click "conflict/resolve"
+frames 10
+text "diff file" "b.txt"
+shot {root}/hold.png
+frames 10
+# No conflict is left in it: it can be marked.
+expect "conflict/resolve" enabled
+click "conflict/resolve"
+frames 6
+# The last is discarded, by the files' menu.
+click "unstaged/files/#0"
+key menu
+frames 3
+shot {shot}-menu.png
+click "files menu/discard"
+frames 4
+expect "discard/discard files/#0/ticked" checked
+click "discard/go"
+frames 6
+value "operation" 0

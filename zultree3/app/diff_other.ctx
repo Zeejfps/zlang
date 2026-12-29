@@ -49,7 +49,7 @@ namespace zultree3 {
                 ui::end{ &ui, scope = col }
             }
             picture => { show_pictures{ &ui, &app, pane, repo, shown } }
-            submodule => { if let p = diff.pointer { show_pointer{ &ui, &app, pane, repo, path = shown.path, pointer = p } } }
+            submodule => { if let p = diff.pointer { show_pointer{ &ui, &app, pane, repo, path = shown.path, pointer = p, sides = false } } }
         }
     }
 
@@ -156,6 +156,11 @@ namespace zultree3 {
                 }
             }
         }
+        lay_pictures{ &ui, &app, pane, titles = [tr::picture_before{ lang }, tr::picture_after{ lang }] }
+    }
+
+    // The two the pane has, or the one.
+    fn lay_pictures { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, titles: [2][]u8 } {
         let id = ui::make_id{ ui, name = "pictures" }
         let rect = ui::get_rect{ ui, id } ifnull ui::Rect{ w = 400, h = 300, .. }
         let both = pane.old.state != PictureState::missing and pane.new.state != PictureState::missing
@@ -165,8 +170,8 @@ namespace zultree3 {
         let gap = ui::to_pixels{ ui, length = 10.0 }
         let room_w = if both and beside { (rect.w - 3 * gap) / 2 } else { rect.w - 2 * gap }
         let room_h = (if both and not beside { (rect.h - 3 * gap) / 2 } else { rect.h - 2 * gap }) - ui::to_pixels{ ui, length = ui.theme.control_height }
-        if pane.old.state != PictureState::missing or not both and pane.new.state == PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &pane.old, title = tr::picture_before{ lang }, width = room_w, height = room_h } }
-        if pane.new.state != PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &pane.new, title = tr::picture_after{ lang }, width = room_w, height = room_h } }
+        if pane.old.state != PictureState::missing or not both and pane.new.state == PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &pane.old, title = titles[0], width = room_w, height = room_h } }
+        if pane.new.state != PictureState::missing { show_picture{ &ui, heap = app.heap, shown = &pane.new, title = titles[1], width = room_w, height = room_h } }
         ui::end{ &ui, scope = row }
     }
 
@@ -202,7 +207,8 @@ namespace zultree3 {
 
     const POINTER_COMMITS: usize = 200
 
-    fn show_pointer { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, pointer: git::Pointer } {
+    // `sides`: they are two to choose from, and not the one before and the one after.
+    fn show_pointer { mut ui: ui::Ui, mut app: App, pane: *mut DiffPane, repo: u64, path: []u8, pointer: git::Pointer, sides: bool } {
         let t = ui.theme
         let lang = ui.lang
         let small = get_small{ theme = t }
@@ -212,7 +218,7 @@ namespace zultree3 {
         let mut b: [git::HEX_MOST]u8
         let old: []u8 = if let o = pointer.old { git::format_oid{ oid = o, into = a[..] }[..7] } else { "" }
         let new: []u8 = if let n = pointer.new { git::format_oid{ oid = n, into = b[..] }[..7] } else { "" }
-        if old.len == 0 { ui::write_fmt{ &ui, text = tr::module_added{ lang, new, _ } } } else if new.len == 0 { ui::write_fmt{ &ui, text = tr::module_removed{ lang, old, _ } } } else if old == new { ui::write_fmt{ &ui, text = @fmt("{}", tr::module_changed{ lang }) } } else { ui::write_fmt{ &ui, text = tr::module_moved{ lang, old, new, _ } } }
+        if sides and old.len > 0 and new.len > 0 { ui::write_fmt{ &ui, text = tr::conflict_module{ lang, mine = old, theirs = new, _ } } } else if old.len == 0 { ui::write_fmt{ &ui, text = tr::module_added{ lang, new, _ } } } else if new.len == 0 { ui::write_fmt{ &ui, text = tr::module_removed{ lang, old, _ } } } else if old == new { ui::write_fmt{ &ui, text = @fmt("{}", tr::module_changed{ lang }) } } else { ui::write_fmt{ &ui, text = tr::module_moved{ lang, old, new, _ } } }
         ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         if pointer.dirty and old != new { ui::add_text{ &ui, text = tr::module_changed{ lang }, style = ui::TextStyle{ size = small, color = t.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
         if let o = pointer.old {
@@ -224,7 +230,7 @@ namespace zultree3 {
                         if answer.* is moved_submodule{ log } {
                             for c in list::items{ list = log.commits } {
                                 let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
-                                ui::add_text{ &ui, text = if c.added { "+" } else { "−" }, style = ui::TextStyle{ font = mono, size = small, color = if c.added { ui::get_diff_added_text{ theme = t } } else { ui::get_diff_removed_text{ theme = t } }, .. }, box = ui::Box{ .. } }
+                                ui::add_text{ &ui, text = if sides { if c.added { ">" } else { "<" } } else if c.added { "+" } else { "−" }, style = ui::TextStyle{ font = mono, size = small, color = if sides { get_side_color{ theme = t, side = @as(usize, c.added) } } else if c.added { ui::get_diff_added_text{ theme = t } } else { ui::get_diff_removed_text{ theme = t } }, .. }, box = ui::Box{ .. } }
                                 let mut hex: [git::HEX_MOST]u8
                                 ui::add_text{ &ui, text = git::format_oid{ oid = c.oid, into = hex[..] }[..7], style = ui::TextStyle{ font = mono, size = small, color = t.text_muted, .. }, box = ui::Box{ .. } }
                                 ui::add_text{ &ui, text = git::view{ text = log.text, span = c.subject }, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }

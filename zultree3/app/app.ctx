@@ -16,6 +16,7 @@
 //   changes.ctx       has change_lists.ctx (what is listed), change_acts.ctx (what is done), operation.ctx,
 //                     commit_box.ctx over commit_words.ctx, and discard.ctx
 //   dialog.ctx        the frame of a dialog                      dialogs.ctx    the dialogs, and which file has each
+//   merge_dialogs.ctx, reset_dialog.ctx         and those of the other files dialogs.ctx names
 //   form.ctx          the fields of a dialog                     losing.ctx     what an action would lose
 //   outcomes.ctx      how an action ended, in words
 //   settings.ctx      the settings dialog                        look.ctx       what the panels share
@@ -25,6 +26,7 @@
 //   branches.ctx      has sync_bar.ctx (Fetch, Pull, Push, New branch), ref_rows.ctx and ref_menu.ctx
 //   commit_pane.ctx, commit_text.ctx    a commit, for commit.ctx and opened.ctx
 //   diff_pane.ctx, diff_other.ctx       a file's diff, for diff.ctx and opened.ctx; diff_acts.ctx its hunks
+//   conflict_pane.ctx over conflict.ctx    a file in conflict, in place of its diff
 //   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
 //   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 
@@ -32,7 +34,7 @@ use std::{Fs, fs, heap, list}
 
 namespace zultree3 {
     // What the host is to do after the frame. The path or the URL is in App.wish_text.
-    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, reveal, terminal, web, copy }
+    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, reveal, terminal, web, copy, edit }
 
     struct Wish { kind: WishKind = WishKind::none }
 

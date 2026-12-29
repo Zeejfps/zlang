@@ -27,8 +27,8 @@ namespace git {
     // `name` is a path from the top folder, but for a commit. `commit` is a commit's and a submodule's.
     // `digest` tells what is there from what comes to be there later: of a file its size and its bytes,
     // of a folder the names and sizes of all in it, and their bytes (of the first DIGEST_MOST), of a link
-    // where it points.
-    struct Loss { kind: LossKind, name: Span, commit: ?Oid, digest: u64 }
+    // where it points. `count`: of a commit, how many go with it, itself too; 1 where git couldn't say.
+    struct Loss { kind: LossKind, name: Span, commit: ?Oid, digest: u64, count: u32 = 1 }
 
     struct Losses { text: Text, all: list::List(Loss, heap::Heap) }
 
@@ -54,7 +54,7 @@ namespace git {
 
     fn add_loss { mut losses: Losses, kind: LossKind, name: []u8, commit: ?Oid, digest: u64 } -> ! {
         let own = try add_text{ text = &losses.text, bytes = name }
-        try list::push{ list = &losses.all, item = Loss{ kind, name = own, commit, digest } }
+        try list::push{ list = &losses.all, item = Loss{ kind, name = own, commit, digest, .. } }
     }
 
     fn is_accepted { accept: []Accepted, name: []u8, commit: ?Oid, digest: u64 } -> bool {
@@ -67,7 +67,9 @@ namespace git {
         clear_losses{ losses = &said.losses }
         for one in list::items{ list = losses.all } {
             let name = view{ text = losses.text, span = one.name }
-            if not is_accepted{ accept = said.accept, name, commit = one.commit, digest = one.digest } { try add_loss{ losses = &said.losses, kind = one.kind, name, commit = one.commit, digest = one.digest } }
+            if is_accepted{ accept = said.accept, name, commit = one.commit, digest = one.digest } { continue }
+            try add_loss{ losses = &said.losses, kind = one.kind, name, commit = one.commit, digest = one.digest }
+            list::at{ list = said.losses.all, i = said.losses.all.len - 1 }.count = one.count
         }
         if said.losses.all.len > 0 { return would_lose }
     }
@@ -100,12 +102,48 @@ namespace git {
 
     // Fails unless something other than `except` holds the commit `oid`, or its loss is accepted.
     fn guard_commit { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, except: [][]u8 } -> ! {
-        if try is_held{ &proc, &fs, said, dir, oid, except } { return }
         let mut losses = make_losses{ heap = said.heap }
         defer free_losses{ &losses }
-        let mut hex: [HEX_MOST]u8
-        try add_loss{ &losses, kind = LossKind::commit, name = format_oid{ oid, into = hex[..] }, commit = oid, digest = 0 }
+        try find_commit_loss{ &proc, &fs, said, dir, oid, except, &losses }
         try refuse_losses{ &said, losses }
+    }
+
+    // Adds the commit `oid` to `losses`, unless something other than `except` holds it.
+    fn find_commit_loss { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, oid: Oid, except: [][]u8, mut losses: Losses } -> ! {
+        if try is_held{ &proc, &fs, said, dir, oid, except } { return }
+        let mut hex: [HEX_MOST]u8
+        let name = format_oid{ oid, into = hex[..] }
+        try add_loss{ &losses, kind = LossKind::commit, name, commit = oid, digest = 0 }
+        list::at{ list = losses.all, i = losses.all.len - 1 }.count = @max(try count_unheld{ &proc, &fs, said, dir, name, except }, 1)
+    }
+
+    // How many commits of `name`'s history no branch and no tag has but those in `except`; 0 where git
+    // can't say.
+    fn count_unheld { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8, except: [][]u8 } -> !u32 {
+        let heap = said.heap
+        // One that stands for another, as a remote's HEAD does, holds nothing itself.
+        let mut skips = make_text{ heap }
+        defer list::free{ list = &skips }
+        let mut spans = list::new(Span){ realloc = heap::alloc, heap }
+        defer list::free{ list = &spans }
+        for e in except {
+            let at = skips.len
+            try push_fmt{ into = &skips, text = @fmt("--exclude={}{}", e, if ends_with{ text = e, suffix = "/" } { "*" } else { "" }) }
+            try list::push{ list = &spans, item = Span{ at, len = skips.len - at } }
+        }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["rev-list", "--count", name, "--not"] }
+        // git forgets what to leave out after each of these.
+        for refs in ["--glob=refs/heads/*", "--glob=refs/remotes/*", "--glob=refs/tags/*"] {
+            for span in list::items{ list = spans } { try list::push{ list = &args, item = view{ text = skips, span } } }
+            if except.len > 0 { try list::push{ list = &args, item = "--exclude=refs/remotes/*/HEAD" } }
+            try list::push{ list = &args, item = refs }
+        }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = list::items{ list = args }, .. }, &out } != 0 { return 0 }
+        return read_count{ text = trim_end{ text = list::items{ list = out } } }
     }
 
     // The commit HEAD is on by itself, on no branch, from its file; null for a branch.

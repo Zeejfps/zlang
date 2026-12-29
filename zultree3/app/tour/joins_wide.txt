@@ -1,0 +1,22 @@
+# The Diff tab made wide: the bar between it and the middle is dragged.
+frames 5
+key digit_4 alt
+frames 5
+click "unstaged/files/#1"
+frames 6
+move 1365 700
+frames 1
+down
+frames 1
+move 800 700
+frames 2
+up
+frames 4
+shot {shot}.png
+key s alt
+frames 4
+shot {shot}-split.png
+click "conflict/theirs"
+click "conflict/mine"
+frames 3
+shot {shot}-both.png

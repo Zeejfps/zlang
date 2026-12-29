@@ -1,6 +1,6 @@
 // A file's diff as the Diff tab and the opened tabs show it: a head with the file and what is done to
 // the view, over the diff itself, or, for what has no lines to show, a quiet view of what it is
-// (diff_other.ctx). A markdown file can be shown as what it says.
+// (diff_other.ctx). A markdown file can be shown as what it says. A file in conflict is conflict_pane.ctx's.
 //
 //   DiffPane          what such a view keeps
 //   show_diff_pane    draws it, and says when the file is to be opened in a tab of its own
@@ -26,15 +26,16 @@ namespace zultree3 {
         old: ShownPicture = ShownPicture{ .. }, new: ShownPicture = ShownPicture{ .. }, pictures_of: u64 = 0,
         act: PaneAct = PaneAct{ .. }, late: f64 = 0.0,
         preview: bool = false, page: ?*mut ui_md::Doc = null, page_of: u64 = 0, page_version: u32 = 0,
+        conflict: ConflictPane,
     }
 
     fn make_diff_pane { heap: *mut heap::Heap, tab: u64 } -> DiffPane {
-        _ = heap
-        return DiffPane{ hold = Hold{ seat = make_seat{ tab, which = SEAT_DIFF }, .. }, tab, .. }
+        return DiffPane{ hold = Hold{ seat = make_seat{ tab, which = SEAT_DIFF }, .. }, tab, conflict = make_conflict_pane{ heap }, .. }
     }
 
     fn free_diff_pane { mut ui: ui::Ui, heap: *mut heap::Heap, pane: *mut DiffPane } {
         drop_doc{ heap, pane }
+        free_conflict_text{ of = &pane.conflict.text }
         if let page = pane.page {
             ui_md::free_doc{ doc = page }
             std::alloc::free(ui_md::Doc, heap::Heap){ realloc = heap::alloc, heap, p = page }
@@ -65,6 +66,14 @@ namespace zultree3 {
             pane.waited = 0.0
             show_note{ &ui, icon = ui::lucide::file_diff, title = tr::diff_none{ lang }, hint = "" }
             return false
+        }
+        if f.source is conflicted { return show_conflict{ &ui, &app, pane, repo, file = f, own } }
+        // The one before was in conflict.
+        if pane.conflict.of != 0 {
+            pane.conflict.of = 0
+            for which in [SEAT_CONFLICT, SEAT_COMMITS, SEAT_COMMITS + 1, SEAT_CHECK, SEAT_SIDES, SEAT_MODULE] { work::leave{ work = &app.work, seat = make_seat{ tab = pane.tab, which } } }
+            drop_doc{ heap = app.heap, pane }
+            pane.pictures_of = 0
         }
         let want = hash_file{ repo, file = f }
         let slow = is_overdue_since{ app, since = pane.waited }
@@ -172,12 +181,9 @@ namespace zultree3 {
         let source = if old { git::Source::conflicted{ stage = git::Stage::ours } } else { shown.source }
         let hunk_actions = get_diff_actions{ lang = ui.lang, source, lines = false, into = on_hunk[..] }
         let line_actions = get_diff_actions{ lang = ui.lang, source, lines = true, into = on_lines[..] }
-        let opts = diffview::DiffOpts{ shape = diffview::DiffShape{ split = s.split, wrap = s.wrap, whole = s.whole_file }, can_open = true, hunk_actions, line_actions, menu = make_diff_menu{ &ui, app, into = items[..] }, .. }
+        let opts = diffview::DiffOpts{ shape = diffview::DiffShape{ split = s.split, wrap = s.wrap, whole = s.whole_file, .. }, can_open = true, hunk_actions, line_actions, menu = make_diff_menu{ &ui, app, into = items[..] }, .. }
         let ask = diffview::show_diff{ &ui, id = "diff", doc, opts }
-        if ask is menu{ id } {
-            if id == FIND_ITEM { diffview::open_find{ doc } } else { run_command{ &app, command = DIFF_COMMANDS[id], repo = 0 } }
-            ui::set_animating{ &ui }
-        }
+        if ask is menu{ id } { take_diff_menu{ &ui, &app, doc, id } }
         if ask is action{ id, pick } {
             act_on_diff{ &app, pane, repo, shown, diff, act = @as(DiffAct, id), pick }
             ui::set_animating{ &ui }
@@ -205,6 +211,11 @@ namespace zultree3 {
         for command at i in DIFF_COMMANDS { into[i] = diffview::DiffMenuItem{ id = @as(u32, i), label = get_words{ &ui, command }, checked = is_diff_on{ app, command }, keys = get_keys{ app, command }, .. } }
         into[4] = diffview::DiffMenuItem{ id = FIND_ITEM, label = tr::diff_find{ lang = ui.lang }, icon = ui::lucide::search, keys = ui::Shortcut{ key = ui::Key::f, mods = CTRL }, .. }
         return into[..5]
+    }
+
+    fn take_diff_menu { mut ui: ui::Ui, mut app: App, doc: *mut diffview::DiffDoc, id: u32 } {
+        if id == FIND_ITEM { diffview::open_find{ doc } } else { run_command{ &app, command = DIFF_COMMANDS[id], repo = 0 } }
+        ui::set_animating{ &ui }
     }
 
     fn is_diff_on { app: App, command: Command } -> bool {

@@ -1,0 +1,37 @@
+# 0 [Local] 1 main 2 [Remote] 3 origin 4 far 5 main 6 short
+frames 5
+click "refs/#4"
+key menu
+frames 2
+click "ref menu/delete"
+frames 3
+click "delete remote/go"
+frames 6
+expect "losing/cancel" focused
+text "losing/losses/#1/loss" "Far 3"
+value "losing/losses/#1/loss" 3
+shot {shot}-remote.png
+click "losing/go"
+frames 6
+# 0 [Local] 1 main 2 [Remote] 3 origin 4 main 5 short
+click "refs/#5"
+key menu
+frames 2
+click "ref menu/edit remote"
+frames 3
+text "edit remote/remote url" "work:a/b.git"
+click "edit remote/remote name"
+key a ctrl
+type "other"
+frames 2
+click "edit remote/go"
+frames 6
+key digit_4 alt
+frames 5
+click "staged/files/#0"
+key menu
+frames 3
+click "files menu/stash"
+frames 6
+value "staged/title" 0
+value "unstaged/title" 1

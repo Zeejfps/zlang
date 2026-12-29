@@ -52,6 +52,7 @@ namespace zultree3 {
             create_stash => tr::losing_stash{ lang },
             apply_stash | pop_stash => tr::losing_apply{ lang },
             delete_tag => tr::losing_tag{ lang },
+            delete_branches => tr::losing_remote{ lang },
             else => tr::losing_other{ lang },
         }
     }
@@ -126,7 +127,11 @@ namespace zultree3 {
                     if let answer = see_data(work::Answer){ seen = work::ask{ work = &app.work, seat = make_seat{ tab = 0, which = SEAT_LOSS + seat }, repo, ask = work::Ask::commit{ oid } } } { if answer.* is commit{ details } { subject = git::get_first_line{ text = git::view{ text = details.text, span = details.message } } } }
                 }
                 add_commit_words{ &ui, oid, subject }
-                ui::describe_text{ &ui, id, role = ui::Role::label, label = "loss", value = 0.0, flags = 0, text = subject }
+                if loss.count > 1 {
+                    ui::write_fmt{ &ui, text = tr::losing_more{ lang = ui.lang, count = @as(i64, loss.count) - 1, _ } }
+                    ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+                }
+                ui::describe_text{ &ui, id, role = ui::Role::label, label = "loss", value = @as(f32, loss.count), flags = 0, text = subject }
                 return
             }
         }

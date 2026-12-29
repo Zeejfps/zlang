@@ -254,7 +254,7 @@ namespace zultree3 {
         let status = get_form_status{ app, busy = tr::remote_busy{ lang }, bad, idle = Status::nothing }
         let pressed = end_frame{ &ui, frame, foot = Foot{ go = if add { tr::button_add{ lang } } else { tr::button_save{ lang } }, can_go = bad == null and is_name{ name } and url.len > 0 and changed, status, entered, .. } }
         if pressed == Pressed::go {
-            start_dialog_action{ &app, repo, action = if add { work::Action::add_remote{ name, url } } else { work::Action::edit_remote{ name = old, new = name, url } } }
+            start_dialog_action{ &app, repo, action = if add { work::Action::add_remote{ name, url } } else { work::Action::edit_remote{ name = old, new = name, url = if url == see_text{ text = f.was } { "" } else { url } } } }
             return
         }
         answer_frame{ &app, pressed }

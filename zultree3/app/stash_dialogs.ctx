@@ -13,6 +13,12 @@ namespace zultree3 {
         return status.unstaged.len + status.staged.len > 0
     }
 
+    // Git stashes nothing while a file is in conflict.
+    fn has_conflicts { app: App, repo: u64 } -> bool {
+        let status = see_data(git::Status){ seen = work::get_status{ work = app.work, repo } } ifnull { return false }
+        return status.conflicts.len > 0
+    }
+
     // The files picked in Changes are ticked, all where none are.
     fn open_stash { mut app: App, repo: u64 } {
         let view = find_view{ &app, repo } ifnull { return }
@@ -28,7 +34,7 @@ namespace zultree3 {
 
     // A file on both sides is there once, as it is on disk.
     fn fill_stash { mut into: DiscardFiles, unstaged: []diffview::ChangeFile, staged: []diffview::ChangeFile, which: []u32 } -> ! {
-        try fill_discard{ &into, files = unstaged, which }
+        try fill_discard{ &into, files = unstaged, which, conflicted = false }
         for f in staged {
             let mut there = false
             for g in unstaged { if g.path == f.path { there = true } }

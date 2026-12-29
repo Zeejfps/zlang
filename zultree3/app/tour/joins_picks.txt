@@ -1,0 +1,44 @@
+# History: 0 Main 1 A merge 2 Other 3 In conflict 4 Pick me 5 First.
+frames 5
+click "commits/#1/Commit"
+key menu
+frames 3
+shot {shot}-menu.png
+click "commit menu/cherry-pick"
+frames 6
+expect "failed"
+shot {shot}-merge.png
+click "dismiss"
+frames 2
+click "commits/#3/Commit"
+key menu
+frames 3
+click "commit menu/cherry-pick"
+frames 8
+text "operation" "Cherry-pick in progress"
+value "operation" 1
+click "dismiss"
+frames 2
+click "unstaged/files/#0"
+frames 6
+text "conflict/mine" main
+text "conflict/theirs" side
+shot {shot}-stopped.png
+click "abort"
+frames 3
+click "abort/go"
+frames 6
+value "unstaged/title" 0
+key digit_3 alt
+frames 5
+click "commits/#4/Commit"
+key menu
+frames 3
+click "commit menu/cherry-pick"
+frames 6
+# It is said nowhere but in History, at 1. Then that one is reverted.
+click "commits/#1/Commit"
+key menu
+frames 3
+click "commit menu/revert"
+frames 6

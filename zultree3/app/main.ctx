@@ -511,6 +511,13 @@ fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl,
             let opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false }
             if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
         }
+        edit => {
+            let mut buf: [12400]u8
+            let mut opened = zultree3::open_editor{ &proc, path = text } iferr { false }
+            // One that opening would run isn't given to the system.
+            if not opened and not zultree3::is_run_when_opened{ path = text } { opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false } }
+            if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
+        }
         terminal => { zultree3::open_terminal{ &proc, path = text } iferr { zultree3::note_not_opened{ app = &app.*, what = text } } }
     }
 }

@@ -1,0 +1,77 @@
+# 0 [Local] 1 main 2 side. The files in conflict: 0 a.txt 1 b.txt 2 gone.txt.
+frames 5
+click "refs/#2"
+key menu
+frames 3
+shot {shot}-menu.png
+click "ref menu/merge"
+frames 4
+value "merge/preview" 3
+expect "merge/go" focused
+shot {shot}-dialog.png
+key enter
+frames 6
+text "operation" "Merge in progress"
+value "operation" 3
+value "warned" 1
+shot {shot}-stopped.png
+click "dismiss"
+frames 2
+click "unstaged/files/#0"
+frames 5
+text "conflict/mine" main
+text "conflict/theirs" side
+expect "conflict/resolve" disabled
+text "titles/#0/title" "Conflict 1 of 2"
+click "titles/#0/main"
+frames 3
+expect "titles/#0/title" checked
+text "titles/#0/title" "Conflict 1 of 2: main"
+# It went on to the next. Back there it is taken back, and the other taken.
+click "previous conflict"
+frames 3
+click "titles/#0/Undo"
+frames 3
+expect "titles/#0/title" unchecked
+click "titles/#0/side"
+frames 3
+# Another file is looked at meanwhile: the choice is there again after.
+click "unstaged/files/#1"
+frames 5
+text "diff file" "b.txt"
+click "unstaged/files/#0"
+frames 5
+text "titles/#0/title" "Conflict 1 of 2: side"
+shot {shot}-half.png
+# It opens at the one that has none.
+click "titles/#1/both"
+frames 3
+expect "conflict/resolve" enabled
+click "conflict/resolve"
+frames 6
+# On to the next that is in conflict; the count in the panel is one less.
+value "operation" 2
+text "diff file" "b.txt"
+click "conflict/mine"
+frames 3
+expect "conflict/mine" checked
+shot {shot}-whole.png
+click "conflict/resolve"
+frames 6
+value "operation" 1
+text "diff file" "gone.txt"
+# Only one of the two can be ticked of a file that is deleted.
+click "conflict/mine"
+frames 2
+click "conflict/theirs"
+frames 3
+expect "conflict/mine" unchecked
+shot {shot}-deleted.png
+click "conflict/resolve"
+frames 6
+value "operation" 0
+shot {shot}-resolved.png
+click "commit"
+frames 8
+value "unstaged/title" 0
+value "staged/title" 0

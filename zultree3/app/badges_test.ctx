@@ -17,7 +17,7 @@ namespace zultree3_tests {
             try list::push{ list = &refs.branches, item = git::Branch{ name, tip = make_oid{ byte = l.tip }, tracking, current = l.current, worktree = null } }
         }
         let empty = git::Span{ at = 0, len = 0 }
-        try list::push{ list = &refs.remotes, item = git::Remote{ name = try add{ &refs, text = "origin" }, fetch_url = empty, push_url = empty, main = null } }
+        try list::push{ list = &refs.remotes, item = git::Remote{ name = try add{ &refs, text = "origin" }, fetch_url = empty, push_url = empty, url = empty, main = null } }
         for full at i in ["origin/feature/a", "origin/feature/b", "origin/main"] {
             let span = try add{ &refs, text = full }
             let tips: [3]u8 = [2, 3, 1]

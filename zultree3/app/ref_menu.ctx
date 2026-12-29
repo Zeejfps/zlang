@@ -82,6 +82,7 @@ namespace zultree3 {
                 if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "forward", icon = ui::lucide::arrow_down_to_line, enabled = free and not elsewhere and behind > 0, .. } } { act{ &app, repo, action = work::Action::fast_forward{ name, remote, branch } } }
             }
         }
+        if not b.current { add_merge_items{ &ui, &app, repo, refs, row, free } }
         if ui::add_menu_item{ &ui, label = tr::branch_rename{ lang }, opts = ui::Opts{ id = "rename", icon = ui::lucide::pencil_line, enabled = free, .. } } { open_rename_branch{ &app, repo, name } }
         if ui::add_menu_item{ &ui, label = tr::branch_delete{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash, enabled = free and not b.current and not elsewhere, .. } } { open_delete_branch{ &app, repo, name, remote, branch } }
     }
@@ -89,6 +90,7 @@ namespace zultree3 {
     fn add_remote_branch_items { mut ui: ui::Ui, mut app: App, repo: u64, refs: *git::Refs, row: RefRow } {
         let lang = ui.lang
         if ui::add_menu_item{ &ui, label = tr::button_checkout{ lang }, opts = ui::Opts{ id = "checkout", icon = ui::lucide::git_branch, enabled = not is_moving{ app, repo }, .. } } { use_ref{ &app, repo, refs, row } }
+        add_merge_items{ &ui, &app, repo, refs, row, free = not is_moving{ app, repo } }
         if ui::add_menu_item{ &ui, label = tr::branch_delete_remote{ lang }, opts = ui::Opts{ id = "delete", icon = ui::lucide::trash, .. } } { open_delete_remote{ &app, repo, remote = get_remote_name{ refs, row }, branch = get_ref_name{ refs = refs.*, row }, oid = list::items{ list = refs.remote_branches }[row.index].tip } }
     }
 
@@ -130,7 +132,7 @@ namespace zultree3 {
             let name = get_remote_name{ refs, row }
             ui::write_fmt{ &ui, text = tr::remote_edit{ lang, name, _ } }
             let label = ui::take_text{ &ui }
-            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "edit remote", icon = ui::lucide::pencil_line, .. } } { open_edit_remote{ &app, repo, name, url = git::view{ text = refs.text, span = list::items{ list = refs.remotes }[row.index].fetch_url } } }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "edit remote", icon = ui::lucide::pencil_line, .. } } { open_edit_remote{ &app, repo, name, url = git::view{ text = refs.text, span = list::items{ list = refs.remotes }[row.index].url } } }
             above = true
         }
         if not has_refs_in{ refs, row } { return }
@@ -148,7 +150,23 @@ namespace zultree3 {
 
     const COMMIT_MENU: []u8 = "commit menu"
 
-    // The tags on it first, each with what is done to it; then what is made here.
+    // The branch HEAD is on moved here, or a detached HEAD where there is no branch to choose from.
+    fn add_reset_item { mut ui: ui::Ui, mut app: App, repo: u64, refs: *git::Refs, oid: git::Oid } {
+        let lang = ui.lang
+        let enabled = not is_moving{ app, repo }
+        match refs.head {
+            branch{ name } => { ui::write_fmt{ &ui, text = tr::commit_reset_branch{ lang, name = git::view{ text = refs.text, span = name }, _ } } }
+            detached => {
+                if refs.branches.len > 0 { return }
+                ui::write_fmt{ &ui, text = @fmt("{}", tr::commit_reset_detached{ lang }) }
+            }
+            unborn => { return }
+        }
+        let label = ui::take_text{ &ui }
+        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "reset", icon = ui::lucide::git_branch, enabled, .. } } { ask_reset{ &app, repo, to = oid } }
+    }
+
+    // The tags on it first, each with what is done to it; then what is made here, and what the commit does.
     fn show_commit_menu { mut ui: ui::Ui, mut app: App, view: *mut View, target: ui::Id } {
         let lang = ui.lang
         let repo = view.repo
@@ -167,6 +185,7 @@ namespace zultree3 {
                     ui::end{ &ui, scope = key }
                 }
                 if any { ui::add_menu_separator{ &ui } }
+                add_reset_item{ &ui, &app, repo, refs, oid }
                 if refs.head is detached and refs.branches.len > 0 {
                     let sub = ui::begin_menu{ &ui, label = tr::commit_move_branch{ lang }, opts = ui::Opts{ id = "move branch", icon = ui::lucide::git_branch, .. } }
                     if sub.open {
@@ -182,6 +201,11 @@ namespace zultree3 {
             }
             if ui::add_menu_item{ &ui, label = tr::commit_create_branch{ lang }, opts = ui::Opts{ id = "create branch", icon = ui::lucide::git_branch, .. } } { open_create_branch_at{ &app, repo, oid } }
             if ui::add_menu_item{ &ui, label = tr::commit_create_tag{ lang }, opts = ui::Opts{ id = "create tag", icon = ui::lucide::tag, .. } } { open_create_tag{ &app, repo, oid } }
+            ui::add_menu_separator{ &ui }
+            // Both can be taken back, by aborting too, so nothing is asked.
+            let free = not is_moving{ app, repo }
+            if ui::add_menu_item{ &ui, label = tr::commit_cherry_pick{ lang }, opts = ui::Opts{ id = "cherry-pick", icon = ui::lucide::copy, enabled = free, .. } } { act{ &app, repo, action = work::Action::cherry_pick{ oids = [oid], parent = 0 } } }
+            if ui::add_menu_item{ &ui, label = tr::commit_revert{ lang }, opts = ui::Opts{ id = "revert", icon = ui::lucide::undo_2, enabled = free, .. } } { act{ &app, repo, action = work::Action::revert{ oids = [oid], parent = 0 } } }
             ui::add_menu_separator{ &ui }
             if ui::add_menu_item{ &ui, label = tr::commit_copy_hash{ lang }, opts = ui::Opts{ id = "copy hash", icon = ui::lucide::copy, .. } } {
                 let mut hex: [git::HEX_MOST]u8

@@ -24,8 +24,8 @@ namespace work {
 
     // `no_git`: there is no git on PATH. `locked`: another git has the lock file whose path is in the
     // `lock` beside this (Action::remove_lock). `bad_name`: a name or a path git would take for
-    // something else, or one that a tag and a branch both have. `stopped`: it was cancelled.
-    union Fault { git_failed, no_git, locked, needs_sign_in{ why: git::SignIn }, bad_name, stopped, other }
+    // something else. `ambiguous_name`: one that a tag and a branch both have. `stopped`: it was cancelled.
+    union Fault { git_failed, no_git, locked, needs_sign_in{ why: git::SignIn }, bad_name, ambiguous_name, stopped, other }
 
     fn free_failure { mut failure: Failure } {
         list::free{ list = &failure.words }
@@ -60,7 +60,8 @@ namespace work {
                 out.fault = Fault::needs_sign_in{ why }
                 return out
             }
-            git::bad_name | git::bad_path | git::ambiguous_name => { out.fault = Fault::bad_name }
+            git::bad_name | git::bad_path => { out.fault = Fault::bad_name }
+            git::ambiguous_name => { out.fault = Fault::ambiguous_name }
             std::proc::not_found => { out.fault = Fault::no_git }
             std::task::cancelled => { out.fault = Fault::stopped }
             else => {}

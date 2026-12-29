@@ -10,6 +10,9 @@
 // them), gone once every line there is open; before the first hunk it stays, as its hunk's name,
 // where nothing was hidden.
 //
+// With `titled`, as for conflicts, that header is only for the lines hidden there, and each hunk has a
+// title row of its own right above its lines, always.
+//
 // Each side has its text (`plain`): its shown lines as they are in the file, a line feed between
 // two, without signs, numbers or headers. It is what the selection is of, and what a copy gives.
 
@@ -19,16 +22,18 @@ namespace diffview {
     enum RowKind: u8 { line, header }
 
     // A row: a line, `left` in one column, `left` and `right` side by side (NO_LINE: none there), or
-    // a hunk's header (`gap`: which, the hunks' count for the lines after the last). `texts`: where
+    // a hunk's header (`gap`: which, the hunks' count for the lines after the last), or its title
+    // (`title`), where they have one. `texts`: where
     // its lines start in each side's text. Once measured: its top in pixels, how many lines of text
     // high it is, and the breaks of each side's line (places in DiffView.breaks, `breaks_n` of them).
     struct ViewRow {
-        kind: RowKind = RowKind::line, left: u32 = NO_LINE, right: u32 = NO_LINE, hunk: u32 = NO_LINE, gap: u32 = 0,
+        kind: RowKind = RowKind::line, left: u32 = NO_LINE, right: u32 = NO_LINE, hunk: u32 = NO_LINE, gap: u32 = 0, title: bool = false,
         texts: [2]u32 = [0, 0], y: i32 = 0, high: u32 = 1, breaks: [2]u32 = [0, 0], breaks_n: [2]u32 = [0, 0],
     }
 
-    // How a diff is laid out: side by side, long lines wrapped, and every hidden line shown.
-    struct DiffShape { split: bool = false, wrap: bool = false, whole: bool = false }
+    // How a diff is laid out: side by side, long lines wrapped, every hidden line shown, and hunks with
+    // titles (DiffOpts.titles).
+    struct DiffShape { split: bool = false, wrap: bool = false, whole: bool = false, titled: bool = false }
 
     // The rows of a hunk: its lines', first to last (not counting the last).
     struct RowRange { first: u32 = 0, last: u32 = 0 }
@@ -57,13 +62,14 @@ namespace diffview {
             }
             for n in gap.first..gap.first + top { try push_file_row{ &doc, shape, number = n, delta = gap.delta } }
             let left = hidden - top - bottom
-            let named = g < hunk_count and hidden == 0 and not (shape.whole and doc.has_text)
+            let named = g < hunk_count and hidden == 0 and not (shape.whole and doc.has_text) and not shape.titled
             let after = g == hunk_count and not doc.has_text and may_go_on{ doc }
             if left > 0 or named or after {
-                try push_row{ &doc, row = ViewRow{ kind = RowKind::header, gap = @as(u32, g), hunk = if g < hunk_count { @as(u32, g) } else { NO_LINE }, .. } }
+                try push_row{ &doc, row = ViewRow{ kind = RowKind::header, gap = @as(u32, g), hunk = if g < hunk_count and not shape.titled { @as(u32, g) } else { NO_LINE }, .. } }
             }
             for n in gap.last + 1 - bottom..gap.last + 1 { try push_file_row{ &doc, shape, number = n, delta = gap.delta } }
             if g == hunk_count { break }
+            if shape.titled { try push_row{ &doc, row = ViewRow{ kind = RowKind::header, gap = @as(u32, g), hunk = @as(u32, g), title = true, .. } } }
             let first = @as(u32, doc.view.rows.len)
             try push_hunk_rows{ &doc, shape, hunk = @as(u32, g) }
             try list::push{ list = &doc.view.hunks, item = RowRange{ first, last = @as(u32, doc.view.rows.len) } }

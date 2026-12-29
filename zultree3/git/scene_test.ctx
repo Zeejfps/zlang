@@ -1,5 +1,5 @@
 // The small repositories the package's tests make: a folder of the system's temporary one, named
-// after the test, cleared before and after, with a git that reads none of the user's settings and
+// after the test and this run of it, deleted after, with a git that reads none of the user's settings and
 // commits at times a minute apart.
 //
 //   let mut h = heap::new{ &mem }
@@ -19,13 +19,8 @@ namespace scene {
         let temp: []u8 = proc::env{ &proc, name = if git::is_windows{ &proc } { "TEMP" } else { "TMPDIR" } } ifnull "/tmp"
         let base = try join{ heap, a = temp, b = "zultree3-git-test-" }
         for &c in base { if c == '\\' { c = '/' } }
-        let mut root = git::make_text{ heap }
-        // Two checkouts of this repository may run their tests at once.
-        try git::push_fmt{ into = &root, text = @fmt("{}{}-{:04x}", base, name, @trunc(u16, @hash(test::dir{ &t }))) }
-        let folder = try list::take{ list = &root }
+        let folder = try make_root{ &fs, heap, base, name }
         let mut s = Scene{ heap, root = folder, dir = try join{ heap, a = folder, b = "repo" }, said = git::make_said{ heap }, minute = 0 }
-        remove_tree{ &fs, heap, dir = s.root }
-        try fs::make_dir{ &fs, path = s.root }
         try fs::make_dir{ &fs, path = s.dir }
         _ = try fs::write_all{ &fs, path = try join{ heap, a = s.root, b = "user.config" }, bytes = "[user]\n\tname = Ann Example\n\temail = ann@example.com\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n[core]\n\tautocrlf = false\n[commit]\n\tgpgSign = false\n" }
         try set_time{ &s }
@@ -37,6 +32,22 @@ namespace scene {
             return error
         }
         return s
+    }
+
+    // A folder that nothing else has: the same test may run twice at once. One that a failed run has left
+    // keeps its number.
+    fn make_root { mut fs: Fs, heap: *mut heap::Heap, base: []u8, name: []u8 } -> ![]u8 {
+        for n in 0..10000 {
+            let mut root = git::make_text{ heap }
+            try git::push_fmt{ into = &root, text = @fmt("{}{}-{}", base, name, n) }
+            let path = try list::take{ list = &root }
+            fs::make_dir{ &fs, path } iferr err{ error } {
+                if error is fs::exists { continue }
+                return error
+            }
+            return path
+        }
+        return fs::exists
     }
 
     fn end { mut fs: Fs, mut s: Scene } {

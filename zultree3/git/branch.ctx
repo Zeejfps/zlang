@@ -330,7 +330,8 @@ namespace git {
 
     // Deletes branches, one's failure leaving the others to go on: the local ones first, then each
     // remote's together, but for those whose local one was to go and stayed. `deletions` (emptied
-    // first) says how each ended.
+    // first) says how each ended. Fails with would_lose, and none goes, where a remote's that goes alone has
+    // commits, as last fetched, that no branch and no tag that stays has.
     fn delete_branches { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, unwanted: []Unwanted, mut deletions: Deletions, tell: &fn{ progress: Progress } } -> ! {
         let heap = said.heap
         list::clear{ list = &deletions.text }
@@ -341,6 +342,7 @@ namespace git {
             try check_branch_name{ name = u.branch }
             try check_remote_name{ name = u.remote }
         }
+        try guard_remote_branches{ &proc, &fs, &said, dir, unwanted }
         for u in unwanted {
             let mut own = Deleted{ local = make_ended{}, remote = make_ended{} }
             if u.local.len > 0 and not u.force and not try is_kept{ &proc, &fs, said, dir, one = u, unwanted } {
@@ -394,6 +396,36 @@ namespace git {
                 if all[i].remote.end is missing { try forget_remote_branch{ &proc, &fs, said, dir, remote = u.remote, branch = unwanted[i].branch } }
             }
         }
+    }
+
+    // Those with a local one are is_kept's, or forced.
+    fn guard_remote_branches { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, unwanted: []Unwanted } -> ! {
+        let heap = said.heap
+        let mut text = make_text{ heap }
+        defer list::free{ list = &text }
+        let mut spans = list::new(Span){ realloc = heap::alloc, heap }
+        defer list::free{ list = &spans }
+        for u in unwanted {
+            if u.branch.len > 0 { try list::push{ list = &spans, item = try add_span{ &text, prefix = "refs/remotes/", a = u.remote, b = u.branch } } }
+            // Without force a local one goes only if something that stays has its commits.
+            if u.local.len > 0 and u.force { try list::push{ list = &spans, item = try add_span{ &text, prefix = "refs/heads/", a = "", b = u.local } } }
+        }
+        let mut except = make_args{ heap }
+        defer list::free{ list = &except }
+        for span in list::items{ list = spans } { try list::push{ list = &except, item = view{ text, span } } }
+        let mut losses = make_losses{ heap }
+        defer free_losses{ &losses }
+        for u in unwanted {
+            if u.branch.len == 0 or u.local.len > 0 or u.force { continue }
+            let mut ref = make_text{ heap }
+            defer list::free{ list = &ref }
+            let own = try add_span{ text = &ref, prefix = "refs/remotes/", a = u.remote, b = u.branch }
+            let tip = try ask_commit{ &proc, &fs, said, dir, name = view{ text = ref, span = own } } ifnull { continue }
+            // It is at another commit, and will stay.
+            if let expected = u.expected { if expected != tip { continue } }
+            try find_commit_loss{ &proc, &fs, said, dir, oid = tip, except = list::items{ list = except }, &losses }
+        }
+        try refuse_losses{ &said, losses }
     }
 
     // Whether the commits of `one`, a branch to go here, are on a branch or a tag that isn't going with

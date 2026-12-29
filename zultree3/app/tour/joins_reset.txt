@@ -1,0 +1,77 @@
+# History: 0 Commit 3 (main, ahead) 1 Commit 2 2 Commit 1. One file is staged, one isn't.
+frames 5
+click "commits/#1/Commit"
+key menu
+frames 3
+shot {shot}-menu.png
+click "commit menu/reset"
+frames 4
+value "reset/reset type" 1
+value "reset/reset note" 2
+expect "reset/cancel" focused
+shot {shot}-mixed.png
+click "reset/reset type"
+frames 2
+key up
+key enter
+frames 2
+value "reset/reset type" 0
+shot {shot}-soft.png
+click "reset/go"
+frames 6
+key digit_4 alt
+frames 3
+# What Commit 3 did is staged with what was.
+value "staged/title" 2
+value "unstaged/title" 1
+key digit_3 alt
+frames 3
+# On to where HEAD is: nothing is staged any more. 0 Commit 3 (ahead) 1 Commit 2 (main)
+click "commits/#1/Commit"
+key menu
+frames 3
+click "commit menu/reset"
+frames 4
+click "reset/go"
+frames 6
+key digit_4 alt
+frames 3
+value "staged/title" 0
+value "unstaged/title" 2
+key digit_3 alt
+frames 3
+click "commits/#1/Commit"
+key menu
+frames 3
+click "commit menu/reset"
+frames 4
+# Enter is no yes.
+key enter
+frames 3
+click "commits/#1/Commit"
+key menu
+frames 3
+click "commit menu/reset"
+frames 4
+click "reset/reset type"
+frames 2
+key down
+key enter
+frames 2
+value "reset/reset type" 2
+shot {shot}-hard.png
+click "reset/go"
+frames 6
+key digit_4 alt
+frames 3
+# The file git doesn't have stays.
+value "unstaged/title" 1
+key digit_3 alt
+frames 3
+# Forward, with nothing to lose: at once.
+click "commits/#0/Commit"
+key menu
+frames 3
+click "commit menu/reset"
+frames 6
+expect "repo.push"

@@ -162,6 +162,10 @@ namespace zultree3 {
             }
             // A dialog that waits for it says itself how it went, or one asks what is to be done.
             if not take_dialog_report{ &app, report = &report, end } and not ask_on{ &app, report = &report } { say_end{ &app, report = &report, end } }
+            if report.repo == app.store.active and ends_in_changes{ report = &report } { show_panel{ tabs = &app.tabs, tab = TAB_CHANGES } }
+            if report.left_over.len > 0 { say_warned{ &app, repo = report.repo, title = tr::left_over_title{ lang = app.lang }, line = tr::left_over{ lang = app.lang }, words = list::items{ list = report.left_over }, help = Help::none } }
+            // What it was hindered by may be what is put aside: that is offered again.
+            if report.outcome is merged{ how } { if how is busy { app.views.told_left = null } }
             ask_to_drop{ &app, report = &report, end }
             list::free{ list = &text }
             work::free_report{ &report }
@@ -192,6 +196,16 @@ namespace zultree3 {
     fn follow_aside { mut app: App } {
         let ongoing = see_data(work::Ongoing){ seen = work::get_operation{ work = app.work, repo = app.store.active } } ifnull { return }
         if ongoing.operation.aside is kept{ stash } { say_aside{ &app, repo = app.store.active, stash } }
+        if ongoing.operation.aside is left{ stash } { offer_aside{ &app, repo = app.store.active, stash } }
+    }
+
+    // Changes that only a file of git's tells of. While an action runs they may be that one's.
+    fn offer_aside { mut app: App, repo: u64, stash: git::Oid } {
+        if app.views.told_left == stash or is_again{ seen = work::get_operation{ work = app.work, repo } } { return }
+        let state = work::get_state{ work = app.work, repo } ifnull { return }
+        if state.running != null or state.waiting > 0 { return }
+        app.views.told_left = stash
+        say_warned{ &app, repo, title = tr::aside_left_title{ lang = app.lang }, line = tr::aside_left{ lang = app.lang }, words = "", help = Help::keep_aside }
     }
 
     fn say_end { mut app: App, report: *work::Report, end: End } {
@@ -268,13 +282,14 @@ namespace zultree3 {
         if n.line.len > 0 { ui::add_text{ &ui, text = cut_long{ text = list::items{ list = n.line } }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 8.0, .. }, .. } } }
         if n.words.len > 0 or not (n.help is none) {
             let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, padding = ui::Insets{ top = 4.0, .. }, .. } }
-            let words = match n.help { none => "", remove_lock{ sure } => if sure { tr::notice_remove_lock_sure{ lang } } else { tr::notice_remove_lock{ lang } }, open_terminal => tr::command_terminal{ lang }, make_branch => tr::notice_make_branch{ lang }, show_stash => tr::notice_show_stash{ lang } }
+            let words = match n.help { none => "", remove_lock{ sure } => if sure { tr::notice_remove_lock_sure{ lang } } else { tr::notice_remove_lock{ lang } }, open_terminal => tr::command_terminal{ lang }, make_branch => tr::notice_make_branch{ lang }, show_stash => tr::notice_show_stash{ lang }, keep_aside => tr::notice_keep_aside{ lang } }
             if words.len > 0 {
                 if ui::add_button{ &ui, label = words, opts = ui::Opts{ id = "help", .. } } {
                     match n.help {
                         remove_lock{ sure } => { act{ &app, repo = n.repo, action = work::Action::remove_lock{ path = list::items{ list = n.help_text }, sure } } }
                         make_branch{ oid } => { open_create_branch_at{ &app, repo = n.repo, oid } }
                         show_stash{ oid } => { go_to_stash{ &app, repo = n.repo, oid } }
+                        keep_aside => { act{ &app, repo = n.repo, action = work::Action::keep_aside } }
                         open_terminal => { wish_for{ &app, kind = WishKind::terminal, repo = n.repo } }
                         none => {}
                     }

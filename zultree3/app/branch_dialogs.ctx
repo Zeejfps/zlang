@@ -211,15 +211,16 @@ namespace zultree3 {
     // ---- moving
 
     // A branch that is to be moved to a commit and checked out there, asked for from a detached HEAD: at once
-    // where it loses no commit by that, and otherwise once that is confirmed.
-    struct Moving { repo: u64 = 0, from: git::Oid = git::Oid{ .. }, to: git::Oid = git::Oid{ .. } }
+    // where it loses no commit by that, and otherwise once that is confirmed. `resets`: it is HEAD, with the
+    // branch it is on (reset_dialog.ctx).
+    struct Moving { repo: u64 = 0, from: git::Oid = git::Oid{ .. }, to: git::Oid = git::Oid{ .. }, resets: bool = false }
 
     const SEAT_ANCESTOR: u64 = 14
 
     fn ask_move_branch { mut app: App, repo: u64, name: []u8, from: git::Oid, to: git::Oid } {
         if is_busy{ app } { return }
         set_text{ into = &app.dialog.form.branch, text = name }
-        app.moving = Moving{ repo, from, to }
+        app.moving = Moving{ repo, from, to, .. }
         note_change{ &app }
     }
 
@@ -240,6 +241,10 @@ namespace zultree3 {
         app.moving = Moving{ .. }
         work::leave{ work = &app.work, seat }
         if app.dialog.kind is none {} else { return }
+        if m.resets {
+            begin_reset{ &app, repo = m.repo, from = m.from, to = m.to, leaves = loses }
+            return
+        }
         let name = make_text_of{ heap = app.heap, text = see_text{ text = app.dialog.form.branch } }
         let mut own = name
         defer list::free{ list = &own }

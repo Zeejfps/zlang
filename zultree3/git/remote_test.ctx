@@ -41,6 +41,18 @@ namespace git_remote_tests {
         @expect(&t, try git::edit_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "origin", new = "base", url = "git@example.com:a/b.git" } is done)
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["remote", "get-url", "base"] } == "git@example.com:a/b.git")
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "--abbrev-ref", "main@{u}"] } == "base/main")
+        // An address that git makes another of is read as it is set, and a new name leaves it so.
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "set-url", "base", "work:a/b.git"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["config", "url.https://example.com/.insteadOf", "work:"] }
+        let mut refs = git::make_refs{ heap = &h }
+        defer git::free_refs{ &refs }
+        try git::read_refs{ &proc, &fs, said = &s.said, dir = s.dir, &refs }
+        let base = list::items{ list = refs.remotes }[0]
+        @expect(&t, git::view{ text = refs.text, span = base.url } == "work:a/b.git" and git::view{ text = refs.text, span = base.fetch_url } == "https://example.com/a/b.git")
+        @expect(&t, try git::edit_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "base", new = "again", url = "" } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["config", "remote.again.url"] } == "work:a/b.git")
+        @expect(&t, try git::edit_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "again", new = "base", url = "work:a/b.git" } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["config", "remote.base.url"] } == "work:a/b.git")
         try git::remove_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "base" }
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["remote"] } == "fork")
     }

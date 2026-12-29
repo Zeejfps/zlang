@@ -29,9 +29,10 @@ namespace git {
     // keeps its index and its untracked files in.
     struct Stash { oid: Oid, message: Span, branch: ?Span, time: i64, base: ?Oid, snapshots: [2]?Oid }
 
-    // A remote. Its URLs are as git uses them (after the user's `insteadOf`); empty for branches
-    // left of a remote that isn't set up any more. `main` is the branch its HEAD is on.
-    struct Remote { name: Span, fetch_url: Span, push_url: Span, main: ?Span }
+    // A remote. Its URLs are as git uses them (after the user's `insteadOf`), and `url` is as it is set, the
+    // first of several; empty for branches left of a remote that isn't set up any more. `main` is the
+    // branch its HEAD is on.
+    struct Remote { name: Span, fetch_url: Span, push_url: Span, url: Span, main: ?Span }
 
     struct Refs {
         text: Text,
@@ -67,7 +68,7 @@ namespace git {
     const REF_FORMAT: []u8 = "--format=%(HEAD)%00%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(upstream)%00%(upstream:track,nobracket)%00%(worktreepath)%00%(symref)%00"
     const REF_FIELDS: usize = 10
 
-    // The refs of the repository at `dir`, into `refs` (emptied first). Three gits run side by side.
+    // The refs of the repository at `dir`, into `refs` (emptied first). Four gits run side by side.
     fn read_refs { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, mut refs: Refs } -> ! {
         list::clear{ list = &refs.text }
         list::clear{ list = &refs.branches }
@@ -76,18 +77,22 @@ namespace git {
         list::clear{ list = &refs.tags }
         list::clear{ list = &refs.stashes }
 
-        let calls: [3]Call = [
+        let calls: [4]Call = [
             Call{ args = ["remote", "-v"], .. },
             Call{ args = ["for-each-ref", REF_FORMAT, "refs/heads", "refs/remotes", "refs/tags"], .. },
             Call{ args = ["stash", "list", "-z", "--format=%H%x00%P%x00%ct%x00%gs"], .. },
+            Call{ args = ["config", "-z", "--get-regexp", "^remote\\..*\\.url$"], may_fail = true, .. },
         ]
-        let mut ends: [3]RunEnd
+        let mut ends: [4]RunEnd
         try run_together{ &proc, &fs, &said, dir, calls = calls[..], ends = ends[..], out = &refs.text }
         if ends[0].code != 0 { return git_failed{ step = "list the remotes" } }
         if ends[1].code != 0 { return git_failed{ step = "list the branches and tags" } }
         if ends[2].code != 0 { return git_failed{ step = "list the stashes" } }
 
         try parse_remotes{ &refs, from = 0, to = ends[0].to }
+        // 1: none is set.
+        if ends[3].code > 1 { return git_failed{ step = "read the remotes' URLs" } }
+        try parse_urls{ &refs, from = ends[2].to, to = ends[3].to }
         try parse_refs{ &refs, from = ends[0].to, to = ends[1].to }
         try parse_stashes{ &refs, from = ends[1].to, to = ends[2].to }
         for b in list::items{ list = refs.branches } {
@@ -118,6 +123,22 @@ namespace git {
         }
     }
 
+    // `remote.NAME.url`, a line break, the URL and a NUL, for each.
+    fn parse_urls { mut refs: Refs, from: usize, to: usize } -> ! {
+        let mut fields = Fields{ text = list::items{ list = refs.text }[..to], at = from }
+        while true {
+            let span = next_field{ &fields } ifnull { return }
+            let bytes = cut{ text = fields.text, span }
+            let end = find_byte{ text = bytes, byte = '\n' } ifnull { continue }
+            let first: []u8 = "remote."
+            let last: []u8 = ".url"
+            if end < first.len + last.len { continue }
+            for &r in list::items{ list = refs.remotes } {
+                if r.url.len == 0 and view{ text = refs.text, span = r.name } == bytes[first.len..end - last.len] { r.url = Span{ at = span.at + end + 1, len = span.len - end - 1 } }
+            }
+        }
+    }
+
     fn find_last_text { text: []u8, part: []u8 } -> ?usize {
         if part.len > text.len { return null }
         for i in 0..text.len - part.len + 1 {
@@ -141,7 +162,7 @@ namespace git {
             if view{ text = refs.text, span = r.name } == view{ text = refs.text, span = name } { return i }
         }
         let none = Span{ at = 0, len = 0 }
-        try list::push{ list = &refs.remotes, item = Remote{ name, fetch_url = none, push_url = none, main = null } }
+        try list::push{ list = &refs.remotes, item = Remote{ name, fetch_url = none, push_url = none, url = none, main = null } }
         return refs.remotes.len - 1
     }
 

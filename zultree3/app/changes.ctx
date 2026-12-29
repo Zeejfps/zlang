@@ -227,6 +227,18 @@ namespace zultree3 {
         if menu.open {
             if pane.menu_on {
                 let count = @as(i64, count_movable{ pane, side })
+                let clashes = if side == UNSTAGED { @as(i64, count_conflicted{ pane }) } else { 0 }
+                if clashes > 0 {
+                    ui::write_fmt{ &ui, text = tr::files_choose_mine{ lang, count = clashes, _ } }
+                    let mine = ui::take_text{ &ui }
+                    if ui::add_menu_item{ &ui, label = mine, opts = ui::Opts{ id = "choose mine", icon = ui::lucide::git_branch, .. } } { resolve_chosen{ &app, view, how = Resolving::mine } }
+                    ui::write_fmt{ &ui, text = tr::files_choose_theirs{ lang, count = clashes, _ } }
+                    let theirs = ui::take_text{ &ui }
+                    if ui::add_menu_item{ &ui, label = theirs, opts = ui::Opts{ id = "choose theirs", icon = ui::lucide::git_branch, .. } } { resolve_chosen{ &app, view, how = Resolving::theirs } }
+                    ui::write_fmt{ &ui, text = tr::files_mark_resolved{ lang, count = clashes, _ } }
+                    let marks = ui::take_text{ &ui }
+                    if ui::add_menu_item{ &ui, label = marks, opts = ui::Opts{ id = "mark resolved", icon = ui::lucide::square_check, .. } } { resolve_chosen{ &app, view, how = Resolving::as_is } }
+                }
                 if count > 0 {
                     if side == UNSTAGED { ui::write_fmt{ &ui, text = tr::files_stage{ lang, count, _ } } } else { ui::write_fmt{ &ui, text = tr::files_unstage{ lang, count, _ } } }
                     let words = ui::take_text{ &ui }
@@ -237,7 +249,8 @@ namespace zultree3 {
                     let words = ui::take_text{ &ui }
                     if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "discard", icon = ui::lucide::trash, shortcut = get_menu_keys{ &ui, app, command = Command::discard_files }, .. } } { run_command{ &app, command = Command::discard_files, repo = 0 } }
                 }
-                if count > 0 {
+                // Git stashes nothing while a file is in conflict.
+                if count > 0 and pane.lists.conflicts == 0 {
                     ui::write_fmt{ &ui, text = tr::files_stash{ lang, count, _ } }
                     let words = ui::take_text{ &ui }
                     if ui::add_menu_item{ &ui, label = words, opts = ui::Opts{ id = "stash", icon = ui::lucide::archive, .. } } { stash_chosen{ &app, view } }
@@ -299,6 +312,15 @@ namespace zultree3 {
         app.wish = Wish{ kind = WishKind::copy }
         let lang = app.lang
         say_done{ &app, repo = 0, title = match what { path => tr::done_copy_path{ lang }, full => tr::done_copy_full{ lang }, name => tr::done_copy_name{ lang } }, words = "" }
+    }
+
+    // A file to be opened in an editor.
+    fn wish_for_file { mut app: App, repo: u64, path: []u8 } {
+        let found = store::find_repo{ store = app.store, repo } ifnull { return }
+        list::clear{ list = &app.wish_text }
+        git::push_fmt{ into = &app.wish_text, text = @fmt("{}/{}", git::trim_separators{ path = found.path }, path) } iferr { return }
+        if app.windows { for &c in list::items{ list = app.wish_text } { if c == '/' { c = '\\' } } }
+        app.wish = Wish{ kind = WishKind::edit }
     }
 
     // The folder that has what the menu was opened on.

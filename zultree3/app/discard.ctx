@@ -20,7 +20,7 @@ namespace zultree3 {
     fn open_discard { mut app: App, view: *mut View, which: []u32 } {
         if not open_dialog{ &app, kind = DialogKind::discard{ repo = view.repo }, title = tr::discard_title{ lang = app.lang }, text = "" } { return }
         let lists = &view.changes.lists
-        fill_discard{ into = &app.dialog.files, files = list::items{ list = lists.sides[UNSTAGED].files }, which } iferr err{ error } {
+        fill_discard{ into = &app.dialog.files, files = list::items{ list = lists.sides[UNSTAGED].files }, which, conflicted = true } iferr err{ error } {
             close_dialog{ &app }
             note_trouble{ &app, error }
         }
@@ -32,7 +32,8 @@ namespace zultree3 {
         open_discard{ &app, view, which = [@as(u32, at)] }
     }
 
-    fn fill_discard { mut into: DiscardFiles, files: []diffview::ChangeFile, which: []u32 } -> ! {
+    // `conflicted`: files in conflict too, which are ticked only where they are picked.
+    fn fill_discard { mut into: DiscardFiles, files: []diffview::ChangeFile, which: []u32, conflicted: bool } -> ! {
         let heap = into.keep.heap
         work::free_keep{ keep = &into.keep }
         into.keep = work::make_keep{ heap }
@@ -43,12 +44,13 @@ namespace zultree3 {
         for f at i in files {
             // The places come in order.
             while next < which.len and which[next] < i { next = next + 1 }
-            if f.status == diffview::FileStatus::conflicted { continue }
+            let clashes = f.status == diffview::FileStatus::conflicted
+            if clashes and not conflicted { continue }
             let mut own = f
             own.path = try work::keep_text{ keep = &into.keep, text = f.path }
             own.from = try work::keep_text{ keep = &into.keep, text = f.from }
             try list::push{ list = &into.files, item = own }
-            try list::push{ list = &into.ticked, item = which.len == 0 or (next < which.len and which[next] == i) }
+            try list::push{ list = &into.ticked, item = (which.len == 0 and not clashes) or (next < which.len and which[next] == i) }
         }
         count_ticked{ files = &into }
     }
