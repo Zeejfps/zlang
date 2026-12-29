@@ -59,7 +59,7 @@ namespace git {
 
     fn starts_with_any_case { text: []u8, prefix: []u8 } -> bool {
         if text.len < prefix.len { return false }
-        for c at i in prefix { if ascii::to_lower{ c = text[i] } != c { return false } }
+        for c at i in prefix { if ascii::to_lower{ c = text[i] } != ascii::to_lower{ c } { return false } }
         return true
     }
 

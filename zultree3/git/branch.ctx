@@ -16,18 +16,54 @@ namespace git {
     // `exists`: a branch has that name already. `would_overwrite`: files with the user's changes are
     // in the way, which the words list. `in_worktree`: the branch is checked out at `path`, in
     // another worktree. After `done`, HEAD is where it was to be; `warned` when a hook or a file's
-    // filter failed on the way, and the words say which.
-    union Switched { done{ warned: bool }, exists, would_overwrite, in_worktree{ path: Span } }
+    // filter failed on the way, or a file couldn't be written or deleted, as another program has it
+    // open: the words say which. `left` is the commit that HEAD was on, on no branch, when no branch
+    // or tag has it: nothing shows it any more, and a branch made there keeps it.
+    //
+    // `exists` is also for a branch whose name differs only in its letters' case, where the disk
+    // takes the two for one.
+    union Switched { done{ warned: bool, left: ?Oid }, exists, would_overwrite, in_worktree{ path: Span } }
 
     // Where HEAD is to be after a switch.
     union Aim { branch{ name: []u8 }, commit{ oid: Oid } }
 
-    // Runs a `git switch`. git says it failed too when it has switched and a hook of its own has
-    // failed after that: where HEAD is says which.
-    fn switch_to { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, aim: Aim, doing: strlit } -> !Switched {
+    // Runs a `git switch`, to `target`, anything that names a commit; empty where no file changes. git
+    // says it failed too when it has switched and a hook of its own has failed after that: where HEAD is
+    // says which.
+    fn switch_to { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, target: []u8, aim: Aim, doing: strlit } -> !Switched {
+        if target.len > 0 and try ask_commit{ &proc, &fs, said, dir, name = target } != null {
+            let mut reach = make_reach{ heap = said.heap }
+            defer free_reach{ &reach }
+            try reach_tree{ &proc, &fs, said, dir, target, &reach }
+            if not try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix = "" } { return Switched::would_overwrite }
+            // The user's git may be set to check the submodules out with it.
+            let mut modules = false
+            for r in list::items{ list = reach.all } { if r.module { modules = true } }
+            if modules and try is_set{ &proc, &fs, said, dir, key = "submodule.recurse" } { try guard_modules{ &proc, &fs, &said, dir, paths = [] } }
+        }
+        let before = try read_detached{ &fs, heap = said.heap, dir }
+        let how = try run_switch{ &proc, &fs, &said, dir, args, aim, doing }
+        let done{ warned } = how else { return how }
+        let commit = before ifnull { return how }
+        let mut hex: [HEX_MOST]u8
+        // One that HEAD has in its history still isn't left.
+        if try ask_ancestor{ &proc, &fs, said, dir, old = format_oid{ oid = commit, into = hex[..] }, new = "HEAD" } or try is_held{ &proc, &fs, said, dir, oid = commit, except = [] } { return how }
+        return Switched::done{ warned, left = commit }
+    }
+
+    // Whether the setting `key` is on.
+    fn is_set { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, key: []u8 } -> !bool {
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        if try act{ &proc, &fs, &said, dir, call = Call{ args, literal = false, .. }, &out } == 0 { return Switched::done{ warned = false } }
+        let own = try ask_line{ &proc, &fs, said, dir, args = ["config", "--type=bool", "--get", key], into = &out }
+        return view{ text = out, span = own } == "true"
+    }
+
+    fn run_switch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, aim: Aim, doing: strlit } -> !Switched {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        // git ends well when it couldn't delete a file, and leaves it.
+        if try act{ &proc, &fs, &said, dir, call = Call{ args, literal = false, .. }, &out } == 0 { return Switched::done{ warned = says{ said, parts = ["error: ", "warning: unable to"] }, left = null } }
         if says_overwrite{ said } { return Switched::would_overwrite }
         if let path = find_holder{ said } { return Switched::in_worktree{ path } }
         if says{ said, parts = ["a branch named '"] } and says{ said, parts = ["already exists"] } { return Switched::exists }
@@ -42,24 +78,47 @@ namespace git {
             branch{ name = wanted } => { if head is branch{ name = on } { view{ text = name, span = on } == wanted } else { false } }
             commit{ oid } => { if head is detached{ commit } { commit == oid } else { false } }
         }
-        if there { return Switched::done{ warned = true } }
+        if there { return Switched::done{ warned = true, left = null } }
         return git_failed{ step = doing }
     }
 
+    // Whether there is a branch, or another ref under `prefix`, that the disk takes for `name` though
+    // its letters are of another case, or for a folder on the way to it: git sees one only while it has
+    // a file of its own, and not once it is packed with the others, and would then have two, one
+    // hiding the other.
+    fn has_twin { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, prefix: []u8, name: []u8 } -> !bool {
+        if not try folds_case{ &proc, &fs, said, dir } { return false }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["for-each-ref", "--format=%(refname)", prefix], .. }, &out } != 0 { return git_failed{ step = "look for the name" } }
+        let lines: []u8 = list::items{ list = out }
+        let mut at: usize = 0
+        while at < lines.len {
+            let line = trim_end{ text = cut{ text = lines, span = next_line{ text = lines, &at } } }
+            if line.len <= prefix.len { continue }
+            let other = line[prefix.len..]
+            let len = @min(other.len, name.len)
+            if other[..len] == name[..len] or not starts_with_any_case{ text = other, prefix = name[..len] } { continue }
+            if other.len == name.len or other.len > len and other[len] == '/' or name.len > len and name[len] == '/' { return true }
+        }
+        return false
+    }
+
     // Makes the branch `name` at `start`, anything that names a commit (`HEAD` is wherever it is
-    // when this runs), and goes to it if `checkout`. It follows no upstream (set_upstream). On a
+    // when this runs; a branch that a tag has the name of is `refs/heads/NAME`), and goes to it if `checkout`. It follows no upstream (set_upstream). On a
     // branch without a commit, `HEAD` with `checkout` renames that.
     fn create_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, start: []u8, checkout: bool } -> !Switched {
         try check_branch_name{ name }
-        try check_rev{ rev = start }
+        try check_exact{ &proc, &fs, said, dir, name = start }
+        if try has_twin{ &proc, &fs, said, dir, prefix = "refs/heads/", name } { return Switched::exists }
         if checkout {
             let aim = Aim::branch{ name }
-            if start == "HEAD" { return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--create", name], aim, doing = "create the branch" } }
-            return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--create", name, start], aim, doing = "create the branch" }
+            if start == "HEAD" { return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--create", name], target = "", aim, doing = "create the branch" } }
+            return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--create", name, start], target = start, aim, doing = "create the branch" }
         }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", "--no-track", "--", name, start], .. }, &out } == 0 { return Switched::done{ warned = false } }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", "--no-track", "--", name, start], .. }, &out } == 0 { return Switched::done{ warned = false, left = null } }
         if says{ said, parts = ["already exists"] } { return Switched::exists }
         return git_failed{ step = "create the branch" }
     }
@@ -67,7 +126,15 @@ namespace git {
     // Goes to the local branch `name`: never to a commit or a remote's branch that has the name.
     fn checkout_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> !Switched {
         try check_branch_name{ name }
-        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-guess", name], aim = Aim::branch{ name }, doing = "check the branch out" }
+        // Where a file's name has no case, git would go to `Fix` for `fix`, and HEAD be on neither.
+        if not try has_branch{ &proc, &fs, said, dir, name } {
+            try say{ &said, words = "There is no branch of that name." }
+            return git_failed{ step = "look for the branch" }
+        }
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        let target = try write_ref{ prefix = "refs/heads/", name, into = &full }
+        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-guess", name], target, aim = Aim::branch{ name }, doing = "check the branch out" }
     }
 
     // Makes the local branch `name` at `remote`'s `branch`, as last fetched, and goes to it. It
@@ -79,13 +146,15 @@ namespace git {
         let mut full = make_text{ heap = said.heap }
         defer list::free{ list = &full }
         try push_fmt{ into = &full, text = @fmt("refs/remotes/{}/{}", remote, branch) }
-        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", if track { "--track" } else { "--no-track" }, "--create", name, list::items{ list = full }], aim = Aim::branch{ name }, doing = "check the branch out" }
+        if try has_twin{ &proc, &fs, said, dir, prefix = "refs/heads/", name } { return Switched::exists }
+        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", if track { "--track" } else { "--no-track" }, "--create", name, list::items{ list = full }], target = list::items{ list = full }, aim = Aim::branch{ name }, doing = "check the branch out" }
     }
 
     // Goes to a commit, on no branch.
     fn checkout_commit { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid } -> !Switched {
         let mut hex: [HEX_MOST]u8
-        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--detach", format_oid{ oid, into = hex[..] }], aim = Aim::commit{ oid }, doing = "check the commit out" }
+        let target = format_oid{ oid, into = hex[..] }
+        return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--detach", target], target, aim = Aim::commit{ oid }, doing = "check the commit out" }
     }
 
     // Moves the branch `name` to the commit `oid`, made if it isn't there, and goes to it if
@@ -95,14 +164,15 @@ namespace git {
         try check_branch_name{ name }
         let mut hex: [HEX_MOST]u8
         let to = format_oid{ oid, into = hex[..] }
+        if try has_twin{ &proc, &fs, said, dir, prefix = "refs/heads/", name } and not try has_branch{ &proc, &fs, said, dir, name } { return Switched::exists }
         if checkout {
             // An older git moves a branch that another worktree has checked out under it.
             if let path = try find_other_worktree{ &proc, &fs, &said, dir, name } { return Switched::in_worktree{ path } }
-            return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--force-create", name, to], aim = Aim::branch{ name }, doing = "move the branch" }
+            return try switch_to{ &proc, &fs, &said, dir, args = ["switch", "--no-track", "--force-create", name, to], target = to, aim = Aim::branch{ name }, doing = "move the branch" }
         }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", "--no-track", "--force", "--", name, to], .. }, &out } == 0 { return Switched::done{ warned = false } }
+        if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", "--no-track", "--force", "--", name, to], .. }, &out } == 0 { return Switched::done{ warned = false, left = null } }
         if let path = find_holder{ said } { return Switched::in_worktree{ path } }
         return git_failed{ step = "move the branch" }
     }
@@ -165,7 +235,7 @@ namespace git {
     }
 
     // Renames the branch `old`, with its upstream and its settings; HEAD stays on it. False if there
-    // is a branch `new` already.
+    // is a branch `new` already, or one the disk takes for it.
     fn rename_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, old: []u8, new: []u8 } -> !bool {
         try check_branch_name{ name = old }
         try check_branch_name{ name = new }
@@ -176,6 +246,7 @@ namespace git {
             for c at i in old { if std::ascii::to_lower{ c } != std::ascii::to_lower{ c = new[i] } { same = false } }
             if same { force = not try has_branch{ &proc, &fs, said, dir, name = new } }
         }
+        if not force and try has_twin{ &proc, &fs, said, dir, prefix = "refs/heads/", name = new } { return false }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
         if try act{ &proc, &fs, &said, dir, call = Call{ args = ["branch", if force { "-M" } else { "-m" }, "--", old, new], .. }, &out } == 0 { return true }
@@ -239,7 +310,8 @@ namespace git {
 
     // A branch to delete: the local one `local`, `remote`'s one `branch`, or both; empty for none.
     // The remote's goes only while it is at `expected`, where that is given: the commit last
-    // fetched, so that what others have pushed since isn't lost.
+    // fetched, so that what others have pushed since isn't lost. Without `force` neither goes when that
+    // would leave commits on no branch and no tag that stays: `not_merged`.
     struct Unwanted { local: []u8 = "", force: bool = false, remote: []u8 = "", branch: []u8 = "", expected: ?Oid = null }
 
     struct Deleted { local: Ended, remote: Ended }
@@ -271,7 +343,10 @@ namespace git {
         }
         for u in unwanted {
             let mut own = Deleted{ local = make_ended{}, remote = make_ended{} }
-            if u.local.len > 0 {
+            if u.local.len > 0 and not u.force and not try is_kept{ &proc, &fs, said, dir, one = u, unwanted } {
+                try say{ &said, words = "The branch is not fully merged: no branch or tag that stays has its commits." }
+                own.local = try keep_end{ said, end = RefEnd::not_merged, text = &deletions.text }
+            } else if u.local.len > 0 {
                 let r = delete_branch{ &proc, &fs, &said, dir, name = u.local, force = u.force }
                 own.local = match r { ok{ value } => { try keep_end{ said, end = value, text = &deletions.text } } err{ error } => { try end_error{ said, error, text = &deletions.text } } }
             }
@@ -321,6 +396,40 @@ namespace git {
         }
     }
 
+    // Whether the commits of `one`, a branch to go here, are on a branch or a tag that isn't going with
+    // it. git asks only whether its upstream has them, which may be going too. One git doesn't find is
+    // git's to say.
+    fn is_kept { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, one: Unwanted, unwanted: []Unwanted } -> !bool {
+        let heap = said.heap
+        let mut text = make_text{ heap }
+        defer list::free{ list = &text }
+        let mut spans = list::new(Span){ realloc = heap::alloc, heap }
+        defer list::free{ list = &spans }
+        let local = try add_span{ &text, prefix = "refs/heads/", a = "", b = one.local }
+        try list::push{ list = &spans, item = local }
+        for u in unwanted { if u.branch.len > 0 { try list::push{ list = &spans, item = try add_span{ &text, prefix = "refs/remotes/", a = u.remote, b = u.branch } } } }
+        if spans.len == 1 { return true }
+        let mut except = make_args{ heap }
+        defer list::free{ list = &except }
+        for span in list::items{ list = spans } { try list::push{ list = &except, item = view{ text, span } } }
+        let tip = try ask_commit{ &proc, &fs, said, dir, name = view{ text, span = local } } ifnull { return true }
+        if not try is_held{ &proc, &fs, said, dir, oid = tip, except = list::items{ list = except } } { return false }
+        // The remote's may have more than this one.
+        if one.branch.len == 0 { return true }
+        let far = try add_span{ &text, prefix = "refs/remotes/", a = one.remote, b = one.branch }
+        let there = try ask_commit{ &proc, &fs, said, dir, name = view{ text, span = far } } ifnull { return true }
+        list::clear{ list = &except }
+        for span in list::items{ list = spans } { try list::push{ list = &except, item = view{ text, span } } }
+        return there == tip or try is_held{ &proc, &fs, said, dir, oid = there, except = list::items{ list = except } }
+    }
+
+    // `prefix`, `a/` unless it is empty, and `b`, added to `text`.
+    fn add_span { mut text: Text, prefix: []u8, a: []u8, b: []u8 } -> !Span {
+        let at = text.len
+        try push_fmt{ into = &text, text = @fmt("{}{}{}{}", prefix, a, if a.len > 0 { "/" } else { "" }, b) }
+        return Span{ at, len = text.len - at }
+    }
+
     // Deletes `remote`'s branch, if it is still at `expected` where that is given. The local one of
     // the name stays.
     fn delete_remote_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, remote: []u8, branch: []u8, expected: ?Oid, tell: &fn{ progress: Progress } } -> !RefEnd {
@@ -362,7 +471,7 @@ namespace git {
         try push_fmt{ into = &spec, text = @fmt("refs/heads/{}:{}", branch, ref) }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        let code = try act_online{ &proc, &fs, &said, dir, call = Call{ args = ["fetch", "--progress", "--no-tags", "--", remote, list::items{ list = spec }], literal = false, .. }, &out, tell }
+        let code = try act_online{ &proc, &fs, &said, dir, call = Call{ args = ["fetch", "--progress", "--no-tags", "--no-prune", "--no-prune-tags", "--", remote, list::items{ list = spec }], literal = false, .. }, &out, tell }
         if code == 0 {
             let after = try ask_commit{ &proc, &fs, said, dir, name = ref }
             return if after == before { Forwarded::up_to_date } else { Forwarded::done }

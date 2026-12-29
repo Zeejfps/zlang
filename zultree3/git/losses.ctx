@@ -1,0 +1,632 @@
+// What an action would lose, found before it is done.
+//
+// git keeps the user from losing a file it doesn't know when it checks out or merges, but not one
+// that is ignored; a hard reset and a stash write over both; and on Windows git takes a junction for
+// the folder it points to, and writes and deletes in that. A commit that no branch or tag holds is
+// gone from sight once HEAD leaves it. So an action first looks at what it is about to touch:
+//
+//   reach_tree, reach_disk, reach_commits    the files it will write or delete, into a Reach
+//   guard_files      what is on disk where they go, and isn't git's: files, folders, links
+//   guard_modules    submodules' commits that are on no branch of theirs
+//   guard_commit     a commit that nothing else holds
+//
+// Each fails with would_lose where something would be lost, and the Said's `losses` name all of it.
+// The caller asks the user, and calls the action again with those names in Said.accept. Where there is
+// nothing in the way this takes a git or two, and a look at each folder and file that is to change.
+
+use std::{Fs, Proc, ascii, fs, heap, list, map}
+
+namespace git {
+    error would_lose
+
+    // `folder`: with all in it, its name with a `/` at its end. `link`: a symbolic link or a junction
+    // that git would delete, or go through; what it points to stays. `commit`: its name is its hash.
+    // `submodule`: the commit that the submodule of that path is at, and no branch or tag of its own.
+    enum LossKind: u8 { file, folder, link, commit, submodule }
+
+    // `name` is a path from the top folder, but for a commit. `commit` is a commit's and a submodule's.
+    struct Loss { kind: LossKind, name: Span, commit: ?Oid }
+
+    struct Losses { text: Text, all: list::List(Loss, heap::Heap) }
+
+    // A Loss that may be: its name and its commit.
+    struct Accepted { name: []u8, commit: ?Oid = null }
+
+    fn make_losses { heap: *mut heap::Heap } -> Losses {
+        return Losses{ text = make_text{ heap }, all = list::new(Loss){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_losses { mut losses: Losses } {
+        list::free{ list = &losses.text }
+        list::free{ list = &losses.all }
+    }
+
+    fn clear_losses { mut losses: Losses } {
+        list::clear{ list = &losses.text }
+        list::clear{ list = &losses.all }
+    }
+
+    fn add_loss { mut losses: Losses, kind: LossKind, name: []u8, commit: ?Oid } -> ! {
+        let own = try add_text{ text = &losses.text, bytes = name }
+        try list::push{ list = &losses.all, item = Loss{ kind, name = own, commit } }
+    }
+
+    fn is_accepted { accept: []Accepted, name: []u8, commit: ?Oid } -> bool {
+        for a in accept { if a.name == name and a.commit == commit { return true } }
+        return false
+    }
+
+    // Fails if `losses` has one that isn't accepted, the Said's then being those.
+    fn refuse_losses { mut said: Said, losses: Losses } -> ! {
+        clear_losses{ losses = &said.losses }
+        for one in list::items{ list = losses.all } {
+            let name = view{ text = losses.text, span = one.name }
+            if not is_accepted{ accept = said.accept, name, commit = one.commit } { try add_loss{ losses = &said.losses, kind = one.kind, name, commit = one.commit } }
+        }
+        if said.losses.all.len > 0 { return would_lose }
+    }
+
+    // ---- commits
+
+    // Whether a branch, a remote's branch or a tag has the commit `oid` in its history, but for those
+    // in `except` (whole refs, or a prefix that ends in `/`).
+    fn is_held { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, oid: Oid, except: [][]u8 } -> !bool {
+        let mut hex: [HEX_MOST]u8
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let code = try ask{ &proc, &fs, said, dir, call = Call{ args = ["for-each-ref", if except.len == 0 { "--count=1" } else { "--count=0" }, "--format=%(refname)%00%(symref)%00", "--contains", format_oid{ oid, into = hex[..] }, "refs/heads", "refs/remotes", "refs/tags"], .. }, &out }
+        if code != 0 { return git_failed{ step = "look for what holds the commit" } }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            // A line break follows each record.
+            if fields.at < fields.text.len and fields.text[fields.at] == '\n' { fields.at = fields.at + 1 }
+            let name = next_field{ &fields } ifnull { return false }
+            let to = next_field{ &fields } ifnull { return false }
+            // One that only stands for another holds nothing itself.
+            if to.len > 0 and except.len > 0 { continue }
+            let ref = cut{ text = fields.text, span = name }
+            let mut out_of_it = false
+            for e in except { if ref == e or ends_with{ text = e, suffix = "/" } and starts_with{ text = ref, prefix = e } { out_of_it = true } }
+            if not out_of_it { return true }
+        }
+        return false
+    }
+
+    // Fails unless something other than `except` holds the commit `oid`, or its loss is accepted.
+    fn guard_commit { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, oid: Oid, except: [][]u8 } -> ! {
+        if try is_held{ &proc, &fs, said, dir, oid, except } { return }
+        let mut losses = make_losses{ heap = said.heap }
+        defer free_losses{ &losses }
+        let mut hex: [HEX_MOST]u8
+        try add_loss{ &losses, kind = LossKind::commit, name = format_oid{ oid, into = hex[..] }, commit = oid }
+        try refuse_losses{ &said, losses }
+    }
+
+    // The commit HEAD is on by itself, on no branch, from its file; null for a branch.
+    fn read_detached { mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } -> !?Oid {
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return null }
+        let mut note = make_text{ heap }
+        defer list::free{ list = &note }
+        if not try read_note{ &fs, git_dir = view{ text = link, span = own }, name = "HEAD", into = &note } { return null }
+        return read_oid{ text = get_first_line{ text = list::items{ list = note } } }
+    }
+
+    // ---- what is reached
+
+    // A file an action will write or delete. `known`: the index has it, so what is on disk there is
+    // git's to replace. `link`: it is known as a symbolic link. `module`: it is a submodule, whose commit is
+    // to be `target`.
+    struct Reached { path: Span, writes: bool, known: bool, link: bool, module: bool, target: ?Oid }
+
+    struct Reach { text: Text, all: list::List(Reached, heap::Heap) }
+
+    fn make_reach { heap: *mut heap::Heap } -> Reach {
+        return Reach{ text = make_text{ heap }, all = list::new(Reached){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_reach { mut reach: Reach } {
+        list::free{ list = &reach.text }
+        list::free{ list = &reach.all }
+    }
+
+    // The files that differ between the index and the tree of `target`, which the index and the disk
+    // are to become.
+    fn reach_tree { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, target: []u8, mut reach: Reach } -> ! {
+        try reach_raw{ &proc, &fs, said, dir, args = ["diff-index", "--cached", "--raw", "-z", "--no-renames", "--abbrev=64", "--ignore-submodules=none", target, "--"], sort = RawSort::tree, &reach }
+    }
+
+    // The files on disk that aren't as the index has them, which are to be put back.
+    fn reach_disk { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut reach: Reach } -> ! {
+        try reach_raw{ &proc, &fs, said, dir, args = ["diff-files", "--raw", "-z", "--no-renames", "--abbrev=64", "--ignore-submodules=all"], sort = RawSort::disk, &reach }
+    }
+
+    // The files that each of the commits `names` (a line each, a commit or a `^` and one that isn't
+    // walked past) changed, which are to be changed so again, or, with `back`, to be undone. `walk`:
+    // their history too.
+    fn reach_commits { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, names: []u8, walk: bool, back: bool, mut reach: Reach } -> ! {
+        if names.len == 0 { return }
+        let args: [_][]u8 = ["log", if walk { "--topo-order" } else { "--no-walk=unsorted" }, "--format=", "--raw", "-z", "--no-renames", "--abbrev=64", "--root", if walk { "--diff-merges=first-parent" } else { "--diff-merges=separate" }, "--ignore-submodules=none", "--no-ext-diff", "--stdin"]
+        let from = reach.text.len
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = args[..], stdin = names, .. }, out = &reach.text } != 0 { return git_failed{ step = "read what the commits change" } }
+        try read_reached{ &reach, from, sort = if back { RawSort::undone } else { RawSort::done } }
+    }
+
+    // Of what a --raw record is: the target's and the index's, the index's and the disk's, or what a
+    // commit had before and after.
+    enum RawSort: u8 { tree, disk, done, undone }
+
+    fn reach_raw { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, args: [][]u8, sort: RawSort, mut reach: Reach } -> ! {
+        let from = reach.text.len
+        if try ask{ &proc, &fs, said, dir, call = Call{ args, .. }, out = &reach.text } != 0 { return git_failed{ step = "look at what would change" } }
+        try read_reached{ &reach, from, sort }
+    }
+
+    fn read_reached { mut reach: Reach, from: usize, sort: RawSort } -> ! {
+        let mut fields = Fields{ text = list::items{ list = reach.text }, at = from }
+        while fields.at < fields.text.len {
+            // Between two commits' records there may be an empty field.
+            if fields.text[fields.at] != ':' {
+                fields.at = fields.at + 1
+                continue
+            }
+            let raw = next_raw{ &fields } ifnull { return bad_output{ step = "look at what would change" } }
+            let file = raw.file
+            let mut one = Reached{ path = file.path, writes = true, known = false, link = false, module = false, target = null }
+            match sort {
+                tree => {
+                    one.writes = file.old_mode != 0
+                    one.known = file.new_mode != 0 or raw.unmerged
+                    one.link = file.new_mode == MODE_LINK
+                    one.module = file.old_mode == MODE_SUBMODULE or file.old_mode == 0 and file.new_mode == MODE_SUBMODULE
+                    if file.old_mode == MODE_SUBMODULE { one.target = file.old_oid }
+                }
+                disk => {
+                    one.known = true
+                    one.link = file.old_mode == MODE_LINK
+                    one.module = file.old_mode == MODE_SUBMODULE
+                }
+                done => {
+                    one.writes = file.new_mode != 0
+                    one.module = file.new_mode == MODE_SUBMODULE
+                    if one.module { one.target = file.new_oid }
+                }
+                undone => {
+                    one.writes = file.old_mode != 0
+                    one.module = file.old_mode == MODE_SUBMODULE
+                    if one.module { one.target = file.old_oid }
+                }
+            }
+            try list::push{ list = &reach.all, item = one }
+        }
+    }
+
+    // ---- what is in the way
+
+    // Who sees to files that git doesn't know, other than by guard_files: `git`, which refuses to write
+    // over one that isn't ignored; `stash`, which saves those; `nobody`.
+    enum Keeper: u8 { git, stash, nobody }
+
+    // What is on disk in the way of what is reached. `asks`: the index may have it after all.
+    struct Obstacle { kind: LossKind, path: Span, asks: bool }
+
+    struct Search { heap: *mut heap::Heap, dir: []u8, windows: bool, text: Text, all: list::List(Obstacle, heap::Heap) }
+
+    // Looks for what `reach` would delete or write over that git has no copy of. Fails with would_lose
+    // if there is any that isn't accepted. False, with the Said's words such files, a line each: git
+    // itself will refuse, for files that aren't ignored. Before it says true it deletes the links that
+    // may go, so that git deletes nothing through them. `prefix` is put before the names: of a
+    // submodule, its path and a `/`.
+    fn guard_files { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, reach: Reach, keeper: Keeper, prefix: []u8 } -> !bool {
+        let heap = said.heap
+        let mut search = Search{ heap, dir, windows = is_windows{ &proc }, text = make_text{ heap }, all = list::new(Obstacle){ realloc = heap::alloc, heap } }
+        defer {
+            list::free{ list = &search.text }
+            list::free{ list = &search.all }
+        }
+        try find_obstacles{ &proc, &fs, said, &search, reach }
+        if search.all.len == 0 { return true }
+        try drop_known{ &proc, &fs, said, &search }
+        if keeper == Keeper::stash { try drop_saved{ &proc, &fs, said, &search } }
+        if search.all.len == 0 { return true }
+        if keeper == Keeper::git {
+            let mut words = make_text{ heap }
+            defer list::free{ list = &words }
+            try list_unknown{ &proc, &fs, said, search, prefix, into = &words }
+            if words.len > 0 {
+                try say{ &said, words = trim_end{ text = list::items{ list = words } } }
+                return false
+            }
+        }
+        let mut losses = make_losses{ heap }
+        defer free_losses{ &losses }
+        for o in list::items{ list = search.all } {
+            let mut name = make_text{ heap }
+            defer list::free{ list = &name }
+            try push_fmt{ into = &name, text = @fmt("{}{}{}", prefix, view{ text = search.text, span = o.path }, if o.kind == LossKind::folder { "/" } else { "" }) }
+            try add_loss{ &losses, kind = o.kind, name = list::items{ list = name }, commit = null }
+        }
+        try refuse_losses{ &said, losses }
+        for o in list::items{ list = search.all } {
+            let mut full = make_text{ heap }
+            defer list::free{ list = &full }
+            try join_path{ dir, path = view{ text = search.text, span = o.path }, into = &full }
+            let own = list::items{ list = full }
+            if o.kind == LossKind::link { try delete_link{ &fs, path = own } } else if o.kind == LossKind::folder and search.windows { try drop_links{ &fs, heap, top = own, dir = own, tracked = "" } }
+        }
+        return true
+    }
+
+    // Every folder on the way is looked at once: `kinds` has what it is.
+    enum Way: u8 { folder, missing, blocked }
+
+    fn find_obstacles { mut proc: Proc, mut fs: Fs, said: Said, mut search: Search, reach: Reach } -> ! {
+        let mut ways = map::make([]u8, Way){ realloc = heap::alloc, heap = search.heap }
+        defer map::free{ m = &ways }
+        let mut full = make_text{ heap = search.heap }
+        defer list::free{ list = &full }
+        for r in list::items{ list = reach.all } {
+            let path = view{ text = reach.text, span = r.path }
+            let mut way = Way::folder
+            for c at i in path {
+                if c != '/' { continue }
+                let folder = path[..i]
+                if let seen = map::get{ m = ways, key = folder } {
+                    way = seen
+                } else {
+                    try join_path{ dir = search.dir, path = folder, into = &full }
+                    let kind = try look_at{ &fs, path = list::items{ list = full } }
+                    way = if kind == null { Way::missing } else if kind == fs::Kind::directory { Way::folder } else { Way::blocked }
+                    if way == Way::blocked { try add_obstacle{ &search, kind = if kind == fs::Kind::link { LossKind::link } else { LossKind::file }, path = folder, asks = true } }
+                    try map::put{ m = &ways, key = folder, value = way }
+                }
+                if way != Way::folder { break }
+            }
+            if way != Way::folder or not r.writes { continue }
+            try join_path{ dir = search.dir, path, into = &full }
+            let kind = try look_at{ &fs, path = list::items{ list = full } } ifnull { continue }
+            match kind {
+                // A submodule goes in its folder as it is.
+                directory => { if not r.module { try find_inside{ &proc, &fs, said, &search, path } } }
+                // A junction where a file was is a folder to git, which it would empty.
+                link => { if not r.link and (search.windows or not r.known) { try add_obstacle{ &search, kind = LossKind::link, path, asks = not r.known } } }
+                else => { if not r.known { try add_obstacle{ &search, kind = LossKind::file, path, asks = true } } }
+            }
+        }
+    }
+
+    fn add_obstacle { mut search: Search, kind: LossKind, path: []u8, asks: bool } -> ! {
+        let own = try add_text{ text = &search.text, bytes = path }
+        try list::push{ list = &search.all, item = Obstacle{ kind, path = own, asks } }
+    }
+
+    // What is at `path`; null for nothing.
+    fn look_at { mut fs: Fs, path: []u8 } -> !?fs::Kind {
+        return fs::get_kind{ &fs, path } iferr err{ error } {
+            if error is fs::not_found | fs::not_directory { return null }
+            return error
+        }
+    }
+
+    // What git doesn't know in the folder `path`, where a file is to go: the whole folder if it knows
+    // nothing there.
+    fn find_inside { mut proc: Proc, mut fs: Fs, said: Said, mut search: Search, path: []u8 } -> ! {
+        let mut out = make_text{ heap = search.heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir = search.dir, call = Call{ args = ["ls-files", "-z", "--", path], .. }, &out } != 0 { return git_failed{ step = "look at the folder in the way" } }
+        let mut known = map::make([]u8, bool){ realloc = heap::alloc, heap = search.heap }
+        defer map::free{ m = &known }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let span = next_field{ &fields } ifnull { break }
+            let name = cut{ text = fields.text, span }
+            // The file that was where the folder is.
+            if name == path { continue }
+            try map::put{ m = &known, key = name, value = true }
+            for c at i in name { if c == '/' { try map::put{ m = &known, key = name[..i], value = true } } }
+        }
+        try find_unknown{ &fs, &search, known, path }
+    }
+
+    fn find_unknown { mut fs: Fs, mut search: Search, known: map::Map([]u8, bool, heap::Heap), path: []u8 } -> ! {
+        let mut full = make_text{ heap = search.heap }
+        defer list::free{ list = &full }
+        try join_path{ dir = search.dir, path, into = &full }
+        if not map::has{ m = known, key = path } {
+            if not try is_hollow{ &fs, heap = search.heap, dir = list::items{ list = full } } { try add_obstacle{ &search, kind = LossKind::folder, path, asks = false } }
+            return
+        }
+        let entries = try fs::list_entries{ &fs, heap = search.heap, realloc = heap::alloc, path = list::items{ list = full } }
+        defer fs::free_entries{ heap = search.heap, realloc = heap::alloc, entries }
+        for e in entries {
+            let mut inner = make_text{ heap = search.heap }
+            defer list::free{ list = &inner }
+            try push_fmt{ into = &inner, text = @fmt("{}/{}", path, e.name) }
+            let own = list::items{ list = inner }
+            if e.kind == fs::Kind::directory { try find_unknown{ &fs, &search, known, path = own } } else if not map::has{ m = known, key = own } { try add_obstacle{ &search, kind = if e.kind == fs::Kind::link { LossKind::link } else { LossKind::file }, path = own, asks = false } }
+        }
+    }
+
+    // Leaves out what the index has: git replaces that itself.
+    fn drop_known { mut proc: Proc, mut fs: Fs, said: Said, mut search: Search } -> ! {
+        let heap = search.heap
+        let mut asked = make_args{ heap }
+        defer list::free{ list = &asked }
+        for o in list::items{ list = search.all } { if o.asks { try list::push{ list = &asked, item = view{ text = search.text, span = o.path } } } }
+        if asked.len == 0 { return }
+        let folds = try folds_case{ &proc, &fs, said, dir = search.dir }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        try list_files{ &proc, &fs, said, dir = search.dir, args = ["ls-files", "--stage", "-z"], paths = list::items{ list = asked }, folds, into = &out }
+        let mut known = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &known }
+        let text = list::items{ list = out }
+        if folds { for &c in text { c = ascii::to_lower{ c } } }
+        let mut fields = Fields{ text, .. }
+        while true {
+            // `MODE HASH STAGE<TAB>PATH`: true for a link.
+            let span = next_field{ &fields } ifnull { break }
+            let bytes = cut{ text = fields.text, span }
+            let tab = find_byte{ text = bytes, byte = '\t' } ifnull { continue }
+            try map::put{ m = &known, key = bytes[tab + 1..], value = starts_with{ text = bytes, prefix = "120000 " } }
+        }
+        let all = list::items{ list = search.all }
+        let mut kept: usize = 0
+        let mut folded = make_text{ heap }
+        defer list::free{ list = &folded }
+        for i in 0..all.len {
+            if all[i].asks {
+                list::clear{ list = &folded }
+                _ = try add_text{ text = &folded, bytes = view{ text = search.text, span = all[i].path } }
+                if folds { for &c in list::items{ list = folded } { c = ascii::to_lower{ c } } }
+                if let as_link = map::get{ m = known, key = list::items{ list = folded } } {
+                    if as_link or all[i].kind != LossKind::link or not search.windows { continue }
+                }
+            }
+            all[kept] = all[i]
+            kept = kept + 1
+        }
+        search.all.len = kept
+    }
+
+    // Whether names that differ only in their letters' case are one file in the repository at `dir`.
+    fn folds_case { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8 } -> !bool {
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let own = try ask_line{ &proc, &fs, said, dir, args = ["config", "--type=bool", "--get", "core.ignorecase"], into = &out }
+        return view{ text = out, span = own } == "true"
+    }
+
+    // The output of `args`, a `git ls-files`, for `paths` and what is under them, added to `into`: in as
+    // many runs as their length asks for. `folds`: letters of either case.
+    fn list_files { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, args: [][]u8, paths: [][]u8, folds: bool, mut into: Text } -> ! {
+        let heap = said.heap
+        let mut from: usize = 0
+        while from < paths.len {
+            let to = find_batch{ paths, from }
+            let mut own = make_args{ heap }
+            defer list::free{ list = &own }
+            try add_args{ args = &own, more = args }
+            try list::push{ list = &own, item = "--" }
+            let mut text = make_text{ heap }
+            defer list::free{ list = &text }
+            for path in paths[from..to] { try push_fmt{ into = &text, text = @fmt("{}{}\0", if folds { ":(icase,literal)" } else { "" }, path) } }
+            let mut fields = Fields{ text = list::items{ list = text }, .. }
+            while true {
+                let span = next_field{ &fields } ifnull { break }
+                try list::push{ list = &own, item = cut{ text = fields.text, span } }
+            }
+            if try ask{ &proc, &fs, said, dir, call = Call{ args = list::items{ list = own }, literal = not folds, .. }, out = &into } != 0 { return git_failed{ step = "look at what is in the way" } }
+            from = to
+        }
+    }
+
+    // Leaves out what a stash with untracked files saves: all but what is ignored, and links.
+    fn drop_saved { mut proc: Proc, mut fs: Fs, said: Said, mut search: Search } -> ! {
+        let all = list::items{ list = search.all }
+        let mut kept: usize = 0
+        for i in 0..all.len {
+            if all[i].kind != LossKind::link {
+                let mut out = make_text{ heap = search.heap }
+                defer list::free{ list = &out }
+                try list_files{ &proc, &fs, said, dir = search.dir, args = ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"], paths = [view{ text = search.text, span = all[i].path }], folds = false, into = &out }
+                if out.len == 0 { continue }
+            }
+            all[kept] = all[i]
+            kept = kept + 1
+        }
+        search.all.len = kept
+    }
+
+    // The files among what is in the way that aren't ignored, a line each, added to `into`.
+    fn list_unknown { mut proc: Proc, mut fs: Fs, said: Said, search: Search, prefix: []u8, mut into: Text } -> ! {
+        let mut asked = make_args{ heap = search.heap }
+        defer list::free{ list = &asked }
+        // git refuses nothing for a link: it sees the folder the link points to.
+        for o in list::items{ list = search.all } { if o.kind != LossKind::link { try list::push{ list = &asked, item = view{ text = search.text, span = o.path } } } }
+        let mut out = make_text{ heap = search.heap }
+        defer list::free{ list = &out }
+        try list_files{ &proc, &fs, said, dir = search.dir, args = ["ls-files", "--others", "--exclude-standard", "-z"], paths = list::items{ list = asked }, folds = false, into = &out }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let span = next_field{ &fields } ifnull { return }
+            try push_fmt{ &into, text = @fmt("{}{}\n", prefix, cut{ text = fields.text, span }) }
+        }
+    }
+
+    // guard_files, for a checkout of `target` over what the index has.
+    fn guard_checkout { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, target: []u8, prefix: []u8 } -> !bool {
+        let mut reach = make_reach{ heap = said.heap }
+        defer free_reach{ &reach }
+        try reach_tree{ &proc, &fs, said, dir, target, &reach }
+        return try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix }
+    }
+
+    // Fails where putting the index and the disk to what `target` has, with every change since lost or
+    // put aside, would lose more than those. `keeper` is as guard_files'.
+    fn guard_reset { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, target: []u8, keeper: Keeper } -> ! {
+        let mut reach = make_reach{ heap = said.heap }
+        defer free_reach{ &reach }
+        try reach_tree{ &proc, &fs, said, dir, target, &reach }
+        try reach_disk{ &proc, &fs, said, dir, &reach }
+        _ = try guard_files{ &proc, &fs, &said, dir, reach, keeper, prefix = "" }
+    }
+
+    // ---- submodules
+
+    // A submodule that is checked out: its path from the top folder, the commit the index has for it, and
+    // the commit it is at on no branch, null when it is on one.
+    struct Module { path: Span, recorded: ?Oid, detached: ?Oid }
+
+    struct Modules { text: Text, all: list::List(Module, heap::Heap) }
+
+    fn free_modules { mut modules: Modules } {
+        list::free{ list = &modules.text }
+        list::free{ list = &modules.all }
+    }
+
+    // The submodules at `paths`, as git writes them (none: all), that are checked out. No git looks
+    // into them.
+    fn find_modules { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, paths: [][]u8 } -> !Modules {
+        let mut modules = Modules{ text = make_text{ heap = said.heap }, all = list::new(Module){ realloc = heap::alloc, heap = said.heap } }
+        fill_modules{ &proc, &fs, said, dir, paths, &modules } iferr err{ error } {
+            free_modules{ &modules }
+            return error
+        }
+        return modules
+    }
+
+    fn fill_modules { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, paths: [][]u8, mut modules: Modules } -> ! {
+        if paths.len == 0 {
+            if not try has_note{ &fs, heap = said.heap, git_dir = dir, name = ".gitmodules" } { return }
+            if try ask{ &proc, &fs, said, dir, call = Call{ args = ["ls-files", "--stage", "-z"], .. }, out = &modules.text } != 0 { return git_failed{ step = "look for submodules" } }
+        } else {
+            try list_files{ &proc, &fs, said, dir, args = ["ls-files", "--stage", "-z"], paths, folds = false, into = &modules.text }
+        }
+        let mut fields = Fields{ text = list::items{ list = modules.text }, .. }
+        while true {
+            let span = next_field{ &fields } ifnull { return }
+            let bytes = cut{ text = fields.text, span }
+            if not starts_with{ text = bytes, prefix = "160000 " } { continue }
+            let tab = find_byte{ text = bytes, byte = '\t' } ifnull { continue }
+            let path = skip{ span, count = tab + 1 }
+            let mut full = make_text{ heap = said.heap }
+            defer list::free{ list = &full }
+            try join_path{ dir, path = cut{ text = fields.text, span = path }, into = &full }
+            let mut link = make_text{ heap = said.heap }
+            defer list::free{ list = &link }
+            if try read_git_link{ &fs, dir = list::items{ list = full }, into = &link } == null { continue }
+            let hash = bytes[7..]
+            let recorded = read_oid{ text = hash[..find_byte{ text = hash, byte = ' ' } ifnull hash.len] }
+            try list::push{ list = &modules.all, item = Module{ path, recorded, detached = try read_detached{ &fs, heap = said.heap, dir = list::items{ list = full } } } }
+        }
+    }
+
+    // The commits that checking out the submodules of `modules`, and theirs, at other commits would
+    // drop, added to `losses`: those a submodule is at on no branch, that this repository doesn't record
+    // either, in the index or in HEAD.
+    fn find_dropped { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, modules: Modules, prefix: []u8, mut losses: Losses } -> ! {
+        for m in list::items{ list = modules.all } {
+            let path = view{ text = modules.text, span = m.path }
+            let mut full = make_text{ heap = said.heap }
+            defer list::free{ list = &full }
+            try join_path{ dir, path, into = &full }
+            let own = list::items{ list = full }
+            let mut name = make_text{ heap = said.heap }
+            defer list::free{ list = &name }
+            try push_fmt{ into = &name, text = @fmt("{}{}", prefix, path) }
+            if let commit = m.detached {
+                if m.recorded != commit and not try is_held{ &proc, &fs, said, dir = own, oid = commit, except = [] } and not try is_recorded{ &proc, &fs, said, dir, path, commit } {
+                    try add_loss{ &losses, kind = LossKind::submodule, name = list::items{ list = name }, commit }
+                }
+            }
+            let mut inner = try find_modules{ &proc, &fs, said, dir = own, paths = [] }
+            defer free_modules{ modules = &inner }
+            _ = try add_text{ text = &name, bytes = "/" }
+            try find_dropped{ &proc, &fs, said, dir = own, modules = inner, prefix = list::items{ list = name }, &losses }
+        }
+    }
+
+    // Whether HEAD has `commit` for the submodule at `path`.
+    fn is_recorded { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, path: []u8, commit: Oid } -> !bool {
+        let mut rev = make_text{ heap = said.heap }
+        defer list::free{ list = &rev }
+        try push_fmt{ into = &rev, text = @fmt("HEAD:{}", path) }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let own = try ask_line{ &proc, &fs, said, dir, args = ["rev-parse", "--quiet", "--verify", list::items{ list = rev }], into = &out }
+        return read_oid{ text = view{ text = out, span = own } } == commit
+    }
+
+    // Fails where checking out the submodules at `paths` (none: all) at other commits would drop some.
+    fn guard_modules { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8 } -> ! {
+        let mut modules = try find_modules{ &proc, &fs, said, dir, paths }
+        defer free_modules{ &modules }
+        if modules.all.len == 0 { return }
+        let mut losses = make_losses{ heap = said.heap }
+        defer free_losses{ &losses }
+        try find_dropped{ &proc, &fs, said, dir, modules, prefix = "", &losses }
+        try refuse_losses{ &said, losses }
+    }
+
+    // guard_files for each submodule at `paths` (none: all) that is to be checked out at the commit the
+    // index has: only where it has that commit already.
+    fn guard_module_files { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8 } -> !bool {
+        let mut modules = try find_modules{ &proc, &fs, said, dir, paths }
+        defer free_modules{ &modules }
+        for m in list::items{ list = modules.all } {
+            let target = m.recorded ifnull { continue }
+            if m.detached == target { continue }
+            if not try guard_module_checkout{ &proc, &fs, &said, dir, path = view{ text = modules.text, span = m.path }, target } { return false }
+        }
+        return true
+    }
+
+    fn guard_module_checkout { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, target: Oid } -> !bool {
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path, into = &full }
+        let own = list::items{ list = full }
+        let mut hex: [HEX_MOST]u8
+        let commit = format_oid{ oid = target, into = hex[..] }
+        if try ask_commit{ &proc, &fs, said, dir = own, name = commit } == null { return true }
+        let mut prefix = make_text{ heap = said.heap }
+        defer list::free{ list = &prefix }
+        try push_fmt{ into = &prefix, text = @fmt("{}/", path) }
+        return try guard_checkout{ &proc, &fs, &said, dir = own, target = commit, prefix = list::items{ list = prefix } }
+    }
+
+    // ---- what is ignored
+
+    // The ignored files of a working tree, which go with it: how many, a folder that is ignored whole
+    // counted as one, and the first few, a folder's with a `/` at its end.
+    struct Ignored { text: Text, count: usize, first: list::List(Span, heap::Heap) }
+
+    fn make_ignored { heap: *mut heap::Heap } -> Ignored {
+        return Ignored{ text = make_text{ heap }, count = 0, first = list::new(Span){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_ignored { mut ignored: Ignored } {
+        list::free{ list = &ignored.text }
+        list::free{ list = &ignored.first }
+    }
+
+    // What removing the worktree, or the submodule, in the folder `dir` would delete besides its
+    // tracked files, into `ignored` (emptied first), its first `most`. Nothing is ever refused for these.
+    fn list_ignored { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, most: usize, mut ignored: Ignored } -> ! {
+        list::clear{ list = &ignored.text }
+        list::clear{ list = &ignored.first }
+        ignored.count = 0
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try run{ &proc, &fs, &said, dir, doing = "list the ignored files", call = Call{ args = ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory", "-z"], .. }, &out }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let span = next_field{ &fields } ifnull { return }
+            ignored.count = ignored.count + 1
+            if ignored.count > most { continue }
+            try list::push{ list = &ignored.first, item = try add_text{ text = &ignored.text, bytes = cut{ text = fields.text, span } } }
+        }
+    }
+}

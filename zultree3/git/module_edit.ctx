@@ -6,7 +6,7 @@
 //
 // The commit one is at is staged by stage_submodule. Paths are from the top folder.
 
-use std::{Fs, Proc, list}
+use std::{Fs, Proc, fs, list}
 
 namespace git {
     // Adds the repository at `url` as a submodule in the folder `path`, following its `branch` unless
@@ -26,11 +26,50 @@ namespace git {
             try add_args{ &args, more = ["--branch", branch] }
         }
         try add_args{ &args, more = ["--", url, name] }
+        try note_module{ &proc, &fs, &said, dir, name }
+        let result = run_add{ &proc, &fs, &said, dir, args = list::items{ list = args }, tell }
+        if result is ok{ value } {
+            if value {
+                forget_undos{ &said }
+                return true
+            }
+        }
+        undo_noted{ &proc, &fs, &said } iferr {}
+        return try result
+    }
+
+    fn run_add { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, args: [][]u8, tell: &fn{ progress: Progress } } -> !bool {
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        if try act_online{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell } == 0 { return true }
+        if try act_online{ &proc, &fs, &said, dir, call = Call{ args, literal = false, .. }, &out, tell } == 0 { return true }
         if says{ said, parts = ["already exists"] } { return false }
         return git_failed{ step = "add the submodule" }
+    }
+
+    // Notes what adding a submodule at `name` is about to make: its folder, the repository git keeps for
+    // it, and its entry in the index. What is there already isn't noted.
+    fn note_module { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> ! {
+        forget_undos{ &said }
+        let heap = said.heap
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        try list_files{ &proc, &fs, said, dir, args = ["ls-files", "-z"], paths = [name], folds = false, into = &out }
+        if out.len == 0 { try note_undo{ &said, undo = Undo::entry, dir, path = name } }
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        let mut place = make_text{ heap }
+        defer list::free{ list = &place }
+        let mut asked = make_text{ heap }
+        defer list::free{ list = &asked }
+        try push_fmt{ into = &asked, text = @fmt("modules/{}", name) }
+        let own = try ask_line{ &proc, &fs, said, dir, args = ["rev-parse", "--git-path", list::items{ list = asked }], into = &place }
+        let found = view{ text = place, span = own }
+        if found.len > 0 {
+            if fs::has_root{ path = found } { _ = try add_text{ text = &full, bytes = found } } else { try join_path{ dir, path = found, into = &full } }
+            if try look_at{ &fs, path = list::items{ list = full } } == null { try note_undo{ &said, undo = Undo::folder{ stays = false }, dir = "", path = list::items{ list = full } } }
+        }
+        try join_path{ dir, path = name, into = &full }
+        if try look_at{ &fs, path = list::items{ list = full } } == null { try note_undo{ &said, undo = Undo::folder{ stays = false }, dir = "", path = list::items{ list = full } } }
     }
 
     // Sets the submodules at `paths` (none: all) up to be updated, from what .gitmodules says.
@@ -74,9 +113,48 @@ namespace git {
     // Brings the submodules at `paths` (none: all) to their commits, cloning and fetching what is
     // needed. One then on no branch is put back on one that is at that commit. `conflicts` and
     // `stopped` are inside a submodule, which has the operation; `would_overwrite` is about files
-    // changed in one.
+    // changed in one. By `checkout`, a commit made in one on no branch, that no branch or tag of its own
+    // has, would be left behind: it fails with would_lose, naming the submodule, and so it does for
+    // ignored files in one that its new commit has.
     fn update_submodules { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8, options: UpdateOptions, tell: &fn{ progress: Progress } } -> !Merged {
         if not try has_note{ &fs, heap = said.heap, git_dir = dir, name = ".gitmodules" } { return Merged::up_to_date }
+        if options.mode == UpdateMode::checkout {
+            let mut asked = make_text{ heap = said.heap }
+            defer list::free{ list = &asked }
+            let mut own = make_args{ heap = said.heap }
+            defer list::free{ list = &own }
+            try add_module_paths{ &proc, paths, args = &own, text = &asked }
+            try guard_modules{ &proc, &fs, &said, dir, paths = list::items{ list = own } }
+            if not options.remote {
+                try fetch_modules{ &proc, &fs, &said, dir, paths = list::items{ list = own }, tell }
+                if not try guard_module_files{ &proc, &fs, &said, dir, paths = list::items{ list = own } } { return Merged::would_overwrite }
+            }
+        }
+        return try move_submodules{ &proc, &fs, &said, dir, paths, options, tell }
+    }
+
+    // Fetches in each submodule at `paths` (none: all) that hasn't the commit it is to come to, so that it
+    // can be looked at first. git does it again, and says, where that fails.
+    fn fetch_modules { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8, tell: &fn{ progress: Progress } } -> ! {
+        let mut modules = try find_modules{ &proc, &fs, said, dir, paths }
+        defer free_modules{ &modules }
+        for m in list::items{ list = modules.all } {
+            let target = m.recorded ifnull { continue }
+            if m.detached == target { continue }
+            let mut full = make_text{ heap = said.heap }
+            defer list::free{ list = &full }
+            try join_path{ dir, path = view{ text = modules.text, span = m.path }, into = &full }
+            let own = list::items{ list = full }
+            let mut hex: [HEX_MOST]u8
+            if try ask_commit{ &proc, &fs, said, dir = own, name = format_oid{ oid = target, into = hex[..] } } != null { continue }
+            let mut out = make_text{ heap = said.heap }
+            defer list::free{ list = &out }
+            _ = act_online{ &proc, &fs, &said, dir = own, call = Call{ args = ["fetch", "--progress", "--no-prune", "--no-prune-tags", "--no-recurse-submodules"], .. }, &out, tell } iferr err{ error } { if not (error is needs_sign_in | locked) { return error } }
+        }
+    }
+
+    // update_submodules' work, once nothing would be lost.
+    fn move_submodules { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, paths: [][]u8, options: UpdateOptions, tell: &fn{ progress: Progress } } -> !Merged {
         let mut text = make_text{ heap = said.heap }
         defer list::free{ list = &text }
         let mut from: usize = 0
@@ -167,11 +245,13 @@ namespace git {
 
     // Takes the files of the submodule at `path` away; it stays listed, to be updated again, and so
     // do its commits, in this repository's git folder. False, and nothing is done, when files in it
-    // are changed or untracked, unless `force`.
+    // are changed or untracked, unless `force`; ignored ones go (list_ignored says which). Fails with
+    // would_lose where it is at a commit of its own that no branch or tag of its has.
     fn deinit_submodule { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, force: bool } -> !bool {
         let mut own = make_text{ heap = said.heap }
         defer list::free{ list = &own }
         let name = try find_module{ &proc, &fs, &said, dir, path, into = &own }
+        try guard_modules{ &proc, &fs, &said, dir, paths = [name] }
         return try deinit_one{ &proc, &fs, &said, dir, name, force }
     }
 
@@ -183,9 +263,44 @@ namespace git {
         try add_args{ &args, more = ["--", name] }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
+        if is_windows{ &proc } and (force or try is_unchanged{ &proc, &fs, said, dir, name }) { try drop_module_links{ &proc, &fs, said, dir, name } }
         if try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, .. }, &out } == 0 { return true }
         if says{ said, parts = ["contains local modifications", "contains modified or untracked"] } { return false }
         return git_failed{ step = "deinitialise the submodule" }
+    }
+
+    // Whether git would take the submodule's files away without force: nothing in it is changed or
+    // untracked.
+    fn is_unchanged { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8 } -> !bool {
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path = name, into = &full }
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        if try read_git_link{ &fs, dir = list::items{ list = full }, into = &link } == null { return true }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir = list::items{ list = full }, call = Call{ args = ["status", "--porcelain", "-z", "--untracked-files=normal", "--ignore-submodules=none"], .. }, &out } != 0 { return git_failed{ step = "look for changes in the submodule" } }
+        return out.len == 0
+    }
+
+    // Deletes, as links, those in the submodule that git doesn't track: it would empty the folders they
+    // point to.
+    fn drop_module_links { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8 } -> ! {
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path = name, into = &full }
+        let own = list::items{ list = full }
+        if not (try look_at{ &fs, path = own } == fs::Kind::directory) { return }
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        let mut tracked = make_text{ heap = said.heap }
+        defer list::free{ list = &tracked }
+        // Without a repository of its own, git would answer for the one around it.
+        if try read_git_link{ &fs, dir = own, into = &link } != null {
+            if try ask{ &proc, &fs, said, dir = own, call = Call{ args = ["ls-files", "--stage", "-z"], .. }, out = &tracked } != 0 { return git_failed{ step = "list the submodule's files" } }
+        }
+        try drop_links{ &fs, heap = said.heap, top = own, dir = own, tracked = list::items{ list = tracked } }
     }
 
     // `path` as git writes it, in `into`: the index must have a submodule there, so that none of
@@ -199,23 +314,31 @@ namespace git {
         return name
     }
 
+    // `changed`: files in it are changed or untracked, or another commit of it is staged: `force`.
+    // `list_changed`: .gitmodules has changes that aren't staged, which git wants staged or gone first,
+    // forced or not. Nothing is done after either.
+    union ModuleRemoved { done, changed, list_changed }
+
     // Takes the submodule at `path` out of the repository: its files, its entry and what .gitmodules
     // has of it, staged for the next commit. Its commits stay in this repository's git folder, for
-    // the commits that still record it. False, and nothing is done, when files in it are changed or
-    // untracked, or another commit of it is staged, unless `force`.
-    fn remove_submodule { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, force: bool } -> !bool {
+    // the commits that still record it. Fails with would_lose as deinit_submodule does.
+    fn remove_submodule { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, force: bool } -> !ModuleRemoved {
         let mut own = make_text{ heap = said.heap }
         defer list::free{ list = &own }
         let name = try find_module{ &proc, &fs, &said, dir, path, into = &own }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        // Asked first, as between the two steps it is only half gone.
+        // All asked first, as between the two steps it is only half gone.
+        let listed = try ask{ &proc, &fs, said, dir, call = Call{ args = ["diff-files", "--quiet", "--", ".gitmodules"], .. }, &out }
+        if listed == 1 { return ModuleRemoved::list_changed }
+        if listed != 0 { return git_failed{ step = "look at the list of submodules" } }
         if not force and try act{ &proc, &fs, &said, dir, call = Call{ args = ["rm", "--dry-run", "--", name], .. }, &out } != 0 {
-            if says{ said, parts = ["local modifications", "staged content", "changes staged"] } { return false }
+            if says{ said, parts = ["local modifications", "staged content", "changes staged"] } { return ModuleRemoved::changed }
             return git_failed{ step = "remove the submodule" }
         }
-        if not try deinit_one{ &proc, &fs, &said, dir, name, force } { return false }
+        try guard_modules{ &proc, &fs, &said, dir, paths = [name] }
+        if not try deinit_one{ &proc, &fs, &said, dir, name, force } { return ModuleRemoved::changed }
         try act_well{ &proc, &fs, &said, dir, doing = "remove the submodule", call = Call{ args = ["rm", "--quiet", "--force", "--", name], .. } }
-        return true
+        return ModuleRemoved::done
     }
 }

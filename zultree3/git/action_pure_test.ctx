@@ -125,9 +125,9 @@ namespace git_action_pure_tests {
         try scene::write{ &fs, &s, path = "a", bytes = "2\n" }
         try scene::write{ &fs, &s, path = "b", bytes = "2\n" }
         let copy = try scene::join{ heap = &h, a = s.root, b = "made/copy" }
+        let before = heap::count_live{ mem }
         let mut said = git::make_said{ heap = &h }
         said.env = s.said.env
-        let before = heap::count_live{ mem }
         try change_everything{ &proc, &fs, &threads, heap = &h, &said, dir = s.dir, bare = remote.bare, copy, oid }
         @expect(&t, git::stage{ &proc, &fs, &said, dir = remote.bare, paths = ["x"] } is err)
         @expect(&t, git::merge{ &proc, &fs, &said, dir = s.dir, name = "nothing", options = git::MergeOptions{ .. } } is git::git_failed)

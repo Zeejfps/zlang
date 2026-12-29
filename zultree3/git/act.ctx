@@ -13,6 +13,9 @@
 //   locked          another git holds a lock file, whose path is get_lock's (remove_lock)
 //   needs_sign_in   the remote refused who we are; only from those that talk to one
 //   bad_name, bad_path   a name or a path that git would take for something else: nothing was run
+//   ambiguous_name  both a tag and a branch have the name: say which (`refs/heads/NAME`)
+//   would_lose      something git has no copy of would be lost, which the Said's losses name; nothing
+//                   was done. Give their names back in Said.accept to go on (losses.ctx)
 //
 // What the app answers in its own way is in the action's result, a union. Where that has a Span
 // (a path git named), it is of the Said's words, `view{ text = said.err, span }`, until its next
@@ -23,7 +26,9 @@
 // with its output, where git writes some of its reasons (CONFLICT).
 //
 // An action whose task is asked to stop is ended at once, with all it started. git then has no time
-// to remove its lock file: the next action may find it, and say `locked`.
+// to remove its lock file: the next action may find it, and say `locked`. Whatever an action's end,
+// call settle after it (settle.ctx): it undoes what a stopped one had half made, and keeps changes
+// that were put aside.
 
 use std::{Fs, Proc, fs, heap, list, proc, task}
 
@@ -34,6 +39,8 @@ namespace git {
     error needs_sign_in{ why: SignIn }
     // A name that is empty, looks like an option, or can't be a name.
     error bad_name
+    // A name that is a tag's and a branch's, and doesn't say which.
+    error ambiguous_name
 
     // `no_password`: none is known, and git may not ask; `refused`: the name, the password or its
     // rights; `key`: no SSH key it takes; `host`: SSH doesn't know the server's own key.
@@ -80,11 +87,11 @@ namespace git {
         own.action = true
         list::clear{ list = &said.lock }
         let from = out.len
-        let output = try open_scratch{ &proc, &fs, heap = said.heap }
+        let output = try open_scratch{ &proc, &fs, heap = said.heap, strays = said.strays }
         defer _ = fs::close{ &fs, file = output } iferr {}
         // The words are read through a handle of their own: git writes to the other meanwhile.
         let mut words = output
-        let err = try open_scratch_twice{ &proc, &fs, heap = said.heap, watcher = &words }
+        let err = try open_scratch_twice{ &proc, &fs, heap = said.heap, strays = said.strays, watcher = &words }
         defer _ = fs::close{ &fs, file = err } iferr {}
         defer _ = fs::close{ &fs, file = words } iferr {}
         let mut raw = make_text{ heap = said.heap }
@@ -92,8 +99,7 @@ namespace git {
 
         let mut child = try launch{ &proc, &fs, &said, dir, call = own, stdout = proc::Stdio::file{ file = output }, stderr = proc::Stdio::file{ file = err } }
         let code = follow{ &proc, &fs, &child, words, &raw, every, tell } iferr err{ error } {
-            _ = proc::kill{ &proc, child } iferr {}
-            proc::release{ &proc, &child }
+            stop_action{ &proc, said, child }
             return error
         }
         try fs::seek{ &fs, file = output, offset = 0 }
@@ -104,6 +110,33 @@ namespace git {
         try clean_words{ raw = list::items{ list = out }[from..], into = &said.err }
         if try find_lock{ &fs, words = list::items{ list = said.err }, dir, into = &said.lock } { return locked }
         return code
+    }
+
+    // Ends an action's git at once, with all it started. On Windows what a shell of git's has started
+    // (a hook's programs, ssh) is no part of the group that ends together: such a shell takes its
+    // children out of it. They are found by who started them, while that runs, so another program is
+    // left to end them all, and settle waits until it has.
+    fn stop_action { mut proc: Proc, said: Said, child: proc::Child } {
+        let mut own = child
+        if is_windows{ &proc } {
+            if let strays = said.strays {
+                if strays.child == null and end_tree{ &proc, heap = said.heap, child } is ok {
+                    strays.child = child
+                    return
+                }
+            }
+        }
+        proc::kill{ &proc, child } iferr {}
+        proc::release{ &proc, child = &own }
+    }
+
+    fn end_tree { mut proc: Proc, heap: *mut heap::Heap, child: proc::Child } -> ! {
+        let mark = try proc::mark_group{ &proc, child }
+        let mut id = make_text{ heap }
+        defer list::free{ list = &id }
+        try push_fmt{ into = &id, text = @fmt("{}", mark.group) }
+        let mut ending = try proc::spawn{ &proc, argv = ["taskkill.exe", "/T", "/F", "/PID", list::items{ list = id }], options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore, detached = true, leftovers = proc::Leftovers::keep, .. } }
+        proc::release{ &proc, child = &ending }
     }
 
     // Waits for `child`, its words read into `raw` and its progress told: its exit code.
@@ -145,13 +178,6 @@ namespace git {
         }
         into.len = trim_end{ text = list::items{ list = into } }.len
         if into.len > 0 { _ = try add_text{ text = &into, bytes = "\n" } }
-    }
-
-    // A Said beside `said`, that runs the same git: free it with free_said.
-    fn make_aside { said: Said } -> Said {
-        let mut aside = make_said{ heap = said.heap }
-        aside.env = said.env
-        return aside
     }
 
     // Runs a git that only reads, its output added to `out`: its exit code. The words of `said`
@@ -207,6 +233,46 @@ namespace git {
     fn check_rev { rev: []u8 } -> ! {
         if rev.len == 0 or rev[0] == '-' { return bad_name }
         for c in rev { if c <= ' ' or c == 127 { return bad_name } }
+    }
+
+    // Refuses a name that is of several refs, a tag's and a branch's as a rule: git takes the tag, or
+    // the branch, by the command. One in full (`refs/heads/NAME`) or a hash says which. What follows
+    // the name (`~2`, `^`) may be anything.
+    fn check_exact { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, name: []u8 } -> ! {
+        try check_rev{ rev = name }
+        let mut end = name.len
+        for c at i in name {
+            if c == '~' or c == '^' or c == ':' or c == '@' and i + 1 < name.len and name[i + 1] == '{' {
+                end = i
+                break
+            }
+        }
+        let own = name[..end]
+        if own.len == 0 or own == "HEAD" or own == "@" or starts_with{ text = own, prefix = "refs/" } or read_oid{ text = own } != null { return }
+        let mut text = make_text{ heap = said.heap }
+        defer list::free{ list = &text }
+        let mut spans: [4]Span
+        for prefix at i in ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] {
+            let at = text.len
+            try push_fmt{ into = &text, text = @fmt("{}{}", prefix, own) }
+            spans[i] = Span{ at, len = text.len - at }
+        }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["for-each-ref", "--format=%(refname)"] }
+        for span in spans { try list::push{ list = &args, item = view{ text, span } } }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = list::items{ list = args }, .. }, &out } != 0 { return git_failed{ step = "look for the name" } }
+        let lines: []u8 = list::items{ list = out }
+        let mut count: u32 = 0
+        let mut at: usize = 0
+        while at < lines.len {
+            // A pattern matches what is under it too.
+            let line = trim_end{ text = cut{ text = lines, span = next_line{ text = lines, &at } } }
+            for span in spans { if view{ text, span } == line { count = count + 1 } }
+        }
+        if count > 1 { return ambiguous_name }
     }
 
     fn check_branch_name { name: []u8 } -> ! {

@@ -19,9 +19,11 @@
 // its output can fill and stop it. Both files are deleted as soon as they are open.
 //
 // In a task asked to stop, or past a deadline, a call fails with task::cancelled or
-// task::deadline_passed, and git is ended first, with every program it started.
+// task::deadline_passed, and git is ended first, with every program it started. The task can't touch
+// a file any more either: what is still to be cleared up is noted in the Said, and settle (settle.ctx)
+// does it. Call that after every call that may have been stopped.
 
-use std::{Fs, Proc, fs, heap, list, proc}
+use std::{Fs, Proc, alloc, fs, heap, list, proc}
 
 namespace git {
     // Settings every git runs with, over the user's: paths as they are, no colour, no pager, UTF-8
@@ -39,41 +41,70 @@ namespace git {
         "-c", "advice.detachedHead=false",
     ]
 
+    // A read's, besides: `git diff` writes the index when it finds files whose times alone have
+    // changed, though it is told to take no locks, and a watch of the repository would see that.
+    const READ_CONFIG: [_][]u8 = ["-c", "diff.autoRefreshIndex=false"]
+
     // git never asks for a password, and a read takes no lock that the user's own git would wait for.
     const GIT_ENV: [_][]u8 = ["GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"]
     // An action's: it locks as git does, no editor opens (`:` is git's own word for none: the text
     // it has made is taken as it is), and its messages are in English, as the package reads them.
-    const ACTION_ENV: [_][]u8 = ["GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=:", "GIT_SEQUENCE_EDITOR=:", "GIT_MERGE_AUTOEDIT=no", "LANGUAGE=C", "LC_MESSAGES=C"]
+    // An ssh, whatever runs it, asks through the user's SSH_ASKPASS or not at all: there is no
+    // terminal for it to wait at.
+    const ACTION_ENV: [_][]u8 = ["GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=force", "GIT_EDITOR=:", "GIT_SEQUENCE_EDITOR=:", "GIT_MERGE_AUTOEDIT=no", "LANGUAGE=C", "LC_MESSAGES=C"]
     // Besides GIT_ENV, for a call whose words the package reads.
     const GIT_ENV_ENGLISH: [_][]u8 = ["LC_ALL=C", "LANGUAGE=C"]
 
-    // Variables that make git work on another repository than the folder's. A program started by a
-    // git hook has them.
-    const FOREIGN: [_][]u8 = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"]
+    // Variables that make git work on another repository than the folder's, or on another part of it,
+    // or read paths another way. A program started by a git hook has them; no git here gets them.
+    const FOREIGN: [_][]u8 = [
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_INDEX_FILE", "GIT_INDEX_VERSION",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_REFLOG_ACTION",
+        "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    ]
 
     // Output without a most.
     const NO_MOST: usize = 0x7FFFFFFFFFFFFFFF
 
     // git ran and failed at `step`; the Said has its words.
     error git_failed{ step: strlit }
-    // This program's environment has one of FOREIGN set, `name`: git would read, or change, a
-    // repository that isn't the folder's.
-    error foreign_repository{ name: []u8 }
     // git's output isn't what this package knows.
     error bad_output{ step: strlit }
 
     // The caller's side of a call: its heap; the environment each git gets besides this program's
     // and GIT_ENV, `NAME=VALUE` entries that stay the caller's; and what git last said. `lock` is
     // the lock file an action that failed with `locked` found taken.
-    struct Said { heap: *mut heap::Heap, env: [][]u8, code: i32, err: Text, lock: Text }
+    //
+    // `accept` is the caller's too: what an action may lose, as an earlier one that failed with
+    // would_lose named it. `losses` are the names (losses.ctx). `aside`: settle has put changes in
+    // the list of stashes, which an action had put aside and not brought back. `undos` and `strays`
+    // are what settle is to do; a Said made beside this one (make_aside) has the same `strays`.
+    struct Said {
+        heap: *mut heap::Heap, env: [][]u8, code: i32, err: Text, lock: Text,
+        accept: []Accepted, losses: Losses, aside: ?Oid, undos: Undos, strays: ?*mut Strays, owns_strays: bool,
+    }
 
     fn make_said { heap: *mut heap::Heap } -> Said {
-        return Said{ heap, env = [], code = 0, err = make_text{ heap }, lock = make_text{ heap } }
+        // Without memory for it nothing is noted, and nothing can be: the calls fail too.
+        let strays: ?*mut Strays = alloc::new(Strays, heap::Heap){ realloc = heap::alloc, heap, value = Strays{ numbers = [0; STRAYS_MOST], count = 0, child = null } } iferr { null }
+        return Said{ heap, env = [], code = 0, err = make_text{ heap }, lock = make_text{ heap }, accept = [], losses = make_losses{ heap }, aside = null, undos = make_undos{ heap }, strays, owns_strays = true }
+    }
+
+    // A Said beside `said`, that runs the same git: free it with free_said.
+    fn make_aside { said: Said } -> Said {
+        let heap = said.heap
+        return Said{ heap, env = said.env, code = 0, err = make_text{ heap }, lock = make_text{ heap }, accept = said.accept, losses = make_losses{ heap }, aside = null, undos = make_undos{ heap }, strays = said.strays, owns_strays = false }
     }
 
     fn free_said { mut said: Said } {
         list::free{ list = &said.err }
         list::free{ list = &said.lock }
+        free_losses{ losses = &said.losses }
+        free_undos{ undos = &said.undos }
+        if not said.owns_strays { return }
+        if let strays = said.strays { alloc::free(Strays, heap::Heap){ realloc = heap::alloc, heap = said.heap, p = strays } }
+        said.strays = null
     }
 
     // What git wrote to its standard error, without the line breaks at its end.
@@ -97,7 +128,7 @@ namespace git {
 
     // Starts git in `dir`.
     fn start_run { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call } -> !Run {
-        let err = try open_scratch{ &proc, &fs, heap = said.heap }
+        let err = try open_scratch{ &proc, &fs, heap = said.heap, strays = said.strays }
         let child = launch{ &proc, &fs, &said, dir, call, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err } } iferr err{ error } {
             _ = fs::close{ &fs, file = err } iferr {}
             return error
@@ -109,18 +140,16 @@ namespace git {
     fn launch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call, stdout: proc::Stdio, stderr: proc::Stdio } -> !proc::Child {
         said.code = 0
         list::clear{ list = &said.err }
-        for name in FOREIGN {
-            if (proc::env{ &proc, name } ifnull "").len > 0 { return foreign_repository{ name } }
-        }
         let mut argv = list::new([]u8){ realloc = heap::alloc, heap = said.heap }
         defer list::free{ list = &argv }
         try list::push{ list = &argv, item = "git" }
         try list::push{ list = &argv, item = "-C" }
         try list::push{ list = &argv, item = dir }
         for a in GIT_CONFIG { try list::push{ list = &argv, item = a } }
+        if not call.action { for a in READ_CONFIG { try list::push{ list = &argv, item = a } } }
         if call.literal { try list::push{ list = &argv, item = "--literal-pathspecs" } }
         for a in call.args { try list::push{ list = &argv, item = a } }
-        return try spawn_git{ &proc, &fs, heap = said.heap, extra = said.env, argv = list::items{ list = argv }, call, stdout, stderr }
+        return try spawn_git{ &proc, &fs, heap = said.heap, extra = said.env, strays = said.strays, argv = list::items{ list = argv }, call, stdout, stderr }
     }
 
     // `entry` in `env`, in place of one of the same name.
@@ -135,7 +164,7 @@ namespace git {
         try list::push{ list = &env, item = entry }
     }
 
-    fn spawn_git { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, extra: [][]u8, argv: [][]u8, call: Call, stdout: proc::Stdio, stderr: proc::Stdio } -> !proc::Child {
+    fn spawn_git { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, extra: [][]u8, strays: ?*mut Strays, argv: [][]u8, call: Call, stdout: proc::Stdio, stderr: proc::Stdio } -> !proc::Child {
         // A group, so that stopping git stops what it started too; what it leaves running when it
         // ends by itself (its file watcher) goes on.
         let mut env = list::new([]u8){ realloc = heap::alloc, heap }
@@ -157,9 +186,11 @@ namespace git {
         }
         if call.english { for e in GIT_ENV_ENGLISH { try set_env{ &env, entry = e } } }
         for e in call.env { try set_env{ &env, entry = e } }
-        let mut options = proc::Options{ env = list::items{ list = env }, stdin = proc::Stdio::ignore, stdout, stderr, group = true, leftovers = proc::Leftovers::keep, .. }
+        // An action is apart from this program's terminal too: what a hook or a sign-in would ask there
+        // fails, where it would wait for ever.
+        let mut options = proc::Options{ env = list::items{ list = env }, unset_env = FOREIGN[..], detached = call.action, stdin = proc::Stdio::ignore, stdout, stderr, group = true, leftovers = proc::Leftovers::keep, .. }
         if call.stdin.len == 0 { return try proc::spawn{ &proc, argv, options } }
-        let input = try open_scratch{ &proc, &fs, heap }
+        let input = try open_scratch{ &proc, &fs, heap, strays }
         defer _ = fs::close{ &fs, file = input } iferr {}
         _ = try fs::write{ &fs, file = input, bytes = call.stdin }
         try fs::seek{ &fs, file = input, offset = 0 }
@@ -293,38 +324,60 @@ namespace git {
     }
 
     // A new file, open to read and write, that is gone from its folder already and from the disk
-    // once closed: nothing is left behind however a call ends.
-    fn open_scratch { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap } -> !fs::File {
-        return try open_scratch_twice{ &proc, &fs, heap, watcher = null }
+    // once closed. A task asked to stop just then can't delete it: settle does.
+    fn open_scratch { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, strays: ?*mut Strays } -> !fs::File {
+        return try open_scratch_twice{ &proc, &fs, heap, strays, watcher = null }
     }
 
     // open_scratch, and in `watcher` the same file opened again to read, with a place of its own in
     // it: what a git that writes to the first has written so far.
-    fn open_scratch_twice { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, watcher: ?*mut fs::File } -> !fs::File {
-        let windows = is_windows{ &proc }
-        let dir: []u8 = (if windows { proc::env{ &proc, name = "TEMP" } } else { proc::env{ &proc, name = "TMPDIR" } }) ifnull (if windows { "." } else { "/tmp" })
+    fn open_scratch_twice { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, strays: ?*mut Strays, watcher: ?*mut fs::File } -> !fs::File {
         let mut path = make_text{ heap }
         defer list::free{ list = &path }
         let mut k: u32 = 0
         while true {
-            list::clear{ list = &path }
-            try push_fmt{ into = &path, text = @fmt("{}/zultree3-git-{}.tmp", trim_separators{ path = dir }, k) }
-            let file = fs::open{ &fs, path = list::items{ list = path }, mode = fs::Mode::create_private } iferr err{ error } {
+            try write_scratch_path{ &proc, k, into = &path }
+            let own = list::items{ list = path }
+            let file = fs::open{ &fs, path = own, mode = fs::Mode::create_private } iferr err{ error } {
                 // Another call's, or (Windows) one still being deleted.
                 if not (error is fs::exists | fs::permission_denied) or k > 100000 { return error }
                 k = k + 1
                 continue
             }
-            defer _ = fs::remove{ &fs, path = list::items{ list = path } } iferr {}
-            if watcher != null {
-                watcher.* = fs::open{ &fs, path = list::items{ list = path }, mode = fs::Mode::read } iferr err{ error } {
-                    _ = fs::close{ &fs, file } iferr {}
-                    return error
+            let watched = watch_scratch{ &fs, path = own, watcher }
+            if fs::remove{ &fs, path = own } is err and strays != null {
+                if strays.count < STRAYS_MOST {
+                    strays.numbers[strays.count] = k
+                    strays.count = strays.count + 1
                 }
+            }
+            if watched is err{ error } {
+                _ = fs::close{ &fs, file } iferr {}
+                return error
             }
             return file
         }
         return fs::not_found
+    }
+
+    // The k-th of the files in the temporary folder that a call may take, in `into` (emptied first).
+    fn write_scratch_path { mut proc: Proc, k: u32, mut into: Text } -> ! {
+        let windows = is_windows{ &proc }
+        let dir: []u8 = (if windows { proc::env{ &proc, name = "TEMP" } } else { proc::env{ &proc, name = "TMPDIR" } }) ifnull (if windows { "." } else { "/tmp" })
+        list::clear{ list = &into }
+        try push_fmt{ &into, text = @fmt("{}/zultree3-git-{}.tmp", trim_separators{ path = dir }, k) }
+    }
+
+    // Files in the temporary folder that a call couldn't delete, by their numbers. A task that is
+    // asked to stop opens no more, so it leaves one at most; the rest of the room is for a virus
+    // scanner's holding on to one.
+    const STRAYS_MOST: usize = 64
+
+    // `child` is a git that is being ended (stop_action).
+    struct Strays { numbers: [STRAYS_MOST]u32, count: usize, child: ?proc::Child }
+
+    fn watch_scratch { mut fs: Fs, path: []u8, watcher: ?*mut fs::File } -> ! {
+        if watcher != null { watcher.* = try fs::open{ &fs, path, mode = fs::Mode::read } }
     }
 
     fn is_windows { mut proc: Proc } -> bool {

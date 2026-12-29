@@ -6,7 +6,7 @@
 //
 // Which operation it is, is read when these run: it may be another than the one last shown.
 
-use std::{Fs, Proc, heap, list}
+use std::{Fs, Proc, fs, heap, list}
 
 namespace git {
     // The word git has for the operation, for those that it goes on with.
@@ -22,6 +22,7 @@ namespace git {
         defer free_operation{ &operation }
         let verb = get_verb{ doing = operation.doing } ifnull { return Merged::nothing }
         if operation.conflicts > 0 { return Merged::conflicts }
+        if not try guard_rest{ &proc, &fs, &said, dir } { return Merged::would_overwrite }
         return try advance{ &proc, &fs, &said, dir, verb, how = "--continue", doing = "continue" }
     }
 
@@ -32,20 +33,94 @@ namespace git {
         defer free_operation{ &operation }
         let verb = get_verb{ doing = operation.doing } ifnull { return Merged::nothing }
         if operation.doing is merge { return Merged::nothing }
+        if not try guard_rest{ &proc, &fs, &said, dir } { return Merged::would_overwrite }
         return try advance{ &proc, &fs, &said, dir, verb, how = "--skip", doing = "skip" }
     }
 
     fn advance { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, verb: []u8, how: []u8, doing: strlit } -> !Merged {
-        let mut out = make_text{ heap = said.heap }
+        let heap = said.heap
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return git_failed{ step = "look for the repository" } }
+        let git_dir = view{ text = link, span = own }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        let mut note = make_text{ heap }
+        defer list::free{ list = &note }
+        // The commits a rebase puts together: their message has git's own comments already, after the
+        // sign that was in force then.
+        let mut sign = KEEP_LINES[1]
+        if try read_note{ &fs, git_dir, name = "rebase-merge/message-squash", into = &note } and note.len > 0 and list::items{ list = note }[0] == '#' { sign = "core.commentChar=#" }
+        try add_args{ &args, more = [KEEP_LINES[0], sign, verb, how] }
+        // An operation begun elsewhere has its list of conflicts after another sign, `#` as a rule, and
+        // that would stay in the message.
+        if try read_note{ &fs, git_dir, name = "MERGE_MSG", into = &note } {
+            let kept = trim_conflicts{ message = list::items{ list = note } }.len
+            if kept < trim_end{ text = list::items{ list = note } }.len and list::items{ list = note }[kept..].len > 0 {
+                note.len = kept
+                _ = try add_text{ text = &note, bytes = "\n" }
+                let mut path = make_text{ heap }
+                defer list::free{ list = &path }
+                try make_note_path{ git_dir, name = "MERGE_MSG", into = &path }
+                _ = try fs::write_all{ &fs, path = list::items{ list = path }, bytes = list::items{ list = note } }
+            }
+        }
+        let mut out = make_text{ heap }
         defer list::free{ list = &out }
-        let code = try act{ &proc, &fs, &said, dir, call = Call{ args = [verb, how], literal = false, .. }, &out }
-        let how_ended = try end_merge{ &proc, &fs, said, dir, doing, code, out = list::items{ list = out } }
-        return if how_ended is up_to_date { Merged::done } else { how_ended }
+        let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out }
+        return try end_merge{ &proc, &fs, said, dir, doing, code, out = list::items{ list = out } }
+    }
+
+    // guard_files for the commits an operation still has to do: what is in the way may have come since
+    // it began.
+    fn guard_rest { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !bool {
+        let heap = said.heap
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return true }
+        let mut note = make_text{ heap }
+        defer list::free{ list = &note }
+        let mut done = make_text{ heap }
+        defer list::free{ list = &done }
+        let mut undone = make_text{ heap }
+        defer list::free{ list = &undone }
+        for name in ["rebase-merge/git-rebase-todo", "sequencer/todo"] {
+            if not try read_note{ &fs, git_dir = view{ text = link, span = own }, name, into = &note } { continue }
+            let text: []u8 = list::items{ list = note }
+            let mut at: usize = 0
+            while at < text.len {
+                // `pick HASH SUBJECT`, `fixup -C HASH ...`, `merge -C HASH ...`.
+                let line = trim_end{ text = cut{ text, span = next_line{ text, &at } } }
+                let mut rest = line
+                for _ in 0..3 {
+                    let end = find_byte{ text = rest, byte = ' ' } ifnull rest.len
+                    let word = rest[..end]
+                    if is_short_hash{ text = word } {
+                        try push_fmt{ into = if starts_with{ text = line, prefix = "revert " } { &undone } else { &done }, text = @fmt("{}\n", word) }
+                        break
+                    }
+                    rest = rest[@min(end + 1, rest.len)..]
+                }
+            }
+        }
+        let mut reach = make_reach{ heap }
+        defer free_reach{ &reach }
+        try reach_commits{ &proc, &fs, said, dir, names = list::items{ list = done }, walk = false, back = false, &reach }
+        try reach_commits{ &proc, &fs, said, dir, names = list::items{ list = undone }, walk = false, back = true, &reach }
+        return try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix = "" }
+    }
+
+    fn is_short_hash { text: []u8 } -> bool {
+        if text.len < 7 or text.len > HEX_MOST { return false }
+        for c in text { if read_hex{ c } == null { return false } }
+        return true
     }
 
     // `stuck`: git couldn't, or says that it did and hasn't, as when a crash left the operation's
-    // files incomplete: clear_operation is what is left.
-    union Aborted { done, nothing, stuck }
+    // files incomplete: clear_operation is what is left. `moved`: the operation is over, but HEAD had
+    // been moved since it began, so git took nothing back: commits, index and files are as they were
+    // left.
+    union Aborted { done, nothing, stuck, moved }
 
     // Gives the operation up: HEAD, the index and the files as they were before it. Files in conflict
     // with no operation, as a stash leaves them, go back to HEAD, and so does everything staged.
@@ -55,6 +130,7 @@ namespace git {
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
         let mut code: i32 = 0
+        try guard_abort{ &proc, &fs, &said, dir, doing = operation.doing }
         if let verb = get_verb{ doing = operation.doing } {
             code = try act{ &proc, &fs, &said, dir, call = Call{ args = [verb, "--abort"], literal = false, .. }, &out }
         } else if operation.doing is bisect {
@@ -66,7 +142,30 @@ namespace git {
         let mut now = try ask_operation{ &proc, &fs, said, dir }
         defer free_operation{ operation = &now }
         if code != 0 or not (now.doing is nothing) or now.conflicts > 0 { return Aborted::stuck }
+        if says{ said, parts = ["You seem to have moved HEAD"] } { return Aborted::moved }
         return Aborted::done
+    }
+
+    // Fails where going back would write over files that git doesn't know. A rebase goes back by a hard
+    // reset; the others see to all but ignored files themselves.
+    fn guard_abort { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, doing: Doing } -> ! {
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return }
+        if doing is am { return }
+        let names: [][]u8 = match doing { rebase => ["rebase-merge/orig-head", "rebase-apply/orig-head"], cherry_pick | revert => ["sequencer/head"], bisect => ["BISECT_START"], else => [] }
+        let mut note = make_text{ heap = said.heap }
+        defer list::free{ list = &note }
+        let mut target: []u8 = "HEAD"
+        for name in names {
+            if not try read_note{ &fs, git_dir = view{ text = link, span = own }, name, into = &note } { continue }
+            target = get_first_line{ text = list::items{ list = note } }
+            break
+        }
+        if check_rev{ rev = target } is err or try ask_commit{ &proc, &fs, said, dir, name = target } == null { return }
+        if doing is rebase { return try guard_reset{ &proc, &fs, &said, dir, target, keeper = Keeper::nobody } }
+        // What git refuses itself it says itself.
+        _ = try guard_checkout{ &proc, &fs, &said, dir, target, prefix = "" }
     }
 
     // Makes git forget the operation: HEAD, the index and the files stay as they are, conflicts and

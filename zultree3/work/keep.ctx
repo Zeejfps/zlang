@@ -46,6 +46,14 @@ namespace work {
         return out
     }
 
+    // What an action may lose: `losses`, by name.
+    fn keep_accepted { keep: *mut Keep, losses: git::Losses } -> ![]git::Accepted {
+        let all = list::items{ list = losses.all }
+        let out = try keep_room(git::Accepted){ keep, count = all.len }
+        for one at i in all { out[i] = git::Accepted{ name = try keep_text{ keep, text = git::view{ text = losses.text, span = one.name } }, commit = one.commit } }
+        return out
+    }
+
     fn keep_texts { keep: *mut Keep, texts: [][]u8 } -> ![][]u8 {
         let out = try keep_room([]u8){ keep, count = texts.len }
         for text at i in texts { out[i] = try keep_text{ keep, text } }

@@ -10,6 +10,24 @@ namespace trash_tests {
         @expect(&t, text == "[Trash Info]\nPath=/home/ann/a%20b%25%C3%A9.txt\nDeletionDate=2026-12-28T10:00:00\n")
     }
 
+    // `foo.` is no other file's name on its way to the bin.
+    #test
+    fn gives_odd_names_a_plain_one { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut out = git::make_text{ heap = &h }
+        let cases: [_][2][]u8 = [
+            ["\\\\?\\C:\\repo\\foo.", "C:\\repo\\foo~1"],
+            ["\\\\?\\C:\\repo\\bar \\deep\\x.txt", "C:\\repo\\x.txt~1"],
+            ["\\\\?\\UNC\\host\\share\\nul", "\\\\host\\share\\nul~1"],
+            ["\\\\?\\C:\\repo\\...", "C:\\repo\\file~1"],
+        ]
+        for c in cases {
+            try trash::write_plain{ path = c[0], k = 1, into = &out }
+            let text: []u8 = list::items{ list = out }
+            @expect(&t, text == c[1])
+        }
+    }
+
     #test
     fn refuses_what_is_not_there { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -32,5 +50,16 @@ namespace trash_tests {
         _ = try fs::write_all{ &fs, path = full, bytes = "thrown away by a test of zultree3\n" }
         try trash::throw_away{ &proc, &fs, heap = &h, path = full }
         @expect(&t, fs::get_kind{ &fs, path = full } is fs::not_found)
+        // One beside it whose name Windows reads as its.
+        _ = try fs::write_all{ &fs, path = full, bytes = "stays\n" }
+        let mut odd = git::make_text{ heap = &h }
+        try git::join_path{ dir = temp, path = "zultree3 trash tést.txt.", into = &odd }
+        _ = try fs::write_all{ &fs, path = list::items{ list = odd }, bytes = "thrown away by a test of zultree3\n" }
+        if git::is_windows{ &proc } {
+            try trash::throw_away{ &proc, &fs, heap = &h, path = list::items{ list = odd } }
+            @expect(&t, fs::get_kind{ &fs, path = list::items{ list = odd } } is fs::not_found)
+            @expect(&t, fs::get_kind{ &fs, path = full } is ok)
+        }
+        try git::delete_path{ &proc, &fs, heap = &h, path = full }
     }
 }

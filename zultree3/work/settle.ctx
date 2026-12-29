@@ -36,7 +36,7 @@ namespace work {
     // A job of the entry's, or of no repo; its task is still to be said.
     fn make_job { work: Work, entry: ?*mut Entry, kind: Kind } -> !*mut Job {
         let mut keep = make_keep{ heap = work.heap }
-        let job = std::alloc::new(Job, heap::Heap){ realloc = heap::alloc, heap = work.heap, value = Job{ heap = work.heap, keep, repo = if entry == null { 0 } else { entry.id }, kind, task = Task::find, dir = "", git_dir = "", common_dir = "", env = work.read_env, .. } } iferr err{ error } {
+        let job = std::alloc::new(Job, heap::Heap){ realloc = heap::alloc, heap = work.heap, value = Job{ heap = work.heap, keep, repo = if entry == null { 0 } else { entry.id }, kind, task = Task::find, dir = "", git_dir = "", common_dir = "", env = work.env, .. } } iferr err{ error } {
             free_keep{ &keep }
             return error
         }
@@ -127,13 +127,13 @@ namespace work {
                 work.changed = true
                 return
             }
-            ended{ outcome, words, lock } => {
-                finish_action{ &work, job, outcome, words, lock, ran = true }
+            ended{ outcome, words, lock, aside } => {
+                finish_action{ &work, job, outcome, words, lock, aside, ran = true }
                 return
             }
             failed{ why } => {
                 if job.kind == Kind::act {
-                    finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, ran = true }
+                    finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, aside = null, ran = true }
                     return
                 }
             }
@@ -161,7 +161,11 @@ namespace work {
             refs{ refs } => { take_part(git::Refs){ &work, part = &entry.refs, job, fresh = refs, same = is_same_refs, free = drop_refs } }
             history{ history } => { take_history{ &work, part = &entry.history, paging = &entry.more[0], job, fresh = history } }
             no_history{ why } => { take_failure{ &work, head = &entry.history.head, job, why } }
-            operation{ ongoing } => { take_part(Ongoing){ &work, part = &entry.operation, job, fresh = ongoing, same = is_same_ongoing, free = drop_ongoing } }
+            operation{ ongoing } => {
+                let mut fresh = ongoing
+                carry_aside{ from = &entry.operation.data, into = &fresh }
+                take_part(Ongoing){ &work, part = &entry.operation, job, fresh, same = is_same_ongoing, free = drop_ongoing }
+            }
             worktrees{ worktrees } => { take_part(git::Worktrees){ &work, part = &entry.worktrees, job, fresh = worktrees, same = is_same_worktrees, free = drop_worktrees } }
             submodules{ submodules } => { take_part(git::Submodules){ &work, part = &entry.submodules, job, fresh = submodules, same = is_same_submodules, free = drop_submodules } }
             identity{ identity } => { take_part(Identity){ &work, part = &entry.identity, job, fresh = identity, same = is_same_identity, free = drop_identity } }
@@ -303,7 +307,7 @@ namespace work {
             // Its end was lost, for want of memory.
             if not job.reported {
                 let why = make_plain_failure{ heap = work.heap, words = "out of memory" }
-                finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, ran = true }
+                finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, aside = null, ran = true }
             }
         }
         if let entry = find_entry{ work, repo = job.repo } {
@@ -606,7 +610,7 @@ namespace work {
     // ---- an action's end
 
     // `ran` false: it was dropped before it began. The outcome and the texts are the report's then.
-    fn finish_action { mut work: Work, job: *mut Job, outcome: Outcome, words: git::Text, lock: git::Text, ran: bool } {
+    fn finish_action { mut work: Work, job: *mut Job, outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, ran: bool } {
         let act{ ticket, action } = job.task else { return }
         job.reported = true
         let entry = find_entry{ work, repo = job.repo }
@@ -623,7 +627,7 @@ namespace work {
         work.changed = true
         // Fetched, by the user or not: the next can wait.
         if action is fetch and entry != null { end_fetch{ &work, entry, outcome, words, background = job.background } }
-        let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, keep = job.keep }
+        let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, aside, keep = job.keep }
         // The action's texts go with the report.
         job.keep = make_keep{ heap = work.heap }
         if job.background {
@@ -785,7 +789,7 @@ namespace work {
     }
 
     fn start_quiet_fetch { mut work: Work, entry: *mut Entry, job: *mut Job } -> ! {
-        try fill_act{ &work, job, entry, action = Action::fetch{ options = git::FetchOptions{ .. } }, quietly = true }
+        try fill_act{ &work, job, entry, action = Action::fetch{ options = git::FetchOptions{ .. } }, quietly = true, losses = null }
         try order_job{ &work, job }
     }
 
@@ -1037,7 +1041,7 @@ namespace work {
             status = make_part(git::Status){ heap, data = git::make_status{ heap } },
             refs = make_part(git::Refs){ heap, data = git::make_refs{ heap } },
             history = make_part(History){ heap, data = make_history{ heap } },
-            operation = make_part(Ongoing){ heap, data = Ongoing{ operation = git::Operation{ text = git::make_text{ heap }, doing = git::Doing::nothing, conflicts = 0 }, message = null } },
+            operation = make_part(Ongoing){ heap, data = Ongoing{ operation = git::Operation{ text = git::make_text{ heap }, doing = git::Doing::nothing, conflicts = 0, aside = git::Aside::none }, message = null } },
             worktrees = make_part(git::Worktrees){ heap, data = git::make_worktrees{ heap } },
             submodules = make_part(git::Submodules){ heap, data = git::make_submodules{ heap } },
             identity = make_part(Identity){ heap, data = Identity{ git = git::Identity{ text = git::make_text{ heap }, name = null, email = null, ssh_command = null, signing_key = null, signs = false }, url = git::make_text{ heap } } },

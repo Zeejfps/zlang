@@ -62,7 +62,9 @@
 //   counted as one, in the order they were asked for; different repositories' run side by side.
 //   While one that talks to no remote runs, what is known already of the repo isn't read again.
 //
-// Reads write nothing in the repository, so they never set the watch off: see make_read_env.
+// Reads write nothing in the repository, so they never set the watch off. The one that does, of the
+// operation in progress, does so once: it puts changes that a merge had left aside in the list of
+// stashes (git::Aside).
 
 use std::{Clock, Proc, Threads, clock, heap, list, mutex, sync, task}
 
@@ -87,9 +89,8 @@ namespace work {
         heap: *mut heap::Heap,
         box: *mut Box,
         windows: bool,
-        own: Keep,                                          // env and read_env
+        own: Keep,                                          // env
         env: [][]u8,
-        read_env: [][]u8,
         repos: list::List(*mut Entry, heap::Heap),
         active: u64 = 0,
         asked: list::List(*mut Asked, heap::Heap),
@@ -168,9 +169,8 @@ namespace work {
         } }
         let mut own = make_keep{ heap }
         let env = try keep_texts{ keep = &own, texts = options.env }
-        let read_env = try make_read_env{ &proc, keep = &own, env }
         return Work{
-            heap, box, windows = git::is_windows{ &proc }, own, env, read_env,
+            heap, box, windows = git::is_windows{ &proc }, own, env,
             repos = list::new(*mut Entry){ realloc = heap::alloc, heap },
             asked = list::new(*mut Asked){ realloc = heap::alloc, heap },
             seats = list::new(Seat){ realloc = heap::alloc, heap },
@@ -480,12 +480,22 @@ namespace work {
     // Does `action` to the repo, after those asked for before: the ticket its Report will have. Clone
     // and init are given repo 0.
     fn act { mut work: Work, repo: u64, action: Action } -> !u64 {
+        return try order{ &work, repo, action, losses = null }
+    }
+
+    // act, for one that has ended with `would_lose`, whose `losses` the user has been told of: they may
+    // go. If there is something else to lose by now it ends so again.
+    fn act_anyway { mut work: Work, repo: u64, action: Action, losses: git::Losses } -> !u64 {
+        return try order{ &work, repo, action, losses }
+    }
+
+    fn order { mut work: Work, repo: u64, action: Action, losses: ?git::Losses } -> !u64 {
         let entry = find_entry{ work, repo }
         // git without a folder would work in the program's own.
         let homeless = action is clone | init
         if homeless != (repo == 0) or (entry == null and not homeless) { return no_repo }
         let job = try make_job{ work, entry, kind = Kind::act }
-        fill_act{ &work, job, entry, action, quietly = false } iferr err{ error } {
+        fill_act{ &work, job, entry, action, quietly = false, losses } iferr err{ error } {
             free_job{ job }
             return error
         }
@@ -498,12 +508,13 @@ namespace work {
         return work.last_ticket
     }
 
-    fn fill_act { mut work: Work, job: *mut Job, entry: ?*mut Entry, action: Action, quietly: bool } -> ! {
+    fn fill_act { mut work: Work, job: *mut Job, entry: ?*mut Entry, action: Action, quietly: bool, losses: ?git::Losses } -> ! {
         let own = try keep_action{ keep = &job.keep, action }
         let effect = get_effect{ action, now = 1 }
         let as = As{ named = effect.named, pinned = get_pinned{ work, entry }, profiles = if effect.named { try keep_profiles{ keep = &job.keep, profiles = work.profiles } } else { [] } }
+        let accept = if let some = losses { try keep_accepted{ keep = &job.keep, losses = some } } else { std::slice::empty(git::Accepted){} }
         work.last_ticket = work.last_ticket + 1
-        job.task = Task::act{ ticket = work.last_ticket, action = own, as, quietly }
+        job.task = Task::act{ ticket = work.last_ticket, action = own, as, quietly, accept }
         job.local = not effect.online or action is pull | update_submodules | add_submodule
         job.brief = not effect.online
         job.env = work.env
@@ -527,7 +538,7 @@ namespace work {
             if get_ticket{ job = j } != ticket { continue }
             store::drop_at(*mut Job){ list = &work.waiting, at = i }
             resume_folders{ &work, ticket }
-            finish_action{ &work, job = j, outcome = Outcome::failed{ fault = Fault::stopped }, words = git::make_text{ heap = work.heap }, lock = git::make_text{ heap = work.heap }, ran = false }
+            finish_action{ &work, job = j, outcome = Outcome::failed{ fault = Fault::stopped }, words = git::make_text{ heap = work.heap }, lock = git::make_text{ heap = work.heap }, aside = null, ran = false }
             free_job{ job = j }
             work.unsettled = true
             return
@@ -542,7 +553,9 @@ namespace work {
 
     // How an action ended. `action` is what was asked for. Spans in `outcome` are of `words`, which are
     // git's own; `lock` is the path of the lock file that was in the way of one that is `locked`.
-    struct Report { ticket: u64, repo: u64, action: Action, outcome: Outcome, words: git::Text, lock: git::Text, keep: Keep }
+    // `aside`: changes that git had put aside for the action, which it failed or was stopped before
+    // bringing back, are in the list of stashes as this one.
+    struct Report { ticket: u64, repo: u64, action: Action, outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, keep: Keep }
 
     // The oldest report not taken yet: each is given once, to be freed with free_report.
     fn take_report { mut work: Work } -> ?Report {
@@ -597,6 +610,8 @@ namespace work {
         work.unsettled = true
         for a in list::items{ list = work.asked } {
             if a.repo != repo or a.ask != ask { continue }
+            // Nothing tells of a change in ignored files: they are looked at each time.
+            if ask is ignored and a.seats == 0 { continue }
             a.seats = a.seats + 1
             a.used = work.uses
             try list::push{ list = &work.seats, item = Seat{ seat, asked = a } }

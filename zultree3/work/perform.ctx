@@ -4,21 +4,29 @@ use std::{Fs, Proc, Threads, heap, list}
 
 namespace work {
     // For a fetch nobody asked for: no helper, program or window may ask for a password. (git itself
-    // and ssh never may.)
-    const QUIET_ENV: [_][]u8 = ["GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=never"]
+    // and ssh never may: they ask by a program of the user's or not at all.)
+    const QUIET_ENV: [_][]u8 = ["GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS="]
 
     fn perform { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, box: *mut Box, job: *mut Job, wake: &thread fn{} } {
-        let act{ action, as, quietly } = job.task else { return }
+        let act{ action, as, quietly, accept } = job.task else { return }
+        said.accept = accept
         let outcome = perform_as{ &proc, &fs, &threads, &said, box, job, action, as, quietly, wake } iferr err{ error } {
+            let aside = said.aside
+            if error is git::would_lose {
+                let losses = said.losses
+                said.losses = git::make_losses{ heap = said.heap }
+                post{ box, job, out = Out::ended{ outcome = Outcome::would_lose{ losses }, words = git::make_text{ heap = said.heap }, lock = git::make_text{ heap = said.heap }, aside }, wake }
+                return
+            }
             let failure = make_failure{ &said, error }
-            post{ box, job, out = Out::ended{ outcome = Outcome::failed{ fault = failure.fault }, words = failure.words, lock = failure.lock }, wake }
+            post{ box, job, out = Out::ended{ outcome = Outcome::failed{ fault = failure.fault }, words = failure.words, lock = failure.lock, aside }, wake }
             return
         }
         let words = said.err
         let lock = said.lock
         said.err = git::make_text{ heap = said.heap }
         said.lock = git::make_text{ heap = said.heap }
-        post{ box, job, out = Out::ended{ outcome, words, lock }, wake }
+        post{ box, job, out = Out::ended{ outcome, words, lock, aside = said.aside }, wake }
     }
 
     fn perform_as {
@@ -69,13 +77,18 @@ namespace work {
 
     fn run_with { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, env: [][]u8, box: *mut Box, job: *mut Job, action: Action, wake: &thread fn{} } -> !Outcome {
         // A Said of its own, whose environment goes with this fn, and whose words don't.
-        let mut own = git::make_said{ heap = said.heap }
+        let mut own = git::make_aside{ said }
         own.env = env
         let outcome = run_action{ &proc, &fs, &threads, said = &own, dir = job.dir, action, tell = tell_progress{ box, job, wake, _ } }
+        git::settle{ &proc, &fs, &threads, said = &own, dir = if outcome is err { job.dir } else { "" } }
         list::free{ list = &said.err }
         list::free{ list = &said.lock }
+        git::free_losses{ losses = &said.losses }
+        git::free_undos{ undos = &own.undos }
         said.err = own.err
         said.lock = own.lock
+        said.losses = own.losses
+        said.aside = own.aside
         return outcome
     }
 
@@ -120,7 +133,7 @@ namespace work {
             push{ name, force } => { return Outcome::pushed{ how = try git::push{ &proc, &fs, &said, dir, name, force, tell } } }
             publish{ name, remote, branch, follow } => { return Outcome::pushed{ how = try git::publish{ &proc, &fs, &said, dir, name, remote, branch, follow, tell } } }
             add_remote{ name, url } => { return say_done{ yes = try git::add_remote{ &proc, &fs, &said, dir, name, url } } }
-            edit_remote{ name, new, url } => { return say_done{ yes = try git::edit_remote{ &proc, &fs, &said, dir, name, new, url } } }
+            edit_remote{ name, new, url } => { return Outcome::remote_edited{ how = try git::edit_remote{ &proc, &fs, &said, dir, name, new, url } } }
             remove_remote{ name } => { try git::remove_remote{ &proc, &fs, &said, dir, name } }
             merge{ name, options } => { return Outcome::merged{ how = try git::merge{ &proc, &fs, &said, dir, name, options } } }
             rebase{ onto, autostash } => { return Outcome::merged{ how = try git::rebase{ &proc, &fs, &said, dir, onto, autostash } } }
@@ -151,7 +164,7 @@ namespace work {
             update_submodules{ paths, options } => { return Outcome::merged{ how = try git::update_submodules{ &proc, &fs, &said, dir, paths, options, tell } } }
             stage_submodule{ path } => { return say_done{ yes = try git::stage_submodule{ &proc, &fs, &said, dir, path } } }
             deinit_submodule{ path, force } => { return say_done{ yes = try git::deinit_submodule{ &proc, &fs, &said, dir, path, force } } }
-            remove_submodule{ path, force } => { return say_done{ yes = try git::remove_submodule{ &proc, &fs, &said, dir, path, force } } }
+            remove_submodule{ path, force } => { return Outcome::module_removed{ how = try git::remove_submodule{ &proc, &fs, &said, dir, path, force } } }
             write_profile{ name, email, ssh_command } => { try git::write_profile{ &proc, &fs, &said, dir, profile = git::Profile{ name, email, ssh_command } } }
             clear_profile => { try git::clear_profile{ &proc, &fs, &said, dir } }
             use_untracked_cache => { return Outcome::cached{ how = try git::use_untracked_cache{ &proc, &fs, &said, dir } } }

@@ -9,7 +9,7 @@
 // more, and the platform's heap is every thread's, so what one task has made another may keep and
 // free.
 
-use std::{Clock, Fs, Proc, Threads, clock, fs, heap, list, mutex, proc, sync, task}
+use std::{Clock, Fs, Proc, Threads, clock, fs, heap, list, mutex, sync, task}
 
 namespace work {
     // What a job reads, or does. The first are a repo's parts, each with a Head.
@@ -34,7 +34,7 @@ namespace work {
         search{ find: git::Find, remote_only: bool, stashes: bool, count: usize },
         more{ cursor: Cursor, first: usize, count: usize, of_search: bool },
         ask{ ask: Ask },
-        act{ ticket: u64, action: Action, as: As, quietly: bool },
+        act{ ticket: u64, action: Action, as: As, quietly: bool, accept: []git::Accepted },
         look{ paths: [][]u8 },
         watch{ root: Root },
         wait_back{ missing: bool },
@@ -98,7 +98,7 @@ namespace work {
         more{ page: ?Page, cursor: Cursor, ended: bool, why: ?Failure },
         answer{ answer: Answer },
         progress{ progress: git::Progress },
-        ended{ outcome: Outcome, words: git::Text, lock: git::Text },
+        ended{ outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid },
         gone{ which: []mut bool },              // of a look's paths
         watching,
         changed{ changes: Changes },
@@ -254,6 +254,8 @@ namespace work {
         }
         let mut said = git::make_said{ heap = job.heap }
         defer git::free_said{ said = &said }
+        // What a task that is asked to stop can't clear up itself.
+        defer git::settle{ &proc, &fs, &threads, said = &said, dir = "" }
         said.env = job.env
         if job.task is act {
             perform{ &proc, &fs, &threads, &said, box, job, wake }
@@ -331,29 +333,6 @@ namespace work {
     }
 
     // ---- the reads
-
-    // Settings a read's git has besides the caller's `env`: `git diff` writes the index when it finds
-    // files whose times alone have changed, though it is told to take no locks, and the watch would
-    // see that and set off the next. Added after any the environment has already (GIT_CONFIG_COUNT).
-    fn make_read_env { mut proc: Proc, keep: *mut Keep, env: [][]u8 } -> ![][]u8 {
-        let name: []u8 = "GIT_CONFIG_COUNT="
-        let mut count: []u8 = proc::env{ &proc, name = name[..name.len - 1] } ifnull ""
-        for e in env { if git::starts_with{ text = e, prefix = name } { count = e[name.len..] } }
-        let n = git::read_number{ text = count } ifnull 0
-        let mut text = git::make_text{ heap = keep.heap }
-        defer list::free{ list = &text }
-        try git::push_fmt{ into = &text, text = @fmt("GIT_CONFIG_COUNT={}", n + 1) }
-        let one = text.len
-        try git::push_fmt{ into = &text, text = @fmt("GIT_CONFIG_KEY_{}=diff.autoRefreshIndex", n) }
-        let two = text.len
-        try git::push_fmt{ into = &text, text = @fmt("GIT_CONFIG_VALUE_{}=false", n) }
-        let all: []u8 = list::items{ list = text }
-        let mut entries = list::new([]u8){ realloc = heap::alloc, heap = keep.heap }
-        defer list::free{ list = &entries }
-        for e in env { if not git::starts_with{ text = e, prefix = name } { try list::push{ list = &entries, item = e } } }
-        for e in [all[..one], all[one..two], all[two..]] { try list::push{ list = &entries, item = e } }
-        return try keep_texts{ keep, texts = list::items{ list = entries } }
-    }
 
     fn is_gone { mut fs: Fs, path: []u8 } -> bool {
         return fs::get_kind{ &fs, path } is fs::not_found | fs::not_directory

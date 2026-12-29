@@ -84,9 +84,14 @@ namespace work {
 
     // `done` for an action with nothing more to say; `not_done` for one whose fn says false, which
     // says there why. The Spans of the others are of the Report's words.
+    //
+    // `would_lose`: nothing was done, as something git has no copy of would be lost, which `losses` name
+    // (../git/losses.ctx): files, folders and links in the way, commits that nothing else has. Tell the
+    // user, and if they say so do it by act_anyway, with these.
     union Outcome {
         done,
         not_done,
+        would_lose{ losses: git::Losses },
         failed{ fault: Fault },
         switched{ how: git::Switched },
         attached{ how: git::Attached },
@@ -98,6 +103,7 @@ namespace work {
         merged{ how: git::Merged },
         pulled{ how: git::Pulled },
         pushed{ how: git::Pushed },
+        remote_edited{ how: git::RemoteEdited },
         aborted{ how: git::Aborted },
         resolved{ how: git::Resolved },
         stashed{ how: git::Stashed },
@@ -105,6 +111,7 @@ namespace work {
         tagged{ here: bool, remotes: git::RemoteEnds },     // `here`: what the fn of a tag made or deleted says
         worktree_added{ how: git::WorktreeAdded },
         worktree_removed{ how: git::WorktreeRemoved },
+        module_removed{ how: git::ModuleRemoved },
         cached{ how: git::CacheUse },
         lock_removed{ how: git::LockRemoved },
         cloned{ how: git::Cloned },
@@ -112,6 +119,10 @@ namespace work {
 
     fn free_outcome { mut outcome: Outcome } {
         match outcome {
+            would_lose{ losses } => {
+                let mut own = losses
+                git::free_losses{ losses = &own }
+            }
             deleted{ each } => {
                 let mut own = each
                 git::free_deletions{ deletions = &own }

@@ -1,10 +1,12 @@
 // A file with conflict markers, in parts, and put together again. Pure.
 //
 //   split_conflicts   the text between conflicts, and each conflict's sides
+//   split_by_sides    the same, with the versions the file was merged from, to tell a middle marker
+//                     from a line of a side's own that looks like one (a heading underlined with `=`)
 //   join_conflicts    the file from a choice for each conflict; one not chosen keeps its markers
 //
 // The markers are git's, seven signs at a line's start: `<<<<<<<`, `|||||||` before the base (merge
-// style diff3 or zdiff3), `=======` and `>>>>>>>`. Longer ones, as git writes inside a base that
+// style diff3 or zdiff3), `=======`, alone on its line, and `>>>>>>>`. Longer ones, as git writes inside a base that
 // was a merge itself, are text. A conflict without all of its markers is text too. Lines keep their
 // ends, `\r\n` as well, so a file joined with nothing chosen is the same bytes.
 
@@ -15,7 +17,9 @@ namespace git {
     // of it, markers and all; the names are what stands after the markers (`HEAD`, a branch).
     struct Clash { whole: Span, ours: Span, base: ?Span, theirs: Span, our_name: Span, their_name: Span }
 
-    union FilePart { text{ span: Span }, clash{ clash: Clash } }
+    // `tangled`: a conflict, markers and all, that has several lines like its middle one, and which it is
+    // can't be told: it has no sides to choose from, and only the text itself can be edited.
+    union FilePart { text{ span: Span }, clash{ clash: Clash }, tangled{ whole: Span } }
 
     type FileParts = list::List(FilePart, heap::Heap)
 
@@ -35,8 +39,22 @@ namespace git {
         return skip{ span = line, count = MARKER + 1 }
     }
 
-    // The parts of `text`, in order, into `parts` (emptied first): how many of them are conflicts.
+    // The versions a conflicted file was merged from, as the index has them.
+    struct SideTexts { base: []u8 = "", ours: []u8, theirs: []u8 }
+
+    // The parts of `text`, in order, into `parts` (emptied first): how many of them are conflicts, those
+    // that are `tangled` too.
     fn split_conflicts { text: []u8, mut parts: FileParts } -> !usize {
+        return try split_by_sides{ text, sides = null, &parts }
+    }
+
+    // Whether one of `parts` is a conflict without sides.
+    fn has_tangled { parts: []FilePart } -> bool {
+        for part in parts { if part is tangled { return true } }
+        return false
+    }
+
+    fn split_by_sides { text: []u8, sides: ?SideTexts, mut parts: FileParts } -> !usize {
         list::clear{ list = &parts }
         let mut count: usize = 0
         let mut plain: usize = 0            // where the text not yet in a part starts
@@ -46,11 +64,11 @@ namespace git {
             let line = get_line{ text, at }
             at = line.next
             let our_name = read_marker{ text, line = line.span, sign = '<' } ifnull { continue }
-            let found = read_clash{ text, start, from = at, our_name } ifnull { continue }
+            let found = read_clash{ text, start, from = at, our_name, sides } ifnull { continue }
             if start > plain { try list::push{ list = &parts, item = FilePart::text{ span = Span{ at = plain, len = start - plain } } } }
-            try list::push{ list = &parts, item = FilePart::clash{ clash = found } }
+            try list::push{ list = &parts, item = found }
             count = count + 1
-            at = start + found.whole.len
+            at = match found { clash{ clash } => start + clash.whole.len, tangled{ whole } => start + whole.len, text => at }
             plain = at
         }
         if text.len > plain { try list::push{ list = &parts, item = FilePart::text{ span = Span{ at = plain, len = text.len - plain } } } }
@@ -59,41 +77,77 @@ namespace git {
 
     // The conflict whose first marker is at `start` and first line at `from`; null when its other
     // markers aren't there, in order, before another begins.
-    fn read_clash { text: []u8, start: usize, from: usize, our_name: Span } -> ?Clash {
+    fn read_clash { text: []u8, start: usize, from: usize, our_name: Span, sides: ?SideTexts } -> ?FilePart {
+        // Its last marker, and the base's: what is before that is ours, whatever it looks like.
+        let mut base: ?TextLine = null
+        let mut last: ?TextLine = null
+        let mut their_name = Span{ at = 0, len = 0 }
         let mut at = from
-        let mut ours: ?Span = null
-        let mut base: ?Span = null
-        let mut side = from                 // where the side being read starts
         while at < text.len {
             let line = get_line{ text, at }
-            let here = Span{ at = side, len = at - side }
             if read_marker{ text, line = line.span, sign = '<' } != null { return null }
-            if ours == null and read_marker{ text, line = line.span, sign = '|' } != null {
-                ours = here
-                side = line.next
-                // The base goes on to the middle, whatever is in it.
-                let mut middle = line.next
-                while middle < text.len and not is_middle{ text, line = get_line{ text, at = middle }.span } { middle = get_line{ text, at = middle }.next }
-                if middle >= text.len { return null }
-                base = Span{ at = side, len = middle - side }
-                side = get_line{ text, at = middle }.next
-                at = side
-                continue
-            }
-            if ours == null and is_middle{ text, line = line.span } {
-                ours = here
-                side = line.next
-            } else if let their_name = read_marker{ text, line = line.span, sign = '>' } {
-                let first = ours ifnull { return null }
-                return Clash{ whole = Span{ at = start, len = line.next - start }, ours = first, base, theirs = here, our_name, their_name }
+            if base == null and read_marker{ text, line = line.span, sign = '|' } != null { base = line }
+            if let name = read_marker{ text, line = line.span, sign = '>' } {
+                last = line
+                their_name = name
+                break
             }
             at = line.next
         }
-        return null
+        let end = last ifnull { return null }
+        let whole = Span{ at = start, len = end.next - start }
+        // Each line that may be its middle; the one whose sides are in the versions it was made from.
+        let mut found: ?Clash = null
+        let mut middles: usize = 0
+        let mut fitting: usize = 0
+        at = if let line = base { line.next } else { from }
+        while at < end.span.at {
+            let line = get_line{ text, at }
+            if is_middle{ text, line = line.span } {
+                let mut own = Clash{ whole, ours = Span{ at = from, len = line.span.at - from }, base = null, theirs = Span{ at = line.next, len = end.span.at - line.next }, our_name, their_name }
+                if let bar = base {
+                    own.ours = Span{ at = from, len = bar.span.at - from }
+                    own.base = Span{ at = bar.next, len = line.span.at - bar.next }
+                }
+                middles = middles + 1
+                let fits = if let from_sides = sides { is_from{ text, clash = own, sides = from_sides } } else { false }
+                if fits { fitting = fitting + 1 }
+                if middles == 1 or fits { found = own }
+            }
+            at = line.next
+        }
+        let clash = found ifnull { return null }
+        if middles == 1 or fitting == 1 { return FilePart::clash{ clash } }
+        return FilePart::tangled{ whole }
+    }
+
+    fn is_from { text: []u8, clash: Clash, sides: SideTexts } -> bool {
+        if let base = clash.base { if not has_lines{ text = sides.base, part = cut{ text, span = base } } { return false } }
+        return has_lines{ text = sides.ours, part = cut{ text, span = clash.ours } } and has_lines{ text = sides.theirs, part = cut{ text, span = clash.theirs } }
+    }
+
+    // Whether the lines of `part` are in `text`, one after another, whatever their ends.
+    fn has_lines { text: []u8, part: []u8 } -> bool {
+        if part.len == 0 { return true }
+        let mut start: usize = 0
+        while start < text.len {
+            let mut at = start
+            let mut of: usize = 0
+            while of < part.len and at < text.len {
+                let a = get_line{ text, at }
+                let b = get_line{ text = part, at = of }
+                if cut{ text, span = a.span } != cut{ text = part, span = b.span } { break }
+                at = a.next
+                of = b.next
+            }
+            if of >= part.len { return true }
+            start = get_line{ text, at = start }.next
+        }
+        return false
     }
 
     fn is_middle { text: []u8, line: Span } -> bool {
-        return read_marker{ text, line, sign = '=' } != null
+        return line.len == MARKER and read_marker{ text, line, sign = '=' } != null
     }
 
     // A line: its bytes without its end, `\n` or `\r\n`, and where the next starts.
@@ -107,12 +161,16 @@ namespace git {
     }
 
     // The file `text` was split from, with its i-th conflict become choices[i], added to `into`. A
-    // conflict past the choices stays open; `base` where git wrote none is no lines.
+    // conflict past the choices stays open, and a tangled one whatever its choice; `base` where git wrote none is no lines.
     fn join_conflicts { text: []u8, parts: []FilePart, choices: []Pick, mut into: Text } -> ! {
         let mut index: usize = 0
         for part in parts {
             match part {
                 text{ span } => { _ = try add_text{ text = &into, bytes = cut{ text, span } } }
+                tangled{ whole } => {
+                    index = index + 1
+                    _ = try add_text{ text = &into, bytes = cut{ text, span = whole } }
+                }
                 clash{ clash } => {
                     let choice = if index < choices.len { choices[index] } else { Pick::open }
                     index = index + 1

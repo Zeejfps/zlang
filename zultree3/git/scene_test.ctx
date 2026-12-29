@@ -7,7 +7,7 @@
 //   defer scene::end{ &fs, &s }
 //   try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
 
-use std::{Fs, Proc, Test, fs, heap, list, proc, test}
+use std::{Clock, Fs, Proc, Test, Threads, clock, fs, heap, list, proc, test}
 
 namespace scene {
     // `root` holds `dir`, the repository, and whatever else the test makes beside it. `said` is the
@@ -20,7 +20,8 @@ namespace scene {
         let base = try join{ heap, a = temp, b = "zultree3-git-test-" }
         for &c in base { if c == '\\' { c = '/' } }
         let mut root = git::make_text{ heap }
-        try git::push_fmt{ into = &root, text = @fmt("{}{}", base, name) }
+        // Two checkouts of this repository may run their tests at once.
+        try git::push_fmt{ into = &root, text = @fmt("{}{}-{:04x}", base, name, @trunc(u16, @hash(test::dir{ &t }))) }
         let folder = try list::take{ list = &root }
         let mut s = Scene{ heap, root = folder, dir = try join{ heap, a = folder, b = "repo" }, said = git::make_said{ heap }, minute = 0 }
         remove_tree{ &fs, heap, dir = s.root }
@@ -160,6 +161,91 @@ namespace scene {
         let oid = try git::find_commit{ &proc, &fs, said = &s.said, dir = s.dir, name }
         @require(&t, oid != null)
         return oid
+    }
+
+    // Whether there is anything at `path` of the repository.
+    fn is_there { mut fs: Fs, mut s: Scene, path: []u8 } -> !bool {
+        return fs::get_kind{ &fs, path = try join{ heap = s.heap, a = s.dir, b = path } } is ok
+    }
+
+    fn delete { mut proc: Proc, mut fs: Fs, mut s: Scene, path: []u8 } -> ! {
+        try git::delete_path{ &proc, &fs, heap = s.heap, path = try join{ heap = s.heap, a = s.dir, b = path } }
+    }
+
+    // What the last action would have lost, a space between each; empty for nothing.
+    fn losses { s: Scene } -> ![]u8 {
+        let mut text = git::make_text{ heap = s.heap }
+        for one at i in list::items{ list = s.said.losses.all } {
+            let kind: []u8 = match one.kind { file => "file", folder => "folder", link => "link", commit => "commit", submodule => "submodule" }
+            try git::push_fmt{ into = &text, text = @fmt("{}{} {}", if i > 0 { ", " } else { "" }, kind, git::view{ text = s.said.losses.text, span = one.name }) }
+        }
+        return try list::take{ list = &text }
+    }
+
+    // Has the next actions lose what the last one named.
+    fn accept { mut s: Scene } -> ! {
+        let mut all = list::new(git::Accepted){ realloc = heap::alloc, heap = s.heap }
+        for one in list::items{ list = s.said.losses.all } { try list::push{ list = &all, item = git::Accepted{ name = try concat{ heap = s.heap, a = git::view{ text = s.said.losses.text, span = one.name }, b = "" }, commit = one.commit } } }
+        s.said.accept = try list::take{ list = &all }
+    }
+
+    // A junction at `link` to the folder `target`, both in full: Windows' alone.
+    fn link { mut proc: Proc, heap: *mut heap::Heap, link: []u8, target: []u8 } -> !bool {
+        let a = try join{ heap, a = link, b = "" }
+        let b = try join{ heap, a = target, b = "" }
+        for &c in a { if c == '/' { c = '\\' } }
+        for &c in b { if c == '/' { c = '\\' } }
+        let mut child = try proc::spawn{ &proc, argv = ["cmd.exe", "/c", "mklink", "/J", a[..a.len - 1], b[..b.len - 1]], options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, .. } }
+        return try proc::wait{ &proc, &child } == 0
+    }
+
+    // A folder outside the repository with a file `precious`, `x`, in it, and a junction to it at `path`.
+    fn link_outside { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, path: []u8 } -> ! {
+        let outside = try join{ heap = s.heap, a = s.root, b = "outside" }
+        fs::make_dir{ &fs, path = outside } iferr err{ error } { if not (error is fs::exists) { return error } }
+        _ = try fs::write_all{ &fs, path = try join{ heap = s.heap, a = outside, b = "precious" }, bytes = "x" }
+        @require(&t, try link{ &proc, heap = s.heap, link = try join{ heap = s.heap, a = s.dir, b = path }, target = outside })
+    }
+
+    fn is_precious { mut fs: Fs, mut s: Scene } -> !bool {
+        let bytes: []u8 = fs::read_all{ &fs, heap = s.heap, realloc = heap::alloc, path = try join{ heap = s.heap, a = s.root, b = "outside/precious" } } iferr { return false }
+        return bytes == "x"
+    }
+
+    // Another program that has the file at `path` open, so that Windows lets nobody delete it. End it with
+    // let_go.
+    fn hold { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: Scene, path: []u8 } -> !proc::Child {
+        let full = try join{ heap = s.heap, a = s.dir, b = path }
+        for &c in full { if c == '/' { c = '\\' } }
+        // Its own output is the sign that the file is open.
+        let script = try concat{ heap = s.heap, a = "(echo held& ping -n 60 127.0.0.1 >nul)<", b = full }
+        let mut child = try proc::spawn{ &proc, argv = ["cmd.exe", "/d", "/c", script], options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::pipe, group = true, .. } }
+        let mut byte: [16]u8
+        let pipe = child.stdout ifnull { return git::left_behind }
+        @require(&t, try proc::read{ &proc, pipe, into = byte[..] } > 0)
+        return child
+    }
+
+    fn let_go { mut proc: Proc, child: proc::Child } -> ! {
+        let mut own = child
+        try proc::kill{ &proc, child = own }
+        _ = try proc::wait{ &proc, child = &own }
+    }
+
+    // A hook of the repository, a shell's script.
+    fn write_hook { mut fs: Fs, mut s: Scene, name: []u8, body: []u8 } -> ! {
+        let path = try concat{ heap = s.heap, a = ".git/hooks/", b = name }
+        try write{ &fs, &s, path, bytes = try concat{ heap = s.heap, a = "#!/bin/sh\n", b = body } }
+    }
+
+    // Waits until there is a file at `path`, in full: false if it never comes.
+    fn wait_for { mut fs: Fs, mut threads: Threads, mut clock: Clock, path: []u8 } -> bool {
+        let from = clock::read_monotonic{ &clock }
+        while clock::read_monotonic{ &clock } - from < 20000000000 {
+            if fs::get_kind{ &fs, path } is ok { return true }
+            std::thread::sleep{ &threads, nanoseconds = 5000000 }
+        }
+        return false
     }
 
     // `a/b`, on the heap.

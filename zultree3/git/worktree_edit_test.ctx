@@ -1,6 +1,6 @@
 // Adding and removing worktrees and submodules, a repository's own settings, and its upkeep.
 
-use std::{Fs, Mem, Proc, Test, Threads, fs, heap, proc}
+use std::{Fs, Mem, Proc, Test, Threads, fs, heap}
 
 namespace git_worktree_action_tests {
     fn start { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
@@ -93,7 +93,7 @@ namespace git_worktree_action_tests {
         try fs::make_dir{ &fs, path = ignored }
         for name in ["linked", "ignored/linked"] {
             let link = try scene::join{ heap = &h, a = tree, b = name }
-            @require(&t, try make_junction{ &proc, heap = &h, link, target = outside })
+            @require(&t, try scene::link{ &proc, heap = &h, link, target = outside })
         }
         @expect(&t, try remove{ &proc, &fs, &s, path = tree, force = false } is done)
         @expect(&t, fs::get_kind{ &fs, path = tree } is fs::not_found)
@@ -104,20 +104,11 @@ namespace git_worktree_action_tests {
         try scene::commit{ &proc, &fs, &t, &s, path = "d/precious", bytes = "tracked\n", message = "d" }
         try git::delete_path{ &proc, &fs, heap = &h, path = try scene::join{ heap = &h, a = s.dir, b = "a" } }
         try git::delete_path{ &proc, &fs, heap = &h, path = try scene::join{ heap = &h, a = s.dir, b = "d" } }
-        for name in ["a", "d"] { @require(&t, try make_junction{ &proc, heap = &h, link = try scene::join{ heap = &h, a = s.dir, b = name }, target = outside }) }
+        for name in ["a", "d"] { @require(&t, try scene::link{ &proc, heap = &h, link = try scene::join{ heap = &h, a = s.dir, b = name }, target = outside }) }
         _ = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], away = git::delete_for_good{ heap = &h, _ } }
         _ = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["d/precious"], away = git::delete_for_good{ heap = &h, _ } }
         let kept: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = precious }
         @expect(&t, kept == "x")
-    }
-
-    fn make_junction { mut proc: Proc, heap: *mut heap::Heap, link: []u8, target: []u8 } -> !bool {
-        let a = try scene::join{ heap, a = link, b = "" }
-        let b = try scene::join{ heap, a = target, b = "" }
-        for &c in a { if c == '/' { c = '\\' } }
-        for &c in b { if c == '/' { c = '\\' } }
-        let mut child = try proc::spawn{ &proc, argv = ["cmd.exe", "/c", "mklink", "/J", a[..a.len - 1], b[..b.len - 1]], options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, .. } }
-        return try proc::wait{ &proc, &child } == 0
     }
 
     #test
@@ -149,7 +140,7 @@ namespace git_worktree_action_tests {
         @expect(&t, try scene::read{ &fs, &s, path = "sub/l" } == "changed\n")
         @expect(&t, try git::update_submodules{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], options = git::UpdateOptions{ .. }, tell = tell{ _ } } is would_overwrite)
         @expect(&t, not try git::deinit_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "sub", force = false })
-        @expect(&t, not try git::remove_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "sub", force = false })
+        @expect(&t, try git::remove_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "sub", force = false } is changed)
         @expect(&t, try scene::read{ &fs, &s, path = "sub/l" } == "changed\n")
         try scene::run_in{ &proc, &fs, &t, &s, dir = sub, args = ["checkout", "-q", "--", "l"] }
         @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["sub"], away = git::delete_for_good{ heap = &h, _ } } is done)
@@ -180,7 +171,7 @@ namespace git_worktree_action_tests {
         @expect(&t, try git::update_submodules{ &proc, &fs, said = &s.said, dir = s.dir, paths = [], options = git::UpdateOptions{ init = false, .. }, tell = tell{ _ } } is done)
         @expect(&t, try scene::read{ &fs, &s, path = "sub/l" } == "0\n")
         @expect(&t, git::remove_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "a", force = true } is git::bad_path)
-        @expect(&t, try git::remove_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "sub", force = false })
+        @expect(&t, try git::remove_submodule{ &proc, &fs, said = &s.said, dir = s.dir, path = "sub", force = false } is done)
         @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "M  .gitmodules\nD  sub\n?? subway")
     }
 

@@ -7,7 +7,9 @@
 // It is what git's own files say (MERGE_HEAD, rebase-merge/, ...), which `git status` goes by too.
 // They are in the worktree's own git folder (Repo.git_dir).
 //
-// Files can be in conflict with no operation: a stash that didn't apply leaves them so.
+// Files can be in conflict with no operation: a stash that didn't apply leaves them so. And a merge
+// that was ended half way can leave the changes put aside for it in a file of git's that no list shows:
+// reading the operation finds them, and puts them in the list of stashes (Aside, settle.ctx).
 
 use std::{Fs, Proc, fs, heap, list}
 
@@ -30,7 +32,9 @@ namespace git {
         bisect,
     }
 
-    struct Operation { text: Text, doing: Doing, conflicts: u32 }
+    // `aside` is `left` while a merge with changes put aside runs too: it says something only when no
+    // action of the caller's is at work.
+    struct Operation { text: Text, doing: Doing, conflicts: u32, aside: Aside }
 
     fn free_operation { mut operation: Operation } {
         list::free{ list = &operation.text }
@@ -39,7 +43,17 @@ namespace git {
     // What the working tree at `dir`, whose git folder is `git_dir`, is in the middle of; free it
     // with free_operation.
     fn read_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, git_dir: []u8 } -> !Operation {
-        let mut operation = Operation{ text = make_text{ heap = said.heap }, doing = Doing::nothing, conflicts = 0 }
+        let mut operation = try find_operation{ &proc, &fs, &said, dir, git_dir }
+        operation.aside = rescue_aside{ &proc, &fs, said, dir, git_dir, sure = false } iferr err{ error } {
+            free_operation{ &operation }
+            return error
+        }
+        return operation
+    }
+
+    // read_operation, that changes nothing: `aside` isn't looked for.
+    fn find_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, git_dir: []u8 } -> !Operation {
+        let mut operation = Operation{ text = make_text{ heap = said.heap }, doing = Doing::nothing, conflicts = 0, aside = Aside::none }
         fill_operation{ &proc, &fs, &said, dir, git_dir, &operation } iferr err{ error } {
             free_operation{ &operation }
             return error
