@@ -108,6 +108,7 @@ zultree3/
   work/       runs git's work on tasks, holds what is known of each repo, watches for changes; no UI
   diffview/   the diff view and the file tree, over ui/code (copied from zultree/diffview)
   app/        the desktop app
+  demo/       makes the demonstration repositories
 ```
 
 `work/` is the only one that starts tasks. `app/` never calls `git/` itself: it asks `work/` and
@@ -130,7 +131,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 3. `git/` actions: everything under "What it does".
 - [x] 4. Folder watching in std.
 - [x] 5. `store/` and `work/`.
-- [ ] 6. The app: window, dock, menu, toolbar, status bar, settings, the Repos tab.
+- [x] 6. The app: window, dock, menu, toolbar, status bar, settings, the Repos tab.
 - [ ] 7. Branches, History, Commit and Diff tabs, and opened tabs.
 - [ ] 8. The Changes tab: staging, discarding, committing, amending.
 - [ ] 9. Clone, fetch, pull, push; branch, remote, tag and stash dialogs.

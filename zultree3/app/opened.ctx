@@ -1,0 +1,49 @@
+// The tabs the user opened (tabs.ctx): a commit's or a file's diff, each on its own repo.
+
+use std::list
+
+namespace zultree3 {
+    // The tab's label: the commit's hash or the file's name, and the repo's where it isn't the
+    // active one's.
+    fn name_opened { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 from ui {
+        let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
+        let mut hex: [git::HEX_MOST]u8
+        let name = match o.shown {
+            commit{ oid } => git::format_oid{ oid, into = hex[..] }[..7],
+            diff{ path } => get_folder_name{ path },
+        }
+        if o.repo == app.store.active { ui::write_fmt{ &ui, text = @fmt("{}", name) } } else { ui::write_fmt{ &ui, text = @fmt("{} ({})", name, get_repo_name{ app, repo = o.repo }) } }
+        return ui::take_text{ &ui }
+    }
+
+    fn show_opened { mut ui: ui::Ui, mut app: App, tab: u64 } {
+        let t = ui.theme
+        let o = find_opened{ tabs = app.tabs, tab } ifnull { return }
+        match o.shown {
+            commit{ oid } => { show_commit_of{ &ui, &app, seat = tab, repo = o.repo, oid } }
+            diff{ source, path, from } => {
+                let ask = work::Ask::diff{ source, path, from, options = git::DiffOptions{ context = app.store.settings.diff.context, .. } }
+                let seen = work::ask{ work = &app.work, seat = tab, repo = o.repo, ask }
+                let answer = see_data(work::Answer){ seen }
+                if is_waiting{ &ui, name = "diff", known = answer != null, failed = seen is failed } { return }
+                let a = answer ifnull { return }
+                let diff{ diff } = a.* else { return }
+                let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 6.0, .. } }
+                add_cut_text{ &ui, name = "path", text = path, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
+                let lang = ui.lang
+                ui::write_fmt{ &ui, text = tr::diff_lines{ lang, count = @as(i64, diff.lines.len), _ } }
+                ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+                ui::end{ &ui, scope = col }
+            }
+        }
+    }
+
+    // Tells Work of the tabs that are gone, so that it keeps nothing up for them.
+    fn leave_closed { mut app: App } {
+        let mut i: usize = 0
+        while i < app.work.seats.len {
+            let seat = list::items{ list = app.work.seats }[i].seat
+            if seat >= TAB_OPENED and find_opened{ tabs = app.tabs, tab = seat } == null { work::leave{ work = &app.work, seat } } else { i = i + 1 }
+        }
+    }
+}

@@ -1,0 +1,3 @@
+frames 4
+expect "#1/failed"
+expect "file.open"

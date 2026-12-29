@@ -1,0 +1,264 @@
+// The Repos tab's rows, and where a dragged one lands. No window: repo_rows_test.ctx tests it
+// without one.
+//
+//   make_rows       the rows, from the store and from what is known inside each repo (Inside)
+//   make_repo_key, make_group_key, get_row_key      a row's own number, which lasts
+//   find_landing    what letting go of a dragged repo or group over a row would do, and where the
+//                   mark of it is; null where it would change nothing
+//   do_move         does it
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // A worktree or a submodule of the repo `under`, as git tells of it. Its texts are Work's.
+    struct Inside { under: u64, submodule: bool, path: []u8, branch: []u8, usable: bool = true }
+
+    // How a row can be unfolded.
+    enum Fold: u8 { none, folded, open }
+
+    // Where a row is in the tree. Bit k of `continues`: a line goes on past it, k + 1 levels deep.
+    struct Place { depth: u32 = 0, last: bool = false, continues: u64 = 0 }
+
+    // `loose` is the heading of the repos in no group, which is there when there are groups too.
+    // `inside` is a worktree or a submodule that isn't opened yet; one that is is a `repo`.
+    union Row {
+        group{ id: u64, name: []u8, folded: bool, count: u32 },
+        loose,
+        repo{ id: u64, fold: Fold, place: Place },
+        inside{ inside: Inside, place: Place },
+    }
+
+    const LOOSE_KEY: u64 = 2
+
+    fn make_repo_key { repo: u64 } -> u64 { return repo * 4 }
+    fn make_group_key { group: u64 } -> u64 { return group * 4 + 1 }
+
+    fn get_row_key { row: Row } -> u64 {
+        return match row {
+            group{ id } => make_group_key{ group = id },
+            loose => LOOSE_KEY,
+            repo{ id } => make_repo_key{ repo = id },
+            inside{ inside } => @hash(inside.path) | 3,
+        }
+    }
+
+    // The key that something of the repo is unfolded under, in the store.
+    const UNFOLDED: []u8 = "unfolded"
+
+    fn is_unfolded { store: store::Store, repo: u64 } -> bool { return store::get_note{ store, repo, key = UNFOLDED } != null }
+
+    // Fills `into`. `filter` leaves the repos with that in their names or folders, or with such a
+    // one under them, whatever is folded.
+    fn make_rows { store: store::Store, insides: []Inside, filter: []u8, windows: bool, mut into: list::List(Row, heap::Heap) } -> ! {
+        list::clear{ list = &into }
+        let grouped = store::count_groups{ store } > 0
+        for g in 0..store::count_groups{ store } {
+            let group = store::get_group{ store, at = g }
+            let at = into.len
+            let folded = group.folded and filter.len == 0
+            try list::push{ list = &into, item = Row::group{ id = group.id, name = group.name, folded, count = count_in{ store, group = group.id } } }
+            if not folded { try add_repos{ store, insides, filter, windows, group = group.id, &into } }
+            // With a filter, only the groups that have something.
+            if filter.len > 0 and into.len == at + 1 { _ = list::pop{ list = &into } }
+        }
+        let at = into.len
+        if grouped { try list::push{ list = &into, item = Row::loose } }
+        try add_repos{ store, insides, filter, windows, group = 0, &into }
+        if grouped and into.len == at + 1 { _ = list::pop{ list = &into } }
+    }
+
+    fn count_in { store: store::Store, group: u64 } -> u32 {
+        let mut n: u32 = 0
+        for i in 0..store::count_repos{ store } {
+            let r = store::get_repo{ store, at = i }
+            if r.under == 0 and r.group == group { n = n + 1 }
+        }
+        return n
+    }
+
+    fn add_repos { store: store::Store, insides: []Inside, filter: []u8, windows: bool, group: u64, mut into: list::List(Row, heap::Heap) } -> ! {
+        for i in 0..store::count_repos{ store } {
+            let r = store::get_repo{ store, at = i }
+            if r.under != 0 or r.group != group { continue }
+            if filter.len > 0 and not is_match{ store, insides, filter, repo = r } { continue }
+            try add_repo_row{ store, insides, windows, repo = r, place = Place{ .. }, &into }
+        }
+    }
+
+    fn is_match { store: store::Store, insides: []Inside, filter: []u8, repo: store::Repo } -> bool {
+        if has_part{ text = repo.name, part = filter } or has_part{ text = get_folder_name{ path = repo.path }, part = filter } { return true }
+        for x in insides { if x.under == repo.id and has_part{ text = get_folder_name{ path = x.path }, part = filter } { return true } }
+        for i in 0..store::count_repos{ store } {
+            let r = store::get_repo{ store, at = i }
+            if r.under == repo.id and has_part{ text = r.name, part = filter } { return true }
+        }
+        return false
+    }
+
+    // Letters of either case are alike.
+    fn has_part { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if store::is_same_word{ a = text[i..i + part.len], b = part } { return true } }
+        return false
+    }
+
+    // Deeper than this nothing is shown, as a file could have two repos under each other.
+    const DEEPEST: u32 = 8
+
+    // A repo and, if it is unfolded, what is in it: what git tells of, in its order, then the opened
+    // ones that git no longer has.
+    fn add_repo_row { store: store::Store, insides: []Inside, windows: bool, repo: store::Repo, place: Place, mut into: list::List(Row, heap::Heap) } -> ! {
+        let mut count: usize = 0
+        for x in insides { if x.under == repo.id { count = count + 1 } }
+        for i in 0..store::count_repos{ store } {
+            let r = store::get_repo{ store, at = i }
+            if r.under == repo.id and find_inside{ insides, windows, repo = r } == null { count = count + 1 }
+        }
+        let open = is_unfolded{ store, repo = repo.id }
+        try list::push{ list = &into, item = Row::repo{ id = repo.id, fold = if count == 0 { Fold::none } else if open { Fold::open } else { Fold::folded }, place } }
+        if not open or place.depth >= DEEPEST { return }
+        let mut at: usize = 0
+        // The line of this level goes on past what is under the repo when the repo isn't the last.
+        let through = if place.depth > 0 and not place.last { place.continues | (@as(u64, 1) << (place.depth - 1)) } else { place.continues }
+        for x in insides {
+            if x.under != repo.id { continue }
+            at = at + 1
+            let below = Place{ depth = place.depth + 1, last = at == count, continues = through }
+            if let id = store::find_repo_by_path{ store, path = x.path, windows } {
+                if let opened = store::find_repo{ store, repo = id } {
+                    if opened.under == repo.id {
+                        try add_repo_row{ store, insides, windows, repo = opened, place = below, &into }
+                        continue
+                    }
+                }
+            }
+            try list::push{ list = &into, item = Row::inside{ inside = x, place = below } }
+        }
+        for i in 0..store::count_repos{ store } {
+            let r = store::get_repo{ store, at = i }
+            if r.under != repo.id or find_inside{ insides, windows, repo = r } != null { continue }
+            at = at + 1
+            try add_repo_row{ store, insides, windows, repo = r, place = Place{ depth = place.depth + 1, last = at == count, continues = through }, &into }
+        }
+    }
+
+    // What git tells of an opened worktree or submodule.
+    fn find_inside { insides: []Inside, windows: bool, repo: store::Repo } -> ?Inside from insides {
+        for x in insides { if x.under == repo.under and git::is_same_path{ a = x.path, b = repo.path, windows } { return x } }
+        return null
+    }
+
+    fn find_row { rows: []Row, key: u64 } -> ?usize {
+        for r at i in rows { if get_row_key{ row = r } == key { return i } }
+        return null
+    }
+
+    // ---- dragging
+
+    union Dragged { repo{ id: u64 }, group{ id: u64 } }
+
+    // As store::move_repo and move_group take it: 0 for no group, and for last.
+    union Move { repo{ id: u64, group: u64, before: u64 }, group{ id: u64, before: u64 } }
+
+    // The mark is a line at the top of the row `at`, or at its bottom with `below`; `into`: the row is
+    // the heading of the group it goes into, which is lit.
+    struct Landing { move: Move, at: usize, below: bool, into: bool = false }
+
+    // `at` is the row under the pointer, null past the last; `lower`: in its lower half.
+    fn find_landing { store: store::Store, rows: []Row, dragged: Dragged, at: ?usize, lower: bool } -> ?Landing {
+        if rows.len == 0 { return null }
+        let landing = match dragged {
+            repo{ id } => find_repo_landing{ store, rows, id, at, lower },
+            group{ id } => find_group_landing{ store, rows, id, at, lower },
+        }
+        let found = landing ifnull { return null }
+        return if is_idle{ store, move = found.move } { null } else { found }
+    }
+
+    fn find_repo_landing { store: store::Store, rows: []Row, id: u64, at: ?usize, lower: bool } -> ?Landing {
+        // Past the last row it is out of any group.
+        let i = at ifnull { return Landing{ move = Move::repo{ id, group = 0, before = 0 }, at = rows.len - 1, below = true, .. } }
+        match rows[i] {
+            group{ id = group, folded } => {
+                return Landing{ move = Move::repo{ id, group, before = if folded { 0 } else { find_first{ store, group } } }, at = i, below = true, into = true }
+            }
+            loose => { return Landing{ move = Move::repo{ id, group = 0, before = find_first{ store, group = 0 } }, at = i, below = true, into = true } }
+            repo | inside => {}
+        }
+        // What is under a repo counts as the repo's lower half.
+        let mut top = i
+        while top > 0 and get_place{ row = rows[top] }.depth > 0 { top = top - 1 }
+        let repo{ id = over } = rows[top] else { return null }
+        let group = (store::find_repo{ store, repo = over } ifnull { return null }).group
+        if top == i and not lower { return Landing{ move = Move::repo{ id, group, before = over }, at = top, below = false, .. } }
+        let mut end = top
+        while end + 1 < rows.len and get_place{ row = rows[end + 1] }.depth > 0 { end = end + 1 }
+        return Landing{ move = Move::repo{ id, group, before = find_next{ store, repo = over } }, at = end, below = true, .. }
+    }
+
+    fn find_group_landing { store: store::Store, rows: []Row, id: u64, at: ?usize, lower: bool } -> ?Landing {
+        // The group the row is of.
+        let mut head = at ifnull rows.len
+        if at == null or not (rows[head] is group) {
+            while head > 0 {
+                head = head - 1
+                if rows[head] is group | loose { break }
+            }
+        }
+        let group{ id = over } = rows[head] else {
+            // Among the repos in no group, which come last: after every group.
+            return if rows[head] is loose { Landing{ move = Move::group{ id, before = 0 }, at = head, below = false, .. } } else { null }
+        }
+        if at == head and not lower { return Landing{ move = Move::group{ id, before = over }, at = head, below = false, .. } }
+        let mut end = head
+        while end + 1 < rows.len and not (rows[end + 1] is group | loose) { end = end + 1 }
+        let next = (store::find_group_at{ store, group = over } ifnull { return null }) + 1
+        return Landing{ move = Move::group{ id, before = if next < store::count_groups{ store } { store::get_group{ store, at = next }.id } else { 0 } }, at = end, below = true, .. }
+    }
+
+    fn get_place { row: Row } -> Place {
+        return match row { repo{ place } | inside{ place } => place, else => Place{ .. } }
+    }
+
+    // The first repo of a group; 0 for none.
+    fn find_first { store: store::Store, group: u64 } -> u64 {
+        for i in 0..store::count_repos{ store } {
+            let r = store::get_repo{ store, at = i }
+            if r.under == 0 and r.group == group { return r.id }
+        }
+        return 0
+    }
+
+    // The repo after it in its group; 0 for none.
+    fn find_next { store: store::Store, repo: u64 } -> u64 {
+        let from = store::find_repo_at{ store, repo } ifnull { return 0 }
+        let group = store::get_repo{ store, at = from }.group
+        for i in from + 1..store::count_repos{ store } {
+            let r = store::get_repo{ store, at = i }
+            if r.under == 0 and r.group == group { return r.id }
+        }
+        return 0
+    }
+
+    // Whether the move leaves all as it is.
+    fn is_idle { store: store::Store, move: Move } -> bool {
+        match move {
+            repo{ id, group, before } => {
+                let r = store::find_repo{ store, repo = id } ifnull { return true }
+                return r.group == group and (before == id or before == find_next{ store, repo = id })
+            }
+            group{ id, before } => {
+                let next = (store::find_group_at{ store, group = id } ifnull { return true }) + 1
+                let after = if next < store::count_groups{ store } { store::get_group{ store, at = next }.id } else { 0 }
+                return before == id or before == after
+            }
+        }
+    }
+
+    fn do_move { mut store: store::Store, move: Move } -> ! {
+        match move {
+            repo{ id, group, before } => { try store::move_repo{ &store, repo = id, group, before } }
+            group{ id, before } => { try store::move_group{ &store, group = id, before } }
+        }
+    }
+}

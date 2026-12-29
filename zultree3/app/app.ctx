@@ -1,0 +1,372 @@
+// zultree3's app without its host: what the windows show, over ../work and ../store. main.ctx is
+// the host: the windows, the tasks, the files, the clock.
+//
+//   App               all the state; made by the host, which also does what is wished for (Wish)
+//   show_window       a window's frame: the main one's (root 0) menu, toolbar, dock, status bar,
+//                     notices and dialog, or a floating one's dock
+//   Facts, get_facts  what the bars and the commands go by, of one repo
+//   act               an action for a repo, whose end becomes a notice (notices.ctx)
+//   pick_repo, add_folder, forget_repo
+//
+// Which file is what
+//
+//   tabs.ctx          the dock's tabs and their rules            commands.ctx   the table of commands
+//   repo_rows.ctx     the Repos tab's rows, order and drags      repos.ctx      the Repos tab
+//   branches.ctx, history.ctx, changes.ctx, commit.ctx, diff.ctx, opened.ctx    a panel each, one fn
+//   dialog.ctx        the frame of a dialog                      dialogs.ctx    the dialogs
+//   settings.ctx      the settings dialog                        look.ctx       what the panels share
+//   toolbar.ctx, status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
+
+use std::{Fs, fs, heap, list}
+
+namespace zultree3 {
+    // What the host is to do after the frame. The path or the URL is in App.wish_text.
+    enum WishKind: u8 { none, pick_open, pick_new, reveal, terminal, web, copy }
+
+    struct Wish { kind: WishKind = WishKind::none }
+
+    struct App {
+        heap: *mut heap::Heap,
+        store: store::Store,
+        work: work::Work,
+        tabs: Tabs,
+        repos: ReposPanel,
+        notices: Notices,
+        dialog: Dialog,
+        details: Details,
+        keys: [COMMAND_COUNT]ui::Shortcut,
+        wish: Wish = Wish{ .. },
+        wish_text: git::Text,
+        dropped: git::Text,             // folders dropped on the window, a NUL after each
+        windows: bool,                  // the paths are Windows'
+        lang: l10n::Lang,
+        time: f64 = 0.0,                // seconds, the desk's, which a script moves
+        now: u64 = 0,                   // unix seconds
+        changes: u64 = 0,               // goes up when a window's frame changed what others show
+        quit: bool = false,
+    }
+
+    fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, windows: bool, lang: l10n::Lang } -> App {
+        let mut app = App{
+            heap, store, work, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, details = make_details{ heap },
+            keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, dropped = git::make_text{ heap }, windows, lang, ..
+        }
+        read_shortcuts{ store = app.store, into = app.keys[..] }
+        return app
+    }
+
+    fn note_change { mut app: App } { app.changes = app.changes + 1 }
+
+    // Gives Work the repos of the store, and the active one, at the start.
+    fn list_repos { mut app: App } -> ! {
+        for i in 0..store::count_repos{ store = app.store } { try list_repo{ &app, repo = store::get_repo{ store = app.store, at = i } } }
+        work::activate{ work = &app.work, repo = app.store.active }
+        try give_profiles{ &app }
+        apply_fetching{ &app }
+    }
+
+    fn list_repo { mut app: App, repo: store::Repo } -> ! {
+        try work::list_repo{ work = &app.work, repo = repo.id, path = repo.path, under = repo.under }
+        // Its worktrees and submodules, for the arrow that unfolds them.
+        work::show_inside{ work = &app.work, repo = repo.id, on = true }
+    }
+
+    fn give_profiles { mut app: App } -> ! {
+        let mut profiles = list::new(store::Profile){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &profiles }
+        try store::list_profiles(heap::Heap){ store = app.store, into = &profiles }
+        let mut pins = list::new(work::Pin){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &pins }
+        for i in 0..store::count_repos{ store = app.store } {
+            let r = store::get_repo{ store = app.store, at = i }
+            if r.profile != 0 { try list::push{ list = &pins, item = work::Pin{ repo = r.id, profile = r.profile } } }
+        }
+        try work::set_profiles{ work = &app.work, profiles = list::items{ list = profiles }, pins = list::items{ list = pins } }
+    }
+
+    fn apply_fetching { mut app: App } {
+        work::set_fetch_every{ work = &app.work, nanoseconds = @as(u64, app.store.settings.fetch_minutes) * 60000000000 }
+    }
+
+    // ---- a repo
+
+    // Of `repo`, or of the active one for 0. The texts last until Work's next step.
+    struct Facts {
+        repo: store::Repo,
+        place: work::Place,
+        branch: []u8 = "",                  // empty for a detached HEAD, and while nothing is known
+        known: bool = false,                // whether HEAD is known yet
+        detached: bool = false, commit: ?git::Oid = null,
+        unborn: bool = false,
+        upstream: bool = false, ahead: u32 = 0, behind: u32 = 0,
+        changed: bool = false,
+        remotes: usize = 1,                 // 1 while they aren't known, so that nothing is refused for that
+        running: ?work::Running = null, waiting: usize = 0,
+        watching: work::Watching = work::Watching::not_yet,
+        fetch: work::Fetch = work::Fetch::not_yet,
+    }
+
+    fn get_facts { app: App, repo: u64 } -> ?Facts from app {
+        let id = if repo == 0 { app.store.active } else { repo }
+        let found = store::find_repo{ store = app.store, repo = id } ifnull { return null }
+        let state = work::get_state{ work = app.work, repo = id } ifnull { return null }
+        let mut f = Facts{ repo = found, place = state.place, running = state.running, waiting = state.waiting, watching = state.watching, fetch = state.fetch, .. }
+        if let s = see_data(work::Summary){ seen = work::get_summary{ work = app.work, repo = id } } {
+            f.known = true
+            f.changed = s.changed
+            f.branch = work::get_head_name{ at = s.at }
+            match s.at.head {
+                branch{ commit } => { f.commit = commit }
+                unborn => { f.unborn = true }
+                detached{ commit } => {
+                    f.detached = true
+                    f.commit = commit
+                }
+            }
+            if s.at.upstream is there{ ahead, behind } {
+                f.upstream = true
+                f.ahead = ahead
+                f.behind = behind
+            }
+        }
+        if let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo = id } } { f.remotes = refs.remotes.len }
+        return f
+    }
+
+    // What is known, new or old; null for nothing yet.
+    fn see_data(T) { seen: work::Seen(T) } -> ?*T from seen {
+        return match seen { never => null, ready{ data } => data, failed{ older } => older }
+    }
+
+    fn act { mut app: App, repo: u64, action: work::Action } {
+        _ = work::act{ work = &app.work, repo, action } iferr err{ error } { note_trouble{ &app, error } }
+    }
+
+    // Makes the repo the active one.
+    fn pick_repo { mut app: App, repo: u64 } {
+        if repo == app.store.active or store::find_repo{ store = app.store, repo } == null { return }
+        store::set_active{ store = &app.store, repo } iferr { return }
+        work::activate{ work = &app.work, repo }
+        app.repos.cursor = make_repo_key{ repo }
+        app.repos.reveal = true
+        note_change{ &app }
+    }
+
+    // Wishes for what is done with the repo's folder, or with its remote's page.
+    fn wish_for { mut app: App, kind: WishKind, repo: u64 } {
+        list::clear{ list = &app.wish_text }
+        let found = store::find_repo{ store = app.store, repo } ifnull { return }
+        let mut made = true
+        if kind == WishKind::web {
+            made = write_page{ &app, repo } iferr { return }
+        } else {
+            _ = git::add_text{ text = &app.wish_text, bytes = found.path } iferr { return }
+            if app.windows { for &c in list::items{ list = app.wish_text } { if c == '/' { c = '\\' } } }
+        }
+        if made { app.wish = Wish{ kind } } else { note_no_page{ &app, repo } }
+    }
+
+    // The page of the branch's remote, or of the first: false where it has none, as a folder.
+    fn write_page { mut app: App, repo: u64 } -> !bool {
+        let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } }
+        if let r = refs {
+            for m in list::items{ list = r.remotes } {
+                if try git::write_web_url{ url = git::view{ text = r.text, span = m.fetch_url }, into = &app.wish_text } != null { return true }
+            }
+            return false
+        }
+        let id = see_data(work::Identity){ seen = work::get_identity{ work = app.work, repo } } ifnull { return false }
+        return try git::write_web_url{ url = list::items{ list = id.url }, into = &app.wish_text } != null
+    }
+
+    // ---- adding and taking away
+
+    // Opens the folder at `path`: the repository it is in, listed if it wasn't, and made active. A
+    // folder that is in none is asked about.
+    fn add_folder { mut fs: Fs, mut app: App, path: []u8 } {
+        note_change{ &app }
+        let folder = trim_folder{ path }
+        if (fs::get_kind{ &fs, path = folder } iferr fs::Kind::other) != fs::Kind::directory {
+            note_not_folder{ &app, path = folder }
+            return
+        }
+        let top = find_top{ &fs, heap = app.heap, folder } ifnull {
+            open_init{ &app, path = folder }
+            return
+        }
+        list_folder{ &app, path = top, under = 0 }
+    }
+
+    // Makes a repository in the folder at `path`, which the user picked for that; one that is there
+    // already is opened.
+    fn make_repo_in { mut fs: Fs, mut app: App, path: []u8 } {
+        note_change{ &app }
+        let folder = trim_folder{ path }
+        if has_entry{ &fs, heap = app.heap, folder, name = ".git" } { list_folder{ &app, path = folder, under = 0 } } else { act{ &app, repo = 0, action = work::Action::init{ path = folder, branch = "" } } }
+    }
+
+    // Lists the repository at `path`, or finds it in the list, and makes it active.
+    fn list_folder { mut app: App, path: []u8, under: u64 } {
+        let own = store::copy_text{ heap = app.heap, text = path } iferr { return }
+        defer store::free_text{ heap = app.heap, text = own }
+        let id = store::add_repo{ store = &app.store, name = get_folder_name{ path = own }, path = own, group = 0, under, windows = app.windows } iferr err{ error } {
+            match error {
+                store::listed{ repo } => { pick_repo{ &app, repo } }
+                else => { note_trouble{ &app, error } }
+            }
+            return
+        }
+        let repo = store::find_repo{ store = app.store, repo = id } ifnull { return }
+        list_repo{ &app, repo } iferr err{ error } { note_trouble{ &app, error } }
+        pick_repo{ &app, repo = id }
+    }
+
+    // Takes the repo off the list, with what is under it and what was opened of it. The one after it
+    // becomes active if it was.
+    fn forget_repo { mut app: App, repo: u64 } {
+        let mut next: u64 = 0
+        let active = app.store.active
+        if let at = store::find_repo_at{ store = app.store, repo } {
+            for i in 0..store::count_repos{ store = app.store } {
+                let r = store::get_repo{ store = app.store, at = i }
+                if r.under != 0 or r.id == repo { continue }
+                if i < at or next == 0 or (store::find_repo_at{ store = app.store, repo = next } ifnull 0) < at { next = r.id }
+            }
+        }
+        store::remove_repo{ store = &app.store, repo } iferr { return }
+        // Whatever the store no longer has, those under it too.
+        let mut i: usize = 0
+        while i < app.work.repos.len {
+            let id = list::items{ list = app.work.repos }[i].id
+            if store::find_repo{ store = app.store, repo = id } != null {
+                i = i + 1
+                continue
+            }
+            close_tabs_of{ tabs = &app.tabs, repo = id }
+            work::unlist_repo{ work = &app.work, repo = id }
+        }
+        if active != 0 and app.store.active == 0 { pick_repo{ &app, repo = next } }
+        note_change{ &app }
+    }
+
+    // The folder at or above `folder` that has a repository; null for none.
+    fn find_top { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> ?[]u8 from folder {
+        if is_bare{ &fs, heap, folder } { return folder }
+        let mut at = folder
+        while true {
+            if has_entry{ &fs, heap, folder = at, name = ".git" } { return at }
+            let cut = find_last_separator{ path = at } ifnull { return null }
+            // `C:` and the root itself have nothing above them.
+            if cut == 0 or at[cut - 1] == ':' { return null }
+            at = at[..cut]
+        }
+        return null
+    }
+
+    fn is_bare { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> bool {
+        for name in ["HEAD", "objects", "refs"] { if not has_entry{ &fs, heap, folder, name } { return false } }
+        return true
+    }
+
+    fn has_entry { mut fs: Fs, heap: *mut heap::Heap, folder: []u8, name: []u8 } -> bool {
+        let path = store::join_texts{ heap, texts = [folder, "/", name] } iferr { return false }
+        defer store::free_text{ heap, text = path }
+        return fs::get_kind{ &fs, path } is ok
+    }
+
+    fn find_last_separator { path: []u8 } -> ?usize {
+        for i in 0..path.len { if fs::is_separator{ c = path[path.len - 1 - i] } { return path.len - 1 - i } }
+        return null
+    }
+
+    // Without separators at its end, but for a root's.
+    fn trim_folder { path: []u8 } -> []u8 from path {
+        let mut n = path.len
+        while n > 1 and fs::is_separator{ c = path[n - 1] } and path[n - 2] != ':' { n = n - 1 }
+        return path[..n]
+    }
+
+    fn get_folder_name { path: []u8 } -> []u8 from path {
+        let folder = trim_folder{ path }
+        let at = find_last_separator{ path = folder } ifnull { return folder }
+        return if at + 1 < folder.len { folder[at + 1..] } else { folder }
+    }
+
+    // ---- a window
+
+    // `windows`: what the docks of all windows share. `active`: this one has the keyboard.
+    fn show_window { mut ui: ui::Ui, mut fs: Fs, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
+        let t = ui.theme
+        take_keys{ &ui, &app, reach = Reach::window, repo = 0 }
+        let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
+        let welcome = store::count_repos{ store = app.store } == 0
+        if root == 0 {
+            show_menu_bar{ &ui, &app }
+            if not welcome { show_toolbar{ &ui, &app } }
+        }
+        if root == 0 and welcome { show_welcome{ &ui, &app } } else { show_dock{ &ui, &fs, &app, root, windows, active } }
+        if root == 0 {
+            show_status_bar{ &ui, &app }
+            show_notices{ &ui, &app }
+        }
+        ui::end{ &ui, scope = screen }
+        if root == 0 { show_dialog{ &ui, &app } }
+        // A folder let go anywhere is opened.
+        if let drop = ui::take_file_drop{ &ui } {
+            for i in 0..drop.count {
+                _ = git::add_text{ text = &app.dropped, bytes = ui::get_drop_path{ drop, index = i } } iferr {}
+                _ = git::add_text{ text = &app.dropped, bytes = "\x00" } iferr {}
+            }
+            note_change{ &app }
+        }
+    }
+
+    fn show_dock { mut ui: ui::Ui, mut fs: Fs, mut app: App, root: u8, windows: *mut ui::DockWindows, active: bool } {
+        let lang = ui.lang
+        if root == 0 and ui::find_first_dock_group{ layout = app.tabs.layout, root = 0 } == ui::DOCK_NONE {
+            show_note{ &ui, icon = ui::lucide::panels_top_left, title = tr::dock_empty{ lang }, hint = tr::dock_empty_hint{ lang } }
+            return
+        }
+        let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.tabs.layout, root, opts = ui::DockOpts{ windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, least = ui::DockLeast{ w = 160.0, h = 100.0, share = 0.35 }, .. } }
+        if app.tabs.want != 0 {
+            if ui::focus_dock_tab{ &ui, &dock, tab = app.tabs.want } { app.tabs.want = 0 }
+        }
+        while ui::next_dock{ &ui, &dock } {
+            match dock.step {
+                tab{ id } => {
+                    if is_panel{ tab = id } {
+                        ui::set_dock_tab{ &ui, &dock, label = get_panel_name{ lang, tab = id }, dot = null, closable = true }
+                        ui::keep_dock_tab_hidden{ &dock }
+                    } else {
+                        let label = name_opened{ &ui, app, tab = id }
+                        ui::set_dock_tab{ &ui, &dock, label, dot = null, closable = true }
+                    }
+                }
+                panel{ id } => {
+                    if id == TAB_REPOS {
+                        show_repos{ &ui, &fs, &app }
+                    } else if id == TAB_BRANCHES {
+                        show_branches{ &ui, &app }
+                    } else if id == TAB_HISTORY {
+                        show_history{ &ui, &app }
+                    } else if id == TAB_CHANGES {
+                        show_changes{ &ui, &app }
+                    } else if id == TAB_COMMIT {
+                        show_commit{ &ui, &app }
+                    } else if id == TAB_DIFF {
+                        show_diff{ &ui, &app }
+                    } else {
+                        show_opened{ &ui, &app, tab = id }
+                    }
+                }
+                empty | none => {}
+            }
+        }
+        ui::end{ &ui, scope = dock.scope }
+        if dock.changed {
+            drop_closed{ tabs = &app.tabs }
+            note_change{ &app }
+        }
+        note_focused{ tabs = &app.tabs, group = if dock.pressed != ui::DOCK_NONE { dock.pressed } else if active { dock.keyed } else { ui::DOCK_NONE } }
+    }
+}

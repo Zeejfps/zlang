@@ -1,0 +1,659 @@
+// The Repos tab: a filter and Add over the list of groups and repos (repo_rows.ctx).
+//
+// A click on a repo makes it the active one, on a group's heading folds it. Keys, while the list has
+// them: up and down move the cursor, Enter opens what it is on, left and right fold and unfold,
+// F2 renames in place, Delete asks to remove, the Menu key opens the row's menu. A repo or a group
+// is dragged to its place; Escape puts it back.
+
+use std::{Fs, heap, list, slice}
+
+namespace zultree3 {
+    const REPO_DRAG: []u8 = "repo"
+    const GROUP_DRAG: []u8 = "repo group"
+    const NAME_MOST: usize = 256
+    const REPO_MENU: []u8 = "repo menu"
+
+    // A name being changed in its row; `key` 0 for none. `fresh`: its field is to take the keys.
+    struct Rename { key: u64 = 0, text: [NAME_MOST]u8 = [0; NAME_MOST], len: usize = 0, fresh: bool = false, held: bool = false }
+
+    struct ReposPanel {
+        filter: [NAME_MOST]u8 = [0; NAME_MOST], filter_len: usize = 0,
+        rows: list::List(Row, heap::Heap),
+        insides: list::List(Inside, heap::Heap),
+        paths: work::Keep,                  // of the insides whose paths are made here
+        icons: list::List(RepoIcon, heap::Heap),
+        cursor: u64 = 0,                    // the row the keys are on, by its key
+        reveal: bool = false,               // the cursor is to be brought into view
+        rename: Rename = Rename{ .. },
+        menu: u64 = 0,                      // the row its menu is open on
+    }
+
+    fn make_repos_panel { heap: *mut heap::Heap } -> ReposPanel {
+        return ReposPanel{ rows = list::new(Row){ realloc = heap::alloc, heap }, insides = list::new(Inside){ realloc = heap::alloc, heap }, paths = work::make_keep{ heap }, icons = list::new(RepoIcon){ realloc = heap::alloc, heap }, .. }
+    }
+
+    // What git tells of inside each repo. A worktree has the worktrees of its main one, which are
+    // shown there.
+    fn collect_insides { mut app: App } -> ! {
+        list::clear{ list = &app.repos.insides }
+        work::free_keep{ keep = &app.repos.paths }
+        app.repos.paths = work::make_keep{ heap = app.heap }
+        for i in 0..store::count_repos{ store = app.store } {
+            let r = store::get_repo{ store = app.store, at = i }
+            if let subs = see_data(git::Submodules){ seen = work::get_submodules{ work = app.work, repo = r.id } } {
+                for s in list::items{ list = subs.all } {
+                    // Its path is from the repo's folder.
+                    let path = try join_path{ keep = &app.repos.paths, folder = r.path, name = git::view{ text = subs.text, span = s.path } }
+                    try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = true, path, branch = "", usable = not (s.state is not_initialised) } }
+                }
+            }
+            if r.under != 0 { continue }
+            let trees = see_data(git::Worktrees){ seen = work::get_worktrees{ work = app.work, repo = r.id } } ifnull { continue }
+            for w in list::items{ list = trees.all } {
+                let path = git::view{ text = trees.text, span = w.path }
+                if w.main or git::is_same_path{ a = path, b = r.path, windows = app.windows } { continue }
+                let branch = if w.checkout is branch{ name } { git::view{ text = trees.text, span = name } } else { "" }
+                try list::push{ list = &app.repos.insides, item = Inside{ under = r.id, submodule = false, path, branch, usable = w.prunable == null } }
+            }
+        }
+    }
+
+    fn join_path { keep: *mut work::Keep, folder: []u8, name: []u8 } -> ![]u8 {
+        let out = try work::keep_room(u8){ keep, count = folder.len + 1 + name.len }
+        slice::copy(u8){ dst = out[..folder.len], src = folder }
+        out[folder.len] = '/'
+        slice::copy(u8){ dst = out[folder.len + 1..], src = name }
+        return out
+    }
+
+    // ---- the panel
+
+    fn show_repos { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        drop_icons{ &ui, &app }
+        let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+        {
+            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 6.0, right = 4.0, top = 4.0, bottom = 4.0 }, gap = 4.0, align_y = ui::Align::center, .. } }
+            add_filter{ &ui, name = "filter repos", hint = tr::repos_filter{ lang }, text = app.repos.filter[..], len = &app.repos.filter_len }
+            let add = ui::make_id{ ui, name = "add repo" }
+            let pressed = add_flat_button{ &ui, name = "add repo", icon = ui::lucide::plus, tip = tr::repos_add_tip{ lang }, enabled = true }
+            let menu = ui::begin_button_menu{ &ui, id = "add menu", anchor = add, open = pressed, opts = ui::Opts{ .. } }
+            if menu.open { for command in [Command::add_repo, Command::new_repo, Command::new_group] { add_command_item{ &ui, &app, command, repo = 0 } } }
+            ui::end{ &ui, scope = menu }
+            ui::end{ &ui, scope = row }
+        }
+        collect_insides{ &app } iferr {}
+        make_rows{ store = app.store, insides = list::items{ list = app.repos.insides }, filter = app.repos.filter[..app.repos.filter_len], windows = app.windows, into = &app.repos.rows } iferr {}
+        if app.repos.rows.len == 0 {
+            show_note{ &ui, icon = ui::lucide::search, title = tr::repos_no_match{ lang }, hint = "" }
+        } else {
+            show_rows{ &ui, &fs, &app }
+        }
+        ui::end{ &ui, scope = panel }
+    }
+
+    // A field with a glass before it, and a cross after it while there is something in it. Escape
+    // empties it.
+    fn add_filter { mut ui: ui::Ui, name: []u8, hint: []u8, text: []mut u8, mut len: usize } {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        if len > 0 and ui::is_focused{ ui, id } and ui::take_key{ &ui, key = ui::Key::escape, mods = 0 } { len = 0 }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, align_y = ui::Align::center, .. } }
+        let mut buf = ui::TextBuf{ bytes = text, len }
+        _ = ui::add_text_field{ &ui, label = name, text = &buf, rules = ui::TextRules{ hint, .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 24.0, right = 22.0, .. }, .. }, .. } }
+        len = buf.len
+        let glass = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ x = 7.0, anchor_y = 0.5, y = -t.font_size * 0.5, .. }, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::search, size = t.font_size, color = t.text_muted }
+        ui::end{ &ui, scope = glass }
+        if len > 0 {
+            let cross = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ anchor_x = 1.0, x = -(t.control_height - 2.0), y = 2.0, .. }, .. } }
+            if add_flat_button{ &ui, name = "clear filter", icon = ui::lucide::x, tip = "", enabled = true } { len = 0 }
+            ui::end{ &ui, scope = cross }
+        }
+        ui::end{ &ui, scope = row }
+    }
+
+    // What the pointer and the keys asked of a row, done after all the rows are drawn, as it changes
+    // them.
+    struct RowAsk { opened: ?Row = null, folded: ?Row = null, menu: ui::Id = ui::NO_ID }
+
+    fn show_rows { mut ui: ui::Ui, mut fs: Fs, mut app: App } {
+        let rows = list::items{ list = app.repos.rows }
+        let mut list = begin_lines{ &ui, name = "repos", count = rows.len }
+        // The cursor is a row's key: the rows may have changed since.
+        let active = make_repo_key{ repo = app.store.active }
+        if not list.focused and app.repos.menu == 0 and find_row{ rows, key = active } != null { app.repos.cursor = active }
+        if list.picked >= 0 { app.repos.cursor = get_row_key{ row = rows[list.picked] } }
+        let mut ask = RowAsk{ .. }
+        if app.repos.reveal {
+            app.repos.reveal = false
+            if let at = find_row{ rows, key = app.repos.cursor } { reveal_row{ &ui, list, at } }
+        }
+        if list.focused { take_row_keys{ &ui, &app, list, &ask } }
+        let landing = follow_row_drag{ &ui, &app, list }
+        for i in list.first..list.last { show_row{ &ui, &fs, &app, list, index = i, landing, &ask } }
+        ui::end{ &ui, scope = list.scope }
+        if let row = ask.folded { toggle_fold{ &app, row } }
+        if let row = ask.opened { open_row{ &app, row } }
+        show_row_menu{ &ui, &app, target = ask.menu }
+    }
+
+    fn reveal_row { mut ui: ui::Ui, list: ui::List, at: usize } {
+        let view = ui::get_scroll{ ui, id = list.id } ifnull { return }
+        let top = @as(i32, at) * list.row
+        if top < view.y {
+            ui::set_scroll{ &ui, id = list.id, x = 0, y = top }
+        } else if top + list.row > view.y + view.view_h {
+            ui::set_scroll{ &ui, id = list.id, x = 0, y = top + list.row - view.view_h }
+        }
+    }
+
+    // The keys the list itself doesn't take, for the row the cursor is on.
+    fn take_row_keys { mut ui: ui::Ui, mut app: App, list: ui::List, mut ask: RowAsk } {
+        if app.repos.rename.key != 0 { return }
+        let rows = list::items{ list = app.repos.rows }
+        let at = find_row{ rows, key = app.repos.cursor } ifnull { return }
+        let row = rows[at]
+        let fold = get_fold{ row }
+        if ui::take_key{ &ui, key = ui::Key::right, mods = 0 } {
+            if fold == Fold::folded { ask.folded = row } else if fold == Fold::open and at + 1 < rows.len { move_cursor{ &app, to = at + 1 } }
+        }
+        if ui::take_key{ &ui, key = ui::Key::left, mods = 0 } {
+            if fold == Fold::open {
+                ask.folded = row
+            } else {
+                // To what it is in.
+                let depth = get_place{ row }.depth
+                let mut up = at
+                while up > 0 {
+                    up = up - 1
+                    let above = rows[up]
+                    if above is group | loose or (depth > 0 and get_place{ row = above }.depth < depth) { break }
+                }
+                if not (row is group | loose) and not (up == 0 and depth == 0 and rows[0] is repo) { move_cursor{ &app, to = up } }
+            }
+        }
+        if ui::take_key{ &ui, key = ui::Key::space, mods = 0 } { ask.opened = row }
+        // A group's own rename and removal; a repo's are commands.
+        if row is group{ id, name } {
+            if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::rename }] } != null { start_rename_as{ &app, key = make_group_key{ group = id }, name } }
+            if ui::take_first_shortcut{ &ui, shortcuts = [get_keys{ app, command = Command::remove }] } != null { remove_group{ &app, group = id } }
+            return
+        }
+        if row is repo{ id } { take_keys{ &ui, &app, reach = Reach::repos, repo = id } }
+        _ = list
+    }
+
+    fn move_cursor { mut app: App, to: usize } {
+        app.repos.cursor = get_row_key{ row = list::items{ list = app.repos.rows }[to] }
+        app.repos.reveal = true
+    }
+
+    fn get_fold { row: Row } -> Fold {
+        return match row { group{ folded } => if folded { Fold::folded } else { Fold::open }, repo{ fold } => fold, else => Fold::none }
+    }
+
+    fn toggle_fold { mut app: App, row: Row } {
+        match row {
+            group{ id, folded } => { store::fold_group{ store = &app.store, group = id, folded = not folded } iferr {} }
+            repo{ id, fold } => { if fold != Fold::none { store::set_note{ store = &app.store, repo = id, key = UNFOLDED, value = if fold == Fold::folded { "1" } else { "" } } iferr {} } }
+            else => {}
+        }
+        note_change{ &app }
+    }
+
+    fn open_row { mut app: App, row: Row } {
+        match row {
+            group => { toggle_fold{ &app, row } }
+            repo{ id } => { pick_repo{ &app, repo = id } }
+            inside{ inside } => { if inside.usable { list_folder{ &app, path = inside.path, under = inside.under } } }
+            loose => {}
+        }
+        note_change{ &app }
+    }
+
+    // ---- a row
+
+    fn show_row { mut ui: ui::Ui, mut fs: Fs, mut app: App, list: ui::List, index: u32, landing: ?Landing, mut ask: RowAsk } {
+        let t = ui.theme
+        let row = list::items{ list = app.repos.rows }[index]
+        let key = get_row_key{ row }
+        let el = ui::begin_list_row{ &ui, list, index, selected = key == app.repos.cursor }
+        // A key that moved the cursor here isn't a click.
+        let clicked = el.clicked and list.picked != index
+        let renaming = app.repos.rename.key == key
+        // Which of the row's parts are its own: the arrow that folds it.
+        let mut on_arrow = false
+        match row {
+            group{ id, name, folded, count } => {
+                on_arrow = true
+                _ = add_arrow{ &ui, fold = if folded { Fold::folded } else { Fold::open }, name = "fold", slot = 14.0 }
+                if renaming { show_rename{ &ui, &app, list } } else {
+                    ui::add_text{ &ui, text = name, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = get_small{ theme = t }, color = if el.selected { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+                    ui::add_spacer{ &ui }
+                    if count > 0 {
+                        ui::write_fmt{ &ui, text = @fmt("{}", count) }
+                        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+                    }
+                }
+                _ = id
+            }
+            loose => { ui::add_text{ &ui, text = tr::repos_loose{ lang = ui.lang }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = get_small{ theme = t }, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ padding = ui::Insets{ left = 22.0, .. }, .. } } }
+            repo{ id, fold, place } => {
+                add_guides{ &ui, place }
+                // Under another, only one that unfolds has room for the arrow, as the lines lead to it.
+                if place.depth == 0 or fold != Fold::none { on_arrow = add_arrow{ &ui, fold, name = "fold", slot = 14.0 } }
+                show_repo_row{ &ui, &fs, &app, list, repo = id, place, renaming, selected = el.selected }
+            }
+            inside{ inside, place } => {
+                add_guides{ &ui, place }
+                show_inside_row{ &ui, inside }
+            }
+        }
+        if row is repo{ id } { if id == app.store.active { mark_active{ &ui, height = list.row } } }
+        if let l = landing { if l.at == index { mark_landing{ &ui, id = el.id, l, height = list.row, indent = if row is group | loose or l.into { 0.0 } else { 8.0 } } } }
+        // Its tooltip, but while a menu or a drag is on.
+        if not renaming and not ui::is_dragging{ &ui } { add_row_tip{ &ui, app, row, anchor = el.id } }
+        ui::end{ &ui, scope = el.scope }
+        if renaming { return }
+
+        if el.context {
+            app.repos.cursor = key
+            app.repos.menu = key
+            ask.menu = el.id
+        }
+        // The Menu key is asked of the row, below which its menu then is.
+        if list.focused and key == app.repos.cursor and ui::take_key{ &ui, key = ui::Key::menu, mods = 0 } {
+            app.repos.menu = key
+            ui::open_popup_on{ &ui, id = REPO_MENU, anchor = el.id, side = ui::PopupSide::below }
+        }
+        start_row_drag{ &ui, app, row, id = el.id }
+        if ui::has_dragged{ &ui, id = el.id } { return }
+        if clicked {
+            app.repos.cursor = key
+            if on_arrow { ask.folded = row } else { ask.opened = row }
+        } else if list.activated and list.cursor == index {
+            ask.opened = row
+        }
+    }
+
+    // The arrow of a row that unfolds, or its room. Whether the pointer is on it.
+    fn add_arrow { mut ui: ui::Ui, fold: Fold, name: []u8, slot: f32 } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let over = if let r = ui::get_rect{ ui, id } { is_in{ rect = r, at = ui::get_pointer{ ui } } } else { false }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = slot }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        if fold != Fold::none { ui::add_icon{ &ui, icon = if fold == Fold::open { ui::lucide::chevron_down } else { ui::lucide::chevron_right }, size = t.font_size, color = if over { t.text } else { t.text_muted } } }
+        ui::end{ &ui, scope = el }
+        return over and fold != Fold::none
+    }
+
+    fn is_in { rect: ui::Rect, at: ui::Point } -> bool {
+        return at.x >= rect.x and at.y >= rect.y and at.x < rect.x + rect.w and at.y < rect.y + rect.h
+    }
+
+    fn add_guides { mut ui: ui::Ui, place: Place } {
+        if place.depth == 0 { return }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, padding = ui::Insets{ left = 22.0, .. }, .. } }
+        ui::add_tree_guides{ &ui, depth = place.depth, continues = place.continues, last = place.last, guides = ui::TreeGuides{ step = 16.0, at = 6.0, tick = true, .. } }
+        ui::end{ &ui, scope = row }
+    }
+
+    const TILE_SIZE: f32 = 16.0
+
+    fn show_repo_row { mut ui: ui::Ui, mut fs: Fs, mut app: App, list: ui::List, repo: u64, place: Place, renaming: bool, selected: bool } {
+        let t = ui.theme
+        let facts = get_facts{ app, repo } ifnull { return }
+        let gone = facts.place is missing | not_repository
+        if place.depth == 0 {
+            add_repo_icon{ &ui, &fs, &app, facts, size = TILE_SIZE }
+        } else {
+            ui::add_icon{ &ui, icon = get_inside_icon{ app, repo = facts.repo }, size = t.font_size, color = t.text_muted }
+        }
+        if renaming {
+            show_rename{ &ui, &app, list }
+            return
+        }
+        // The texts are Work's and the store's, which the icon above doesn't change.
+        let f = get_facts{ app, repo } ifnull { return }
+        let active = repo == app.store.active
+        let font = if active { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }
+        // In a narrow list the name comes first: then its hotkey, and then its branch, where there is
+        // room for a few letters of it.
+        let slot = find_hotkey{ store = app.store, repo }
+        let need = @as(f32, ui::measure_text{ &ui, font, size = ui::to_font_size{ ui, size = t.font_size }, text = f.repo.name }) / ui::get_scale{ ui }
+        let counts = @as(f32, @as(i32, f.ahead > 0) + @as(i32, f.behind > 0)) * 32.0
+        let width = if let r = ui::get_rect{ ui, id = list.id } { @as(f32, r.w) / ui::get_scale{ ui } } else { REPOS_WIDTH }
+        let left = width - need - counts - 94.0 - @as(f32, place.depth) * 16.0
+        ui::add_text{ &ui, text = f.repo.name, style = ui::TextStyle{ font, color = if gone { t.text_disabled } else { t.text }, overflow = if left >= 0.0 { ui::Overflow::clip } else { ui::Overflow::ellipsis }, .. }, box = ui::Box{ .. } }
+        // For scripts, which know a row by its place.
+        ui::describe_text{ &ui, id = ui::make_id{ ui, name = "name" }, role = ui::Role::label, label = "name", value = 0.0, flags = if active { ui::NODE_SELECTED } else { 0 }, text = f.repo.name }
+        let keyed = slot != null and left >= 26.0
+        if keyed {
+            ui::write_fmt{ &ui, text = @fmt("{}", (slot ifnull 0) + 1) }
+            let key = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ padding = ui::Insets{ left = 4.0, right = 4.0, .. }, fill = t.control, radius = ui::round{ radius = 3.0 }, .. } }
+            ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = t.font_size - 3.0, color = t.text_muted, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = key }
+        }
+        if left - (if keyed { 26.0 } else { 0.0 }) >= 34.0 { ui::add_text{ &ui, text = get_head_words{ &ui, facts = f }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
+        ui::add_spacer{ &ui }
+        let ink = if selected { t.text } else { t.text_muted }
+        if f.behind > 0 { add_count{ &ui, icon = ui::lucide::arrow_down, count = f.behind, color = ink } }
+        if f.ahead > 0 { add_count{ &ui, icon = ui::lucide::arrow_up, count = f.ahead, color = ink } }
+        add_mark{ &ui, facts = f }
+    }
+
+    // The mark at a row's end, in a room of one width: a spinner, a dot for changes, or what is wrong.
+    fn add_mark { mut ui: ui::Ui, facts: Facts } {
+        let t = ui.theme
+        let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 14.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        let busy = facts.running != null or facts.waiting > 0
+        if facts.place is missing | not_repository {
+            ui::add_icon{ &ui, icon = ui::lucide::folder_x, size = t.font_size, color = t.warning }
+        } else if facts.place is failed {
+            ui::add_icon{ &ui, icon = ui::lucide::circle_alert, size = t.font_size, color = t.danger }
+        } else if busy {
+            add_spinner{ &ui, size = 12.0, color = t.text_muted }
+        } else if facts.changed {
+            add_dot{ &ui, size = 7.0, color = get_dot_color{ theme = t } }
+        }
+        ui::end{ &ui, scope = slot }
+    }
+
+    // The branch, or where a detached HEAD is; nothing while it isn't known.
+    fn get_head_words { mut ui: ui::Ui, facts: Facts } -> []u8 from ui and facts {
+        if not facts.detached { return facts.branch }
+        let commit = facts.commit ifnull { return "" }
+        let mut hex: [git::HEX_MOST]u8
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = tr::head_at{ lang, commit = git::format_oid{ oid = commit, into = hex[..] }[..7], _ } }
+        return ui::take_text{ &ui }
+    }
+
+    fn get_inside_icon { app: App, repo: store::Repo } -> ui::Icon {
+        let found = find_inside{ insides = list::items{ list = app.repos.insides }, windows = app.windows, repo } ifnull { return ui::lucide::folder }
+        return if found.submodule { ui::lucide::package } else { ui::lucide::folder_tree }
+    }
+
+    fn show_inside_row { mut ui: ui::Ui, inside: Inside } {
+        let t = ui.theme
+        ui::add_icon{ &ui, icon = if inside.submodule { ui::lucide::package } else { ui::lucide::folder_tree }, size = t.font_size, color = if inside.usable { t.text_muted } else { t.text_disabled } }
+        ui::add_text{ &ui, text = get_folder_name{ path = inside.path }, style = ui::TextStyle{ color = if inside.usable { t.text } else { t.text_disabled }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = inside.branch, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+    }
+
+    fn mark_active { mut ui: ui::Ui, height: i32 } {
+        ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = ui::to_pixels{ ui, length = 3.0 }, h = height }, style = ui::RectStyle{ fill = ui.theme.accent, .. } }
+    }
+
+    fn add_row_tip { mut ui: ui::Ui, app: App, row: Row, anchor: ui::Id } {
+        let lang = ui.lang
+        match row {
+            repo{ id } => {
+                let facts = get_facts{ app, repo = id } ifnull { return }
+                match facts.place {
+                    missing => { ui::write_fmt{ &ui, text = @fmt("{}\n{}", facts.repo.path, tr::note_missing{ lang }) } }
+                    not_repository => { ui::write_fmt{ &ui, text = @fmt("{}\n{}", facts.repo.path, tr::note_not_repository{ lang }) } }
+                    failed{ why } => { ui::write_fmt{ &ui, text = @fmt("{}\n{}", facts.repo.path, git::trim{ text = list::items{ list = why.words } }) } }
+                    there | unknown => { ui::write_fmt{ &ui, text = @fmt("{}", facts.repo.path) } }
+                }
+            }
+            inside{ inside } => { ui::write_fmt{ &ui, text = @fmt("{}{}", inside.path, if inside.usable { "" } else if inside.submodule { tr::inside_not_set_up{ lang } } else { tr::inside_gone{ lang } }) } }
+            else => { return }
+        }
+        ui::add_tooltip{ &ui, anchor, text = ui::take_text{ &ui } }
+    }
+
+    fn find_hotkey { store: store::Store, repo: u64 } -> ?usize {
+        for r at i in store.hotkeys { if r == repo { return i } }
+        return null
+    }
+
+    // ---- dragging
+
+    // Takes a repo of a group, or a group, off its place. With a filter some rows aren't there, so
+    // no place among them could be meant.
+    fn start_row_drag { mut ui: ui::Ui, app: App, row: Row, id: ui::Id } {
+        if app.repos.filter_len > 0 { return }
+        let t = ui.theme
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        match row {
+            repo{ id = repo, place } => {
+                if place.depth > 0 { return }
+                let ghost = ui::begin_drag{ &ui, it, payload = ui::Payload{ kind = REPO_DRAG, value = @as(i64, repo) } }
+                if ghost.open {
+                    ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = t.font_size, color = t.text_muted }
+                    if let r = store::find_repo{ store = app.store, repo } { ui::add_text{ &ui, text = r.name, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ .. } } }
+                }
+                ui::end{ &ui, scope = ghost }
+            }
+            group{ id = group, name } => {
+                let ghost = ui::begin_drag{ &ui, it, payload = ui::Payload{ kind = GROUP_DRAG, value = @as(i64, group) } }
+                if ghost.open {
+                    ui::add_icon{ &ui, icon = ui::lucide::folders, size = t.font_size, color = t.text_muted }
+                    ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ .. } }
+                }
+                ui::end{ &ui, scope = ghost }
+            }
+            else => {}
+        }
+    }
+
+    // Where the drag that is on would land, for its mark; and lands it when it is let go.
+    fn follow_row_drag { mut ui: ui::Ui, mut app: App, list: ui::List } -> ?Landing {
+        let repo = ui::accept_drop{ &ui, target = list.id, kind = REPO_DRAG }
+        let group = ui::accept_drop{ &ui, target = list.id, kind = GROUP_DRAG }
+        let drop = if repo.over { repo } else if group.over { group } else { return null }
+        let rect = ui::get_rect{ ui, id = list.id } ifnull { return null }
+        let view = ui::get_scroll{ ui, id = list.id } ifnull { return null }
+        let y = ui::get_pointer{ ui }.y - rect.y
+        // Near an end the list goes on under the pointer.
+        let near = list.row
+        let pace = @max(list.row / 4, 1)
+        if y < near and view.y > 0 {
+            ui::set_scroll{ &ui, id = list.id, x = 0, y = @max(view.y - pace, 0) }
+            ui::set_animating{ &ui }
+        } else if y > rect.h - near and view.y < view.max_y {
+            ui::set_scroll{ &ui, id = list.id, x = 0, y = @min(view.y + pace, view.max_y) }
+            ui::set_animating{ &ui }
+        }
+        let down = @max(y + view.y, 0)
+        let rows = list::items{ list = app.repos.rows }
+        let index = @as(usize, down / list.row)
+        let id = @as(u64, drop.value)
+        let landing = find_landing{ store = app.store, rows, dragged = if repo.over { Dragged::repo{ id } } else { Dragged::group{ id } }, at = if index < rows.len { index } else { null }, lower = down % list.row >= list.row / 2 }
+        if not drop.dropped { return landing }
+        if let l = landing {
+            do_move{ store = &app.store, move = l.move } iferr {}
+            note_change{ &app }
+        }
+        return null
+    }
+
+    // A line at the row's edge with a ring at its start, or a frame round a heading that is gone into.
+    fn mark_landing { mut ui: ui::Ui, id: ui::Id, l: Landing, height: i32, indent: f32 } {
+        let t = ui.theme
+        let rect = ui::get_rect{ ui, id } ifnull { return }
+        let two = ui::to_pixels{ ui, length = 2.0 }
+        if l.into {
+            ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = rect.w, h = height }, style = ui::RectStyle{ border = ui::stroke{ width = two }, border_color = ui::color_sides{ color = t.focus_ring }, radius = ui::round{ radius = ui::to_pixels_f32{ ui, length = t.radius } }, .. } }
+            return
+        }
+        let y = if l.below { height - two } else { 0 }
+        let x = ui::to_pixels{ ui, length = indent }
+        ui::paint_rect{ &ui, rect = ui::Rect{ x, y, w = rect.w - x, h = two }, style = ui::RectStyle{ fill = t.focus_ring, .. } }
+        ui::paint_rect{ &ui, rect = ui::Rect{ x, y = if l.below { height - 3 * two } else { 0 }, w = 3 * two, h = 3 * two }, style = ui::RectStyle{ fill = t.focus_ring, radius = ui::round{ radius = @as(f32, 3 * two) * 0.5 }, .. } }
+    }
+
+    // ---- renaming in place
+
+    fn start_rename { mut app: App, key: u64 } {
+        let repo = store::find_repo{ store = app.store, repo = key / 4 } ifnull { return }
+        start_rename_as{ &app, key, name = repo.name }
+    }
+
+    fn start_rename_as { mut app: App, key: u64, name: []u8 } {
+        let mut r = Rename{ key, fresh = true, .. }
+        r.len = @min(name.len, NAME_MOST)
+        slice::copy(u8){ dst = r.text[..r.len], src = name[..r.len] }
+        app.repos.rename = r
+        app.repos.cursor = key
+        app.repos.reveal = true
+        // It is renamed in its row, which must be there.
+        app.repos.filter_len = 0
+        if key % 4 == 0 { unfold_to{ &app, repo = key / 4 } }
+        show_panel{ tabs = &app.tabs, tab = TAB_REPOS }
+        app.tabs.want = 0
+        note_change{ &app }
+    }
+
+    // Unfolds all that the repo's row is in.
+    fn unfold_to { mut app: App, repo: u64 } {
+        let mut at = store::find_repo{ store = app.store, repo } ifnull { return }
+        for _ in 0..DEEPEST {
+            if at.under == 0 { break }
+            store::set_note{ store = &app.store, repo = at.under, key = UNFOLDED, value = "1" } iferr {}
+            at = store::find_repo{ store = app.store, repo = at.under } ifnull { return }
+        }
+        if at.group != 0 { store::fold_group{ store = &app.store, group = at.group, folded = false } iferr {} }
+    }
+
+    // The field in place of the name. Enter and a click elsewhere keep what it says, Escape doesn't.
+    fn show_rename { mut ui: ui::Ui, mut app: App, list: ui::List } {
+        let id = ui::make_id{ ui, name = "rename" }
+        if app.repos.rename.fresh {
+            app.repos.rename.fresh = false
+            ui::set_focus{ &ui, id }
+        }
+        let focused = ui::is_focused{ ui, id }
+        let given_up = focused and ui::take_key{ &ui, key = ui::Key::escape, mods = 0 }
+        let mut buf = ui::TextBuf{ bytes = app.repos.rename.text[..], len = app.repos.rename.len }
+        let done = ui::add_text_field{ &ui, label = "rename", text = &buf, rules = ui::TextRules{ .. }, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::fix{ size = ui.theme.row_height - 2.0 }, padding = ui::Insets{ left = 4.0, right = 4.0, .. }, .. }, .. } }
+        app.repos.rename.len = buf.len
+        let left = app.repos.rename.held and not focused
+        app.repos.rename.held = focused
+        if not given_up and not done and not left { return }
+        if not given_up { keep_name{ &app } }
+        app.repos.rename = Rename{ .. }
+        if not left { ui::set_focus{ &ui, id = list.id } }
+        note_change{ &app }
+    }
+
+    // An empty name changes nothing.
+    fn keep_name { mut app: App } {
+        let r = app.repos.rename
+        let name = git::trim{ text = r.text[..r.len] }
+        if name.len == 0 { return }
+        let own = store::copy_text{ heap = app.heap, text = name } iferr { return }
+        defer store::free_text{ heap = app.heap, text = own }
+        if r.key % 4 == 1 { store::rename_group{ store = &app.store, group = r.key / 4, name = own } iferr {} } else { store::rename_repo{ store = &app.store, repo = r.key / 4, name = own } iferr {} }
+    }
+
+    // ---- groups
+
+    // A new group, its name to be typed at once.
+    fn start_group { mut app: App } {
+        let name = tr::group_new{ lang = app.lang }
+        let group = store::add_group{ store = &app.store, name } iferr { return }
+        start_rename_as{ &app, key = make_group_key{ group }, name }
+    }
+
+    // Its repos stay, in none; so nothing is asked.
+    fn remove_group { mut app: App, group: u64 } {
+        store::remove_group{ store = &app.store, group } iferr {}
+        note_change{ &app }
+    }
+
+    // ---- the menu of a row
+
+    fn show_row_menu { mut ui: ui::Ui, mut app: App, target: ui::Id } {
+        let lang = ui.lang
+        let menu = ui::begin_context_menu{ &ui, id = REPO_MENU, target, opts = ui::Opts{ .. } }
+        if menu.open {
+            let rows = list::items{ list = app.repos.rows }
+            let row = if let at = find_row{ rows, key = app.repos.menu } { rows[at] } else { Row::loose }
+            match row {
+                repo{ id, place } => { add_repo_items{ &ui, &app, repo = id, own = place.depth == 0 } }
+                inside{ inside } => { if ui::add_menu_item{ &ui, label = tr::repo_open{ lang }, opts = ui::Opts{ enabled = inside.usable, .. } } { open_row{ &app, row } } }
+                group{ id, name, folded } => {
+                    if ui::add_menu_item{ &ui, label = if folded { tr::group_unfold{ lang } } else { tr::group_fold{ lang } }, opts = ui::Opts{ .. } } { toggle_fold{ &app, row } }
+                    if ui::add_menu_item{ &ui, label = tr::command_rename{ lang }, opts = ui::Opts{ icon = ui::lucide::pencil, shortcut = get_keys{ app, command = Command::rename }, .. } } { start_rename_as{ &app, key = make_group_key{ group = id }, name } }
+                    ui::add_menu_separator{ &ui }
+                    if ui::add_menu_item{ &ui, label = tr::group_remove{ lang }, opts = ui::Opts{ icon = ui::lucide::folder_minus, shortcut = get_keys{ app, command = Command::remove }, .. } } { remove_group{ &app, group = id } }
+                }
+                loose => { add_command_item{ &ui, &app, command = Command::new_group, repo = 0 } }
+            }
+        } else if target == ui::NO_ID and not ui::is_popup_open{ ui, id = REPO_MENU } {
+            app.repos.menu = 0
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    fn add_repo_items { mut ui: ui::Ui, mut app: App, repo: u64, own: bool } {
+        let lang = ui.lang
+        if ui::add_menu_item{ &ui, label = tr::repo_open{ lang }, opts = ui::Opts{ icon = ui::lucide::folder_git_2, enabled = repo != app.store.active, .. } } { pick_repo{ &app, repo } }
+        ui::add_menu_separator{ &ui }
+        for command in [Command::reveal, Command::terminal, Command::web, Command::copy_path] { add_command_item{ &ui, &app, command, repo } }
+        ui::add_menu_separator{ &ui }
+        add_command_item{ &ui, &app, command = Command::rename, repo }
+        if own { add_group_menu{ &ui, &app, repo } }
+        add_hotkey_menu{ &ui, &app, repo }
+        ui::add_menu_separator{ &ui }
+        for command in [Command::fetch, Command::refresh] { add_command_item{ &ui, &app, command, repo } }
+        ui::add_menu_separator{ &ui }
+        add_command_item{ &ui, &app, command = Command::remove, repo }
+    }
+
+    fn add_group_menu { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let sub = ui::begin_menu{ &ui, label = tr::repo_move{ lang }, opts = ui::Opts{ icon = ui::lucide::folder_input, .. } }
+        if sub.open {
+            let now = if let r = store::find_repo{ store = app.store, repo } { r.group } else { 0 }
+            let mut to: ?u64 = null
+            for g in 0..store::count_groups{ store = app.store } {
+                let group = store::get_group{ store = app.store, at = g }
+                let mut on = group.id == now
+                let mut name: [32]u8
+                if ui::add_menu_check{ &ui, label = group.name, value = &on, opts = ui::Opts{ id = write_number{ word = "group ", n = group.id, into = name[..] }, .. } } { to = group.id }
+            }
+            if store::count_groups{ store = app.store } > 0 { ui::add_menu_separator{ &ui } }
+            let mut none = now == 0
+            if ui::add_menu_check{ &ui, label = tr::repos_loose{ lang }, value = &none, opts = ui::Opts{ .. } } { to = 0 }
+            if let group = to {
+                if group != now { store::move_repo{ store = &app.store, repo, group, before = 0 } iferr {} }
+                note_change{ &app }
+            }
+        }
+        ui::end{ &ui, scope = sub }
+    }
+
+    fn add_hotkey_menu { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let sub = ui::begin_menu{ &ui, label = tr::repo_hotkey{ lang }, opts = ui::Opts{ icon = ui::lucide::keyboard, .. } }
+        if sub.open {
+            let now = find_hotkey{ store = app.store, repo }
+            for slot in 0..store::HOTKEYS {
+                let held = store::find_repo{ store = app.store, repo = app.store.hotkeys[slot] }
+                // Whose it is now, so that none is taken from another unseen.
+                if let other = held { ui::write_fmt{ &ui, text = @fmt("{}   {}", slot + 1, other.name) } } else { ui::write_fmt{ &ui, text = @fmt("{}", slot + 1) } }
+                let label = ui::take_text{ &ui }
+                let mut on = now == slot
+                let mut name: [32]u8
+                if ui::add_menu_check{ &ui, label, value = &on, opts = ui::Opts{ id = write_number{ word = "hotkey ", n = slot + 1, into = name[..] }, .. } } {
+                    store::set_hotkey{ store = &app.store, slot, repo = if on { repo } else { 0 } } iferr {}
+                    note_change{ &app }
+                }
+            }
+        }
+        ui::end{ &ui, scope = sub }
+    }
+
+    // `word` and `n`: an id for one of many alike.
+    fn write_number { word: []u8, n: u64, into: []mut u8 } -> []u8 from into {
+        let mut room = std::fixed::new{ buf = into }
+        let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &room }
+        std::utf8::push_fmt{ &b, text = @fmt("{}{}", word, n) } iferr { return into[..0] }
+        return into[..std::utf8::view{ b }.bytes.len]
+    }
+}

@@ -1,0 +1,167 @@
+// The status bar, of the active repo: its name, its branch with what it is ahead and behind, the
+// operation in progress; on the right what runs now, the last failure, whether changes are seen,
+// and who commits.
+
+use std::list
+
+namespace zultree3 {
+    fn get_bar_height { theme: ui::Theme } -> f32 { return theme.font_size + 11.0 }
+
+    fn show_status_bar { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = get_bar_height{ theme = t } }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, gap = 14.0, align_y = ui::Align::center,
+            fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ top = t.border_width, .. }, ..
+        } }
+        if let f = get_facts{ app, repo = 0 } {
+            add_part{ &ui, name = "status repo", icon = ui::lucide::folder_git_2, text = f.repo.name, tip = f.repo.path, color = t.text_muted }
+            if f.known {
+                let words = get_head_words{ &ui, facts = f }
+                if f.detached {
+                    add_part{ &ui, name = "status branch", icon = ui::lucide::git_commit_horizontal, text = words, tip = tr::status_detached_tip{ lang }, color = t.warning }
+                } else {
+                    add_part{ &ui, name = "status branch", icon = ui::lucide::git_branch, text = words, tip = if f.unborn { tr::status_unborn_tip{ lang } } else { "" }, color = t.text_muted }
+                }
+                if f.behind > 0 { add_count{ &ui, icon = ui::lucide::arrow_down, count = f.behind, color = t.text_muted } }
+                if f.ahead > 0 { add_count{ &ui, icon = ui::lucide::arrow_up, count = f.ahead, color = t.text_muted } }
+            }
+            if let going = see_data(work::Ongoing){ seen = work::get_operation{ work = app.work, repo = f.repo.id } } { add_operation{ &ui, going } }
+        }
+        ui::add_spacer{ &ui }
+        show_running{ &ui, &app }
+        if let at = find_last_failure{ app } {
+            let n = list::items{ list = app.notices.all }[at]
+            if add_part_button{ &ui, name = "status failure", icon = ui::lucide::circle_alert, text = list::items{ list = n.title }, tip = list::items{ list = n.line }, color = t.danger } {
+                open_details{ &app, title = list::items{ list = n.title }, words = if n.words.len > 0 { list::items{ list = n.words } } else { list::items{ list = n.line } } }
+            }
+        }
+        if let f = get_facts{ app, repo = 0 } {
+            if f.watching is not_watching{ why } { add_part{ &ui, name = "status watching", icon = ui::lucide::eye_off, text = tr::status_not_watching{ lang }, tip = if why == work::NoWatch::out_of_watches { tr::status_out_of_watches{ lang } } else { tr::status_not_watching_tip{ lang } }, color = t.warning } }
+            if f.fetch is failed{ why } {
+                let words = git::trim{ text = list::items{ list = why.words } }
+                if add_part_button{ &ui, name = "status fetch", icon = ui::lucide::cloud_off, text = "", tip = tr::status_fetch_failed{ lang }, color = t.warning } { open_details{ &app, title = tr::status_fetch_failed{ lang }, words } }
+            }
+        }
+        show_identity{ &ui, app }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // An icon and a word, cut where there is no room for it.
+    fn add_part { mut ui: ui::Ui, name: []u8, icon: ui::Icon, text: []u8, tip: []u8, color: ui::Color } {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ gap = 5.0, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size, color }
+        if text.len > 0 { ui::add_text{ &ui, text, style = ui::TextStyle{ size = get_small{ theme = t }, color, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = name, value = 0.0, flags = 0, text }
+        if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
+    }
+
+    fn add_part_button { mut ui: ui::Ui, name: []u8, icon: ui::Icon, text: []u8, tip: []u8, color: ui::Color } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = get_bar_height{ theme = t } - 5.0 }, padding = ui::Insets{ left = 5.0, right = 5.0, .. }, gap = 5.0, align_y = ui::Align::center, fill = get_flat_fill{ theme = t, it, enabled = true }, radius = ui::round{ radius = 3.0 }, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size, color }
+        if text.len > 0 { ui::add_text{ &ui, text, style = ui::TextStyle{ size = get_small{ theme = t }, color, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 3.0 } }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = 0, text }
+        if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+
+    fn add_operation { mut ui: ui::Ui, going: *work::Ongoing } {
+        let lang = ui.lang
+        let o = going.operation
+        let mut words = match o.doing {
+            nothing => if o.conflicts > 0 { tr::operation_conflicts{ lang } } else { return },
+            merge => tr::operation_merge{ lang },
+            rebase{ step, total } => write_step{ &ui, words = tr::operation_rebase{ lang }, step, total },
+            am{ step, total } => write_step{ &ui, words = tr::operation_am{ lang }, step, total },
+            cherry_pick => tr::operation_cherry_pick{ lang },
+            revert => tr::operation_revert{ lang },
+            bisect => tr::operation_bisect{ lang },
+        }
+        if o.conflicts > 0 {
+            ui::write_fmt{ &ui, text = @fmt("{}, {}", words, tr::operation_left{ lang, count = @as(i64, o.conflicts), _ }) }
+            words = ui::take_text{ &ui }
+        }
+        add_part{ &ui, name = "status operation", icon = ui::lucide::git_merge, text = words, tip = "", color = ui.theme.warning }
+    }
+
+    fn write_step { mut ui: ui::Ui, words: []u8, step: u32, total: u32 } -> []u8 from ui and words {
+        if total == 0 { return words }
+        ui::write_fmt{ &ui, text = @fmt("{} {}/{}", words, step, total) }
+        return ui::take_text{ &ui }
+    }
+
+    // What runs that the user asked for: the active repo's, or another's, whose name is then said.
+    // An action that is over at once isn't worth a word.
+    fn show_running { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let mut found = find_running{ app }
+        if not is_slow{ &ui, name = "running", waiting = found != null } { return }
+        let running = found ifnull { return }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. } }
+        add_spinner{ &ui, size = t.font_size, color = t.text_muted }
+        let doing = if running.stopping { tr::dialog_stopping{ lang } } else { get_doing_words{ lang, action = running.action } }
+        let name = if running.repo != app.store.active { get_repo_name{ app, repo = running.repo } } else { "" }
+        if name.len > 0 { ui::write_fmt{ &ui, text = @fmt("{}: {}", name, doing) } } else { ui::write_fmt{ &ui, text = @fmt("{}", doing) } }
+        let words = ui::take_text{ &ui }
+        ui::add_text{ &ui, text = words, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        // The numbers have a room of their own, so that they move nothing as they grow.
+        if let p = running.progress {
+            let small = ui::to_font_size{ ui, size = get_small{ theme = t } }
+            let room = ui::measure_text{ &ui, font = t.font, size = small, text = "100%" }
+            let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix_pixels{ size = room }, .. } }
+            if p.percent > 0 {
+                ui::write_fmt{ &ui, text = @fmt("{}%", p.percent) }
+                ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+            }
+            ui::end{ &ui, scope = slot }
+        }
+        if add_part_button{ &ui, name = "stop", icon = ui::lucide::x, text = "", tip = tr::status_stop{ lang }, color = if running.stopping { t.text_disabled } else { t.text_muted } } { work::cancel{ work = &app.work, ticket = running.ticket } }
+        ui::end{ &ui, scope = row }
+    }
+
+    fn find_running { app: App } -> ?work::Running from app {
+        if let f = get_facts{ app, repo = 0 } { if let r = f.running { if not r.background { return r } } }
+        for i in 0..store::count_repos{ store = app.store } {
+            let state = work::get_state{ work = app.work, repo = store::get_repo{ store = app.store, at = i }.id } ifnull { continue }
+            if let r = state.running { if not r.background { return r } }
+        }
+        return work::get_clone{ work = app.work }
+    }
+
+    fn get_doing_words { lang: l10n::Lang, action: work::Action } -> []u8 {
+        return match action { fetch => tr::doing_fetch{ lang }, pull => tr::doing_pull{ lang }, push => tr::doing_push{ lang }, clone => tr::doing_clone{ lang }, else => tr::doing_other{ lang } }
+    }
+
+    // The profile's name where one is in use, or else the name git commits as.
+    fn show_identity { mut ui: ui::Ui, app: App } {
+        let lang = ui.lang
+        let repo = app.store.active
+        if repo == 0 { return }
+        if let p = work::get_profile{ work = app.work, repo } {
+            ui::write_fmt{ &ui, text = @fmt("{} <{}>", p.author, p.email) }
+            let tip = ui::take_text{ &ui }
+            add_part{ &ui, name = "status identity", icon = ui::lucide::circle_user, text = p.name, tip, color = ui.theme.text_muted }
+            return
+        }
+        let id = see_data(work::Identity){ seen = work::get_identity{ work = app.work, repo } } ifnull { return }
+        let name = id.git.name ifnull {
+            add_part{ &ui, name = "status identity", icon = ui::lucide::triangle_alert, text = tr::status_no_identity{ lang }, tip = tr::status_no_identity_tip{ lang }, color = ui.theme.warning }
+            return
+        }
+        let mut tip: []u8 = ""
+        if let email = id.git.email {
+            ui::write_fmt{ &ui, text = @fmt("{} <{}>", git::view{ text = id.git.text, span = name.value }, git::view{ text = id.git.text, span = email.value }) }
+            tip = ui::take_text{ &ui }
+        }
+        add_part{ &ui, name = "status identity", icon = ui::lucide::circle_user, text = git::view{ text = id.git.text, span = name.value }, tip, color = ui.theme.text_muted }
+    }
+}

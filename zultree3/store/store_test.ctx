@@ -219,8 +219,8 @@ namespace store_tests {
             store::Profile{ id = 2, name = "work", author = "", email = "", matches = [store::Match{ host = "git.corp", .. }, store::Match{ host = "GitHub.com", owner = "Acme" }], .. },
             store::Profile{ id = 3, name = "late", author = "", email = "", matches = [store::Match{ host = "github.com", .. }], .. },
         ]
-        let rows: [_][]u8 = ["https://github.com/acme/x.git", "git@github.com:acme/x.git", "ssh://git@github.com:22/other/x", "https://git.corp/a/b", "https://gitlab.com/acme/x", "C:/repos/x", ""]
-        let want: [_]?u64 = [2, 2, 1, 2, null, null, null]
+        let rows: [_][]u8 = ["https://github.com/acme/x.git", "git@github.com:acme/x.git", "ssh://git@github.com:22/other/x", "https://git.corp/a/b", "https://gitlab.com/acme/x", "C:/repos/x", "", "https://GITHUB.com/ACME/x.git"]
+        let want: [_]?u64 = [2, 2, 1, 2, null, null, null, 2]
         for url at i in rows { @expect(&t, store::match_profile{ profiles = all[..], url } == want[i]) }
     }
 

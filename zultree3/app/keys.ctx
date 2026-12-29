@@ -1,0 +1,56 @@
+// A shortcut as the store keeps it: its modifiers and its key by their names, `ctrl+shift+f5`; empty
+// for none. The words the user sees are ui's (ui::write_shortcut).
+
+use std::fixed
+use std::utf8
+
+namespace zultree3 {
+    const LAST_KEY: u8 = @as(u8, ui::Key::alt)
+
+    fn read_keys { text: []u8 } -> ?ui::Shortcut {
+        if text.len == 0 { return ui::Shortcut{ .. } }
+        let mut mods: u8 = 0
+        let mut rest = text
+        while true {
+            let at = git::find_byte{ text = rest, byte = '+' } ifnull { break }
+            let word = rest[..at]
+            let one = if word == "ctrl" { ui::MOD_CTRL } else if word == "shift" { ui::MOD_SHIFT } else if word == "alt" { ui::MOD_ALT } else { return null }
+            if mods & one != 0 { return null }
+            mods = mods | one
+            rest = rest[at + 1..]
+        }
+        for i in 1..LAST_KEY + 1 {
+            let mut buf: [64]u8
+            let key = @as(ui::Key, i)
+            if get_key_word{ key, into = buf[..] } == rest { return ui::Shortcut{ key, mods } }
+        }
+        return null
+    }
+
+    fn write_keys { shortcut: ui::Shortcut, into: []mut u8 } -> []u8 from into {
+        if shortcut.key == ui::Key::none { return into[..0] }
+        let mut n: usize = 0
+        for m in [KeyMod{ bit = ui::MOD_CTRL, word = "ctrl+" }, KeyMod{ bit = ui::MOD_SHIFT, word = "shift+" }, KeyMod{ bit = ui::MOD_ALT, word = "alt+" }] {
+            if shortcut.mods & m.bit == 0 { continue }
+            std::slice::copy(u8){ dst = into[n..n + m.word.len], src = m.word }
+            n = n + m.word.len
+        }
+        let mut buf: [64]u8
+        let word = get_key_word{ key = shortcut.key, into = buf[..] }
+        std::slice::copy(u8){ dst = into[n..n + word.len], src = word }
+        return into[..n + word.len]
+    }
+
+    struct KeyMod { bit: u8, word: []u8 }
+
+    // The key's name in ui::Key.
+    fn get_key_word { key: ui::Key, into: []mut u8 } -> []u8 from into {
+        let mut room = fixed::new{ buf = into }
+        let mut b = utf8::builder{ realloc = fixed::alloc, heap = &room }
+        utf8::push_fmt{ &b, text = @fmt("{:?}", key) } iferr { return into[..0] }
+        let text = utf8::view{ b }.bytes
+        // `ui::Key::f5` or `Key::f5`.
+        let at = git::find_last_byte{ text, byte = ':' } ifnull { return into[..text.len] }
+        return into[at + 1..text.len]
+    }
+}

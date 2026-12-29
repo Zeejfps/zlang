@@ -1,0 +1,215 @@
+// The dialogs, one at a time over the main window. How to add one: the top of dialog.ctx.
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // What the dialog up is of.
+    union DialogKind {
+        none,
+        remove_repo{ repo: u64 },
+        init,                           // a repository in the folder `text`
+        settings{ page: SettingsPage },
+    }
+
+    // `ticket`: the action it waits for, 0 for none. `gist` and `words`: how that failed.
+    struct Dialog {
+        kind: DialogKind = DialogKind::none,
+        title: git::Text, text: git::Text,
+        ticket: u64 = 0, stopping: bool = false,
+        gist: git::Text, words: git::Text,
+    }
+
+    // git's words, whole, over whatever else is up, which stays as it is.
+    struct Details { open: bool = false, title: git::Text, text: git::Text, select: ui::TextSelection, lines: ui::TextLines, version: u32 = 0 }
+
+    fn make_details { heap: *mut heap::Heap } -> Details {
+        return Details{ title = git::make_text{ heap }, text = git::make_text{ heap }, select = ui::make_text_selection{}, lines = ui::make_text_lines{ heap }, .. }
+    }
+
+    fn make_dialog { heap: *mut heap::Heap } -> Dialog {
+        return Dialog{ title = git::make_text{ heap }, text = git::make_text{ heap }, gist = git::make_text{ heap }, words = git::make_text{ heap }, .. }
+    }
+
+    // One that is busy isn't put away for another.
+    fn open_dialog { mut app: App, kind: DialogKind, title: []u8, text: []u8 } -> bool {
+        if app.dialog.ticket != 0 { return false }
+        set_text{ into = &app.dialog.title, text = title }
+        set_text{ into = &app.dialog.text, text }
+        list::clear{ list = &app.dialog.gist }
+        list::clear{ list = &app.dialog.words }
+        app.dialog.kind = kind
+        app.dialog.stopping = false
+        app.tabs.raise = 0
+        note_change{ &app }
+        return true
+    }
+
+    // `text` may be of what is freed when it closes, as another dialog's or a notice's.
+    fn set_text { mut into: git::Text, text: []u8 } {
+        let fresh = make_text_of{ heap = into.heap, text }
+        list::free{ list = &into }
+        into = fresh
+    }
+
+    fn close_dialog { mut app: App } {
+        app.dialog.kind = DialogKind::none
+        app.dialog.ticket = 0
+        note_change{ &app }
+    }
+
+    // Does the action for the dialog that is up, which is busy until it has ended.
+    fn start_dialog_action { mut app: App, repo: u64, action: work::Action } {
+        list::clear{ list = &app.dialog.gist }
+        list::clear{ list = &app.dialog.words }
+        app.dialog.stopping = false
+        app.dialog.ticket = work::act{ work = &app.work, repo, action } iferr err{ error } {
+            git::push_fmt{ into = &app.dialog.gist, text = @fmt("{}", error) } iferr {}
+            return
+        }
+        note_change{ &app }
+    }
+
+    // An action that has ended, if it is the dialog's: it closes, or says what went wrong. False for
+    // another's.
+    fn take_dialog_report { mut app: App, report: *work::Report } -> bool {
+        if app.dialog.ticket == 0 or report.ticket != app.dialog.ticket { return false }
+        app.dialog.ticket = 0
+        note_change{ &app }
+        if report.outcome is failed{ fault } {
+            if fault is stopped {
+                close_dialog{ &app }
+                return true
+            }
+            let words = list::items{ list = report.words }
+            set_text{ into = &app.dialog.gist, text = get_fault_line{ lang = app.lang, fault, words } }
+            set_text{ into = &app.dialog.words, text = words }
+            return true
+        }
+        finish_dialog{ &app, report }
+        return true
+    }
+
+    // What follows from the dialog's action that went well.
+    fn finish_dialog { mut app: App, report: *work::Report } {
+        close_dialog{ &app }
+        match report.action {
+            init{ path } => { list_folder{ &app, path, under = 0 } }
+            else => {}
+        }
+    }
+
+    // The status of a dialog that does an action: `idle` until it has something to say of it.
+    fn get_status { app: App, busy: []u8, idle: Status } -> Status from app and busy and idle {
+        if app.dialog.ticket != 0 { return Status::busy{ text = if app.dialog.stopping { tr::dialog_stopping{ lang = app.lang } } else { busy } } }
+        if app.dialog.gist.len > 0 { return Status::failed{ text = list::items{ list = app.dialog.gist }, words = list::items{ list = app.dialog.words } } }
+        return idle
+    }
+
+    // What every dialog does with the frame's other answers.
+    fn answer_frame { mut app: App, pressed: Pressed } {
+        match pressed {
+            close => { close_dialog{ &app } }
+            stop => {
+                app.dialog.stopping = true
+                work::cancel{ work = &app.work, ticket = app.dialog.ticket }
+            }
+            details => { open_details{ &app, title = list::items{ list = app.dialog.title }, words = list::items{ list = app.dialog.words } } }
+            none | go | also => {}
+        }
+    }
+
+    // ---- the dialogs
+
+    fn show_dialog { mut ui: ui::Ui, mut app: App } {
+        match app.dialog.kind {
+            none => {}
+            remove_repo{ repo } => { show_remove{ &ui, &app, repo } }
+            init => { show_init{ &ui, &app } }
+            settings{ page } => { show_settings{ &ui, &app, page } }
+        }
+        if app.details.open { show_details{ &ui, &app } }
+    }
+
+    // One line of what the dialog is about.
+    fn add_words { mut ui: ui::Ui, text: []u8 } {
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ui.theme.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    fn add_path { mut ui: ui::Ui, text: []u8 } {
+        add_cut_text{ &ui, name = "path", text, style = ui::TextStyle{ color = ui.theme.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+    }
+
+    fn open_remove { mut app: App, repo: u64 } { _ = open_dialog{ &app, kind = DialogKind::remove_repo{ repo }, title = tr::remove_title{ lang = app.lang }, text = "" } }
+
+    fn show_remove { mut ui: ui::Ui, mut app: App, repo: u64 } {
+        let lang = ui.lang
+        let found = store::find_repo{ store = app.store, repo } ifnull {
+            close_dialog{ &app }
+            return
+        }
+        let frame = begin_frame{ &ui, name = "remove repo", title = tr::remove_title{ lang }, size = SMALL, busy = false }
+        ui::write_fmt{ &ui, text = tr::remove_body{ lang, name = found.name, _ } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        add_path{ &ui, text = found.path }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, danger = true, status = Status::hint{ text = tr::remove_note{ lang } }, .. } }
+        if pressed == Pressed::go {
+            close_dialog{ &app }
+            forget_repo{ &app, repo }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    // A repository in a folder that is none.
+    fn open_init { mut app: App, path: []u8 } { _ = open_dialog{ &app, kind = DialogKind::init, title = tr::init_title{ lang = app.lang }, text = path } }
+
+    fn show_init { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        let frame = begin_frame{ &ui, name = "init", title = tr::init_title{ lang }, size = SMALL, busy = app.dialog.ticket != 0 }
+        add_words{ &ui, text = tr::init_body{ lang } }
+        add_path{ &ui, text = list::items{ list = app.dialog.text } }
+        let status = get_status{ app, busy = tr::init_busy{ lang }, idle = Status::hint{ text = tr::init_note{ lang } } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_init{ lang }, status, .. } }
+        if pressed == Pressed::go {
+            start_dialog_action{ &app, repo = 0, action = work::Action::init{ path = list::items{ list = app.dialog.text }, branch = "" } }
+            return
+        }
+        answer_frame{ &app, pressed }
+    }
+
+    fn open_details { mut app: App, title: []u8, words: []u8 } {
+        set_text{ into = &app.details.title, text = title }
+        set_text{ into = &app.details.text, text = git::trim{ text = words } }
+        ui::clear_selection{ select = &app.details.select }
+        app.details.version = app.details.version +% 1
+        app.details.open = true
+        app.tabs.raise = 0
+        note_change{ &app }
+    }
+
+    fn show_details { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let frame = begin_frame{ &ui, name = "details", title = list::items{ list = app.details.title }, size = FrameSize{ width = 660.0, height = 420.0 }, busy = false }
+        let text = list::items{ list = app.details.text }
+        let selecting = ui::begin_selection{ &ui, id = "details", select = &app.details.select, rows = null, opts = ui::SelectOpts{ .. } }
+        ui::add_selectable_long_text{ &ui, key = 0, part = 0, text, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::mono }, color = t.text, size = get_small{ theme = t }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. }, lines = &app.details.lines, version = app.details.version }
+        let asked = ui::end_selection{ &ui, select = &app.details.select }
+        let picked = ui::add_selection_menu{ &ui, select = &app.details.select, rows = null, selecting, target = selecting.id }
+        if asked or picked { ui::copy_selection{ &ui, select = &app.details.select, rows = null, text_of = give_text{ text, _ } } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ also = tr::button_copy_all{ lang }, plain = true, .. } }
+        if pressed == Pressed::also { _ = ui::copy_whole_text{ &ui, text } }
+        if pressed == Pressed::close {
+            app.details.open = false
+            note_change{ &app }
+        }
+    }
+
+    fn give_text { mut ui: ui::Ui, key: u64, part: u32, text: []u8 } -> ?[]u8 from text {
+        _ = ui
+        _ = key
+        _ = part
+        return text
+    }
+}

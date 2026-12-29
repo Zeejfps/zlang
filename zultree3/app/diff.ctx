@@ -1,0 +1,9 @@
+// The Diff tab: the file picked last.
+
+namespace zultree3 {
+    fn show_diff { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        if show_place{ &ui, app } { return }
+        show_note{ &ui, icon = ui::lucide::file_diff, title = tr::diff_none{ lang }, hint = tr::diff_none_hint{ lang } }
+    }
+}

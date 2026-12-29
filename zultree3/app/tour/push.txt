@@ -1,0 +1,6 @@
+frames 4
+value "repo.push" 1
+key p ctrl shift
+frames 4
+value "repo.push" 0
+expect "repo.push" disabled

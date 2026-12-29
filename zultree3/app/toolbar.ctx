@@ -1,0 +1,65 @@
+// The toolbar: what is done to the active repo, on its left, and where its folder opens, on its
+// right. In a narrow window the buttons are icons alone.
+
+namespace zultree3 {
+    const TOOLBAR_HEIGHT: f32 = 38.0
+    // Under this many units the labels go.
+    const LABELS_FROM: f32 = 560.0
+
+    fn show_toolbar { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let labels = @as(f32, ui.info.width) / ui::get_scale{ ui } >= LABELS_FROM
+        let bar = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{
+            width = ui::GROW, height = ui::fix{ size = TOOLBAR_HEIGHT }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 2.0, align_y = ui::Align::center,
+            fill = ui::get_chrome{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, ..
+        } }
+        let mut ahead: u32 = 0
+        let mut behind: u32 = 0
+        if let f = get_facts{ app, repo = 0 } {
+            ahead = f.ahead
+            behind = f.behind
+        }
+        add_tool{ &ui, &app, command = Command::fetch, label = labels, count = null }
+        add_tool{ &ui, &app, command = Command::pull, label = labels, count = behind }
+        add_tool{ &ui, &app, command = Command::push, label = labels, count = ahead }
+        ui::add_spacer{ &ui }
+        add_tool{ &ui, &app, command = Command::reveal, label = false, count = null }
+        add_tool{ &ui, &app, command = Command::terminal, label = false, count = null }
+        ui::end{ &ui, scope = bar }
+    }
+
+    // A command's button. Its width is the same with and without a count (of two digits), and while it
+    // is busy: then it has a spinner for its icon.
+    fn add_tool { mut ui: ui::Ui, mut app: App, command: Command, label: bool, count: ?u32 } {
+        let t = ui.theme
+        let info = find_info{ command }
+        let why = find_hindrance{ app, command, repo = 0 }
+        let enabled = why == Hindrance::none
+        let busy = why == Hindrance::running
+        let words = get_words{ &ui, command }
+        let id = ui::make_id{ ui, name = info.name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let ink = if enabled or busy { t.text } else { t.text_disabled }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.control_height + 2.0 }, padding = ui::Insets{ left = 8.0, right = 8.0, .. }, gap = 6.0, align_y = ui::Align::center, fill = get_flat_fill{ theme = t, it, enabled }, radius = ui::round{ radius = t.radius }, .. } }
+        let size = t.font_size + 2.0
+        if busy { add_spinner{ &ui, size, color = ink } } else { ui::add_icon{ &ui, icon = info.icon, size, color = if enabled and not label and not it.hovered { t.text_muted } else { ink } } }
+        if label { ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = ink, .. }, box = ui::Box{ .. } } }
+        if let n = count {
+            let small = get_small{ theme = t }
+            let room = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = small }, text = "99" }
+            let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::Size{ kind = ui::SizeKind::fit, min = @as(f32, room) / ui::get_scale{ ui }, .. }, align_y = ui::Align::center, .. } }
+            if n > 0 {
+                if n > 99 { ui::write_fmt{ &ui, text = @fmt("99+") } } else { ui::write_fmt{ &ui, text = @fmt("{}", n) } }
+                ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = small, color = if command == Command::pull { t.warning } else { t.success }, .. }, box = ui::Box{ .. } }
+            }
+            ui::end{ &ui, scope = slot }
+        }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::button, label = info.name, value = @as(f32, count ifnull 0), flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        let hindered = get_hindrance_words{ lang = ui.lang, why }
+        let tip = if hindered.len > 0 { hindered } else { write_tip{ &ui, words, keys = get_keys{ app, command } } }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        if enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it })) { run_command{ &app, command, repo = 0 } }
+    }
+}

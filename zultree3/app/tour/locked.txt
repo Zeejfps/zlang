@@ -1,0 +1,13 @@
+frames 4
+click "repo.pull"
+frames 4
+expect "#1/help"
+shot {shot}.png
+click "#1/details"
+frames 3
+expect "details/also"
+shot {shot}-details.png
+key escape
+frames 3
+click "#1/dismiss"
+frames 3

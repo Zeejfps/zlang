@@ -1,0 +1,10 @@
+frames 5
+shot {shot}.png
+key comma ctrl
+frames 3
+shot {shot}-settings.png
+key escape
+frames 3
+click "menu repo"
+frames 3
+shot {shot}-menu.png

@@ -1,0 +1,269 @@
+// The repositories themselves (demo.ctx lists what each shows).
+
+use std::{Fs, Proc, heap, list}
+
+namespace demo {
+    // ---- harbor
+
+    const BERTH_1: []u8 =
+        \\// A berth is where one ship lies.
+        \\
+        \\namespace harbor {
+        \\    struct Berth { number: u32, length: f32, depth: f32, taken: bool }
+        \\
+        \\    // Whether a ship of `length` metres with a draught of `draught` can lie there.
+        \\    fn fits { berth: Berth, length: f32, draught: f32 } -> bool {
+        \\        return not berth.taken and length <= berth.length and draught < berth.depth
+        \\    }
+        \\
+        \\    fn free { mut berth: Berth } { berth.taken = false }
+        \\}
+        \\
+    const BERTH_2: []u8 =
+        \\// A berth is where one ship lies.
+        \\
+        \\namespace harbor {
+        \\    // The least water there must be under a keel, in metres.
+        \\    const UNDER_KEEL: f32 = 0.5
+        \\
+        \\    struct Berth { number: u32, length: f32, depth: f32, taken: bool }
+        \\
+        \\    // Whether a ship of `length` metres with a draught of `draught` can lie there.
+        \\    fn fits { berth: Berth, length: f32, draught: f32 } -> bool {
+        \\        return not berth.taken and length <= berth.length and draught + UNDER_KEEL <= berth.depth
+        \\    }
+        \\
+        \\    fn free { mut berth: Berth } { berth.taken = false }
+        \\}
+        \\
+    const BERTH_3: []u8 =
+        \\// A berth is where one ship lies.
+        \\
+        \\namespace harbor {
+        \\    // The least water there must be under a keel, in metres.
+        \\    const UNDER_KEEL: f32 = 0.8
+        \\
+        \\    struct Berth { number: u32, length: f32, depth: f32, taken: bool }
+        \\
+        \\    // Whether a ship of `length` metres with a draught of `draught` can lie there now.
+        \\    fn fits { berth: Berth, length: f32, draught: f32, tide: f32 } -> bool {
+        \\        if berth.taken { return false }
+        \\        return length <= berth.length and draught + UNDER_KEEL <= berth.depth + tide
+        \\    }
+        \\
+        \\    fn free { mut berth: Berth } { berth.taken = false }
+        \\}
+        \\
+    const TIDE_1: []u8 = "namespace harbor {\n    // Metres above the chart's zero.\n    fn get_tide { hour: f32 } -> f32 {\n        return 1.2 + 0.9 * wave{ hour }\n    }\n}\n"
+    const TIDE_2: []u8 = "namespace harbor {\n    // Metres above the chart's zero, high water twice a day.\n    fn get_tide { hour: f32 } -> f32 {\n        return 1.2 + 0.9 * wave{ hour, period = 12.42 }\n    }\n}\n"
+    const README_1: []u8 = "# Harbor\n\nWhich ship lies where, and when it can leave.\n"
+    const README_2: []u8 = "# Harbor\n\nWhich ship lies where, and when it can leave.\n\n## Running it\n\n    harbor --port 8080\n"
+    const PLAN: []u8 = "Berths first, then tides, then pilots.\n\n- [x] berths\n- [x] tides\n- [ ] pilots\n- [ ] a chart of the day\n"
+    const NOTES: []u8 = "What the harbour master asked for.\n\nA list for the day.\nA warning before low water.\nThe pilots' telephone numbers.\nPrinting, on one page.\n"
+
+    fn make_harbor { mut proc: Proc, mut fs: Fs, mut d: Demo } -> ! {
+        let at: []u8 = "repos/harbor"
+        let mut s = make_stream{ d }
+        let main: []u8 = "heads/main"
+        let mut t = NOW - 21 * DAY
+        _ = try add_commit{ &s, new = New{ branch = main, who = ANN, when = t, message = "Start the harbor", .. }, puts = [Put{ path = "README.md", bytes = README_1 }, Put{ path = "docs/plan.md", bytes = PLAN }] }
+        let berths = try add_commit{ &s, new = New{ branch = main, who = ANN, when = t + 3 * HOUR, message = "Add berths and what fits in them", .. }, puts = [Put{ path = "src/berth.ctx", bytes = BERTH_1 }] }
+        try add_tag{ &s, name = "v0.1", mark = berths, when = t + 4 * HOUR, message = "The first berths" }
+        t = t + 2 * DAY
+        let tides = try add_commit{ &s, new = New{ branch = "heads/feature/tides", who = BO, when = t, message = "Read the tide from the hour\n\nA single wave is near enough for the day's list.", from = berths, .. }, puts = [Put{ path = "src/tide.ctx", bytes = TIDE_1 }] }
+        let tides_2 = try add_commit{ &s, new = New{ branch = "heads/feature/tides", who = BO, when = t + 5 * HOUR, message = "High water comes twice a day", .. }, puts = [Put{ path = "src/tide.ctx", bytes = TIDE_2 }] }
+        let keel = try add_commit{ &s, new = New{ branch = main, who = ANN, when = t + 6 * HOUR, message = "Keep half a metre under the keel", .. }, puts = [Put{ path = "src/berth.ctx", bytes = BERTH_2 }] }
+        t = t + 2 * DAY
+        _ = try add_commit{ &s, new = New{ branch = main, who = ANN, when = t, message = "Merge branch 'feature/tides'", from = keel, merge = tides_2 }, puts = [Put{ path = "src/tide.ctx", bytes = TIDE_2 }] }
+        let run = try add_commit{ &s, new = New{ branch = main, who = CHI, when = t + 2 * HOUR, message = "Say how to run it", .. }, puts = [Put{ path = "README.md", bytes = README_2 }] }
+        try add_tag{ &s, name = "v0.2", mark = run, when = t + 3 * HOUR, message = "Tides" }
+        t = t + 3 * DAY
+        let pilots = try add_commit{ &s, new = New{ branch = "heads/feature/pilots", who = CHI, when = t, message = "Give each arrival a pilot", from = run, .. }, puts = [Put{ path = "src/pilot.ctx", bytes = "namespace harbor {\n    struct Pilot { name: []u8, from: u32, to: u32 }\n}\n" }] }
+        _ = try add_commit{ &s, new = New{ branch = "heads/feature/pilots", who = CHI, when = t + 20 * HOUR, message = "Pilots rest between midnight and six", .. }, puts = [Put{ path = "src/pilot.ctx", bytes = "namespace harbor {\n    const REST_FROM: u32 = 0\n    const REST_TO: u32 = 6\n\n    struct Pilot { name: []u8, from: u32, to: u32 }\n}\n" }] }
+        let notes = try add_commit{ &s, new = New{ branch = main, who = ANN, when = t + 4 * HOUR, message = "Write down what the harbour master asked for", .. }, puts = [Put{ path = "docs/notes.txt", bytes = NOTES }, Put{ path = "assets/old-logo.txt", bytes = "~~~/\\~~~\n" }] }
+        let fix = try add_commit{ &s, new = New{ branch = "heads/fix/low-water", who = BO, when = t + 9 * HOUR, message = "Warn an hour before low water", from = notes, .. }, puts = [Put{ path = "src/warn.ctx", bytes = "namespace harbor {\n    const AHEAD: f32 = 1.0\n}\n" }] }
+        t = t + 4 * DAY
+        let merged = try add_commit{ &s, new = New{ branch = main, who = BO, when = t, message = "Merge branch 'fix/low-water'", from = notes, merge = fix }, puts = [Put{ path = "src/warn.ctx", bytes = "namespace harbor {\n    const AHEAD: f32 = 1.0\n}\n" }] }
+        try add_ref{ &s, name = "remotes/origin/main", mark = merged }
+        try add_ref{ &s, name = "remotes/origin/feature/pilots", mark = pilots }
+        try add_ref{ &s, name = "remotes/origin/feature/tides", mark = tides }
+        try add_ref{ &s, name = "tags/v0.3-rc1", mark = merged }
+        for subject at i in ["Sort the day's list by arrival", "Leave ships at anchor off the list", "Print the list on one page"] {
+            let mut text = git::make_text{ heap = d.heap }
+            for k in 0..i + 1 { try git::push_fmt{ into = &text, text = @fmt("rule {}\n", k + 1) } }
+            _ = try add_commit{ &s, new = New{ branch = main, who = PEOPLE[i], when = t + (@as(u64, i) + 1) * 30 * HOUR, message = subject, .. }, puts = [Put{ path = "src/list.txt", bytes = list::items{ list = text } }] }
+        }
+        try import{ &proc, &fs, &d, at, &s }
+        try git{ &proc, &fs, &d, at, args = ["remote", "add", "origin", "https://git.harbor.example/port/harbor.git"] }
+        try git{ &proc, &fs, &d, at, args = ["branch", "-q", "--set-upstream-to=origin/main", "main"] }
+        try git{ &proc, &fs, &d, at, args = ["branch", "-q", "--set-upstream-to=origin/feature/pilots", "feature/pilots"] }
+        try write_icon{ &fs, d, path = "repos/harbor/icon.png" }
+        try write{ &fs, d, path = "repos/harbor/.gitignore", bytes = "out/\n" }
+        try git{ &proc, &fs, &d, at, args = ["add", "icon.png", ".gitignore"] }
+        try git{ &proc, &fs, &d, at, args = ["commit", "-q", "-m", "Give the harbor an icon"] }
+        // Two stashes.
+        try write{ &fs, d, path = "repos/harbor/src/tide.ctx", bytes = TIDE_1 }
+        try git{ &proc, &fs, &d, at, args = ["stash", "push", "-q", "-m", "one wave a day, to compare"] }
+        try write{ &fs, d, path = "repos/harbor/docs/plan.md", bytes = "Tides first.\n" }
+        try git{ &proc, &fs, &d, at, args = ["stash", "push", "-q", "-m", "the other plan"] }
+        // Changes of every sort.
+        try git{ &proc, &fs, &d, at, args = ["mv", "docs/notes.txt", "docs/wishes.txt"] }
+        try write{ &fs, d, path = "repos/harbor/src/warn.ctx", bytes = "namespace harbor {\n    // Hours before low water that a ship is warned.\n    const AHEAD: f32 = 1.5\n}\n" }
+        try write{ &fs, d, path = "repos/harbor/src/chart.ctx", bytes = "namespace harbor {\n    struct Chart { width: u32, height: u32 }\n}\n" }
+        try git{ &proc, &fs, &d, at, args = ["add", "src/warn.ctx", "src/chart.ctx"] }
+        try git{ &proc, &fs, &d, at, args = ["rm", "-q", "assets/old-logo.txt"] }
+        try write{ &fs, d, path = "repos/harbor/src/berth.ctx", bytes = BERTH_3 }
+        try write{ &fs, d, path = "repos/harbor/README.md", bytes = "# Harbor\n\nWhich ship lies where, and when it can leave.\n\n## Running it\n\n    harbor --port 8080 --chart today\n" }
+        try write{ &fs, d, path = "repos/harbor/todo.txt", bytes = "ask about the crane\n" }
+        try make_folder{ &fs, d, path = "/repos/harbor/scratch" }
+        try write{ &fs, d, path = "repos/harbor/scratch/tides.csv", bytes = "hour,metres\n0,1.2\n6,2.1\n" }
+    }
+
+    const ICON: u32 = 64
+
+    // An anchor of sorts: white on blue.
+    fn write_icon { mut fs: Fs, d: Demo, path: []u8 } -> ! {
+        let rgba = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = d.heap, count = @as(usize, ICON * ICON * 4) }
+        for y in 0..ICON {
+            for x in 0..ICON {
+                let dx = @as(i32, x) - 32
+                let dy = @as(i32, y) - 30
+                let far = dx * dx + dy * dy
+                let ring = (dx * dx + (dy + 16) * (dy + 16)) is 16..=49
+                let post = dx is -2..=2 and dy is -10..=20
+                let bar = dx is -10..=10 and dy is -5..=-2
+                let hook = far is 260..=420 and dy > 4
+                let white = ring or post or bar or hook
+                let edge = (x < 6 or x >= ICON - 6) and (y < 6 or y >= ICON - 6)
+                let at = @as(usize, (y * ICON + x) * 4)
+                rgba[at] = if white { 255 } else { 24 }
+                rgba[at + 1] = if white { 255 } else { 104 }
+                rgba[at + 2] = if white { 255 } else { 176 }
+                rgba[at + 3] = if edge { 0 } else { 255 }
+            }
+        }
+        try png::save{ &fs, realloc = heap::alloc, heap = d.heap, path = try store::join_texts{ heap = d.heap, texts = [d.root, "/", path] }, image = png::Image{ width = ICON, height = ICON, rgba }, alpha = true, bottom_up = false }
+    }
+
+    // ---- lantern
+
+    fn make_lantern { mut proc: Proc, mut fs: Fs, mut d: Demo } -> ! {
+        let at: []u8 = "repos/lantern"
+        let mut s = make_stream{ d }
+        let main: []u8 = "heads/main"
+        let theirs: []u8 = "heads/theirs"
+        let t = NOW - 6 * DAY
+        _ = try add_commit{ &s, new = New{ branch = main, who = BO, when = t, message = "A lamp that can be lit", .. }, puts = [Put{ path = "lamp.txt", bytes = "wick\noil\nglass\n" }] }
+        let both = try add_commit{ &s, new = New{ branch = main, who = BO, when = t + 5 * HOUR, message = "Trim the wick", .. }, puts = [Put{ path = "lamp.txt", bytes = "wick, trimmed\noil\nglass\n" }] }
+        for subject at i in ["Hang it by the door", "A brighter glass", "Oil for a week"] {
+            let mut path = git::make_text{ heap = d.heap }
+            try git::push_fmt{ into = &path, text = @fmt("theirs-{}.txt", i + 1) }
+            _ = try add_commit{ &s, new = New{ branch = theirs, who = CHI, when = t + (20 + 3 * @as(u64, i)) * HOUR, message = subject, from = if i == 0 { both } else { 0 }, .. }, puts = [Put{ path = list::items{ list = path }, bytes = subject }] }
+        }
+        for subject at i in ["Say how long it burns", "Count the matches"] {
+            let mut path = git::make_text{ heap = d.heap }
+            try git::push_fmt{ into = &path, text = @fmt("ours-{}.txt", i + 1) }
+            _ = try add_commit{ &s, new = New{ branch = main, who = ANN, when = t + (24 + 3 * @as(u64, i)) * HOUR, message = subject, .. }, puts = [Put{ path = list::items{ list = path }, bytes = subject }] }
+        }
+        try import{ &proc, &fs, &d, at, &s }
+        try git{ &proc, &fs, &d, at = "remotes", args = ["init", "-q", "--bare", "lantern.git"] }
+        try git{ &proc, &fs, &d, at, args = ["remote", "add", "origin", try store::join_texts{ heap = d.heap, texts = [d.root, "/remotes/lantern.git"] }] }
+        try git{ &proc, &fs, &d, at, args = ["push", "-q", "origin", "theirs:main"] }
+        try git{ &proc, &fs, &d, at, args = ["branch", "-q", "--set-upstream-to=origin/main", "main"] }
+        try git{ &proc, &fs, &d, at, args = ["branch", "-q", "-D", "theirs"] }
+    }
+
+    // ---- orchard
+
+    fn make_orchard { mut proc: Proc, mut fs: Fs, mut d: Demo } -> ! {
+        let at: []u8 = "repos/orchard"
+        let mut s = make_stream{ d }
+        let t = NOW - 3 * DAY
+        let first = try add_commit{ &s, new = New{ branch = "heads/main", who = ANN, when = t, message = "Plant the orchard", .. }, puts = [Put{ path = "trees.txt", bytes = "apple\npear\nplum\nquince\n" }, Put{ path = "rows.txt", bytes = "rows: 4\nspacing: 5 m\n" }, Put{ path = "tools.txt", bytes = "ladder\n" }] }
+        _ = try add_commit{ &s, new = New{ branch = "heads/cherries", who = BO, when = t + 4 * HOUR, message = "Cherries in place of plums", from = first, .. }, puts = [Put{ path = "trees.txt", bytes = "apple\npear\ncherry\nquince\n" }, Put{ path = "rows.txt", bytes = "rows: 6\nspacing: 4 m\n" }, Put{ path = "nets.txt", bytes = "against birds\n" }] }
+        _ = try add_commit{ &s, new = New{ branch = "heads/main", who = ANN, when = t + 8 * HOUR, message = "Apricots along the wall", from = first, .. }, puts = [Put{ path = "trees.txt", bytes = "apple\npear\napricot\nquince\n" }, Put{ path = "rows.txt", bytes = "rows: 5\nspacing: 5 m\n" }] }
+        try import{ &proc, &fs, &d, at, &s }
+        // It ends in conflicts, which git says with a 1.
+        if try feed{ &proc, &fs, &d, at, args = ["merge", "-q", "cherries"], stdin = "" } != 1 { return git_said{ words = list::items{ list = d.said.err } } }
+    }
+
+    // ---- quarry
+
+    fn make_quarry { mut proc: Proc, mut fs: Fs, mut d: Demo } -> ! {
+        let mut p = make_stream{ d }
+        _ = try add_commit{ s = &p, new = New{ branch = "heads/main", who = CHI, when = NOW - 30 * DAY, message = "A pebble", .. }, puts = [Put{ path = "pebble.txt", bytes = "round\n" }] }
+        try import{ &proc, &fs, &d, at = "remotes/pebble", s = &p }
+        let at: []u8 = "repos/quarry"
+        let mut s = make_stream{ d }
+        let t = NOW - 12 * DAY
+        let first = try add_commit{ &s, new = New{ branch = "heads/main", who = CHI, when = t, message = "Open the quarry", .. }, puts = [Put{ path = "stone.txt", bytes = "granite\n" }] }
+        _ = try add_commit{ &s, new = New{ branch = "heads/docs", who = ANN, when = t + 6 * HOUR, message = "Say which stone is which", from = first, .. }, puts = [Put{ path = "docs/stones.md", bytes = "# Stones\n\nGranite is grey.\n" }] }
+        _ = try add_commit{ &s, new = New{ branch = "heads/fix/drill", who = BO, when = t + 9 * HOUR, message = "Cool the drill", from = first, .. }, puts = [Put{ path = "drill.txt", bytes = "water\n" }] }
+        _ = try add_commit{ &s, new = New{ branch = "heads/main", who = CHI, when = t + 12 * HOUR, message = "Slate as well", from = first, .. }, puts = [Put{ path = "stone.txt", bytes = "granite\nslate\n" }] }
+        try import{ &proc, &fs, &d, at, &s }
+        try git{ &proc, &fs, &d, at, args = ["submodule", "--quiet", "add", try store::join_texts{ heap = d.heap, texts = [d.root, "/remotes/pebble"] }, "vendor/pebble"] }
+        try git{ &proc, &fs, &d, at, args = ["commit", "-q", "-m", "Take the pebble in"] }
+        try git{ &proc, &fs, &d, at, args = ["worktree", "add", "-q", "../quarry-fix", "fix/drill"] }
+        try git{ &proc, &fs, &d, at, args = ["worktree", "add", "-q", "../quarry-docs", "docs"] }
+    }
+
+    // ---- atlas
+
+    const COMMITS: u32 = 5000
+    const LANES: usize = 9
+    const VERBS: [_][]u8 = ["Draw", "Measure", "Rename", "Correct", "Shade", "Move", "Label", "Remove", "Redraw", "Check"]
+    const THINGS: [_][]u8 = ["the coast", "a river", "the northern roads", "contour lines", "the legend", "railways", "two villages", "the scale bar", "lakes above 800 m", "the border", "place names", "the ferry routes"]
+    const TOPICS: [_][]u8 = ["coast", "rivers", "roads", "contours", "legend", "rail", "names", "ferries", "relief"]
+
+    // The same numbers each time.
+    fn next_number { mut seed: u64, below: u64 } -> u64 {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407
+        return (seed >> 33) % below
+    }
+
+    // A main line, and branches that leave it, take some commits, and mostly come back.
+    fn make_atlas { mut proc: Proc, mut fs: Fs, mut d: Demo } -> ! {
+        let mut s = make_stream{ d }
+        let mut seed: u64 = 7
+        let mut lanes: [LANES]u32 = [0; LANES]          // the last commit of each topic now open
+        let mut when = NOW - 700 * DAY
+        let mut main = try add_commit{ &s, new = New{ branch = "heads/main", who = ANN, when, message = "An empty sheet", .. }, puts = [Put{ path = "sheet-0.txt", bytes = "0\n" }] }
+        let mut branch = git::make_text{ heap = d.heap }
+        let mut message = git::make_text{ heap = d.heap }
+        let mut path = git::make_text{ heap = d.heap }
+        for i in 1..COMMITS {
+            when = when + 3 * HOUR + next_number{ &seed, below = 700 }
+            let lane = @as(usize, next_number{ &seed, below = 2 * LANES })
+            let who = PEOPLE[next_number{ &seed, below = 3 }]
+            list::clear{ list = &message }
+            list::clear{ list = &path }
+            list::clear{ list = &branch }
+            try git::push_fmt{ into = &path, text = @fmt("sheet-{}.txt", next_number{ &seed, below = 40 }) }
+            try git::push_fmt{ into = &message, text = @fmt("{} {}", VERBS[next_number{ &seed, below = VERBS.len }], THINGS[next_number{ &seed, below = THINGS.len }]) }
+            let mut bytes = git::make_text{ heap = d.heap }
+            defer list::free{ list = &bytes }
+            try git::push_fmt{ into = &bytes, text = @fmt("{}\n", i) }
+            let put = Put{ path = list::items{ list = path }, bytes = list::items{ list = bytes } }
+            if lane >= LANES {
+                main = try add_commit{ &s, new = New{ branch = "heads/main", who, when, message = list::items{ list = message }, from = main, .. }, puts = [put] }
+                if i % 450 == 0 {
+                    list::clear{ list = &branch }
+                    try git::push_fmt{ into = &branch, text = @fmt("sheet-{}", i / 450) }
+                    try add_tag{ &s, name = list::items{ list = branch }, mark = main, when, message = "Printed" }
+                }
+                continue
+            }
+            try git::push_fmt{ into = &branch, text = @fmt("heads/topic/{}", TOPICS[lane]) }
+            let open = lanes[lane] != 0
+            if open and next_number{ &seed, below = 6 } == 0 and i + 60 < COMMITS {
+                list::clear{ list = &message }
+                try git::push_fmt{ into = &message, text = @fmt("Merge branch 'topic/{}'", TOPICS[lane]) }
+                main = try add_commit{ &s, new = New{ branch = "heads/main", who, when, message = list::items{ list = message }, from = main, merge = lanes[lane] }, puts = [put] }
+                lanes[lane] = 0
+                continue
+            }
+            lanes[lane] = try add_commit{ &s, new = New{ branch = list::items{ list = branch }, who, when, message = list::items{ list = message }, from = if open { lanes[lane] } else { main }, .. }, puts = [put] }
+        }
+        try import{ &proc, &fs, &d, at = "repos/atlas", &s }
+    }
+}

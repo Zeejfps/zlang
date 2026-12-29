@@ -1,0 +1,40 @@
+use std::{Fs, Mem}
+use build::Build
+
+// zultree3, the desktop app: `kotor/tools/ctxc run zultree3/app` from the repository's root, or
+// `kotor/tools/ctxc exe zultree3/app -o OUT`. How to run it: the top of main.ctx. Its words are
+// strings/*.ftl.
+//
+// Its tests: `kotor/tools/ctxc test zultree3/app zultree3_tests` for the rules, with no window, and
+// `kotor/tools/ctxc test zultree3/app tour_tests` for the scripts of tour/, which run the app over the
+// demonstration repositories and take its pictures, ui/out/zultree3-*.png.
+#build::sources{ dir = "../../json_gen" }
+#build::sources{ dir = "../../l10n/build" }
+#build::sources{ dir = "../../l10n/gen" }
+#build::sources{ dir = "../../l10n/runtime" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "zultree3", root = "." }
+    for dir in ["../git", "../store", "../work", "../../json_gen/codec", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/picture", "../../image/core", "../../ui/stage", "../../ui/fonts", "../../ui/gl", "../../ui/sdl", "../../ui/desk", "../../ui/test", "../../png"] {
+        build::add_sources{ &b, exe, dir }
+    }
+    match build::os{ &b } {
+        macos => {
+            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }
+            build::link{ &b, exe, lib = "SDL2" }
+        }
+        windows => { build::link{ &b, exe, lib = "SDL2" } }
+        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+    build::optimize{ &b, exe, level = 2 }
+    // No console window on Windows: the app is started from a shortcut or the desktop.
+    build::hide_console{ &b, exe, on = true }
+    if not json_gen::generate{ &b, &fs, &mem, exe } or not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
+
+    let tour = build::exe{ &b, name = "zultree3_tour", root = "tour" }
+    for dir in ["../demo", "../git", "../store", "../../json_gen/codec", "../../png"] { build::add_sources{ &b, exe = tour, dir } }
+    if not json_gen::generate{ &b, &fs, &mem, exe = tour } { return 1 }
+    build::tests_need{ &b, exe = tour, program = exe }
+    return 0
+}

@@ -1,0 +1,352 @@
+// Notices: a small stack at the window's bottom right. What went well is said for a few seconds;
+// what failed stays until it is dismissed, with a way to git's own words and, where there is one,
+// to what helps.
+//
+//   say_done, say_failed       adds one
+//   take_reports               the actions that have ended, as Work tells of them; a later step says
+//                              how an action of its own ended in describe_end
+//   find_last_failure          for the status bar
+//   show_notices
+
+use std::{heap, list}
+
+namespace zultree3 {
+    // How long one that went well stays, in seconds.
+    const NOTICE_TIME: f64 = 4.0
+    const NOTICE_WIDTH: f32 = 340.0
+    // As many are shown; the older ones wait their turn.
+    const NOTICES_SHOWN: usize = 4
+
+    // What helps: the lock's file is in `help_text`.
+    enum Help: u8 { none, remove_lock, remove_lock_sure, open_terminal }
+
+    // `until` 0: until it is dismissed.
+    struct Notice { id: u64, failed: bool, title: git::Text, line: git::Text, words: git::Text, repo: u64, help: Help, help_text: git::Text, until: f64 }
+
+    struct Notices { heap: *mut heap::Heap, all: list::List(Notice, heap::Heap), next: u64 = 1 }
+
+    fn make_notices { heap: *mut heap::Heap } -> Notices {
+        return Notices{ heap, all = list::new(Notice){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn make_text_of { heap: *mut heap::Heap, text: []u8 } -> git::Text {
+        let mut out = git::make_text{ heap }
+        _ = git::add_text{ text = &out, bytes = text } iferr {}
+        return out
+    }
+
+    // `name` is whose it is, said before the title when it isn't empty.
+    fn write_title { heap: *mut heap::Heap, name: []u8, title: []u8 } -> git::Text {
+        let mut out = git::make_text{ heap }
+        if name.len > 0 { git::push_fmt{ into = &out, text = @fmt("{}: {}", name, title) } iferr {} } else { git::push_fmt{ into = &out, text = @fmt("{}", title) } iferr {} }
+        return out
+    }
+
+    fn say_done { mut app: App, repo: u64, title: []u8 } {
+        let heap = app.heap
+        // The same again takes the place of the one before.
+        let name = get_repo_name{ app, repo }
+        add_notice{ &app, notice = Notice{ id = 0, failed = false, title = write_title{ heap, name, title }, line = git::make_text{ heap }, words = git::make_text{ heap }, repo, help = Help::none, help_text = git::make_text{ heap }, until = app.time + NOTICE_TIME } }
+    }
+
+    // `line` says what is the matter, `words` are git's, of which the details show all.
+    fn say_failed { mut app: App, repo: u64, title: []u8, line: []u8, words: []u8, help: Help, help_text: []u8 } {
+        let heap = app.heap
+        let name = get_repo_name{ app, repo }
+        add_notice{ &app, notice = Notice{ id = 0, failed = true, title = write_title{ heap, name, title }, line = make_text_of{ heap, text = line }, words = make_text_of{ heap, text = words }, repo, help, help_text = make_text_of{ heap, text = help_text }, until = 0.0 } }
+    }
+
+    fn get_repo_name { app: App, repo: u64 } -> []u8 from app {
+        let r = store::find_repo{ store = app.store, repo } ifnull { return "" }
+        return r.name
+    }
+
+    fn add_notice { mut app: App, notice: Notice } {
+        let mut own = notice
+        // One that says the same takes the place of the one before.
+        for n at i in list::items{ list = app.notices.all } {
+            if n.repo != own.repo or n.failed != own.failed or not work::is_same_text{ a = n.title, b = own.title } { continue }
+            drop_notice{ &app, at = i }
+            break
+        }
+        own.id = app.notices.next
+        app.notices.next = app.notices.next + 1
+        list::push{ list = &app.notices.all, item = own } iferr { free_notice{ notice = &own } }
+        note_change{ &app }
+    }
+
+    fn free_notice { mut notice: Notice } {
+        list::free{ list = &notice.title }
+        list::free{ list = &notice.line }
+        list::free{ list = &notice.words }
+        list::free{ list = &notice.help_text }
+    }
+
+    fn drop_notice { mut app: App, at: usize } {
+        let mut own = list::items{ list = app.notices.all }[at]
+        free_notice{ notice = &own }
+        store::drop_at(Notice){ list = &app.notices.all, at }
+        note_change{ &app }
+    }
+
+    fn find_notice { app: App, id: u64 } -> ?usize {
+        for n at i in list::items{ list = app.notices.all } { if n.id == id { return i } }
+        return null
+    }
+
+    // The failure said last and not dismissed: its place in the list.
+    fn find_last_failure { app: App } -> ?usize {
+        let mut last: ?usize = null
+        for n at i in list::items{ list = app.notices.all } { if n.failed { last = i } }
+        return last
+    }
+
+    // Something of the app's own failed, as for want of memory.
+    fn note_trouble { mut app: App, error: error } {
+        let mut words = git::make_text{ heap = app.heap }
+        defer list::free{ list = &words }
+        git::push_fmt{ into = &words, text = @fmt("{}", error) } iferr {}
+        let text = list::items{ list = words }
+        say_failed{ &app, repo = 0, title = tr::failed_other{ lang = app.lang }, line = text, words = text, help = Help::none, help_text = "" }
+    }
+
+    fn note_no_page { mut app: App, repo: u64 } {
+        say_failed{ &app, repo, title = tr::failed_web{ lang = app.lang }, line = tr::failed_web_line{ lang = app.lang }, words = "", help = Help::none, help_text = "" }
+    }
+
+    fn note_not_folder { mut app: App, path: []u8 } {
+        say_failed{ &app, repo = 0, title = tr::failed_not_folder{ lang = app.lang }, line = path, words = "", help = Help::none, help_text = "" }
+    }
+
+    // What the user must know of the store as it was read: nothing they do is kept, or some is lost.
+    fn note_condition { mut app: App } {
+        let lang = app.lang
+        let line = match app.store.condition {
+            none => { return }
+            good{ left_out } => if left_out == 0 { return } else { tr::store_left_out{ lang } },
+            newer => tr::store_newer{ lang },
+            unreadable => tr::store_unreadable{ lang },
+        }
+        say_failed{ &app, repo = 0, title = tr::store_title{ lang }, line, words = "", help = Help::none, help_text = "" }
+    }
+
+    fn note_not_kept { mut app: App, error: error } {
+        let mut words = git::make_text{ heap = app.heap }
+        defer list::free{ list = &words }
+        git::push_fmt{ into = &words, text = @fmt("{}", error) } iferr {}
+        say_failed{ &app, repo = 0, title = tr::failed_keep{ lang = app.lang }, line = list::items{ list = words }, words = "", help = Help::none, help_text = "" }
+    }
+
+    fn note_not_opened { mut app: App, what: []u8 } {
+        say_failed{ &app, repo = 0, title = tr::failed_open{ lang = app.lang }, line = what, words = "", help = Help::none, help_text = "" }
+    }
+
+    // ---- actions that have ended
+
+    // Whether any had.
+    fn take_reports { mut app: App } -> bool {
+        let mut any = false
+        while true {
+            let mut report = work::take_report{ work = &app.work } ifnull { break }
+            any = true
+            // A dialog that waits for it says itself how it went.
+            if not take_dialog_report{ &app, report = &report } { describe_end{ &app, report = &report } }
+            work::free_report{ &report }
+        }
+        if any { note_change{ &app } }
+        return any
+    }
+
+    fn describe_end { mut app: App, report: *work::Report } {
+        let lang = app.lang
+        let repo = report.repo
+        if report.outcome is failed{ fault } {
+            say_fault{ &app, repo, title = get_failed_title{ lang, action = report.action }, fault, words = list::items{ list = report.words }, lock = list::items{ list = report.lock } }
+            return
+        }
+        let mut done = ""
+        let mut wrong = ""
+        match report.action {
+            init{ path } => { list_folder{ &app, path, under = 0 } }
+            fetch => { done = tr::done_fetch{ lang } }
+            pull => {
+                if report.outcome is pulled{ how } {
+                    match how {
+                        merged{ how = merged } => {
+                            match merged {
+                                done => { done = tr::done_pull{ lang } }
+                                up_to_date | nothing => { done = tr::done_pull_nothing{ lang } }
+                                conflicts | stopped => { wrong = tr::pull_conflicts{ lang } }
+                                stash_conflicts => { wrong = tr::pull_stash_conflicts{ lang } }
+                                would_overwrite => { wrong = tr::pull_would_overwrite{ lang } }
+                                busy => { wrong = tr::pull_busy{ lang } }
+                                not_fast_forward | needs_parent => { wrong = tr::pull_diverged{ lang } }
+                            }
+                        }
+                        diverged => { wrong = tr::pull_diverged{ lang } }
+                        no_upstream => { wrong = tr::hindered_no_upstream{ lang } }
+                        gone => { wrong = tr::pull_gone{ lang } }
+                        detached => { wrong = tr::hindered_detached{ lang } }
+                    }
+                }
+            }
+            push => {
+                if report.outcome is pushed{ how } {
+                    match how {
+                        done => { done = tr::done_push{ lang } }
+                        up_to_date => { done = tr::done_push_nothing{ lang } }
+                        moved => { wrong = tr::push_moved{ lang } }
+                        refused => { wrong = tr::push_refused{ lang } }
+                        no_upstream => { wrong = tr::hindered_no_upstream{ lang } }
+                    }
+                }
+            }
+            remove_lock{ path } => {
+                if report.outcome is lock_removed{ how } {
+                    match how {
+                        done | gone => { done = tr::done_lock{ lang } }
+                        not_a_lock => { wrong = tr::lock_not_one{ lang } }
+                        held => { wrong = tr::lock_held{ lang } }
+                        git_runs => {
+                            say_failed{ &app, repo, title = tr::failed_lock{ lang }, line = tr::lock_git_runs{ lang }, words = "", help = Help::remove_lock_sure, help_text = path }
+                            return
+                        }
+                    }
+                }
+            }
+            else => {}
+        }
+        if wrong.len > 0 {
+            say_failed{ &app, repo, title = get_failed_title{ lang, action = report.action }, line = wrong, words = list::items{ list = report.words }, help = Help::none, help_text = "" }
+        } else if done.len > 0 {
+            say_done{ &app, repo, title = done }
+        }
+    }
+
+    fn get_failed_title { lang: l10n::Lang, action: work::Action } -> []u8 {
+        return match action {
+            fetch => tr::failed_fetch{ lang }, pull => tr::failed_pull{ lang }, push => tr::failed_push{ lang }, init => tr::failed_init{ lang }, remove_lock => tr::failed_lock{ lang },
+            else => tr::failed_other{ lang },
+        }
+    }
+
+    // A fault in words of its own where it is a common one. One the user asked for isn't said.
+    fn say_fault { mut app: App, repo: u64, title: []u8, fault: work::Fault, words: []u8, lock: []u8 } {
+        if fault is stopped { return }
+        let help = match fault { locked => if lock.len > 0 { Help::remove_lock } else { Help::none }, needs_sign_in => if repo != 0 { Help::open_terminal } else { Help::none }, else => Help::none }
+        say_failed{ &app, repo, title, line = get_fault_line{ lang = app.lang, fault, words }, words, help, help_text = lock }
+    }
+
+    // What the fault is, in a line or two; git's own first line for those that have no words of their
+    // own.
+    fn get_fault_line { lang: l10n::Lang, fault: work::Fault, words: []u8 } -> []u8 from words {
+        return match fault {
+            locked => tr::fault_locked{ lang },
+            no_git => tr::fault_no_git{ lang },
+            bad_name => tr::fault_bad_name{ lang },
+            needs_sign_in{ why } => match why {
+                no_password => tr::fault_no_password{ lang }, refused => tr::fault_refused{ lang }, key => tr::fault_key{ lang }, host => tr::fault_host{ lang },
+            },
+            git_failed | other | stopped => find_said{ words },
+        }
+    }
+
+    // The line of git's that says what is wrong: the first that begins `fatal:` or `error:`, without
+    // that; or the first there is.
+    fn find_said { words: []u8 } -> []u8 from words {
+        let mut at: usize = 0
+        while at < words.len {
+            let line = git::get_first_line{ text = words[at..] }
+            for prefix in ["fatal: ", "error: "] { if git::starts_with{ text = line, prefix } { return git::trim{ text = line[prefix.len..] } } }
+            at = at + line.len + 1
+        }
+        return git::get_first_line{ text = git::trim{ text = words } }
+    }
+
+    // ---- the stack, recorded last in the window's own tree, so that it is over the panels, takes
+    // the pointer from them, and is under menus and dialogs
+
+    fn show_notices { mut ui: ui::Ui, mut app: App } {
+        if app.notices.all.len == 0 { return }
+        let t = ui.theme
+        let stack = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{
+            place = ui::Place{ .. }, width = ui::fix_pixels{ size = ui.info.width }, height = ui::fix_pixels{ size = ui.info.height }, align_x = ui::Align::end, align_y = ui::Align::end,
+            padding = ui::Insets{ right = 12.0, bottom = get_bar_height{ theme = t } + 12.0, .. }, gap = 8.0, ..
+        } }
+        let mut drop: ?u64 = null
+        let from = if app.notices.all.len > NOTICES_SHOWN { app.notices.all.len - NOTICES_SHOWN } else { 0 }
+        for n at i in list::items{ list = app.notices.all } {
+            if i < from { continue }
+            let scope = ui::push_key{ &ui, key = n.id }
+            if show_notice{ &ui, &app, n } { drop = n.id }
+            ui::end{ &ui, scope }
+        }
+        ui::end{ &ui, scope = stack }
+        if let id = drop { if let at = find_notice{ app, id } { drop_notice{ &app, at } } }
+    }
+
+    // Whether it is to go: dismissed, helped, or its time is over.
+    fn show_notice { mut ui: ui::Ui, mut app: App, n: Notice } -> bool {
+        let t = ui.theme
+        let lang = ui.lang
+        let id = ui::make_id{ ui, name = "notice" }
+        let ink = if n.failed { t.danger } else { t.success }
+        let mut gone = false
+        // Notices take the pointer, so that what is under one isn't pressed through it.
+        _ = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let card = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{
+            width = ui::fix{ size = @min(NOTICE_WIDTH, ui::get_surface_room{ ui, margin = 12.0 }) }, padding = ui::Insets{ left = 12.0, right = 6.0, top = 6.0, bottom = 8.0 }, gap = 8.0,
+            fill = ui::get_raised_color{ theme = t }, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = t.radius * 1.5 }, ..
+        } }
+        {
+            let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::fix{ size = t.control_height - 4.0 }, align_y = ui::Align::center, .. } }
+            ui::add_icon{ &ui, icon = if n.failed { ui::lucide::circle_alert } else { ui::lucide::circle_check }, size = t.font_size + 2.0, color = ink }
+            ui::end{ &ui, scope = slot }
+        }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 4.0, .. } }
+        {
+            let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height - 4.0 }, align_y = ui::Align::center, .. } }
+            add_cut_text{ &ui, name = "title", text = list::items{ list = n.title }, style = ui::TextStyle{ color = t.text, font = if n.failed { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            if add_flat_button{ &ui, name = "dismiss", icon = ui::lucide::x, tip = tr::notice_dismiss{ lang }, enabled = true } { gone = true }
+            ui::end{ &ui, scope = head }
+        }
+        if n.line.len > 0 { ui::add_text{ &ui, text = cut_long{ text = list::items{ list = n.line } }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 8.0, .. }, .. } } }
+        if n.words.len > 0 or n.help != Help::none {
+            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, padding = ui::Insets{ top = 4.0, .. }, .. } }
+            let words = match n.help { none => "", remove_lock => tr::notice_remove_lock{ lang }, remove_lock_sure => tr::notice_remove_lock_sure{ lang }, open_terminal => tr::command_terminal{ lang } }
+            if words.len > 0 {
+                if ui::add_button{ &ui, label = words, opts = ui::Opts{ id = "help", .. } } {
+                    match n.help {
+                        remove_lock | remove_lock_sure => { act{ &app, repo = n.repo, action = work::Action::remove_lock{ path = list::items{ list = n.help_text }, sure = n.help == Help::remove_lock_sure } } }
+                        open_terminal => { wish_for{ &app, kind = WishKind::terminal, repo = n.repo } }
+                        none => {}
+                    }
+                    gone = true
+                }
+            }
+            if n.words.len > 0 {
+                if ui::add_button{ &ui, label = tr::notice_details{ lang }, opts = ui::Opts{ id = "details", .. } } { open_details{ &app, title = list::items{ list = n.title }, words = list::items{ list = n.words } } }
+            }
+            ui::end{ &ui, scope = row }
+        }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = card }
+        ui::describe{ &ui, id, role = ui::Role::label, label = if n.failed { "failed" } else { "done" }, value = @as(f32, n.id), flags = 0 }
+        if n.until > 0.0 and not gone {
+            // It stays while the pointer is on it.
+            let left = @as(f32, n.until - app.time)
+            if ui::is_pointer_over{ ui, id } { ui::ask_wake{ &ui, after = 0.5 } } else if left <= 0.0 { gone = true } else { ui::ask_wake{ &ui, after = left } }
+        }
+        return gone
+    }
+
+    // A notice's line isn't the place for a page of words; the details are.
+    const LINE_MOST: usize = 240
+
+    fn cut_long { text: []u8 } -> []u8 from text {
+        if text.len <= LINE_MOST { return text }
+        let mut n = LINE_MOST
+        while n > 0 and text[n] & 0xC0 == 0x80 { n = n - 1 }
+        return text[..n]
+    }
+}

@@ -1,0 +1,289 @@
+// The dock's tabs, and the rules for them. No window: tabs_test.ctx tests it without one.
+//
+//   PANELS                six tabs that are always there; closed, one only hides
+//   Tabs, Opened, Shown   the layout, and the tabs the user opened: each names a repo and what it
+//                         shows, and stays on that
+//   make_default_layout   PLAN.md's picture
+//   open_tab              a commit or a diff in a tab of its own; the one there is, if there is one
+//   show_panel, hide_panel, reset_tabs, close_tabs_of
+//   write_tabs, read_tabs     as text, for layout.json
+//
+// An opened tab goes to the group an opened tab was last focused in, or else to Diff's.
+
+use std::{arena, heap, json, list}
+
+namespace zultree3 {
+    const TAB_REPOS: u64 = 1
+    const TAB_BRANCHES: u64 = 2
+    const TAB_HISTORY: u64 = 3
+    const TAB_CHANGES: u64 = 4
+    const TAB_COMMIT: u64 = 5
+    const TAB_DIFF: u64 = 6
+    const PANELS: [6]u64 = [TAB_REPOS, TAB_BRANCHES, TAB_HISTORY, TAB_CHANGES, TAB_COMMIT, TAB_DIFF]
+    // The first opened tab. Their numbers go up, and one is never used again.
+    const TAB_OPENED: u64 = 256
+
+    // Widths of the default layout, in logical units; the middle takes the rest.
+    const REPOS_WIDTH: f32 = 250.0
+    const BRANCHES_WIDTH: f32 = 220.0
+    const SIDE_WIDTH: f32 = 440.0
+
+    // What an opened tab shows. A path is from the repository's top folder.
+    union Shown { commit{ oid: git::Oid }, diff{ source: git::Source, path: []u8, from: ?[]u8 } }
+
+    struct Opened { tab: u64, repo: u64, shown: Shown, keep: work::Keep }
+
+    struct Tabs {
+        heap: *mut heap::Heap,
+        layout: ui::DockLayout,
+        opened: list::List(Opened, heap::Heap),
+        next: u64 = TAB_OPENED,
+        last: u64 = 0,                  // the opened tab focused last, 0 for none
+        want: u64 = 0,                  // the tab to focus in its window's next frame
+        raise: ?u8 = null,              // the root whose window is to come forward
+    }
+
+    fn make_tabs { heap: *mut heap::Heap } -> Tabs {
+        return Tabs{ heap, layout = make_default_layout{}, opened = list::new(Opened){ realloc = heap::alloc, heap }, .. }
+    }
+
+    fn free_tabs { mut tabs: Tabs } {
+        for &o in list::items{ list = tabs.opened } { work::free_keep{ keep = &o.keep } }
+        list::free{ list = &tabs.opened }
+    }
+
+    fn is_panel { tab: u64 } -> bool {
+        for p in PANELS { if p == tab { return true } }
+        return false
+    }
+
+    fn find_opened { tabs: Tabs, tab: u64 } -> ?Opened from tabs {
+        for o in list::items{ list = tabs.opened } { if o.tab == tab { return o } }
+        return null
+    }
+
+    // ---- the default layout
+
+    //   Repos | Branches | History, Changes | Commit over Diff
+    fn make_default_layout {} -> ui::DockLayout {
+        let mut layout = ui::make_dock_layout{}
+        _ = ui::add_dock_tab{ &layout, tab = TAB_HISTORY, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = 0.0 } }
+        put_beside{ &layout, tab = TAB_CHANGES, with = TAB_HISTORY }
+        _ = ui::show_dock_tab{ &layout, tab = TAB_HISTORY }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_BRANCHES, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = BRANCHES_WIDTH } }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_REPOS, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::left, size = REPOS_WIDTH } }
+        _ = ui::add_dock_tab{ &layout, tab = TAB_COMMIT, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH } }
+        if let group = ui::find_dock_group{ layout, tab = TAB_COMMIT } {
+            _ = ui::add_dock_tab{ &layout, tab = TAB_DIFF, to = ui::DockPlace::beside{ group, side = ui::DockSide::bottom } }
+        }
+        return layout
+    }
+
+    // `tab` at the end of the group `with` is in.
+    fn put_beside { mut layout: ui::DockLayout, tab: u64, with: u64 } {
+        let group = ui::find_dock_group{ layout, tab = with } ifnull { return }
+        _ = ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::in_group{ group, index = @as(u32, ui::DOCK_TABS) } }
+    }
+
+    // The default layout again, with the opened tabs kept, by Diff.
+    fn reset_tabs { mut tabs: Tabs } {
+        let was = tabs.layout
+        tabs.layout = make_default_layout{}
+        for o in list::items{ list = tabs.opened } {
+            if ui::find_dock_tab_at{ layout = was, tab = o.tab } != null { put_beside{ layout = &tabs.layout, tab = o.tab, with = TAB_DIFF } }
+        }
+        _ = ui::show_dock_tab{ layout = &tabs.layout, tab = TAB_DIFF }
+        tabs.want = 0
+    }
+
+    // ---- the rules
+
+    // Whether the panel is somewhere, in front or behind another.
+    fn has_panel { tabs: Tabs, tab: u64 } -> bool { return ui::find_dock_group{ layout = tabs.layout, tab } != null }
+
+    // Whether the panel is the one its group shows.
+    fn is_in_front { tabs: Tabs, tab: u64 } -> bool {
+        let group = ui::find_dock_group{ layout = tabs.layout, tab } ifnull { return false }
+        return tabs.layout.nodes[group].shown == tab
+    }
+
+    // Brings a tab to the front where it is, or where it was when it was closed, and focuses it.
+    fn show_panel { mut tabs: Tabs, tab: u64 } {
+        if ui::is_dock_tab_hidden{ layout = tabs.layout, tab } {
+            if not ui::reveal_dock_tab{ layout = &tabs.layout, tab } { return }
+        }
+        _ = ui::show_dock_tab{ layout = &tabs.layout, tab }
+        focus_tab{ &tabs, tab }
+    }
+
+    fn focus_tab { mut tabs: Tabs, tab: u64 } {
+        let group = ui::find_dock_group{ layout = tabs.layout, tab } ifnull { return }
+        tabs.want = tab
+        tabs.raise = ui::find_dock_root{ layout = tabs.layout, node = group }
+    }
+
+    fn hide_panel { mut tabs: Tabs, tab: u64 } { _ = ui::hide_dock_tab{ layout = &tabs.layout, tab } }
+
+    // What `shown` of `repo` is shown in: the tab that has it already, or a new one; focused.
+    // Null where the dock has no room for another.
+    fn open_tab { mut tabs: Tabs, repo: u64, shown: Shown } -> !?u64 {
+        for o in list::items{ list = tabs.opened } {
+            if o.repo != repo or o.shown != shown { continue }
+            show_panel{ &tabs, tab = o.tab }
+            return o.tab
+        }
+        let tab = tabs.next
+        if not place_opened{ layout = &tabs.layout, last = tabs.last, tab } { return null }
+        let mut keep = work::make_keep{ heap = tabs.heap }
+        let own = try keep_shown{ keep = &keep, shown }
+        try list::push{ list = &tabs.opened, item = Opened{ tab, repo, shown = own, keep } }
+        tabs.next = tab + 1
+        tabs.last = tab
+        focus_tab{ &tabs, tab }
+        return tab
+    }
+
+    fn keep_shown { keep: *mut work::Keep, shown: Shown } -> !Shown {
+        return match shown {
+            commit{ oid } => Shown::commit{ oid },
+            diff{ source, path, from } => Shown::diff{ source, path = try work::keep_text{ keep, text = path }, from = try work::keep_from{ keep, from } },
+        }
+    }
+
+    fn place_opened { mut layout: ui::DockLayout, last: u64, tab: u64 } -> bool {
+        let end = @as(u32, ui::DOCK_TABS)
+        for near in [last, TAB_DIFF, TAB_COMMIT] {
+            if near == 0 { continue }
+            let group = ui::find_dock_group{ layout, tab = near } ifnull { continue }
+            return ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::in_group{ group, index = end } }
+        }
+        return ui::add_dock_tab{ &layout, tab, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = SIDE_WIDTH } }
+    }
+
+    // Forgets the opened tabs that are no longer in the layout: the dock has closed them.
+    fn drop_closed { mut tabs: Tabs } {
+        let mut i: usize = 0
+        while i < tabs.opened.len {
+            let mut o = list::items{ list = tabs.opened }[i]
+            if ui::find_dock_tab_at{ layout = tabs.layout, tab = o.tab } != null {
+                i = i + 1
+                continue
+            }
+            work::free_keep{ keep = &o.keep }
+            store::drop_at(Opened){ list = &tabs.opened, at = i }
+        }
+    }
+
+    // Closes what was opened of `repo`, which is gone from the list.
+    fn close_tabs_of { mut tabs: Tabs, repo: u64 } {
+        for o in list::items{ list = tabs.opened } { if o.repo == repo { _ = ui::close_dock_tab{ layout = &tabs.layout, tab = o.tab } } }
+        drop_closed{ &tabs }
+    }
+
+    // After a window's dock was walked: the tab in front in the group that has the focus.
+    fn note_focused { mut tabs: Tabs, group: u8 } {
+        if not ui::is_dock_group{ layout = tabs.layout, node = group } { return }
+        let tab = tabs.layout.nodes[group].shown
+        if tab >= TAB_OPENED { tabs.last = tab }
+    }
+
+    // ---- on disk
+
+    #json_gen::codec
+    enum SavedSource: u8 { unstaged, staged, commit, between, untracked, base, ours, theirs }
+
+    // `old` is a commit's own hash too. Without a path it is a commit's tab.
+    #json_gen::codec
+    struct SavedTab { tab: u64, repo: u64, source: SavedSource = SavedSource::commit, old: []u8 = "", new: []u8 = "", path: []u8 = "", from: ?[]u8 = null }
+
+    #json_gen::codec
+    struct SavedTabs { version: u32, layout: json::Raw, opened: []json::Raw = [] }
+
+    const TABS_VERSION: u32 = 1
+
+    error bad_tabs
+    // A later version's: it is not to be written over.
+    error newer_tabs
+
+    fn write_tabs { tabs: Tabs, mut writer: json::Writer(heap::Heap) } -> ! {
+        try json::begin_object{ &writer }
+        try json::write_key{ &writer, key = "version" }
+        try json::write_u64{ &writer, n = TABS_VERSION }
+        try json::write_key{ &writer, key = "layout" }
+        try ui::write_dock(heap::Heap){ &writer, layout = tabs.layout }
+        try json::write_key{ &writer, key = "opened" }
+        try json::begin_array{ &writer }
+        for o in list::items{ list = tabs.opened } {
+            let mut a: [git::HEX_MOST]u8
+            let mut b: [git::HEX_MOST]u8
+            let mut out = SavedTab{ tab = o.tab, repo = o.repo, .. }
+            match o.shown {
+                commit{ oid } => { out.old = git::format_oid{ oid, into = a[..] } }
+                diff{ source, path, from } => {
+                    out.path = path
+                    out.from = from
+                    match source {
+                        unstaged => { out.source = SavedSource::unstaged }
+                        staged => { out.source = SavedSource::staged }
+                        untracked => { out.source = SavedSource::untracked }
+                        commit{ oid } => { out.old = git::format_oid{ oid, into = a[..] } }
+                        between{ old, new } => {
+                            out.source = SavedSource::between
+                            out.old = git::format_oid{ oid = old, into = a[..] }
+                            out.new = git::format_oid{ oid = new, into = b[..] }
+                        }
+                        conflicted{ stage } => { out.source = match stage { base => SavedSource::base, ours => SavedSource::ours, theirs => SavedSource::theirs } }
+                    }
+                }
+            }
+            try write_saved_tab{ &writer, value = out }
+        }
+        try json::end_array{ &writer }
+        try json::end_object{ &writer }
+    }
+
+    // The tabs of `text`. An opened tab that is wrong, or of a repo `keep` says no to, is left out;
+    // a layout that can't be used is the default one, with every panel in it. `scratch` is only read
+    // into.
+    fn read_tabs { heap: *mut heap::Heap, mut scratch: arena::Arena, text: []u8, keep: &fn{ repo: u64 } -> bool } -> !Tabs {
+        let mut tabs = make_tabs{ heap }
+        let mut reader = json::Reader{ input = text, .. }
+        let saved = try read_saved_tabs{ &reader, heap = &scratch, realloc = arena::alloc }
+        if saved.version > TABS_VERSION { return newer_tabs }
+        for raw in saved.opened { take_saved{ &tabs, &scratch, raw, keep } iferr {} }
+        let mut from = json::Reader{ input = saved.layout.text, .. }
+        let mut layout = ui::read_dock{ reader = &from } iferr { return tabs }
+        _ = ui::keep_dock_tabs{ &layout, keep = is_known{ tabs = &tabs, _ } }
+        for p in PANELS {
+            if ui::find_dock_tab_at{ layout, tab = p } != null { continue }
+            if not ui::add_dock_tab{ &layout, tab = p, to = ui::DockPlace::at_edge{ root = 0, side = ui::DockSide::right, size = REPOS_WIDTH } } { return tabs }
+        }
+        if ui::find_dock_fault{ layout } != ui::DockFault::none { return tabs }
+        tabs.layout = layout
+        drop_closed{ &tabs }
+        return tabs
+    }
+
+    fn is_known { tabs: *Tabs, tab: u64 } -> bool { return is_panel{ tab } or find_opened{ tabs = tabs.*, tab } != null }
+
+    fn take_saved { mut tabs: Tabs, mut scratch: arena::Arena, raw: json::Raw, keep: &fn{ repo: u64 } -> bool } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let s = try read_saved_tab{ &reader, heap = &scratch, realloc = arena::alloc }
+        if s.tab < TAB_OPENED or s.tab > 0xFFFFFFFFFFFFFF or find_opened{ tabs, tab = s.tab } != null or not keep{ repo = s.repo } { return bad_tabs }
+        let source = match s.source {
+            unstaged => git::Source::unstaged, staged => git::Source::staged, untracked => git::Source::untracked,
+            commit => git::Source::commit{ oid = git::read_oid{ text = s.old } ifnull { return bad_tabs } },
+            between => git::Source::between{ old = git::read_oid{ text = s.old } ifnull { return bad_tabs }, new = git::read_oid{ text = s.new } ifnull { return bad_tabs } },
+            base => git::Source::conflicted{ stage = git::Stage::base }, ours => git::Source::conflicted{ stage = git::Stage::ours }, theirs => git::Source::conflicted{ stage = git::Stage::theirs },
+        }
+        let mut shown = Shown::diff{ source, path = s.path, from = s.from }
+        if s.path.len == 0 {
+            let commit{ oid } = source else { return bad_tabs }
+            shown = Shown::commit{ oid }
+        }
+        let mut own = work::make_keep{ heap = tabs.heap }
+        let kept = try keep_shown{ keep = &own, shown }
+        try list::push{ list = &tabs.opened, item = Opened{ tab = s.tab, repo = s.repo, shown = kept, keep = own } }
+        tabs.next = @max(tabs.next, s.tab + 1)
+    }
+}

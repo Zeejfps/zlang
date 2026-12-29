@@ -1,0 +1,31 @@
+frames 5
+shot {shot}.png
+key digit_2 ctrl
+frames 3
+click "repo.fetch"
+frames 3
+click "repo.pull"
+frames 3
+shot {shot}-notices.png
+wait 5
+click "#2/dismiss"
+frames 3
+click "menu repo"
+frames 3
+shot {shot}-menu.png
+key escape
+frames 3
+key comma ctrl
+frames 3
+shot {shot}-settings.png
+click "Diffs"
+frames 3
+shot {shot}-settings-diffs.png
+key escape
+frames 3
+key digit_4 ctrl
+key digit_3 ctrl
+frames 3
+key digit_4 alt
+frames 3
+shot {shot}-orchard.png

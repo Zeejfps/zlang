@@ -1,0 +1,14 @@
+frames 4
+text "status repo" behind
+expect "repo.pull" enabled
+value "repo.pull" 2
+expect "repo.push" disabled
+click "repo.fetch"
+frames 3
+expect "#1/done"
+click "repo.pull"
+frames 3
+value "repo.pull" 0
+expect "#2/done"
+wait 5
+frames 2

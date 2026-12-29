@@ -1,0 +1,152 @@
+// The settings dialog: its sections on the left, what they hold on the right. A change is made at
+// once, and the store writes it.
+
+namespace zultree3 {
+    enum SettingsPage: u8 { looks, repos, diffs }
+
+    const PAGES: [_]SettingsPage = [SettingsPage::looks, SettingsPage::repos, SettingsPage::diffs]
+
+    // Percent of the monitor's own scale, which 100 is.
+    const SCALE_COUNT: usize = 9
+    const SCALES: [SCALE_COUNT]u32 = [75, 80, 90, 100, 110, 125, 150, 175, 200]
+    // Minutes between fetches in the background; 0 is never.
+    const FETCH_TIME_COUNT: usize = 7
+    const FETCH_TIMES: [FETCH_TIME_COUNT]u32 = [0, 1, 5, 10, 15, 30, 60]
+    const CONTEXT_COUNT: usize = 6
+    const CONTEXTS: [CONTEXT_COUNT]u32 = [0, 1, 3, 5, 10, 25]
+    // The languages there are words in, each by its own name, after the system's.
+    struct LanguageName { tag: []u8, name: []u8 }
+    const LANGUAGE_COUNT: usize = 1
+    const LANGUAGES: [LANGUAGE_COUNT]LanguageName = [LanguageName{ tag = "en", name = "English" }]
+
+    fn open_settings { mut app: App } { _ = open_dialog{ &app, kind = DialogKind::settings{ page = SettingsPage::looks }, title = "", text = "" } }
+
+    fn get_page_name { lang: l10n::Lang, page: SettingsPage } -> []u8 {
+        return match page { looks => tr::settings_looks{ lang }, repos => tr::settings_repos{ lang }, diffs => tr::settings_diffs{ lang } }
+    }
+
+    fn show_settings { mut ui: ui::Ui, mut app: App, page: SettingsPage } {
+        let lang = ui.lang
+        let frame = begin_frame{ &ui, name = "settings", title = tr::settings_title{ lang }, size = FrameSize{ width = 640.0, height = 400.0 }, busy = false }
+        let both = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 20.0, .. } }
+        {
+            let tabs = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 150.0 }, gap = 2.0, .. } }
+            for p in PAGES { if add_page{ &ui, label = get_page_name{ lang, page = p }, on = p == page } { app.dialog.kind = DialogKind::settings{ page = p } } }
+            ui::end{ &ui, scope = tabs }
+        }
+        let mut s = app.store.settings
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 14.0, .. } }
+        match page {
+            looks => {
+                let themes: [3][]u8 = [tr::settings_theme_system{ lang }, tr::settings_theme_dark{ lang }, tr::settings_theme_light{ lang }]
+                let mut theme = @as(i32, @as(u8, s.theme))
+                add_setting{ &ui, label = tr::settings_theme{ lang }, note = tr::settings_theme_note{ lang }, field = add_choice{ name = "theme", items = themes[..], value = &theme, _ } }
+                s.theme = @as(store::Theme, @as(u8, theme))
+                let mut texts: [SCALE_COUNT][]u8
+                for p at i in SCALES { texts[i] = write_percent{ &ui, percent = p } }
+                let mut scale = find_scale{ scale = s.scale }
+                add_setting{ &ui, label = tr::settings_scale{ lang }, note = tr::settings_scale_note{ lang }, field = add_choice{ name = "scale", items = texts[..], value = &scale, _ } }
+                s.scale = if SCALES[scale] == 100 { 0.0 } else { @as(f32, SCALES[scale]) / 100.0 }
+                let mut names: [LANGUAGE_COUNT + 1][]u8
+                names[0] = tr::settings_language_system{ lang }
+                let mut language: i32 = 0
+                for l at i in LANGUAGES {
+                    names[i + 1] = l.name
+                    if s.language == l.tag { language = @as(i32, i) + 1 }
+                }
+                add_setting{ &ui, label = tr::settings_language{ lang }, note = "", field = add_choice{ name = "language", items = names[..], value = &language, _ } }
+                s.language = if language == 0 { "" } else { LANGUAGES[language - 1].tag }
+            }
+            repos => {
+                let mut texts: [FETCH_TIME_COUNT][]u8
+                let mut at: i32 = -1
+                for m at i in FETCH_TIMES {
+                    if m == s.fetch_minutes { at = @as(i32, i) }
+                    if m == 0 {
+                        texts[i] = tr::settings_fetch_never{ lang }
+                        continue
+                    }
+                    ui::write_fmt{ &ui, text = tr::settings_fetch_every{ lang, count = @as(i64, m), _ } }
+                    texts[i] = ui::take_text{ &ui }
+                }
+                add_setting{ &ui, label = tr::settings_fetch{ lang }, note = tr::settings_fetch_note{ lang }, field = add_choice{ name = "fetch", items = texts[..], value = &at, _ } }
+                if at >= 0 { s.fetch_minutes = FETCH_TIMES[at] }
+                _ = ui::add_checkbox{ &ui, label = tr::settings_tree{ lang }, value = &s.tree, opts = ui::Opts{ id = "tree", .. } }
+            }
+            diffs => {
+                let sides: [2][]u8 = [tr::settings_diff_one{ lang }, tr::settings_diff_split{ lang }]
+                let mut split = @as(i32, s.diff.split)
+                add_setting{ &ui, label = tr::settings_diff_view{ lang }, note = "", field = add_choice{ name = "diff view", items = sides[..], value = &split, _ } }
+                s.diff.split = split == 1
+                let mut texts: [CONTEXT_COUNT][]u8
+                let mut at: i32 = -1
+                for c at i in CONTEXTS {
+                    if c == s.diff.context { at = @as(i32, i) }
+                    ui::write_fmt{ &ui, text = tr::settings_context_lines{ lang, count = @as(i64, c), _ } }
+                    texts[i] = ui::take_text{ &ui }
+                }
+                add_setting{ &ui, label = tr::settings_context{ lang }, note = tr::settings_context_note{ lang }, field = add_choice{ name = "context", items = texts[..], value = &at, _ } }
+                if at >= 0 { s.diff.context = CONTEXTS[at] }
+                let blanks: [3][]u8 = [tr::settings_blanks_exact{ lang }, tr::settings_blanks_amount{ lang }, tr::settings_blanks_all{ lang }]
+                let mut blank = @as(i32, @as(u8, s.diff.blanks))
+                add_setting{ &ui, label = tr::settings_blanks{ lang }, note = "", field = add_choice{ name = "blanks", items = blanks[..], value = &blank, _ } }
+                s.diff.blanks = @as(store::Blanks, @as(u8, blank))
+                _ = ui::add_checkbox{ &ui, label = tr::settings_wrap{ lang }, value = &s.diff.wrap, opts = ui::Opts{ id = "wrap", .. } }
+                _ = ui::add_checkbox{ &ui, label = tr::settings_whole{ lang }, value = &s.diff.whole_file, opts = ui::Opts{ id = "whole", .. } }
+            }
+        }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = both }
+        answer_frame{ &app, pressed = end_frame{ &ui, frame, foot = Foot{ plain = true, .. } } }
+        if s == app.store.settings { return }
+        let fetching = s.fetch_minutes != app.store.settings.fetch_minutes
+        store::set_settings{ store = &app.store, settings = s } iferr {}
+        if fetching { apply_fetching{ &app } }
+        note_change{ &app }
+    }
+
+    // The nearest there is to a scale of the store's, whose 0 is 100 percent.
+    fn find_scale { scale: f32 } -> i32 {
+        let percent = if scale == 0.0 { 100.0 } else { scale * 100.0 }
+        let mut best: i32 = 0
+        for s at i in SCALES { if get_gap{ a = @as(f32, s), b = percent } < get_gap{ a = @as(f32, SCALES[best]), b = percent } { best = @as(i32, i) } }
+        return best
+    }
+
+    fn get_gap { a: f32, b: f32 } -> f32 { return if a > b { a - b } else { b - a } }
+
+    fn write_percent { mut ui: ui::Ui, percent: u32 } -> []u8 from ui {
+        ui::write_fmt{ &ui, text = @fmt("{}%", percent) }
+        return ui::take_text{ &ui }
+    }
+
+    // A name and what it does on the left, its field on the right.
+    fn add_setting { mut ui: ui::Ui, label: []u8, note: []u8, field: &fn{ mut ui: ui::Ui } } {
+        let t = ui.theme
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 16.0, align_y = ui::Align::center, .. } }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, gap = 2.0, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ .. } }
+        if note.len > 0 { ui::add_text{ &ui, text = note, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } } }
+        ui::end{ &ui, scope = col }
+        field{ &ui }
+        ui::end{ &ui, scope = row }
+    }
+
+    fn add_choice { mut ui: ui::Ui, name: []u8, items: [][]u8, mut value: i32 } {
+        _ = ui::add_combo{ &ui, label = name, &value, items, opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = 170.0 }, .. }, .. } }
+    }
+
+    // A section's name in the list of them.
+    fn add_page { mut ui: ui::Ui, label: []u8, on: bool } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name = label }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill = if on { t.selection } else { get_flat_fill{ theme = t, it, enabled = true } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height }, padding = ui::Insets{ left = 10.0, right = 10.0, .. }, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = if on { t.text } else { t.text_muted }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::tab, label, value = 0.0, flags = if on { ui::NODE_SELECTED } else { 0 } }
+        return it.clicked or (it.focused and ui::take_activation{ &ui, it })
+    }
+}

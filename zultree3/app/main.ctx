@@ -1,0 +1,446 @@
+// zultree3, a desktop Git client (zultree3/PLAN.md): the host of the app (app.ctx) on ui/desk's
+// loop, with its floating dock windows: the options, the app-data folder, the fonts, the tasks of
+// ../work, and what the app wishes for that is the system's.
+//
+//   kotor/tools/ctxc run zultree3/app                       a window; close it to quit
+//   kotor/tools/ctxc run zultree3/app -- --app-data ui/out/zultree3-demo/app
+//   kotor/tools/ctxc run zultree3/app -- --app-data DIR --headless --script FILE --shot OUT.png
+//
+//   --app-data DIR       the app's own folder: store.json and layout.json (folder.ctx has the
+//                        default); made when it isn't there. A run writes to it
+//   --repo PATH          opens the repository PATH is in, listed if it wasn't, and makes it active
+//   --now SECONDS        the time taken as now, unix seconds, so that pictures say the same
+//   --theme dark|light|system, --scale S, --lang TAG     over the settings' (the scale times them)
+//   --size WxH           the main window in logical units (1440x900)
+//   --headless, --script PATH, --frames N, --shot PATH, --font PATH, --icons PATH    as every
+//                        program on ui/desk takes them (ui/desk/options.ctx)
+//   --shots DIR          when it stops, every window's last frame as DIR/zultree3-dock-NAME.png
+//
+// A scripted run waits before each frame until git has done all it was asked for, so that a picture
+// never depends on how fast it is.
+//
+// A store that can't be read is said on the console and in the window, and the app runs with an empty one that is
+// never written, so the file stays as it is. The exit code is 1 when a frame wasn't well formed,
+// or GL or the fonts refused something.
+
+use std::{Args, Clock, Fs, Io, Mem, Proc, Threads, arena, clock, fs, heap, io, json, list, mem, sync, task, utf8}
+
+const PROGRAM: []u8 = "zultree3"
+const LAYOUT_FILE: []u8 = "layout.json"
+// The Uis made: the main window, the drag's preview, seven floating windows and a spare slot.
+const DOCK_UIS: usize = 10
+// A change is written so long after it was made, in nanoseconds, and a failed write tried again.
+const WRITE_AFTER: u64 = 1000000000
+// The longest a scripted frame waits for git, in nanoseconds.
+const PATIENCE: u64 = 20000000000
+
+struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null }
+
+fn main {
+    mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
+    mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
+} -> i32 {
+    let opts = read_options{ &io, args } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--font PATH] [--icons PATH]" } }
+        return 2
+    }
+    let mut folder_buf: [4096]u8
+    let folder = zultree3::find_app_folder{ &proc, given = opts.app_data, into = folder_buf[..] } ifnull {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: no folder for the app's data: give --app-data DIR\n") }
+        return 1
+    }
+    zultree3::make_folders{ &fs, dir = folder } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: can't make the folder {}: {}\n", folder, error) }
+        return 1
+    }
+    let buf = mem::reserve{ &mem, size = 4294967296 } ifnull {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree3: out of memory" } }
+        return 1
+    }
+    let mut arena = arena::new{ buf }
+    let mut lib = ui_fonts::open{ &fonts, realloc = arena::alloc, heap = &arena, cap = ui_fonts::Capacity{ .. } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree3: the font library did not start" } }
+        return 1
+    }
+    defer ui_fonts::close{ &lib }
+    // As the frames use it, taken before the tasks are started, which never touch it.
+    let fonts_lib: *mut ui_fonts::Library = &lib
+    let font = ui_fonts::add_text_face{ &lib, path = opts.host.font }
+    let face = font.face ifnull {
+        io::print_fmt{ &io, text = @fmt("zultree3: no font it can read at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
+        return 1
+    }
+    let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
+    let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
+
+    let mut h = heap::new{ &mem }
+    let store = store::load{ &fs, &mem, heap = &h, dir = folder } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: can't read the store in {}: {}\n", folder, error) }
+        return 1
+    }
+    say_condition{ &io, folder, condition = store.condition }
+    let system_lang = ui_sdl::get_preferred_languages{ &sdl }
+    let lang = choose_language{ forced = opts.host.lang, language = store.settings.language, system = system_lang }
+    _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
+
+    let mut work = work::make{ &proc, heap = &h, options = work::Options{ .. } } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) }
+        return 1
+    }
+    let mut bell = sync::make(u64){ &threads, value = 0 }
+    // Rung whenever the window is woken, for a scripted run, which waits here and not at SDL.
+    let mut woken = sync::make(u64){ &threads, value = 0 }
+    let mut crew = task::Group{ .. }
+    let waker = ui_sdl::make_waker{ &sdl }
+    work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = wake_window{ &sdl, waker, &woken, _ } } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: can't start its tasks: {}\n", error) }
+        return 1
+    }
+    let mut app = zultree3::make_app{ heap = &h, store, work, windows = git::is_windows{ &proc }, lang }
+    let frozen = load_tabs{ &io, &fs, &mem, &app, folder }
+    zultree3::list_repos{ &app } iferr err{ error } { io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) } }
+    zultree3::note_condition{ &app }
+    if let path = opts.repo { open_path{ &fs, &app, path } }
+    let mut log: [16384]u8
+    let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, .. }
+    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, &bell, &woken, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, log = log[..] } iferr err{ error } {
+        ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
+        1
+    }
+    // What was asked of git before is done, as far as it ends soon, and what came of it is kept.
+    work::quit{ work = &app.work, &bell, &threads, &clock, group = &crew }
+    _ = zultree3::take_reports{ &app }
+    write_store{ &io, &fs, &app }
+    save_tabs{ &io, &fs, &shell }
+    io::flush{ &io }
+    return code
+}
+
+fn say_condition { mut io: Io, folder: []u8, condition: store::Condition } {
+    match condition {
+        none => {}
+        good{ left_out } => { if left_out > 0 { io::eprint_fmt{ &io, text = @fmt("zultree3: {} entries of the store in {} were wrong and are left out; the old file is kept as store.json.old\n", left_out, folder) } } }
+        newer => { io::eprint_fmt{ &io, text = @fmt("zultree3: the store in {} is a later version's: it is left as it is, and nothing is kept of this run\n", folder) } }
+        unreadable => { io::eprint_fmt{ &io, text = @fmt("zultree3: the store in {} can't be read: it is left as it is, and nothing is kept of this run\n", folder) } }
+    }
+}
+
+fn choose_language { forced: ?[]u8, language: []u8, system: l10n::Lang } -> l10n::Lang {
+    if let tag = forced { return l10n::pick_tag{ tag } }
+    return if language.len > 0 { l10n::pick_tag{ tag = language } } else { system }
+}
+
+fn read_options { mut io: Io, args: Args } -> ?Options {
+    let mut o = Options{ host = ui_desk::make_options{ width = 1440.0, height = 900.0, theme = ui::ThemeChoice::system }, .. }
+    let mut i: usize = 0
+    while i < args.len {
+        if args[i] == "--theme" and i + 1 < args.len { o.theme = ui::find_theme_choice{ name = args[i + 1] } }
+        match ui_desk::read_option{ &io, program = PROGRAM, args, at = i, opts = &o.host } {
+            taken{ next } => {
+                i = next
+                continue
+            }
+            bad => { return null }
+            other => {}
+        }
+        let a = args[i]
+        let v = ui_desk::get_value{ &io, program = PROGRAM, args, at = i } ifnull { return null }
+        i = i + 2
+        if a == "--app-data" {
+            o.app_data = v
+        } else if a == "--repo" {
+            o.repo = v
+        } else if a == "--shots" {
+            o.shots = v
+        } else if a == "--now" {
+            o.now = json::decode_u64{ text = v } iferr { return null }
+        } else {
+            ui_desk::say_unknown{ &io, program = PROGRAM, option = a }
+            return null
+        }
+    }
+    ui_desk::finish_options{ opts = &o.host }
+    return o
+}
+
+// ---- the layout's file
+
+// The tabs as they were. Whether their file is a later version's, not to be written over.
+fn load_tabs { mut io: Io, mut fs: Fs, mut mem: Mem, mut app: zultree3::App, folder: []u8 } -> bool {
+    let text = (store::read_file{ &fs, heap = app.heap, dir = folder, name = LAYOUT_FILE } iferr { return false }) ifnull { return false }
+    defer store::free_text{ heap = app.heap, text }
+    let pages = mem::reserve{ &mem, size = 64 * text.len + 1048576 } ifnull { return false }
+    defer mem::release{ &mem, pages }
+    let mut scratch = arena::new{ buf = pages }
+    let tabs = zultree3::read_tabs{ heap = app.heap, &scratch, text, keep = has_repo{ store = app.store, _ } } iferr err{ error } {
+        if not (error is zultree3::newer_tabs) { return false }
+        io::eprint_fmt{ &io, text = @fmt("zultree3: the layout in {} is a later version's: it is left as it is\n", folder) }
+        return true
+    }
+    zultree3::free_tabs{ tabs = &app.tabs }
+    app.tabs = tabs
+    return false
+}
+
+fn has_repo { store: store::Store, repo: u64 } -> bool { return store::find_repo{ store, repo } != null }
+
+// Writes the tabs if they aren't as they were last written.
+fn save_tabs { mut io: Io, mut fs: Fs, mut shell: Shell } {
+    if shell.frozen { return }
+    let mut writer = json::new_writer{ realloc = heap::alloc, heap = shell.app.heap }
+    defer json::free{ &writer }
+    zultree3::write_tabs{ tabs = shell.app.tabs, &writer } iferr { return }
+    let text = json::view{ writer }
+    let hash = @hash(text)
+    if hash == shell.saved { return }
+    // A write that fails isn't tried again until something changes.
+    shell.saved = hash
+    store::write_file{ &fs, heap = shell.app.heap, dir = shell.folder, name = LAYOUT_FILE, bytes = text } iferr err{ error } { io::eprint_fmt{ &io, text = @fmt("zultree3: can't write the layout in {}: {}\n", shell.folder, error) } }
+}
+
+fn write_store { mut io: Io, mut fs: Fs, mut app: zultree3::App } {
+    if not app.store.dirty { return }
+    store::write{ &fs, store = &app.store } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: can't write the store: {}\n", error) }
+        zultree3::note_not_kept{ &app, error }
+    }
+}
+
+// ---- the turns
+
+struct Shell {
+    app: *mut zultree3::App,
+    docks: ?ui_desk::Docks = null,
+    folder: []u8,
+    lang: l10n::Lang, system_lang: l10n::Lang, forced_lang: ?[]u8,
+    theme: ?ui::ThemeChoice,            // --theme's, until the setting is changed
+    chosen: store::Theme,               // the setting as it was last seen
+    system_dark: bool = false,
+    given: [DOCK_UIS]?bool = [null; DOCK_UIS],    // the palette each window was given last
+    scale: f32, zoom: f32 = 0.0,        // --scale's, and what the windows have
+    clock_now: u64,                     // --now's; 0: the clock's
+    frozen: bool,
+    scripted: bool,
+    saved: u64 = 0,
+    ticket: u32 = 0, picking: zultree3::WishKind = zultree3::WishKind::none,    // the folder picker that is open
+}
+
+fn run {
+    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut fs: Fs, mut bell: work::Bell, mut woken: work::Bell, mut shell: Shell,
+    mut heap: arena::Arena, clip_heap: *mut heap::Heap, opts: Options, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, log: []mut u8,
+} -> !i32 {
+    let mut host = opts.host
+    // Shown once its first frames are drawn, so that it doesn't open empty.
+    host.hold = not host.headless
+    let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = host, least_width = 480.0, least_height = 320.0, log }
+    defer ui_desk::close{ desk = &d, &sdl }
+    d.provider = ui_fonts::get_provider{ lib = &lib }
+    let mut uis: [DOCK_UIS]ui::Ui
+    for k in 0..DOCK_UIS {
+        uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang = shell.lang, cap = ui::Capacity{ elements = 32768, cmds = 65536, .. } }
+        ui::give_heap{ ui = &uis[k], heap = clip_heap }
+    }
+    shell.system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark
+    shell.docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang = shell.lang } }
+    follow_scale{ &shell, desk = &d }
+    let failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = host, program = take_turn{ &shell, &clock, &proc, &threads, &bell, &woken, _ } }
+    if let dir = opts.shots {
+        if let docks = shell.docks { if not ui_desk::write_dock_shots{ docks, desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], dir } { d.failed = true } }
+    }
+    let s = lib.stats
+    let refused = s.too_big + s.unknown + s.sizes_full + s.bad_layout + s.failed + s.bad_bitmap + s.truncated + s.bad_size + s.fallbacks_full
+    io::print_fmt{ &io, text = @fmt("zultree3: {} frames, {} not well formed, {} shapes dropped in staging; fonts: {} refused, {} characters missing\n", d.frames, d.unclean, d.dropped, refused, s.missing) }
+    return if ui_desk::is_clean{ desk = d } and refused == 0 and failed == 0 { 0 } else { 1 }
+}
+
+fn take_turn {
+    mut shell: Shell, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut bell: work::Bell, mut woken: work::Bell,
+    mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
+} -> ui_desk::Reply {
+    let app = shell.app
+    match turn {
+        tick => {
+            app.time = ui_desk::get_time{ desk, &sdl }
+            app.now = if shell.clock_now > 0 { shell.clock_now } else { @as(u64, @max(clock::read_wall{ &clock }, 0)) / 1000000000 }
+            take_dropped{ &fs, app = &app.* }
+            if shell.scripted { settle_work{ &shell, &threads, &clock, &bell, &woken } }
+            let mut changed = work::step{ work = &app.work, &bell, &clock } iferr { false }
+            if zultree3::take_reports{ app = &app.* } { changed = true }
+            if let docks = shell.docks {
+                let mut own = docks
+                if ui_desk::follow_docks{ docks = &own, &desk, &sdl, layout = &app.tabs.layout, main = ui } { changed = true }
+                shell.docks = own
+            }
+            keep{ &shell, &clock, &desk, &sdl, &io, &fs }
+            return ui_desk::Reply{ changed, quit = app.quit }
+        }
+        frame{ window } => {
+            follow_settings{ &shell, &desk }
+            ui.lang = shell.lang
+            let docks = shell.docks ifnull { return ui_desk::Reply{ .. } }
+            let choice = shell.theme ifnull get_choice{ theme = app.store.settings.theme }
+            let dark = ui::is_choice_dark{ choice, system_dark = shell.system_dark }
+            ui_desk::follow_theme{ &desk, &sdl, &ui, window, dark, theme = zultree3::make_theme{ dark }, given = shell.given[..] }
+            if ui_desk::is_docks_preview{ docks, window } {
+                ui::add_dock_outline{ &ui }
+                return ui_desk::Reply{ .. }
+            }
+            let root = ui_desk::find_window_root{ docks, window } ifnull { return ui_desk::Reply{ .. } }
+            let before = app.changes
+            let layout = app.tabs.layout
+            let mut own = docks
+            zultree3::show_window{ &ui, &fs, app = &app.*, root, windows = &own.windows, active = ui_sdl::get_focused_window{ host = desk.host } == window }
+            if let r = app.tabs.raise {
+                if let w = own.roots[r] { ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = w } }
+                app.tabs.raise = null
+            }
+            shell.docks = own
+            grant_wish{ &shell, &desk, &sdl, &proc, &ui }
+            zultree3::leave_closed{ app = &app.* }
+            let known = work::step{ work = &app.work, &bell, &clock } iferr { false }
+            return ui_desk::Reply{ changed = known or app.changes != before or app.tabs.layout != layout, quit = app.quit }
+        }
+        event{ window, event } => {
+            if event is theme_changed{ theme } { shell.system_dark = theme == ui_sdl::SystemTheme::dark }
+            if event is focus{ gained } { if gained { work::gain_focus{ work = &app.work } iferr {} } }
+            if event is folder_answered{ ticket, path } {
+                if ticket == shell.ticket { take_folder{ &shell, &fs, path } }
+                return ui_desk::Reply{ changed = true, .. }
+            }
+            if let docks = shell.docks {
+                let mut own = docks
+                let took = ui_desk::take_docks_event{ docks = &own, &desk, &sdl, layout = &app.tabs.layout, window, event }
+                shell.docks = own
+                if took { return ui_desk::Reply{ changed = true, .. } }
+            }
+        }
+        drawn => {}
+    }
+    return ui_desk::Reply{ .. }
+}
+
+fn get_choice { theme: store::Theme } -> ui::ThemeChoice {
+    return match theme { system => ui::ThemeChoice::system, dark => ui::ThemeChoice::dark, light => ui::ThemeChoice::light }
+}
+
+// The settings that are the host's to follow: the theme, the language and the scale.
+fn follow_settings { mut shell: Shell, mut desk: ui_desk::Desk } {
+    let s = shell.app.store.settings
+    if s.theme != shell.chosen {
+        shell.chosen = s.theme
+        shell.theme = null
+    }
+    shell.lang = choose_language{ forced = shell.forced_lang, language = s.language, system = shell.system_lang }
+    shell.app.lang = shell.lang
+    follow_scale{ &shell, &desk }
+}
+
+fn follow_scale { mut shell: Shell, mut desk: ui_desk::Desk } {
+    let own = shell.app.store.settings.scale
+    let zoom = shell.scale * (if own > 0.0 { own } else { 1.0 })
+    if zoom == shell.zoom { return }
+    shell.zoom = zoom
+    let mut docks = shell.docks ifnull { return }
+    docks.zoom = zoom
+    for w in docks.roots { if let window = w { ui_desk::set_zoom{ &desk, window, zoom } } }
+    shell.docks = docks
+}
+
+// The store and the layout written, a while after they changed: a message that is typed is a
+// change at every key.
+fn keep { mut shell: Shell, mut clock: Clock, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs } {
+    save_tabs{ &io, &fs, &shell }
+    let now = clock::read_monotonic{ &clock }
+    let since = store::check_dirty{ store = &shell.app.store, now } ifnull { return }
+    if now - since >= WRITE_AFTER { write_store{ &io, &fs, app = &shell.app.* } } else { ui_desk::ask_tick{ &desk, &sdl, after = @as(f32, WRITE_AFTER - (now - since)) / 1000000000.0 } }
+}
+
+// Until git has done all that is wanted.
+fn settle_work { mut shell: Shell, mut threads: Threads, mut clock: Clock, mut bell: work::Bell, mut woken: work::Bell } {
+    let app = shell.app
+    let until = clock::read_monotonic{ &clock } + PATIENCE
+    while true {
+        // What wakes it from here on is heard.
+        let seen = sync::get{ guarded = &woken }
+        _ = work::step{ work = &app.work, &bell, &clock } iferr { return }
+        _ = zultree3::take_reports{ app = &app.* }
+        let now = clock::read_monotonic{ &clock }
+        if is_settled{ app = app.* } or now >= until { return }
+        _ = task::run_within{ cancel = &threads, nanoseconds = until - now, run = wait_for_wake{ &threads, &woken, seen, _ } } iferr {}
+    }
+}
+
+fn wait_for_wake { mut threads: Threads, mut woken: work::Bell, seen: u64 } -> ! {
+    try sync::when{ &threads, guarded = &woken, ready = is_rung{ seen, _ }, run = work::go_on{ _ } }
+}
+
+fn is_rung { seen: u64, value: u64 } -> bool { return value != seen }
+
+// On any task.
+fn wake_window { mut sdl: ui_sdl::Waking, waker: ui_sdl::Waker, mut woken: work::Bell } {
+    ui_sdl::wake{ waking = &sdl, waker }
+    work::ring{ bell = &woken }
+}
+
+fn is_settled { app: zultree3::App } -> bool {
+    if app.work.unsettled or app.work.waiting.len > 0 { return false }
+    for j in list::items{ list = app.work.jobs } { if work::is_read{ kind = j.kind } or j.kind == work::Kind::act { return false } }
+    for e in list::items{ list = app.work.repos } { if e.standing == work::Standing::unknown or (e.standing == work::Standing::there and e.watching is not_yet) { return false } }
+    return true
+}
+
+// ---- what the app wishes for
+
+fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut proc: Proc, mut ui: ui::Ui } {
+    let app = shell.app
+    let kind = app.wish.kind
+    app.wish.kind = zultree3::WishKind::none
+    let text = list::items{ list = app.wish_text }
+    match kind {
+        none => {}
+        pick_open | pick_new => {
+            let title = if kind == zultree3::WishKind::pick_new { tr::pick_new{ lang = shell.lang } } else { tr::pick_open{ lang = shell.lang } }
+            let asked = ui_sdl::ask_folder{ &sdl, host = &desk.host, window = ui_sdl::MAIN_WINDOW, title, start = "" }
+            if asked != ui_sdl::FolderAsk::asked and asked != ui_sdl::FolderAsk::kept { return }
+            shell.ticket = ui_sdl::get_folder_ticket{ host = desk.host, window = ui_sdl::MAIN_WINDOW }
+            shell.picking = kind
+        }
+        copy => { ui::copy_text{ &ui, text } }
+        web => { if not ui_sdl::open_url{ &sdl, url = text } { zultree3::note_not_opened{ app = &app.*, what = text } } }
+        reveal => {
+            let mut buf: [12400]u8
+            let opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false }
+            if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
+        }
+        terminal => { zultree3::open_terminal{ &proc, path = text } iferr { zultree3::note_not_opened{ app = &app.*, what = text } } }
+    }
+}
+
+// The folder picker's answer, null where the user thought better of it.
+fn take_folder { mut shell: Shell, mut fs: Fs, path: ?[]u8 } {
+    let kind = shell.picking
+    shell.picking = zultree3::WishKind::none
+    shell.ticket = 0
+    let picked = path ifnull { return }
+    let app = shell.app
+    if kind == zultree3::WishKind::pick_open { open_path{ &fs, app = &app.*, path = picked } } else { zultree3::make_repo_in{ &fs, app = &app.*, path = picked } }
+}
+
+fn open_path { mut fs: Fs, mut app: zultree3::App, path: []u8 } {
+    let full = fs::make_absolute{ &fs, heap = app.heap, realloc = heap::alloc, path } iferr err{ error } {
+        zultree3::note_trouble{ &app, error }
+        return
+    }
+    defer store::free_text{ heap = app.heap, text = full }
+    zultree3::add_folder{ &fs, &app, path = full }
+}
+
+fn take_dropped { mut fs: Fs, mut app: zultree3::App } {
+    if app.dropped.len == 0 { return }
+    let mut fields = git::Fields{ text = list::items{ list = app.dropped }, .. }
+    while true {
+        let one = git::next_field{ &fields } ifnull { break }
+        open_path{ &fs, &app, path = git::view{ text = app.dropped, span = one } }
+    }
+    list::clear{ list = &app.dropped }
+}

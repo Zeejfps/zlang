@@ -1,0 +1,38 @@
+// The Commit tab: the commit HEAD is on.
+
+namespace zultree3 {
+    // The seat Work keeps what the Commit tab asks for in. An opened tab's seat is its own number.
+    const COMMIT_SEAT: u64 = 1
+
+    fn show_commit { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        if show_place{ &ui, app } { return }
+        let facts = get_facts{ app, repo = 0 } ifnull { return }
+        if is_waiting{ &ui, name = "commit", known = facts.known, failed = false } { return }
+        let oid = facts.commit ifnull {
+            show_note{ &ui, icon = ui::lucide::git_commit_horizontal, title = tr::history_none{ lang }, hint = tr::history_none_hint{ lang } }
+            return
+        }
+        show_commit_of{ &ui, &app, seat = COMMIT_SEAT, repo = app.store.active, oid }
+    }
+
+    // A commit's message, who made it, and its files' count.
+    fn show_commit_of { mut ui: ui::Ui, mut app: App, seat: u64, repo: u64, oid: git::Oid } {
+        let t = ui.theme
+        let lang = ui.lang
+        let seen = work::ask{ work = &app.work, seat, repo, ask = work::Ask::commit{ oid } }
+        let answer = see_data(work::Answer){ seen }
+        if is_waiting{ &ui, name = "commit details", known = answer != null, failed = seen is failed } { return }
+        let a = answer ifnull { return }
+        let commit{ details } = a.* else { return }
+        let d = &details
+        let box = ui::begin_scroll{ &ui, id = "commit text", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 12.0 }, gap = 6.0, .. }, .. } }
+        ui::add_text{ &ui, text = git::trim{ text = git::view{ text = d.text, span = d.message } }, style = ui::TextStyle{ color = t.text, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let mut hex: [git::HEX_MOST]u8
+        ui::write_fmt{ &ui, text = @fmt("{}, {}", git::view{ text = d.text, span = d.author.name }, git::format_oid{ oid, into = hex[..] }[..7]) }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::write_fmt{ &ui, text = tr::commit_files{ lang, count = @as(i64, d.files.len), _ } }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = box }
+    }
+}

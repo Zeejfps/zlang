@@ -1,0 +1,214 @@
+// The demonstration repositories. Names, dates and hashes are the same each time, and git reads
+// none of the user's settings.
+//
+//   FOLDER/
+//     git.config           what git goes by here (GIT_CONFIG_GLOBAL)
+//     app/store.json       an app-data folder that lists the repositories in two groups
+//     repos/harbor         branches, merges, tags, stashes; staged, unstaged, untracked and
+//                          renamed files; an icon; a remote whose address goes nowhere
+//     repos/lantern        two commits ahead of its remote and three behind
+//     repos/orchard        in the middle of a merge, with two files in conflict
+//     repos/quarry         two more worktrees, quarry-fix and quarry-docs, and a submodule
+//     repos/atlas          5,000 commits, on many lanes
+//     repos/blank          no commit yet
+//     repos/gone           listed, and not there
+//     plain/               a folder that is no repository
+//     remotes/             the remotes, bare
+//
+// Commits are written with `git fast-import`, so that all of it takes a few seconds.
+
+use std::{Fs, Mem, Proc, Threads, fs, heap, list, task}
+
+namespace demo {
+    // The time the pictures are taken at (the app's --now), 2026-12-28 09:00 UTC; every commit is
+    // before it.
+    const NOW: u64 = 1798448400
+    const HOUR: u64 = 3600
+    const DAY: u64 = 86400
+
+    const ANN: []u8 = "Ann Example <ann@example.com>"
+    const BO: []u8 = "Bo Lindqvist <bo@example.com>"
+    const CHI: []u8 = "Chinwe Okafor <chinwe@example.com>"
+    const PEOPLE: [3][]u8 = [ANN, BO, CHI]
+
+    const MARKER: []u8 = ".zultree3-demo"
+
+    // The folder has something in it, and this program didn't make it.
+    error not_ours
+    error git_said{ words: []u8 }
+
+    struct Demo { heap: *mut heap::Heap, root: []u8, said: git::Said }
+
+    // Makes it all in `folder`, which is made with those above it: its full path, with `/`.
+    fn make_demo { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, heap: *mut heap::Heap, folder: []u8 } -> ![]u8 {
+        let full = try fs::make_absolute{ &fs, heap, realloc = heap::alloc, path = folder }
+        for &c in full { if c == '\\' { c = '/' } }
+        let mut d = Demo{ heap, root = full, said = git::make_said{ heap } }
+        try clear_folder{ &fs, d }
+        for c at i in full {
+            if c != '/' or i < 3 { continue }
+            fs::make_dir{ &fs, path = full[..i] } iferr err{ error } { if not (error is fs::exists) { return error } }
+        }
+        for name in ["", "/app", "/repos", "/remotes", "/plain"] { try make_folder{ &fs, d, path = name } }
+        try write{ &fs, d, path = MARKER, bytes = "" }
+        try write{ &fs, d, path = "plain/readme.txt", bytes = "Not a repository.\n" }
+        try write{ &fs, d, path = "git.config", bytes = "[user]\n\tname = Ann Example\n\temail = ann@example.com\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n[core]\n\tautocrlf = false\n\tfsync = none\n[commit]\n\tgpgSign = false\n[fastimport]\n\tunpackLimit = 1\n[transfer]\n\tunpackLimit = 1\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[advice]\n\tdetachedHead = false\n" }
+        d.said.env = try make_env{ d, when = NOW }
+        // Side by side, as git takes its time to start.
+        let env = d.said.env
+        let root: []u8 = full
+        let mut all = task::Group{ .. }
+        for which in [Which::harbor, Which::lantern, Which::orchard, Which::quarry, Which::atlas, Which::blank] {
+            try task::start_concurrent_in{ &threads, group = &all, run = make_one{ &proc, &fs, &mem, root, env, which, _ } }
+        }
+        try task::wait_all{ &threads, group = &all }
+        try list_repos{ &fs, &mem, d }
+        return full
+    }
+
+    enum Which: u8 { harbor, lantern, orchard, quarry, atlas, blank }
+
+    fn make_one { mut proc: Proc, mut fs: Fs, mut mem: Mem, root: []u8, env: [][]u8, which: Which } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut d = Demo{ heap = &h, root, said = git::make_said{ heap = &h } }
+        d.said.env = env
+        match which {
+            harbor => { try make_harbor{ &proc, &fs, &d } }
+            lantern => { try make_lantern{ &proc, &fs, &d } }
+            orchard => { try make_orchard{ &proc, &fs, &d } }
+            quarry => { try make_quarry{ &proc, &fs, &d } }
+            atlas => { try make_atlas{ &proc, &fs, &d } }
+            blank => { try git{ &proc, &fs, &d, at = "repos", args = ["init", "-q", "blank"] } }
+        }
+    }
+
+    fn clear_folder { mut fs: Fs, d: Demo } -> ! {
+        let entries = fs::list_entries{ &fs, heap = d.heap, realloc = heap::alloc, path = d.root } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        defer fs::free_entries{ heap = d.heap, realloc = heap::alloc, entries }
+        if entries.len == 0 { return }
+        let mut ours = false
+        for e in entries { if e.name == MARKER { ours = true } }
+        if not ours { return not_ours }
+        remove_tree{ &fs, d, dir = d.root }
+    }
+
+    fn remove_tree { mut fs: Fs, d: Demo, dir: []u8 } {
+        let entries = fs::list_entries{ &fs, heap = d.heap, realloc = heap::alloc, path = dir } iferr { return }
+        defer fs::free_entries{ heap = d.heap, realloc = heap::alloc, entries }
+        for e in entries {
+            let path = store::join_texts{ heap = d.heap, texts = [dir, "/", e.name] } iferr { return }
+            match e.kind {
+                directory => { remove_tree{ &fs, d, dir = path } }
+                link => { _ = git::delete_link{ &fs, path } iferr {} }
+                else => { _ = fs::remove{ &fs, path } iferr {} }
+            }
+        }
+        _ = fs::remove_dir{ &fs, path = dir } iferr {}
+    }
+
+    // ---- small ones
+
+    fn make_folder { mut fs: Fs, d: Demo, path: []u8 } -> ! {
+        fs::make_dir{ &fs, path = try store::join_texts{ heap = d.heap, texts = [d.root, path] } } iferr err{ error } { if not (error is fs::exists) { return error } }
+    }
+
+    // `path` from the root.
+    fn write { mut fs: Fs, d: Demo, path: []u8, bytes: []u8 } -> ! {
+        _ = try fs::write_all{ &fs, path = try store::join_texts{ heap = d.heap, texts = [d.root, "/", path] }, bytes }
+    }
+
+    fn make_env { d: Demo, when: u64 } -> ![][]u8 {
+        let mut env = list::new([]u8){ realloc = heap::alloc, heap = d.heap }
+        for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
+            let mut entry = git::make_text{ heap = d.heap }
+            try git::push_fmt{ into = &entry, text = @fmt("{}={} +0100", name, when) }
+            try list::push{ list = &env, item = try list::take{ list = &entry } }
+        }
+        try list::push{ list = &env, item = try store::join_texts{ heap = d.heap, texts = ["GIT_CONFIG_GLOBAL=", d.root, "/git.config"] } }
+        for fixed in ["GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true", "GIT_TERMINAL_PROMPT=0"] { try list::push{ list = &env, item = fixed } }
+        return try list::take{ list = &env }
+    }
+
+    fn git { mut proc: Proc, mut fs: Fs, mut d: Demo, at: []u8, args: [][]u8 } -> ! {
+        if try feed{ &proc, &fs, &d, at, args, stdin = "" } != 0 { return git_said{ words = list::items{ list = d.said.err } } }
+    }
+
+    fn feed { mut proc: Proc, mut fs: Fs, mut d: Demo, at: []u8, args: [][]u8, stdin: []u8 } -> !i32 {
+        let mut out = git::make_text{ heap = d.heap }
+        defer list::free{ list = &out }
+        let dir = try store::join_texts{ heap = d.heap, texts = [d.root, "/", at] }
+        return (try git::run_git{ &proc, &fs, said = &d.said, dir, call = git::Call{ args, stdin, literal = false, .. }, &out, most = git::NO_MOST }).code
+    }
+
+    // ---- commits, as fast-import reads them
+
+    struct Stream { text: git::Text, last: u32 = 0 }
+
+    // A file as a commit has it; with no bytes it is deleted.
+    struct Put { path: []u8, bytes: ?[]u8 }
+
+    struct New { branch: []u8, who: []u8, when: u64, message: []u8, from: u32 = 0, merge: u32 = 0 }
+
+    fn make_stream { d: Demo } -> Stream { return Stream{ text = git::make_text{ heap = d.heap }, .. } }
+
+    // A commit on `branch`, after the commit `from` (0: the branch's last), which it is answered by.
+    fn add_commit { mut s: Stream, new: New, puts: []Put } -> !u32 {
+        s.last = s.last + 1
+        try git::push_fmt{ into = &s.text, text = @fmt("commit refs/{}\nmark :{}\nauthor {} {} +0100\ncommitter {} {} +0100\ndata {}\n{}\n", new.branch, s.last, new.who, new.when, new.who, new.when, new.message.len, new.message) }
+        if new.from != 0 { try git::push_fmt{ into = &s.text, text = @fmt("from :{}\n", new.from) } }
+        if new.merge != 0 { try git::push_fmt{ into = &s.text, text = @fmt("merge :{}\n", new.merge) } }
+        for p in puts {
+            if let bytes = p.bytes {
+                try git::push_fmt{ into = &s.text, text = @fmt("M 100644 inline {}\ndata {}\n", p.path, bytes.len) }
+                _ = try git::add_text{ text = &s.text, bytes }
+                try git::push_fmt{ into = &s.text, text = @fmt("\n") }
+            } else {
+                try git::push_fmt{ into = &s.text, text = @fmt("D {}\n", p.path) }
+            }
+        }
+        return s.last
+    }
+
+    fn add_ref { mut s: Stream, name: []u8, mark: u32 } -> ! {
+        try git::push_fmt{ into = &s.text, text = @fmt("reset refs/{}\nfrom :{}\n\n", name, mark) }
+    }
+
+    fn add_tag { mut s: Stream, name: []u8, mark: u32, when: u64, message: []u8 } -> ! {
+        try git::push_fmt{ into = &s.text, text = @fmt("tag {}\nfrom :{}\ntagger {} {} +0100\ndata {}\n{}\n", name, mark, ANN, when, message.len, message) }
+    }
+
+    // Makes the repository `at` of what the stream has, `main` checked out.
+    fn import { mut proc: Proc, mut fs: Fs, mut d: Demo, at: []u8, mut s: Stream } -> ! {
+        try git{ &proc, &fs, &d, at = ".", args = ["init", "-q", at] }
+        if try feed{ &proc, &fs, &d, at, args = ["fast-import", "--quiet"], stdin = list::items{ list = s.text } } != 0 { return git_said{ words = list::items{ list = d.said.err } } }
+        list::free{ list = &s.text }
+        try git{ &proc, &fs, &d, at, args = ["reset", "-q", "--hard", "main"] }
+    }
+
+    // ---- the store
+
+    fn list_repos { mut fs: Fs, mut mem: Mem, d: Demo } -> ! {
+        let mut s = try store::load{ &fs, &mem, heap = d.heap, dir = try store::join_texts{ heap = d.heap, texts = [d.root, "/app"] } }
+        defer store::free{ store = &s }
+        let mut settings = s.settings
+        // Harbor's remote goes nowhere, so nothing is fetched by itself.
+        settings.fetch_minutes = 0
+        try store::set_settings{ store = &s, settings }
+        let work = try store::add_group{ store = &s, name = "Work" }
+        let maps = try store::add_group{ store = &s, name = "Maps and data" }
+        let mut slot: usize = 0
+        for each in [Listed{ name = "harbor", group = work }, Listed{ name = "lantern", group = work }, Listed{ name = "orchard", group = work }, Listed{ name = "quarry", group = work }, Listed{ name = "atlas", group = maps }, Listed{ name = "blank", group = 0 }, Listed{ name = "gone", group = 0 }] {
+            let repo = try store::add_repo{ store = &s, name = each.name, path = try store::join_texts{ heap = d.heap, texts = [d.root, "/repos/", each.name] }, group = each.group, under = 0, windows = false }
+            if slot < 3 { try store::set_hotkey{ store = &s, slot, repo } }
+            if slot == 0 { try store::set_active{ store = &s, repo } }
+            slot = slot + 1
+        }
+        _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "Harbor work", author = "Ann Example", email = "ann@harbor.example", ssh_key = "", matches = [store::Match{ host = "git.harbor.example", owner = "" }] } }
+        try store::write{ &fs, store = &s }
+    }
+
+    struct Listed { name: []u8, group: u64 }
+}

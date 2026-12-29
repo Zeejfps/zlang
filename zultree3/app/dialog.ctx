@@ -1,0 +1,137 @@
+// The frame of a dialog, which every dialog of the app has: one size whatever it says, its status in
+// a room of a fixed height, and its buttons where they are.
+//
+//   let d = begin_frame{ &ui, name = "remove repo", title, size = SMALL, busy }
+//   ... its fields, one under another: they have the room between the title and the status, and
+//       scroll if there is more of them ...
+//   match end_frame{ &ui, frame = d, foot = Foot{ go = tr::button_remove{ lang }, danger = true, status = Status::hint{ text }, .. } } {
+//       go => { ... }              // the main button, or Enter
+//       else => {}                 // the rest is answer_frame's (dialogs.ctx)
+//   }
+//
+// To add a dialog: a variant of DialogKind with all it shows, a fn that opens it with open_dialog,
+// an arm in show_dialog (dialogs.ctx) that calls its own show_NAME, and where git works for it a
+// `ticket`: `start_dialog_action` does an action for the open dialog, which is then busy, and
+// `take_dialog_report` closes it when that went well, or puts what went wrong in its status.
+//
+//   Focus     goes to the first field as it opens; to the main button where there is none.
+//   Enter     is the main button from anywhere but a field that takes Enter itself, unless it is
+//             a danger, which must be meant.
+//   Escape    closes it; while it is busy it asks to stop what runs, and it stays until that ended.
+//   Failure   git's words are in the status: their gist, with the whole a click away.
+
+namespace zultree3 {
+    struct FrameSize { width: f32, height: f32 }
+
+    const SMALL: FrameSize = FrameSize{ width = 440.0, height = 200.0 }
+
+    // `failed`: `words` are git's, whole, empty where there are no more than `text` says.
+    union Status { nothing, hint{ text: []u8 }, ask{ text: []u8 }, busy{ text: []u8 }, failed{ text: []u8, words: []u8 } }
+
+    // `go` empty: there is only Close. `also` is a second button, left of the others.
+    struct Foot { go: []u8 = "", can_go: bool = true, danger: bool = false, status: Status = Status::nothing, also: []u8 = "", plain: bool = false }
+
+    // `close`: Cancel, Close, the cross or Escape; `stop`: the same while it is busy. `details`: git's
+    // whole words are asked for.
+    enum Pressed: u8 { none, go, also, close, stop, details }
+
+    struct Frame { busy: bool, scope: ui::Scope, body: ui::Scope, closed: bool }
+
+    // The status' height: two lines and what is around them.
+    fn get_status_height { theme: ui::Theme } -> f32 { return theme.font_size * 1.36 * 2.0 + 12.0 }
+
+    fn begin_frame { mut ui: ui::Ui, name: []u8, title: []u8, size: FrameSize, busy: bool } -> Frame {
+        let mut open = true
+        let scale = ui::get_scale{ ui }
+        // No larger than the window.
+        let width = @min(size.width, @as(f32, ui.info.width) / scale - 24.0)
+        let height = @min(size.height, @as(f32, ui.info.height) / scale - 24.0)
+        let scope = ui::begin_dialog{ &ui, title, &open, opts = ui::Opts{ id = name, box = ui::Box{ width = ui::fix{ size = width }, height = ui::fix{ size = height }, padding = ui::Insets{ left = 16.0, right = 16.0, top = 10.0, bottom = 14.0 }, gap = 10.0, .. }, .. } }
+        let body = ui::begin_scroll{ &ui, id = "body", opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 8.0, .. }, .. } }
+        return Frame{ busy, scope, body, closed = not open }
+    }
+
+    fn end_frame { mut ui: ui::Ui, frame: Frame, foot: Foot } -> Pressed {
+        let lang = ui.lang
+        ui::end{ &ui, scope = frame.body }
+        let mut pressed = Pressed::none
+        if not foot.plain { if show_status{ &ui, status = foot.status } { pressed = Pressed::details } }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
+        if foot.also.len > 0 { if ui::add_button{ &ui, label = foot.also, opts = ui::Opts{ id = "also", enabled = not frame.busy, box = get_button_box{ &ui, label = foot.also }, .. } } { pressed = Pressed::also } }
+        ui::add_spacer{ &ui }
+        let away = if foot.go.len > 0 { tr::button_cancel{ lang } } else { tr::button_close{ lang } }
+        let away_pressed = ui::add_button{ &ui, label = away, opts = ui::Opts{ id = "cancel", box = get_button_box{ &ui, label = away }, shortcut = if foot.go.len == 0 { ui::Shortcut{ key = ui::Key::enter, mods = 0 } } else { ui::Shortcut{ .. } }, .. } }
+        if foot.go.len > 0 {
+            let enabled = foot.can_go and not frame.busy
+            let box = get_button_box{ &ui, label = foot.go }
+            let hit = if foot.danger { add_danger_button{ &ui, label = foot.go, enabled, box } } else { ui::add_primary_button{ &ui, label = foot.go, opts = ui::Opts{ id = "go", enabled, box, shortcut = ui::Shortcut{ key = ui::Key::enter, mods = 0 }, .. } } }
+            if hit { pressed = Pressed::go }
+        }
+        ui::end{ &ui, scope = row }
+        ui::end{ &ui, scope = frame.scope }
+        if away_pressed or frame.closed { return if frame.busy { Pressed::stop } else { Pressed::close } }
+        return pressed
+    }
+
+    fn get_button_box { mut ui: ui::Ui, label: []u8 } -> ui::Box {
+        let t = ui.theme
+        let px = ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = label }
+        return ui::Box{ width = ui::fix{ size = @max(84.0, @as(f32, px) / ui::get_scale{ ui } + 28.0) }, .. }
+    }
+
+    fn add_danger_button { mut ui: ui::Ui, label: []u8, enabled: bool, box: ui::Box } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name = "go" }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let lit = if it.held { ui::get_danger_pressed{ theme = t } } else if it.hovered { ui::get_danger_hovered{ theme = t } } else { ui::get_danger_fill{ theme = t } }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = box.width, height = ui::fix{ size = t.control_height }, align_x = ui::Align::center, align_y = ui::Align::center, fill = if enabled { lit } else { t.control }, radius = ui::round{ radius = t.radius }, .. } }
+        ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = if enabled { t.on_accent } else { t.text_disabled }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = "go", value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    // Two lines of a fixed height, whatever they say. Whether git's whole words were asked for.
+    fn show_status { mut ui: ui::Ui, status: Status } -> bool {
+        let t = ui.theme
+        let mut text: []u8 = ""
+        let mut words: []u8 = ""
+        let mut icon: ?ui::Icon = null
+        let mut fill = ui::Color{ a = 0, .. }
+        let mut ink = t.text_muted
+        let mut spins = false
+        match status {
+            nothing => {}
+            hint{ text = said } => { text = said }
+            ask{ text = said } => {
+                text = said
+                icon = ui::lucide::triangle_alert
+                fill = ui::get_warning_surface{ theme = t }
+                ink = t.warning
+            }
+            busy{ text = said } => {
+                text = said
+                spins = true
+            }
+            failed{ text = said, words = whole } => {
+                text = said
+                words = whole
+                icon = ui::lucide::circle_alert
+                fill = ui::get_danger_surface{ theme = t }
+                ink = t.danger
+            }
+        }
+        let id = ui::make_id{ ui, name = "status" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = get_status_height{ theme = t } }, padding = ui::Insets{ left = if fill.a == 0 { 0.0 } else { 10.0 }, right = 6.0, top = 6.0, bottom = 6.0 }, gap = 8.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, clip = true, .. } }
+        if spins { add_spinner{ &ui, size = t.font_size + 1.0, color = ink } }
+        if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size + 1.0, color = ink } }
+        ui::add_text{ &ui, text, style = ui::TextStyle{ color = ink, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let mut asked = false
+        if words.len > 0 { asked = ui::add_button{ &ui, label = tr::notice_details{ lang = ui.lang }, opts = ui::Opts{ id = "details", .. } } }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "status", value = 0.0, flags = 0, text }
+        if text.len > 0 { ui::add_tooltip{ &ui, anchor = id, text } }
+        return asked
+    }
+}

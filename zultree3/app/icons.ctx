@@ -1,0 +1,95 @@
+// A repo's picture in the Repos tab: the icon file at the top of its folder, or a tile with the
+// first letter of its name.
+//
+// The file is looked for once a run, when the repo is known to be there: a folder that is gone, or
+// on a drive that is slow to answer, holds nothing up.
+
+use std::{Fs, fs, heap, list}
+
+namespace zultree3 {
+    // In the order they are looked for.
+    const ICON_FILES: [_][]u8 = ["icon.png", "logo.png", "favicon.png", "favicon.ico", "icon.jpg"]
+    // A file larger than this is no icon.
+    const ICON_MOST: u64 = 1048576
+
+    struct RepoIcon { repo: u64, picture: ?ui_pic::Picture }
+
+    fn add_repo_icon { mut ui: ui::Ui, mut fs: Fs, mut app: App, facts: Facts, size: f32 } {
+        let t = ui.theme
+        let round = ui::round{ radius = 4.0 }
+        if facts.place is there {
+            let at = find_icon{ &fs, &app, repo = facts.repo }
+            if let i = at {
+                let icon = list::at{ list = app.repos.icons, i }
+                let side = ui::to_pixels{ ui, length = size }
+                if show_icon{ &ui, heap = app.heap, icon, side } is showing{ image } {
+                    let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size }, height = ui::fix{ size }, .. } }
+                    ui::paint_rounded_image{ &ui, rect = ui::Rect{ x = 0, y = 0, w = side, h = side }, region = ui::Region{ image, width = side, height = side, .. }, tint = ui::Color{ r = 255, g = 255, b = 255, .. }, radius = ui::round{ radius = ui::to_pixels_f32{ ui, length = 4.0 } } }
+                    ui::end{ &ui, scope = el }
+                    return
+                }
+            }
+        }
+        let gone = facts.place is missing | not_repository
+        let fill = if gone { t.control } else { paint{ hex = TILES[@as(usize, @hash(facts.repo.name) % TILES.len)] } }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size }, height = ui::fix{ size }, align_x = ui::Align::center, align_y = ui::Align::center, fill, radius = round, .. } }
+        ui::add_text{ &ui, text = get_first_letter{ &ui, text = facts.repo.name }, style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = size * 0.62, color = if gone { t.text_disabled } else { paint{ hex = 0xFFFFFF } }, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    union IconShown { none, showing{ image: ui::Image } }
+
+    fn show_icon { mut ui: ui::Ui, heap: *mut heap::Heap, icon: *mut RepoIcon, side: i32 } -> IconShown {
+        let mut picture = icon.picture ifnull { return IconShown::none }
+        let px = @as(u32, side)
+        let image = ui_pic::show_rendition{ &ui, heap, source = picture.pixels, r = &picture.thumb, width = px, height = px }
+        icon.picture = picture
+        return if let i = image { IconShown::showing{ image = i } } else { IconShown::none }
+    }
+
+    // The name's first letter, a large one where it has one in ASCII.
+    fn get_first_letter { mut ui: ui::Ui, text: []u8 } -> []u8 from ui and text {
+        let first = text[..ui::text::step_char{ text, at = 0, encoding = ui::Encoding::utf8 }]
+        if first.len != 1 { return first }
+        let mut one: [1]u8 = [std::ascii::to_upper{ c = first[0] }]
+        ui::write_fmt{ &ui, text = @fmt("{}", one[..]) }
+        return ui::take_text{ &ui }
+    }
+
+    // Its place in the list, read into it the first time.
+    fn find_icon { mut fs: Fs, mut app: App, repo: store::Repo } -> ?usize {
+        for x at i in list::items{ list = app.repos.icons } { if x.repo == repo.id { return i } }
+        list::push{ list = &app.repos.icons, item = RepoIcon{ repo = repo.id, picture = read_icon{ &fs, heap = app.heap, folder = repo.path } } } iferr { return null }
+        return app.repos.icons.len - 1
+    }
+
+    fn read_icon { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> ?ui_pic::Picture {
+        for name in ICON_FILES {
+            let path = store::join_texts{ heap, texts = [folder, "/", name] } iferr { return null }
+            defer store::free_text{ heap, text = path }
+            let size = fs::size{ &fs, path } iferr { continue }
+            if size == 0 or size > ICON_MOST { continue }
+            let bytes = fs::read_all{ &fs, heap, realloc = heap::alloc, path } iferr { continue }
+            defer store::free_text{ heap, text = bytes }
+            return ui_pic::read_picture{ heap, bytes, kind = image::find_kind{ bytes }, limits = image::Limits{ .. } } iferr { continue }
+        }
+        return null
+    }
+
+    // The icons of repos that are no longer listed.
+    fn drop_icons { mut ui: ui::Ui, mut app: App } {
+        let mut i: usize = 0
+        while i < app.repos.icons.len {
+            let icon = list::items{ list = app.repos.icons }[i]
+            if store::find_repo{ store = app.store, repo = icon.repo } != null {
+                i = i + 1
+                continue
+            }
+            if let p = icon.picture {
+                let mut pic = p
+                ui_pic::free_picture{ &ui, heap = app.heap, &pic }
+            }
+            store::drop_at(RepoIcon){ list = &app.repos.icons, at = i }
+        }
+    }
+}

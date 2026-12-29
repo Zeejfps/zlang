@@ -1,0 +1,37 @@
+// What the window shows in place of the dock while no repo is listed.
+
+namespace zultree3 {
+    fn show_welcome { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 24.0 }, gap = 8.0, align_x = ui::Align::center, align_y = ui::Align::center, fill = t.surface, clip = true, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::folder_git_2, size = 40.0, color = t.accent }
+        ui::add_text{ &ui, text = tr::welcome_title{ lang }, style = ui::TextStyle{ size = t.font_size * 1.6, color = t.text, .. }, box = ui::Box{ padding = ui::Insets{ top = 8.0, .. }, .. } }
+        ui::add_text{ &ui, text = tr::welcome_hint{ lang }, style = ui::TextStyle{ color = t.text_muted, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ .. } }
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 300.0 }, padding = ui::Insets{ top = 16.0, .. }, gap = 6.0, .. } }
+        for command in [Command::add_repo, Command::new_repo] { add_big_button{ &ui, &app, command } }
+        ui::end{ &ui, scope = col }
+        ui::end{ &ui, scope = room }
+    }
+
+    // A command with its icon and its keys, as wide as its column.
+    fn add_big_button { mut ui: ui::Ui, mut app: App, command: Command } {
+        let t = ui.theme
+        let info = find_info{ command }
+        let words = get_words{ &ui, command }
+        let id = ui::make_id{ ui, name = info.name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let fill = if it.held { ui::get_control_pressed{ theme = t } } else if it.hovered { ui::get_control_hovered{ theme = t } } else { t.control }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 38.0 }, padding = ui::Insets{ left = 14.0, right = 14.0, .. }, gap = 10.0, align_y = ui::Align::center, fill, border = ui::color_sides{ color = t.border }, border_width = ui::inset{ by = t.border_width }, radius = ui::round{ radius = 6.0 }, .. } }
+        ui::add_icon{ &ui, icon = info.icon, size = t.font_size + 3.0, color = t.text_muted }
+        ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::add_spacer{ &ui }
+        let lang = ui.lang
+        ui::write_fmt{ &ui, text = @fmt("{}", ui::write_shortcut{ lang, shortcut = get_keys{ app, command }, _ }) }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, .. }, box = ui::Box{ .. } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = 6.0 } }
+        ui::end{ &ui, scope = el }
+        ui::describe{ &ui, id, role = ui::Role::button, label = info.name, value = 0.0, flags = 0 }
+        if it.clicked or (it.focused and ui::take_activation{ &ui, it }) { run_command{ &app, command, repo = 0 } }
+    }
+}

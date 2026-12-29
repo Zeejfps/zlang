@@ -1,0 +1,42 @@
+// The Branches tab: the active repo's branches by name, with what each is ahead and behind.
+
+use std::list
+
+namespace zultree3 {
+    fn show_branches { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        if show_place{ &ui, app } { return }
+        let seen = work::get_refs{ work = app.work, repo = app.store.active }
+        let refs = see_data(git::Refs){ seen }
+        if is_waiting{ &ui, name = "branches", known = refs != null, failed = seen is failed } { return }
+        let r = refs ifnull { return }
+        let all = list::items{ list = r.branches }
+        if all.len == 0 {
+            show_note{ &ui, icon = ui::lucide::git_branch, title = tr::branches_none{ lang }, hint = tr::branches_none_hint{ lang } }
+            return
+        }
+        let lines = begin_lines{ &ui, name = "branches", count = all.len }
+        for i in lines.first..lines.last {
+            let b = all[i]
+            let row = ui::begin_list_row{ &ui, list = lines, index = i, selected = false }
+            ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size, color = if b.current { t.success } else { t.text_muted } }
+            ui::add_text{ &ui, text = git::view{ text = r.text, span = b.name }, style = ui::TextStyle{ font = if b.current { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }, color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            ui::add_spacer{ &ui }
+            if b.tracking is remote{ ahead, behind } {
+                if behind > 0 { add_count{ &ui, icon = ui::lucide::arrow_down, count = behind, color = t.text_muted } }
+                if ahead > 0 { add_count{ &ui, icon = ui::lucide::arrow_up, count = ahead, color = t.text_muted } }
+            }
+            ui::end{ &ui, scope = row.scope }
+        }
+        ui::end{ &ui, scope = lines.scope }
+    }
+
+    // Whether there is nothing to show yet, which it then says, quietly, or that git failed.
+    fn is_waiting { mut ui: ui::Ui, name: []u8, known: bool, failed: bool } -> bool {
+        let slow = is_slow{ &ui, name, waiting = not known and not failed }
+        if known { return false }
+        if failed { show_note{ &ui, icon = ui::lucide::circle_alert, title = tr::note_failed{ lang = ui.lang }, hint = "" } } else { show_wait{ &ui, slow } }
+        return true
+    }
+}

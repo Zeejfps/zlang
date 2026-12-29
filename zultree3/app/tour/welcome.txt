@@ -1,0 +1,26 @@
+frames 4
+expect "file.open"
+shot {shot}.png
+# A folder that is no repository is asked about.
+drop 700 500 "{root}/plain"
+frames 4
+text "init/status" "The files in it stay as they are."
+shot {shot}-init.png
+click "init/cancel"
+frames 3
+expect "file.open"
+key n ctrl
+frames 2
+folder cancel
+frames 2
+key o ctrl
+frames 2
+folder "{root}/plain"
+frames 4
+click "init/go"
+frames 6
+text "status repo" plain
+# A folder in a repository opens the repository.
+drop 700 500 "{root}/repos/harbor/src"
+frames 4
+text "status repo" harbor

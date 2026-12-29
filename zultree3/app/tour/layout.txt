@@ -1,0 +1,13 @@
+frames 4
+expect "#5/.close"
+click "#5/.close"
+frames 3
+click "#2/.close"
+frames 3
+shot {shot}-closed.png
+key digit_2 alt
+frames 3
+expect "#2/.close"
+key digit_4 alt
+frames 4
+shot {shot}.png

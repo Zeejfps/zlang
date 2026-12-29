@@ -1,0 +1,152 @@
+// What the panels and the bars share.
+//
+//   show_note           an empty panel's words, in its middle
+//   show_place          the same for a repo that can't be shown: missing, no repository, git failed
+//   is_slow             whether something has been waited for long enough to say so
+//   add_flat_button     an icon, without a frame until the pointer is on it
+//   add_spinner, add_dot, add_count
+//   add_cut_text        a line that ends in dots where it doesn't fit, whole in its tooltip
+//   begin_lines         a plain list of `count` rows, for a panel
+//   write_tip           words and their keys, `Fetch (Ctrl+Shift+F)`
+
+use std::{list, math as libm}
+
+namespace zultree3 {
+    // How long nothing is said of a wait, in seconds.
+    const QUIET: f32 = 0.4
+
+    // Whether `waiting` has gone on for longer than QUIET, by the id it is asked under. It asks for
+    // the frame in which the answer changes.
+    fn is_slow { mut ui: ui::Ui, name: []u8, waiting: bool } -> bool {
+        let id = ui::make_id{ ui, name }
+        let mut v = ui::load_state{ &ui, id }
+        if not waiting {
+            v.i[0] = 0
+            ui::store_state{ &ui, id, values = v }
+            return false
+        }
+        if v.i[0] == 0 {
+            v.i[0] = 1
+            v.f[0] = ui::get_time{ ui }
+        }
+        ui::store_state{ &ui, id, values = v }
+        let left = v.f[0] + QUIET - ui::get_time{ ui }
+        if left <= 0.0 { return true }
+        ui::ask_wake{ &ui, after = left }
+        return false
+    }
+
+    fn show_note { mut ui: ui::Ui, icon: ui::Icon, title: []u8, hint: []u8 } {
+        let t = ui.theme
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 16.0 }, gap = 6.0, align_x = ui::Align::center, align_y = ui::Align::center, clip = true, .. } }
+        ui::add_icon{ &ui, icon, size = 24.0, color = t.text_disabled }
+        ui::add_text{ &ui, text = title, style = ui::TextStyle{ color = t.text_muted, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ .. } }
+        if hint.len > 0 { ui::add_text{ &ui, text = hint, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, wrap = true, align = ui::Align::center, .. }, box = ui::Box{ .. } } }
+        ui::end{ &ui, scope = col }
+    }
+
+    // Says why the active repo's panels have nothing to show. False when they have.
+    fn show_place { mut ui: ui::Ui, app: App } -> bool {
+        let lang = ui.lang
+        let facts = get_facts{ app, repo = 0 } ifnull {
+            show_note{ &ui, icon = ui::lucide::folder_git_2, title = tr::note_no_repo{ lang }, hint = tr::note_no_repo_hint{ lang } }
+            return true
+        }
+        match facts.place {
+            there => { return false }
+            unknown => { show_wait{ &ui, slow = is_slow{ &ui, name = "place wait", waiting = true } } }
+            missing => { show_note{ &ui, icon = ui::lucide::folder_x, title = tr::note_missing{ lang }, hint = facts.repo.path } }
+            not_repository => { show_note{ &ui, icon = ui::lucide::folder_x, title = tr::note_not_repository{ lang }, hint = facts.repo.path } }
+            failed{ why } => { show_note{ &ui, icon = ui::lucide::circle_alert, title = tr::note_failed{ lang }, hint = git::get_first_line{ text = list::items{ list = why.words } } } }
+        }
+        return true
+    }
+
+    // The empty room of what is still being read; a spinner once that has taken long.
+    fn show_wait { mut ui: ui::Ui, slow: bool } {
+        let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        if slow { add_spinner{ &ui, size = 18.0, color = ui.theme.text_muted } }
+        ui::end{ &ui, scope = col }
+    }
+
+    // Twelve steps a turn, and a turn a second: as smooth as it need be, and a frame for each step.
+    fn add_spinner { mut ui: ui::Ui, size: f32, color: ui::Color } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size }, height = ui::fix{ size }, .. } }
+        let side = @as(f32, ui::to_pixels{ ui, length = size })
+        let step = @as(i32, ui::get_time{ ui } * 12.0) % 12
+        let middle = side * 0.5
+        for k in 0..12 {
+            let turn = @as(f32, k) * 0.5235988
+            let x = libm::cosf{ x = turn }
+            let y = libm::sinf{ x = turn }
+            // The one it is at is the strongest, those behind it fade.
+            let behind = @as(f32, (step - k + 12) % 12) / 12.0
+            let mut ink = color
+            ink.a = @round_saturate(u8, @as(f32, color.a) * (1.0 - 0.88 * behind))
+            ui::paint_line{ &ui, x0 = middle + x * side * 0.24, y0 = middle + y * side * 0.24, x1 = middle + x * side * 0.44, y1 = middle + y * side * 0.44, width = @max(side * 0.085, 1.0), color = ink, cap = ui::Cap::round }
+        }
+        ui::end{ &ui, scope = el }
+        ui::ask_wake{ &ui, after = 1.0 / 12.0 }
+    }
+
+    fn add_dot { mut ui: ui::Ui, size: f32, color: ui::Color } {
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size }, height = ui::fix{ size }, fill = color, radius = ui::round{ radius = size * 0.5 }, .. } }
+        ui::end{ &ui, scope = el }
+    }
+
+    // An icon and a number, for commits ahead and behind.
+    fn add_count { mut ui: ui::Ui, icon: ui::Icon, count: u32, color: ui::Color } {
+        let size = get_small{ theme = ui.theme }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 1.0, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon, size, color }
+        ui::write_fmt{ &ui, text = @fmt("{}", count) }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ size, color, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = row }
+    }
+
+    // `name` is its id, `tip` its tooltip; a click, or Enter or Space on it.
+    fn add_flat_button { mut ui: ui::Ui, name: []u8, icon: ui::Icon, tip: []u8, enabled: bool } -> bool {
+        let t = ui.theme
+        let id = ui::make_id{ ui, name }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ enabled, .. } }
+        let side = ui::fix{ size = t.control_height - 4.0 }
+        let b = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = side, height = side, align_x = ui::Align::center, align_y = ui::Align::center, fill = get_flat_fill{ theme = t, it, enabled }, radius = ui::round{ radius = t.radius }, .. } }
+        ui::add_icon{ &ui, icon, size = t.font_size + 1.0, color = if not enabled { t.text_disabled } else if it.hovered { t.text } else { t.text_muted } }
+        if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
+        ui::end{ &ui, scope = b }
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = 0.0, flags = if enabled { 0 } else { ui::NODE_DISABLED } }
+        if tip.len > 0 { ui::add_tooltip{ &ui, anchor = id, text = tip } }
+        return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
+    }
+
+    fn get_flat_fill { theme: ui::Theme, it: ui::Interaction, enabled: bool } -> ui::Color {
+        if not enabled or not it.hovered { return ui::Color{ a = 0, .. } }
+        return if it.held { ui::get_control_pressed{ theme } } else { ui::get_control_hovered{ theme } }
+    }
+
+    fn add_cut_text { mut ui: ui::Ui, name: []u8, text: []u8, style: ui::TextStyle, box: ui::Box } {
+        let id = ui::make_id{ ui, name }
+        let mut cut = style
+        cut.overflow = ui::Overflow::ellipsis
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box }
+        ui::add_text{ &ui, text, style = cut, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = el }
+        let rect = ui::get_rect{ ui, id } ifnull { return }
+        let need = ui::measure_text{ &ui, font = style.font ifnull ui.theme.font, size = ui::to_font_size{ ui, size = style.size ifnull ui.theme.font_size }, text }
+        if need > rect.w { ui::add_tooltip{ &ui, anchor = id, text } }
+    }
+
+    fn begin_lines { mut ui: ui::Ui, name: []u8, count: usize } -> ui::List {
+        return ui::begin_list{ &ui, id = name, count = @saturate(u32, count), row_height = ui.theme.row_height, opts = ui::Opts{ box = ui::Box{ fill = ui.theme.surface, border_width = ui::inset{ by = 0.0 }, padding = ui::inset{ by = 0.0 }, .. }, .. } }
+    }
+
+    fn write_tip { mut ui: ui::Ui, words: []u8, keys: ui::Shortcut } -> []u8 from ui {
+        if keys.key == ui::Key::none {
+            ui::write_fmt{ &ui, text = @fmt("{}", words) }
+        } else {
+            let lang = ui.lang
+            ui::write_fmt{ &ui, text = @fmt("{} ({})", words, ui::write_shortcut{ lang, shortcut = keys, _ }) }
+        }
+        return ui::take_text{ &ui }
+    }
+}

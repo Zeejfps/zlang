@@ -1,0 +1,117 @@
+// The dock's tabs without a window.
+
+use std::{Mem, Test, arena, heap, json, list, mem}
+
+namespace zultree3_tests {
+    fn make_oid { byte: u8 } -> git::Oid {
+        let mut oid = git::Oid{ .. }
+        for i in 0..20 { oid.bytes[i] = byte }
+        return oid
+    }
+
+    fn is_sound { tabs: zultree3::Tabs } -> bool { return ui::find_dock_fault{ layout = tabs.layout } == ui::DockFault::none }
+
+    fn get_group { tabs: zultree3::Tabs, tab: u64 } -> u8 { return ui::find_dock_group{ layout = tabs.layout, tab } ifnull ui::DOCK_NONE }
+
+    #test
+    fn the_default_layout_is_the_plans { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let tabs = zultree3::make_tabs{ heap = &h }
+        @expect(&t, is_sound{ tabs })
+        for p in zultree3::PANELS { @expect(&t, zultree3::has_panel{ tabs, tab = p }) }
+        @expect(&t, get_group{ tabs, tab = zultree3::TAB_HISTORY } == get_group{ tabs, tab = zultree3::TAB_CHANGES })
+        @expect(&t, zultree3::is_in_front{ tabs, tab = zultree3::TAB_HISTORY })
+        @expect(&t, get_group{ tabs, tab = zultree3::TAB_COMMIT } != get_group{ tabs, tab = zultree3::TAB_DIFF })
+    }
+
+    #test
+    fn a_panel_hides_and_comes_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tabs = zultree3::make_tabs{ heap = &h }
+        for p in zultree3::PANELS {
+            zultree3::hide_panel{ &tabs, tab = p }
+            @expect(&t, not zultree3::has_panel{ tabs, tab = p })
+            @expect(&t, is_sound{ tabs })
+        }
+        // All of them are away, and each comes back.
+        for p in zultree3::PANELS {
+            zultree3::show_panel{ &tabs, tab = p }
+            @expect(&t, zultree3::is_in_front{ tabs, tab = p })
+            @expect(&t, tabs.want == p)
+        }
+        @expect(&t, is_sound{ tabs })
+    }
+
+    #test
+    fn what_is_opened_has_one_tab { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tabs = zultree3::make_tabs{ heap = &h }
+        let commit = zultree3::Shown::commit{ oid = make_oid{ byte = 1 } }
+        let a = (try zultree3::open_tab{ &tabs, repo = 3, shown = commit }) ifnull 0
+        @expect(&t, a >= zultree3::TAB_OPENED)
+        @expect(&t, get_group{ tabs, tab = a } == get_group{ tabs, tab = zultree3::TAB_DIFF })
+        let diff = zultree3::Shown::diff{ source = git::Source::staged, path = "src/a.ctx", from = null }
+        let b = (try zultree3::open_tab{ &tabs, repo = 3, shown = diff }) ifnull 0
+        @expect(&t, b != a and zultree3::is_in_front{ tabs, tab = b })
+        // The same again is the same tab; of another repo it isn't.
+        @expect(&t, (try zultree3::open_tab{ &tabs, repo = 3, shown = commit }) == a)
+        @expect(&t, zultree3::is_in_front{ tabs, tab = a })
+        let c = (try zultree3::open_tab{ &tabs, repo = 4, shown = commit }) ifnull 0
+        @expect(&t, c != a)
+        // Closed, it is forgotten, and its number isn't used again.
+        _ = ui::close_dock_tab{ layout = &tabs.layout, tab = c }
+        zultree3::drop_closed{ &tabs }
+        @expect(&t, zultree3::find_opened{ tabs, tab = c } == null)
+        @expect(&t, ((try zultree3::open_tab{ &tabs, repo = 4, shown = commit }) ifnull 0) > c)
+        zultree3::close_tabs_of{ &tabs, repo = 3 }
+        @expect(&t, tabs.opened.len == 1)
+        @expect(&t, is_sound{ tabs })
+    }
+
+    #test
+    fn opened_tabs_go_where_the_last_was { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tabs = zultree3::make_tabs{ heap = &h }
+        let a = (try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 1 } } }) ifnull 0
+        @require(&t, ui::move_dock_tab{ layout = &tabs.layout, tab = a, to = ui::DockPlace::in_group{ group = get_group{ tabs, tab = zultree3::TAB_HISTORY }, index = 9 } })
+        zultree3::note_focused{ &tabs, group = get_group{ tabs, tab = a } }
+        let b = (try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 2 } } }) ifnull 0
+        @expect(&t, get_group{ tabs, tab = b } == get_group{ tabs, tab = zultree3::TAB_HISTORY })
+        // With nothing left to go by it still finds a place.
+        for p in zultree3::PANELS { zultree3::hide_panel{ &tabs, tab = p } }
+        zultree3::close_tabs_of{ &tabs, repo = 3 }
+        @expect(&t, try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 3 } } } != null)
+        @expect(&t, is_sound{ tabs })
+        zultree3::reset_tabs{ &tabs }
+        @expect(&t, tabs.opened.len == 1 and is_sound{ tabs })
+        for p in zultree3::PANELS { @expect(&t, zultree3::has_panel{ tabs, tab = p }) }
+    }
+
+    fn is_repo { gone: u64, repo: u64 } -> bool { return repo != gone }
+
+    #test
+    fn tabs_are_read_as_written { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut tabs = zultree3::make_tabs{ heap = &h }
+        _ = try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 7 } } }
+        for source in [git::Source::unstaged, git::Source::between{ old = make_oid{ byte = 1 }, new = make_oid{ byte = 2 } }, git::Source::conflicted{ stage = git::Stage::theirs }] {
+            _ = try zultree3::open_tab{ &tabs, repo = 3, shown = zultree3::Shown::diff{ source, path = "a \"b\".txt", from = "old" } }
+        }
+        let other = (try zultree3::open_tab{ &tabs, repo = 9, shown = zultree3::Shown::commit{ oid = make_oid{ byte = 7 } } }) ifnull 0
+        zultree3::hide_panel{ &tabs, tab = zultree3::TAB_BRANCHES }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+        try zultree3::write_tabs{ tabs, &writer }
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return std::alloc::out_of_memory }
+        let mut scratch = arena::new{ buf = pages }
+        // Repo 9 is gone meanwhile.
+        let back = try zultree3::read_tabs{ heap = &h, &scratch, text = json::view{ writer }, keep = is_repo{ gone = 9, _ } }
+        @require(&t, back.opened.len == 4)
+        for o at i in list::items{ list = back.opened } { @expect(&t, o.shown == list::items{ list = tabs.opened }[i].shown and o.repo == 3) }
+        @expect(&t, not zultree3::has_panel{ tabs = back, tab = zultree3::TAB_BRANCHES })
+        @expect(&t, ui::find_dock_tab_at{ layout = back.layout, tab = other } == null)
+        @expect(&t, is_sound{ tabs = back })
+        @expect(&t, zultree3::read_tabs{ heap = &h, &scratch, text = "{\"version\":99,\"layout\":0}", keep = is_repo{ gone = 9, _ } } is zultree3::newer_tabs)
+        let plain = try zultree3::read_tabs{ heap = &h, &scratch, text = "{\"version\":1,\"layout\":{\"a\":1}}", keep = is_repo{ gone = 9, _ } }
+        @expect(&t, ui::is_same_dock_shape{ a = plain.layout, b = zultree3::make_default_layout{} })
+    }
+}

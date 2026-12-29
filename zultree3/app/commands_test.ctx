@@ -1,0 +1,70 @@
+// The table of commands, their keys, and the palettes' contrast.
+
+use std::{Fs, Mem, Test, heap}
+
+namespace zultree3_tests {
+    #test
+    fn every_command_is_in_the_table_once { mut t: Test } {
+        for c at i in zultree3::COMMANDS {
+            @expect(&t, @as(usize, @as(u8, c.command)) < zultree3::COMMAND_COUNT)
+            for d at k in zultree3::COMMANDS {
+                if k == i { continue }
+                @expect(&t, c.command != d.command and c.name != d.name)
+                @expect(&t, c.keys.key == ui::Key::none or c.keys != d.keys)
+            }
+        }
+        @expect(&t, zultree3::get_slot{ command = zultree3::Command::repo_1 } == 0 and zultree3::get_slot{ command = zultree3::Command::repo_9 } == 8)
+        @expect(&t, zultree3::get_slot{ command = zultree3::Command::reset_layout } == null)
+    }
+
+    #test
+    fn keys_are_read_as_written { mut t: Test } {
+        for c in zultree3::COMMANDS {
+            let mut buf: [64]u8
+            @expect(&t, zultree3::read_keys{ text = zultree3::write_keys{ shortcut = c.keys, into = buf[..] } } == c.keys)
+        }
+        let mut buf: [64]u8
+        @expect(&t, zultree3::write_keys{ shortcut = ui::Shortcut{ key = ui::Key::f5, mods = ui::MOD_SHIFT | ui::MOD_CTRL }, into = buf[..] } == "ctrl+shift+f5")
+        for wrong in ["ctrl+", "f13", "ctrl+ctrl+a", "meta+a", "Key"] { @expect(&t, zultree3::read_keys{ text = wrong } == null) }
+    }
+
+    #test
+    fn the_users_keys_are_over_the_tables { mut t: Test, mut mem: Mem, mut fs: Fs } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder" }
+        try store::set_shortcut{ &store, name = "repo.fetch", keys = "f9" }
+        try store::set_shortcut{ &store, name = "repo.pull", keys = "" }
+        try store::set_shortcut{ &store, name = "repo.push", keys = "nonsense" }
+        let mut keys: [zultree3::COMMAND_COUNT]ui::Shortcut
+        zultree3::read_shortcuts{ store, into = keys[..] }
+        for c at i in zultree3::COMMANDS {
+            if c.command == zultree3::Command::fetch {
+                @expect(&t, keys[i] == ui::Shortcut{ key = ui::Key::f9, mods = 0 })
+            } else if c.command == zultree3::Command::pull {
+                @expect(&t, keys[i].key == ui::Key::none)
+            } else {
+                @expect(&t, keys[i] == c.keys)
+            }
+        }
+    }
+
+    #test
+    fn all_words_can_be_read_on_what_is_behind_them { mut t: Test, mut io: std::Io } {
+        for dark in [true, false] {
+            let theme = ui::derive_theme{ theme = zultree3::make_theme{ dark } }
+            let mut low: [ui::CONTRAST_PAIRS]ui::ContrastPair
+            let n = ui::find_low_contrast{ theme, out = low[..] }
+            for p in low[..n] { std::io::print_fmt{ &io, text = @fmt("dark {}: {} {:.2} < {}\n", dark, p.what, ui::get_contrast{ a = p.front, b = p.back }, p.least) } }
+            @expect(&t, n == 0)
+            for hex in zultree3::TILES { @expect(&t, ui::get_contrast{ a = zultree3::paint{ hex = 0xFFFFFF }, b = zultree3::paint{ hex } } >= 4.5) }
+        }
+    }
+
+    #test
+    fn gits_line_is_found { mut t: Test } {
+        @expect(&t, zultree3::find_said{ words = "remote: hello\nfatal: no such branch\nmore" } == "no such branch")
+        @expect(&t, zultree3::find_said{ words = "\nsomething\nelse" } == "something")
+        @expect(&t, zultree3::find_said{ words = "" } == "")
+        @expect(&t, zultree3::get_folder_name{ path = "C:\\code\\x\\" } == "x" and zultree3::get_folder_name{ path = "/a/b" } == "b" and zultree3::get_folder_name{ path = "C:\\" } == "C:\\")
+    }
+}

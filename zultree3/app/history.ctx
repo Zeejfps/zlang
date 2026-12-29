@@ -1,0 +1,29 @@
+// The History tab: the active repo's commits, the newest first.
+
+namespace zultree3 {
+    fn show_history { mut ui: ui::Ui, mut app: App } {
+        let t = ui.theme
+        let lang = ui.lang
+        if show_place{ &ui, app } { return }
+        let repo = app.store.active
+        let seen = work::get_history{ work = app.work, repo }
+        let history = see_data(work::History){ seen }
+        if is_waiting{ &ui, name = "history", known = history != null, failed = seen is failed } { return }
+        let h = history ifnull { return }
+        if h.count == 0 {
+            show_note{ &ui, icon = ui::lucide::history, title = tr::history_none{ lang }, hint = tr::history_none_hint{ lang } }
+            return
+        }
+        let lines = begin_lines{ &ui, name = "history", count = h.count }
+        for i in lines.first..lines.last {
+            let c = work::get_commit{ history = h, at = i }
+            let row = ui::begin_list_row{ &ui, list = lines, index = i, selected = false }
+            ui::add_text{ &ui, text = git::view{ text = c.log.text, span = c.commit.subject }, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+            ui::add_text{ &ui, text = git::view{ text = c.log.text, span = c.commit.author }, style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::fix{ size = 110.0 }, .. } }
+            ui::end{ &ui, scope = row.scope }
+        }
+        let near = lines.last + 50 >= lines.count
+        ui::end{ &ui, scope = lines.scope }
+        if near { work::read_more{ work = &app.work, repo, of_search = false } }
+    }
+}

@@ -6,7 +6,7 @@
 // Which one a repo is under is its pinned one (get_pinned), or else the one its remote's URL
 // matches.
 
-use std::{arena, heap, json, list}
+use std::{arena, ascii, heap, json, list}
 
 namespace store {
     // A server the profile is for, all of it or one owner's repos there (`owner` empty: all).
@@ -132,7 +132,9 @@ namespace store {
 
     // Letters of either case are alike, as in a host's name.
     fn is_same_word { a: []u8, b: []u8 } -> bool {
-        return a.len == b.len and git::starts_with_any_case{ text = a, prefix = b }
+        if a.len != b.len { return false }
+        for c at i in a { if ascii::to_lower{ c } != ascii::to_lower{ c = b[i] } { return false } }
+        return true
     }
 
     fn read_profile_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {

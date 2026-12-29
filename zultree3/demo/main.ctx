@@ -1,0 +1,22 @@
+// Makes the demonstration repositories (demo.ctx) in the folder given.
+//
+//   kotor/tools/ctxc run zultree3/demo -- ui/out/zultree3-demo
+//
+// The folder is emptied first, if it is one this program made; any other that has something in it
+// is left alone.
+
+use std::{Args, Fs, Io, Mem, Proc, Threads, heap, io, utf8}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
+    if args.len != 1 {
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3_demo FOLDER" } }
+        return 2
+    }
+    let mut h = heap::new{ &mem }
+    let root = demo::make_demo{ &proc, &fs, &mem, &threads, heap = &h, folder = args[0] } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3_demo: {}\n", error) }
+        return 1
+    }
+    io::print_fmt{ &io, text = @fmt("{}\n", root) }
+    return 0
+}

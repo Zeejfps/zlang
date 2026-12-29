@@ -1,0 +1,5 @@
+frames 10
+wait 1
+frames 2
+wake none
+idle 3 0 0
