@@ -1,0 +1,57 @@
+// What term's tests ask of Windows, which std has no call for.
+
+use std::{Fs, Mem, Proc}
+
+namespace term_system {
+    extern fn OpenProcess { mut proc: Proc, access: u32, inherit: i32, id: u32 } -> u64
+    #c_symbol{ name = "WaitForSingleObject" }
+    extern fn wait_handle { mut proc: Proc, handle: u64, ms: u32 } -> u32
+    #c_symbol{ name = "CloseHandle" }
+    extern fn close_handle { mut proc: Proc, handle: u64 } -> i32
+    #c_symbol{ name = "GetCurrentProcess" }
+    extern fn this_process { mut proc: Proc } -> u64
+    extern fn GetProcessHandleCount { mut proc: Proc, process: u64, mut count: u32 } -> i32
+    extern fn CreateToolhelp32Snapshot { mut proc: Proc, flags: u32, process: u32 } -> u64
+    extern fn Process32FirstW { mut proc: Proc, snapshot: u64, mut entry: Entry } -> i32
+    extern fn Process32NextW { mut proc: Proc, snapshot: u64, mut entry: Entry } -> i32
+
+    // PROCESSENTRY32W.
+    struct Entry { size: u32, usage: u32, id: u32, heap: u64, module: u32, threads: u32, parent: u32, rest: [132]u32 }
+
+    extern fn TerminateProcess { mut proc: Proc, process: u64, code: u32 } -> i32
+    fn end_process { mut proc: Proc, id: u32 } {
+        let handle = OpenProcess{ &proc, access = 1, inherit = 0, id }
+        _ = TerminateProcess{ &proc, process = handle, code = 1 }
+        _ = close_handle{ &proc, handle }
+    }
+
+    #c_symbol{ name = "GetCurrentProcessId" }
+    extern fn own_id { mut proc: Proc } -> u32
+    fn is_running { mut proc: Proc, id: u32 } -> bool {
+        let handle = OpenProcess{ &proc, access = 0x100000, inherit = 0, id }
+        if handle == 0 { return false }
+        defer _ = close_handle{ &proc, handle }
+        return wait_handle{ &proc, handle, ms = 0 } != 0
+    }
+
+    // What this process holds: its handles, its threads and its child processes.
+    struct Held { handles: usize, threads: usize, children: usize }
+
+    fn count_held { mut proc: Proc, mut fs: Fs, mut mem: Mem } -> Held {
+        let own = own_id{ &proc }
+        let snapshot = CreateToolhelp32Snapshot{ &proc, flags = 2, process = 0 }
+        let mut held = Held{ handles = 0, threads = 0, children = 0 }
+        let mut entry = Entry{ size = 568, usage = 0, id = 0, heap = 0, module = 0, threads = 0, parent = 0, rest = [0; 132] }
+        let mut more = Process32FirstW{ &proc, snapshot, &entry } != 0
+        while more {
+            if entry.id == own { held.threads = @as(usize, entry.threads) }
+            if entry.parent == own { held.children = held.children + 1 }
+            more = Process32NextW{ &proc, snapshot, &entry } != 0
+        }
+        _ = close_handle{ &proc, handle = snapshot }
+        let mut count: u32 = 0
+        _ = GetProcessHandleCount{ &proc, process = this_process{ &proc }, &count }
+        held.handles = @as(usize, count)
+        return held
+    }
+}

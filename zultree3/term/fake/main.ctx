@@ -1,0 +1,222 @@
+// A program for the tests and scripts of what runs in a terminal: it does what its arguments say, one after the other,
+// and with none it is a shell of its own, which does what each line typed says. Steps are words with no blanks but
+// in what follows a `=`:
+//
+//   say=TEXT      writes TEXT, in which \e \n \r \t \a \\ and \xHH stand for bytes
+//   lines=N       writes N lines, `line 000000.` and on
+//   flood         writes such lines without end; flood=N ends after about N bytes
+//   storm         writes such lines without end, and sets the title to `typed N` for the N bytes typed so far, until a
+//                 Ctrl+D
+//   size          says `size 80x24.`
+//   sizes=N       says each size it is given, until that is N columns wide
+//   env=NAME      says `NAME=[value].` or `NAME unset.`
+//   folder        says `folder [path].`
+//   terminal      says `terminal true.` if it is on one, and it is its own
+//   read=N        reads N bytes as they are typed, and says `read [bytes].`, those that aren't letters as say has them
+//   echo          says `echoing`, and what it reads as it comes, as `read` does, until a Ctrl+D
+//   raw, cooked   from here on it reads what is typed as it is, or by lines
+//   deaf          reads nothing, and goes on when its terminal is closed or it is interrupted
+//   wait=PATH     waits until the file PATH is there
+//   sleep=MS      waits
+//   behind=STEP   starts itself to do STEP on the same terminal, and doesn't wait for it
+//   id            says `id 123.`, its process's
+//   prompt        is a shell: writes `fake> `, reads a line, does it, and again, until the step `exit`
+//   exit=CODE     ends with CODE
+//
+// After the last step it ends with 0. A step it doesn't know ends it with 99.
+
+use std::{Args, Fs, Io, Proc, Threads, fs, io, proc, sync, task, thread, utf8}
+
+namespace fake_program {
+    fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
+        system::set_up{ &proc }
+        if args.len == 0 { return do_step{ &io, &fs, &proc, &threads, step = "prompt" } ifnull 0 }
+        for step in args { if let code = do_step{ &io, &fs, &proc, &threads, step } { return code } }
+        return 0
+    }
+
+    fn say { mut io: Io, text: []u8 } {
+        io::write{ &io, to = io::Stream::out, bytes = text }
+        io::flush{ &io }
+    }
+
+    fn read_number { text: []u8 } -> u64 { return utf8::parse_u64{ s = utf8::of{ chars = text } } ifnull 0 }
+
+    // Does one step: the code to end with, or null to go on.
+    fn do_step { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, step: []u8 } -> ?i32 {
+        let mut at: usize = 0
+        while at < step.len and step[at] != '=' { at = at + 1 }
+        let name = step[..at]
+        let value: []u8 = if at < step.len { step[at + 1..] } else { "" }
+        let number = read_number{ text = value }
+        if name == "say" {
+            say_plain{ &io, text = value }
+        } else if name == "lines" {
+            write_lines{ &io, from = 0, count = number }
+        } else if name == "flood" {
+            let mut from: u64 = 0
+            while value.len == 0 or from * 13 < number {
+                write_lines{ &io, from, count = 1000 }
+                from = from + 1000
+            }
+        } else if name == "storm" {
+            system::set_raw{ &proc, on = true }
+            let mut writing: task::Task(!)
+            let mut typed = sync::atomic(u64){ value = 0 }
+            task::start_concurrent{ &threads, task = &writing, run = write_storm{ &io, &threads, &typed, _ } } iferr { return 97 }
+            let mut buf: [4096]u8
+            while true {
+                let n = io::read{ &io, into = buf[..] }
+                if n == 0 or buf[n - 1] == 4 { break }
+                _ = sync::add(u64){ atomic = &typed, value = @as(u64, n) }
+            }
+            task::cancel{ &threads, task = &writing } iferr {}
+        } else if name == "size" {
+            say_size{ &io, size = system::read_size{ &proc } }
+        } else if name == "sizes" {
+            let mut last: [2]u32 = [0, 0]
+            while @as(u64, last[0]) != number {
+                let size = system::read_size{ &proc }
+                if size != last { say_size{ &io, size } }
+                last = size
+                thread::sleep{ &threads, nanoseconds = 2000000 }
+            }
+        } else if name == "env" {
+            if let v = proc::env{ &proc, name = value } { io::println_fmt{ &io, text = @fmt("{}=[{}].", value, v) } } else { io::println_fmt{ &io, text = @fmt("{} unset.", value) } }
+        } else if name == "folder" {
+            let mut buf: [4096]u8
+            io::println_fmt{ &io, text = @fmt("folder [{}].", system::read_folder{ &proc, into = buf[..] }) }
+        } else if name == "terminal" {
+            io::println_fmt{ &io, text = @fmt("terminal {}.", system::is_on_terminal{ &proc }) }
+        } else if name == "read" {
+            system::set_raw{ &proc, on = true }
+            say{ &io, text = "reading\r\n" }
+            let mut left = number
+            let mut buf: [4096]u8
+            say{ &io, text = "read [" }
+            while left > 0 {
+                let n = io::read{ &io, into = buf[..@as(usize, @min(left, 4096))] }
+                if n == 0 { break }
+                say_escaped{ &io, bytes = buf[..n] }
+                left = left - n
+            }
+            say{ &io, text = "].\r\n" }
+        } else if name == "echo" {
+            system::set_raw{ &proc, on = true }
+            say{ &io, text = "echoing\r\n" }
+            let mut buf: [4096]u8
+            while true {
+                let n = io::read{ &io, into = buf[..] }
+                if n == 0 { break }
+                say_escaped{ &io, bytes = buf[..n] }
+                if buf[n - 1] == 4 { break }
+            }
+        } else if name == "raw" {
+            system::set_raw{ &proc, on = true }
+        } else if name == "cooked" {
+            system::set_raw{ &proc, on = false }
+        } else if name == "deaf" {
+            system::ignore_closing{ &proc }
+            say{ &io, text = "deaf.\r\n" }
+            while true { thread::sleep{ &threads, nanoseconds = 60000000000 } }
+        } else if name == "wait" {
+            while fs::get_kind{ &fs, path = value } is err { thread::sleep{ &threads, nanoseconds = 2000000 } }
+        } else if name == "sleep" {
+            thread::sleep{ &threads, nanoseconds = number * 1000000 }
+        } else if name == "behind" {
+            let argv: [2][]u8 = [proc::exe_path{ &proc }, value]
+            let mut child = proc::spawn{ &proc, argv = argv[..], options = proc::Options{ group = true, leftovers = proc::Leftovers::keep, .. } } iferr { return 97 }
+            proc::release{ &proc, &child }
+        } else if name == "id" {
+            io::println_fmt{ &io, text = @fmt("id {}.", system::read_id{ &proc }) }
+        } else if name == "prompt" {
+            return run_prompt{ &io, &fs, &proc, &threads }
+        } else if name == "exit" {
+            return @trunc(i32, number)
+        } else {
+            io::println_fmt{ &io, text = @fmt("unknown step [{}]", step) }
+            return 99
+        }
+        io::flush{ &io }
+        return null
+    }
+
+    fn run_prompt { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads } -> ?i32 {
+        let mut line: [4096]u8
+        while true {
+            say{ &io, text = "fake> " }
+            let text = (io::read_line{ &io, into = line[..] } ifnull { return 0 }).bytes
+            let mut n = text.len
+            while n > 0 and (text[n - 1] == '\r' or text[n - 1] == '\n') { n = n - 1 }
+            if n == 0 { continue }
+            // One it doesn't know doesn't end a shell.
+            let code = do_step{ &io, &fs, &proc, &threads, step = text[..n] } ifnull { continue }
+            if code != 99 { return code }
+        }
+    }
+
+    fn say_size { mut io: Io, size: [2]u32 } {
+        io::println_fmt{ &io, text = @fmt("size {}x{}.", size[0], size[1]) }
+        io::flush{ &io }
+    }
+
+    fn write_lines { mut io: Io, from: u64, count: u64 } {
+        for i in 0..count { io::println_fmt{ &io, text = @fmt("line {:06}.", (from + i) % 1000000) } }
+        io::flush{ &io }
+    }
+
+    fn write_storm { mut io: Io, mut threads: Threads, mut typed: sync::Atomic(u64) } -> ! {
+        let mut from: u64 = 0
+        let mut told: u64 = 0
+        while true {
+            try task::check_cancelled{ &threads }
+            write_lines{ &io, from, count = 100 }
+            from = from + 100
+            let now = sync::load(u64){ atomic = &typed }
+            if now == told { continue }
+            told = now
+            io::print_fmt{ &io, text = @fmt("\x1b]0;typed {}\x07", now) }
+            io::flush{ &io }
+        }
+    }
+
+    fn read_hex { c: u8 } -> u8 { return match c { '0'..='9' => c - '0', 'a'..='f' => c - 'a' + 10, 'A'..='F' => c - 'A' + 10, else => 0 } }
+
+    fn say_plain { mut io: Io, text: []u8 } {
+        let mut buf: [8192]u8
+        let mut n: usize = 0
+        let mut i: usize = 0
+        while i < text.len and n < buf.len {
+            let mut c = text[i]
+            i = i + 1
+            if c == '\\' and i < text.len {
+                let kind = text[i]
+                i = i + 1
+                c = match kind { 'e' => 27, 'n' => 10, 'r' => 13, 't' => 9, 'a' => 7, else => kind }
+                if kind == 'x' and i + 2 <= text.len {
+                    c = read_hex{ c = text[i] } * 16 + read_hex{ c = text[i + 1] }
+                    i = i + 2
+                }
+            }
+            buf[n] = c
+            n = n + 1
+        }
+        say{ &io, text = buf[..n] }
+    }
+
+    fn say_escaped { mut io: Io, bytes: []u8 } {
+        for c in bytes {
+            match c {
+                27 => { io::print_fmt{ &io, text = @fmt("\\e") } }
+                13 => { io::print_fmt{ &io, text = @fmt("\\r") } }
+                10 => { io::print_fmt{ &io, text = @fmt("\\n") } }
+                else => { if c < 32 or c == 127 { io::print_fmt{ &io, text = @fmt("\\x{:02x}", c) } } else { io::write{ &io, to = io::Stream::out, bytes = [c] } } }
+            }
+        }
+        io::flush{ &io }
+    }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
+    return fake_program::main{ &io, &fs, &proc, &threads, args }
+}

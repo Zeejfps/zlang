@@ -1,0 +1,92 @@
+// What is done to text on its way between the clipboard and a program. Line endings are any of "\r\n", "\n"
+// and "\r", as programs on Windows copy the first.
+
+use std::{list}
+
+namespace term {
+    fn count_lines { text: []u8 } -> usize {
+        if text.len == 0 { return 0 }
+        let mut end = text.len
+        if text[end - 1] == '\n' { end = end - 1 }
+        if end > 0 and text[end - 1] == '\r' { end = end - 1 }
+        let mut lines: usize = 1
+        for i in 0..end { if text[i] == '\n' or (text[i] == '\r' and not (i + 1 < end and text[i + 1] == '\n')) { lines = lines + 1 } }
+        return lines
+    }
+
+    fn get_first_line { text: []u8 } -> []u8 {
+        for c at i in text { if c == '\n' or c == '\r' { return text[..i] } }
+        return text
+    }
+
+    const PASTE_END: []u8 = "\x1b[201~"
+
+    // `text` as it is typed, written over itself, and what is left of it: each line ending is Enter's "\r", as
+    // the emulator would make two of "\r\n"; no zeros; and in a `bracketed` paste no end of one, by which the rest of
+    // the text would be typed as commands. What is left after one is taken out may be another.
+    fn write_typed { text: []mut u8, bracketed: bool } -> []u8 {
+        let mut n: usize = 0
+        let mut last: u8 = 0
+        for c in text {
+            let ended = c == '\n' and last == '\r'
+            last = c
+            if c == 0 or ended { continue }
+            text[n] = if c == '\n' { '\r' } else { c }
+            n = n + 1
+            let so_far: []u8 = text[..n]
+            if bracketed and n >= PASTE_END.len and so_far[n - PASTE_END.len..] == PASTE_END { n = n - PASTE_END.len }
+        }
+        return text[..n]
+    }
+
+    // `text` on one line, over itself, and what is left: every run of line endings is a space, but at its ends.
+    fn write_one_line { text: []mut u8 } -> []mut u8 {
+        let mut n: usize = 0
+        let mut broken = false
+        for c in text {
+            if c == '\n' or c == '\r' {
+                broken = n > 0
+                continue
+            }
+            // A space takes the place of at least one ending, so what is written never passes what is read.
+            if broken {
+                text[n] = ' '
+                n = n + 1
+                broken = false
+            }
+            text[n] = c
+            n = n + 1
+        }
+        return text[..n]
+    }
+
+    // The most a program puts on the clipboard.
+    const CLIPBOARD_MOST: usize = 1 << 20
+
+    // What a program puts on the clipboard, as it may be: without controls but tabs and line feeds, since it will be
+    // pasted into other terminals.
+    fn set_from_program { mut text: Text, bytes: []u8 } {
+        list::clear{ list = &text }
+        let some = bytes[..@min(bytes.len, CLIPBOARD_MOST)]
+        list::reserve{ list = &text, extra = some.len } iferr { return }
+        let mut i: usize = 0
+        while i < some.len {
+            let c = some[i]
+            // U+0080 to U+009F are C2 80 to C2 9F.
+            if c == 0xC2 and i + 1 < some.len and some[i + 1] < 0xA0 {
+                i = i + 2
+                continue
+            }
+            i = i + 1
+            if (c < 32 and c != '\t' and c != '\n') or c == 127 { continue }
+            text.items[text.len] = c
+            text.len = text.len + 1
+        }
+        // Cut in the middle of a character.
+        if some.len < bytes.len {
+            let mut end = text.len
+            while end > 0 and text.items[end - 1] & 0xC0 == 0x80 { end = end - 1 }
+            if end > 0 and text.items[end - 1] >= 0xC0 { text.len = end - 1 }
+        }
+    }
+}

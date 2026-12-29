@@ -1,0 +1,30 @@
+// What term's tests ask of Linux and macOS, which std has no call for.
+
+use std::{Fs, Mem, Proc, fs, heap}
+
+namespace term_system {
+    extern fn kill { mut proc: Proc, pid: i32, signal: i32 } -> i32
+    extern fn waitpid { mut proc: Proc, pid: i32, mut status: i32, options: i32 } -> i32
+
+    fn end_process { mut proc: Proc, id: u32 } { _ = kill{ &proc, pid = @as(i32, id), signal = 9 } }
+
+    fn is_running { mut proc: Proc, id: u32 } -> bool { return kill{ &proc, pid = @as(i32, id), signal = 0 } == 0 }
+
+    // What this process holds: its descriptors, its threads (0 where there is no /proc), and whether
+    // it has a child process, ended ones too.
+    struct Held { handles: usize, threads: usize, children: usize }
+
+    fn count_held { mut proc: Proc, mut fs: Fs, mut mem: Mem } -> Held {
+        let mut status: i32 = 0
+        let r = waitpid{ &proc, pid = -1, &status, options = 1 }
+        return Held{ handles = count_in{ &fs, &mem, path = "/dev/fd" }, threads = count_in{ &fs, &mem, path = "/proc/self/task" }, children = if r >= 0 { 1 } else { 0 } }
+    }
+
+    fn count_in { mut fs: Fs, mut mem: Mem, path: []u8 } -> usize {
+        let mut heap = heap::new{ &mem }
+        let entries = fs::list(heap::Heap){ &fs, &heap, realloc = heap::alloc, path } iferr { return 0 }
+        let count = entries.len
+        fs::list_free(heap::Heap){ &heap, realloc = heap::alloc, names = entries }
+        return count
+    }
+}

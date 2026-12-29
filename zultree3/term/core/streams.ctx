@@ -1,0 +1,150 @@
+// A session's bytes: the task that reads what the program writes and has the emulator parse it, the one that
+// writes to the program, and the one that waits for its end. session.ctx says who has what.
+
+use std::{Clock, Proc, clock, heap, list, mutex, pty}
+
+namespace term {
+    const READ_MOST: usize = 65536
+    // What is parsed at a time, which is how long the window may have to wait for a frame.
+    const PIECE: usize = 8192
+    // More than this waiting for a program that doesn't read, and the mouse and the emulator's answers are dropped; keys and
+    // pastes only past what no person types.
+    const EXTRA_MOST: usize = 1 << 16
+    const TYPED_MOST: usize = 1 << 26
+
+    fn read_program { mut proc: Proc, mut clock: Clock, s: *mut Session, pty: pty::Pty } -> ! {
+        let mut reading = Reading::over
+        read_all{ &proc, &clock, s, pty } iferr err{ error } { reading = Reading::failed{ why = error } }
+        mutex::lock{ mutex = &s.lock }
+        s.reading = reading
+        ring{ s }
+        mutex::unlock{ mutex = &s.lock }
+    }
+
+    fn read_all { mut proc: Proc, mut clock: Clock, s: *mut Session, pty: pty::Pty } -> ! {
+        let mut h = s.heap.*
+        let buf = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = READ_MOST }
+        defer free_bytes{ heap = &h, bytes = buf }
+        while true {
+            let n = try pty::read{ &proc, pty, into = buf }
+            if n == 0 { return }
+            parse{ &clock, s, bytes = buf[..n] }
+        }
+    }
+
+    // The window is woken once all of it is parsed, since what a program draws in one go is best seen whole; it
+    // may still come in between.
+    fn parse { mut clock: Clock, s: *mut Session, bytes: []u8 } {
+        let mut at: usize = 0
+        while at < bytes.len {
+            let piece = bytes[at..@min(at + PIECE, bytes.len)]
+            at = at + piece.len
+            enter_last{ s }
+            vt::write{ terminal = s.emulator, bytes = piece }
+            let held = note_hold{ &clock, s, piece }
+            let told = collect{ s, typed = false }
+            mutex::unlock{ mutex = &s.screen }
+            if held or told.ring {
+                mutex::lock{ mutex = &s.lock }
+                ring{ s }
+                mutex::unlock{ mutex = &s.lock }
+            }
+            if told.wake { wake{ door = s.door } }
+        }
+        tell_frame{ s }
+    }
+
+    // Keeps held_since, and says whether an update began that the keeper is to end if the program doesn't. One that was
+    // under way before `piece` may have ended in it, and another begun. Under `screen`.
+    fn note_hold { mut clock: Clock, s: *mut Session, piece: []u8 } -> bool {
+        if not vt::is_held{ terminal = s.emulator.* } {
+            s.held_since = 0
+            return false
+        }
+        if s.held_since != 0 and not has_text{ bytes = piece, text = "\x1b[?2026l" } { return false }
+        s.held_since = clock::read_monotonic{ &clock }
+        return true
+    }
+
+    fn has_text { bytes: []u8, text: []u8 } -> bool {
+        for c at i in bytes { if c == text[0] and bytes.len - i >= text.len and bytes[i..i + text.len] == text { return true } }
+        return false
+    }
+
+    // Takes what the emulator has for the program and for the window into the box. `ring`: the keeper has something to
+    // do; `wake`: the window is to be woken. Under `screen`.
+    struct Told { ring: bool, wake: bool }
+
+    fn collect { s: *mut Session, typed: bool } -> Told {
+        let e = s.emulator
+        let bytes = vt::take_output{ terminal = e }
+        let news = vt::take_news{ terminal = e }
+        let clipboard = news.clipboard and @atomic_load(&s.focused) != 0
+        let mut told = Told{ ring = false, wake = false }
+        if bytes.len == 0 and not (news.title or news.folder or news.bell or clipboard) { return told }
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        if bytes.len > 0 and s.out_open and s.out.len + bytes.len <= (if typed { TYPED_MOST } else { EXTRA_MOST }) {
+            add_text{ text = &s.out, bytes } iferr {}
+            told.ring = true
+        }
+        let n = &s.news
+        if news.title {
+            n.title = true
+            set_text{ text = &n.titled, bytes = vt::get_title{ terminal = e.* } }
+        }
+        if news.folder {
+            let folder = vt::get_folder{ terminal = e.* }
+            n.folder = true
+            set_text{ text = &n.folder_path, bytes = folder.path }
+            set_text{ text = &n.host, bytes = folder.host }
+        }
+        if news.bell { n.bell = true }
+        if clipboard {
+            set_from_program{ text = &n.clip, bytes = vt::get_clipboard{ terminal = e.*, primary = false } }
+            n.clipboard = n.clip.len > 0
+        }
+        if news.title or news.folder or news.bell or clipboard { told.wake = tell_news{ s } }
+        return told
+    }
+
+    // Writes until nothing waits.
+    fn write_program { mut proc: Proc, s: *mut Session, pty: pty::Pty } -> ! {
+        let mut sending = make_text{ heap = s.heap }
+        defer list::free{ list = &sending }
+        while true {
+            mutex::lock{ mutex = &s.lock }
+            let more = s.out.len > 0 and s.out_open
+            if more {
+                let full = s.out
+                s.out = sending
+                sending = full
+            } else { end_writing{ s } }
+            mutex::unlock{ mutex = &s.lock }
+            if not more { return }
+            _ = pty::write{ &proc, pty, bytes = view{ text = sending } } iferr {
+                // Nobody is there to read any more, or this is cancelled.
+                mutex::lock{ mutex = &s.lock }
+                s.out_open = false
+                end_writing{ s }
+                mutex::unlock{ mutex = &s.lock }
+                return
+            }
+            list::clear{ list = &sending }
+        }
+    }
+
+    fn end_writing { s: *mut Session } {
+        if not s.out_open { list::clear{ list = &s.out } }
+        s.writing = false
+        ring{ s }
+    }
+
+    fn await_exit { mut proc: Proc, s: *mut Session, pty: pty::Pty } -> ! {
+        let code = pty::wait{ &proc, pty }
+        mutex::lock{ mutex = &s.lock }
+        s.exit = match code { ok{ value } => Exit::code{ code = value }, err{ error } => Exit::unknown{ why = error } }
+        ring{ s }
+        mutex::unlock{ mutex = &s.lock }
+    }
+}

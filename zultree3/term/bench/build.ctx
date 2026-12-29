@@ -1,0 +1,14 @@
+use std::{Fs, Mem}
+use build::Build
+
+// How soon a session shows what a key does, and how much it takes:
+//   kotor/tools/ctxc exe zultree3/term/fake -o FAKE
+//   kotor/tools/ctxc run zultree3/term/bench -- FAKE
+#build::sources{ dir = "../../vt/build" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "zultree3_term_bench", root = "." }
+    build::add_sources{ &b, exe, dir = "../core" }
+    if not vt_build::add{ &b, &fs, &mem, exe, dir = "../../vt" } { return 1 }
+    build::optimize{ &b, exe, level = 2 }
+    return 0
+}

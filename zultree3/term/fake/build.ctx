@@ -1,0 +1,8 @@
+use build::Build
+
+// The program main.ctx describes: `kotor/tools/ctxc exe zultree3/term/fake -o OUT` from the repository's root. What
+// tests with it adds it as ../build.ctx does.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "faketerm", root = "." }
+    build::add_sources{ &b, exe, dir = if build::os{ &b } == std::Os::windows { "windows" } else { "posix" } }
+}

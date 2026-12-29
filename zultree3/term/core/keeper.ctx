@@ -1,0 +1,422 @@
+// The keeper: the task that has a session from its start until all of it is freed.
+
+use std::{Clock, Fs, Proc, Threads, clock, condition, fs, heap, list, mutex, pty, task}
+
+namespace term {
+    // How long a size must have stood before the program is told of it. ConPTY and most programs draw all of
+    // the screen anew at each.
+    const REST: u64 = 30000000
+    // How long an update that is to be shown whole may take.
+    const HELD_MOST: u64 = 150000000
+    // How often the view goes on while the pointer is held past its edge.
+    const EDGE_EVERY: u64 = 50000000
+    // How long after the program's end what it wrote may still come, where something it started keeps the terminal.
+    const LAST_WORDS: u64 = 250000000
+
+    // What only the keeper has.
+    struct Keeping {
+        size: vt::Size,                         // the grid's
+        size_told: vt::Size,                    // the program's
+        size_since: u64 = 0,
+        pinned: bool = false,                   // the size is a recording's
+        drag: ?Drag = null,
+        next_scroll: u64 = 0,
+        asked: ?[]mut u8 = null,                // the paste the user is asked about
+        exit_since: u64 = 0,                    // when the program was seen to have ended; 0 for not
+        over: bool = false,                     // the window was told of the end
+        requests: list::List(Request, heap::Heap),
+    }
+
+    // The pointer is past an edge with the button down.
+    struct Drag { x: f64, y: f64, block: bool }
+
+    const FOREVER: u64 = 0xFFFFFFFFFFFFFFFF
+
+    fn keep_session { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, address: usize } -> ! {
+        // By its address, as no borrow lasts for what is freed here.
+        let s = @cast(*mut Session, heap::pointer_at{ address })
+        let mut k = Keeping{ size = s.size, size_told = s.size, requests = list::new(Request){ realloc = heap::alloc, heap = s.heap }, .. }
+        match s.start.run {
+            recording{ bytes, ends } => {
+                k.pinned = true
+                close_out{ s }
+                tell_state{ s, state = State::running }
+                parse{ &clock, s, bytes }
+                if let code = ends {
+                    k.over = true
+                    tell_state{ s, state = State::exited{ code } }
+                }
+                serve{ &threads, &clock, s, &k }
+            }
+            else => { keep_program{ &proc, &fs, &threads, &clock, s, &k } }
+        }
+        for request in list::items{ list = k.requests } { free_request{ heap = s.heap, request } }
+        list::free{ list = &k.requests }
+        if let text = k.asked { free_bytes{ heap = s.heap, bytes = text } }
+        free_session{ session = s }
+    }
+
+    fn keep_program { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, s: *mut Session, mut k: Keeping } {
+        let pty = start_in{ &proc, &fs, s } iferr err{ error } {
+            close_out{ s }
+            k.over = true
+            tell_state{ s, state = State::failed{ why = error } }
+            serve{ &threads, &clock, s, &k }
+            return
+        }
+        run_program{ &proc, &threads, &clock, s, &k, pty } iferr err{ error } {
+            // There were no threads for its tasks.
+            k.over = true
+            tell_state{ s, state = State::failed{ why = error } }
+        }
+        // Its tasks have ended with their handles.
+        close_out{ s }
+        pty::close{ &proc, pty }
+        // What it left on the screen stays, until the window lets it go.
+        serve{ &threads, &clock, s, &k }
+    }
+
+    fn start_in { mut proc: Proc, mut fs: Fs, s: *mut Session } -> !pty::Pty {
+        let folder = s.start.folder
+        if folder.len > 0 and not is_folder{ &fs, path = folder } { return no_folder }
+        let mut h = s.heap.*
+        let mut name = make_text{ heap = s.heap }
+        defer list::free{ list = &name }
+        let pty = try start_program{ &proc, heap = &h, start = s.start, size = s.size, &name }
+        mutex::lock{ mutex = &s.lock }
+        s.news.name = true
+        set_text{ text = &s.news.named, bytes = view{ text = name } }
+        mutex::unlock{ mutex = &s.lock }
+        tell_state{ s, state = State::running }
+        return pty
+    }
+
+    fn is_folder { mut fs: Fs, path: []u8 } -> bool {
+        let kind = fs::get_kind{ &fs, path } iferr { return false }
+        return kind == fs::Kind::directory or kind == fs::Kind::link
+    }
+
+    fn close_out { s: *mut Session } {
+        mutex::lock{ mutex = &s.lock }
+        s.out_open = false
+        list::clear{ list = &s.out }
+        mutex::unlock{ mutex = &s.lock }
+    }
+
+    fn tell_state { s: *mut Session, state: State } {
+        mutex::lock{ mutex = &s.lock }
+        s.news.state = state
+        let first = tell_news{ s }
+        mutex::unlock{ mutex = &s.lock }
+        if first { wake{ door = s.door } }
+    }
+
+    // Until the window closes the session, or its program and the terminal have both ended. Its handles end the
+    // tasks that are left.
+    fn run_program { mut proc: Proc, mut threads: Threads, mut clock: Clock, s: *mut Session, mut k: Keeping, pty: pty::Pty } -> ! {
+        let mut reader: task::Task(!)
+        let mut waiter: task::Task(!)
+        let mut writer: task::Task(!)
+        try task::start_concurrent{ &threads, task = &reader, run = read_program{ &proc, &clock, s, pty, _ } }
+        try task::start_concurrent{ &threads, task = &waiter, run = await_exit{ &proc, s, pty, _ } }
+        let mut started = false
+        while true {
+            let now = clock::read_monotonic{ &clock }
+            let due = do_requests{ &threads, &clock, s, k = &k, now }
+
+            mutex::lock{ mutex = &s.lock }
+            let stop = s.stop
+            let reading = s.reading
+            let exit = s.exit
+            let idle = not s.writing
+            let write = idle and s.out.len > 0 and s.out_open
+            if write { s.writing = true }
+            mutex::unlock{ mutex = &s.lock }
+            if stop { return }
+
+            if idle and started {
+                task::wait{ &threads, task = &writer } iferr {}
+                started = false
+            }
+            if write {
+                started = true
+                try task::start_concurrent{ &threads, task = &writer, run = write_program{ &proc, s, pty, _ } }
+            }
+
+            let mut until = due
+            // The program first sees the size it was last given, not each on the way there.
+            if k.size != k.size_told {
+                if now >= k.size_since + REST {
+                    k.size_told = k.size
+                    pty::resize{ &proc, pty, size = to_pty_size{ size = k.size } } iferr {}
+                } else {
+                    until = @min(until, k.size_since + REST)
+                }
+            }
+            let over = reading is over
+            if let how = exit {
+                if k.exit_since == 0 { k.exit_since = now }
+                if not k.over {
+                    if over or now >= k.exit_since + LAST_WORDS {
+                        k.over = true
+                        tell_state{ s, state = match how { code{ code } => State::exited{ code }, unknown{ why } => State::failed{ why } } }
+                    } else {
+                        until = @min(until, k.exit_since + LAST_WORDS)
+                    }
+                }
+                if over { return }
+            }
+            if reading is failed{ why } { return why }
+            await_ring{ &threads, &clock, s, until }
+        }
+    }
+
+    // What there is to do where no program runs, until the window closes the session.
+    fn serve { mut threads: Threads, mut clock: Clock, s: *mut Session, mut k: Keeping } {
+        while true {
+            let until = do_requests{ &threads, &clock, s, k = &k, now = clock::read_monotonic{ &clock } }
+            mutex::lock{ mutex = &s.lock }
+            let stop = s.stop
+            mutex::unlock{ mutex = &s.lock }
+            if stop { return }
+            await_ring{ &threads, &clock, s, until }
+        }
+    }
+
+    // Until something was put in the box since the last take, or the time `until`.
+    fn await_ring { mut threads: Threads, mut clock: Clock, s: *mut Session, until: u64 } {
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        while not s.rung {
+            if until == FOREVER {
+                condition::wait{ condition = &s.rings, mutex = &s.lock }
+                continue
+            }
+            let now = clock::read_monotonic{ &clock }
+            if now >= until { return }
+            _ = condition::wait_for{ &threads, condition = &s.rings, mutex = &s.lock, nanoseconds = until - now }
+        }
+    }
+
+    // ---- what was asked for
+
+    // Does all of it, and what is due by the time; returns when something next is.
+    fn do_requests { mut threads: Threads, mut clock: Clock, s: *mut Session, k: *mut Keeping, now: u64 } -> u64 {
+        mutex::lock{ mutex = &s.lock }
+        s.rung = false
+        let requests = s.requests
+        s.requests = k.requests
+        k.requests = requests
+        let size = s.size
+        let stop = s.stop
+        mutex::unlock{ mutex = &s.lock }
+
+        if not stop {
+            if size != k.size and not k.pinned {
+                k.size = size
+                k.size_since = now
+                enter_long{ &threads, s }
+                vt::resize{ terminal = s.emulator, size } iferr {}
+                finish{ s, long = true, typed = false }
+            }
+            for request in list::items{ list = k.requests } { do_request{ &threads, s, k, now, request } }
+        }
+        for request in list::items{ list = k.requests } { free_request{ heap = s.heap, request } }
+        list::clear{ list = &k.requests }
+
+        let mut until = FOREVER
+        if let drag = k.drag {
+            if now >= k.next_scroll {
+                enter{ s }
+                let edge = vt::scroll_selection{ terminal = s.emulator, x = drag.x, y = drag.y, block = drag.block }
+                finish{ s, long = false, typed = false }
+                k.next_scroll = now + EDGE_EVERY
+                if edge == vt::Edge::inside { k.drag = null }
+            }
+            if k.drag != null { until = k.next_scroll }
+        }
+        enter{ s }
+        let since = s.held_since
+        let late = since != 0 and clock::read_monotonic{ &clock } >= since + HELD_MOST
+        if late {
+            vt::end_hold{ terminal = s.emulator }
+            s.held_since = 0
+        }
+        leave{ s }
+        if late { tell_frame{ s } } else if since != 0 { until = @min(until, since + HELD_MOST) }
+        return until
+    }
+
+    // After something was done under `screen`: what came of it goes where it belongs, and the window may look.
+    fn finish { s: *mut Session, long: bool, typed: bool } {
+        let told = collect{ s, typed }
+        if long { leave_long{ s } } else {
+            leave{ s }
+            tell_frame{ s }
+        }
+        // The keeper looks for bytes to write after its requests, so nothing need ring it.
+        if told.wake { wake{ door = s.door } }
+    }
+
+    fn do_request { mut threads: Threads, s: *mut Session, k: *mut Keeping, now: u64, request: Request } {
+        let e = s.emulator
+        match request {
+            key{ press, copies } => {
+                if copies and copy_selected{ &threads, s } { return }
+                enter{ s }
+                let sent = vt::send_key{ terminal = e, key = press } iferr { false }
+                if sent and press.action != vt::Action::release { go_to_bottom{ s } }
+                finish{ s, long = false, typed = true }
+            }
+            mouse{ event } => {
+                enter{ s }
+                _ = vt::send_mouse{ terminal = e, event } iferr { false }
+                finish{ s, long = false, typed = false }
+            }
+            wheel{ lines, x, y, mods } => {
+                enter{ s }
+                _ = vt::turn_wheel{ terminal = e, lines, x, y, mods } iferr { false }
+                finish{ s, long = false, typed = false }
+            }
+            focus{ on } => {
+                enter{ s }
+                _ = vt::send_focus{ terminal = e, focused = on } iferr { false }
+                finish{ s, long = false, typed = false }
+            }
+            paste{ text } => {
+                let lines = count_lines{ text }
+                enter{ s }
+                let bracketed = vt::get_modes{ terminal = e.* }.bracketed_paste
+                leave{ s }
+                if bracketed or lines < 2 {
+                    send_paste{ &threads, s, text }
+                    return
+                }
+                forget_paste{ s, k }
+                let own = copy_bytes{ heap = s.heap, bytes = text } iferr { return }
+                k.asked = own
+                mutex::lock{ mutex = &s.lock }
+                s.news.ask = lines
+                set_text{ text = &s.news.first, bytes = get_first_line{ text } }
+                let first = tell_news{ s }
+                mutex::unlock{ mutex = &s.lock }
+                if first { wake{ door = s.door } }
+            }
+            answer{ how } => {
+                let text = k.asked ifnull { return }
+                match how {
+                    run_all => { send_paste{ &threads, s, text } }
+                    one_line => { send_paste{ &threads, s, text = write_one_line{ text } } }
+                    nothing => {}
+                }
+                forget_paste{ s, k }
+            }
+            scroll{ to } => {
+                enter{ s }
+                vt::scroll{ terminal = e, to }
+                finish{ s, long = false, typed = false }
+            }
+            start_selection{ x, y, by } => {
+                k.drag = null
+                enter{ s }
+                vt::start_selection{ terminal = e, x, y, by }
+                finish{ s, long = false, typed = false }
+            }
+            drag_selection{ x, y, block } => {
+                enter{ s }
+                let edge = vt::drag_selection{ terminal = e, x, y, block }
+                finish{ s, long = false, typed = false }
+                if edge == vt::Edge::inside {
+                    k.drag = null
+                } else {
+                    if k.drag == null { k.next_scroll = now }
+                    k.drag = Drag{ x, y, block }
+                }
+            }
+            end_selection => {
+                k.drag = null
+                enter{ s }
+                vt::end_selection{ terminal = e }
+                finish{ s, long = false, typed = false }
+            }
+            select_all => {
+                enter{ s }
+                vt::select_all{ terminal = e }
+                finish{ s, long = false, typed = false }
+            }
+            clear_selection => {
+                enter{ s }
+                vt::clear_selection{ terminal = e }
+                finish{ s, long = false, typed = false }
+            }
+            copy => { _ = copy_selected{ &threads, s } }
+            search{ text } => {
+                enter_long{ &threads, s }
+                let count = vt::set_search{ terminal = e, text } iferr { 0 }
+                finish{ s, long = true, typed = false }
+                if text.len > 0 { tell_found{ s, found = Found{ count, .. } } }
+            }
+            find{ newer } => {
+                enter_long{ &threads, s }
+                let place = vt::find_next{ terminal = e, newer } iferr { null }
+                finish{ s, long = true, typed = false }
+                tell_found{ s, found = if let p = place { Found{ count = p.count, at = p.index } } else { Found{ count = 0, .. } } }
+            }
+            theme{ theme } => {
+                enter{ s }
+                vt::set_theme{ terminal = e, theme } iferr {}
+                finish{ s, long = false, typed = false }
+            }
+            scrollback{ lines } => {
+                enter_long{ &threads, s }
+                vt::set_scrollback{ terminal = e, lines } iferr {}
+                finish{ s, long = true, typed = false }
+            }
+        }
+    }
+
+    // Under `screen`.
+    fn go_to_bottom { s: *mut Session } {
+        vt::scroll{ terminal = s.emulator, to = vt::Scroll::bottom }
+        if vt::has_selection{ terminal = s.emulator.* } { vt::clear_selection{ terminal = s.emulator } }
+    }
+
+    // `text` is written over.
+    fn send_paste { mut threads: Threads, s: *mut Session, text: []mut u8 } {
+        enter_long{ &threads, s }
+        let typed = write_typed{ text, bracketed = vt::get_modes{ terminal = s.emulator.* }.bracketed_paste }
+        let how = vt::paste{ terminal = s.emulator, text = typed, any = true } iferr { vt::Pasted::nothing }
+        if how == vt::Pasted::sent { go_to_bottom{ s } }
+        finish{ s, long = true, typed = true }
+    }
+
+    fn forget_paste { s: *mut Session, k: *mut Keeping } {
+        if let text = k.asked { free_bytes{ heap = s.heap, bytes = text } }
+        k.asked = null
+    }
+
+    fn tell_found { s: *mut Session, found: Found } {
+        mutex::lock{ mutex = &s.lock }
+        s.news.found = found
+        let first = tell_news{ s }
+        mutex::unlock{ mutex = &s.lock }
+        if first { wake{ door = s.door } }
+    }
+
+    // Whether anything was selected.
+    fn copy_selected { mut threads: Threads, s: *mut Session } -> bool {
+        let mut h = s.heap.*
+        enter_long{ &threads, s }
+        let text = vt::copy_selection{ realloc = heap::alloc, heap = &h, terminal = s.emulator } iferr { std::slice::empty(u8){} }
+        leave_long{ s }
+        if text.len == 0 { return false }
+        mutex::lock{ mutex = &s.lock }
+        s.news.copied = true
+        set_text{ text = &s.news.copy, bytes = text }
+        let first = tell_news{ s }
+        mutex::unlock{ mutex = &s.lock }
+        free_bytes{ heap = &h, bytes = text }
+        if first { wake{ door = s.door } }
+        return true
+    }
+}

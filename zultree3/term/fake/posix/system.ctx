@@ -1,0 +1,72 @@
+// What the fake program asks of Linux and macOS, which std has no call for.
+
+use std::{Proc, proc}
+
+namespace system {
+    extern fn isatty { mut proc: Proc, fd: i32 } -> i32
+    extern fn tcgetpgrp { mut proc: Proc, fd: i32 } -> i32
+    extern fn getpid { mut proc: Proc } -> i32
+    extern fn getsid { mut proc: Proc, pid: i32 } -> i32
+    extern fn getcwd { mut proc: Proc, buffer: *mut u8, size: usize } -> ?*mut u8
+    extern fn tcgetattr { mut proc: Proc, fd: i32, settings: *mut [32]u64 } -> i32
+    extern fn tcsetattr { mut proc: Proc, fd: i32, when: i32, settings: *[32]u64 } -> i32
+    extern fn cfmakeraw { mut proc: Proc, settings: *mut [32]u64 }
+    // Variadic in C: `size` goes where arm64's macOS reads it (after eight registers' arguments), and where the others do.
+    extern fn ioctl { mut proc: Proc, fd: i32, request: u64, size: *mut Window, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: *mut Window } -> i32
+    extern fn signal { mut proc: Proc, signal: i32, handler: extern fn{ signal: i32 } } -> u64
+
+    struct Window { rows: u16, columns: u16, width: u16, height: u16 }
+
+
+    fn set_up { mut proc: Proc } {}
+
+    // On: input as it is typed, with no lines, echo or signals, and output as it is written. Off isn't told apart from
+    // what `stty sane` does: lines, echo, signals, and "\n" written as "\r\n".
+    fn set_raw { mut proc: Proc, on: bool } {
+        let mut settings: [32]u64
+        _ = tcgetattr{ &proc, fd = 0, settings = &settings }
+        if on { cfmakeraw{ &proc, settings = &settings } } else { make_sane{ &proc, settings = &settings } }
+        _ = tcsetattr{ &proc, fd = 0, when = 0, settings = &settings }
+    }
+
+    // tcflag_t is 4 bytes on Linux and 8 on macOS: input, output, control and local modes, in this order.
+    fn make_sane { mut proc: Proc, settings: *mut [32]u64 } {
+        if proc::os{ &proc } == std::Os::linux {
+            settings[0] = settings[0] | 0x100 | (0x5 << 32)                 // ICRNL; OPOST, ONLCR
+            settings[1] = settings[1] | (0x803B << 32)                      // ISIG, ICANON, ECHO, ECHOE, ECHOK, IEXTEN
+        } else {
+            settings[0] = settings[0] | 0x100
+            settings[1] = settings[1] | 0x3
+            settings[3] = settings[3] | 0x58E
+        }
+    }
+
+    fn is_on_terminal { mut proc: Proc } -> bool {
+        for fd in [0, 1, 2] { if isatty{ &proc, fd } == 0 { return false } }
+        let own = getpid{ &proc }
+        return getsid{ &proc, pid = 0 } == own and tcgetpgrp{ &proc, fd = 0 } == own
+    }
+
+    fn read_size { mut proc: Proc } -> [2]u32 {
+        let mut w = Window{ rows = 0, columns = 0, width = 0, height = 0 }
+        let request: u64 = if proc::os{ &proc } == std::Os::linux { 0x5413 } else { 0x40087468 }       // TIOCGWINSZ
+        if ioctl{ &proc, fd = 1, request, size = &w, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = &w } != 0 { return [0, 0] }
+        return [@as(u32, w.columns), @as(u32, w.rows)]
+    }
+
+    fn read_folder { mut proc: Proc, into: []mut u8 } -> []u8 {
+        if getcwd{ &proc, buffer = into.ptr, size = into.len } == null { return "" }
+        for c at i in into { if c == 0 { return into[..i] } }
+        return into
+    }
+
+    fn read_id { mut proc: Proc } -> u32 { return @as(u32, getpid{ &proc }) }
+
+    #c_callback{ any_thread = true }
+    fn on_signal { signal: i32 } {}
+
+    fn ignore_closing { mut proc: Proc } {
+        _ = signal{ &proc, signal = 1, handler = on_signal }
+        _ = signal{ &proc, signal = 2, handler = on_signal }
+    }
+}
