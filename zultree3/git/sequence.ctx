@@ -68,7 +68,7 @@ namespace git {
         let mut out = make_text{ heap }
         defer list::free{ list = &out }
         begin_notes{ &said }
-        try note_merge{ &fs, &said, dir }
+        try note_merge{ &proc, &fs, &said, dir }
         let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out }
         try undo_noted{ &proc, &fs, &said }
         return try end_merge{ said, now = try ask_start{ &proc, &fs, said, dir, name = "" }, doing, code, out = list::items{ list = out } }
@@ -160,7 +160,7 @@ namespace git {
     // `stuck`: git couldn't, or says that it did and hasn't, as when a crash left the operation's
     // files incomplete: clear_operation is what is left. `moved`: the operation is over, but HEAD had
     // been moved since it began, so git took nothing back: commits, index and files are as they were
-    // left.
+    // left, but for files in conflict, which go back as with no operation.
     union Aborted { done, nothing, stuck, moved }
 
     // Gives the operation up: HEAD, the index and the files as they were before it. Files in conflict
@@ -173,7 +173,7 @@ namespace git {
         let mut code: i32 = 0
         try guard_abort{ &proc, &fs, &said, dir, doing = operation.doing }
         begin_notes{ &said }
-        try note_merge{ &fs, &said, dir }
+        try note_merge{ &proc, &fs, &said, dir }
         if let verb = get_verb{ doing = operation.doing } {
             code = try act{ &proc, &fs, &said, dir, call = Call{ args = [verb, "--abort"], literal = false, .. }, &out }
         } else if operation.doing is bisect {
@@ -188,8 +188,19 @@ namespace git {
         let mut now = try ask_operation{ &proc, &fs, said, dir }
         defer free_operation{ operation = &now }
         try undo_noted{ &proc, &fs, &said }
+        let moved = says{ said, parts = ["You seem to have moved HEAD"] }
+        // Conflicts that weren't the operation's, as a stash's applied since, are all that is left.
+        if moved and now.doing is nothing and now.conflicts > 0 {
+            guard_abort{ &proc, &fs, &said, dir, doing = Doing::nothing } iferr err{ error } {
+                // The operation is gone already, so it can't be said that nothing was done.
+                if error is would_lose { return Aborted::stuck }
+                return error
+            }
+            code = try act{ &proc, &fs, &said, dir, call = Call{ args = ["reset", "--quiet", "--merge"], .. }, &out }
+            now.conflicts = (try ask_standing{ &proc, &fs, said, dir }).conflicts
+        }
         if code != 0 or not (now.doing is nothing) or now.conflicts > 0 { return Aborted::stuck }
-        if says{ said, parts = ["You seem to have moved HEAD"] } { return Aborted::moved }
+        if moved { return Aborted::moved }
         return Aborted::done
     }
 

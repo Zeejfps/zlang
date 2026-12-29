@@ -81,7 +81,8 @@ namespace git {
     // the list of stashes, which an action had put aside and not brought back. `undos` and `strays`
     // are what settle is to do; a Said made beside this one (make_aside) has the same `strays`.
     // `left_over`: what a failed action had begun to make and settle has let be, as it couldn't tell it
-    // from another's, or couldn't delete it: a path or a ref a line.
+    // from another's, or it has something of the user's in it, or it couldn't be deleted: a path or a ref
+    // a line.
     struct Said {
         heap: *mut heap::Heap, env: [][]u8, code: i32, err: Text, lock: Text,
         accept: []Accepted, losses: Losses, aside: ?Oid, left_over: Text, undos: Undos, strays: ?*mut Strays, owns_strays: bool,

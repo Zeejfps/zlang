@@ -20,8 +20,9 @@ namespace git {
     // `done`: it is there; `warned` when a hook or a submodule failed after that, and the words say
     // which. `not_empty`: there is something at the path. `branch_exists`: there is a branch of the
     // new one's name. `in_worktree`: the branch is checked out at `path`. After any end but `done` the
-    // folder, the branch and what git knows of them go again, as far as this call has made them; of one
-    // that was stopped settle sees to that.
+    // folder, the branch and what git knows of them go again, as far as this call has made them, unless
+    // the user has saved something there meanwhile (Said.left_over); of one that was stopped settle sees
+    // to that.
     union WorktreeAdded { done{ warned: bool }, not_empty, branch_exists, in_worktree{ path: Span } }
 
     fn add_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, options: WorktreeOptions, tell: &fn{ progress: Progress } } -> !WorktreeAdded {
@@ -31,12 +32,15 @@ namespace git {
             try check_branch_name{ name = options.branch }
             if try has_twin{ &proc, &fs, said, dir, prefix = "refs/heads/", name = options.branch } { return WorktreeAdded::branch_exists }
         }
-        let folder = trim_separators{ path }
+        let mut real = make_text{ heap = said.heap }
+        defer list::free{ list = &real }
+        if not try find_place{ &fs, heap = said.heap, folder = trim_separators{ path }, into = &real } { return WorktreeAdded::not_empty }
+        let folder = list::items{ list = real }
         begin_notes{ &said }
         let result = make_worktree{ &proc, &fs, &said, dir, folder, options, tell }
         if result is ok{ value } {
             if value is done {
-                forget_undos{ &said }
+                keep_made{ &proc, &fs, &said }
                 return value
             }
         }
@@ -45,10 +49,6 @@ namespace git {
     }
 
     fn make_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, folder: []u8, options: WorktreeOptions, tell: &fn{ progress: Progress } } -> !WorktreeAdded {
-        let mut token = make_text{ heap = said.heap }
-        defer list::free{ list = &token }
-        try make_token{ &proc, &fs, said, into = &token }
-        let own = list::items{ list = token }
         // git checks a branch out only by its short name.
         let mut start = options.start
         if starts_with{ text = start, prefix = "refs/heads/" } { start = start["refs/heads/".len..] }
@@ -82,10 +82,12 @@ namespace git {
         // deletes what is at the path when it fails, never touches another's.
         let mut place = make_text{ heap = said.heap }
         defer list::free{ list = &place }
-        if not try prepare_beside{ &fs, &said, folder, token = own, beside = &place } { return WorktreeAdded::not_empty }
+        let mut token = make_text{ heap = said.heap }
+        defer list::free{ list = &token }
+        if not try prepare_beside{ &proc, &fs, &said, folder, &token, beside = &place } { return WorktreeAdded::not_empty }
+        let own = list::items{ list = token }
         let beside = list::items{ list = place }
-        try note_undo{ &said, undo = Undo::own, dir = "", path = beside, token = "" }
-        try note_undo{ &said, undo = Undo::worktree, dir, path = folder, token = own }
+        try note_undo{ &said, undo = Undo::worktree{ at = null }, dir, path = folder, token = own }
         let mut args = make_args{ heap = said.heap }
         defer list::free{ list = &args }
         // Locked, with the token for a reason, until it is whole.
@@ -102,6 +104,8 @@ namespace git {
             if let commit = try read_stale_commit{ &proc, &fs, said, dir, path = folder } { try guard_commit{ &proc, &fs, &said, dir, oid = commit, except = [] } }
             try act_well{ &proc, &fs, &said, dir, doing = "forget the worktree that is gone", call = Call{ args = ["worktree", "remove", "--force", "--", folder], .. } }
         }
+        let at = try ask_commit{ &proc, &fs, said, dir = beside, name = "HEAD" }
+        list::at{ list = said.undos.all, i = said.undos.all.len - 1 }.undo = Undo::worktree{ at }
         put_in_place{ &proc, &fs, said, from = beside, to = folder } iferr err{ error } {
             if error is in_place { return WorktreeAdded::not_empty }
             return error

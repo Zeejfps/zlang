@@ -230,14 +230,17 @@ namespace git {
         return try add_text{ text = &into, bytes = trim_conflicts{ message = list::items{ list = note } } }
     }
 
-    // `message` without its last lines from `# Conflicts:` on, when a comment's sign, whichever the
-    // user has set, starts them all.
+    // `message` without its last lines from `# Conflicts:` on, or from the line to cut at that git puts
+    // before them where commit.cleanup is `scissors`, when a comment's sign, whichever the user has set,
+    // starts them all.
     fn trim_conflicts { message: []u8 } -> []u8 from message {
         let mut at: usize = 0
         while at < message.len {
             let from = at
             let line = cut{ text = message, span = next_line{ text = message, &at } }
-            if line.len < 2 or trim_end{ text = line[1..] } != " Conflicts:" { continue }
+            if line.len < 2 { continue }
+            let words = trim_end{ text = line[1..] }
+            if words != " Conflicts:" and words != " ------------------------ >8 ------------------------" { continue }
             let mut rest = at
             let mut all = true
             while rest < message.len {

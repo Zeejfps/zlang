@@ -93,7 +93,7 @@ namespace git {
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
         begin_notes{ &said }
-        try note_merge{ &fs, &said, dir }
+        try note_merge{ &proc, &fs, &said, dir }
         let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = own }, stdin, literal = false, env, .. }, &out }
         // What git leaves aside though it has ended goes in the list too.
         try undo_noted{ &proc, &fs, &said }
@@ -128,7 +128,7 @@ namespace git {
         if not start.under_way {
             let mut link = make_text{ heap = said.heap }
             defer list::free{ list = &link }
-            if let own = try read_git_link{ &fs, dir, into = &link } { start.aside = try has_note{ &fs, heap = said.heap, git_dir = view{ text = link, span = own }, name = "MERGE_AUTOSTASH" } }
+            if let own = try read_git_link{ &fs, dir, into = &link } { start.aside = try read_aside{ &proc, &fs, said, dir, git_dir = view{ text = link, span = own }, name = "MERGE_AUTOSTASH" } is stash }
         }
         // A hash each, or what was asked and ` missing`.
         let mut at = ends[0].to

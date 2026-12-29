@@ -21,6 +21,9 @@ namespace work {
     //   ignored           the ignored files of the worktree or the submodule in `folder`, in full: what
     //                     removing it deletes besides what git has. Its first `most`, and how many. It is
     //                     as when it was asked for
+    //   leftovers         what a crash of this program has left behind of clones and new worktrees, in the
+    //                     repository and in `folder`, in full (empty: the one that the repository is in).
+    //                     As when it was asked for
     union Ask {
         commit{ oid: git::Oid },
         diff{ source: git::Source, path: []u8, from: ?[]u8, options: git::DiffOptions },
@@ -32,6 +35,7 @@ namespace work {
         moved_submodule{ path: []u8, old: git::Oid, new: git::Oid, most: usize },
         is_ancestor{ old: []u8, new: []u8 },
         ignored{ folder: []u8, most: usize },
+        leftovers{ folder: []u8 },
     }
 
     // Each is of the ask of its name; `preview` of both.
@@ -48,6 +52,7 @@ namespace work {
         moved_submodule{ log: git::PointerLog },
         is_ancestor{ yes: bool },
         ignored{ ignored: git::Ignored },
+        leftovers{ leftovers: git::Leftovers },     // each is Action::clear_leftover's
     }
 
     // `lfs`: the file is a Git LFS pointer there, and `found` is what it stands for, or the pointer
@@ -71,6 +76,7 @@ namespace work {
             moved_submodule{ path, old, new, most } => Ask::moved_submodule{ path = try keep_text{ keep, text = path }, old, new, most },
             is_ancestor{ old, new } => Ask::is_ancestor{ old = try keep_text{ keep, text = old }, new = try keep_text{ keep, text = new } },
             ignored{ folder, most } => Ask::ignored{ folder = try keep_text{ keep, text = folder }, most },
+            leftovers{ folder } => Ask::leftovers{ folder = try keep_text{ keep, text = folder } },
         }
     }
 
@@ -113,6 +119,10 @@ namespace work {
                 let mut own = ignored
                 git::free_ignored{ ignored = &own }
             }
+            leftovers{ leftovers } => {
+                let mut own = leftovers
+                git::free_leftovers{ leftovers = &own }
+            }
             none | not_conflicted | no_commit | is_ancestor => {}
         }
         answer = Answer::none
@@ -139,6 +149,10 @@ namespace work {
             ignored{ ignored } => {
                 let ignored{ ignored = other } = b.* else { return false }
                 return ignored.count == other.count and is_same_text{ a = ignored.text, b = other.text }
+            }
+            leftovers{ leftovers } => {
+                let leftovers{ leftovers = other } = b.* else { return false }
+                return is_same_text{ a = leftovers.text, b = other.text } and is_same_list{ a = leftovers.all, b = other.all }
             }
             commit{ details } => {
                 let commit{ details = other } = b.* else { return false }
@@ -182,6 +196,7 @@ namespace work {
             amend{ amend } => amend.text.len,
             moved_submodule{ log } => log.text.len,
             ignored{ ignored } => ignored.text.len,
+            leftovers{ leftovers } => leftovers.text.len,
             else => 0,
         }
     }
@@ -193,7 +208,7 @@ namespace work {
         let head = get_time{ changes, sort = Sort::head }
         let refs = @max(head, get_time{ changes, sort = Sort::refs })
         return match ask {
-            commit | ignored => 0,
+            commit | ignored | leftovers => 0,
             diff{ source } | sides{ source } => match source {
                 commit | between => 0,
                 staged => @max(files, head),
@@ -291,6 +306,14 @@ namespace work {
                     return error
                 }
                 return Answer::ignored{ ignored }
+            }
+            leftovers{ folder } => {
+                let mut leftovers = git::make_leftovers{ heap }
+                git::list_leftovers{ &proc, &fs, &said, dir, beside = folder, &leftovers } iferr err{ error } {
+                    git::free_leftovers{ &leftovers }
+                    return error
+                }
+                return Answer::leftovers{ leftovers }
             }
             is_ancestor{ old, new } => { return Answer::is_ancestor{ yes = try git::is_ancestor{ &proc, &fs, &said, dir, old, new } } }
         }
