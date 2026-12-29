@@ -86,7 +86,7 @@ namespace ui_fonts {
     // generations (each holds `runs` shaped runs, `run_bytes` bytes of their text and `run_glyphs`
     // glyphs); and `scratch`, the most glyphs one shaping call makes (the rest of a longer text is
     // cut, and counted).
-    struct Capacity { faces: u32 = 16, sizes: u32 = 64, runs: u32 = 1024, run_bytes: u32 = 65536, run_glyphs: u32 = 32768, scratch: u32 = 4096 }
+    struct Capacity { faces: u32 = 32, sizes: u32 = 256, runs: u32 = 1024, run_bytes: u32 = 65536, run_glyphs: u32 = 32768, scratch: u32 = 4096 }
 
     // A face added to the library: `FontKind::outline{ handle = id }` names it to the core. 0 is none.
     struct Face { id: u32 = 0 }
@@ -294,6 +294,24 @@ namespace ui_fonts {
         try check_field{ sdf }
         let face = try add_face{ &lib, data, index }
         set_field{ &lib, face, sdf }
+        return face
+    }
+
+    // add_face_file for a face drawn slanted, which stands in for an italic one its family has no file
+    // of: its glyphs lean to the right by about 11 degrees, and it is shaped and measured as the
+    // upright face is.
+    fn add_slanted_face_file { mut lib: Library, path: []u8, index: u32 } -> !Face {
+        let face = try add_face_file{ &lib, path, index }
+        let at = find_face{ lib, id = face.id } ifnull { return closed }
+        let ft = lib.faces[at].ft ifnull { return closed }
+        // An FT_Matrix (xx, xy, yx, yy) of 16.16 numbers, each a C long.
+        if lib.layout.long == 4 {
+            let matrix: [4]i32 = [65536, 13107, 0, 65536]
+            FT_Set_Transform{ &lib.fonts, face = ft, matrix = @cast(*u8, &matrix), delta = null }
+        } else {
+            let matrix: [4]i64 = [65536, 13107, 0, 65536]
+            FT_Set_Transform{ &lib.fonts, face = ft, matrix = @cast(*u8, &matrix), delta = null }
+        }
         return face
     }
 

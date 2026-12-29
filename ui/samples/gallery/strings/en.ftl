@@ -36,6 +36,7 @@ page-editor = Editor
 page-markdown = Markdown
 page-images = Images
 page-notices = Notices
+page-cells = Cells
 
 ## The basic page.
 basic-buttons = Buttons
@@ -441,3 +442,13 @@ notices-no-clicks = None yet.
 # A click on the notification of tag $tag.
 # @arg tag: []u8
 notices-click = Clicked: { $tag }
+
+## The cells page: text on a grid, as a terminal draws it (ui/PLAN.md section 2.7).
+cells-no-font = No monospace font was found.
+cells-smaller = Smaller
+cells-larger = Larger
+# @arg width: i64
+# @arg height: i64
+# @arg row: i64
+# @arg column: i64
+cells-at = Cells of { $width } by { $height } pixels. The pointer is on row { $row }, column { $column }. Drag to select.

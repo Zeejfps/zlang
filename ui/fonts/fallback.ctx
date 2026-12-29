@@ -24,6 +24,9 @@ namespace ui_fonts {
     const WIN_JA: []u8 = "C:/Windows/Fonts/YuGothM.ttc"
     const WIN_KO: []u8 = "C:/Windows/Fonts/malgun.ttf"
     const WIN_SYMBOLS: []u8 = "C:/Windows/Fonts/seguisym.ttf"
+    // Its glyphs without their colours: ui draws text in one colour. macOS' and Linux's emoji faces are
+    // pictures alone, which FreeType gives no outline of, so they are not listed.
+    const WIN_EMOJI: []u8 = "C:/Windows/Fonts/seguiemj.ttf"
     const MAC_ZH: []u8 = "/System/Library/Fonts/PingFang.ttc"
     const MAC_JA: []u8 = "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"
     const MAC_KO: []u8 = "/System/Library/Fonts/AppleSDGothicNeo.ttc"
@@ -44,6 +47,7 @@ namespace ui_fonts {
                     if p != first { add_file{ &out, path = p, index = 0 } }
                 }
                 add_file{ &out, path = WIN_SYMBOLS, index = 0 }
+                add_file{ &out, path = WIN_EMOJI, index = 0 }
             }
             macos => {
                 let first = match script { japanese => 0, korean => 1, chinese_traditional => 3, else => 2 }

@@ -1,0 +1,20 @@
+# The cells page (ui/PLAN.md section 2.7), photographed: run with --page Cells.
+#   kotor/tools/ctxc run ui/samples/demo_gl -- --headless --page Cells --size 1040x780 --script ui/samples/gallery/cells.txt
+frames 3
+shot ui/out/gallery-Cells.png
+# Selected from the middle of one row into another, and the pointer left on the address.
+move 60 186
+down
+frames 1
+move 420 237
+frames 1
+up
+frames 1
+move 100 253
+frames 2
+shot ui/out/gallery-Cells-select.png
+click Larger
+click Larger
+click Light
+frames 2
+shot ui/out/gallery-Cells-light.png

@@ -345,6 +345,25 @@ namespace ui {
                         put_shape{ &ui, level, cmd = Cmd::curve{ points = p, width = wide, color = faded, cap, dash = Dash{ on = map_f32{ m, v = dash.on }, off = map_f32{ m, v = dash.off } }, clip = level.clip } }
                     }
                 }
+                cells{ cells, rect, first, count, tint } => {
+                    let r = map_rect{ m, r = move_rect{ r = rect, dx = ox, dy = oy } }
+                    let faded = fade_color{ c = map_color{ m, c = tint }, opacity = level.opacity }
+                    let mut sized = cells
+                    if m.moved {
+                        // Every cell the same whole pixels under a scale too, so the grid may end a
+                        // little beside the scaled rectangle's edge.
+                        sized.size = map_text_size{ m, size = cells.size }
+                        sized.width = @min(map_length{ m, v = cells.width }, MAX_CELL)
+                        sized.height = @min(map_length{ m, v = cells.height }, MAX_CELL)
+                        sized.ascent = @min(map_length{ m, v = cells.ascent }, sized.height)
+                        sized.natural = map_f32{ m, v = cells.natural }
+                    }
+                    if sized.size < 1 or sized.width < 1 or sized.height < 1 or cells.width < 1 or cells.height < 1 { return }
+                    let whole = Rect{ x = r.x, y = r.y, w = hold_pixels{ v = @as(i64, rect.w / cells.width) * @as(i64, sized.width) }, h = hold_pixels{ v = @as(i64, rect.h / cells.height) * @as(i64, sized.height) } }
+                    if count > 0 and faded.a > 0 and is_shown{ clip = level.rect, r = whole } {
+                        put_shape{ &ui, level, cmd = Cmd::cells{ cells = sized, rect = whole, first, count, tint = faded, clip = level.clip } }
+                    }
+                }
                 host => {}
             }
         }

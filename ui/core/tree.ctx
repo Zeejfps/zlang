@@ -228,8 +228,8 @@ namespace ui {
 
     // A straight segment. Its end points and width are pixels and may be fractional: a line is
     // antialiased where it lies, and is, with a curve, the shape that is not on the pixel grid.
-    // Strokes that go on from one another without a trace are curves (`paint_curve`): a line's
-    // edges soften by a few levels right beside its ends.
+    // A `Cap::butt` end is cut square exactly at its point, so lines that go on from one another at
+    // whole pixels in one direction meet without a trace, as curves do (`paint_curve`).
     fn paint_line { mut ui: Ui, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, cap: Cap } {
         tree::add_paint{ &ui, cmd = Cmd::line{ x0, y0, x1, y1, width, color, cap, clip = 0 } }
     }

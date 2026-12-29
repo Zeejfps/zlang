@@ -1,0 +1,217 @@
+// Grids of cells through a Ui, in the test font: what is recorded, emitted and staged, the cells of a
+// rectangle and of a point, and what misuse and a full list come to.
+
+use std::{Fs, Io, Mem, Test, alloc, arena, heap}
+
+const WHITE: ui::Color = ui::Color{ r = 255, g = 255, b = 255, .. }
+const RED: ui::Color = ui::Color{ r = 224, g = 82, b = 82, .. }
+const BLUE: ui::Color = ui::Color{ r = 40, g = 60, b = 200, .. }
+
+struct Bed { ui: ui::Ui, staged: ui_stage::Staged, fonts: ui::CellFonts }
+
+fn make_bed { mut heap: arena::Arena } -> !Bed {
+    let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+    let font = ui::add_font{ &ui, font = try ui_test::make_test_font{ realloc = arena::alloc, &heap } } ifnull { return ui_check::refused }
+    let staged = try ui_stage::make{ realloc = arena::alloc, &heap, cap = ui_stage::Capacity{ glyphs = 1024, atlas_width = 512, atlas_height = 256, atlas_max_height = 1024, .. } }
+    return Bed{ ui, staged, fonts = ui::CellFonts{ regular = font, .. } }
+}
+
+fn begin { mut ui: ui::Ui, scale: f32 } { ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 640, height = 400, scale, dt = 0.016 } } }
+
+fn is_clean { bed: Bed } -> bool { return bed.ui.stats.dropped == 0 and bed.ui.stats.problems == 0 and bed.staged.dropped == 0 }
+
+fn finish { mut bed: Bed } {
+    ui::end_frame{ ui = &bed.ui }
+    ui_stage::stage{ out = &bed.staged, list = &bed.ui.draw, provider = bed.ui.provider }
+}
+
+// One line of text in `ink`.
+fn write { mut ui: ui::Ui, grid: ui::CellGrid, row: i32, column: i32, text: []u8, style: ui::CellStyle } {
+    ui::paint_cells{ &ui, grid, row, column, columns = @as(i32, text.len), text, shape = ui::CellShape::narrow, style }
+}
+
+#test
+fn fits_cells_and_finds_them { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    begin{ ui = &bed.ui, scale = 1.0 }
+    let cells = ui::measure_cells{ ui = &bed.ui, fonts = bed.fonts, size = 16.0 }
+    @expect(&t, cells.width == 8 and cells.height == 16 and cells.ascent == 12 and cells.size == 16)
+    // What is left over is at the right and the bottom.
+    let place = ui::fit_cells{ cells, rect = ui::Rect{ x = 5, y = 7, w = 87, h = 49 } }
+    @expect(&t, place == ui::CellPlace{ x = 5, y = 7, columns = 10, rows = 3 })
+    @expect(&t, ui::fit_cells{ cells, rect = ui::Rect{ w = 3, h = 0, .. } } == ui::CellPlace{ x = 0, y = 0, columns = 1, rows = 1 })
+    @expect(&t, ui::get_cell_rect{ cells, place, column = 2, row = 1, columns = 3 } == ui::Rect{ x = 21, y = 23, w = 24, h = 16 })
+    // Halves: a cell's pixels 0 to 3 are its left one.
+    @expect(&t, ui::find_cell{ cells, place, x = 5 + 19, y = 7 + 16 } == ui::CellSpot{ column = 2, row = 1, right = false, inside = true })
+    @expect(&t, ui::find_cell{ cells, place, x = 5 + 20, y = 7 + 15 } == ui::CellSpot{ column = 2, row = 0, right = true, inside = true })
+    // Off the grid, the nearest: before its first column, past its last, and as far as numbers go.
+    @expect(&t, ui::find_cell{ cells, place, x = 0, y = 0 } == ui::CellSpot{ column = 0, row = 0, right = false, inside = false })
+    @expect(&t, ui::find_cell{ cells, place, x = 85, y = 60 } == ui::CellSpot{ column = 9, row = 2, right = true, inside = false })
+    @expect(&t, ui::find_cell{ cells, place, x = 2147483647, y = -2147483648 } == ui::CellSpot{ column = 9, row = 0, right = true, inside = false })
+    // At 1.5 the size is 24 pixels, and the cell with it.
+    ui::end_frame{ ui = &bed.ui }
+    begin{ ui = &bed.ui, scale = 1.5 }
+    let larger = ui::measure_cells{ ui = &bed.ui, fonts = bed.fonts, size = 16.0 }
+    @expect(&t, larger.width == 12 and larger.height == 24 and larger.ascent == 18)
+}
+
+fn paint_all { mut ui: ui::Ui, fonts: ui::CellFonts } {
+    let cells = ui::measure_cells{ &ui, fonts, size = 16.0 }
+    let box = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, padding = ui::inset{ by = 4.0 }, .. } }
+    let grid = ui::paint_cell_grid{ &ui, cells, place = ui::CellPlace{ x = 10, y = 20, columns = 30, rows = 6 } }
+    write{ &ui, grid, row = 0, column = 0, text = "plain", style = ui::CellStyle{ ink = WHITE, .. } }
+    write{ &ui, grid, row = 0, column = 5, text = "bold", style = ui::CellStyle{ ink = WHITE, ground = BLUE, bold = true, .. } }
+    write{ &ui, grid, row = 0, column = 9, text = "both", style = ui::CellStyle{ ink = WHITE, ground = BLUE, bold = true, italic = true, dim = true, .. } }
+    write{ &ui, grid, row = 1, column = 2, text = "lines", style = ui::CellStyle{ ink = WHITE, underline = ui::CellUnderline::curly, line = RED, struck = true, overlined = true, .. } }
+    ui::paint_cells{ &ui, grid, row = 2, column = 0, columns = 4, text = "ab", shape = ui::CellShape::wide, style = ui::CellStyle{ ink = WHITE, .. } }
+    ui::paint_cells{ &ui, grid, row = 2, column = 6, columns = 2, text = "e\u{301}", shape = ui::CellShape::cluster, style = ui::CellStyle{ ink = WHITE, .. } }
+    ui::paint_cells{ &ui, grid, row = 3, column = 0, columns = 6, text = "", shape = ui::CellShape::narrow, style = ui::CellStyle{ ink = WHITE, ground = RED, underline = ui::CellUnderline::dotted, .. } }
+    ui::paint_cell_selection{ &ui, grid, row = 0, from = 3, to = 7, color = ui::Color{ r = 90, g = 140, b = 230, a = 96 } }
+    ui::paint_cell_underline{ &ui, grid, row = 1, from = 2, to = 7, color = WHITE }
+    // On the second half of a wide character: both of its columns.
+    ui::paint_cell_cursor{ &ui, grid, row = 2, column = 3, look = ui::CellCursor::block, color = WHITE, ink = BLUE }
+    ui::paint_cell_cursor{ &ui, grid, row = 4, column = 1, look = ui::CellCursor::bar, color = WHITE, ink = BLUE }
+    ui::end{ &ui, scope = box }
+}
+
+#test
+fn records_what_a_grid_shows { mut t: Test, mut io: Io, mut fs: Fs, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    let bytes = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let scratch = try alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = 65536 }
+    let names: [2][]u8 = ["cells-1x", "cells-1.5x"]
+    for scale at i in [1.0, 1.5] {
+        begin{ ui = &bed.ui, scale = @as(f32, scale) }
+        paint_all{ ui = &bed.ui, fonts = bed.fonts }
+        finish{ &bed }
+        @expect(&t, is_clean{ bed })
+        // A grid is one element, one command and one draw.
+        @expect(&t, bed.ui.stats.elements == 2 and bed.ui.stats.shapes == 1 and bed.staged.draw_count == 1)
+        let mut sink = ui_rec::make_sink{ bytes }
+        try ui_rec::write_list{ &sink, list = &bed.ui.draw }
+        @expect(&t, ui_check::compare_golden{ &io, &fs, &t, name = names[i], actual = ui_rec::get_text{ sink }, scratch })
+    }
+}
+
+// Where a quad is, from the grid's corner at (10, 20), y down.
+fn get_quad { bed: Bed, at: usize } -> ui::Rect {
+    let g = bed.staged.glyphs[at]
+    return ui::Rect{ x = @as(i32, g.x) - 10, y = 400 - @as(i32, g.y) - @as(i32, g.h) - 20, w = @as(i32, g.w), h = @as(i32, g.h) }
+}
+
+#test
+fn stages_grounds_then_layers_then_characters { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    begin{ ui = &bed.ui, scale = 1.0 }
+    paint_all{ ui = &bed.ui, fonts = bed.fonts }
+    finish{ &bed }
+    // One ground for the two runs side by side in one colour; then row 3's.
+    @expect(&t, get_quad{ bed, at = 0 } == ui::Rect{ x = 40, y = 0, w = 64, h = 16 } and get_quad{ bed, at = 1 } == ui::Rect{ x = 0, y = 48, w = 48, h = 16 })
+    // The selection, then the block over a wide character.
+    @expect(&t, get_quad{ bed, at = 2 } == ui::Rect{ x = 24, y = 0, w = 32, h = 16 } and get_quad{ bed, at = 3 } == ui::Rect{ x = 16, y = 32, w = 16, h = 16 })
+    // Everything is inside the grid, and on whole pixels.
+    let mut wrong: u32 = 0
+    for g in bed.staged.glyphs[..bed.staged.glyph_count] {
+        let inside = g.x >= 10.0 and g.x + g.w <= 10.0 + 240.0 and g.y + g.h <= 400.0 - 20.0 and g.y >= 400.0 - 20.0 - 96.0
+        let whole = g.x == @as(f32, @as(i32, g.x)) and g.y == @as(f32, @as(i32, g.y))
+        wrong = wrong + @as(u32, not (inside and whole))
+    }
+    @expect(&t, wrong == 0)
+    // The wide character under the block has the cursor's ink, and the one beside it its own.
+    let mut blue: u32 = 0
+    for g in bed.staged.glyphs[4..bed.staged.glyph_count] { blue = blue + @as(u32, g.color == ui_stage::pack_color{ color = BLUE }) }
+    @expect(&t, blue == 1)
+    // The same frame again stages the same bytes.
+    let before = bed.staged.revision
+    begin{ ui = &bed.ui, scale = 1.0 }
+    paint_all{ ui = &bed.ui, fonts = bed.fonts }
+    finish{ &bed }
+    @expect(&t, bed.staged.revision == before)
+}
+
+// A grid inside a clip stages what the clip shows, and one that is faded or scaled follows its element.
+#test
+fn follows_its_clip_and_its_element { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    begin{ ui = &bed.ui, scale = 1.0 }
+    let cells = ui::measure_cells{ ui = &bed.ui, fonts = bed.fonts, size = 16.0 }
+    let box = ui::begin_element{ ui = &bed.ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 20.0 }, height = ui::fix{ size = 20.0 }, clip = true, opacity = 0.5, .. } }
+    let grid = ui::paint_cell_grid{ ui = &bed.ui, cells, place = ui::CellPlace{ x = -80, y = -1600, columns = 400, rows = 400 } }
+    for row in 0..400 { write{ ui = &bed.ui, grid, row, column = 0, text = "0123456789abcdefghij", style = ui::CellStyle{ ink = WHITE, .. } } }
+    ui::end{ ui = &bed.ui, scope = box }
+    finish{ &bed }
+    // Rows 100 and 101, columns 10 to 12.
+    @expect(&t, is_clean{ bed } and bed.staged.glyph_count == 6 and bed.staged.glyphs[0].color >> 24 == 128)
+
+    begin{ ui = &bed.ui, scale = 1.0 }
+    let turned = ui::begin_element{ ui = &bed.ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 80.0 }, height = ui::fix{ size = 32.0 }, transform = ui::Transform{ scale = 2.0, pivot_x = 0.0, pivot_y = 0.0, .. }, .. } }
+    let twice = ui::paint_cell_grid{ ui = &bed.ui, cells, place = ui::CellPlace{ x = 0, y = 0, columns = 10, rows = 2 } }
+    write{ ui = &bed.ui, grid = twice, row = 1, column = 3, text = " ", style = ui::CellStyle{ ink = WHITE, ground = RED, .. } }
+    ui::end{ ui = &bed.ui, scope = turned }
+    finish{ &bed }
+    let g = bed.staged.glyphs[0]
+    @expect(&t, bed.staged.glyph_count == 1 and g.x == 48.0 and g.y == 400.0 - 64.0 and g.w == 16.0 and g.h == 32.0)
+}
+
+// A screen of cells that each have a colour: more than the first room, which grows on the heap, and
+// without one is dropped and counted.
+#test
+fn grows_on_the_programs_heap { mut t: Test, mut mem: Mem } -> ! {
+    let mut arena = ui_check::make_heap{ &mem }
+    let mut h = heap::new{ &mem }
+    let mut bed = try make_bed{ heap = &arena }
+    for turn in 0..2 {
+        if turn == 1 {
+            ui::give_heap{ ui = &bed.ui, heap = &h }
+            ui_stage::give_heap{ out = &bed.staged, heap = &h }
+        }
+        begin{ ui = &bed.ui, scale = 1.0 }
+        let cells = ui::measure_cells{ ui = &bed.ui, fonts = bed.fonts, size = 4.0 }
+        let grid = ui::paint_cell_grid{ ui = &bed.ui, cells, place = ui::CellPlace{ x = 0, y = 0, columns = 200, rows = 60 } }
+        for row in 0..60 {
+            for column in 0..200 {
+                write{ ui = &bed.ui, grid, row, column, text = "a", style = ui::CellStyle{ ink = WHITE, ground = ui::Color{ r = @as(u8, column), g = @as(u8, row), .. }, .. } }
+            }
+        }
+        finish{ &bed }
+        if turn == 0 {
+            @expect(&t, bed.ui.stats.dropped == 12000 - 1024 and bed.staged.dropped == 1024)
+        } else {
+            @expect(&t, is_clean{ bed } and bed.staged.glyph_count == 24000 and bed.staged.draw_count == 1)
+        }
+    }
+}
+
+// A grid that another followed, or of a frame that is over, takes nothing more, and says so.
+#test
+fn refuses_what_is_painted_into_a_grid_that_is_done { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    begin{ ui = &bed.ui, scale = 1.0 }
+    let cells = ui::measure_cells{ ui = &bed.ui, fonts = bed.fonts, size = 16.0 }
+    let place = ui::CellPlace{ x = 0, y = 0, columns = 10, rows = 2 }
+    let first = ui::paint_cell_grid{ ui = &bed.ui, cells, place }
+    write{ ui = &bed.ui, grid = first, row = 0, column = 0, text = "a", style = ui::CellStyle{ ink = WHITE, .. } }
+    let second = ui::paint_cell_grid{ ui = &bed.ui, cells, place }
+    write{ ui = &bed.ui, grid = second, row = 0, column = 1, text = "b", style = ui::CellStyle{ ink = WHITE, .. } }
+    @expect(&t, bed.ui.stats.dropped == 0)
+    write{ ui = &bed.ui, grid = first, row = 0, column = 2, text = "c", style = ui::CellStyle{ ink = WHITE, .. } }
+    @expect(&t, bed.ui.stats.dropped == 1)
+    // Cells off the grid are left out, whatever their numbers.
+    for at in [-1, 2, 70000, 2147483647, -2147483648] {
+        write{ ui = &bed.ui, grid = second, row = at, column = 0, text = "d", style = ui::CellStyle{ ink = WHITE, .. } }
+        write{ ui = &bed.ui, grid = second, row = 0, column = if at == 2 { 10 } else { at }, text = "d", style = ui::CellStyle{ ink = WHITE, ground = RED, .. } }
+    }
+    ui::paint_cells{ ui = &bed.ui, grid = second, row = 1, column = 9, columns = 2147483647, text = "xyz", shape = ui::CellShape::narrow, style = ui::CellStyle{ ink = WHITE, .. } }
+    finish{ &bed }
+    // a, b and x.
+    @expect(&t, bed.staged.glyph_count == 3 and bed.staged.dropped == 0)
+    begin{ ui = &bed.ui, scale = 1.0 }
+    write{ ui = &bed.ui, grid = second, row = 0, column = 0, text = "e", style = ui::CellStyle{ ink = WHITE, .. } }
+    @expect(&t, bed.ui.stats.dropped == 1)
+    ui::end_frame{ ui = &bed.ui }
+}

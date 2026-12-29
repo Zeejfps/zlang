@@ -13,6 +13,9 @@
 //   image 15,15 48x48 img=3 uv=0,0,1,1 tint=FFFFFFFF quarter=1 angle=0 radius=0,0,0,0 blend=alpha clip=0
 //   line 60.5,90 78,108.25 width=1.5 cap=round E4E7EDFF clip=0
 //   host 1 480,90 420x540
+//   cells 8,8 640x340 cell=8x17 ascent=13 size=14 fonts=1,2,1,2 tint=FFFFFFFF clip=0
+//     2,0+5 E4E7EDFF on 30343EFF bold curly E05252FF "error"
+//     2,1+3 4A90E260 selection
 //
 // Everything is device pixels. What the list holds as whole pixels is written as an integer and
 // cannot print a fraction: the frame's size, every rectangle (a rect's, an image's, a clip's, a
@@ -193,10 +196,36 @@ namespace ui_rec {
                 if dash != ui::Dash{ .. } { write_fmt{ &sink, text = @fmt(" dash={},{}", write_number{ v = dash.on, _ }, write_number{ v = dash.off, _ }) } }
                 write_fmt{ &sink, text = @fmt(" {} clip={}\n", write_color{ color, _ }, clip) }
             }
+            cells{ cells, rect, first, count, tint, clip } => {
+                write_fmt{ &sink, text = @fmt("cells {} cell={}x{} ascent={} size={} fonts={},{},{},{} tint={} clip={}\n", write_rect{ rect, _ }, cells.width, cells.height, cells.ascent, cells.size,
+                    cells.fonts[0].index, cells.fonts[1].index, cells.fonts[2].index, cells.fonts[3].index, write_color{ color = tint, _ }, clip) }
+                for run in list.cells[first..first + count] { write_run{ &sink, list, run } }
+            }
             host{ slot, rect } => {
                 write_fmt{ &sink, text = @fmt("host {} {}\n", slot, write_rect{ rect, _ }) }
             }
         }
+    }
+
+    // A run of cells or a layer over some, as its own line: its row, its columns, what differs from
+    // plain text, and its text.
+    fn write_run { mut sink: Sink, list: *ui::DrawList, run: ui::CellRun } {
+        write_fmt{ &sink, text = @fmt("  {},{}+{} {}", run.row, run.column, run.columns, write_color{ color = run.ink, _ }) }
+        let part: []u8 = match run.part { text => "", selection => " selection", link => " link", block => " block", hollow => " hollow", bar => " bar", underline => " underline" }
+        write_bytes{ &sink, s = part }
+        if run.part == ui::CellPart::text or run.part == ui::CellPart::block {
+            if run.ground.a > 0 { write_fmt{ &sink, text = @fmt(" on {}", write_color{ color = run.ground, _ }) } }
+        }
+        if run.part == ui::CellPart::text {
+            if run.face != 0 { write_bytes{ &sink, s = match run.face { 1 => " bold", 2 => " italic", else => " bold italic" } } }
+            let line: []u8 = match run.underline { none => "", single => " single", double => " double", curly => " curly", dotted => " dotted", dashed => " dashed" }
+            if line.len > 0 { write_fmt{ &sink, text = @fmt("{} {}", line, write_color{ color = run.line, _ }) } }
+            if run.struck { write_bytes{ &sink, s = " struck" } }
+            if run.overlined { write_bytes{ &sink, s = " overlined" } }
+            if run.shape != ui::CellShape::narrow { write_bytes{ &sink, s = if run.shape == ui::CellShape::wide { " wide" } else { " cluster" } } }
+            write_fmt{ &sink, text = @fmt(" {}", write_quoted{ s = ui::draw::get_text{ list = list.*, span = run.text }, _ }) }
+        }
+        write_bytes{ &sink, s = "\n" }
     }
 
     // A text's effect, each part only where it is not the default, each followed by a space.

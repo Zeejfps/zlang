@@ -87,6 +87,12 @@ namespace ui {
         return Decoded{ code, len = @as(u8, need + 1) }
     }
 
+    // Whether `code` is a mark that combines with the character before it, by the blocks of Unicode
+    // that hold nothing else.
+    fn is_combining { code: u32 } -> bool {
+        return match code { 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F => true, else => false }
+    }
+
     // The glyph of `code` in a glyph table, or null when the table has none.
     fn find_glyph { glyphs: []Glyph, first: u32, code: u32 } -> ?Glyph {
         if code < first { return null }

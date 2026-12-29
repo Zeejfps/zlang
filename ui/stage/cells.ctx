@@ -1,0 +1,647 @@
+// ui_stage: a grid of cells (`Cmd::cells`, ui/core/cells.ctx) into quads.
+//
+// Everything in a grid is coverage in the glyph atlas: a character, once fitted to its cell, a shape
+// (cell_shapes.ctx), a line under text, and one solid texel that every plain rectangle is stretched
+// from. So a grid is one run of one draw, its backgrounds before its characters, and a backend needs
+// nothing for it that text did not. Its quads are kept apart from the other glyphs' (`Paint.quads`),
+// smaller, and grow on the program's heap (`give_heap`): a screen's worth of a small font on a large
+// monitor is tens of thousands.
+//
+// A character's bitmap is made for one cell size and kept in the glyph cache under the grid's face
+// (`CellFace`); the ones a screen is mostly made of (ASCII, boxes and blocks) are found without a
+// hash. How one is fitted:
+//
+//  - It is shaped alone, so no ligature is made, and its pen starts where its advance is centred in
+//    its cell or cells; the regular face's own characters start on the cell's edge, but for rounding.
+//  - One whose advance is wider than its cells (a fallback face's, a wider bold's), or whose ink in
+//    another face is wider or higher than they are, is shaped again at the size that fits, and
+//    keeps its middle at the height it had.
+//  - Ink that still lies past an edge is moved in if it fits, and else cut.
+//  - A character no face has is a box.
+
+use std::{alloc, heap, math as libm, slice}
+
+namespace ui_stage {
+    const CELL_FACES: usize = 24
+    const DIRECT: usize = 256
+
+    // A character as it is drawn in its cell: its texels, and where they go from the cell's top left.
+    struct CellGlyph { u: u32 = 0, v: u32 = 0, w: u16 = 0, h: u16 = 0, left: u16 = 0, top: u16 = 0, known: bool = false }
+
+    // A font at a size in cells of a size. `own` is its sized face, by which a character of a fallback
+    // face is told. `direct` has printable ASCII and U+2500 to U+259F.
+    struct CellFace {
+        id: u64, font: u16, size: i32, width: i32, height: i32, ascent: i32, natural: f32, def: u64, own: u32,
+        direct: [DIRECT]CellGlyph,
+    }
+
+    // Codes past Unicode's for what isn't a character.
+    const MISSING: u32 = 0x110000
+    const WAVE: u32 = 0x110001
+    const DOTS: u32 = 0x120000       // and the phase
+    const DASHES: u32 = 0x130000
+
+    // The heap the quads of grids grow on when there are more than `Capacity.glyphs`; it must outlive
+    // `out`. Without one, what does not fit is dropped and counted.
+    fn give_heap { mut out: Staged, heap: *mut heap::Heap } {
+        out.heap = heap
+    }
+
+    fn grow_quads { mut out: Staged } -> bool {
+        let h = out.heap ifnull { return false }
+        let old = out.front.quads.len
+        let count = @max(old * 2, 4096)
+        let front = alloc::make(Quad, heap::Heap){ realloc = heap::alloc, heap = h, count } iferr { return false }
+        let back = alloc::make(Quad, heap::Heap){ realloc = heap::alloc, heap = h, count } iferr { return false }
+        // Texts' glyphs, whose room does not grow, and these.
+        let glyphs = alloc::make(GlyphInstance, heap::Heap){ realloc = heap::alloc, heap = h, count = out.front.glyphs.len + count } iferr { return false }
+        slice::copy(Quad){ dst = front[..old], src = out.front.quads }
+        slice::copy(Quad){ dst = back[..old], src = out.back.quads }
+        slice::copy(GlyphInstance){ dst = glyphs[..out.glyphs.len], src = out.glyphs }
+        if out.quads_grown {
+            _ = alloc::resize(Quad, heap::Heap){ realloc = heap::alloc, heap = h, mem = out.front.quads, count = 0 } iferr {}
+            _ = alloc::resize(Quad, heap::Heap){ realloc = heap::alloc, heap = h, mem = out.back.quads, count = 0 } iferr {}
+            _ = alloc::resize(GlyphInstance, heap::Heap){ realloc = heap::alloc, heap = h, mem = out.glyphs, count = 0 } iferr {}
+        }
+        out.front.quads = front
+        out.back.quads = back
+        out.glyphs = glyphs
+        out.quads_grown = true
+        return true
+    }
+
+    // What every quad of one grid shares while it is staged: the canvas's place of its top left (y up),
+    // its cell, its tint and the solid texel.
+    struct Frame { x: i32, top: i32, w: i32, h: i32, plain: bool, tint: ui::Color, u: u32, v: u32 }
+
+    fn tint_ink { f: Frame, color: ui::Color } -> u32 {
+        return pack_color{ color = if f.plain { color } else { ui::tint_color{ c = color, tint = f.tint } } }
+    }
+
+    fn push_quad { mut out: Staged, x: i32, y: i32, w: i32, h: i32, u: u32, v: u32, uw: u16, vh: u16, color: u32 } {
+        let n = out.front.quad_count
+        if n >= out.front.quads.len and not grow_quads{ &out } {
+            out.dropped = out.dropped + 1
+            return
+        }
+        out.front.quads[n] = Quad{ x, y, w, h, u, v, uw, vh, color }
+        out.front.quad_count = n + 1
+    }
+
+    // A plain rectangle in cell `row`: `x` from the grid's left, `y` from the row's top.
+    fn push_rect { mut out: Staged, f: Frame, row: i32, x: i32, y: i32, w: i32, h: i32, color: u32 } {
+        if w < 1 or h < 1 or color >> 24 == 0 { return }
+        push_quad{ &out, x = f.x + x, y = f.top - row * f.h - y - h, w, h, u = f.u, v = f.v, uw = 0, vh = 0, color }
+    }
+
+    fn push_glyph { mut out: Staged, f: Frame, row: i32, column: i32, g: CellGlyph, color: u32 } {
+        if g.w == 0 or color >> 24 == 0 { return }
+        push_quad{ &out, x = f.x + column * f.w + g.left, y = f.top - row * f.h - g.top - g.h, w = g.w, h = g.h, u = g.u, v = g.v, uw = g.w, vh = g.h, color }
+    }
+
+    // The cells of a run that show: inside the grid and the clip. Null for none.
+    struct Reach { row: i32, from: i32, to: i32 }
+    struct Window { left: i32, right: i32, top: i32, bottom: i32 }     // in cells
+    fn get_reach { run: ui::CellRun, window: Window } -> ?Reach {
+        let row = @as(i32, run.row)
+        let from = @max(@as(i32, run.column), window.left)
+        let to = @min(@as(i32, run.column) + @as(i32, run.columns), window.right)
+        if row < window.top or row >= window.bottom or from >= to { return null }
+        return Reach{ row, from, to }
+    }
+
+    fn stage_cells { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, cells: ui::Cells, rect: ui::Rect, runs: []ui::CellRun, tint: ui::Color, clip: u16 } {
+        let w = cells.width
+        let h = cells.height
+        let n = out.front.grid_count
+        if n >= MAX_GRIDS or w < 1 or h < 1 or w > ui::MAX_CELL or h > ui::MAX_CELL {
+            out.dropped = out.dropped + 1
+            return
+        }
+        // The rows and columns the clip shows, so nothing far off the canvas is worked out.
+        let shown = ui::emit::cut_rect{ a = ui::emit::cut_rect{ a = list.clips[clip].rect, b = list.clips[0].rect }, b = rect }
+        if shown.w < 1 or shown.h < 1 { return }
+        let window = Window{ left = (shown.x - rect.x) / w, right = @min((shown.x - rect.x + shown.w - 1) / w + 1, 65536), top = (shown.y - rect.y) / h, bottom = @min((shown.y - rect.y + shown.h - 1) / h + 1, 65536) }
+
+        let faces = find_faces{ &out, list, provider, cells } ifnull {
+            out.dropped = out.dropped + 1
+            return
+        }
+        let solid = get_solid{ &out } ifnull {
+            out.dropped = out.dropped + 1
+            return
+        }
+        let f = Frame{ x = rect.x, top = out.front.height - rect.y, w, h, plain = tint == ui::WHITE, tint, u = solid.x + 1, v = solid.y + 1 }
+        let start = out.front.quad_count
+
+        // The grounds: what is one colour side by side is one rectangle.
+        let mut ground: u32 = 0
+        let mut at = Reach{ row = -1, from = 0, to = 0 }
+        for run in runs {
+            if run.part != ui::CellPart::text or run.ground.a == 0 { continue }
+            let r = get_reach{ run, window } ifnull { continue }
+            let color = tint_ink{ f, color = run.ground }
+            if r.row == at.row and r.from == at.to and color == ground { at.to = r.to } else {
+                push_rect{ &out, f, row = at.row, x = at.from * w, y = 0, w = (at.to - at.from) * w, h, color = ground }
+                ground = color
+                at = r
+            }
+        }
+        push_rect{ &out, f, row = at.row, x = at.from * w, y = 0, w = (at.to - at.from) * w, h, color = ground }
+
+        // The layers under the characters, and a block cursor's cell, whose character has its ink.
+        let lines = get_lines{ cells }
+        let mut block: ?ui::CellRun = null
+        let mut others = false
+        for run in runs { if run.part == ui::CellPart::selection { push_layer{ &out, f, run, window, y = 0, high = h } } }
+        for run in runs {
+            if run.part == ui::CellPart::block {
+                push_layer{ &out, f, run, window, y = 0, high = h }
+                block = run
+            } else if run.part != ui::CellPart::text and run.part != ui::CellPart::selection { others = true }
+        }
+        for run in runs {
+            if run.part == ui::CellPart::link { push_layer{ &out, f, run, window, y = lines.under, high = lines.t } }
+            if run.underline != ui::CellUnderline::none or run.overlined { push_lines{ &out, list, provider, f, run, window, lines, face = faces[0] } }
+        }
+        for run in runs { if run.part == ui::CellPart::text and run.text.len > 0 { push_text{ &out, list, provider, f, run, window, face = faces[run.face & 3], shapes = faces[0], block } } }
+        for run in runs { if run.struck { push_layer{ &out, f, run, window, y = lines.through, high = lines.t } } }
+        if others {
+            // A bar and an underline are thicker than a line, to be seen.
+            let thick = @max(1, @min((w + 2) / 5, h))
+            for run in runs {
+                let r = get_reach{ run, window } ifnull { continue }
+                let color = tint_ink{ f, color = run.ink }
+                let x = r.from * w
+                let wide = (r.to - r.from) * w
+                match run.part {
+                    bar => push_rect{ &out, f, row = r.row, x, y = 0, w = @min(thick, w), h, color }
+                    underline => push_rect{ &out, f, row = r.row, x, y = h - thick, w = wide, h = thick, color }
+                    hollow => {
+                        let t = @min(lines.t, @min(h / 2, w / 2))
+                        push_rect{ &out, f, row = r.row, x, y = 0, w = wide, h = t, color }
+                        push_rect{ &out, f, row = r.row, x, y = h - t, w = wide, h = t, color }
+                        push_rect{ &out, f, row = r.row, x, y = t, w = t, h = h - t * 2, color }
+                        push_rect{ &out, f, row = r.row, x = x + wide - t, y = t, w = t, h = h - t * 2, color }
+                    }
+                    else => {}
+                }
+            }
+        }
+
+        let count = out.front.quad_count - start
+        if count == 0 { return }
+        let e = flip_rect{ r = rect, height = out.front.height }
+        out.front.grids[n] = Grid{ first = start, count, x = rect.x, y = @as(i32, e.bottom), w = rect.w, h = rect.h, clip = clip }
+        out.front.grid_count = n + 1
+        out.front.items[out.front.item_count] = Item{ kind = Kind::glyph, blend = ui::Blend::alpha, index = n, image = 0, grid = true }
+        out.front.item_count = out.front.item_count + 1
+    }
+
+    // A band of a run's cells, `high` pixels from `y`, in its ink.
+    fn push_layer { mut out: Staged, f: Frame, run: ui::CellRun, window: Window, y: i32, high: i32 } {
+        let r = get_reach{ run, window } ifnull { return }
+        push_rect{ &out, f, row = r.row, x = r.from * f.w, y, w = (r.to - r.from) * f.w, h = high, color = tint_ink{ f, color = run.ink } }
+    }
+
+    // A run's underline, and its line above.
+    fn push_lines { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, f: Frame, run: ui::CellRun, window: Window, lines: Lines, face: usize } {
+        let r = get_reach{ run, window } ifnull { return }
+        let color = tint_ink{ f, color = run.line }
+        let x = r.from * f.w
+        let w = (r.to - r.from) * f.w
+        let t = lines.t
+        if run.overlined { push_rect{ &out, f, row = r.row, x, y = 0, w, h = t, color = tint_ink{ f, color = run.ink } } }
+        match run.underline {
+            none => {}
+            single => push_rect{ &out, f, row = r.row, x, y = lines.under, w, h = t, color }
+            double => {
+                push_rect{ &out, f, row = r.row, x, y = lines.second, w, h = t, color }
+                push_rect{ &out, f, row = r.row, x, y = lines.second + t * 2, w, h = t, color }
+            }
+            curly | dotted | dashed => {
+                for column in r.from..r.to {
+                    let code = match run.underline {
+                        dotted => DOTS + @as(u32, column * f.w % (t * 2)),
+                        dashed => DASHES + @as(u32, column * f.w % (t * 5)),
+                        else => WAVE,
+                    }
+                    let g = get_cell_glyph{ &out, list, provider, face, code, text = "", columns = 1 } ifnull { continue }
+                    push_glyph{ &out, f, row = r.row, column, g, color }
+                }
+            }
+        }
+    }
+
+    // A run's characters. Those under a block cursor are in its ink.
+    fn push_text { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, f: Frame, run: ui::CellRun, window: Window, face: usize, shapes: usize, block: ?ui::CellRun } {
+        let row = @as(i32, run.row)
+        if row < window.top or row >= window.bottom { return }
+        let ink = tint_ink{ f, color = run.ink }
+        let start = @as(i32, run.column)
+        let end = start + @as(i32, run.columns)
+        let mut under: i32 = -1
+        let mut under_ink = ink
+        if let b = block {
+            if b.row == run.row {
+                under = @as(i32, b.column)
+                under_ink = tint_ink{ f, color = b.ground }
+            }
+        }
+        let text = ui::draw::get_text{ list = list.*, span = run.text }
+        if run.shape == ui::CellShape::cluster {
+            if start >= window.right or end <= window.left { return }
+            let d = ui::decode_char{ text, at = 0, encoding = ui::Encoding::utf8 }
+            let alone = d.len == text.len
+            let g = get_cell_glyph{ &out, list, provider, face = if is_cell_shape{ code = d.code } and alone { shapes } else { face }, code = d.code, text = if alone { "" } else { text }, columns = @clamp(@as(i32, run.columns), 1, 2) } ifnull { return }
+            push_glyph{ &out, f, row, column = start, g, color = if under == start { under_ink } else { ink } }
+            return
+        }
+        let step: i32 = if run.shape == ui::CellShape::wide { 2 } else { 1 }
+        let mut column = start
+        let mut at: usize = 0
+        while at < text.len and column + step <= end and column < window.right {
+            let mut code = @as(u32, text[at])
+            let mut len: usize = 1
+            if code >= 128 {
+                let d = ui::decode_char{ text, at, encoding = ui::Encoding::utf8 }
+                code = d.code
+                len = d.len
+            }
+            at = at + len
+            if code != ' ' and column + step > window.left {
+                let direct = find_direct{ code }
+                let on = if code >= 0x2500 and is_cell_shape{ code } { shapes } else { face }
+                let mut g = CellGlyph{ .. }
+                if step == 1 and direct < DIRECT { g = out.faces[on].direct[direct] }
+                if not g.known { g = get_cell_glyph{ &out, list, provider, face = on, code, text = "", columns = step } ifnull CellGlyph{ .. } }
+                push_glyph{ &out, f, row, column, g, color = if column == under { under_ink } else { ink } }
+            }
+            column = column + step
+        }
+    }
+
+    // Where a face's `direct` has a character; DIRECT for one it doesn't.
+    fn find_direct { code: u32 } -> usize {
+        if code >= 0x20 and code < 0x7F { return @as(usize, code - 0x20) }
+        if code >= 0x2500 and code < 0x25A0 { return @as(usize, code - 0x2500) + 96 }
+        return DIRECT
+    }
+
+    // ---- the faces
+
+    // Where the four faces of `cells` are in `out.faces`, added where they are not. When there is no
+    // room for four more, every face is forgotten first: their characters stay in the cache until
+    // the atlas is full, under ids that nothing asks for again. Null for a font that is not there.
+    fn find_faces { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, cells: ui::Cells } -> ?[4]usize {
+        if @as(usize, out.face_count) + 4 > out.faces.len { out.face_count = 0 }
+        let mut found: [4]usize
+        for font at i in cells.fonts {
+            let def = ui::draw::get_font{ list = list.*, font } ifnull { return null }
+            // What tells the font from another program's in the same place of its table.
+            let address: u64 = match def.kind { outline{ handle } => handle, bitmap{ pixels } => @as(u64, @addr(pixels.ptr)) }
+            let mut at: usize = 0
+            while at < out.face_count {
+                let c = &out.faces[at]
+                if c.font == font.index and c.def == address and c.size == cells.size and c.width == cells.width and c.height == cells.height and c.ascent == cells.ascent and c.natural == cells.natural { break }
+                at = at + 1
+            }
+            found[i] = at
+            if at < out.face_count { continue }
+            let mut own: u32 = 0
+            if def.kind is outline{ handle } {
+                let p = provider ifnull { return null }
+                let got = p.shape{ state = p.state, handle, pixels = ui::text::get_pixel_size{ size = cells.size }, text = "M", out = out.shaped }
+                if got > 0 { own = out.shaped[0].face }
+            }
+            out.faces[at] = CellFace{
+                id = out.next_face, font = font.index, size = cells.size, width = cells.width, height = cells.height, ascent = cells.ascent, natural = cells.natural, def = address, own,
+                direct = [CellGlyph{ .. }; DIRECT],
+            }
+            out.next_face = out.next_face + 1
+            out.face_count = out.face_count + 1
+        }
+        return found
+    }
+
+    // ---- the characters
+
+    // The character `code` of `columns` cells in face `face`, or, where `text` is given, all of that
+    // as one character. Null, counted as dropped, when the atlas or the cache has no room.
+    fn get_cell_glyph { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, face: usize, code: u32, text: []u8, columns: i32 } -> ?CellGlyph {
+        let id = out.faces[face].id
+        // A cell's owner is no sized face's id, which is 32 bits.
+        let owner = (@as(u64, 1) << 63) | (id << 1) | @as(u64, columns - 1)
+        let key = if text.len == 0 { @as(u64, code) } else { hash_cluster{ text } | (@as(u64, 1) << 63) }
+        let mut entry = find_glyph{ out, owner, glyph = key, outline = true }
+        if entry == null {
+            if not has_cache_room{ out } {
+                out.packer.refill = true
+                out.dropped = out.dropped + 1
+                return null
+            }
+            let w = out.faces[face].width * columns
+            let h = out.faces[face].height
+            let size = @as(u64, w) * @as(u64, h)
+            if size > out.cell.len {
+                out.dropped = out.dropped + 1
+                return null
+            }
+            let c = Canvas{ pixels = out.cell[..@as(usize, size)], w, h }
+            slice::fill(u8){ s = c.pixels, v = 0 }
+            if not draw_cell{ &out, list, provider, face, c, code, text } { return null }
+            entry = try_keep_cell{ &out, c, owner, key } ifnull {
+                out.dropped = out.dropped + 1
+                return null
+            }
+        }
+        let e = entry ifnull { return null }
+        let g = CellGlyph{ u = e.x, v = e.y, w = @as(u16, e.w), h = @as(u16, e.h), left = @as(u16, e.left), top = @as(u16, e.top), known = true }
+        let direct = find_direct{ code }
+        if text.len == 0 and columns == 1 and direct < DIRECT { out.faces[face].direct[direct] = g }
+        return g
+    }
+
+    fn hash_cluster { text: []u8 } -> u64 {
+        let mut h: u64 = 14695981039346656037
+        for b in text { h = (h ^ @as(u64, b)) *% 1099511628211 }
+        return h
+    }
+
+    // The part of the cell with ink, into the atlas and the cache.
+    fn try_keep_cell { mut out: Staged, c: Canvas, owner: u64, key: u64 } -> ?Cached {
+        let mut x0 = c.w
+        let mut x1: i32 = 0
+        let mut y0 = c.h
+        let mut y1: i32 = 0
+        for y in 0..c.h {
+            for p at x in c.pixels[y * c.w..(y + 1) * c.w] {
+                if p == 0 { continue }
+                x0 = @min(x0, @as(i32, x))
+                x1 = @max(x1, @as(i32, x) + 1)
+                y0 = @min(y0, y)
+                y1 = y + 1
+            }
+        }
+        let mut entry = Cached{ owner, glyph = key, x = 0, y = 0, w = 0, h = 0, left = 0, top = 0, state = SLOT_USED, outline = true, .. }
+        if x1 > x0 {
+            entry.w = @as(u32, x1 - x0)
+            entry.h = @as(u32, y1 - y0)
+            entry.left = x0
+            entry.top = y0
+            let room = reserve_room{ &out, w = entry.w, h = entry.h } ifnull { return null }
+            entry.x = room.x
+            entry.y = room.y
+            copy_bitmap{ &out, src = c.pixels, pitch = @as(usize, c.w), sx = @as(usize, x0), sy = @as(usize, y0), x = room.x, y = room.y, w = entry.w, h = entry.h }
+        }
+        keep_glyph{ &out, entry }
+        return entry
+    }
+
+    // Draws `code`, or `text`, into the blank cell `c`. False when it cannot be known what it is (no
+    // provider, or one that refuses): nothing is kept then.
+    fn draw_cell { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, face: usize, c: Canvas, code: u32, text: []u8 } -> bool {
+        let f = &out.faces[face]
+        let ascent = f.ascent
+        let t = get_line_width{ width = f.width }
+        if text.len == 0 {
+            if code >= MISSING {
+                let lines = get_lines{ cells = ui::Cells{ fonts = [ui::Font{ .. }; 4], size = f.size, width = f.width, height = f.height, ascent, natural = f.natural } }
+                if code >= DASHES {
+                    draw_broken{ c, top = lines.under, on = t * 3, period = t * 5, phase = @as(i32, code - DASHES), t }
+                } else if code >= DOTS {
+                    draw_broken{ c, top = lines.under, on = t, period = t * 2, phase = @as(i32, code - DOTS), t }
+                } else if code == WAVE { draw_wave{ c, top = lines.wave, room = lines.room, t } } else { draw_missing{ c, ascent, t } }
+                return true
+            }
+            if is_cell_shape{ code } {
+                draw_cell_shape{ c, code, t }
+                return true
+            }
+        }
+        let mut bytes: [4]u8
+        let given = if text.len > 0 { text } else { bytes[..write_utf8{ code, out = bytes[..] }] }
+        let def = ui::draw::get_font{ list = list.*, font = ui::Font{ index = f.font } } ifnull { return false }
+        let drawn = match def.kind {
+            bitmap => draw_table_cell{ &out, def, size = f.size, c, text = given },
+            outline{ handle } => {
+                let p = provider ifnull { return false }
+                draw_outline_cell{ &out, provider = p, handle, face, c, text = given } ifnull { return false }
+            }
+        }
+        if not drawn {
+            slice::fill(u8){ s = c.pixels, v = 0 }
+            draw_missing{ c, ascent, t }
+        }
+        return true
+    }
+
+    // The solid texels: three a side, so that the one in the middle is sampled alone.
+    fn get_solid { mut out: Staged } -> ?Cached {
+        let owner = @as(u64, 1) << 63
+        if let found = find_glyph{ out, owner, glyph = 0, outline = true } { return found }
+        if out.cell.len < 9 or not has_cache_room{ out } {
+            out.packer.refill = true
+            return null
+        }
+        slice::fill(u8){ s = out.cell[..9], v = 255 }
+        return try_keep_cell{ &out, c = Canvas{ pixels = out.cell[..9], w = 3, h = 3 }, owner, key = 0 }
+    }
+
+    fn write_utf8 { code: u32, out: []mut u8 } -> usize {
+        if code < 0x80 {
+            out[0] = @as(u8, code)
+            return 1
+        }
+        let len: usize = if code < 0x800 { 2 } else if code < 0x10000 { 3 } else { 4 }
+        let leads: [3]u32 = [0xC0, 0xE0, 0xF0]
+        for i in 0..len {
+            let part = code >> @as(u32, (len - 1 - i) * 6)
+            out[i] = @as(u8, if i == 0 { leads[len - 2] | part } else { 0x80 | (part & 0x3F) })
+        }
+        return len
+    }
+
+    // A glyph table's characters, as ui::lay_glyphs places them, a texel to the nearest pixel. False
+    // where the table has none of them, or lives on a backend's image.
+    fn draw_table_cell { mut out: Staged, def: ui::FontDef, size: i32, c: Canvas, text: []u8 } -> bool {
+        let n = ui::lay_glyphs{ font = def, size, x = 0, y = 0, pen = 0.0, text, out = out.placed }
+        let bitmap{ pixels, pixels_width, pixels_height } = def.kind else { return false }
+        if n == 0 or pixels.len == 0 or pixels.len < @as(u64, pixels_width) * @as(u64, pixels_height) { return false }
+        for p in out.placed[..n] {
+            for y in @max(p.rect.y, 0)..@max(@min(p.rect.y + p.rect.h, c.h), @max(p.rect.y, 0)) {
+                for x in @max(p.rect.x, 0)..@max(@min(p.rect.x + p.rect.w, c.w), @max(p.rect.x, 0)) {
+                    let u = p.uv.u0 + (p.uv.u1 - p.uv.u0) * (@as(f32, x - p.rect.x) + 0.5) / @as(f32, p.rect.w)
+                    let v = p.uv.v0 + (p.uv.v1 - p.uv.v0) * (@as(f32, y - p.rect.y) + 0.5) / @as(f32, p.rect.h)
+                    let tx = @min(@saturate(u32, u * @as(f32, pixels_width)), pixels_width - 1)
+                    let ty = @min(@saturate(u32, v * @as(f32, pixels_height)), pixels_height - 1)
+                    let at = y * c.w + x
+                    c.pixels[at] = @max(c.pixels[at], pixels[@as(usize, ty) * @as(usize, pixels_width) + @as(usize, tx)])
+                }
+            }
+        }
+        return true
+    }
+
+    // The ink of the glyphs in `out.shaped`, from a pen at 0 on the baseline, y down; `faint` is
+    // which of its two outer columns has less in it.
+    struct Ink { x0: i32 = 0, y0: i32 = 0, x1: i32 = 0, y1: i32 = 0, any: bool = false, refused: bool = false, faint_left: bool = false }
+
+    // `text` as one character, fitted (the top of the file). False when no face has it; null when the
+    // provider refuses to shape it.
+    fn draw_outline_cell { mut out: Staged, provider: ui::TextProvider, handle: u32, face: usize, c: Canvas, text: []u8 } -> ?bool {
+        let size = @as(i32, ui::text::get_pixel_size{ size = out.faces[face].size })
+        let own = out.faces[face].own
+        let limit = @max(@as(f32, c.w), out.faces[face].natural * @as(f32, c.w / out.faces[face].width))
+        let mut pixels = size
+        let mut count: usize = 0
+        let mut advance: f32 = 0.0
+        let mut foreign = false
+        let mut ink = Ink{ .. }
+        // Each turn makes it smaller, or is the last.
+        for turn in 0..4 {
+            count = @min(provider.shape{ state = provider.state, handle, pixels = @as(u32, pixels), text, out = out.shaped }, out.shaped.len)
+            if count == 0 { return null }
+            center_marks{ &out, provider, count, text }
+            advance = 0.0
+            for g in out.shaped[..count] {
+                if g.glyph == 0 { return false }
+                if turn == 0 and g.face != own { foreign = true }
+                advance = advance + g.x_advance
+            }
+            ink = measure_ink{ &out, provider, count }
+            if ink.refused and not ink.any { return false }
+            let mut fit: f32 = 1.0
+            if advance > limit + 0.01 { fit = limit / advance }
+            if (foreign or pixels < size) and ink.any {
+                fit = @min(fit, @as(f32, c.w) / @as(f32, ink.x1 - ink.x0))
+                fit = @min(fit, @as(f32, c.h) / @as(f32, ink.y1 - ink.y0))
+            }
+            if fit >= 1.0 or pixels == 1 or turn == 3 { break }
+            pixels = @clamp(@saturate(i32, @as(f32, pixels) * fit), 1, pixels - 1)
+        }
+        if not ink.any { return true }
+
+        let wide = ink.x1 - ink.x0
+        let mut x = @round_saturate(i32, (@as(f32, c.w) - advance) * 0.5)
+        if wide <= c.w { x = @clamp(x, -ink.x0, c.w - ink.x1) } else {
+            // One column too many is cut on the side it is fainter; more, on both.
+            let over = wide - c.w
+            x = -ink.x0 - (if over == 1 { @as(i32, ink.faint_left) } else { over / 2 })
+        }
+        let mut y = out.faces[face].ascent
+        if foreign or pixels < size {
+            if pixels < size {
+                let middle = @as(f32, ink.y0 + ink.y1) * 0.5
+                y = y + @round_saturate(i32, middle * (@as(f32, size) / @as(f32, pixels) - 1.0))
+            }
+            if ink.y1 - ink.y0 <= c.h { y = @clamp(y, -ink.y0, c.h - ink.y1) }
+        }
+        blend_glyphs{ &out, provider, c, count, x, y }
+        return true
+    }
+
+    // Where a glyph's bitmap is from the pen's start.
+    struct Spot { x: i32, y: i32 }
+    fn place_bitmap { pen: f32, g: ui::Shaped, bitmap: ui::GlyphBitmap } -> Spot {
+        return Spot{ x = @round_saturate(i32, libm::floorf{ x = pen + g.x_offset + 0.5 }) + bitmap.left, y = -@round_saturate(i32, libm::floorf{ x = g.y_offset + 0.5 }) - bitmap.top }
+    }
+
+    fn rasterize_shaped { mut out: Staged, provider: ui::TextProvider, g: ui::Shaped } -> ?ui::GlyphBitmap {
+        let mut bitmap = ui::GlyphBitmap{ pixels = out.raster, width = 0, height = 0, left = 0, top = 0, .. }
+        if not provider.rasterize{ state = provider.state, face = g.face, glyph = g.glyph, out = &bitmap } { return null }
+        // A distance field is no coverage: a grid's faces are ones that are drawn at their size.
+        if bitmap.field > 0 or @as(u64, bitmap.width) * @as(u64, bitmap.height) > out.raster.len { return null }
+        return bitmap
+    }
+
+    // A mark whose face is not its letter's (the letter's face lacks it) has no place on it: it goes
+    // over or under the letter's middle, and takes no room.
+    fn center_marks { mut out: Staged, provider: ui::TextProvider, count: usize, text: []u8 } {
+        let base = out.shaped[0]
+        for i in 1..count {
+            let g = out.shaped[i]
+            if g.face == base.face or not ui::is_combining{ code = ui::decode_char{ text, at = @as(usize, g.cluster), encoding = ui::Encoding::utf8 }.code } { continue }
+            let mut pen: f32 = 0.0
+            for before in out.shaped[..i] { pen = pen + before.x_advance }
+            let b = rasterize_shaped{ &out, provider, g } ifnull { continue }
+            out.shaped[i].x_advance = 0.0
+            out.shaped[i].x_offset = base.x_advance * 0.5 - pen - @as(f32, b.left) - @as(f32, b.width) * 0.5
+        }
+    }
+
+    fn measure_ink { mut out: Staged, provider: ui::TextProvider, count: usize } -> Ink {
+        let mut ink = Ink{ .. }
+        let mut pen: f32 = 0.0
+        for i in 0..count {
+            let g = out.shaped[i]
+            let from = pen
+            pen = pen + g.x_advance
+            let b = rasterize_shaped{ &out, provider, g } ifnull {
+                ink.refused = true
+                continue
+            }
+            if b.width == 0 or b.height == 0 { continue }
+            let at = place_bitmap{ pen = from, g, bitmap = b }
+            let w = @as(i32, b.width)
+            let h = @as(i32, b.height)
+            if not ink.any {
+                let mut left: u32 = 0
+                let mut right: u32 = 0
+                for y in 0..h {
+                    left = left + b.pixels[y * w]
+                    right = right + b.pixels[y * w + w - 1]
+                }
+                ink = Ink{ x0 = at.x, y0 = at.y, x1 = at.x + w, y1 = at.y + h, any = true, refused = ink.refused, faint_left = left < right }
+            } else {
+                ink.x0 = @min(ink.x0, at.x)
+                ink.y0 = @min(ink.y0, at.y)
+                ink.x1 = @max(ink.x1, at.x + w)
+                ink.y1 = @max(ink.y1, at.y + h)
+            }
+        }
+        return ink
+    }
+
+    // The glyphs in `out.shaped` over the cell, their pen starting at (`x`, `y`), cut at its edges.
+    fn blend_glyphs { mut out: Staged, provider: ui::TextProvider, c: Canvas, count: usize, x: i32, y: i32 } {
+        let mut pen: f32 = 0.0
+        for i in 0..count {
+            let g = out.shaped[i]
+            let from = pen
+            pen = pen + g.x_advance
+            let b = rasterize_shaped{ &out, provider, g } ifnull { continue }
+            let at = place_bitmap{ pen = from, g, bitmap = b }
+            let w = @as(i32, b.width)
+            for row in 0..@as(i32, b.height) {
+                let to_y = y + at.y + row
+                if to_y < 0 or to_y >= c.h { continue }
+                for column in 0..w {
+                    let to_x = x + at.x + column
+                    if to_x < 0 or to_x >= c.w { continue }
+                    let to = to_y * c.w + to_x
+                    c.pixels[to] = @max(c.pixels[to], b.pixels[row * w + column])
+                }
+            }
+        }
+    }
+
+    // ---- laying out
+
+    // A grid's quads as glyph instances from `at`; the place after them.
+    fn lay_out_grid { mut out: Staged, grid: Grid, at: u32 } -> u32 {
+        let across = 1.0 / @as(f32, out.atlas.width)
+        let up = 1.0 / @as(f32, out.atlas.height)
+        let to = out.glyphs[at..at + grid.count]
+        for q at i in out.front.quads[grid.first..grid.first + grid.count] {
+            // A plain rectangle samples the middle of one texel all over.
+            let half: f32 = if q.uw == 0 { 0.5 } else { 0.0 }
+            to[i] = GlyphInstance{
+                x = @as(f32, q.x), y = @as(f32, q.y), w = @as(f32, q.w), h = @as(f32, q.h),
+                u = (@as(f32, q.u) + half) * across, v = (@as(f32, q.v) + half) * up, uw = @as(f32, q.uw) * across, vh = @as(f32, q.vh) * up,
+                color = q.color, clip = grid.clip, angle = 0.0, ..
+            }
+        }
+        return at + grid.count
+    }
+}

@@ -1,0 +1,13 @@
+frame 640x400
+cells 10,20 240x96 cell=8x16 ascent=12 size=16 fonts=0,0,0,0 tint=FFFFFFFF clip=0
+  0,0+5 FFFFFFFF "plain"
+  0,5+4 FFFFFFFF on 283CC8FF bold "bold"
+  0,9+4 FFFFFF8C on 283CC8FF bold italic "both"
+  1,2+5 FFFFFFFF curly E05252FF struck overlined "lines"
+  2,0+4 FFFFFFFF wide "ab"
+  2,6+2 FFFFFFFF cluster "e\xCC\x81"
+  3,0+6 FFFFFFFF on E05252FF dotted FFFFFFFF ""
+  0,3+4 5A8CE660 selection
+  1,2+5 FFFFFFFF link
+  2,2+2 FFFFFFFF block on 283CC8FF
+  4,1+1 FFFFFFFF bar

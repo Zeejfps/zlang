@@ -45,6 +45,7 @@ namespace ui_stage {
         }
         out.cache_used = 0
         out.cache_gone = 0
+        out.face_count = 0
         mark_dirty{ &out, x0 = 0, y0 = 0, x1 = out.atlas.width, y1 = out.atlas.height }
     }
 

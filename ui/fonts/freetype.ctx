@@ -57,6 +57,8 @@ namespace ui_fonts {
     // charcode is FT_ULong.
     extern fn FT_Get_Char_Index { mut fonts: Fonts, face: *mut FtFace, charcode: u64 } -> u32
     extern fn FT_Load_Glyph { mut fonts: Fonts, face: *mut FtFace, glyph_index: u32, load_flags: i32 } -> i32
+    // What the face's outlines are put through once loaded: an FT_Matrix, which FreeType copies.
+    extern fn FT_Set_Transform { mut fonts: Fonts, face: *mut FtFace, matrix: *u8, delta: ?*u8 }
     // render_mode is the FT_Render_Mode enum, a C int.
     extern fn FT_Render_Glyph { mut fonts: Fonts, slot: *mut FtGlyphSlot, render_mode: i32 } -> i32
     // value is `const void *`: here the FT_Int the `spread` property takes.

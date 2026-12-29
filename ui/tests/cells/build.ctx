@@ -1,0 +1,23 @@
+use build::Build
+
+// Grids of cells (ui/core/cells.ctx, ui/stage/cells.ctx, ui/stage/cell_shapes.ctx), without a window:
+// ui/tests/shots/cells.ctx has their pixels on the GPU. Those of real faces are skipped where the
+// machine has none. How to run them: ui/AGENTS.md.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "ui_test_cells", root = "." }
+    build::add_sources{ &b, exe, dir = "../../core" }
+    build::add_sources{ &b, exe, dir = "../../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../stage" }
+    build::add_sources{ &b, exe, dir = "../../record" }
+    build::add_sources{ &b, exe, dir = "../../test" }
+    build::add_sources{ &b, exe, dir = "../support" }
+    build::add_sources{ &b, exe, dir = "../../fonts" }
+    build::deny_unchecked{ &b, exe, except = ["../../core", "../../fonts"] }
+    match build::os{ &b } {
+        macos => { build::lib_path{ &b, exe, path = "/opt/homebrew/lib" } }       // Homebrew's freetype and harfbuzz
+        windows => {}
+        linux => {}
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+}

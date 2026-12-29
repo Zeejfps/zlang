@@ -597,6 +597,7 @@ fn is_moved { a: ui::Cmd, b: ui::Cmd, dx: i32 } -> bool {
             return q.x == r.x + dx and q.y == r.y and q.w == r.w and q.h == r.h
         }
         host => { return b is host }
+        cells => { return b is cells }
     }
 }
 

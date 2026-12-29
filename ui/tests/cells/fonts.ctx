@@ -1,0 +1,129 @@
+// Grids of cells in the platform's monospace faces: every character inside its cells whatever face it
+// comes from. Skipped where there is no such face.
+
+use std::{Mem, Test, arena, test}
+
+// A bed in the platform's faces and their fallbacks; the test is skipped without a monospace one.
+fn set_faces { mut t: Test, mut lib: ui_fonts::Library, mut bed: Bed } -> !ui_fonts::MonoFaces {
+    _ = ui_fonts::add_fallback_files{ &lib, script = l10n::Script::other }
+    let faces = ui_fonts::add_mono_faces{ &lib, family = null }
+    if faces.regular == null { test::skip{ &t, why = "no monospace font" } }
+    ui::set_provider{ ui = &bed.ui, provider = ui_fonts::get_provider{ lib = &lib } }
+    bed.fonts = ui_fonts::make_cell_fonts{ &lib, ui = &bed.ui, faces } ifnull { return ui_check::refused }
+    return faces
+}
+
+// Paints `text` as `shape` from column 2 of a grid of its own, and stages it: its quads, from the
+// corner of column 2.
+fn stage_text { mut bed: Bed, size: f32, columns: i32, text: []u8, shape: ui::CellShape, style: ui::CellStyle } -> ui::Cells {
+    begin{ ui = &bed.ui, scale = 1.0 }
+    let cells = ui::measure_cells{ ui = &bed.ui, fonts = bed.fonts, size }
+    let grid = ui::paint_cell_grid{ ui = &bed.ui, cells, place = ui::CellPlace{ x = 0, y = 0, columns = 12, rows = 1 } }
+    ui::paint_cells{ ui = &bed.ui, grid, row = 0, column = 2, columns, text, shape, style }
+    finish{ &bed }
+    return cells
+}
+
+#test
+fn keeps_every_character_in_its_cell { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    _ = try set_faces{ &t, &lib, &bed }
+    // Of the face, of fallback faces, and of none.
+    let narrow: [28][]u8 = ["a", "W", "@", "|", "_", "j", "f", "Å", "é", "ß", "Ж", "Ω", "❯", "✻", "⚠", "✓", "●", "★", "⌘", "∑", "≠", "→", "⏵", "\u{2190}", "\u{F1234}", "\u{E123}", "日", "\u{1F600}"]
+    let mut wrong: u32 = 0
+    for size in [6.0, 10.0, 13.0, 14.0, 18.0, 28.0] {
+        for face in 0..4 {
+            let style = ui::CellStyle{ ink = WHITE, bold = face % 2 == 1, italic = face >= 2, .. }
+            for text in narrow {
+                let cells = stage_text{ &bed, size = @as(f32, size), columns = 1, text, shape = ui::CellShape::narrow, style }
+                let g = bed.staged.glyphs[0]
+                let left = @as(f32, cells.width) * 2.0
+                let fits = bed.staged.glyph_count == 1 and g.x >= left and g.x + g.w <= left + @as(f32, cells.width) and g.y >= 400.0 - @as(f32, cells.height) and g.y + g.h <= 400.0
+                wrong = wrong + @as(u32, not fits)
+            }
+            for text in ["日", "語", "한", "\u{1F600}", "👩\u{200D}💻", "\u{2764}\u{FE0F}"] {
+                let cells = stage_text{ &bed, size = @as(f32, size), columns = 2, text, shape = ui::CellShape::cluster, style }
+                let g = bed.staged.glyphs[0]
+                let left = @as(f32, cells.width) * 2.0
+                let fits = bed.staged.glyph_count == 1 and g.x >= left and g.x + g.w <= left + @as(f32, cells.width) * 2.0
+                wrong = wrong + @as(u32, not fits)
+            }
+        }
+    }
+    @expect(&t, wrong == 0)
+    @expect(&t, bed.staged.dropped == 0 and lib.stats.sizes_full == 0 and lib.stats.failed == 0)
+}
+
+// What follows a character of another face stands where it would after an 'a'; letters that a face
+// would join are drawn as each is alone.
+#test
+fn moves_nothing_and_joins_nothing { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    _ = try set_faces{ &t, &lib, &bed }
+    let style = ui::CellStyle{ ink = WHITE, .. }
+    _ = stage_text{ &bed, size = 14.0, columns = 3, text = "aba", shape = ui::CellShape::narrow, style }
+    let plain = bed.staged.glyphs[2]
+    for text in ["a✻a", "a日a", "a\u{F1234}a", "aWa", "a─a"] {
+        _ = stage_text{ &bed, size = 14.0, columns = 3, text, shape = ui::CellShape::narrow, style }
+        @expect(&t, bed.staged.glyph_count == 3 and bed.staged.glyphs[2].x == plain.x and bed.staged.glyphs[2].y == plain.y and bed.staged.glyphs[2].u == plain.u)
+    }
+    _ = stage_text{ &bed, size = 14.0, columns = 3, text = "=!=", shape = ui::CellShape::narrow, style }
+    let apart = [bed.staged.glyphs[0].u, bed.staged.glyphs[1].u]
+    _ = stage_text{ &bed, size = 14.0, columns = 3, text = "!==", shape = ui::CellShape::narrow, style }
+    @expect(&t, bed.staged.glyph_count == 3 and bed.staged.glyphs[0].u == apart[1] and bed.staged.glyphs[1].u == apart[0] and bed.staged.glyphs[2].u == apart[0])
+    // Drawn again, nothing is rasterised again.
+    let made = lib.stats.rasterized
+    _ = stage_text{ &bed, size = 14.0, columns = 3, text = "a✻a", shape = ui::CellShape::narrow, style }
+    @expect(&t, lib.stats.rasterized == made)
+}
+
+// A letter and its mark are one quad, higher than the letter's; and a joined emoji is shaped by the
+// face that makes one glyph of it, where there is one.
+#test
+fn shapes_a_cell_of_several_characters_as_one { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    _ = try set_faces{ &t, &lib, &bed }
+    let style = ui::CellStyle{ ink = WHITE, .. }
+    _ = stage_text{ &bed, size = 28.0, columns = 1, text = "x", shape = ui::CellShape::cluster, style }
+    let letter = bed.staged.glyphs[0]
+    // U+0305 is in few faces: a line over the letter, from whichever has it.
+    for mark in ["x\u{301}", "x\u{305}"] {
+        _ = stage_text{ &bed, size = 28.0, columns = 1, text = mark, shape = ui::CellShape::cluster, style }
+        let both = bed.staged.glyphs[0]
+        @expect(&t, bed.staged.glyph_count == 1 and both.h > letter.h and both.y == letter.y)
+    }
+    let chain = @as(usize, lib.fallback_count)
+    let def = ui::draw::get_font{ list = bed.ui.draw, font = bed.fonts.regular } ifnull { return ui_check::refused }
+    let handle = match def.kind { outline{ handle } => handle, else => 0 }
+    let mut out: [16]ui::Shaped
+    let n = ui_fonts::shape_text{ &lib, handle, pixels = 28, text = "👩\u{200D}💻", out = out[..] }
+    // Windows' emoji face has it as one.
+    if chain == 6 { @expect(&t, n == 1) } else { @expect(&t, n > 0) }
+}
+
+// The slanted face that stands in for an italic one is as wide as the upright.
+#test
+fn adds_a_familys_four_faces { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    let faces = try set_faces{ &t, &lib, &bed }
+    @expect(&t, faces.italic != null and faces.family.len > 0)
+    begin{ ui = &bed.ui, scale = 1.0 }
+    let cells = ui::measure_cells{ ui = &bed.ui, fonts = bed.fonts, size = 14.0 }
+    for font in cells.fonts { @expect(&t, ui::measure_text{ ui = &bed.ui, font, size = 14, text = "MMMMMMMMMM" } == ui::measure_text{ ui = &bed.ui, font = cells.fonts[0], size = 14, text = "iiiiiiiiii" }) }
+    ui::end_frame{ ui = &bed.ui }
+    // One that isn't there: the platform's own.
+    let other = ui_fonts::add_mono_faces{ &lib, family = "No Such Family" }
+    @expect(&t, other.regular != null and other.family == faces.family)
+}
