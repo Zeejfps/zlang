@@ -669,6 +669,7 @@ namespace ui_sdl {
                 event = place_drop{ event, x = at.x, y = at.y }
             }
         }
+        if let blocked = take_modal_input{ &sdl, &host, window, event, raw } { return blocked }
         let kind = if let w = window { get_window_kind{ host, window = w } } else { WindowKind::normal }
         match event {
             button{ down, button } => {
@@ -689,6 +690,27 @@ namespace ui_sdl {
             else => {}
         }
         return Routed{ window, event }
+    }
+
+    // On macOS, input for a window whose modal is up (`make_modal`), which AppKit still delivers:
+    // dropped, as `other`, and a click or the focus on the owner brings the modal forward instead.
+    // Null for every other event, and on Windows, where the owner is disabled.
+    fn take_modal_input { mut sdl: Sdl, mut host: Host, window: ?Window, event: Event, raw: RawEvent } -> ?Routed {
+        if target::OS != Os::macos { return null }
+        let w = window ifnull { return null }
+        let modal = find_modal_for{ host, window = w } ifnull { return null }
+        let mut forward = false
+        match event {
+            button{ down } => { forward = down }
+            focus{ gained } => {
+                if not gained { return null }
+                forward = true
+            }
+            key | text | motion | wheel | close | drop_begin | drop_file | drop_end => {}
+            else => { return null }
+        }
+        if forward { bring_window_forward{ &sdl, &host, window = modal } }
+        return Routed{ window, event = Event::other{ kind = raw.kind } }
     }
 
     // SDL's id of the window a raw event is for, or 0 when it is no window's.

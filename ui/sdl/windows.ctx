@@ -408,10 +408,19 @@ namespace ui_sdl {
         if host.windows[slot].modal { return true }
         let child = get_native_window{ &sdl, host, window } ifnull { return false }
         let parent = get_native_window{ &sdl, host, window = owner } ifnull { return false }
-        if child.subsystem != SYSWM_WINDOWS or parent.subsystem != SYSWM_WINDOWS { return false }
-        let hwnd = child.window ifnull { return false }
+        let native = child.window ifnull { return false }
         let boss = parent.window ifnull { return false }
-        host.windows[slot].modal = begin_windows_modal{ &sdl, calls = host.owners.windows, window = hwnd, owner = boss }
+        match target::OS {
+            windows => {
+                if child.subsystem != SYSWM_WINDOWS or parent.subsystem != SYSWM_WINDOWS { return false }
+                host.windows[slot].modal = begin_windows_modal{ &sdl, calls = host.owners.windows, window = native, owner = boss }
+            }
+            macos => {
+                if child.subsystem != SYSWM_COCOA or parent.subsystem != SYSWM_COCOA { return false }
+                host.windows[slot].modal = begin_macos_modal{ &sdl, watch = host.watch.macos, window = native, owner = boss }
+            }
+            linux => { return false }
+        }
         return host.windows[slot].modal
     }
 
@@ -421,8 +430,23 @@ namespace ui_sdl {
         let owner = host.windows[slot].owner ifnull { return }
         let info = get_native_window{ &sdl, host, window = owner } ifnull { return }
         let window = info.window ifnull { return }
-        let enable = host.owners.windows.enable ifnull { return }
-        _ = enable{ &sdl, window, enabled = 1 }
+        match target::OS {
+            windows => {
+                let enable = host.owners.windows.enable ifnull { return }
+                _ = enable{ &sdl, window, enabled = 1 }
+            }
+            macos => { end_macos_modal{ &sdl, watch = host.watch.macos, owner = window } }
+            linux => {}
+        }
+    }
+
+    // The modal window `window` owns, or none. On macOS the host drops the owner's input while
+    // there is one (`route`); on Windows the owner is disabled and gets none.
+    fn find_modal_for { host: Host, window: Window } -> ?Window {
+        for i in 0..MAX_WINDOWS {
+            if host.windows[i].sdl != null and host.windows[i].modal and host.windows[i].owner == window { return make_handle{ host, slot = i } }
+        }
+        return null
     }
 
     fn get_owner { host: Host, window: Window } -> ?Window {
