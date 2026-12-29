@@ -70,13 +70,13 @@ namespace desk {
         return NewTab{ tab, project, why = list::new(u8){ realloc = heap::alloc, heap }, held = list::new(u8){ realloc = heap::alloc, heap }, held_pictures = list::new(Attachment){ realloc = heap::alloc, heap }, .. }
     }
 
-    fn find_new_tab { mut app: App, tab: u64 } -> ?*mut NewTab from app {
+    fn find_new_tab { mut app: App, tab: u64 } -> ?*mut NewTab {
         for &n in list::items{ list = app.new_tabs } { if n.tab == tab { return &n } }
         return null
     }
 
     // The draft of new-thread tab `tab`.
-    fn find_tab_draft { mut app: App, tab: u64 } -> ?*mut Draft from app {
+    fn find_tab_draft { mut app: App, tab: u64 } -> ?*mut Draft {
         for &d in list::items{ list = app.drafts } { if d.fresh and d.tab == tab { return &d } }
         return null
     }
@@ -287,7 +287,7 @@ namespace desk {
 
     // A draft kept for the project's next new-thread tab that a message joins within a message's
     // limits; else one of its own (a project may keep several).
-    fn find_joinable_draft { mut app: App, project: ProjectRef, j: Joining } -> ?*mut Draft from app {
+    fn find_joinable_draft { mut app: App, project: ProjectRef, j: Joining } -> ?*mut Draft {
         for &d in list::items{ list = app.drafts } { if d.fresh and d.tab == 0 and d.thread.server == project.server and d.project == project.id and can_join{ draft = d, j } { return &d } }
         let mut draft = make_draft{ thread = ThreadRef{ server = project.server, id = 0 }, heap = app.heap }
         draft.fresh = true
@@ -298,7 +298,7 @@ namespace desk {
     }
 
     // The project's new-thread draft kept with no tab open, made empty where it has none.
-    fn find_parked_draft { mut app: App, project: ProjectRef } -> ?*mut Draft from app {
+    fn find_parked_draft { mut app: App, project: ProjectRef } -> ?*mut Draft {
         for &d in list::items{ list = app.drafts } { if d.fresh and d.tab == 0 and d.thread.server == project.server and d.project == project.id { return &d } }
         let mut draft = make_draft{ thread = ThreadRef{ server = project.server, id = 0 }, heap = app.heap }
         draft.fresh = true

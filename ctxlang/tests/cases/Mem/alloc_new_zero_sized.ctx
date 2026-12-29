@@ -1,17 +1,38 @@
-use std::{Io, Mem, alloc, arena}
+// alloc::new of a type without a size, an empty struct and one that holds only a capability: each
+// has an address of its own and one byte, which alloc::free gives back; without room it fails with
+// out_of_memory, as any other. A heap made so allocates.
+
+use std::{Io, Mem, alloc, arena, counting, fixed, heap, io}
 
 struct Empty {}
 
-fn main { mut io: Io, mut mem: Mem } -> i32 {
-
+fn main { mut io: Io, mut mem: Mem } -> ! {
+    io::print_fmt{ &io, text = @fmt("sizes {} {}\n", @size_of(Empty), @size_of(heap::Heap)) }
     let mut buf: [16]u8
-    let mut heap = arena::new{ buf = buf[..] }
-    _ = alloc::new{ realloc = arena::alloc, &heap, value = Empty{} }
-    return 0
+    let mut a = arena::new{ buf = buf[..] }
+    let mut counted = counting::new{ realloc = arena::alloc, heap = &a }
+    let first = try alloc::new{ realloc = counting::alloc(arena::Arena), heap = &counted, value = Empty{} }
+    let second = try alloc::new{ realloc = counting::alloc(arena::Arena), heap = &counted, value = Empty{} }
+    io::print_fmt{ &io, text = @fmt("apart {}, {} bytes in {} blocks\n", first != second, counted.bytes, counted.blocks) }
+    alloc::free{ realloc = counting::alloc(arena::Arena), heap = &counted, p = first }
+    alloc::free{ realloc = counting::alloc(arena::Arena), heap = &counted, p = second }
+    io::print_fmt{ &io, text = @fmt("freed: {} bytes in {} blocks\n", counted.bytes, counted.blocks) }
 
+    let mut none = fixed::new{ buf = buf[..0] }
+    io::print_fmt{ &io, text = @fmt("no room: {}\n", alloc::new{ realloc = fixed::alloc, heap = &none, value = Empty{} } is alloc::out_of_memory) }
+
+    let mut boot = heap::new{ &mem }
+    let h = try alloc::new{ realloc = heap::alloc, heap = &boot, value = heap::new{ &mem } }
+    let xs = try alloc::make(u32){ realloc = heap::alloc, heap = h, count = 3 }
+    xs[2] = 7
+    io::print_fmt{ &io, text = @fmt("from it: {} {}\n", xs[0], xs[2]) }
+    _ = alloc::resize(u32){ realloc = heap::alloc, heap = h, mem = xs, count = 0 }
+    alloc::free{ realloc = heap::alloc, heap = &boot, p = h }
 }
 
-//# panic: std/alloc.ctx:52:35: panic: alloc::new: T is zero-sized
-//# path:
-//|   at std::alloc::new(Empty, std::arena::Arena) (std/alloc.ctx:52:35)
-//|   at main (alloc_new_zero_sized.ctx:9:19)
+//# stdout:
+//| sizes 0 0
+//| apart true, 2 bytes in 2 blocks
+//| freed: 0 bytes in 0 blocks
+//| no room: true
+//| from it: 0 7

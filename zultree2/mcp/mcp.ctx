@@ -124,7 +124,7 @@ namespace mcp {
     }
 
     // A Hub with `tools`, made with `keys` (random::seed's, the system's random source).
-    fn new { heap: *mut heap::Heap, keys: random::Generator, tools: []Tool, info: Info } -> Hub from heap and info and tools {
+    fn new { heap: *mut heap::Heap, keys: random::Generator, tools: []Tool, info: Info } -> Hub {
         return Hub{
             heap, keys, tools, info,
             tokens = list::new(Token){ realloc = heap::alloc, heap },
@@ -455,7 +455,7 @@ namespace mcp {
     }
 
     // The URL the agents are given: `http://127.0.0.1:PORT/mcp`, in `into`.
-    fn write_url { port: u16, into: []mut u8 } -> ![]u8 from into {
+    fn write_url { port: u16, into: []mut u8 } -> ![]u8 {
         let mut f = fixed::new{ buf = into }
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
         try utf8::push_fmt{ &b, text = @fmt("http://127.0.0.1:{}{}", port, PATH) }
@@ -635,7 +635,7 @@ namespace mcp {
 
     // The name of a Host header, or an Origin's host, without its port: `[v6]`'s inside, or what
     // comes before the one colon. Null where it isn't one.
-    fn find_host_name { host: []u8 } -> ?[]u8 from host {
+    fn find_host_name { host: []u8 } -> ?[]u8 {
         if host.len == 0 { return null }
         let mut name: []u8 = host
         if host[0] == '[' {

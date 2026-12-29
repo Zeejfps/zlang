@@ -617,7 +617,7 @@ namespace desk {
     const QUEUED_LINE_MOST: usize = 200
 
     // `text`'s first `most` bytes at most, cut where a character starts.
-    fn cut_text { text: []u8, most: usize } -> []u8 from text {
+    fn cut_text { text: []u8, most: usize } -> []u8 {
         if text.len <= most { return text }
         let mut n = most
         while n > 0 and (text[n] & 0xC0) == 0x80 { n = n - 1 }
@@ -635,7 +635,7 @@ namespace desk {
     }
 
     // A text's first line.
-    fn hub_first_line { text: []u8 } -> []u8 from text {
+    fn hub_first_line { text: []u8 } -> []u8 {
         for c at i in text { if c == '\n' or c == '\r' { return text[..i] } }
         return text
     }
@@ -707,7 +707,7 @@ namespace desk {
 
     // What was changed of agent `agent` in the turn it runs now: noted already, made new where it
     // was noted for an earlier turn, or added; null where it can't be kept.
-    fn find_turn_changes { mut app: App, thread: ThreadRef, agent: u32 } -> ?*mut Applies from app {
+    fn find_turn_changes { mut app: App, thread: ThreadRef, agent: u32 } -> ?*mut Applies {
         let turn = if let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } { client::find_running_turn{ entries = tr.entries, agent } } else { 0 }
         let noted = list::items{ list = app.applies }
         for i in 0..noted.len {
@@ -964,7 +964,7 @@ namespace desk {
 
     // Your prompts in the thread (messages you sent, not the zultree tools'), newest first: the
     // `k`th (from 1); null past the oldest.
-    fn find_prompt { app: App, thread: ThreadRef, k: usize } -> ?[]u8 from app {
+    fn find_prompt { app: App, thread: ThreadRef, k: usize } -> ?[]u8 {
         let tr = client::find_transcript{ client = get_client{ app, server = thread.server }, thread = thread.id } ifnull { return null }
         let entries = list::items{ list = tr.entries }
         let mut seen: usize = 0

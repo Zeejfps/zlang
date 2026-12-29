@@ -21,7 +21,7 @@ namespace tools_e2e_tests {
 
     // POST /mcp with `body`, `token` and `session` (empty: none), on a connection of its own; the
     // answer read into `into`.
-    fn post { mut net: Net, at: net::Address, token: []u8, session: []u8, body: []u8, into: []mut u8 } -> !Answer from into {
+    fn post { mut net: Net, at: net::Address, token: []u8, session: []u8, body: []u8, into: []mut u8 } -> !Answer {
         let socket = try net::connect{ &net, address = at }
         defer net::close{ &net, socket }
         let mut hb: [2048]u8
@@ -50,7 +50,7 @@ namespace tools_e2e_tests {
     }
 
     // tools/call of `name` with `arguments`.
-    fn call { mut net: Net, at: net::Address, token: []u8, session: []u8, name: []u8, arguments: []u8, into: []mut u8 } -> !Answer from into {
+    fn call { mut net: Net, at: net::Address, token: []u8, session: []u8, name: []u8, arguments: []u8, into: []mut u8 } -> !Answer {
         let mut bb: [4096]u8
         let mut f = fixed::new{ buf = bb[..] }
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }

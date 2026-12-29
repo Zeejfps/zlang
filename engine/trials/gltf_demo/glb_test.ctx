@@ -1,7 +1,7 @@
 // The GLB loader on hand-made files: a minimal triangle, each accessor type, the scene's
 // transforms and extras, materials and textures, and each named error.
 
-use std::{Mem, Test, heap, utf8}
+use std::{Mem, Test, counting, heap, utf8}
 
 namespace glb_tests {
     const HEAD_TRIANGLE: []u8 =
@@ -25,9 +25,9 @@ namespace glb_tests {
     #test
     fn a_minimal_glb_loads_in_engine_axes { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = heap::new{ &mem }
-        let before = heap::count_live{ mem }
+        let mut counted = counting::new{ realloc = heap::alloc, &heap }
         let bytes = try kit::triangle_glb{ &heap, head = HEAD_TRIANGLE }
-        let model = try load{ &heap, bytes }
+        let model = try gltf::parse_model{ realloc = counting::alloc(heap::Heap), heap = &counted, bytes }
         free_bytes{ &heap, s = bytes }
         @require(&t, model.parts.len == 1)
         let name: []u8 = model.parts[0].name
@@ -48,9 +48,9 @@ namespace glb_tests {
         @expect(&t, p.material == null)
         @expect(&t, kit::near3{ a = p.bounds.max, x = 1.0, y = 0.0, z = 1.0 })
         @expect(&t, p.uvs.len == 0 and p.colors.len == 0 and p.tangents.len == 0)
-        free{ &heap, model }
-        let after = heap::count_live{ mem }
-        @expect(&t, after.bytes == before.bytes)
+        @expect(&t, counted.blocks > 0)
+        gltf::free_model{ realloc = counting::alloc(heap::Heap), heap = &counted, model }
+        @expect(&t, counted.bytes == 0 and counted.blocks == 0)
     }
 
     #test
@@ -305,6 +305,13 @@ namespace glb_tests {
         return load{ &heap, bytes }
     }
 
+    // As fails_with_head, the model's memory from `counted`.
+    fn fails_counted { mut heap: heap::Heap, mut counted: counting::Counting(heap::Heap), head: []u8 } -> !gltf::Model {
+        let bytes = try kit::triangle_glb{ &heap, head }
+        defer free_bytes{ &heap, s = bytes }
+        return gltf::parse_model{ realloc = counting::alloc(heap::Heap), heap = &counted, bytes }
+    }
+
     // A one-triangle file with `extra` spliced into the head after the accessors.
     fn with_extra { mut heap: heap::Heap, extra: []u8 } -> !gltf::Model {
         let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
@@ -538,19 +545,23 @@ namespace glb_tests {
     #test
     fn a_failed_load_frees_what_it_built { mut t: Test, mut mem: Mem } -> ! {
         let mut heap = heap::new{ &mem }
-        let before = heap::count_live{ mem }
+        let mut counted = counting::new{ realloc = heap::alloc, &heap }
         // Materials and textures are built before the mesh fails.
-        let r = with_extra{ &heap, extra = "\"materials\":[{\"name\":\"m\"}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}],\"skins\":[{}]," }
+        let mut j = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &j }
+        try utf8::push_bytes{ b = &j, bytes = HEAD_TRIANGLE }
+        try utf8::push_bytes{ b = &j, bytes = "\"materials\":[{\"name\":\"m\"}],\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"a.png\"}],\"skins\":[{}]," }
+        let r = fails_counted{ &heap, &counted, head = utf8::view{ b = j }.bytes }
         @expect(&t, r is gltf::malformed)
         let head: []u8 =
             \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"name":"n"}],
             \\"materials":[{"name":"m"}],"textures":[{"source":0}],"images":[{"uri":"a.png"}],
             \\"meshes":[{"name":"x","primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0},"mode":0}]}],
             \\"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
-        let r2 = fails_with_head{ &heap, head }
+        @expect(&t, counted.bytes == 0 and counted.peak > 0)
+        let r2 = fails_counted{ &heap, &counted, head }
         @expect(&t, r2 is gltf::outside_subset)
-        let after = heap::count_live{ mem }
-        @expect(&t, after.bytes == before.bytes)
+        @expect(&t, counted.bytes == 0 and counted.blocks == 0)
     }
 }
 

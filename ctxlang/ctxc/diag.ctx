@@ -25,20 +25,20 @@ namespace diag {
     // is that; else empty. The driver looks for a file that declares the namespace (drive.ctx).
     struct Diag { severity: Severity, span: source::Span, msg: utf8::String, notes: []Note, lacks: []u8, fixes: []Fix }
 
-    // At most `cap` are kept, CAP unless `keep_all` lifts it, so a broken file can't flood an
-    // editor. `dropped` counts the rest, which the driver says after those it shows (report.ctx).
+    // How many different errors a command but `check` shows, each with all its places, so a
+    // broken file can't flood an editor. Every one is kept here: what shows them counts (report::first).
     const CAP: usize = 100
 
     // staged, fixes: the notes and the fixes for the next diagnostic added (`note`, `fix`),
     // which takes them.
     struct Diags {
-        items: list::List(Diag, arena::Arena), errors: usize, dropped: usize, cap: usize,
+        items: list::List(Diag, arena::Arena), errors: usize,
         staged: list::List(Note, arena::Arena), fixes: list::List(Fix, arena::Arena), heap: *mut arena::Arena,
     }
 
     fn new { heap: *mut arena::Arena } -> Diags {
         return Diags{
-            items = list::new(Diag){ realloc = arena::alloc, heap }, errors = 0, dropped = 0, cap = CAP,
+            items = list::new(Diag){ realloc = arena::alloc, heap }, errors = 0,
             staged = list::new(Note){ realloc = arena::alloc, heap }, fixes = list::new(Fix){ realloc = arena::alloc, heap }, heap,
         }
     }
@@ -69,11 +69,6 @@ namespace diag {
         list::clear{ list = &diags.fixes }
     }
 
-    // Lifts the cap, for `ctxc check`: every diagnostic is kept.
-    fn keep_all { mut diags: Diags } {
-        diags.cap = 18446744073709551615
-    }
-
     fn error { mut diags: Diags, span: source::Span, msg: utf8::String } {
         add{ &diags, d = Diag{ severity = Severity::error, span, msg, notes = slice::empty(Note){}, lacks = "", fixes = slice::empty(Fix){} } }
     }
@@ -86,10 +81,6 @@ namespace diag {
         let mut item = d
         if diags.staged.len > 0 { item.notes = try! list::take{ list = &diags.staged } }
         if diags.fixes.len > 0 { item.fixes = try! list::take{ list = &diags.fixes } }
-        if diags.items.len >= diags.cap {
-            diags.dropped = diags.dropped + 1
-            return
-        }
         try! list::push{ list = &diags.items, item }
     }
 
@@ -97,20 +88,16 @@ namespace diag {
         return list::items{ list = diags.items }
     }
 
-    // Adds the diagnostics another Diags kept, `items`, of `errors` errors and `dropped` past
-    // its cap, as if they had been added here: in order, under this one's cap.
-    fn append { mut diags: Diags, items: []Diag, errors: usize, dropped: usize } {
-        let total = diags.errors + errors
+    // Adds the diagnostics another Diags kept, as if they had been added here, in order.
+    fn append { mut diags: Diags, items: []Diag } {
         for d in items { add{ &diags, d } }
-        diags.errors = total
-        diags.dropped = diags.dropped + dropped
     }
 
     // Where the diagnostics stand, for rewind.
-    struct Mark { len: usize, errors: usize, dropped: usize }
+    struct Mark { len: usize, errors: usize }
 
     fn mark { diags: Diags } -> Mark {
-        return Mark{ len = diags.items.len, errors = diags.errors, dropped = diags.dropped }
+        return Mark{ len = diags.items.len, errors = diags.errors }
     }
 
     // Drops what was reported since `to` was taken, for a phase that then has one diagnostic
@@ -118,6 +105,5 @@ namespace diag {
     fn rewind { mut diags: Diags, to: Mark } {
         diags.items.len = to.len
         diags.errors = to.errors
-        diags.dropped = to.dropped
     }
 }

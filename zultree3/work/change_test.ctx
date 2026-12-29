@@ -62,7 +62,7 @@ namespace change_tests {
         @expect(&t, own is delete_branches{ unwanted == [git::Unwanted{ local = "abc", remote = "origin", .. }] })
         @expect(&t, ask is diff{ path == "abc" })
         work::free_keep{ keep = &keep }
-        @expect(&t, heap::count_live{ mem }.blocks == before.blocks)
+        @expect(&t, heap::count_live{ mem } == before)
     }
 
     // What the app gives may be a buffer of its own that is gone right after: this compiles only
@@ -89,6 +89,6 @@ namespace change_tests {
         work::free_report{ &report }
         work::unlist_repo{ &work, repo = 1 }
         work::free{ &work }
-        @expect(&t, heap::count_live{ mem }.blocks == before.blocks)
+        @expect(&t, heap::count_live{ mem } == before)
     }
 }

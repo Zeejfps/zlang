@@ -1,0 +1,17 @@
+// Desktop notifications (ui/PLAN.md section 12.17), what the host builds and reads from bytes
+// without the OS: a toast's XML, the UTF-16 Windows takes, the D-Bus messages to the notification
+// server and its signals (checked against an independent D-Bus implementation, jeepney 0.9: the
+// calls below are byte for byte what it writes for the same arguments, and the signals and the
+// answer are what it wrote), the host's table of tags, and a click as the SDL event any thread
+// pushes, read back to its tag.
+
+use std::{Test}
+
+// ---- bytes
+// osascript reads what follows `--` as the script's arguments: a title that looks like an option
+// (`-l`) is the title.
+#test
+fn passes_osascript_its_text_after_the_options { mut t: Test } {
+    let args = ui_sdl::list_osascript_args{ title = "-l", body = "-e x" }
+    @expect(&t, args[7] == "--" and args[8] == "-l" and args[9] == "-e x" and args[0] == "osascript")
+}

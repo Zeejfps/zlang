@@ -43,11 +43,11 @@ namespace client_tests {
 
     fn is_sent { text: []u8, want: []u8 } -> bool { return text == want }
 
-    fn entry_text { e: client::Entry } -> []u8 from e {
+    fn entry_text { e: client::Entry } -> []u8 {
         return list::items{ list = e.text }
     }
 
-    fn list_text { l: list::List(u8, heap::Heap) } -> []u8 from l {
+    fn list_text { l: list::List(u8, heap::Heap) } -> []u8 {
         return list::items{ list = l }
     }
 

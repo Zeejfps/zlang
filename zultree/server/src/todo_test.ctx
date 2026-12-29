@@ -47,7 +47,7 @@ namespace todo_tests {
         return i.threads.len
     }
 
-    fn model_of { value: hub::Hub, project: u32 } -> *mut todos::Model from value {
+    fn model_of { value: hub::Hub, project: u32 } -> *mut todos::Model {
         let t = todo::find_todos{ value, project } ifnull { @panic("no project") }
         return &t.model
     }

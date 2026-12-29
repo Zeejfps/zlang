@@ -275,7 +275,7 @@ namespace zultree2 {
     }
 
     // A unit's title, or "Untitled" for none.
-    fn get_unit_title { u: store::Unit, lang: l10n::Lang } -> []u8 from u {
+    fn get_unit_title { u: store::Unit, lang: l10n::Lang } -> []u8 {
         if u.title.len == 0 { return tr::unit_untitled{ lang } }
         return u.title
     }
@@ -357,7 +357,7 @@ namespace zultree2 {
     }
 
     // `text` without spaces, tabs and line breaks at either end.
-    fn trim { text: []u8 } -> []u8 from text {
+    fn trim { text: []u8 } -> []u8 {
         let mut a: usize = 0
         let mut b = text.len
         while a < b and (text[a] == ' ' or text[a] == '\t' or text[a] == '\r' or text[a] == '\n') { a = a + 1 }

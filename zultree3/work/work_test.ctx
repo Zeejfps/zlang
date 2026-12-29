@@ -610,7 +610,7 @@ namespace work_tests {
                 @expect(&t, work.jobs.len == 0)
                 work::free{ &work }
             }
-            @expect(&t, heap::count_live{ mem }.blocks == before.blocks)
+            @expect(&t, heap::count_live{ mem } == before)
             scene::remove_tree{ &fs, heap = &h, dir = to }
         }
     }

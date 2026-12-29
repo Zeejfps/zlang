@@ -26,7 +26,7 @@ namespace mcp_tests {
 
     // Sends `method` /mcp with `body` and the headers given (empty: left out), on a connection
     // of its own, and reads the answer into `into`.
-    fn ask { mut net: Net, at: net::Address, host: []u8, method: []u8, token: []u8, session: []u8, origin: []u8, version: []u8, body: []u8, into: []mut u8 } -> !Answer from into {
+    fn ask { mut net: Net, at: net::Address, host: []u8, method: []u8, token: []u8, session: []u8, origin: []u8, version: []u8, body: []u8, into: []mut u8 } -> !Answer {
         let socket = try net::connect{ &net, address = at }
         defer net::close{ &net, socket }
         let mut hb: [4096]u8
@@ -58,7 +58,7 @@ namespace mcp_tests {
     }
 
     // A POST of `body` with `token`, in `session`.
-    fn post { mut net: Net, at: net::Address, token: []u8, session: []u8, body: []u8, into: []mut u8 } -> !Answer from into {
+    fn post { mut net: Net, at: net::Address, token: []u8, session: []u8, body: []u8, into: []mut u8 } -> !Answer {
         return try ask{ &net, at, host = "", method = "POST", token, session, origin = "", version = "", body, into }
     }
 
@@ -68,7 +68,7 @@ namespace mcp_tests {
         return false
     }
 
-    fn write_fmt { into: []mut u8, text: fmt::Writer(alloc::Error) } -> alloc::Error![]u8 from into {
+    fn write_fmt { into: []mut u8, text: fmt::Writer(alloc::Error) } -> alloc::Error![]u8 {
         let mut f = fixed::new{ buf = into }
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
         try utf8::push_fmt{ &b, text }
@@ -86,7 +86,7 @@ namespace mcp_tests {
     }
 
     // tools/call of `name` with `arguments`, in session `session` of `token`.
-    fn call_tool { mut net: Net, at: net::Address, token: []u8, session: []u8, name: []u8, arguments: []u8, into: []mut u8 } -> !Answer from into {
+    fn call_tool { mut net: Net, at: net::Address, token: []u8, session: []u8, name: []u8, arguments: []u8, into: []mut u8 } -> !Answer {
         let mut bb: [8192]u8
         let body = try write_fmt{ into = bb[..], text = @fmt("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"{}\",\"arguments\":{}}}}}", name, arguments) }
         return try post{ &net, at, token, session, body, into }

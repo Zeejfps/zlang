@@ -107,7 +107,7 @@ namespace fakeagent {
 
     // The value of a JSON object's top-level field `name` as it is written, if the text is an
     // object that has one: a string's text between its quotes, a number's digits.
-    fn field_of { text: []u8, name: []u8 } -> ?[]u8 from text {
+    fn field_of { text: []u8, name: []u8 } -> ?[]u8 {
         let mut reader = json::Reader{ input = text, .. }
         let first = json::read_token{ &reader } iferr { return null }
         if not (first is begin_object) { return null }
@@ -152,7 +152,7 @@ namespace fakeagent {
 
     // What a message is, for matching a recorded one: Claude's `type`, or Codex's `method`, or
     // "answer" for a JSON-RPC answer; "?" for anything else.
-    fn kind_of { text: []u8 } -> []u8 from text {
+    fn kind_of { text: []u8 } -> []u8 {
         if let t = field_of{ text, name = "type" } { return t }
         if let m = field_of{ text, name = "method" } { return m }
         if find_value{ text, name = "id" } != null { return "answer" }
@@ -172,7 +172,7 @@ namespace fakeagent {
 
     // A JSON object's top-level string field `name`, decoded into memory from heap; null if the
     // text has none.
-    fn decode_field { text: []u8, name: []u8, mut heap: arena::Arena } -> ?[]u8 from heap {
+    fn decode_field { text: []u8, name: []u8, mut heap: arena::Arena } -> ?[]u8 {
         let raw = field_of{ text, name } ifnull { return null }
         let into = alloc::make(u8, arena::Arena){ realloc = arena::alloc, &heap, count = raw.len } iferr { return null }
         let decoded = json::decode_string{ text = raw, into } iferr { return null }

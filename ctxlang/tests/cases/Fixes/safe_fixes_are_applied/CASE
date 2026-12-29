@@ -16,16 +16,16 @@
 //| {dir}/prog.ctx:11:18: error: a capability without fields has no braces: write `capability Name`
 //| {dir}/prog.ctx:33:9: error: a function's context comes before its body: write `fn none {} { ... }`
 //| {dir}/prog.ctx:49:14: error: a `for` counts over a range written `lo..hi`: write `for i in 0..n`
+//|   and at 1 more place: {dir}/prog.ctx:53:14
 //| {dir}/prog.ctx:50:17: error: a `for`'s range is `lo..hi`, which leaves `hi` out: to include it, write `lo..hi + 1`
 //| {dir}/prog.ctx:52:9: error: a range's numbers aren't places: write `for i in lo..hi`, without the `&`
-//| {dir}/prog.ctx:53:14: error: a `for` counts over a range written `lo..hi`: write `for i in 0..n`
 //| {dir}/prog.ctx:21:11: error: `heap` is a *mut Movie already, which is what `mut heap` takes: pass it as it is, without the `&`
 //| {dir}/prog.ctx:22:13: error: cannot index *i32: a pointer has no length to check against; write `(q + @as(usize, i)).*`, which isn't checked
 //| {dir}/prog.ctx:25:11: error: match cannot go through a pointer to an enum; match on the value with `.*`
 //| {dir}/prog.ctx:31:17: error: `if let &v` binds a place inside the optional, so it needs a pointer to one: write `if let &v = &seen`
 //| {dir}/prog.ctx:31:24: error: cannot assign to `v`: it is bound through a read-only pointer
 //| {dir}/prog.ctx:34:60: error: unknown name `bad`
-//| {dir}/prog.ctx:35:30: error: unknown name `bad`
+//|   and at 1 more place: {dir}/prog.ctx:35:30
 //| {dir}/prog.ctx:38:11: error: `next` has no field `movie`: write `m = &movie`
 //| {dir}/prog.ctx:39:10: error: the result of `count` (i32) is unused: use it, or discard it with `_ = ...`
 //| {dir}/prog.ctx:42:16: error: call to `add` is missing `k`
@@ -37,7 +37,7 @@
 //| {dir}/prog.ctx:51:14: error: a `for` goes over a range `lo..hi`, a slice or an array, not i32: to count up to it, write `0..n`
 //| {dir}/prog.ctx:54:20: error: the value of this `iferr` (i32) is unused: use it, or discard it with `_ = ...`
 //| {dir}/prog.ctx:56:14: error: `is` names a variant alone: write `dot`
-//| check: 25 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 22 of them have a fix that `ctxc check --fix` applies
+//| check: 23 errors in 25 places; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 21 of them have a fix that `ctxc check --fix` applies
 
 // `--fix` says each fix as it makes it, with the lines as they were and as they are, checks
 // again, and reports what is left: nothing.

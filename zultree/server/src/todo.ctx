@@ -117,7 +117,7 @@ namespace todo {
         }
     }
 
-    fn find_todos { value: hub::Hub, project: u32 } -> ?*mut Todos from value {
+    fn find_todos { value: hub::Hub, project: u32 } -> ?*mut Todos {
         let p = hub::find_project{ value, id = project } ifnull { return null }
         return &p.todos
     }
@@ -253,7 +253,7 @@ namespace todo {
     }
 
     // Group `id`; group_deleted where the project had it, no_group where it never did.
-    fn get_group { t: Todos, id: u64 } -> !*mut todos::Group from t {
+    fn get_group { t: Todos, id: u64 } -> !*mut todos::Group {
         let g = todos::find_group{ model = t.model, id } ifnull {
             if id > 0 and id < t.next.group { return group_deleted{ group = id } }
             return no_group{ group = id }
@@ -261,7 +261,7 @@ namespace todo {
         return g
     }
 
-    fn get_item { t: Todos, id: u64 } -> !*mut todos::Item from t {
+    fn get_item { t: Todos, id: u64 } -> !*mut todos::Item {
         let i = todos::find_item{ model = t.model, id } ifnull {
             if id > 0 and id < t.next.item { return item_deleted{ item = id } }
             return no_item{ item = id }
@@ -345,7 +345,7 @@ namespace todo {
     // The list as proto's values, pointing into the model, in memory from `heap` (free_copied).
     struct Copied { groups: []mut proto::TodoGroup, items: []mut proto::TodoItem }
 
-    fn copy_out { m: todos::Model, mut heap: heap::Heap } -> !Copied from m {
+    fn copy_out { m: todos::Model, mut heap: heap::Heap } -> !Copied {
         let groups = try alloc::make(proto::TodoGroup, heap::Heap){ realloc = heap::alloc, &heap, count = m.groups.len }
         for g at k in list::items{ list = m.groups } { groups[k] = proto::TodoGroup{ id = g.id, parent = g.parent, name = list::items{ list = g.name } } }
         let items = try alloc::make(proto::TodoItem, heap::Heap){ realloc = heap::alloc, &heap, count = m.items.len }

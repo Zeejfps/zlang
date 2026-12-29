@@ -178,7 +178,7 @@ namespace conn {
     const LOOPBACK_ONLY: []net::Ip = [net::LOOPBACK_V4]
 
     // The machine's name a welcome says: null where the server doesn't know it.
-    fn get_machine { server: Server } -> ?[]u8 from server {
+    fn get_machine { server: Server } -> ?[]u8 {
         return if server.machine.len > 0 { server.machine } else { null }
     }
 
@@ -1001,7 +1001,7 @@ namespace conn {
     error not_a_repo
 
     // `text` up to its first zero byte: what a reason written into a buffer says.
-    fn cut_at_zero { text: []u8 } -> []u8 from text {
+    fn cut_at_zero { text: []u8 } -> []u8 {
         for c at i in text { if c == 0 { return text[..i] } }
         return text
     }
@@ -1074,7 +1074,7 @@ namespace conn {
         list::free{ list = &todo_subs }
     }
 
-    fn find_conn { value: hub::Hub, conn: u64 } -> ?*mut hub::Conn from value {
+    fn find_conn { value: hub::Hub, conn: u64 } -> ?*mut hub::Conn {
         for &c in list::items{ list = value.conns } { if c.id == conn { return &c } }
         return null
     }

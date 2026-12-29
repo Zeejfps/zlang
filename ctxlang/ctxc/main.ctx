@@ -20,7 +20,8 @@
 //   ctxc check PATH                             checks the program at PATH, and each executable
 //                                               its build program describes, and reports every
 //                                               error: the front end alone, with no C compiler
-//                                               (drive.ctx)
+//                                               (drive.ctx); `--os windows|macos|linux` checks it
+//                                               for that system (spec §21, rule 14)
 //   --json                                      with run, exe, test and check: the diagnostics
 //                                               as JSON, a line for each (spec §21; report.ctx)
 //   ctxc check --fix [--dry-run] PATH           also applies the fixes that are safe to the
@@ -115,7 +116,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Thr
     if args.len == 3 and slice::eq_bytes{ a = args[0], b = "c" } {
         to_c = true
     } else if args.len != 2 or not slice::eq_bytes{ a = args[0], b = "roundtrip" } {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run [--exe NAME] PATH [-- ARGS...] | ctxc exe [--exe NAME] PATH -o OUT | ctxc test PATH [--exe NAME] [ARGS...] | ctxc check PATH | ctxc graph DIR GEN LIST | ctxc gen [--json] PATH | ctxc where PATH NAME | ctxc api PATH FOLDER | ctxc interp PATH... [-- ARGS...] | ctxc roundtrip FILE.ir | ctxc c FILE.ir OUT.c | ctxc tokens|syntax FILE... | ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...] | ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run [--exe NAME] PATH [-- ARGS...] | ctxc exe [--exe NAME] PATH -o OUT | ctxc test PATH [--exe NAME] [ARGS...] | ctxc check [--os windows|macos|linux] PATH | ctxc graph DIR GEN LIST | ctxc gen [--json] PATH | ctxc where PATH NAME | ctxc api PATH FOLDER | ctxc interp PATH... [-- ARGS...] | ctxc roundtrip FILE.ir | ctxc c FILE.ir OUT.c | ctxc tokens|syntax FILE... | ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...] | ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" } }
         return 2
     }
     let path = args[1]
@@ -284,7 +285,8 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
         }
     }
     let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = list::items{ list = paths }, std_files = split - first, extras, mode, out, argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = slice::empty([]u8){}, denied = list::items{ list = denied }, places = list::items{ list = places }, testing = false, &found, std_own = false }
-    report::write{ &io, heap = &scratch, es = list::items{ list = found.entries }, dropped = found.dropped, as_json = false }
+    let shown = report::first{ heap = &scratch, es = list::items{ list = found.entries } }
+    report::write{ &io, heap = &scratch, shown.es, shown.more, as_json = false }
     return code
 }
 
@@ -307,7 +309,7 @@ fn declarations { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut thre
 // each of paths, the folder it counts as being in for modules where that isn't its own (spec
 // §10, Modules; a generated file's, §19, rule 13), or is empty for none. testing makes it a
 // test build (spec §20): its entry point is the `#test_main` fn, in place of `main`. For check,
-// nothing is made of the program: every diagnostic is kept, whatever their number, the program
+// nothing is made of the program, and the program
 // is checked as a test build as well (check::Checker.checking). A program's errors are added
 // to found, which the caller shows (report::write), but those `ir` prints in its own form;
 // they point into this analysis's memory, which is added to found's regions, so a caller that
@@ -345,7 +347,6 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     }
     let diags = try! alloc::new(diag::Diags, arena::Arena){ realloc = arena::alloc, heap, value = diag::new{ heap } }
     let checks = mode == Mode::check or mode == Mode::fix
-    if checks { diag::keep_all{ diags } }
     let mut files = list::new(check::File){ realloc = arena::alloc, heap }
     let mut read = list::new([]u8){ realloc = arena::alloc, heap }
     for path at i in paths {
@@ -363,13 +364,11 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
     let all = list::items{ list = read }
     // The files are parsed at once (parse_files). The program's own files' diagnostics wait until
     // it is known whether it is a build program, whose files come after the extras.
-    let keep_all = checks
-    let parsed = parse_files{ &mem, &proc, &threads, heap, names = paths, texts = all, first = 0, keep_all } ifnull {
+    let parsed = parse_files{ &mem, &proc, &threads, heap, names = paths, texts = all, first = 0 } ifnull {
         io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
         return 1
     }
     let mut own = diag::new{ heap }
-    if keep_all { diag::keep_all{ diags = &own } }
     i = 0
     while i < paths.len {
         if i < std_files {
@@ -401,7 +400,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         }
         let ns = list::items{ list = names }
         let ts = list::items{ list = texts }
-        let again = parse_files{ &mem, &proc, &threads, heap, names = ns, texts = ts, first = @as(u32, std_files), keep_all } ifnull {
+        let again = parse_files{ &mem, &proc, &threads, heap, names = ns, texts = ts, first = @as(u32, std_files) } ifnull {
             io::eprintln{ &io, s = utf8::from_literal{ "out of memory" } }
             return 1
         }
@@ -415,7 +414,7 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         }
         own_start = std_files + extras.len
     } else {
-        diag::append{ diags, items = diag::items{ diags = own }, errors = own.errors, dropped = own.dropped }
+        diag::append{ diags, items = diag::items{ diags = own } }
     }
     // A test is given the directory of its own file (spec §20, rule 12): each of the program's
     // files' directories as an absolute path, from the working directory, which the files'
@@ -465,7 +464,6 @@ fn analyze { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: 
         // The program's own files are those given by path, after std's: the rest are generated.
         report::keep{ &found, es = report::resolve{ heap, c, ds = diag::items{ diags = diags.* }, own_end = own_start + (given - std_files), all_own = std_own } }
         found.waiting = found.waiting | c.waiting
-        if diags.dropped > 0 { found.dropped = true }
         if diags.errors > 0 { return 1 }
     }
     if checks { return 0 }
@@ -653,11 +651,11 @@ fn builds { files: []check::File } -> bool {
 // the unchecked operations are errors in it (spec §13).
 // A file's lexing, parsing and line starts, made in a Chunk's arena, and the diagnostics they
 // reported, which add_parsed adds to the program's.
-struct Parsed { tree: syntax::File, lines: []u32, diags: []diag::Diag, errors: usize, dropped: usize }
+struct Parsed { tree: syntax::File, lines: []u32, diags: []diag::Diag }
 
 // Files that one task parses (parse_chunk): texts, named names, numbered from first, each into
 // done; size is their bytes. Its arena, which holds what it parses, lives as long as ctxc.
-struct Chunk { heap: arena::Arena, names: [][]u8, texts: [][]u8, first: u32, size: usize, keep_all: bool, done: []mut Parsed }
+struct Chunk { heap: arena::Arena, names: [][]u8, texts: [][]u8, first: u32, size: usize, done: []mut Parsed }
 
 // How many chunks a program's files are parsed in for each processor: several, of about equal
 // bytes, so that a big file doesn't leave the others waiting.
@@ -665,9 +663,9 @@ const CHUNKS_EACH: usize = 4
 
 // Lexes and parses texts, named names and numbered from first, at once on the processors: each
 // one's Parsed, in order, or null if there is no memory for them. Each file's diagnostics are
-// its own, kept as diag::keep_all does if keep_all, so that adding them to the program's in
+// its own, so that adding them to the program's in
 // order (add_parsed) gives what parsing the files one after another into it gives.
-fn parse_files { mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: arena::Arena, names: [][]u8, texts: [][]u8, first: u32, keep_all: bool } -> ?[]Parsed {
+fn parse_files { mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: arena::Arena, names: [][]u8, texts: [][]u8, first: u32 } -> ?[]Parsed {
     let done = try! alloc::make(Parsed, arena::Arena){ realloc = arena::alloc, &heap, count = texts.len }
     let mut total: usize = 0
     for t in texts { total = total + t.len }
@@ -682,7 +680,7 @@ fn parse_files { mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: a
             size = size + texts[end].len
             end = end + 1
         }
-        try! list::push{ list = &chunks, item = Chunk{ heap = arena::new{ buf = slice::empty(u8){} }, names = names[at..end], texts = texts[at..end], first = first + @as(u32, at), size, keep_all, done = done[at..end] } }
+        try! list::push{ list = &chunks, item = Chunk{ heap = arena::new{ buf = slice::empty(u8){} }, names = names[at..end], texts = texts[at..end], first = first + @as(u32, at), size, done = done[at..end] } }
         at = end
     }
     let cs = list::items{ list = chunks }
@@ -703,18 +701,17 @@ fn parse_chunk { mut mem: Mem, chunk: *mut Chunk } -> ! {
         let text = chunk.texts[i]
         let file = chunk.first + @as(u32, i)
         let mut diags = diag::new{ heap = &chunk.heap }
-        if chunk.keep_all { diag::keep_all{ &diags } }
         let lexed = lexer::lex{ text, file, heap = &chunk.heap, &diags }
         let tree = parser::parse{ text, file, tokens = lexed.tokens, api = parser::is_api{ path = chunk.names[i] }, heap = &chunk.heap, &diags }
         let lines = source::line_starts{ text, heap = &chunk.heap }
-        chunk.done[i] = Parsed{ tree, lines, diags = diag::items{ diags }, errors = diags.errors, dropped = diags.dropped }
+        chunk.done[i] = Parsed{ tree, lines, diags = diag::items{ diags } }
         i = i + 1
     }
 }
 
 // A file parse_files parsed, as the program's next, with its diagnostics added to diags.
 fn add_parsed { mut files: list::List(check::File, arena::Arena), mut diags: diag::Diags, name: []u8, text: []u8, p: Parsed, denied: bool } {
-    diag::append{ &diags, items = p.diags, errors = p.errors, dropped = p.dropped }
+    diag::append{ &diags, items = p.diags }
     try! list::push{ list = &files, item = check::File{ name, text, lines = p.lines, tree = p.tree, denied, dir = "", api = parser::is_api{ path = name }, .. } }
 }
 

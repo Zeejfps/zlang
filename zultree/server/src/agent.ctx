@@ -575,7 +575,7 @@ namespace agent {
 
     // The name of agent `agent`'s file BASE.EXT in its thread's folder: BASE-N.EXT for agent N but
     // agent 1, whose is BASE.EXT (as a thread's from before several agents), written into `into`.
-    fn name_file { base: []u8, ext: []u8, agent: u32, into: []mut u8 } -> []u8 from into {
+    fn name_file { base: []u8, ext: []u8, agent: u32, into: []mut u8 } -> []u8 {
         if agent == 1 { return slot::write_fmt{ into, text = @fmt("{}.{}", base, ext) } iferr into[..0] }
         return slot::write_fmt{ into, text = @fmt("{}-{}.{}", base, agent, ext) } iferr into[..0]
     }
@@ -904,7 +904,7 @@ namespace agent {
     }
 
     // A path's last part, after its last slash or backslash.
-    fn get_base_name { path: []u8 } -> []u8 from path {
+    fn get_base_name { path: []u8 } -> []u8 {
         let mut start: usize = 0
         for c at i in path { if c == '/' or c == '\\' { start = i + 1 } }
         return path[start..]
@@ -1251,7 +1251,7 @@ namespace agent {
     }
 
     // The lines of `text`, each ending with a line feed, without it.
-    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 from scratch and text {
+    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 {
         let mut out = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
         let mut from: usize = 0
         for c at i in text {

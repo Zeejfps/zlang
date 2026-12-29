@@ -66,4 +66,4 @@
 //# $ ctxc check --dry-run {dir}/a.ctx
 //# exit: 2
 //# stderr:
-//| usage: ctxc check [--json] [--fix [--dry-run]] PATH
+//| usage: ctxc check [--json] [--fix [--dry-run]] [--os windows|macos|linux] PATH

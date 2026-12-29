@@ -700,7 +700,7 @@ namespace std {
         }
 
         // The ALPN name both ends chose; empty if none.
-        fn get_protocol { stream: Stream } -> []u8 from stream {
+        fn get_protocol { stream: Stream } -> []u8 {
             return stream.protocol
         }
 
@@ -710,7 +710,7 @@ namespace std {
         }
 
         // The peer's certificate, DER; empty if it sent none (a client a server didn't ask).
-        fn get_peer_certificate { stream: Stream } -> []u8 from stream {
+        fn get_peer_certificate { stream: Stream } -> []u8 {
             return stream.peer
         }
     }

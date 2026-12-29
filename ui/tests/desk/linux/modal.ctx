@@ -1,0 +1,12 @@
+use std::{Mem, Test}
+
+// X11 has no modal a program can make: the desk refuses one, and opens no window for it.
+#test
+fn refuses_a_modal_window { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    @expect(&t, ui_desk::add_modal_window{ &desk, &sdl, title = "Dialog", owner = ui_sdl::MAIN_WINDOW, width = 320.0, height = 240.0,
+        least_width = 0.0, least_height = 0.0 } is err)
+    @expect(&t, not desk.windows[1].open)
+}

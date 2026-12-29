@@ -268,8 +268,9 @@ by hand as each one's header says.
 ## The docs' code blocks
 
 [cases/Docs/code_blocks](cases/Docs/code_blocks) checks every code block of
-[spec.md](../docs/spec.md) and [quickref.md](../docs/quickref.md) with ctxc, so an example can't drift
-from the language. Each block's fence has a mark: `ctx` for ctxlang, `text` for anything else (a
+[spec.md](../docs/spec.md), [quickref.md](../docs/quickref.md) and the pages in
+[quickref/](../docs/quickref) with ctxc, so an example can't drift from the language. A new page is added to
+the case's command. Each block's fence has a mark: `ctx` for ctxlang, `text` for anything else (a
 grammar, a program's output, a shell session); one without fails. A `ctx` block compiles as a
 program of its own, or has exactly the errors its `// error: MESSAGE` comments state at their
 lines (the message whole, or its start before a final `...`; notes aren't compared). A block

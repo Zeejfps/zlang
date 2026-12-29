@@ -83,7 +83,7 @@ namespace syntax {
     // A table's lists of words, by number: what make_word_slots and find_word go through.
     const WORD_LISTS: usize = 9
 
-    fn get_word_list { r: Rules, k: usize } -> [][]u8 from r {
+    fn get_word_list { r: Rules, k: usize } -> [][]u8 {
         return match k {
             0 => r.keywords, 1 => r.types, 2 => r.constants, 3 => r.soft,
             4 => r.before_function, 5 => r.before_type, 6 => r.before_label, 7 => r.soft_before_type,

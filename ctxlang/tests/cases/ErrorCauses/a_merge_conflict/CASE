@@ -43,9 +43,8 @@
 //# exit: 1
 //# stderr:
 //| {dir}/b.ctx:5:1: error: a merge conflict's marker was left here: delete the line
-//| {dir}/b.ctx:7:1: error: a merge conflict's marker was left here: delete the line
-//| {dir}/b.ctx:9:1: error: a merge conflict's marker was left here: delete the line
-//| check: 3 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
+//|   and at 2 more places: {dir}/b.ctx:7:1, 9:1
+//| check: 1 error in 3 places; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
 
 // Seven of an operator's character are a marker only where a line starts with them.
 //# write c.ctx:

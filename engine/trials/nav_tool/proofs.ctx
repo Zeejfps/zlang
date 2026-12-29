@@ -793,7 +793,7 @@ namespace navtool {
         let mut line = utf8::builder{ realloc = heap::alloc, heap }
         defer utf8::free{ b = &line }
         try utf8::push_fmt{ b = &line, text = @fmt("find_path near ({:.0} m) {:.2} ms, across a cell edge to the mine ({:.0} m) {:.2} ms, across the world to Redbrook in one A* ({:.0} m) {:.0} ms; a ring of {} tiles: {} bytes of tiles and scratch ({} bytes allocated)",
-            lens[0], best[0], lens[1], best[1], lens[2], best[2], tiles, bytes, after.bytes - before.bytes) }
+            lens[0], best[0], lens[1], best[1], lens[2], best[2], tiles, bytes, after - before) }
         return report{ &io, name = "numbers", ok = found and tiles == 25, numbers = utf8::view{ b = line }.bytes }
     }
 }

@@ -213,6 +213,12 @@ namespace std {
 
         fn heap_free { mut mem: Mem, p: *mut u8 } {}
 
+        // Stops the run: nothing is given back, so there is no number that a program could use.
+        fn heap_live { mem: Mem } -> usize {
+            _ = unsupported{ what = "the heap's size" }
+            return 0
+        }
+
         // ---- for std's proc: not supported by interp
 
         // Stops the run, as no_files does, for proc's errors.

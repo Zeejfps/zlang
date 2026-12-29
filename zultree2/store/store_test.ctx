@@ -2,7 +2,7 @@ use std::{Fs, Mem, Test, fs, heap, list, test, utf8}
 
 namespace store_tests {
     // A folder of the test's own beside this file, `name`, emptied of what a run before left.
-    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+    fn make_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 {
         let dir = try store::join_path{ into, dir = test::dir{ &t }, name }
         clean_dir{ &fs, dir }
         try fs::make_dir{ &fs, path = dir }

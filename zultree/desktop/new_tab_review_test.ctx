@@ -52,7 +52,7 @@ fn has_fresh_text { app: desk::App, server: u32, project: u32, part: []u8 } -> b
 }
 
 // Thread `thread`'s draft's text ("" without one).
-fn get_thread_draft { mut app: desk::App, thread: desk::ThreadRef } -> []u8 from app {
+fn get_thread_draft { mut app: desk::App, thread: desk::ThreadRef } -> []u8 {
     for &d in list::items{ list = app.drafts } { if not d.fresh and d.thread == thread { return ui::get_edit_text{ edit = d.edit } } }
     return ""
 }

@@ -8,12 +8,12 @@ use std::{Fs, Mem, Test, fs, heap, test}
 
 namespace actions_tests {
     // `dir`/`name`, into `into`.
-    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 from into {
+    fn join { into: []mut u8, dir: []u8, name: []u8 } -> ![]u8 {
         return try store::join_path{ into, dir, name }
     }
 
     // A folder `name` beside this file, emptied of what a run before left (clean_repo).
-    fn make_repo_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 from into {
+    fn make_repo_dir { mut t: Test, mut fs: Fs, name: []u8, into: []mut u8 } -> ![]u8 {
         let dir = try join{ into, dir = test::dir{ &t }, name }
         clean_repo{ &fs, dir }
         try fs::make_dir{ &fs, path = dir }

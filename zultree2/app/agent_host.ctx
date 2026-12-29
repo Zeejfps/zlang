@@ -109,7 +109,7 @@ namespace zultree2 {
         list::free{ list = &b.bounced }
     }
 
-    fn find_box { value: *mut AgentHub, unit: u64 } -> ?*mut AgentBox from value {
+    fn find_box { value: *mut AgentHub, unit: u64 } -> ?*mut AgentBox {
         for &b in list::items{ list = value.boxes } { if b.unit == unit { return &b } }
         return null
     }
@@ -470,7 +470,7 @@ namespace zultree2 {
         return at + text.len
     }
 
-    fn get_spec_text { view: SpecView, buf: []u8, k: usize } -> []u8 from buf {
+    fn get_spec_text { view: SpecView, buf: []u8, k: usize } -> []u8 {
         let from = if k == 0 { 0 } else { view.ends[k - 1] }
         return buf[from..view.ends[k]]
     }

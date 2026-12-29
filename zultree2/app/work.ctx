@@ -485,7 +485,7 @@ namespace zultree2 {
     // Where a unit's hidden ref `ref` (`refs/unit-stash/<name>`) is kept when another is saved over
     // it: `refs/unit-stash-old/<name>/`, a K after it (slot::keep_old_stash). No unit's own ref
     // is under it, so a backup never takes the name of another unit's ("<name>-1").
-    fn write_stash_backup { ref: []u8, into: []mut u8 } -> []u8 from into {
+    fn write_stash_backup { ref: []u8, into: []mut u8 } -> []u8 {
         let prefix: []u8 = "refs/unit-stash/"
         let name = if ref.len > prefix.len and ref[..prefix.len] == prefix { ref[prefix.len..] } else { ref }
         return write_text{ into, text = @fmt("refs/unit-stash-old/{}/", name) }
@@ -668,7 +668,7 @@ namespace zultree2 {
     }
 
     // What went wrong last, as the dialogs say it.
-    fn get_work_message { app: *App } -> []u8 from app {
+    fn get_work_message { app: *App } -> []u8 {
         return app.work.message[..app.work.message_len]
     }
 

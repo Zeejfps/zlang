@@ -19,7 +19,7 @@ namespace groups {
 
     // Records `child`'s group (one started with `group`) in `data`'s groups folder: its file's
     // path, written into `into`. Empty where `data` is (a test's agents, recorded nowhere).
-    fn record { mut proc: Proc, mut fs: Fs, data: []u8, child: proc::Child, into: []mut u8 } -> ![]u8 from into {
+    fn record { mut proc: Proc, mut fs: Fs, data: []u8, child: proc::Child, into: []mut u8 } -> ![]u8 {
         if data.len == 0 { return into[..0] }
         let mark = try proc::mark_group{ &proc, child }
         let mut db: [4100]u8

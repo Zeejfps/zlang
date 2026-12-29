@@ -16,7 +16,7 @@ namespace proto_tests {
     }
 
     // text, the whole of it, read as a T.
-    fn read_whole(T) { mut heap: arena::Arena, text: []u8, read: Read(T) } -> !T from heap and text {
+    fn read_whole(T) { mut heap: arena::Arena, text: []u8, read: Read(T) } -> !T {
         let mut reader = json::Reader{ input = text, .. }
         let value = try read{ &reader, &heap, realloc = arena::alloc }
         _ = try json::read_token{ &reader }             // `end`, or malformed at what follows the value

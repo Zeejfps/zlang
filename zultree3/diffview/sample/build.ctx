@@ -2,6 +2,7 @@ use build::Build
 
 // The diff view and the files' list in a window of their own, to look at and to photograph. How to
 // run it: the top of main.ctx.
+#build::sources{ dir = "../../../ui/sdl/build" }
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "diffview_sample", root = "." }
     build::add_sources{ &b, exe, dir = "../core" }
@@ -13,7 +14,7 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../../ui/fonts" }
     build::add_sources{ &b, exe, dir = "../../../ui/gl" }
-    build::add_sources{ &b, exe, dir = "../../../ui/sdl" }
+    ui_sdl_build::add_sources{ &b, exe, dir = "../../../ui/sdl" }
     build::add_sources{ &b, exe, dir = "../../../ui/desk" }
     build::add_sources{ &b, exe, dir = "../../../ui/record" }
     build::add_sources{ &b, exe, dir = "../../../ui/test" }

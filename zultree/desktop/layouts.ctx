@@ -412,7 +412,7 @@ namespace desk {
     }
 
     // A layout's name: the first's (Default) in the language, the others' as they were saved.
-    fn get_layout_name { layouts: Layouts, at: usize, lang: l10n::Lang } -> []u8 from layouts {
+    fn get_layout_name { layouts: Layouts, at: usize, lang: l10n::Lang } -> []u8 {
         let items = list::items{ list = layouts.named }
         if at == 0 or at >= items.len { return tr::layout_default{ lang } }
         return items[at].name[..items[at].name_len]

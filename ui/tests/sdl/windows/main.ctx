@@ -1,0 +1,59 @@
+// The SDL host's conversions (ui/sdl/host.ctx), which no scripted tour goes through: a tour pushes
+// the core's own events, so a wrong SDL button number or field offset hid from every test until a
+// left click in a real window was the core's right button.
+//
+//  - Raw SDL_Event bytes, written at the offsets SDL_events.h gives on 64-bit targets (not through
+//    this binding's structs, so a wrong offset in them shows), through `ui_sdl::decode`, the step
+//    `poll` and `wait_event` take after SDL fills the event: keys with their state, repeat, symbol
+//    and modifiers, text, motion, buttons, the wheel both ways, window events, quit.
+//  - Host events through `to_event`: each pointer button (left, right, middle, back, forward) as the
+//    core's numbers; every key ui::Key names from its SDL key code, with the modifier bits, and the
+//    keys it does not name as `none`; the wheel's sign and axis; the pointer at 1, 1.25 and 2
+//    device pixels a window coordinate; text and a paste.
+//  - The Windows event filter that keeps the one window message the system's theme changes with
+//    (WM_SETTINGCHANGE about "ImmersiveColorSet"), from SDL_SysWMmsg bytes at SDL's offsets.
+//  - A real Ui fed only through `to_event`: a left click works a button, a right press opens a
+//    context menu, and Alt pressed and released alone (as SDL sends it: the Alt key, which the
+//    host has no name for, with its modifier) is the core's Key::alt.
+//
+//  - Several windows: a window moved, gone to another display, shown; a monitor come or gone;
+//    the window each event is for, from SDL's offsets. A waker's event (12.10) and how long the
+//    event-driven wait is, with no end. place.ctx: the placement rule with
+//    monitors made up as rectangles. cursor.ctx: the pointer's look (plan section 12.9), which
+//    window sets it, the OS's shapes, the drawn hands from the vendored font through ui_fonts.
+//
+// It neither starts SDL nor opens a window: none of these calls SDL.
+//
+//   kotor/tools/ctxc test ui/tests/sdl
+
+use std::{Test}
+// SDL_SysWMmsg on Windows: version at 0, subsystem at 4, hwnd at 8, msg at 16, wParam at 24,
+// lParam at 32. The filter keeps WM_SETTINGCHANGE about "ImmersiveColorSet" and drops every other
+// window message, and keeps every event that is not a window message.
+#test
+fn keeps_only_the_message_the_theme_changes_with { mut t: Test, mut sdl: ui_sdl::Sdl } {
+    let color_set = ui_sdl::widen_ascii{ text = "ImmersiveColorSet" }
+    let policy = ui_sdl::widen_ascii{ text = "Policy" }
+    let keep = filter_message{ msg = 0x1A, text = &color_set[0] }
+    let other_setting = filter_message{ msg = 0x1A, text = &policy[0] }
+    let other_message = filter_message{ msg = 0x0F, text = &color_set[0] }
+    let mut key = make_key_raw{ down = true, repeat = false, sym = 'a', mods = 0 }
+    // theme: the colours' setting changed is kept
+    @expect(&t, keep == 1)
+    // theme: another setting, and another message, are dropped
+    @expect(&t, other_setting == 0 and other_message == 0)
+    // theme: an event that is not a window message is kept
+    @expect(&t, ui_sdl::keep_theme_message{ event = &key } == 1)
+    // theme: a window message decodes as other (poll and wait_event ask the system again first)
+    let wm = ui_sdl::decode{ &sdl, raw = make_raw{ kind = ui_sdl::SYSWMEVENT } }
+    @expect(&t, wm is other)
+}
+
+// What the filter answers for a window message `msg` whose lParam is `text`.
+fn filter_message { msg: u32, text: *u16 } -> i32 {
+    let mut m: ui_sdl::SysWmMsg
+    m = ui_sdl::SysWmMsg{ major = 2, minor = 0, patch = 18, pad = 0, subsystem = ui_sdl::SYSWM_WINDOWS, hwnd = null, msg, pad2 = 0, wparam = 0, lparam = text }
+    let mut raw = make_raw{ kind = ui_sdl::SYSWMEVENT }
+    raw.syswm = ui_sdl::SysWmEvent{ kind = ui_sdl::SYSWMEVENT, timestamp = 0, msg = &m }
+    return ui_sdl::keep_theme_message{ event = &raw }
+}

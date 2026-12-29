@@ -3,6 +3,7 @@ use build::Build
 // Stages 3 and 4's screenshot tests: the conformance list and text in an outline font, drawn by the
 // OpenGL backend in a hidden SDL window. How to run them: ui/AGENTS.md. The package's
 // tests are skipped, each with the reason, where SDL opens no OpenGL window or there is no font.
+#build::sources{ dir = "../../sdl/build" }
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "ui_test_shots", root = "." }
     build::add_sources{ &b, exe, dir = "../../core" }
@@ -13,7 +14,7 @@ fn build { mut b: Build } {
     build::add_sources{ &b, exe, dir = "../../../png" }
     build::add_sources{ &b, exe, dir = "../support" }
     build::add_sources{ &b, exe, dir = "../../gl" }
-    build::add_sources{ &b, exe, dir = "../../sdl" }
+    ui_sdl_build::add_sources{ &b, exe, dir = "../../sdl" }
     match build::os{ &b } {
         macos => {
             build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }        // Homebrew's SDL2

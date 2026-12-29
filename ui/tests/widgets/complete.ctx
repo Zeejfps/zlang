@@ -90,7 +90,7 @@ fn type_into { mut r: OfferRig, text: []u8 } {
     step_offer{ &r, count = 2 }
 }
 
-fn get_text { r: OfferRig } -> []u8 from r { return ui::get_edit_text{ edit = r.s.edit } }
+fn get_text { r: OfferRig } -> []u8 { return ui::get_edit_text{ edit = r.s.edit } }
 
 // Down and Up move the lit row, round from one end to the other, and never the caret; Enter
 // accepts it in place of the word, and the editor doesn't submit; the list closes, the editor

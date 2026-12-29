@@ -30,7 +30,7 @@ namespace agent_tests {
     fn nothing { mut value: hub::Hub } -> ! {}
 
     // What follows `part`'s first place in `text`; empty if it isn't there.
-    fn text_after { text: []u8, part: []u8 } -> []u8 from text {
+    fn text_after { text: []u8, part: []u8 } -> []u8 {
         if part.len > text.len { return text[text.len..] }
         for i in 0..text.len - part.len + 1 { if text[i..i + part.len] == part { return text[i + part.len..] } }
         return text[text.len..]

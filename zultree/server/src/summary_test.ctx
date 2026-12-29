@@ -62,7 +62,7 @@ namespace summary_tests {
     }
 
     // text up to its first line feed, and at most 40 bytes of it.
-    fn first_line { text: []u8 } -> []u8 from text {
+    fn first_line { text: []u8 } -> []u8 {
         let mut n: usize = 0
         while n < text.len and n < 40 and text[n] != '\n' { n = n + 1 }
         return text[..n]
@@ -70,7 +70,7 @@ namespace summary_tests {
 
     // A message's "type" (Claude's) or "method" (Codex's), for an `other`; "answer" for an
     // answer to a request of the server's (Codex's).
-    fn type_of { raw: json::Raw } -> []u8 from raw {
+    fn type_of { raw: json::Raw } -> []u8 {
         let mut reader = json::Reader{ input = raw.text, .. }
         _ = json::read_token{ &reader } iferr { return "?" }
         while true {

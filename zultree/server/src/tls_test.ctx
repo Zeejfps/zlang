@@ -22,7 +22,7 @@ namespace server_tls_tests {
     }
 
     // DATA/tls/name, into `into`.
-    fn tls_file { into: []mut u8, data: []u8, name: []u8 } -> ![]u8 from into {
+    fn tls_file { into: []mut u8, data: []u8, name: []u8 } -> ![]u8 {
         return cert::join_file{ into, data, name }
     }
 

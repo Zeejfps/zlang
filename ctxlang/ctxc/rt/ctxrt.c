@@ -37,6 +37,19 @@ static void spin_pause(void) {
 #endif
 }
 
+// A trap: an illegal instruction everywhere, so a program that traps ends the same way on every
+// machine (SIGILL, 132 as a shell says it, or Windows' 0xC000001D), as the interpreter says it
+// does. x86-64's __builtin_trap is ud2; arm64's is brk, a breakpoint (SIGTRAP), so arm64 runs
+// udf, the instruction that is never defined, instead.
+_Noreturn static void trap(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("udf #0");
+    __builtin_unreachable();
+#else
+    __builtin_trap();
+#endif
+}
+
 static void lock(void) {
     if (!ctx_threaded) return;
     while (__atomic_exchange_n(&lock_word, 1, __ATOMIC_ACQUIRE)) {
@@ -119,7 +132,7 @@ _Noreturn static void report(const ctx_where *in, uint32_t line, uint32_t col, c
         const char *where = in ? file_name(in->file) : program_name;
         panic_fn((ctx_slice){ (void *)msg, len }, (ctx_slice){ (void *)where, c_len(where) }, line, col);
     }
-    __builtin_trap();
+    trap();
 }
 
 _Noreturn void ctx_panic(uint32_t line, uint32_t col, const ctx_where *in, ctx_frame *up, const char *msg) {
@@ -350,7 +363,7 @@ void ctx_pages_set(ctx_pages_fn pages) {
 #define PAGES(n) (((n) + PAGE - 1) / PAGE * PAGE)
 
 static char *pages(ctx_thread *t, uint64_t n) {
-    if (t->growing) __builtin_trap();       // the pages fn made a record that needed more
+    if (t->growing) trap();       // the pages fn made a record that needed more
     char *p = NULL;
     unplaced();                             // the pages fn is a callback, and running out a panic
     if (pages_fn) {
@@ -369,7 +382,7 @@ static char *pages(ctx_thread *t, uint64_t n) {
 // Before taking the lock to take pages: the pages fn made a record that needed more, which
 // would wait for the lock its own thread holds.
 static void not_growing(ctx_thread *t) {
-    if (ctx_threaded && t->growing) __builtin_trap();
+    if (ctx_threaded && t->growing) trap();
 }
 
 // Borrowed records: a stack of segments for each thread. A function that may make one saves

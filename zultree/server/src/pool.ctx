@@ -85,7 +85,7 @@ namespace pool {
     }
 
     // A project's settings, read from their JSON into `scratch`.
-    fn read_settings { text: []u8, mut scratch: arena::Arena } -> !proto::Settings from scratch and text {
+    fn read_settings { text: []u8, mut scratch: arena::Arena } -> !proto::Settings {
         let mut reader = json::Reader{ input = text, .. }
         return try proto::read_settings{ &reader, heap = &scratch, realloc = arena::alloc }
     }
@@ -96,7 +96,7 @@ namespace pool {
     }
 
     // What a claimed slot's work runs with (slot::Run), its settings read into `scratch`.
-    fn make_run { claim: Claim, data: []u8, name: []u8, mut scratch: arena::Arena } -> !slot::Run from claim and data and name and scratch {
+    fn make_run { claim: Claim, data: []u8, name: []u8, mut scratch: arena::Arena } -> !slot::Run {
         let settings = try read_settings{ text = claim.settings, &scratch }
         return slot::Run{ repo = claim.repo, data, name, settings, thread = claim.thread, head = claim.head, detached = claim.detached, .. }
     }

@@ -80,7 +80,7 @@ namespace trash_tests {
         let before = heap::count_live{ mem }
         @expect(&t, trash::throw_away{ &proc, &fs, heap = &h, path = "relative.txt" } is trash::refused)
         if git::is_windows{ &proc } { @expect(&t, trash::throw_away{ &proc, &fs, heap = &h, path = "C:/zultree3 no such folder/x.txt" } is trash::refused) }
-        @expect(&t, heap::count_live{ mem }.bytes == before.bytes)
+        @expect(&t, heap::count_live{ mem } == before)
     }
 
     // Puts a file in the user's own trash, so only when asked: `ctxc test zultree3/work trash -- trash`.

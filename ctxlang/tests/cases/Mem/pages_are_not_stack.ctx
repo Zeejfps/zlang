@@ -2,7 +2,7 @@
 
 use std::{Io, Mem, mem}
 
-fn down { n: i32 } -> i32 { let big: [1048576]u8 = [0; 1048576]; if (n == 20) { return 0 }; return down{ n = n + 1 } + @as(i32, big[@as(usize, n)]) }
+fn down { n: i32 } -> i32 { let big: [1048576]u8 = [0; 1048576]; if (n == 2000) { return 0 }; return down{ n = n + 1 } + @as(i32, big[@as(usize, n)]) }
 
 fn main { mut io: Io, mut mem: Mem } -> i32 {
 
@@ -11,13 +11,34 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
 
 }
 
+// How deep it gets depends on the C compiler: a frame holds `big`, and some compilers its
+// initializer too. The stack is big enough for the path to be cut wherever it ends.
+//# stack: 134217728
 //# interp: cannot run
 //# panic: program: panic: stack overflow
 //# path:
-//|   at down (pages_are_not_stack.ctx:5:104)
-//|   at down (pages_are_not_stack.ctx:5:104)
-//|   at down (pages_are_not_stack.ctx:5:104)
-//|   at down (pages_are_not_stack.ctx:5:104)
-//|   at down (pages_are_not_stack.ctx:5:104)
-//|   at down (pages_are_not_stack.ctx:5:104)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   ... {n} more frames
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
+//|   at down (pages_are_not_stack.ctx:5:106)
 //|   at main (pages_are_not_stack.ctx:10:16)

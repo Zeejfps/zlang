@@ -51,7 +51,7 @@ namespace tools_tests {
     // A call of `tool` by `caller` with `arguments`: its answer, and whether it failed.
     struct Answered { failed: bool, text: []u8 }
 
-    fn call { mut fs: Fs, mut proc: Proc, mut app: zultree2::App, mut b: utf8::Builder(heap::Heap), caller: u64, tool: []u8, arguments: []u8 } -> !Answered from b {
+    fn call { mut fs: Fs, mut proc: Proc, mut app: zultree2::App, mut b: utf8::Builder(heap::Heap), caller: u64, tool: []u8, arguments: []u8 } -> !Answered {
         utf8::clear{ &b }
         let failed = try zultree2::handle_tool{ &fs, &proc, &app, caller, tool, arguments, text = &b }
         return Answered{ failed, text = utf8::view{ b }.bytes }

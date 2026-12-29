@@ -120,7 +120,7 @@ namespace zultree2 {
     // ---- paths
 
     // `<store>/units/<unit>/<name>` (name "": the unit's folder), into `into`.
-    fn write_unit_path { app: *App, unit: u64, name: []u8, into: []mut u8 } -> []u8 from into {
+    fn write_unit_path { app: *App, unit: u64, name: []u8, into: []mut u8 } -> []u8 {
         let dir = trim_path_end{ path = app.store.dir }
         if name.len == 0 { return write_text{ into, text = @fmt("{}/units/{}", dir, unit) } }
         return write_text{ into, text = @fmt("{}/units/{}/{}", dir, unit, name) }
@@ -128,7 +128,7 @@ namespace zultree2 {
 
     // ---- finding
 
-    fn find_unit_agent { app: *App, unit: u64 } -> ?*mut UnitAgent from app {
+    fn find_unit_agent { app: *App, unit: u64 } -> ?*mut UnitAgent {
         for &a in list::items{ list = app.agents.all } { if a.unit == unit { return &a } }
         return null
     }
@@ -533,7 +533,7 @@ namespace zultree2 {
         }
     }
 
-    fn get_failure_text { app: *App } -> []u8 from app { return list::items{ list = app.agents.failure } }
+    fn get_failure_text { app: *App } -> []u8 { return list::items{ list = app.agents.failure } }
 
     // Whether any agent waits for its task to be handed its start or an order.
     fn has_agent_work { app: App } -> bool { return app.agents.starts.len > 0 or app.agents.asks.len > 0 }
@@ -764,7 +764,7 @@ namespace zultree2 {
         app.changes = app.changes + 1
     }
 
-    fn get_log_error { a: *UnitAgent } -> []u8 from a { return list::items{ list = a.log_error } }
+    fn get_log_error { a: *UnitAgent } -> []u8 { return list::items{ list = a.log_error } }
 
     // A unit deleted, or its repo removed: its agents' records and folders gone, those under it too.
     fn forget_unit_agents { mut fs: Fs, mut app: App } {

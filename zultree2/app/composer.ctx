@@ -313,7 +313,7 @@ namespace zultree2 {
     // ---- Up recalls
 
     // Your prompts in the unit, newest first: the `k`th (from 1); null past the oldest.
-    fn find_prompt { app: *App, unit: u64, k: usize } -> ?[]u8 from app {
+    fn find_prompt { app: *App, unit: u64, k: usize } -> ?[]u8 {
         let a = find_unit_agent{ app, unit } ifnull { return null }
         let entries = list::items{ list = a.tr.entries }
         let mut seen: usize = 0

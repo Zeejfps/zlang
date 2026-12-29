@@ -1,0 +1,49 @@
+// heap::count_live asks the platform how much of its heap is in use, all threads' blocks and a C
+// library's too: it grows by at least what is taken and falls again when that is given back, on
+// another thread as on this one. The platforms round and keep small blocks at hand each in
+// their way, so the test allows for a twentieth.
+//# interp: cannot run
+
+use std::{Io, Mem, Threads, alloc, heap, io, list, thread}
+
+const COUNT: usize = 20000
+const EACH: usize = 200
+const TAKEN: usize = COUNT * EACH
+
+// Takes 4 MB in blocks of 200 bytes, through a Heap of its own.
+fn take { mut mem: Mem, mut blocks: list::List([]mut u8, heap::Heap) } -> ! {
+    let mut h = heap::new{ &mem }
+    for _ in 0..COUNT { try list::push{ list = &blocks, item = try alloc::make(u8){ realloc = heap::alloc, heap = &h, count = EACH } } }
+}
+
+fn give_back { mut mem: Mem, mut blocks: list::List([]mut u8, heap::Heap) } {
+    let mut h = heap::new{ &mem }
+    for b in list::items{ list = blocks } { _ = alloc::resize(u8){ realloc = heap::alloc, heap = &h, mem = b, count = 0 } }
+    list::clear{ list = &blocks }
+}
+
+fn main { mut io: Io, mut threads: Threads } -> ! {
+    let mut h = heap::new{ mem = &threads }
+    let mut blocks = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
+    try list::reserve{ list = &blocks, extra = COUNT }
+    let before = heap::count_live{ mem = threads }
+    try take{ mem = &threads, &blocks }
+    let full = heap::count_live{ mem = threads }
+    give_back{ mem = &threads, &blocks }
+    let after = heap::count_live{ mem = threads }
+    io::print_fmt{ &io, text = @fmt("grew by what was taken: {}\n", full >= before + TAKEN and full < before + TAKEN * 2) }
+    io::print_fmt{ &io, text = @fmt("fell again: {}\n", after <= before + TAKEN / 20) }
+
+    let mut t: thread::Handle(!)
+    try thread::spawn{ &threads, handle = &t, run = take{ mem = &threads, &blocks, _ } }
+    try thread::join{ &threads, handle = &t }
+    let theirs = heap::count_live{ mem = threads }
+    give_back{ mem = &threads, &blocks }
+    io::print_fmt{ &io, text = @fmt("another thread's: {} {}\n", theirs >= before + TAKEN, heap::count_live{ mem = threads } <= before + TAKEN / 20) }
+    list::free{ list = &blocks }
+}
+
+//# stdout:
+//| grew by what was taken: true
+//| fell again: true
+//| another thread's: true true

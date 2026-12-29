@@ -1,0 +1,33 @@
+// ui_sdl: the local time's offset from UTC on Windows (common/clock.ctx): the UTC time as a
+// FILETIME, then a SYSTEMTIME, to local time through the time zone in force at that time
+// (SystemTimeToTzSpecificLocalTime, kernel32), and back to a FILETIME: the difference is the
+// offset, daylight time included.
+namespace ui_sdl {
+    type FileTimeToSystemTime = extern fn{ mut sdl: Sdl, file: *u64, system: *mut u16 } -> i32
+    type SystemTimeToTzSpecificLocalTime = extern fn{ mut sdl: Sdl, zone: ?*u8, utc: *u16, local: *mut u16 } -> i32
+    type SystemTimeToFileTime = extern fn{ mut sdl: Sdl, system: *u16, file: *mut u64 } -> i32
+
+    // 100-nanosecond ticks from 1601-01-01 (a FILETIME's start) to 1970-01-01.
+    const FILETIME_UNIX: u64 = 116444736000000000
+
+    fn read_windows_offset { mut sdl: Sdl, unix_ms: u64 } -> i32 {
+        let lib = SDL_LoadObject{ &sdl, file = "kernel32.dll" } ifnull { return 0 }
+        defer SDL_UnloadObject{ &sdl, handle = lib }
+        let a = SDL_LoadFunction{ &sdl, handle = lib, name = "FileTimeToSystemTime" } ifnull { return 0 }
+        let b = SDL_LoadFunction{ &sdl, handle = lib, name = "SystemTimeToTzSpecificLocalTime" } ifnull { return 0 }
+        let c = SDL_LoadFunction{ &sdl, handle = lib, name = "SystemTimeToFileTime" } ifnull { return 0 }
+        let to_system = @cast(FileTimeToSystemTime, a)
+        let to_local = @cast(SystemTimeToTzSpecificLocalTime, b)
+        let to_file = @cast(SystemTimeToFileTime, c)
+        let utc: u64 = unix_ms * 10000 + FILETIME_UNIX
+        let mut utc_st: [8]u16 = [0; 8]
+        let mut local_st: [8]u16 = [0; 8]
+        let mut local: u64 = 0
+        if to_system{ &sdl, file = &utc, system = &utc_st[0] } == 0 { return 0 }
+        if to_local{ &sdl, zone = null, utc = &utc_st[0], local = &local_st[0] } == 0 { return 0 }
+        if to_file{ &sdl, system = &local_st[0], file = &local } == 0 { return 0 }
+        // Whole minutes: the SYSTEMTIMEs keep the milliseconds, so the difference is exact.
+        let diff = @as(i64, local / 10000) - @as(i64, utc / 10000)
+        return @as(i32, diff / 60000)
+    }
+}

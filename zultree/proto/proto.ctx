@@ -340,7 +340,7 @@ namespace proto {
     // A binary message split at its first line feed: its head's JSON and the picture's bytes.
     struct PictureSplit { head: []u8, body: []u8 }
 
-    fn split_picture { bytes: []u8 } -> ?PictureSplit from bytes {
+    fn split_picture { bytes: []u8 } -> ?PictureSplit {
         for c at i in bytes { if c == '\n' { return PictureSplit{ head = bytes[..i], body = bytes[i + 1..] } } }
         return null
     }
@@ -382,7 +382,7 @@ namespace proto {
     // A picture's name: the SHA-1 of its bytes in PICTURE_HEX hex digits (two pictures of one
     // name are the same bytes), a dot and its kind's extension, into `into` (at least
     // PICTURE_NAME_MOST bytes).
-    fn make_picture_name { bytes: []u8, media: Media, into: []mut u8 } -> []u8 from into {
+    fn make_picture_name { bytes: []u8, media: Media, into: []mut u8 } -> []u8 {
         let h = sha1::hash{ bytes }
         let digits: []u8 = "0123456789abcdef"
         for b at k in h {

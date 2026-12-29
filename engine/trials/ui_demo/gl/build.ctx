@@ -3,13 +3,14 @@ use build::Build
 // ui_demo's test scene (../scene) on ui/'s OpenGL backend, headless: the reference picture the
 // engine renderer's UI pass is compared with (engine/slice/tests/ui/backend.sh). main.ctx says how
 // to run it. The scene's text needs FreeType and HarfBuzz (MSYS2's), as ui_demo does.
+#build::sources{ dir = "../../../../ui/sdl/build" }
 fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "ui_demo_gl", root = "." }
     build::add_sources{ &b, exe, dir = "../../../../ui/core" }
     build::add_sources{ &b, exe, dir = "../../../../l10n/runtime" }
     build::add_sources{ &b, exe, dir = "../../../../ui/stage" }
     build::add_sources{ &b, exe, dir = "../../../../ui/gl" }
-    build::add_sources{ &b, exe, dir = "../../../../ui/sdl" }
+    ui_sdl_build::add_sources{ &b, exe, dir = "../../../../ui/sdl" }
     build::add_sources{ &b, exe, dir = "../../../../ui/fonts" }
     build::add_sources{ &b, exe, dir = "../../../../png" }
     build::add_sources{ &b, exe, dir = "../scene" }

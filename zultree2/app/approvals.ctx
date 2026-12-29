@@ -472,7 +472,7 @@ namespace zultree2 {
     // What an answered card's line calls what it asked: a command's, a path's or a question's
     // first line as it is; a plan's first markdown heading (one to six `#` and a space, or the
     // line's end), its marks taken off, else its first line that has words.
-    fn get_answer_what { text: []u8, plan: bool } -> []u8 from text {
+    fn get_answer_what { text: []u8, plan: bool } -> []u8 {
         if not plan { return get_first_line{ text } }
         let mut words: ?[]u8 = null
         let mut from: usize = 0
@@ -500,14 +500,14 @@ namespace zultree2 {
 
     // What a waiting card shows of what Allow for this agent would allow: its patterns whole with
     // SHOWN_PATTERNS in `shown` (their own Show all), else their start, as a long command's.
-    fn get_shown_patterns { patterns: []u8, shown: u8 } -> []u8 from patterns {
+    fn get_shown_patterns { patterns: []u8, shown: u8 } -> []u8 {
         if shown & SHOWN_PATTERNS != 0 { return patterns }
         return patterns[..count_shown_bytes{ text = patterns }]
     }
 
     // What an approval's card shows of a long text: all of it with SHOWN_ALL in `shown`, else its
     // start (count_shown_bytes).
-    fn get_shown_text { text: []u8, shown: u8 } -> []u8 from text {
+    fn get_shown_text { text: []u8, shown: u8 } -> []u8 {
         if shown & SHOWN_ALL != 0 { return text }
         return text[..count_shown_bytes{ text }]
     }
@@ -931,7 +931,7 @@ namespace zultree2 {
     }
 
     // A text's first line (all of it when it has one).
-    fn get_first_line { text: []u8 } -> []u8 from text {
+    fn get_first_line { text: []u8 } -> []u8 {
         for c at i in text { if c == '\n' or c == '\r' { return text[..i] } }
         return text
     }

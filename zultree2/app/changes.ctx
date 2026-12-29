@@ -381,13 +381,13 @@ namespace zultree2 {
 
     // The branch `unit`'s slot was found on when it isn't the unit's ("": HEAD detached); null
     // when it is the unit's, or isn't known.
-    fn find_slot_head { app: *App, unit: u64 } -> ?[]u8 from app {
+    fn find_slot_head { app: *App, unit: u64 } -> ?[]u8 {
         for &h in list::items{ list = app.changes_tab.heads } { if h.unit == unit { return h.on[..h.len] } }
         return null
     }
 
     // The unit of `u`'s repo, other than `u`, whose branch is `branch`.
-    fn find_branch_unit { store: store::Store, u: store::Unit, branch: []u8 } -> ?store::Unit from store {
+    fn find_branch_unit { store: store::Store, u: store::Unit, branch: []u8 } -> ?store::Unit {
         if branch.len == 0 { return null }
         for x in list::items{ list = store.units } {
             if x.gone or x.repo != u.repo or x.id == u.id { continue }

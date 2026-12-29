@@ -44,7 +44,7 @@ namespace zultree2 {
     // ---- names and places
 
     // `title` made a unit's name (above), into `into` (at least NAME_MOST bytes).
-    fn make_unit_name { title: []u8, into: []mut u8 } -> []u8 from into {
+    fn make_unit_name { title: []u8, into: []mut u8 } -> []u8 {
         let most = @min(NAME_MOST, into.len)
         let mut n: usize = 0
         let mut gap = false
@@ -77,22 +77,22 @@ namespace zultree2 {
     }
 
     // The branch of a unit named `name`, `unit/<name>`, into `into`.
-    fn write_unit_branch { name: []u8, into: []mut u8 } -> []u8 from into {
+    fn write_unit_branch { name: []u8, into: []mut u8 } -> []u8 {
         return write_text{ into, text = @fmt("{}/{}", UNIT_PREFIX, name) }
     }
 
     // The folder of a repo's legacy worktrees, `<repo>.units`, into `into`.
-    fn write_units_folder { repo_path: []u8, into: []mut u8 } -> []u8 from into {
+    fn write_units_folder { repo_path: []u8, into: []mut u8 } -> []u8 {
         return write_text{ into, text = @fmt("{}.units", trim_path_end{ path = repo_path }) }
     }
 
     // The legacy worktree of a unit named `name`, `<repo>.units/<name>`, into `into`.
-    fn write_worktree_path { repo_path: []u8, name: []u8, into: []mut u8 } -> []u8 from into {
+    fn write_worktree_path { repo_path: []u8, name: []u8, into: []mut u8 } -> []u8 {
         return write_text{ into, text = @fmt("{}.units/{}", trim_path_end{ path = repo_path }, name) }
     }
 
     // `text` written into `into`, cut where it doesn't fit.
-    fn write_text { into: []mut u8, text: fmt::Writer(alloc::Error) } -> []u8 from into {
+    fn write_text { into: []mut u8, text: fmt::Writer(alloc::Error) } -> []u8 {
         let mut f = fixed::new{ buf = into }
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
         utf8::push_fmt{ &b, text } iferr {}
@@ -143,7 +143,7 @@ namespace zultree2 {
 
     // The name of a new unit titled `title` in the repo at `repo_path`, made unique (above), into
     // `into`.
-    fn pick_unit_name { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, title: []u8, taken: []u8, into: []mut u8 } -> []u8 from into {
+    fn pick_unit_name { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, title: []u8, taken: []u8, into: []mut u8 } -> []u8 {
         let mut nb: [NAME_MOST]u8
         let base = make_unit_name{ title, into = nb[..] }
         return pick_free_name{ &fs, store, repo, repo_path, base, taken, folder_only = false, into }
@@ -151,7 +151,7 @@ namespace zultree2 {
 
     // `base`, or `base-2`, `base-3`, …: the first not taken (is_name_taken; with `folder_only`,
     // the first whose folder is not there), into `into`.
-    fn pick_free_name { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, base: []u8, taken: []u8, folder_only: bool, into: []mut u8 } -> []u8 from into {
+    fn pick_free_name { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, base: []u8, taken: []u8, folder_only: bool, into: []mut u8 } -> []u8 {
         let mut k: u32 = 1
         while k < 100000 {
             let name = if k == 1 { write_text{ into, text = @fmt("{}", base) } } else { write_text{ into, text = @fmt("{}-{}", base, k) } }
@@ -170,7 +170,7 @@ namespace zultree2 {
 
     // The branch a new unit titled `title` takes in `repo` (above), against its unit branches
     // `taken`, into `into`.
-    fn pick_unit_branch { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, title: []u8, taken: []u8, into: []mut u8 } -> []u8 from into {
+    fn pick_unit_branch { mut fs: Fs, store: store::Store, repo: u64, repo_path: []u8, title: []u8, taken: []u8, into: []mut u8 } -> []u8 {
         let mut nb: [TITLE_MOST]u8
         let name = pick_unit_name{ &fs, store, repo, repo_path, title, taken, into = nb[..] }
         return write_unit_branch{ name, into }
@@ -178,7 +178,7 @@ namespace zultree2 {
 
     // The hidden ref a unit on `branch` keeps its saved changes at, `refs/unit-stash/<name>`
     // (`<name>` its branch without `unit/`; the whole branch for one not under it), into `into`.
-    fn write_stash_ref { branch: []u8, into: []mut u8 } -> []u8 from into {
+    fn write_stash_ref { branch: []u8, into: []mut u8 } -> []u8 {
         let prefix_len = UNIT_PREFIX.len + 1
         let name = if branch.len > prefix_len and branch[..UNIT_PREFIX.len] == UNIT_PREFIX and branch[UNIT_PREFIX.len] == '/' { branch[prefix_len..] } else { branch }
         return write_text{ into, text = @fmt("refs/unit-stash/{}", name) }
@@ -260,7 +260,7 @@ namespace zultree2 {
     }
 
     // The repo's unit branches as git listed them.
-    fn get_names { app: *App } -> []u8 from app {
+    fn get_names { app: *App } -> []u8 {
         return list::items{ list = app.names }
     }
 
@@ -381,7 +381,7 @@ namespace zultree2 {
     }
 
     // The folder the release is at (empty: none).
-    fn get_target_folder { app: *App } -> []u8 from app {
+    fn get_target_folder { app: *App } -> []u8 {
         let targets = list::items{ list = app.targets }
         if app.work.at >= targets.len { return "" }
         let u = store::find_unit{ store = app.store, unit = targets[app.work.at].unit } ifnull { return "" }

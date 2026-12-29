@@ -37,7 +37,7 @@ namespace desk {
     }
 
     // `path` without the slashes at its end (but a root's).
-    fn trim_path_end { path: []u8 } -> []u8 from path {
+    fn trim_path_end { path: []u8 } -> []u8 {
         let mut n = path.len
         while n > 1 and (path[n - 1] == '/' or path[n - 1] == '\\') and not (n == 3 and path[1] == ':') { n = n - 1 }
         return path[..n]
@@ -54,7 +54,7 @@ namespace desk {
     // separators `/`, its `.` folders gone and each `..` taking the folder before it, no slash
     // at its end or two together (but a UNC path's two first), and on Windows its letters lower
     // case (the case of a Windows path names the same folder). Empty when it doesn't fit.
-    fn resolve_path { path: []u8, windows: bool, into: []mut u8 } -> []u8 from into {
+    fn resolve_path { path: []u8, windows: bool, into: []mut u8 } -> []u8 {
         let mut n: usize = 0
         let mut i: usize = 0
         // A root kept as it is: a drive's "c:", a UNC path's "//", a "/".
@@ -104,7 +104,7 @@ namespace desk {
     // Whether `server` has a project at `path` already, by resolve_path's way (a Windows path's
     // case aside, as the server's own check, hub::find_repo): its name, else null. A path inside a
     // project is the server's to tell (git finds the top folder); this is what the words show.
-    fn find_project_at { app: App, server: u32, path: []u8 } -> ?[]u8 from app {
+    fn find_project_at { app: App, server: u32, path: []u8 } -> ?[]u8 {
         let mut wb: [4096]u8
         let mut hb: [4096]u8
         for p in list::items{ list = get_client{ app, server }.projects } {
@@ -125,7 +125,7 @@ namespace desk {
 
     // Where Browse…'s picker starts: `typed` (trimmed) when it is a folder here (`is_folder`), else
     // `home` (the user's home folder; empty: the picker's own choice).
-    fn pick_browse_start { typed: []u8, is_folder: bool, home: []u8 } -> []u8 from typed and home {
+    fn pick_browse_start { typed: []u8, is_folder: bool, home: []u8 } -> []u8 {
         if typed.len > 0 and is_folder { return typed }
         return home
     }

@@ -86,7 +86,7 @@ namespace syntax {
     }
 
     // Line `index`'s spans, from its start; none past the last line.
-    fn get_spans(S) { text: Text(S), index: usize } -> []Span from text {
+    fn get_spans(S) { text: Text(S), index: usize } -> []Span {
         let first = list::items{ list = text.first }
         if index >= count_lines(S){ text } or index + 1 >= first.len { return list::items{ list = text.spans }[..0] }
         return list::items{ list = text.spans }[first[index]..first[index + 1]]

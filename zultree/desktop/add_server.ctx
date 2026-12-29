@@ -64,7 +64,7 @@ namespace desk {
     // can't go (empty: it can).
     struct PairAsk { address: ?net::Address = null, code: []u8 = "", pin: []u8 = "", trouble: []u8 = "" }
 
-    fn read_pair_ask { mut ui: ui::Ui, mut app: App } -> PairAsk from &app and ui {
+    fn read_pair_ask { mut ui: ui::Ui, mut app: App } -> PairAsk {
         let lang = ui.lang
         let link = client::read_pair_link{ text = app.pair.code[..app.pair.code_len] }
         let mut ask = PairAsk{ code = link.code, pin = link.pin, .. }

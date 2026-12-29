@@ -78,7 +78,6 @@ namespace git_memory_tests {
         @expect(&t, git::find_repo{ &proc, &fs, &said, dir = nowhere } is err)
         git::free_said{ &said }
         let after = heap::count_live{ mem }
-        @expect(&t, after.blocks == before.blocks)
-        @expect(&t, after.bytes == before.bytes)
+        @expect(&t, after == before)
     }
 }

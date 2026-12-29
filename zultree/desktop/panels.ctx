@@ -1511,7 +1511,7 @@ namespace desk {
 
     // Entry `at`'s markdown view (an agent's text), made the first time, its code blocks coloured
     // by their languages (ui_code, over syntax/); null when no memory.
-    fn find_entry_doc { mut view: TranscriptView, heap: *mut heap::Heap into view, at: usize } -> ?*mut ui_md::Doc from heap and view {
+    fn find_entry_doc { mut view: TranscriptView, heap: *mut heap::Heap, at: usize } -> ?*mut ui_md::Doc {
         while view.doc_of.len <= at { list::push{ list = &view.doc_of, item = NO_DOC } iferr { return null } }
         let mut k = list::items{ list = view.doc_of }[at]
         if k == NO_DOC {
@@ -1860,7 +1860,7 @@ namespace desk {
     }
 
     // `thread`'s transcript view, made the first time.
-    fn find_view { mut app: App, thread: ThreadRef } -> ?*mut TranscriptView from app {
+    fn find_view { mut app: App, thread: ThreadRef } -> ?*mut TranscriptView {
         for &v in list::items{ list = app.views } { if v.thread == thread { return &v } }
         let made = TranscriptView{
             thread, rows = ui::make_row_cache{ heap = app.heap, guess = 60.0, follow = true }, from = 0,

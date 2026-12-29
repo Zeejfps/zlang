@@ -112,7 +112,7 @@ namespace std {
         // MEMORY_ALLOCATION_ALIGNMENT on 64-bit Windows.
 
         #c_symbol{ name = "GetProcessHeap" }
-        extern fn process_heap { mut mem: Mem } -> u64
+        extern fn process_heap { mem: Mem } -> u64
         #c_symbol{ name = "HeapAlloc" }
         extern fn heap_alloc { mut mem: Mem, heap: u64, flags: u32, size: usize } -> ?*mut u8
         #c_symbol{ name = "HeapReAlloc" }
@@ -126,19 +126,31 @@ namespace std {
 
         // `size` bytes, which isn't 0, zeroed and aligned to 16. Null if there isn't enough memory.
         fn heap_allocate { mut mem: Mem, size: usize } -> ?*mut u8 {
-            return heap_alloc{ &mem, heap = process_heap{ &mem }, flags = HEAP_ZERO_MEMORY, size }
+            return heap_alloc{ &mem, heap = process_heap{ mem }, flags = HEAP_ZERO_MEMORY, size }
         }
 
         // Block p, of `old` bytes as heap_allocate or heap_resize gave it, resized to `size`, which
         // isn't 0: its first bytes kept, and the rest zero, which HEAP_ZERO_MEMORY makes the bytes
         // past the block's size, `old`. Null if there isn't enough memory, and p is as it was.
         fn heap_resize { mut mem: Mem, p: *mut u8, old: usize, size: usize } -> ?*mut u8 {
-            return heap_realloc{ &mem, heap = process_heap{ &mem }, flags = HEAP_ZERO_MEMORY, p, size }
+            return heap_realloc{ &mem, heap = process_heap{ mem }, flags = HEAP_ZERO_MEMORY, p, size }
         }
 
         // Gives block p back.
         fn heap_free { mut mem: Mem, p: *mut u8 } {
-            _ = heap_release{ &mem, heap = process_heap{ &mem }, flags = 0, p }
+            _ = heap_release{ &mem, heap = process_heap{ mem }, flags = 0, p }
+        }
+
+        // HEAP_SUMMARY: `size` is its own.
+        struct HeapSummary { size: u32, allocated: usize, committed: usize, reserved: usize, most_reserved: usize }
+        #c_symbol{ name = "HeapSummary" }
+        extern fn heap_summary { mem: Mem, heap: u64, flags: u32, mut summary: HeapSummary } -> i32
+
+        // The bytes of the process heap's blocks, as they were asked for; 0 if Windows can't say.
+        fn heap_live { mem: Mem } -> usize {
+            let mut s = HeapSummary{ size = @as(u32, @size_of(HeapSummary)), allocated = 0, committed = 0, reserved = 0, most_reserved = 0 }
+            if heap_summary{ mem, heap = process_heap{ mem }, flags = 0, summary = &s } == 0 { return 0 }
+            return s.allocated
         }
 
         // The value of environment variable `name`, or null if it isn't set. It lives until the

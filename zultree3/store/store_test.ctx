@@ -210,7 +210,7 @@ namespace store_tests {
         @expect(&t, s.active == 0)
         @expect(&t, s.notes.len == 0)
         store::free{ store = &s }
-        @expect(&t, heap::count_live{ mem }.bytes == before.bytes)
+        @expect(&t, heap::count_live{ mem } == before)
     }
 
     #test
@@ -247,6 +247,6 @@ namespace store_tests {
             try store::write{ &fs, store = &s }
             store::free{ store = &s }
         }
-        @expect(&t, heap::count_live{ mem }.blocks == before.blocks)
+        @expect(&t, heap::count_live{ mem } == before)
     }
 }

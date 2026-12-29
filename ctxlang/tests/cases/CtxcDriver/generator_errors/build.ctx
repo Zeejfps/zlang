@@ -3,7 +3,7 @@ use build::Build
 
 // A generator that takes no attribute `#bad`: it reports each, at its `#`, with the message
 // its `why` gives, or its own, and goes on. It reports a `#twice` twice, the same error, a
-// `#many` 101 times, at columns 1 to 101 of its line, and with a `#stop` anywhere it exits
+// `#many` with 101 errors, at columns 1 to 101 of its line, and with a `#stop` anywhere it exits
 // with 3 after.
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "t", root = "src" }
@@ -25,7 +25,11 @@ fn look { mut b: Build, file: []u8, attrs: []build::Attr } -> bool {
     for a in attrs {
         if slice::eq_bytes{ a = a.name, b = "stop" } { stop = true }
         if slice::eq_bytes{ a = a.name, b = "many" } {
-            for k in 0..101 { build::report_error{ &b, file, line = a.line, col = @as(u32, k) + 1, message = "one of many" } }
+            for k in 0..101 {
+                // Each has a message of its own, so that they are 101 errors, not one.
+                let digits: [101]u8 = ['1'; 101]
+                build::report_error{ &b, file, line = a.line, col = @as(u32, k) + 1, message = digits[..k + 1] }
+            }
         }
         if slice::eq_bytes{ a = a.name, b = "twice" } {
             build::report_error{ &b, file, line = a.line, col = a.col, message = "said twice" }

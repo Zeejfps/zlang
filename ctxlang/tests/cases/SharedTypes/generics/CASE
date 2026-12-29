@@ -5,7 +5,7 @@
 //# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
 //# errors:
 //| main.ctx:23:43: error: function needs `mut counter`, which &fn{ mut x: counter::Counter } doesn't provide
-//| main.ctx:24:46: error: function needs `mut counter`, which &fn{ mut x: counter::Counter } doesn't provide
+//|   and at 1 more place: main.ctx:24:46
 //| main.ctx:26:17: error: counter::Counter is a shared type, used outside module `lib/counter` only through `&x` given to `mut` fields, and `copy` copies, moves, points to or zeroes a value of its `T`
 //|   main.ctx:13:4: note: `copy` uses its `T` so here
 //| main.ctx:27:5: error: counter::Counter is a shared type, used outside module `lib/counter` only through `&x` given to `mut` fields, and `zero` copies, moves, points to or zeroes a value of its `T`

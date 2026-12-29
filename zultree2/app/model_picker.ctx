@@ -44,20 +44,20 @@ namespace zultree2 {
 
     fn count_model_items { items: ModelItems } -> usize { return items.ends.len / 2 }
 
-    fn get_model_piece { items: ModelItems, k: usize } -> []u8 from items {
+    fn get_model_piece { items: ModelItems, k: usize } -> []u8 {
         let ends = list::items{ list = items.ends }
         let from = if k == 0 { 0 } else { ends[k - 1] }
         return list::items{ list = items.text }[from..ends[k]]
     }
 
-    fn get_model_id { items: ModelItems, i: usize } -> []u8 from items { return get_model_piece{ items, k = 2 * i } }
-    fn get_model_label { items: ModelItems, i: usize } -> []u8 from items { return get_model_piece{ items, k = 2 * i + 1 } }
+    fn get_model_id { items: ModelItems, i: usize } -> []u8 { return get_model_piece{ items, k = 2 * i } }
+    fn get_model_label { items: ModelItems, i: usize } -> []u8 { return get_model_piece{ items, k = 2 * i + 1 } }
 
     // The models an agent of `kind` last named (agents::Models' JSON; empty: none yet), and the
     // model it runs unless told ("" not known).
     struct KnownModels { json: []u8, default: []u8 }
 
-    fn find_known_models { app: *App, kind: agents::Kind } -> KnownModels from app {
+    fn find_known_models { app: *App, kind: agents::Kind } -> KnownModels {
         let mut found = KnownModels{ json = "", default = "" }
         for &a in list::items{ list = app.agents.all } {
             if a.kind != kind { continue }

@@ -29,7 +29,7 @@ namespace todo_tree_tests {
     }
 
     // The rows' depths, a digit each.
-    fn write_depths { app: desk::App, mut out: [64]u8 } -> []u8 from &out {
+    fn write_depths { app: desk::App, mut out: [64]u8 } -> []u8 {
         let mut n: usize = 0
         for r in list::items{ list = app.todos.row_list } {
             if n >= out.len { break }

@@ -109,7 +109,7 @@ namespace desk {
     }
 
     // A demo version as the protocol has it.
-    fn to_proto_role_version { v: DemoRoleVersion } -> proto::RoleVersion from v {
+    fn to_proto_role_version { v: DemoRoleVersion } -> proto::RoleVersion {
         return proto::RoleVersion{ n = v.n, time = v.time, by = v.by, name = v.name, agent = v.agent, model = v.model, effort = v.effort, mode = v.mode, deleted = v.deleted, restored = v.restored, copied = v.copied, size = @as(u64, v.brief.len) }
     }
 

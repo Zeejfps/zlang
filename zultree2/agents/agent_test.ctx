@@ -35,7 +35,7 @@ namespace agent_tests {
     }
 
     // What follows `part`'s first place in `text`; empty if it isn't there.
-    fn text_after { text: []u8, part: []u8 } -> []u8 from text {
+    fn text_after { text: []u8, part: []u8 } -> []u8 {
         return text[@min(text.len, find{ text, part } + part.len)..]
     }
 
@@ -78,7 +78,7 @@ namespace agent_tests {
     // fakeagent's echo where `echo`. `@DIR@` in a recording is the folder, `/` between its parts.
     struct Fake { dir: []u8, file: []u8 }
 
-    fn make_fake { mut t: Test, mut fs: Fs, mut mem: Mem, mut db: utf8::Builder(heap::Heap), mut fb: utf8::Builder(heap::Heap), name: []u8, recording: []u8, fixture: []u8, echo: bool } -> !Fake from db and fb {
+    fn make_fake { mut t: Test, mut fs: Fs, mut mem: Mem, mut db: utf8::Builder(heap::Heap), mut fb: utf8::Builder(heap::Heap), name: []u8, recording: []u8, fixture: []u8, echo: bool } -> !Fake {
         let mut h = heap::new{ &mem }
         let dir = try path_in{ &t, b = &db, name }
         remove_tree{ &fs, &mem, dir }
@@ -118,7 +118,7 @@ namespace agent_tests {
 
     // A Start of fakeagent (`command`: it and its recording) as `kind`, in `mode`, working in the
     // test's folder `dir`, which is its own too; a Stop's wait a second, a failed start's 1/20.
-    fn make_start { kind: agents::Kind, command: [][]u8, dir: []u8, mode: agents::Mode } -> agents::Start from command and dir {
+    fn make_start { kind: agents::Kind, command: [][]u8, dir: []u8, mode: agents::Mode } -> agents::Start {
         return agents::Start{ kind, id = "test", program = command, cwd = dir, mode, dir, stop_ns = SECOND, retry_ns = SECOND / 20, .. }
     }
 

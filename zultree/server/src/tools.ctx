@@ -233,7 +233,7 @@ namespace tools {
     }
 
     // Thread `thread`, which the caller may reach: an agent, one of its own project's.
-    fn find_thread { value: hub::Hub, caller: proto::By, thread: u64 } -> !*mut hub::Thread from value {
+    fn find_thread { value: hub::Hub, caller: proto::By, thread: u64 } -> !*mut hub::Thread {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if caller is agent{ thread = own } {
             let o = hub::find{ value, id = own } ifnull { return hub::no_thread{ id = own } }

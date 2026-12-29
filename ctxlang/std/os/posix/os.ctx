@@ -582,8 +582,11 @@ namespace std {
             c_free_block{ &mem, p }
         }
 
+        // The bytes of the C library's heap in use, by its own numbers (std/os/linux, std/os/macos).
+        fn heap_live { mem: Mem } -> usize { return sys::heap_live{ mem } }
+
         // ---- for std's proc: programs, started by sys::spawn, with fork and exec on Linux and
-        // posix_spawnp on macOS, and waited for with waitpid. A child's id is its process id, and
+        // posix_spawn on macOS, and waited for with waitpid. A child's id is its process id, and
         // its group's, the process group's id, is the same; a pipe's id is its file descriptor.
 
         extern fn waitpid { mut proc: Proc, pid: i32, mut status: i32, options: i32 } -> i32
@@ -638,7 +641,7 @@ namespace std {
         // options.env replaces or options.unset_env names, and options.env's own. argv and options.env
         // aren't empty and are checked (proc::spawn). What the child needs is made first, since on
         // Linux it can't allocate (sys::spawn): in one block from malloc, the arrays of C strings, the
-        // directory, and PATH, this program's, which execvp and posix_spawnp search for a program
+        // directory, and PATH, this program's, which sys::spawn searches for a program
         // without a '/' in its name, with room for each path tried; and the descriptors its standard
         // streams become.
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child {
@@ -1012,10 +1015,11 @@ namespace std {
             return true
         }
 
-        // What sys::find_group found of a group: how many processes have its id, and whether it is
-        // the mark's: its first process runs and started when the mark says, or else every one
-        // of them started after that.
-        struct Found { members: u32, ours: bool }
+        // What sys::find_group found of a group: how many processes have its id, how many of them
+        // aren't its first process (`others`, end_leftovers'), and whether it is the mark's: its
+        // first process runs and started when the mark says, or else every one of them started
+        // after that.
+        struct Found { members: u32, others: u32, ours: bool }
 
         // Whether a process that started at `started` may be of a group whose first process
         // started at `first`, which is `leader` if it is that first process: where it is, the
@@ -1037,13 +1041,29 @@ namespace std {
         // SIGKILL to what is left of a child's process group, once the child, its leader, has ended
         // but before it is reaped: until then its pid, which is the group's id, can't be another
         // process's, so the signal can't reach a group that has taken the number since. ESRCH is a
-        // group with nothing left in it.
+        // group with nothing left in it. macOS says EPERM for a group whose processes are all
+        // ending (exiting, or ended and not reaped): the leader as it ends, and what was killed
+        // with it. That is nothing left once nothing but the leader has the group's id
+        // (sys::find_group's `others`), which those still exiting reach within moments: it looks
+        // again every millisecond, for at most LEFTOVERS_WAIT of them.
         fn end_leftovers { mut proc: Proc, group: u64 } -> proc::Error! {
-            if c_kill{ &proc, pid = 0 - @as(i32, group), signal = SIGKILL } != 0 {
+            let mut tries: u32 = 0
+            while c_kill{ &proc, pid = 0 - @as(i32, group), signal = SIGKILL } != 0 {
                 let e = sys::proc_errno{ &proc }.*
-                if e != ESRCH { return proc_failed{ code = e } }
+                if e == ESRCH { return }
+                if e != EPERM { return proc_failed{ code = e } }
+                if try sys::find_group{ &proc, group = @as(i32, group), started = 0 }.others == 0 { return }
+                if tries >= LEFTOVERS_WAIT { return proc_failed{ code = e } }
+                tries = tries + 1
+                let nap = Timespec{ sec = 0, nsec = 1000000 }
+                _ = proc_nanosleep{ &proc, request = &nap, remaining = null }
             }
         }
+
+        const LEFTOVERS_WAIT: u32 = 1000
+
+        #c_symbol{ name = "nanosleep" }
+        extern fn proc_nanosleep { mut proc: Proc, request: *Timespec, remaining: ?*mut Timespec } -> i32
 
         // Reads at most into.len bytes, which aren't none. Returns how many; 0 at the end.
         // This program's end of the pipe doesn't block (spawn): when it has nothing, ready waits,
@@ -1407,6 +1427,7 @@ namespace std {
         fn udp_send { mut net: Net, mut cancel: task::Cancel, socket: u64, to: net::Address, bytes: []u8 } -> net::Error! {
             try task::check{ &cancel }
             let fd = descriptor{ file = socket } ifnull { return net_failed{ code = EBADF } }
+            if sys::is_kept_from{ &net, fd, to } { return net::unreachable }
             let at = endpoint_of{ address = to }
             while true {
                 if c_send_to{ &net, fd, buf = bytes.ptr, count = bytes.len, flags = sys::MSG_NOSIGNAL, addr = &at.sa, size = at.size } >= 0 { return }
@@ -1426,13 +1447,18 @@ namespace std {
         fn udp_receive { mut net: Net, mut cancel: task::Cancel, socket: u64, into: []mut u8 } -> net::Error!net::Received {
             try task::check{ &cancel }
             let fd = descriptor{ file = socket } ifnull { return net_failed{ code = EBADF } }
+            // Into nothing, a byte of its own: macOS gives neither the sender nor MSG_TRUNC for a
+            // receive of no bytes. What that byte got is cut.
+            let mut spare: [1]u8 = [0]
+            let buf = if into.len == 0 { spare[..] } else { into }
             while true {
                 let mut from = SockAddr{ words = [0; 16] }
-                let mut part = Part{ buf = into.ptr, count = into.len }
+                let mut part = Part{ buf = buf.ptr, count = buf.len }
                 let mut message = sys::Message{ name = &from, name_size = 128, parts = &part, count = 1, control = null, control_size = 0, flags = 0 }
                 let n = recvmsg{ &net, fd, &message, flags = 0 }
                 if n >= 0 {
-                    return net::Received{ len = @as(usize, n), from = try address_of{ sa = from }, truncated = message.flags & sys::MSG_TRUNC != 0 }
+                    let cut = message.flags & sys::MSG_TRUNC != 0 or (into.len == 0 and n > 0)
+                    return net::Received{ len = if into.len == 0 { 0 } else { @as(usize, n) }, from = try address_of{ sa = from }, truncated = cut }
                 }
                 let e = sys::net_errno{ &net }.*
                 if e == sys::EAGAIN {

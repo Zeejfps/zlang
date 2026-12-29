@@ -10,7 +10,7 @@ namespace client {
     // The data folder: `given` if there is one, else %LOCALAPPDATA%\zultree on Windows and
     // $HOME/.local/share/zultree elsewhere, written into `into`. Null if the variable it needs
     // isn't set, or the path doesn't fit.
-    fn find_data_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 from given and into {
+    fn find_data_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 {
         if let g = given { return g }
         let windows = proc::os{ &proc } == std::Os::windows
         let base = proc::env{ &proc, name = if windows { "LOCALAPPDATA" } else { "HOME" } } ifnull { return null }
@@ -47,7 +47,7 @@ namespace client {
     // device pairs with (DESIGN.md §5.2). COMPUTERNAME on Windows; elsewhere HOSTNAME, else the
     // first line of /etc/hostname, else /proc/sys/kernel/hostname. Empty where none says it.
     // (std has no call for the system's host name.)
-    fn read_machine_name { mut proc: Proc, mut fs: Fs, into: []mut u8 } -> []u8 from into {
+    fn read_machine_name { mut proc: Proc, mut fs: Fs, into: []mut u8 } -> []u8 {
         let windows = proc::os{ &proc } == std::Os::windows
         if let v = proc::env{ &proc, name = if windows { "COMPUTERNAME" } else { "HOSTNAME" } } {
             let line = take_first_line{ text = v }
@@ -66,7 +66,7 @@ namespace client {
     }
 
     // `text`'s first line, without spaces at its ends.
-    fn take_first_line { text: []u8 } -> []u8 from text {
+    fn take_first_line { text: []u8 } -> []u8 {
         let mut end: usize = 0
         while end < text.len and text[end] != '\n' and text[end] != '\r' { end = end + 1 }
         let mut start: usize = 0
@@ -83,7 +83,7 @@ namespace client {
     // spaces and joiners, the bidi marks, embeddings, overrides and isolates, the word joiner and
     // its kin, the byte order mark) and bytes that aren't UTF-8, spaces at its ends dropped, at
     // most NAME_MOST_CHARS characters and as much as fits in `into`.
-    fn clean_name { text: []u8, into: []mut u8 } -> []u8 from into {
+    fn clean_name { text: []u8, into: []mut u8 } -> []u8 {
         let mut n: usize = 0
         let mut chars: usize = 0
         let mut i: usize = 0

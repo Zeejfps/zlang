@@ -41,7 +41,7 @@ namespace pairing_e2e_tests {
     }
 
     // `zultree-server pair`'s output, and the link in it (the first word that starts zultree://).
-    fn find_link { text: []u8 } -> ?[]u8 from text {
+    fn find_link { text: []u8 } -> ?[]u8 {
         let mark: []u8 = "zultree://"
         for i in 0..text.len {
             if i + mark.len > text.len or text[i..i + mark.len] != mark { continue }
@@ -249,7 +249,7 @@ namespace pairing_e2e_tests {
     }
 
     // The line numbered `k` (from 0) of `text`.
-    fn find_line { text: []u8, k: usize } -> []u8 from text {
+    fn find_line { text: []u8, k: usize } -> []u8 {
         let mut start: usize = 0
         let mut at: usize = 0
         for c at i in text {

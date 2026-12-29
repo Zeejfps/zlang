@@ -235,7 +235,7 @@ namespace zultree2 {
     }
 
     // The part of a tool's output that shows: all of it with SHOWN_ALL, else its start.
-    fn get_shown_output { tool: talk::Tool, shown: u8 } -> []u8 from tool {
+    fn get_shown_output { tool: talk::Tool, shown: u8 } -> []u8 {
         let out: []u8 = list::items{ list = tool.output }
         if shown & SHOWN_ALL != 0 { return out }
         return out[..count_shown_bytes{ text = out }]
@@ -494,7 +494,7 @@ namespace zultree2 {
 
     // A text's first line that has more than spaces, at most FIRST_LINE_MOST bytes (cut where a
     // character starts); empty for none.
-    fn get_first_words { text: []u8 } -> []u8 from text {
+    fn get_first_words { text: []u8 } -> []u8 {
         let mut from: usize = 0
         for c at i in text {
             if c != '\n' and i + 1 < text.len { continue }
@@ -1830,7 +1830,7 @@ namespace zultree2 {
 
     // Entry `at`'s markdown view (an agent's text), made the first time, its code blocks coloured
     // by their languages (ui_code, over syntax/); null when no memory.
-    fn find_entry_doc { mut view: TranscriptView, heap: *mut heap::Heap into view, at: usize } -> ?*mut ui_md::Doc from heap and view {
+    fn find_entry_doc { mut view: TranscriptView, heap: *mut heap::Heap, at: usize } -> ?*mut ui_md::Doc {
         while view.doc_of.len <= at { list::push{ list = &view.doc_of, item = NO_DOC } iferr { return null } }
         let mut k = list::items{ list = view.doc_of }[at]
         if k == NO_DOC {
@@ -2133,7 +2133,7 @@ namespace zultree2 {
         return match mode { ask => "ask", auto_edit => "auto_edit", full => "full", plan => "plan", unknown => "other" }
     }
     // `unit`'s transcript view, made the first time.
-    fn find_view { mut app: App, unit: u64 } -> ?*mut TranscriptView from app {
+    fn find_view { mut app: App, unit: u64 } -> ?*mut TranscriptView {
         for &v in list::items{ list = app.views } { if v.unit == unit { return &v } }
         let made = TranscriptView{
             unit, rows = ui::make_row_cache{ heap = app.heap, guess = 60.0, follow = true }, from = 0,

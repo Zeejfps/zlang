@@ -15,7 +15,7 @@ namespace role_tests {
     const SECOND: u64 = 1000000000
 
     // What a role's version holds: `name` and `brief`, suggesting nothing.
-    fn plain { name: []u8, brief: []u8 } -> role::Content from name and brief {
+    fn plain { name: []u8, brief: []u8 } -> role::Content {
         return role::Content{ name, brief, agent = null, model = "", effort = "", mode = null }
     }
 
@@ -35,7 +35,7 @@ namespace role_tests {
     }
 
     // Role `id` of the project's latest version.
-    fn latest_of { value: hub::Hub, project: u32, id: u64 } -> !role::Version from value {
+    fn latest_of { value: hub::Hub, project: u32, id: u64 } -> !role::Version {
         let r = try role::get_roles{ value, project }
         let x = try role::get_role{ r = r.*, id }
         return role::get_latest{ role = x.* }

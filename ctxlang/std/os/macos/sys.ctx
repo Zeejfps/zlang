@@ -57,6 +57,8 @@ namespace std {
 
         // The errno for a path that is too long.
         const ENAMETOOLONG: i32 = 63
+        const ENOTDIR: i32 = 20
+        const ESTALE: i32 = 70
         const ENOTEMPTY: i32 = 66
 
         // mmap's flags for memory of no file's (std/os/posix's pages and reserve), and for memory
@@ -113,7 +115,7 @@ namespace std {
         // Nothing: the executable reserves its stack (ctxc/drive.ctx, link_flags).
         fn start { mut proc: os::Proc, argv: *?*u8 } {}
 
-        // ---- for os's proc: programs, started with posix_spawnp, and waited for with a kqueue.
+        // ---- for os's proc: programs, started with posix_spawn, and waited for with a kqueue.
         // macOS has no way for a child to end with its parent, as Linux's PR_SET_PDEATHSIG ends
         // one, so Options' die_with_parent does nothing here: a child outlives the program that
         // started it, unless that program kills it.
@@ -134,7 +136,7 @@ namespace std {
         extern fn posix_spawnattr_setpgroup { mut proc: os::Proc, mut attr: SpawnAttr, group: i32 } -> i32
         extern fn posix_spawnattr_setsigdefault { mut proc: os::Proc, mut attr: SpawnAttr, signals: *SigSet } -> i32
         extern fn posix_spawnattr_setsigmask { mut proc: os::Proc, mut attr: SpawnAttr, signals: *SigSet } -> i32
-        extern fn posix_spawnp { mut proc: os::Proc, mut pid: i32, file: *u8, actions: *SpawnActions, attr: *SpawnAttr, argv: *?*u8, envp: *?*u8 } -> i32
+        extern fn posix_spawn { mut proc: os::Proc, mut pid: i32, path: *u8, actions: *SpawnActions, attr: *SpawnAttr, argv: *?*u8, envp: *?*u8 } -> i32
         extern fn pipe { mut proc: os::Proc, fds: *mut i32 } -> i32
         extern fn kqueue { mut proc: os::Proc } -> i32
         extern fn kevent { mut proc: os::Proc, kq: i32, changes: ?*Kevent, count: i32, events: ?*mut Kevent, capacity: i32, timeout: *os::Timespec } -> i32
@@ -203,8 +205,8 @@ namespace std {
             return proc_open{ &proc, path = "/dev/null", flags, mode = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = 0 }
         }
 
-        // Starts the program with posix_spawnp, which looks for `file` on PATH as execvp does, so
-        // `path` and `scratch` aren't needed here: fds[0], [1] and [2] become its standard input,
+        // Starts the program with posix_spawn: `file` itself, or with `path`, PATH's list, `file` in
+        // each of its directories in turn, made in `scratch` (`search`). fds[0], [1] and [2] become its standard input,
         // output and error (os::INHERITED leaves one as this program's own, and os::CLOSED
         // closed), in a session of its own if `session` (POSIX_SPAWN_SETSID, macOS 10.15 on), whose
         // process group is its own, or else in a process group of its own if `group`, in
@@ -250,9 +252,53 @@ namespace std {
             }
             if e != 0 { return os::proc_failed{ code = e } }
             let mut pid: i32 = 0
-            let r = posix_spawnp{ &proc, &pid, file, actions = &actions, attr = &attr, argv, envp }
+            if let list = path { return search{ &proc, &pid, file, list, scratch, actions = &actions, attr = &attr, argv, envp } }
+            let r = posix_spawn{ &proc, &pid, path = file, actions = &actions, attr = &attr, argv, envp }
             if r != 0 { return os::proc_failed{ code = r } }
             return pid
+        }
+
+        // `file` started from the first of PATH's directories (`list`, up to each ':'; an empty one
+        // is the working directory) that has it, as execvp looks, but here rather than by
+        // posix_spawnp, which stops at a directory too long to make a path of (ENAMETOOLONG): it
+        // goes on past these errnos, as std/os/linux's spawn does, and says EACCES at the end if any
+        // directory did, else ENOENT. A directory too long for PATH_MAX with the name is skipped.
+        fn search { mut proc: os::Proc, mut pid: i32, file: *u8, list: *u8, scratch: *mut u8, actions: *SpawnActions, attr: *SpawnAttr, argv: *?*u8, envp: *?*u8 } -> proc::Error!i32 {
+            let mut length: usize = 0
+            while (file + length).* != 0 { length = length +% 1 }
+            let mut at = list
+            let mut denied = false
+            while true {
+                let mut n: usize = 0
+                while (at + n).* != 0 and (at + n).* != ':' { n = n +% 1 }
+                if n +% length +% 2 <= os::PATH_MAX {
+                    let mut w: usize = 0
+                    while w < n {
+                        (scratch + w).* = (at + w).*
+                        w = w +% 1
+                    }
+                    if n > 0 {
+                        (scratch + w).* = '/'
+                        w = w +% 1
+                    }
+                    let mut i: usize = 0
+                    while i < length {
+                        (scratch + (w +% i)).* = (file + i).*
+                        i = i +% 1
+                    }
+                    (scratch + (w +% length)).* = 0
+                    let r = posix_spawn{ &proc, &pid, path = scratch, actions, attr, argv, envp }
+                    if r == 0 { return pid }
+                    if r == os::EACCES {
+                        denied = true
+                    } else if r != os::ENOENT and r != ENOTDIR and r != os::ENODEV and r != ETIMEDOUT and r != ESTALE and r != ENAMETOOLONG {
+                        return os::proc_failed{ code = r }
+                    }
+                }
+                if (at + n).* == 0 { break }
+                at = at + (n +% 1)
+            }
+            return os::proc_failed{ code = if denied { os::EACCES } else { os::ENOENT } }
         }
 
         // ---- for os's mark_group and end_group: processes as libproc tells them
@@ -311,12 +357,13 @@ namespace std {
             let mut pids: [4096]i32
             let bytes = proc_listpids{ &proc, kind = PROC_PGRP_ONLY, info = @as(u32, group), buffer = &pids, size = 16384 }
             if bytes < 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
-            let mut found = os::Found{ members = 0, ours = true }
+            let mut found = os::Found{ members = 0, others = 0, ours = true }
             for pid in pids[..@min(@as(usize, bytes) / 4, 4096)] {
                 if pid <= 0 { continue }
                 let info = read_info{ &proc, pid } ifnull { continue }
                 if info.group != @as(u64, group) or info.ended { continue }
                 found.members = found.members + 1
+                if pid != group { found.others = found.others + 1 }
                 if not os::of_group{ started = info.started, first = started, leader = pid == group } { found.ours = false }
             }
             return found
@@ -554,6 +601,21 @@ namespace std {
         fn set_interface { mut net: os::Net, fd: i32, family: i32, index: u32 } -> i32 {
             return set_index{ &net, fd, family, v4 = IP_BOUND_IF, v6 = IPV6_BOUND_IF, index }
         }
+
+        // Whether fd, kept to an interface (set_interface), would reach `to` through another: a
+        // loopback address, which macOS delivers whatever IP_BOUND_IF says, unless fd is kept to
+        // lo0. Linux and Windows don't send it (net.md: `interface` is a promise).
+        fn is_kept_from { mut net: os::Net, fd: i32, to: net::Address } -> bool {
+            if not net::is_loopback{ ip = to.ip } { return false }
+            let six = to.ip is v6
+            let mut index: i32 = 0
+            let mut size: u32 = 4
+            if os::getsockopt{ &net, fd, level = if six { os::IPPROTO_IPV6 } else { IPPROTO_IP }, name = if six { IPV6_BOUND_IF } else { IP_BOUND_IF }, value = &index, &size } != 0 { return false }
+            return index != 0 and @as(u32, index) != loopback_index{ &net, name = "lo0" }
+        }
+
+        #c_symbol{ name = "if_nametoindex" }
+        extern fn loopback_index { mut net: os::Net, name: cstr } -> u32
 
         // The same for what fd sends to a group, which has an option of its own.
         fn set_group_interface { mut net: os::Net, fd: i32, family: i32, index: u32 } -> i32 {
@@ -852,6 +914,18 @@ namespace std {
             if code == -67602 { return Verdict{ kind = VERDICT_WRONG_HOST, code } }                       // errSecHostNameMismatch
             if code == -67820 { return Verdict{ kind = VERDICT_REVOKED, code } }                          // errSecCertificateRevoked
             return Verdict{ kind = VERDICT_UNTRUSTED, code }    // errSecNotTrusted, errSecCreateChainFailed, ...
+        }
+
+        // ---- the heap's size (std/heap.ctx): malloc_statistics_t, malloc/malloc.h.
+
+        struct MallocStatistics { blocks: u32, used: usize, most_used: usize, allocated: usize }
+        extern fn malloc_zone_statistics { mem: Mem, zone: u64, mut stats: MallocStatistics }
+
+        // The bytes in use of all malloc zones, which zone null stands for.
+        fn heap_live { mem: Mem } -> usize {
+            let mut stats = MallocStatistics{ blocks = 0, used = 0, most_used = 0, allocated = 0 }
+            malloc_zone_statistics{ mem, zone = 0, &stats }
+            return stats.used
         }
     }
 }

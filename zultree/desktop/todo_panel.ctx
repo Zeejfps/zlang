@@ -417,7 +417,7 @@ namespace desk {
     }
 
     // A text's first line (all of it when it has one).
-    fn get_first_line { text: []u8 } -> []u8 from text {
+    fn get_first_line { text: []u8 } -> []u8 {
         for c at i in text { if c == '\n' or c == '\r' { return text[..i] } }
         return text
     }

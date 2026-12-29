@@ -1,0 +1,19 @@
+struct Pos { line: u32, file: u32 = 0 }
+fn line_of { p: Pos } -> u32 { return p.line }
+
+fn one {} -> i32 { return true }
+fn two {} -> i32 { return true }
+
+fn keep_a {} -> []u8 {
+    let bytes: [4]u8 = [1, 2, 3, 4]
+    return bytes[..]
+}
+fn keep_b {} -> []u8 {
+    let bytes: [4]u8 = [1, 2, 3, 4]
+    return bytes[..]
+}
+
+fn main {} {
+    _ = line_of{ p = Pos{ line = 1 } } + line_of{ p = Pos{ line = 2 } }
+    _ = other{}
+}

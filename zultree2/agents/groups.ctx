@@ -31,7 +31,7 @@ namespace groups {
 
     // Records `child`'s group (one started with `group`) in `dir`: its file's path, written into
     // `into`. Empty where `dir` is.
-    fn record { mut proc: Proc, mut fs: Fs, dir: []u8, child: proc::Child, into: []mut u8 } -> ![]u8 from into {
+    fn record { mut proc: Proc, mut fs: Fs, dir: []u8, child: proc::Child, into: []mut u8 } -> ![]u8 {
         if dir.len == 0 { return into[..0] }
         let mark = try proc::mark_group{ &proc, child }
         try make_dirs{ &fs, dir }

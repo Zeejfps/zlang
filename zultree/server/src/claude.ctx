@@ -361,7 +361,7 @@ namespace claude {
     }
 
     // The session Claude said it is in, empty before its first turn: what `--resume` takes.
-    fn get_session { state: State } -> []u8 from state {
+    fn get_session { state: State } -> []u8 {
         return list::items{ list = state.session }
     }
 
@@ -462,7 +462,7 @@ namespace claude {
 
     // can_use_tool's request as an approval (the header): what it is for, and its summary, the
     // command, the file, the plan, or else what Claude says it is about.
-    fn make_ask { request_id: []u8, request: ControlIn, mut scratch: arena::Arena } -> !approval::Ask from request_id and request and scratch {
+    fn make_ask { request_id: []u8, request: ControlIn, mut scratch: arena::Arena } -> !approval::Ask {
         let tool = request.tool_name ifnull ""
         let input = request.input ifnull json::Raw{ text = "{}" }
         let mut reader = json::Reader{ input = input.text, .. }

@@ -9,11 +9,11 @@ use std::{Mem, Test, heap, list}
 namespace diffview_tests {
     const READ_DIFF: []u8 = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,4 @@ fn main() {\n     let a = 1;\r\n-\tlet b = 1; /* open\n+\tlet b = 2;\n+let c = 3;\n let d = 4;\n\\ No newline at end of file\n"
 
-    fn get_code { doc: diffview::DiffDoc } -> []u8 from doc {
+    fn get_code { doc: diffview::DiffDoc } -> []u8 {
         return list::items{ list = doc.code }
     }
 
-    fn get_para_text { doc: diffview::DiffDoc, at: usize } -> []u8 from doc {
+    fn get_para_text { doc: diffview::DiffDoc, at: usize } -> []u8 {
         let paras = list::items{ list = doc.paras }
         let code: []u8 = list::items{ list = doc.code }
         let start = @as(usize, paras[at].start)

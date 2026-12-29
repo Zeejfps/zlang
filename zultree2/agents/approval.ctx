@@ -148,7 +148,7 @@ namespace approval {
 
     // What allowing `command` for this agent allows: a plain command's first two words (as
     // written, from its first word to its second's end); the whole of any other.
-    fn get_command_start { command: []u8 } -> []u8 from command {
+    fn get_command_start { command: []u8 } -> []u8 {
         if not is_plain{ command } { return command }
         let first = find_word{ text = command, from = 0 }
         let second = find_word{ text = command, from = first.to }
@@ -355,7 +355,7 @@ namespace approval {
     // What allowing `ask` for this agent allows, in `scratch` (the header), its files in `cwd`: a
     // command's start, its files' patterns (each once; none if any file isn't taken), or the
     // tool's name; none for a plan, a command without one, or an ask that may make no rule.
-    fn make_patterns { ask: Ask, cwd: []u8, windows: bool, mut scratch: arena::Arena } -> ![][]u8 from scratch and ask {
+    fn make_patterns { ask: Ask, cwd: []u8, windows: bool, mut scratch: arena::Arena } -> ![][]u8 {
         let mut out = list::new([]u8){ realloc = arena::alloc, heap = &scratch }
         if not ask.rule { return try list::take{ list = &out } }
         match ask.kind {
@@ -517,7 +517,7 @@ namespace approval {
         list::free{ list = &r.pattern }
     }
 
-    fn find_pending { value: *mut agents::Link, approval: u32 } -> ?*mut Pending from value {
+    fn find_pending { value: *mut agents::Link, approval: u32 } -> ?*mut Pending {
         for &p in list::items{ list = value.approvals } { if p.id == approval { return &p } }
         return null
     }
@@ -612,7 +612,7 @@ namespace approval {
     const MODE_SCRATCH: usize = 16777216
 
     // The lines of `text`, each ending with a line feed, without it, in `scratch`.
-    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 from text and scratch {
+    fn split_lines { text: []u8, mut scratch: arena::Arena } -> ![][]u8 {
         let mut count: usize = 0
         for c in text { if c == '\n' { count = count + 1 } }
         let out = try alloc::make([]u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count }

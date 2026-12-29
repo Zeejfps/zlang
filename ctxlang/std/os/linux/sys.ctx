@@ -440,7 +440,7 @@ namespace std {
             let dir = proc_opendir{ &proc, path = "/proc" }
             if dir == 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
             defer _ = proc_closedir{ &proc, dir }
-            let mut found = os::Found{ members = 0, ours = true }
+            let mut found = os::Found{ members = 0, others = 0, ours = true }
             while true {
                 let e = proc_readdir{ &proc, dir } ifnull { break }
                 let name = c::bytes{ s = @cast(cstr, e + DIRENT_NAME) }
@@ -453,6 +453,7 @@ namespace std {
                 let stat = parse_stat{ text = text[..@as(usize, n)] } ifnull { continue }
                 if stat.group != @as(u64, group) or stat.ended { continue }
                 found.members = found.members + 1
+                if pid != @as(u64, group) { found.others = found.others + 1 }
                 if not os::of_group{ started = stat.started, first = started, leader = pid == @as(u64, group) } { found.ours = false }
             }
             return found
@@ -676,6 +677,10 @@ namespace std {
         #c_symbol{ name = "if_indextoname" }
         extern fn net_interface_name { mut net: os::Net, index: u32, name: *mut u8 } -> ?*u8
 
+        // Whether fd, kept to an interface, would reach `to` through another (macOS's sys says why):
+        // Linux sends nothing so.
+        fn is_kept_from { mut net: os::Net, fd: i32, to: net::Address } -> bool { return false }
+
         // Makes fd send and receive through interface `index` alone, whatever the routes say: 0, or
         // errno's. SO_BINDTOIFINDEX takes an index that no interface has, so the name is asked for
         // first, and not used: by the time SO_BINDTODEVICE took it, another interface could have it.
@@ -711,6 +716,20 @@ namespace std {
 
         fn family_of { b: []u8 } -> i32 {
             return @as(i32, b[0]) | (@as(i32, b[1]) << 8)
+        }
+
+        // ---- the heap's size (std/heap.ctx): glibc's struct mallinfo2.
+
+        struct MallocInfo {
+            arena: usize, free_chunks: usize, fast_chunks: usize, mapped_blocks: usize, mapped_bytes: usize,
+            unused: usize, fast_bytes: usize, used_bytes: usize, free_bytes: usize, top_bytes: usize,
+        }
+        extern fn mallinfo2 { mem: Mem } -> MallocInfo
+
+        // The bytes in use of every arena of glibc's, and of the blocks it maps each by itself.
+        fn heap_live { mem: Mem } -> usize {
+            let info = mallinfo2{ mem }
+            return info.used_bytes + info.mapped_bytes
         }
 
         // ---- TLS: the distribution's OpenSSL 3, by its libraries' file names, so that no

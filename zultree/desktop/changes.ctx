@@ -82,7 +82,7 @@ namespace desk {
 
     // A client's file as diffview's change tree and looks take it: its path, counts and status;
     // only its mode changed when the modes differ and no line did.
-    fn to_change_file { f: *client::File } -> diffview::ChangeFile from f {
+    fn to_change_file { f: *client::File } -> diffview::ChangeFile {
         let status = match f.status {
             added => diffview::FileStatus::added,
             modified => diffview::FileStatus::modified,
@@ -247,7 +247,7 @@ namespace desk {
     }
 
     // The picked file's doc, made the first time, with what came of its diff read.
-    fn find_diff_doc { mut app: App, file: u32 } -> ?*mut diffview::DiffDoc from app {
+    fn find_diff_doc { mut app: App, file: u32 } -> ?*mut diffview::DiffDoc {
         let c = get_client{ app, server = app.changes.server }.changes
         if @as(usize, file) >= c.files.len { return null }
         let d = client::find_diff{ changes = c, file } ifnull { return null }
@@ -457,7 +457,7 @@ namespace desk {
     }
 
     // A text's first line, at most 200 bytes of it (cut where a character starts).
-    fn get_message_line { text: []u8 } -> []u8 from text {
+    fn get_message_line { text: []u8 } -> []u8 {
         let mut n: usize = 0
         while n < text.len and text[n] != '\n' and n < 200 { n = n + 1 }
         while n > 0 and n < text.len and (text[n] & 0xC0) == 0x80 { n = n - 1 }
@@ -841,7 +841,7 @@ namespace desk {
     }
 
     // A mode as git writes it, in octal digits, into `into`.
-    fn write_mode { mode: u32, into: []mut u8 } -> []u8 from into {
+    fn write_mode { mode: u32, into: []mut u8 } -> []u8 {
         let mut k = into.len
         let mut v = mode
         while v > 0 and k > 0 {

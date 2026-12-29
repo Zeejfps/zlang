@@ -201,7 +201,7 @@ namespace desk {
     }
 
     // `drafts.json.TAG.new`, into `into`.
-    fn slot_name { into: []mut u8, tag: []u8 } -> ![]u8 from into {
+    fn slot_name { into: []mut u8, tag: []u8 } -> ![]u8 {
         let mut n: usize = 0
         for part in [DRAFTS_FILE, ".", tag, ".new"] {
             if n + part.len > into.len { return fs::not_found }

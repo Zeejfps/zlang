@@ -78,19 +78,19 @@ namespace zgit {
     }
 
     // A change's path, from the worktree's folder, with `/`.
-    fn get_path { changes: Changes, change: Change } -> []u8 from changes {
+    fn get_path { changes: Changes, change: Change } -> []u8 {
         return list::items{ list = changes.names }[change.at..change.at + change.len]
     }
 
     // What git wrote to its standard error, without the line breaks at its end.
-    fn get_message { said: *Said } -> []u8 from said {
+    fn get_message { said: *Said } -> []u8 {
         return trim_end{ text = said.err[..said.err_len] }
     }
 
     // ---- branches and worktrees
 
     // The branch the repo or worktree at `dir` is on, into `into`; null when its HEAD is detached.
-    fn find_branch { mut proc: Proc, mut fs: Fs, dir: []u8, into: []mut u8, mut said: Said } -> !?[]u8 from into {
+    fn find_branch { mut proc: Proc, mut fs: Fs, dir: []u8, into: []mut u8, mut said: Said } -> !?[]u8 {
         let got = try run{ &proc, &fs, dir, args = ["symbolic-ref", "--quiet", "--short", "HEAD"], keep = into, whole = null, &said }
         if said.code == 1 { return null }
         if said.code != 0 { return git_failed{ step = "read the branch" } }
@@ -124,7 +124,7 @@ namespace zgit {
     // `into`: null when git lists none there, empty when its HEAD is detached. Folders are
     // compared as paths (slot::is_same_path: `/` and `\` alike; on Windows, letters of either
     // case).
-    fn find_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, into: []mut u8, mut said: Said } -> !?[]u8 from into {
+    fn find_worktree { mut proc: Proc, mut fs: Fs, repo: []u8, path: []u8, into: []mut u8, mut said: Said } -> !?[]u8 {
         let windows = proc::os{ &proc } == std::Os::windows
         let mut keep: [65536]u8
         let got = try run{ &proc, &fs, dir = repo, args = ["worktree", "list", "--porcelain", "-z"], keep = keep[..], whole = null, &said }
@@ -276,7 +276,7 @@ namespace zgit {
     }
 
     // The merge-base of `base` and HEAD in `dir`, a commit's name, into `into`.
-    fn find_merge_base { mut proc: Proc, mut fs: Fs, dir: []u8, base: []u8, into: []mut u8, mut said: Said } -> ![]u8 from into {
+    fn find_merge_base { mut proc: Proc, mut fs: Fs, dir: []u8, base: []u8, into: []mut u8, mut said: Said } -> ![]u8 {
         try check_name{ name = base }
         let got = try run{ &proc, &fs, dir, args = ["merge-base", base, "HEAD"], keep = into, whole = null, &said }
         if said.code != 0 { return git_failed{ step = "find where the branch left its base" } }
@@ -446,14 +446,14 @@ namespace zgit {
     }
 
     // `text` without the line breaks and spaces at its end.
-    fn trim_end { text: []u8 } -> []u8 from text {
+    fn trim_end { text: []u8 } -> []u8 {
         let mut n = text.len
         while n > 0 and (text[n - 1] == '\n' or text[n - 1] == '\r' or text[n - 1] == ' ') { n = n - 1 }
         return text[..n]
     }
 
     // `path` without the separators at its end (one is kept for a root, `/`).
-    fn trim_separators { path: []u8 } -> []u8 from path {
+    fn trim_separators { path: []u8 } -> []u8 {
         let mut end = path.len
         while end > 1 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
         return path[..end]

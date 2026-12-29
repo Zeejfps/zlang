@@ -782,11 +782,11 @@ namespace app {
         let tiles = terrain::count_tile_bytes{ land = sync.land }
         let scatter = count_scatter_bytes{ ring = sync.ring }
         let collision = count_collision_bytes{ &sync }
-        io::print_fmt{ &io, text = @fmt("tick {}: stream: origin ({}, {}), {} cells attached, {} prepared, {} held; resident {} (tiles {}, scatter {}, collision {}) of {} budget, peak {}, {} ticks over; loads {}, evictions {}, over-budget reports {}; stream waits {} ticks, catch-ups {} ticks ({} reads blocked, {} cells prepared on demand, {:.1} ms blocked, longest {:.1} ms); {} built ahead (longest {:.1} ms: scatter {:.1}, height field {:.1}); held out {}; no-collision ticks {}; longest tick {:.3} ms at tick {}, longest work {:.3} ms at tick {}; heap {} bytes (peak {})\n",
+        io::print_fmt{ &io, text = @fmt("tick {}: stream: origin ({}, {}), {} cells attached, {} prepared, {} held; resident {} (tiles {}, scatter {}, collision {}) of {} budget, peak {}, {} ticks over; loads {}, evictions {}, over-budget reports {}; stream waits {} ticks, catch-ups {} ticks ({} reads blocked, {} cells prepared on demand, {:.1} ms blocked, longest {:.1} ms); {} built ahead (longest {:.1} ms: scatter {:.1}, height field {:.1}); held out {}; no-collision ticks {}; longest tick {:.3} ms at tick {}, longest work {:.3} ms at tick {}; heap {} bytes\n",
             game::find_tick{ world }, sync.pw.origin_cx, sync.pw.origin_cy, list::items{ list = sync.ring.attached }.len, list::items{ list = sync.ring.prepared }.len,
             list::items{ list = sync.ring.held }.len, tiles + scatter + collision, tiles, scatter, collision, sync.ring.budget, s.peak_total, s.over_ticks,
             ms.loads, ms.evictions, sync.land.over_budget, s.wait_ticks, s.catchup_ticks, s.reads_waited, s.inline_builds, s.wait_ms, s.longest_wait_ms, s.jobs, s.job_ms_most, s.expand_ms_most, s.build_ms_most,
-            sync.ring.held_out, s.missing, s.longest_tick_ms, s.longest_tick, s.longest_work_ms, s.longest_work_tick, live.bytes, live.peak) }
+            sync.ring.held_out, s.missing, s.longest_tick_ms, s.longest_tick, s.longest_work_ms, s.longest_work_tick, live) }
         io::print_fmt{ &io, text = @fmt("tick {}: stream since mark: {} ticks, {} stream waits, {} catch-ups, {} prepared on demand, longest work in a tick {:.3} ms at tick {}, {} no-collision ticks\n",
             game::find_tick{ world }, s.ticks - m.ticks, s.wait_ticks - m.wait_ticks, s.catchup_ticks - m.catchup_ticks, s.inline_builds - m.inline_builds, sync.ring.segment_longest_ms, sync.ring.segment_longest_tick, s.missing - m.missing) }
     }
@@ -806,7 +806,7 @@ namespace app {
     // the prepared cells' scatter and Box3D data, the jobs' buffers. Those are bounded by the
     // budget and move with the player; what is left growing is a leak (`memory`, memory_growth).
     fn measure_memory { mem: Mem, mut sync: Sync } -> Memory {
-        let live = heap::count_live{ mem }.bytes
+        let live = heap::count_live{ mem }
         let box3d = phys::count_bytes{ w = &sync.pw }
         let mut cache = terrain::count_tile_bytes{ land = sync.land } + count_scatter_bytes{ ring = sync.ring }
         let mut fields: u64 = 0

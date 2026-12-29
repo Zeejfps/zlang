@@ -101,24 +101,24 @@ namespace role {
         return Roles{ heap, roles = list::new(Role){ realloc = heap::alloc, heap }, next = 1, damaged = false }
     }
 
-    fn find_roles { value: hub::Hub, project: u32 } -> ?*mut Roles from value {
+    fn find_roles { value: hub::Hub, project: u32 } -> ?*mut Roles {
         let p = hub::find_project{ value, id = project } ifnull { return null }
         return &p.roles
     }
 
-    fn get_roles { value: hub::Hub, project: u32 } -> !*mut Roles from value {
+    fn get_roles { value: hub::Hub, project: u32 } -> !*mut Roles {
         let r = find_roles{ value, project } ifnull { return hub::no_project{ id = project } }
         return r
     }
 
     // Role `id`; no_role where the project has none.
-    fn get_role { r: Roles, id: u64 } -> !*mut Role from r {
+    fn get_role { r: Roles, id: u64 } -> !*mut Role {
         for &x in list::items{ list = r.roles } { if x.id == id { return &x } }
         return no_role{ role = id }
     }
 
     // The role named `name`, not deleted, the case of ASCII letters aside; null for none.
-    fn find_named { r: Roles, name: []u8 } -> ?*mut Role from r {
+    fn find_named { r: Roles, name: []u8 } -> ?*mut Role {
         for &x in list::items{ list = r.roles } {
             let v = get_latest{ role = x }
             if not v.deleted and is_same_name{ a = v.name, b = name } { return &x }
@@ -150,7 +150,7 @@ namespace role {
     }
 
     // A version's content.
-    fn content_of { v: Version } -> Content from v {
+    fn content_of { v: Version } -> Content {
         return Content{ name = v.name, brief = v.brief, agent = v.agent, model = v.model, effort = v.effort, mode = v.mode }
     }
 
@@ -451,7 +451,7 @@ namespace role {
     // ---- what clients are sent
 
     // A version as clients are sent it.
-    fn to_proto { v: Version } -> proto::RoleVersion from v {
+    fn to_proto { v: Version } -> proto::RoleVersion {
         return proto::RoleVersion{
             n = v.n, time = v.time, by = v.by, name = v.name, agent = v.agent, model = v.model, effort = v.effort, mode = v.mode,
             deleted = v.deleted, restored = v.restored, copied = v.copied, size = @as(u64, v.brief.len),
@@ -562,7 +562,7 @@ namespace role {
 
     // How a request names an agent's role: its id or a new role's description, or neither;
     // both_roles where it names both.
-    fn make_pick { role: ?u64, new_role: ?[]u8 } -> !Pick from new_role {
+    fn make_pick { role: ?u64, new_role: ?[]u8 } -> !Pick {
         if role != null and new_role != null { return both_roles }
         if let id = role { return Pick::saved{ id } }
         if let text = new_role { return Pick::new{ text } }
@@ -570,7 +570,7 @@ namespace role {
     }
 
     // Role `id`'s version `version`'s brief; null where the project has neither.
-    fn find_brief { value: hub::Hub, project: u32, id: u64, version: u64 } -> ?[]u8 from value {
+    fn find_brief { value: hub::Hub, project: u32, id: u64, version: u64 } -> ?[]u8 {
         let r = find_roles{ value, project } ifnull { return null }
         let x = get_role{ r = r.*, id } iferr { return null }
         let v = find_version{ role = x.*, n = version } ifnull { return null }
@@ -579,7 +579,7 @@ namespace role {
 
     // Role `id`'s latest version that doesn't delete it, and its name; null where it is deleted
     // or not there.
-    fn find_live { value: hub::Hub, project: u32, id: u64 } -> ?Version from value {
+    fn find_live { value: hub::Hub, project: u32, id: u64 } -> ?Version {
         let r = find_roles{ value, project } ifnull { return null }
         let x = get_role{ r = r.*, id } iferr { return null }
         let v = get_latest{ role = x.* }
