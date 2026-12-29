@@ -334,7 +334,7 @@ namespace zultree3 {
         if n.line.len > 0 { ui::add_text{ &ui, text = cut_long{ text = list::items{ list = n.line } }, style = ui::TextStyle{ color = t.text_muted, size = get_small{ theme = t }, wrap = true, .. }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ right = 8.0, .. }, .. } } }
         if n.words.len > 0 or not (n.help is none) {
             let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, padding = ui::Insets{ top = 4.0, .. }, .. } }
-            let words = match n.help { none => "", remove_lock{ sure } => if sure { tr::notice_remove_lock_sure{ lang } } else { tr::notice_remove_lock{ lang } }, open_terminal => tr::command_terminal{ lang }, make_branch => tr::notice_make_branch{ lang }, show_stash => tr::notice_show_stash{ lang }, keep_aside => tr::notice_keep_aside{ lang }, drop_aside => tr::notice_drop_aside{ lang }, clear_leftovers => tr::notice_clear{ lang }, open_folder => tr::command_reveal{ lang } }
+            let words = match n.help { none => "", remove_lock{ sure } => if sure { tr::notice_remove_lock_sure{ lang } } else { tr::notice_remove_lock{ lang } }, open_terminal => tr::command_terminal{ lang }, make_branch => tr::notice_make_branch{ lang }, show_stash => tr::notice_show_stash{ lang }, keep_aside => tr::notice_keep_aside{ lang }, drop_aside => tr::notice_drop_aside{ lang }, clear_leftovers => tr::notice_clear{ lang }, open_folder => tr::command_reveal{ lang }, sign_in => tr::notice_sign_in{ lang } }
             if words.len > 0 {
                 if ui::add_button{ &ui, label = words, opts = ui::Opts{ id = "help", .. } } {
                     match n.help {
@@ -345,6 +345,7 @@ namespace zultree3 {
                         open_folder => { wish_for_path{ &app, kind = WishKind::reveal, repo = 0, path = list::items{ list = n.help_text }, url = "" } }
                         keep_aside | drop_aside => { act{ &app, repo = n.repo, action = work::Action::keep_aside } }
                         open_terminal => { wish_for{ &app, kind = WishKind::terminal, repo = n.repo } }
+                        sign_in => { open_accounts{ &app, repo = n.repo } }
                         none => {}
                     }
                     gone = true

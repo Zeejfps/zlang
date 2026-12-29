@@ -99,7 +99,7 @@ namespace git {
 
         let mut child = try launch{ &proc, &fs, &said, dir, call = own, stdout = proc::Stdio::file{ file = output }, stderr = proc::Stdio::file{ file = err } }
         let code = follow{ &proc, &fs, &child, words, &raw, every, tell } iferr err{ error } {
-            stop_action{ &proc, said, child }
+            stop_action{ &proc, said, child, alone = call.program.len > 0 }
             // What it has said so far tells how far it got.
             clean_words{ raw = list::items{ list = raw }, into = &said.err } iferr {}
             return error
@@ -117,9 +117,23 @@ namespace git {
     // Ends an action's git at once, with all it started. On Windows what a shell of git's has started
     // (a hook's programs, ssh) is no part of the group that ends together: such a shell takes its
     // children out of it. They are found by who started them, while that runs, so another program is
-    // left to end them all, and settle waits until it has.
-    fn stop_action { mut proc: Proc, said: Said, child: proc::Child } {
+    // left to end them all, and settle waits until it has. `alone`: what it has started goes on.
+    fn stop_action { mut proc: Proc, said: Said, child: proc::Child, alone: bool } {
         let mut own = child
+        if alone {
+            // Without its group it is ended by itself.
+            own.group = 0
+            proc::kill{ &proc, child = own } iferr {}
+            own.group = child.group
+            if let strays = said.strays {
+                if strays.child == null {
+                    strays.child = own
+                    return
+                }
+            }
+            proc::release{ &proc, child = &own }
+            return
+        }
         if is_windows{ &proc } {
             if let strays = said.strays {
                 if strays.child == null and end_tree{ &proc, heap = said.heap, child } is ok {
@@ -362,6 +376,17 @@ namespace git {
         if find_text{ text = words, part = "Host key verification failed" } != null { return SignIn::host }
         for part in ["Permission denied (", "Too many authentication failures", "No supported authentication methods"] { if find_text{ text = words, part } != null { return SignIn::key } }
         return null
+    }
+
+    // The host in the URL that `words` say it was, with its port, in them; null where that isn't https.
+    // `Authentication failed for 'https://HOST/PATH/'`, `could not read Username for 'https://NAME@HOST'`.
+    fn find_refused_host { words: []u8 } -> ?Span {
+        let sign: []u8 = "'https://"
+        let mut from = (find_text{ text = words, part = sign } ifnull { return null }) + sign.len
+        let mut end = from
+        while end < words.len and words[end] != '/' and words[end] != '\'' and words[end] > ' ' { end = end + 1 }
+        if let at = find_last_byte{ text = words[from..end], byte = '@' } { from = from + at + 1 }
+        return if end > from { Span{ at = from, len = end - from } } else { null }
     }
 
     // ---- ssh

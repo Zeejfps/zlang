@@ -25,9 +25,10 @@ namespace zultree3 {
 
     const SMALL: FrameSize = FrameSize{ width = 440.0, height = 200.0 }
 
-    // `failed`: `words` are git's, whole, empty where there are no more than `text` says. `bad`: what is
+    // `failed`: `words` are git's, whole, empty where there are no more than `text` says; `signs_in`: an account
+    // helps, and there is a button that leads there. `bad`: what is
     // wrong with what a field says. `going`: busy, and `part` of it is done.
-    union Status { nothing, hint{ text: []u8 }, ask{ text: []u8 }, bad{ text: []u8 }, busy{ text: []u8 }, going{ text: []u8, part: f32 }, failed{ text: []u8, words: []u8 } }
+    union Status { nothing, hint{ text: []u8 }, ask{ text: []u8 }, bad{ text: []u8 }, busy{ text: []u8 }, going{ text: []u8, part: f32 }, failed{ text: []u8, words: []u8, signs_in: bool } }
 
     // `go` empty: there is only Close. `also` is a second button, left of the others. `away`: Cancel by
     // another name. `room`: the longest the main button may say, which it is as wide as. `entered`: Enter was pressed in a field. `fresh`: the dialog has just opened, and has no
@@ -35,8 +36,8 @@ namespace zultree3 {
     struct Foot { go: []u8 = "", can_go: bool = true, danger: bool = false, status: Status = Status::nothing, also: []u8 = "", plain: bool = false, away: []u8 = "", room: []u8 = "", entered: bool = false, fresh: bool = false }
 
     // `close`: Cancel, Close, the cross or Escape; `stop`: the same while it is busy. `details`: git's
-    // whole words are asked for.
-    enum Pressed: u8 { none, go, also, close, stop, details }
+    // whole words are asked for. `sign_in`: the way to an account.
+    enum Pressed: u8 { none, go, also, close, stop, details, sign_in }
 
     struct Frame { busy: bool, scope: ui::Scope, body: ui::Scope, closed: bool }
 
@@ -64,7 +65,7 @@ namespace zultree3 {
         let lang = ui.lang
         ui::end{ &ui, scope = frame.body }
         let mut pressed = Pressed::none
-        if not foot.plain { if show_status{ &ui, status = foot.status } { pressed = Pressed::details } }
+        if not foot.plain { pressed = show_status{ &ui, status = foot.status } }
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
         if foot.also.len > 0 { if ui::add_button{ &ui, label = foot.also, opts = ui::Opts{ id = "also", enabled = not frame.busy, box = get_button_box{ &ui, label = foot.also }, .. } } { pressed = Pressed::also } }
         ui::add_spacer{ &ui }
@@ -109,11 +110,12 @@ namespace zultree3 {
         return enabled and (it.clicked or (it.focused and ui::take_activation{ &ui, it }))
     }
 
-    // Two lines of a fixed height, whatever they say. Whether git's whole words were asked for.
-    fn show_status { mut ui: ui::Ui, status: Status } -> bool {
+    // Two lines of a fixed height, whatever they say. Whether git's whole words, or an account, were asked for.
+    fn show_status { mut ui: ui::Ui, status: Status } -> Pressed {
         let t = ui.theme
         let mut text: []u8 = ""
         let mut words: []u8 = ""
+        let mut accounts = false
         let mut icon: ?ui::Icon = null
         let mut fill = ui::Color{ a = 0, .. }
         let mut ink = t.text_muted
@@ -142,7 +144,8 @@ namespace zultree3 {
                 spins = true
                 part = done
             }
-            failed{ text = said, words = whole } => {
+            failed{ text = said, words = whole, signs_in } => {
+                accounts = signs_in
                 text = said
                 words = whole
                 icon = ui::lucide::circle_alert
@@ -160,8 +163,9 @@ namespace zultree3 {
         ui::add_text{ &ui, text, style = ui::TextStyle{ color = ink, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::end{ &ui, scope = room }
         if let done = part { ui::add_progress{ &ui, value = done, opts = ui::Opts{ id = "progress", box = ui::Box{ width = ui::fix{ size = 120.0 }, .. }, .. } } }
-        let mut asked = false
-        if words.len > 0 { asked = ui::add_button{ &ui, label = tr::notice_details{ lang = ui.lang }, opts = ui::Opts{ id = "details", .. } } }
+        let mut asked = Pressed::none
+        if accounts { if ui::add_button{ &ui, label = tr::notice_sign_in{ lang = ui.lang }, opts = ui::Opts{ id = "to accounts", .. } } { asked = Pressed::sign_in } }
+        if words.len > 0 { if ui::add_button{ &ui, label = tr::notice_details{ lang = ui.lang }, opts = ui::Opts{ id = "details", .. } } { asked = Pressed::details } }
         ui::end{ &ui, scope = el }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "status", value = 0.0, flags = 0, text }
         // Whole where it may be cut.

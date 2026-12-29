@@ -22,8 +22,10 @@
 //                     checkout does, while it points to that note and no other note claims it
 //   a branch          our own `git branch` made it, which fails for one that is there; it goes while it
 //                     is at the commit it was made on, and nowhere checked out
-//   a submodule       our own git said that it had begun to clone it, after it had found nothing there;
-//                     it goes, as a checkout does, while the index hasn't got it
+//   a submodule       our own git said that it had begun to clone it, after it had found nothing there, and
+//                     not that this had failed: then it has taken away itself what it had made. It goes, as
+//                     a checkout does, while the index hasn't got it. Another's `git submodule add` may have
+//                     found it there and be about to stage it: the index is locked while it goes
 //   changes aside     they were put aside while our own action ran, or are the ones it had found
 //   a file cleared    one that made room for a stash comes back from the index, where nothing is now
 //   temporary files   their making succeeded, for one call alone, and they are gone by nobody else
@@ -47,13 +49,15 @@ namespace git {
     //   worktree     the worktree at the path, of `dir`; `at` as a checkout's
     //   branch       the branch of that name, of `dir`. Not `sure`: git was ended before it said
     //                whether it had made it
-    //   module       the submodule of that path, of `dir`; the token is the branch it follows, or empty
+    //   module       the submodule of that path, of `dir`; the token is the branch it follows, or empty.
+    //                `locked`: the index of `dir` is, by the note below this one
+    //   index_lock   the lock file at the path, that we made
     //   emptied      the folder at the path was there, with nothing in it, and has made room
     //   merge        a merge or a rebase that was ended: the changes put aside for it, in `dir`. `stash`:
     //                the ones there were before it ran, null for none, which are its own if it `went_on`
     //                with an operation, and another's else
     //   cleared      the file at the path, of `dir`, was deleted, and the index has it as it was
-    union Undo { made, own{ lock: ?fs::File }, checkout{ at: ?Oid }, worktree{ at: ?Oid }, branch{ at: Oid, sure: bool }, module, emptied, merge{ stash: ?Oid, went_on: bool }, cleared }
+    union Undo { made, own{ lock: ?fs::File }, checkout{ at: ?Oid }, worktree{ at: ?Oid }, branch{ at: Oid, sure: bool }, module{ locked: bool }, index_lock, emptied, merge{ stash: ?Oid, went_on: bool }, cleared }
 
     struct Noted { undo: Undo, dir: Span, path: Span, token: Span }
 
@@ -260,6 +264,17 @@ namespace git {
                 if let file = lock { fs::close{ &fs, file } iferr {} }
                 note.undo = Undo::own{ lock = null }
             }
+            if note.undo is module{ locked == false } {
+                let ready = lock_for_module{ &proc, &fs, &said, at = said.undos.all.len - 1 } iferr err{ error } {
+                    if error is task::cancelled | task::deadline_passed { return error }
+                    false
+                }
+                if not ready {
+                    try leave{ said = &aside, name = view{ text = said.undos.text, span = note.path } }
+                    said.undos.all.len = said.undos.all.len - 1
+                }
+                continue
+            }
             let one = note.*
             undo_one{ &proc, &fs, said = &aside, undo = one.undo, dir = view{ text = said.undos.text, span = one.dir }, path = view{ text = said.undos.text, span = one.path }, token = view{ text = said.undos.text, span = one.token } } iferr err{ error } {
                 if error is task::cancelled | task::deadline_passed { return error }
@@ -274,6 +289,10 @@ namespace git {
     // Says that `name` stays.
     fn leave { mut said: Said, name: []u8 } -> ! { try push_fmt{ into = &said.left_over, text = @fmt("{}\n", name) } }
 
+    // How often a folder of our own is deleted that a program has something open in. A git's start is the wait
+    // between.
+    const DELETE_TRIES: usize = 25
+
     fn undo_one { mut proc: Proc, mut fs: Fs, mut said: Said, undo: Undo, dir: []u8, path: []u8, token: []u8 } -> ! {
         let heap = said.heap
         match undo {
@@ -282,11 +301,20 @@ namespace git {
             own => {
                 let mut left = make_text{ heap }
                 defer list::free{ list = &left }
-                if not try delete_tree{ &fs, heap, dir = path, &left } { try leave{ &said, name = path } }
+                let mut token = make_text{ heap }
+                defer list::free{ list = &token }
+                // A git that has failed may be over before what it had started there, and Windows deletes no
+                // folder that a program is in.
+                for i in 0..DELETE_TRIES {
+                    if try delete_tree{ &fs, heap, dir = path, &left } { return }
+                    if i + 1 < DELETE_TRIES { try make_token{ &proc, &fs, said, into = &token } }
+                }
+                try leave{ &said, name = path }
             }
             checkout{ at } => { if not try delete_checkout{ &proc, &fs, said, dir = path, at } { try leave{ &said, name = path } } }
             worktree{ at } => { try undo_worktree{ &proc, &fs, &said, dir, folder = path, token, at } }
             branch{ at, sure } => { try undo_branch{ &proc, &fs, &said, dir, name = path, at, sure } }
+            index_lock => { if not try remove_index_lock{ &proc, &fs, said, path } { try leave{ &said, name = path } } }
             module => { try undo_module{ &proc, &fs, &said, dir, name = path, branch = token } }
             emptied => { fs::make_dir{ &fs, path } iferr {} }
             cleared => {
@@ -372,6 +400,82 @@ namespace git {
         let mut hex: [HEX_MOST]u8
         // Only while it is still there.
         try act_well{ &proc, &fs, &said, dir, doing = "take the branch back", call = Call{ args = ["update-ref", "-d", ref, format_oid{ oid = at, into = hex[..] }], .. } }
+    }
+
+    // How often the lock of an index is tried for, or its file's deletion. A git's start is the wait between.
+    const LOCK_TRIES: usize = 100
+
+    // Locks, as git does, the index of the repository that the submodule noted at `at`, the last, is of, and
+    // puts a note of that below the submodule's: so the lock goes whatever happens, and after it. False where
+    // the index has the submodule, which is another's then, or somebody has it locked all the time.
+    //
+    // It is looked at first, and stays locked only if it is still the same: one that another has staged the
+    // submodule in is about to be written by them again, for `.gitmodules`, and would be found locked.
+    fn lock_for_module { mut proc: Proc, mut fs: Fs, mut said: Said, at: usize } -> !bool {
+        let heap = said.heap
+        let note = list::items{ list = said.undos.all }[at]
+        let mut path = make_text{ heap }
+        defer list::free{ list = &path }
+        try find_git_path{ &proc, &fs, said, dir = view{ text = said.undos.text, span = note.dir }, name = "index", into = &path }
+        let index = path.len
+        _ = try add_text{ text = &path, bytes = ".lock" }
+        // All that could fail once it is locked.
+        try list::reserve{ list = &said.undos.all, extra = 1 }
+        let own = try add_text{ text = &said.undos.text, bytes = list::items{ list = path } }
+        let mut token = make_text{ heap }
+        defer list::free{ list = &token }
+        let mut before = make_text{ heap }
+        defer list::free{ list = &before }
+        let mut now = make_text{ heap }
+        defer list::free{ list = &now }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        for i in 0..LOCK_TRIES {
+            try read_index_file{ &fs, path = list::items{ list = path }[..index], into = &before }
+            list::clear{ list = &out }
+            try list_files{ &proc, &fs, said, dir = view{ text = said.undos.text, span = note.dir }, args = ["ls-files", "-z"], paths = [view{ text = said.undos.text, span = note.path }], into = &out }
+            if out.len > 0 { return false }
+            let file = fs::open{ &fs, path = list::items{ list = path }, mode = fs::Mode::create } iferr err{ error } {
+                if not (error is fs::exists | fs::permission_denied) { return error }
+                if i + 1 < LOCK_TRIES { try make_token{ &proc, &fs, said, into = &token } }
+                continue
+            }
+            list::at{ list = said.undos.all, i = at }.* = Noted{ undo = Undo::index_lock, dir = note.dir, path = own, token = note.token }
+            try list::push{ list = &said.undos.all, item = Noted{ undo = Undo::module{ locked = true }, dir = note.dir, path = note.path, token = note.token } }
+            fs::close{ &fs, file } iferr {}
+            try read_index_file{ &fs, path = list::items{ list = path }[..index], into = &now }
+            if list::items{ list = now } == list::items{ list = before } { return true }
+            if not try remove_index_lock{ &proc, &fs, said, path = list::items{ list = path } } { return true }
+            said.undos.all.len = at + 1
+            list::at{ list = said.undos.all, i = at }.* = note
+        }
+        return false
+    }
+
+    // The index file's bytes, in `into` (emptied first); none where there is no index yet.
+    fn read_index_file { mut fs: Fs, path: []u8, mut into: Text } -> ! {
+        list::clear{ list = &into }
+        let file = fs::open{ &fs, path, mode = fs::Mode::read } iferr err{ error } {
+            _ = try forgive_missing{ error }
+            return
+        }
+        defer fs::close{ &fs, file } iferr {}
+        try read_rest{ &fs, file, &into }
+    }
+
+    // Deletes the lock file at `path`, which a virus scanner may have for a moment. False if it stays.
+    fn remove_index_lock { mut proc: Proc, mut fs: Fs, said: Said, path: []u8 } -> !bool {
+        let mut token = make_text{ heap = said.heap }
+        defer list::free{ list = &token }
+        for _ in 0..LOCK_TRIES {
+            fs::remove{ &fs, path } iferr err{ error } {
+                if error is fs::not_found { return true }
+                try make_token{ &proc, &fs, said, into = &token }
+                continue
+            }
+            return true
+        }
+        return false
     }
 
     fn undo_module { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, branch: []u8 } -> ! {

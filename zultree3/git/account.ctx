@@ -1,0 +1,212 @@
+// GitHub accounts, which Git Credential Manager (GCM) keeps: it signs in with the browser and has the
+// tokens, in the system's own store. Nothing here sees one, and no service is called.
+//
+//   read_accounts    whether GCM is there, its version, and the names it has for a host
+//   sign_in          one more, by the browser
+//   sign_out         one less, for every program that uses GCM
+//   is_github_host   whether GCM takes a host for GitHub's
+//
+// Which of them a git takes for a remote is git's setting credential.https://HOST.username, which
+// make_profile_env gives (profile.ctx). A name in the remote's own URL goes before it.
+//
+// The GCM that is run is the one git finds. The environment variable ZULTREE3_GCM, or an entry of it in
+// Said.env, names another program to run in its place, or none where there is no file at that path: git's
+// own folders come before PATH on Windows, so no other can be put in front of it there.
+
+use std::{Fs, Proc, fs, heap, list, proc, task}
+
+namespace git {
+    const GITHUB: []u8 = "github.com"
+
+    // `old`: a GCM without the commands for accounts.
+    union Manager { missing, old{ version: Span }, there{ version: Span } }
+
+    // `names` in the order GCM has them.
+    struct Accounts { text: Text, manager: Manager, names: list::List(Span, heap::Heap) }
+
+    fn make_accounts { heap: *mut heap::Heap } -> Accounts {
+        return Accounts{ text = make_text{ heap }, manager = Manager::missing, names = list::new(Span){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_accounts { mut accounts: Accounts } {
+        list::free{ list = &accounts.text }
+        list::free{ list = &accounts.names }
+    }
+
+    // Letters of either case are alike, as GitHub has it.
+    fn has_account { accounts: Accounts, name: []u8 } -> bool {
+        for span in list::items{ list = accounts.names } {
+            let own = view{ text = accounts.text, span }
+            if own.len == name.len and starts_with_any_case{ text = own, prefix = name } { return true }
+        }
+        return false
+    }
+
+    // github.com, or an Enterprise server that is called `github.` something, as GCM tells them. One by
+    // another name is GitHub's only to who has told GCM so. A port may follow.
+    fn is_github_host { host: []u8 } -> bool {
+        let own = host[..find_byte{ text = host, byte = ':' } ifnull host.len]
+        if own.len == GITHUB.len and starts_with_any_case{ text = own, prefix = GITHUB } { return true }
+        if not is_host{ host } or not starts_with_any_case{ text = own, prefix = "github." } { return false }
+        let rest = own["github.".len..]
+        let dot = find_byte{ text = rest, byte = '.' } ifnull { return false }
+        return dot > 0 and dot + 1 < rest.len
+    }
+
+    // What can stand in a URL for a host, with a port or without.
+    fn is_host { host: []u8 } -> bool {
+        if host.len == 0 or host[0] == '-' { return false }
+        for c in host { if not (c is 'a'..='z' or c is 'A'..='Z' or c is '0'..='9' or c == '.' or c == '-' or c == ':') { return false } }
+        return true
+    }
+
+    fn check_account { host: []u8, name: []u8 } -> ! {
+        if not is_host{ host } or name.len == 0 or name[0] == '-' { return bad_name }
+        try check_setting{ value = name }
+    }
+
+    // GCM's names for `host`, and what it is; free them with free_accounts.
+    fn read_accounts { mut proc: Proc, mut fs: Fs, mut said: Said, host: []u8 } -> !Accounts {
+        if not is_host{ host } { return bad_name }
+        let mut accounts = make_accounts{ heap = said.heap }
+        fill_accounts{ &proc, &fs, &said, host, &accounts } iferr err{ error } {
+            free_accounts{ &accounts }
+            return error
+        }
+        return accounts
+    }
+
+    fn fill_accounts { mut proc: Proc, mut fs: Fs, mut said: Said, host: []u8, mut accounts: Accounts } -> ! {
+        let mut place = make_text{ heap = said.heap }
+        defer list::free{ list = &place }
+        let program = try find_manager{ &proc, &fs, &said, into = &place } ifnull { return }
+        let at = accounts.text.len
+        let end = try run_git{ &proc, &fs, &said, dir = "", call = Call{ program, args = ["--version"], .. }, out = &accounts.text, most = NO_MOST }
+        if end.code != 0 { return git_failed{ step = "ask Git Credential Manager its version" } }
+        // `2.5.0+d34930736e`
+        let line = get_first_line{ text = list::items{ list = accounts.text }[at..] }
+        let version = Span{ at, len = find_byte{ text = line, byte = '+' } ifnull line.len }
+        accounts.manager = Manager::there{ version }
+        if not try list_names{ &proc, &fs, &said, program, host, &accounts } { accounts.manager = Manager::old{ version } }
+    }
+
+    // False for a GCM that has no such command.
+    fn list_names { mut proc: Proc, mut fs: Fs, mut said: Said, program: []u8, host: []u8, mut accounts: Accounts } -> !bool {
+        let mut url = make_text{ heap = said.heap }
+        defer list::free{ list = &url }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["github", "list"] }
+        try add_host{ &args, host, &url }
+        let from = accounts.text.len
+        let end = try run_git{ &proc, &fs, &said, dir = "", call = Call{ program, args = list::items{ list = args }, .. }, out = &accounts.text, most = NO_MOST }
+        if end.code != 0 {
+            if says{ said, parts = ["Unrecognized command", "not matched"] } { return false }
+            return git_failed{ step = "list the accounts" }
+        }
+        let text: []u8 = list::items{ list = accounts.text }
+        let mut at = from
+        while at < text.len {
+            let line = next_line{ text, &at }
+            let name = trim_end{ text = cut{ text, span = line } }
+            if name.len > 0 { try list::push{ list = &accounts.names, item = Span{ at = line.at, len = name.len } } }
+        }
+        return true
+    }
+
+    // `--url https://HOST`, kept in `url`; nothing for GitHub's own, which GCM takes without.
+    fn add_host { mut args: Args, host: []u8, mut url: Text } -> ! {
+        if host.len == GITHUB.len and starts_with_any_case{ text = host, prefix = GITHUB } { return }
+        try push_fmt{ into = &url, text = @fmt("https://{}", host) }
+        try add_args{ &args, more = ["--url", list::items{ list = url }] }
+    }
+
+    // The path of GCM's program, in `into`; null where there is none. A git's shell looks for it, whose
+    // PATH has the folders git itself looks in.
+    fn find_manager { mut proc: Proc, mut fs: Fs, mut said: Said, mut into: Text } -> !?[]u8 {
+        let key: []u8 = "ZULTREE3_GCM="
+        let mut given = proc::env{ &proc, name = key[..key.len - 1] }
+        for e in said.env { if starts_with{ text = e, prefix = key } { given = e[key.len..] } }
+        list::clear{ list = &into }
+        if let path = given {
+            if path.len == 0 or not (try look_at{ &fs, path } == fs::Kind::file) { return null }
+            _ = try add_text{ text = &into, bytes = path }
+            return list::items{ list = into }
+        }
+        let script: []u8 = "alias.z3gcm=!f() { p=$(command -v git-credential-manager) || exit 1; cygpath -w \"$p\" 2>/dev/null || printf '%s\\n' \"$p\"; }; f"
+        let end = try run_git{ &proc, &fs, &said, dir = ".", call = Call{ args = ["-c", script, "z3gcm"], literal = false, .. }, out = &into, most = NO_MOST }
+        into.len = trim_end{ text = list::items{ list = into } }.len
+        if end.code != 0 or into.len == 0 { return null }
+        return list::items{ list = into }
+    }
+
+    // `done`: GCM has the account now; `name` is of the Said's words, and empty where it had it before.
+    // `refused`: the user, or GitHub, said no in the browser. `timed_out`: nothing came in time.
+    union SignedIn { done{ name: Span }, refused, timed_out, no_manager }
+
+    // Signs in to `host` with the browser, which GCM opens; it takes as long as the user does, `most`
+    // nanoseconds at most. `name`: the account to sign in to again, which the browser is told; empty for
+    // any. In a task asked to stop GCM is ended, and settle waits until it is over. The browser isn't: it
+    // is the user's, though GCM may have started it.
+    fn sign_in { mut proc: Proc, mut fs: Fs, mut said: Said, host: []u8, name: []u8, most: u64 } -> !SignedIn {
+        try check_account{ host, name = if name.len > 0 { name } else { "x" } }
+        begin_notes{ &said }
+        let heap = said.heap
+        let mut place = make_text{ heap }
+        defer list::free{ list = &place }
+        let program = try find_manager{ &proc, &fs, &said, into = &place } ifnull { return SignedIn::no_manager }
+        let mut before = make_accounts{ heap }
+        defer free_accounts{ accounts = &before }
+        _ = try list_names{ &proc, &fs, &said, program, host, accounts = &before }
+        let mut url = make_text{ heap }
+        defer list::free{ list = &url }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["github", "login", "--browser"] }
+        try add_host{ &args, host, &url }
+        // Without --force GCM does nothing for one that it has.
+        if name.len > 0 { try add_args{ &args, more = ["--username", name, "--force"] } }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        let call = Call{ program, args = list::items{ list = args }, .. }
+        let code = task::run_within{ cancel = &fs, nanoseconds = most, run = act{ &proc, &fs, &said, dir = "", call, &out, _ } } iferr err{ error } {
+            if error is task::deadline_passed { return SignedIn::timed_out }
+            return error
+        }
+        if code != 0 {
+            // The browser comes back with an error in the place of a code.
+            if says{ said, parts = ["access_denied", "Missing 'code'"] } { return SignedIn::refused }
+            return git_failed{ step = "sign in" }
+        }
+        let mut after = make_accounts{ heap }
+        defer free_accounts{ accounts = &after }
+        _ = try list_names{ &proc, &fs, &said, program, host, accounts = &after }
+        for span in list::items{ list = after.names } {
+            let own = view{ text = after.text, span }
+            if has_account{ accounts = before, name = own } { continue }
+            try say{ &said, words = own }
+            return SignedIn::done{ name = Span{ at = 0, len = own.len } }
+        }
+        return SignedIn::done{ name = Span{ at = 0, len = 0 } }
+    }
+
+    // Has GCM forget the account, and its token with it. False if it had none of that name, or isn't there.
+    fn sign_out { mut proc: Proc, mut fs: Fs, mut said: Said, host: []u8, name: []u8 } -> !bool {
+        try check_account{ host, name }
+        begin_notes{ &said }
+        let mut place = make_text{ heap = said.heap }
+        defer list::free{ list = &place }
+        let program = try find_manager{ &proc, &fs, &said, into = &place } ifnull { return false }
+        let mut url = make_text{ heap = said.heap }
+        defer list::free{ list = &url }
+        let mut args = make_args{ heap = said.heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["github", "logout", name] }
+        try add_host{ &args, host, &url }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try act{ &proc, &fs, &said, dir = "", call = Call{ program, args = list::items{ list = args }, .. }, &out } == 0 { return true }
+        if says{ said, parts = ["no such account"] } { return false }
+        return git_failed{ step = "sign out" }
+    }
+}

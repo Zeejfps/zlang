@@ -82,7 +82,7 @@ namespace zultree3 {
         return not windows or name[name.len - 1] != '.'
     }
 
-    fn get_phase_words { lang: l10n::Lang, phase: git::Phase, other: []u8 } -> []u8 from other {
+    fn get_phase_words { lang: l10n::Lang, phase: git::Phase, other: []u8 } -> []u8 {
         return match phase {
             enumerating | counting | compressing => tr::phase_prepare{ lang },
             receiving => tr::phase_receive{ lang }, resolving => tr::phase_resolve{ lang }, checking_out | filtering => tr::phase_files{ lang },
@@ -99,7 +99,7 @@ namespace zultree3 {
     }
 
     // What git does now, and how much of it is done.
-    fn write_progress { mut ui: ui::Ui, progress: git::Progress, other: []u8 } -> Status from ui {
+    fn write_progress { mut ui: ui::Ui, progress: git::Progress, other: []u8 } -> Status {
         let p = progress
         let words = get_phase_words{ lang = ui.lang, phase = p.phase, other }
         if p.total == 0 { ui::write_fmt{ &ui, text = @fmt("{}", words) } } else if p.bytes == 0 { ui::write_fmt{ &ui, text = @fmt("{}: {}%", words, p.percent) } } else { ui::write_fmt{ &ui, text = @fmt("{}: {}%, {:.1} MB", words, p.percent, @as(f32, p.bytes) / 1048576.0) } }

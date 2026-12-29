@@ -49,6 +49,9 @@ kotor/tools/ctxc test zultree3/git lanes       # the tests whose names contain a
 - Tests that need a repository make a small one in a temporary folder, with its own name, email and
   dates, and never read or write the user's git settings. They never use a real repository for
   anything that writes, and never the network: a remote is a bare repository in a folder.
+- A test never runs the user's Git Credential Manager, not even to list: its accounts are theirs. The
+  repositories of `scene` and `demo` have none (`ZULTREE3_GCM=none`); `fake::start` and `fake::set_up`
+  (`git/account_test.ctx`) give them the tests' own, `fakegcm/`.
 - A test skips, and says why, when `git` is not there.
 - What draws is tested by script and golden as `ui/tests` does, and by looking at a picture at scale
   1 and 1.5, dark and light.

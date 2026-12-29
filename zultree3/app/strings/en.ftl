@@ -120,6 +120,7 @@ doing-other = Working
 ## Notices.
 notice-dismiss = Dismiss
 notice-details = Show details
+notice-sign-in = Sign in…
 notice-remove-lock = Remove lock
 notice-remove-lock-sure = Remove it anyway
 notice-make-branch = Create branch
@@ -205,6 +206,8 @@ fault-no-password = The remote wants you to sign in, and no password is stored. 
 fault-refused = The remote refused the name or the password, or you may not do this there.
 fault-key = The remote takes none of your SSH keys.
 fault-host = SSH doesn't know this server yet. Fetch once in a terminal to accept its key.
+fault-account = GitHub wants you to sign in for this.
+fault-account-refused = GitHub refused the account, or it may not do this there.
 fault-clone-no-password = The remote wants you to sign in, and no password is stored. Clone it once in a terminal to sign in.
 fault-clone-host = SSH doesn't know this server yet. Connect to it once in a terminal to accept its key.
 pull-stopped = Pulled, with conflicts
@@ -321,6 +324,7 @@ button-rename = Rename
 button-add = Add
 button-save = Save
 button-clone = Clone
+button-sign-out = Sign out
 button-browse = Browse…
 button-publish = Publish
 button-force = Force push
@@ -489,6 +493,34 @@ profile-author = Author name
 profile-email = Author email
 profile-key = SSH key (optional)
 profile-key-note = Used for fetch and push from repos matched by this profile.
+profile-account = GitHub account (optional)
+# @arg host: []u8
+profile-account-on = Account on { $host } (optional)
+profile-account-note = Used for fetch and push over https. A name in the remote’s own address goes first. Git Credential Manager keeps the password.
+account-none = None
+# An account of the profile's that isn't signed in any more.
+# @arg name: []u8
+account-out = { $name } (not signed in)
+account-sign-in = Sign in with GitHub…
+account-get = Get it…
+account-no-manager = Git Credential Manager, which signs in and keeps the passwords, isn’t installed. Git for Windows brings it.
+account-old-manager = This Git Credential Manager is too old to list accounts. A newer Git for Windows brings a newer one.
+account-waiting = Waiting for your browser. Sign in to GitHub there.
+account-leaving = Signing out…
+# @arg name: []u8
+account-signed-in = Signed in as { $name }. This profile uses it now.
+# Where there is no profile yet.
+# @arg name: []u8
+account-signed-in-only = Signed in as { $name }.
+account-again = Signed in. It is an account that was in the list already.
+account-signed-out = Signed out.
+account-stopped = The sign-in was cancelled.
+account-refused = The sign-in was refused in the browser.
+account-late = Nothing came from the browser in ten minutes, so the sign-in was given up.
+account-sign-out = Sign out
+# @arg name: []u8
+account-sign-out-body = Sign out of “{ $name }”?
+account-sign-out-note = Other programs that use Git Credential Manager, such as Git in a terminal, lose it too.
 profile-host = Match: host
 profile-host-note = Repos whose remote is on this host use this profile.
 profile-owner = Match: owner (optional)

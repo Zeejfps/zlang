@@ -208,10 +208,10 @@ namespace git_worktree_action_tests {
         let mut h = heap::new{ &mem }
         let mut s = try start{ &t, &proc, &fs, heap = &h, name = "settings" } ifnull { return }
         defer scene::end{ &fs, &s }
-        try git::write_profile{ &proc, &fs, said = &s.said, dir = s.dir, profile = git::Profile{ name = "-Bob", email = "bob@example.com", ssh_command = "ssh -i 'a b'" } }
-        let keys: [_][]u8 = ["config", "--local", "--get-regexp", "^(user|core\\.ssh)"]
-        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = keys[..] } == "core.sshcommand ssh -i 'a b'\nuser.name -Bob\nuser.email bob@example.com")
-        // Another without an SSH command: the last one's goes.
+        try git::write_profile{ &proc, &fs, said = &s.said, dir = s.dir, profile = git::Profile{ name = "-Bob", email = "bob@example.com", ssh_command = "ssh -i 'a b'", account = git::Account{ name = "bob", .. } } }
+        let keys: [_][]u8 = ["config", "--local", "--get-regexp", "^(user|core\\.ssh|credential)"]
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = keys[..] } == "core.sshcommand ssh -i 'a b'\nuser.name -Bob\nuser.email bob@example.com\ncredential.https://github.com.username bob")
+        // Another without an SSH command and an account: the last one's go.
         try git::write_profile{ &proc, &fs, said = &s.said, dir = s.dir, profile = git::Profile{ name = "Cy", email = "cy@example.com", .. } }
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = keys[..] } == "user.name Cy\nuser.email cy@example.com")
         for _ in 0..2 { try git::clear_profile{ &proc, &fs, said = &s.said, dir = s.dir } }

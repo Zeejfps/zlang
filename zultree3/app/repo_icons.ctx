@@ -36,7 +36,7 @@ namespace zultree3 {
     error no_icon
 
     // The largest of an ICO file's pictures, as it is in there: a PNG, or a bitmap without its file's head.
-    fn find_icon_part { bytes: []u8 } -> ?[]u8 from bytes {
+    fn find_icon_part { bytes: []u8 } -> ?[]u8 {
         if bytes.len < 22 or bytes[..4] != "\x00\x00\x01\x00" { return null }
         let count = @as(usize, read_le{ bytes, at = 4, count = 2 } ifnull { return null })
         let mut best: ?[]u8 = null

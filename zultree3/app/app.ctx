@@ -50,11 +50,13 @@ namespace zultree3 {
         repos: ReposPanel,
         notices: Notices,
         dialog: Dialog,
+        under: Dialog, over: bool = false,                         // the dialog that comes back when `dialog` is closed (accounts.ctx)
         details: Details,
         losing: Losing = Losing{ .. },
         drop_after: DropAfter = DropAfter{ .. },
         moving: Moving = Moving{ .. },
         asking_profile: u64 = 0, asking_fresh: bool = false,       // the profile to be deleted, asked about
+        leaving: git::Text,                                        // the account to be signed out of, asked about; empty for none
         icons: Icons, icon: IconDraft = IconDraft{ .. },
         sweep: Sweep,
         views: Views,
@@ -73,7 +75,7 @@ namespace zultree3 {
 
     fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, windows: bool, lang: l10n::Lang } -> App {
         let mut app = App{
-            heap, store, work, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
+            heap, store, work, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
             keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, dropped = git::make_text{ heap }, windows, lang, ..
         }
         read_shortcuts{ store = app.store, into = app.keys[..] }

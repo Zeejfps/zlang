@@ -25,7 +25,8 @@ namespace work {
     // `no_git`: there is no git on PATH. `locked`: another git has the lock file whose path is in the
     // `lock` beside this (Action::remove_lock). `bad_name`: a name or a path git would take for
     // something else. `ambiguous_name`: one that a tag and a branch both have. `stopped`: it was cancelled.
-    union Fault { git_failed, no_git, locked, needs_sign_in{ why: git::SignIn }, bad_name, ambiguous_name, stopped, other }
+    // `host`: the https server that wants the user to sign in, in the words; empty for one over ssh.
+    union Fault { git_failed, no_git, locked, needs_sign_in{ why: git::SignIn, host: git::Span }, bad_name, ambiguous_name, stopped, other }
 
     fn free_failure { mut failure: Failure } {
         list::free{ list = &failure.words }
@@ -57,7 +58,7 @@ namespace work {
                 return out
             }
             git::needs_sign_in{ why } => {
-                out.fault = Fault::needs_sign_in{ why }
+                out.fault = Fault::needs_sign_in{ why, host = git::find_refused_host{ words = list::items{ list = out.words } } ifnull { git::Span{ at = 0, len = 0 } } }
                 return out
             }
             git::bad_name | git::bad_path => { out.fault = Fault::bad_name }
@@ -254,6 +255,10 @@ namespace work {
         }
         return false
     }
+
+    fn drop_accounts { mut own: git::Accounts } { git::free_accounts{ accounts = &own } }
+
+    fn is_same_accounts { a: *git::Accounts, b: *git::Accounts } -> bool { return is_same_text{ a = a.text, b = b.text } and a.manager == b.manager }
 
     // ---- inside
 

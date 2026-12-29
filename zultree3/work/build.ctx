@@ -11,6 +11,9 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     build::add_sources{ &b, exe, dir = "../git" }
     build::add_sources{ &b, exe, dir = "../store" }
     build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
+    // In the place of the credential manager, whose accounts are the user's.
+    let fake = build::exe{ &b, name = "fakegcm", root = "../fakegcm" }
+    build::tests_need{ &b, exe, program = fake }
     // trash/ calls the Windows shell, through COM.
     build::deny_unchecked{ &b, exe, except = ["trash"] }
     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }

@@ -28,7 +28,7 @@ namespace zultree3 {
         f.step = 0
     }
 
-    fn get_parent_folder { path: []u8 } -> []u8 from path {
+    fn get_parent_folder { path: []u8 } -> []u8 {
         let folder = trim_folder{ path }
         let cut = find_last_separator{ path = folder } ifnull { return folder }
         return trim_folder{ path = folder[..cut + 1] }
@@ -137,7 +137,7 @@ namespace zultree3 {
     }
 
     // How far an action of the repo's is that talks to a remote, for the dialog that did it.
-    fn get_progress_status { mut ui: ui::Ui, app: App, repo: u64, words: []u8 } -> Status from ui and words {
+    fn get_progress_status { mut ui: ui::Ui, app: App, repo: u64, words: []u8 } -> Status {
         if app.dialog.stopping { return Status::busy{ text = tr::dialog_stopping{ lang = ui.lang } } }
         let state = work::get_state{ work = app.work, repo } ifnull { return Status::busy{ text = words } }
         let running = state.running ifnull { return Status::busy{ text = words } }

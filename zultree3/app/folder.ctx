@@ -19,7 +19,7 @@ namespace zultree3 {
     }
 
     // The user's `.ssh`, into `into`; empty where it can't be told.
-    fn find_key_folder { mut proc: Proc, into: []mut u8 } -> []u8 from into {
+    fn find_key_folder { mut proc: Proc, into: []mut u8 } -> []u8 {
         let home = proc::env{ &proc, name = if proc::os{ &proc } == std::Os::windows { "USERPROFILE" } else { "HOME" } } ifnull { return "" }
         let tail: []u8 = "/.ssh"
         if home.len + tail.len > into.len { return "" }

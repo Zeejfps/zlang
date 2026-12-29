@@ -6,27 +6,29 @@ use std::list
 
 namespace zultree3 {
     // In the form: `name` the profile's, `more` the author's, `last` the email, `was` the SSH key, `remote`
-    // the host and `branch` the owner.
+    // the host, `branch` the owner and `account` the account's name.
     fn open_profiles { mut app: App, profile: u64 } {
         let mut first = profile
         if store::find_profile_at{ store = app.store, profile } == null { first = if store::count_profiles{ store = app.store } > 0 { store::get_profile{ store = app.store, at = 0 }.id } else { 0 } }
         if open_form{ &app, kind = DialogKind::profiles{ profile = first }, title = tr::profiles_title{ lang = app.lang } } { load_profile{ &app, profile = first } }
     }
 
-    fn find_profile { app: App, profile: u64 } -> ?store::Profile from app {
+    fn find_profile { app: App, profile: u64 } -> ?store::Profile {
         let at = store::find_profile_at{ store = app.store, profile } ifnull { return null }
         return store::get_profile{ store = app.store, at }
     }
 
     fn load_profile { mut app: App, profile: u64 } {
         let f = &app.dialog.form
-        for text in [&f.name, &f.more, &f.last, &f.was, &f.remote, &f.branch] { list::clear{ list = &text.* } }
+        for text in [&f.name, &f.more, &f.last, &f.was, &f.remote, &f.branch, &f.account] { list::clear{ list = &text.* } }
+        set_account_note{ &app, step = NOTE_PLAIN, text = "", words = "" }
         app.dialog.kind = DialogKind::profiles{ profile }
         let p = find_profile{ app, profile } ifnull { return }
         set_text{ into = &f.name, text = p.name }
         set_text{ into = &f.more, text = p.author }
         set_text{ into = &f.last, text = p.email }
         set_text{ into = &f.was, text = p.ssh_key }
+        set_text{ into = &f.account, text = p.account.name }
         if p.matches.len > 0 {
             set_text{ into = &f.remote, text = p.matches[0].host }
             set_text{ into = &f.branch, text = p.matches[0].owner }
@@ -41,6 +43,7 @@ namespace zultree3 {
         if see_name{ text = f.name }.len == 0 { return false }
         let host: []u8 = if p.matches.len > 0 { p.matches[0].host } else { "" }
         let owner: []u8 = if p.matches.len > 0 { p.matches[0].owner } else { "" }
+        if see_account{ app, profile } != p.account { return true }
         return see_name{ text = f.name } != p.name or see_name{ text = f.more } != p.author or see_name{ text = f.last } != p.email or see_name{ text = f.was } != p.ssh_key or see_name{ text = f.remote } != host or see_name{ text = f.branch } != owner
     }
 
@@ -68,7 +71,7 @@ namespace zultree3 {
             matches[n] = m
             n = n + 1
         }
-        try store::change_profile{ store = &app.store, profile = store::Profile{ id = profile, name = see_name{ text = f.name }, author = see_name{ text = f.more }, email = see_name{ text = f.last }, ssh_key = see_name{ text = f.was }, matches = matches[..n] } }
+        try store::change_profile{ store = &app.store, profile = store::Profile{ id = profile, name = see_name{ text = f.name }, author = see_name{ text = f.more }, email = see_name{ text = f.last }, ssh_key = see_name{ text = f.was }, account = see_account{ app, profile }, matches = matches[..n] } }
         try give_profiles{ &app }
     }
 
@@ -93,9 +96,11 @@ namespace zultree3 {
     fn show_profiles { mut ui: ui::Ui, mut app: App, profile: u64 } {
         let lang = ui.lang
         let t = ui.theme
-        let frame = begin_still_frame{ &ui, name = "profiles", title = tr::profiles_title{ lang }, size = FrameSize{ width = 760.0, height = 500.0 }, busy = false }
+        let frame = begin_still_frame{ &ui, name = "profiles", title = tr::profiles_title{ lang }, size = FrameSize{ width = 760.0, height = 580.0 }, busy = is_busy{ app } }
         let both = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 16.0, .. } }
-        let enabled = profile != 0
+        // While it signs in, all but that waits.
+        let still = not is_busy{ app }
+        let enabled = profile != 0 and still
         // The one new has its name to be typed over.
         if app.dialog.fresh and enabled {
             let id = ui::make_id{ ui, name = "profile name" }
@@ -109,14 +114,14 @@ namespace zultree3 {
             let head = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = t.control_height + 6.0 }, padding = ui::Insets{ left = 10.0, right = 5.0, .. }, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
             ui::add_text{ &ui, text = tr::profiles_list{ lang }, style = ui::TextStyle{ color = t.text, font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, .. }, box = ui::Box{ .. } }
             ui::add_spacer{ &ui }
-            if add_flat_button{ &ui, name = "add profile", icon = ui::lucide::plus, tip = tr::profiles_add{ lang }, enabled = true } { adds = true }
+            if add_flat_button{ &ui, name = "add profile", icon = ui::lucide::plus, tip = tr::profiles_add{ lang }, enabled = still } { adds = true }
             ui::end{ &ui, scope = head }
             let list = ui::begin_list{ &ui, id = "profile list", count = @saturate(u32, store::count_profiles{ store = app.store }), row_height = 42.0, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.field, border_width = ui::inset{ by = 0.0 }, padding = ui::inset{ by = 0.0 }, .. }, .. } }
             if list.picked >= 0 { pick = store::get_profile{ store = app.store, at = @as(usize, list.picked) }.id }
             for i in list.first..list.last {
                 let p = store::get_profile{ store = app.store, at = @as(usize, i) }
                 let row = ui::begin_list_row{ &ui, list, index = i, selected = p.id == profile }
-                show_profile_row{ &ui, &app, p, over = ui::is_pointer_over{ ui, id = row.id } or p.id == profile, selected = row.selected }
+                show_profile_row{ &ui, &app, p, over = still and (ui::is_pointer_over{ ui, id = row.id } or p.id == profile), selected = row.selected }
                 ui::end{ &ui, scope = row.scope }
                 if row.clicked { pick = p.id }
             }
@@ -143,6 +148,7 @@ namespace zultree3 {
                 add_form_note{ &ui, text = tr::profile_key_note{ lang } }
                 ui::end{ &ui, scope = part }
             }
+            show_account_field{ &ui, &app, profile }
             if add_noted_field{ &ui, name = "profile host", label = tr::profile_host{ lang }, text = &f.remote, hint = "github.com", note = tr::profile_host_note{ lang }, enabled } { entered = true }
             if add_noted_field{ &ui, name = "profile owner", label = tr::profile_owner{ lang }, text = &f.branch, hint = "your-org", note = tr::profile_owner_note{ lang }, enabled } { entered = true }
             ui::end{ &ui, scope = col }
@@ -150,12 +156,13 @@ namespace zultree3 {
         ui::end{ &ui, scope = both }
         let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_save{ lang }, can_go = has_new_profile{ app, profile }, plain = true, away = tr::button_close{ lang }, entered, .. } }
         if pressed == Pressed::go { keep_profile{ &app, profile } }
-        if adds { add_new_profile{ &app, shown = profile } } else if pick != 0 and pick != profile and app.asking_profile == 0 {
+        if adds and still { add_new_profile{ &app, shown = profile } } else if pick != 0 and pick != profile and still and app.asking_profile == 0 {
             keep_profile{ &app, profile }
             load_profile{ &app, profile = pick }
         }
         answer_frame{ &app, pressed }
         if app.asking_profile != 0 { show_profile_question{ &ui, &app, shown = profile } }
+        if app.leaving.len > 0 { show_sign_out_question{ &ui, &app, profile } }
     }
 
     // What the file picker answered.
@@ -165,7 +172,7 @@ namespace zultree3 {
     }
 
     // The folder that has the file `path`; empty where it is only a name, or begins with `~`.
-    fn get_parent_of { path: []u8 } -> []u8 from path {
+    fn get_parent_of { path: []u8 } -> []u8 {
         if path.len == 0 or path[0] == '~' { return "" }
         let cut = find_last_separator{ path } ifnull { return "" }
         return path[..cut]

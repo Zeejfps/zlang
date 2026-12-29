@@ -9,7 +9,7 @@ namespace zultree3 {
 
     union Loose { no, at_risk, on_tip{ name: []u8 } }
 
-    fn find_loose { mut app: App, repo: u64, refs: *git::Refs } -> Loose from refs {
+    fn find_loose { mut app: App, repo: u64, refs: *git::Refs } -> Loose {
         let seat = make_seat{ tab = TAB_BRANCHES, which = SEAT_HELD }
         let detached{ commit } = refs.head else {
             work::leave{ work = &app.work, seat }
@@ -32,7 +32,7 @@ namespace zultree3 {
 
     // A branch that HEAD can go on without a commit of that branch lost: one that is at the commit, or a
     // remote's that is, whose own isn't here or is only behind it.
-    fn find_tip_branch { refs: *git::Refs, commit: git::Oid } -> ?[]u8 from refs {
+    fn find_tip_branch { refs: *git::Refs, commit: git::Oid } -> ?[]u8 {
         for b in list::items{ list = refs.branches } { if b.tip == commit and b.worktree == null { return git::view{ text = refs.text, span = b.name } } }
         for r in list::items{ list = refs.remote_branches } {
             if r.tip != commit { continue }

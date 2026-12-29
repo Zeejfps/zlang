@@ -30,7 +30,7 @@ namespace zultree3 {
         return ui::to_pixels{ ui, length = 30.0 } + @max(title, ui::measure_text{ &ui, font = t.font, size = small, text = words })
     }
 
-    fn write_operation_detail { mut ui: ui::Ui, operation: *git::Operation, busy: bool } -> []u8 from ui {
+    fn write_operation_detail { mut ui: ui::Ui, operation: *git::Operation, busy: bool } -> []u8 {
         let lang = ui.lang
         if busy { ui::write_fmt{ &ui, text = @fmt("{}", tr::operation_busy{ lang }) } } else if operation.conflicts > 0 { ui::write_fmt{ &ui, text = tr::operation_in_conflict{ lang, count = @as(i64, operation.conflicts), _ } } } else { ui::write_fmt{ &ui, text = @fmt("{}", tr::operation_resolved{ lang }) } }
         return ui::take_text{ &ui }

@@ -68,7 +68,7 @@ namespace work {
             for m at k in p.matches { matches[k] = store::Match{ host = try keep_text{ keep, text = m.host }, owner = try keep_text{ keep, text = m.owner } } }
             out[i] = store::Profile{
                 id = p.id, name = try keep_text{ keep, text = p.name }, author = try keep_text{ keep, text = p.author }, email = try keep_text{ keep, text = p.email },
-                ssh_key = try keep_text{ keep, text = p.ssh_key }, matches,
+                ssh_key = try keep_text{ keep, text = p.ssh_key }, account = store::Account{ host = try keep_text{ keep, text = p.account.host }, name = try keep_text{ keep, text = p.account.name } }, matches,
             }
         }
         return out

@@ -72,7 +72,7 @@ namespace zultree3 {
     }
 
     // Which submodule of the repo is being updated, empty for all of them; null for none.
-    fn find_updating { app: App, repo: u64 } -> ?[]u8 from app {
+    fn find_updating { app: App, repo: u64 } -> ?[]u8 {
         let state = work::get_state{ work = app.work, repo } ifnull { return null }
         let running = state.running ifnull { return null }
         if running.action is update_submodules{ paths } { return if paths.len == 1 { paths[0] } else { "" } }

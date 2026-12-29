@@ -121,7 +121,9 @@ namespace git {
     // it). `english`: git's words are read by the package, so they are not in the user's language.
     // `may_fail`: in run_together, those after it go on when it fails. `action`: it changes the
     // repository (ACTION_ENV, not GIT_ENV). `env`: entries for this call, over all the others.
-    struct Call { args: [][]u8, stdin: []u8 = "", literal: bool = true, english: bool = false, may_fail: bool = false, action: bool = false, env: [][]u8 = [] }
+    // `program`: the path of another program to run in git's place, with these arguments alone and in no
+    // folder of its own; what it starts isn't ended with it.
+    struct Call { program: []u8 = "", args: [][]u8, stdin: []u8 = "", literal: bool = true, english: bool = false, may_fail: bool = false, action: bool = false, env: [][]u8 = [] }
 
     // A git that runs: read its output with read_run, then end_run it, or stop_run it.
     struct Run { child: proc::Child, err: fs::File }
@@ -146,6 +148,11 @@ namespace git {
         list::clear{ list = &said.err }
         let mut argv = list::new([]u8){ realloc = heap::alloc, heap = said.heap }
         defer list::free{ list = &argv }
+        if call.program.len > 0 {
+            try list::push{ list = &argv, item = call.program }
+            for a in call.args { try list::push{ list = &argv, item = a } }
+            return try spawn_git{ &proc, &fs, heap = said.heap, extra = said.env, strays = said.strays, argv = list::items{ list = argv }, call, stdout, stderr }
+        }
         try list::push{ list = &argv, item = "git" }
         try list::push{ list = &argv, item = "-C" }
         try list::push{ list = &argv, item = dir }

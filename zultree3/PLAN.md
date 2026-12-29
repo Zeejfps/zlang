@@ -82,8 +82,9 @@ create, push and delete tags.
 **Worktrees and submodules**: list, add, remove, prune, unlock; add, update, deinit; a submodule's
 changed commit in a diff.
 
-**Identity profiles**: named profiles (name, email, SSH key), matched by the remote's host and owner
-or pinned to a repo; the status bar shows the one in use.
+**Identity profiles**: named profiles (name, email, SSH key, GitHub account), matched by the remote's
+host and owner or pinned to a repo; the status bar shows the one in use. Several GitHub accounts are
+signed in at once, through Git Credential Manager, which keeps the tokens; a profile has a name alone.
 
 **The rest**: dark and light, UI scale, a shortcuts dialog where keys are changed, settings.
 
@@ -123,6 +124,7 @@ zultree3/
   diffview/   the diff view and the file tree, over ui/code (copied from zultree/diffview)
   app/        the desktop app
   demo/       makes the demonstration repositories
+  fakegcm/    a credential manager for the tests, which never run the user's
 ```
 
 `work/` is the only one that starts tasks. `app/` never calls `git/` itself: it asks `work/` and
@@ -151,7 +153,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 9. Clone, fetch, pull, push; branch, remote, tag and stash dialogs.
 - [x] 10. Merge, rebase, cherry-pick, revert, reset and conflicts.
 - [x] 11. Worktrees, submodules, identity profiles and repo icons.
-- [ ] 11b. GitHub accounts: sign in with the browser, several at once, through Git Credential Manager,
+- [x] 11b. GitHub accounts: sign in with the browser, several at once, through Git Credential Manager,
       which keeps the tokens; a profile names its account, and fetch, pull, push and clone use it.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to

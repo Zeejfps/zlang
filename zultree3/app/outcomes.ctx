@@ -8,8 +8,8 @@ use std::list
 
 namespace zultree3 {
     // What may be done about how it ended: `help_text` is the lock's file, for one that is in the way; what
-    // was left behind, a path a line; or the folder to be opened.
-    union Help { none, remove_lock{ sure: bool }, open_terminal, make_branch{ oid: git::Oid }, show_stash{ oid: git::Oid }, keep_aside, drop_aside, clear_leftovers, open_folder }
+    // was left behind, a path a line; or the folder to be opened. `sign_in`: an account of GitHub's.
+    union Help { none, remove_lock{ sure: bool }, open_terminal, make_branch{ oid: git::Oid }, show_stash{ oid: git::Oid }, keep_aside, drop_aside, clear_leftovers, open_folder, sign_in }
 
     // `drop_aside`: the same action as `keep_aside`, of a note that names nothing.
 
@@ -167,6 +167,15 @@ namespace zultree3 {
                     not_empty => make_wrong{ line = tr::folder_not_empty{ lang }, words },
                 }
             }
+            signed_in{ how } => {
+                return match how {
+                    done => End::quiet,
+                    refused => make_wrong{ line = tr::account_refused{ lang }, words },
+                    timed_out => make_wrong{ line = tr::account_late{ lang }, words = "" },
+                    // Where one signs in it is seen that there is none.
+                    no_manager => End::quiet,
+                }
+            }
         }
     }
 
@@ -174,6 +183,11 @@ namespace zultree3 {
         let words = list::items{ list = report.words }
         if fault is stopped { return End::stopped }
         let lock = list::items{ list = report.lock }
+        let github = if fault is needs_sign_in{ why, host } { (why == git::SignIn::no_password or why == git::SignIn::refused) and git::is_github_host{ host = git::view{ text = report.words, span = host } } } else { false }
+        if github {
+            let line = if fault is needs_sign_in{ why == git::SignIn::refused } { tr::fault_account_refused{ lang } } else { tr::fault_account{ lang } }
+            return End::wrong{ line, words, help = Help::sign_in, help_text = "" }
+        }
         let help = match fault { locked => if lock.len > 0 { Help::remove_lock{ sure = false } } else { Help::none }, needs_sign_in => if report.repo != 0 { Help::open_terminal } else { Help::none }, else => Help::none }
         let mut line = get_fault_line{ lang, fault, words }
         // There is no repository yet to fetch in.
@@ -195,6 +209,8 @@ namespace zultree3 {
             stage_submodule => End::quiet,
             deinit_submodule => make_wrong{ line = tr::folder_changed{ lang }, words },
             clear_leftover => make_wrong{ line = tr::leftover_gone{ lang }, words },
+            // It was none of the manager's any more.
+            sign_out => End::quiet,
             else => make_wrong{ line = tr::failed_other{ lang }, words },
         }
     }
@@ -239,7 +255,7 @@ namespace zultree3 {
     }
 
     // Of submodules that were to come to their commits. What stopped is inside one of them.
-    fn describe_updated { lang: l10n::Lang, how: git::Merged, words: []u8 } -> End from words {
+    fn describe_updated { lang: l10n::Lang, how: git::Merged, words: []u8 } -> End {
         return match how {
             done => End::done{ text = tr::done_modules{ lang } },
             up_to_date | nothing => End::done{ text = tr::done_pull_nothing{ lang } },
@@ -321,7 +337,7 @@ namespace zultree3 {
             not_merged => tr::delete_not_merged{ lang },
             checked_out => tr::delete_checked_out{ lang },
             refused => tr::push_refused{ lang },
-            needs_sign_in{ why } => get_fault_line{ lang, fault = work::Fault::needs_sign_in{ why }, words = "" },
+            needs_sign_in{ why } => get_fault_line{ lang, fault = work::Fault::needs_sign_in{ why, host = git::Span{ at = 0, len = 0 } }, words = "" },
             failed => tr::failed_other{ lang },
         }
     }

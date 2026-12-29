@@ -656,7 +656,8 @@ namespace work_tests {
         try scene::push_from_peer{ &proc, &fs, &t, &s, remote, branch = "main", path = "p.txt", bytes = "p\n" }
         work::set_fetch_every{ &work, nanoseconds = SECOND / 5 }
         @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_ahead{ repo = 1, behind = 1, _ } })
-        @expect(&t, has_fetched{ repo = 1, work = &work })
+        // The next one may be under way already.
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_fetched{ repo = 1, _ } })
         // The remote goes, while no git has it open.
         let gone = try scene::join{ heap = &h, a = s.root, b = "elsewhere.git" }
         work::set_fetch_every{ &work, nanoseconds = 0 }
@@ -720,6 +721,118 @@ namespace work_tests {
                 @expect(&t, (work::get_profile{ work, repo = 1 } ifnull { return }).author == want)
             }
         }
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn has_accounts { host: []u8, heap: *mut heap::Heap, want: []u8, work: *mut work::Work } -> bool {
+        let ready{ data, again } = work::show_accounts{ work = &work.*, host } else { return false }
+        return not again and (git_account_tests::show{ heap, accounts = data.* } iferr { return false }) == want
+    }
+
+    // Accounts are listed, signed in to and out of; a sign-in that is stopped ends.
+    #test
+    fn signs_in_and_out { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-accounts" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let f = try fake::start{ &t, &fs, &s, accounts = "github.com ann\n" } ifnull { return }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        let own: *mut work::Work = &work
+        @expect(&t, work::show_accounts{ &work, host = "github.com" } is never)
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = shows_accounts{ own, host = "github.com", heap = &h, want = "2.5.0 ann", _ } })
+        // They are read no more than that, in however many frames.
+        try fake::put{ &fs, f, name = "log", bytes = "" }
+        _ = work::show_accounts{ &work, host = "github.com" }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        @expect(&t, try fake::take_log{ &fs, f } == "")
+        try fake::put{ &fs, f, name = "login", bytes = "now bo" }
+        _ = try act{ &work, repo = 0, action = work::Action::sign_in{ host = "github.com", name = "" } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        let mut report = work::take_report{ &work } ifnull { return }
+        @require(&t, report.outcome is signed_in)
+        @expect(&t, git::get_first_line{ text = list::items{ list = report.words } } == "bo")
+        work::free_report{ &report }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = shows_accounts{ own, host = "github.com", heap = &h, want = "2.5.0 ann bo", _ } })
+        _ = try act{ &work, repo = 0, action = work::Action::sign_out{ host = "github.com", name = "ann" } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = shows_accounts{ own, host = "github.com", heap = &h, want = "2.5.0 bo", _ } })
+        report = work::take_report{ &work } ifnull { return }
+        @expect(&t, report.outcome is done)
+        work::free_report{ &report }
+
+        try fake::put{ &fs, f, name = "login", bytes = "wait cy" }
+        let ticket = try act{ &work, repo = 0, action = work::Action::sign_in{ host = "github.com", name = "" } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_begun{ _ } })
+        @require(&t, try fake::wait_for_run{ &fs, &threads, f, name = "running" })
+        work::cancel{ &work, ticket }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        report = work::take_report{ &work } ifnull { return }
+        @expect(&t, report.outcome is failed{ fault == work::Fault::stopped })
+        work::free_report{ &report }
+        @expect(&t, not try fake::is_running{ &fs, f, name = "running" })
+        // And one that waits as the app is quit.
+        _ = try act{ &work, repo = 0, action = work::Action::sign_in{ host = "github.com", name = "" } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_begun{ _ } })
+        @require(&t, try fake::wait_for_run{ &fs, &threads, f, name = "running" })
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        @expect(&t, not try fake::is_running{ &fs, f, name = "running" })
+        work::free{ &work }
+    }
+
+    // No action waits: one that was asked for may have to wait for the job before it to be over.
+    fn has_begun { work: *work::Work } -> bool { return work.waiting.len == 0 }
+
+    fn shows_accounts { own: *mut work::Work, host: []u8, heap: *mut heap::Heap, want: []u8, work: *work::Work } -> bool {
+        _ = work
+        return has_accounts{ host, heap, want, work = own }
+    }
+
+    // What talks to an https remote asks for the account of the profile in use, the fetch in the background
+    // and a clone too.
+    #test
+    fn signs_in_as_the_profile { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-signs" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "origin", "https://github.com/acme/x.git"] }
+        let f = try fake::start{ &t, &fs, &s, accounts = "" } ifnull { return }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        let profiles: [_]store::Profile = [
+            store::Profile{ id = 5, name = "work", author = "", email = "", account = store::Account{ host = "github.com", name = "ann-acme" }, matches = [store::Match{ host = "github.com", owner = "acme" }], .. },
+            store::Profile{ id = 6, name = "home", author = "", email = "", account = store::Account{ host = "github.com", name = "ann" }, .. },
+        ]
+        try work::set_profiles{ &work, profiles = profiles[..], pins = [] }
+        let to = try scene::join{ heap = &h, a = s.root, b = "cloned" }
+        let fetch = work::Action::fetch{ options = git::FetchOptions{ .. } }
+        let wants: [_][]u8 = ["get github.com ann-acme", "get github.com ann", "get github.com ann-acme", "get github.com ann"]
+        for want at i in wants {
+            if i == 1 { try work::set_profiles{ &work, profiles = profiles[..], pins = [work::Pin{ repo = 1, profile = 6 }] } }
+            if i < 2 { _ = try act{ &work, repo = 1, action = fetch } } else { _ = try act{ &work, repo = 0, action = work::Action::clone{ url = "https://github.com/acme/y.git", path = to, options = git::CloneOptions{ .. }, profile = if i == 2 { 0 } else { 6 } } } }
+            @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+            let mut report = work::take_report{ &work } ifnull { return }
+            @require(&t, report.outcome is failed)
+            if report.outcome is failed{ fault } {
+                @require(&t, fault is needs_sign_in)
+                if fault is needs_sign_in{ why, host } { @expect(&t, why == git::SignIn::no_password and git::view{ text = report.words, span = host } == "github.com") }
+            }
+            work::free_report{ &report }
+            @expect(&t, try fake::take_log{ &fs, f } == want)
+        }
+        work::set_fetch_every{ &work, nanoseconds = SECOND / 5 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_fetch_failed{ repo = 1, _ } })
+        work::set_fetch_every{ &work, nanoseconds = 0 }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        @expect(&t, git::starts_with{ text = try fake::take_log{ &fs, f }, prefix = "get github.com ann" })
         work::quit{ &work, &bell, &threads, &clock, group = &crew }
         work::free{ &work }
     }

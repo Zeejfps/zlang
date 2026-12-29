@@ -47,7 +47,8 @@ namespace store_tests {
         let a = try store::add_repo{ store = &s, name = "a", path = "C:/a \"q\" \\ é", group = work, under = 0, windows = true }
         let b = try store::add_repo{ store = &s, name = "b", path = "C:/b", group = 0, under = 0, windows = true }
         let tree = try store::add_repo{ store = &s, name = "a-tree", path = "C:/a-tree", group = 0, under = a, windows = true }
-        let me = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "me", author = "Ann", email = "ann@x.y", ssh_key = "C:/key", matches = [store::Match{ host = "github.com", owner = "ann" }] } }
+        let me = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "me", author = "Ann", email = "ann@x.y", ssh_key = "C:/key", matches = [store::Match{ host = "github.com", owner = "ann" }], .. } }
+        _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "work", author = "Ann", email = "ann@acme.y", account = store::Account{ host = "github.com", name = "ann-acme" }, .. } }
         try store::pin_profile{ store = &s, repo = a, profile = me }
         try store::set_active{ store = &s, repo = b }
         try store::set_draft{ store = &s, repo = b, message = "half a\n\nmessage", amend = true }
@@ -80,12 +81,29 @@ namespace store_tests {
         @expect(&t, r.settings.scale == 1.5)
         @expect(&t, r.settings.diff.blanks == store::Blanks::all)
         let p = store::get_profile{ store = r, at = 0 }
-        @expect(&t, p.matches == [store::Match{ host = "github.com", owner = "ann" }])
+        @expect(&t, p.matches == [store::Match{ host = "github.com", owner = "ann" }] and p.account == store::Account{ .. })
+        @expect(&t, store::get_profile{ store = r, at = 1 }.account == store::Account{ host = "github.com", name = "ann-acme" })
         // No id is used twice, also after the last one is gone.
         try store::remove_profile{ store = &r, profile = me }
         @expect(&t, store::get_pinned{ store = r, repo = a } == 0)
-        @expect(&t, try store::add_group{ store = &r, name = "new" } == me + 1)
+        @expect(&t, try store::add_group{ store = &r, name = "new" } == me + 2)
         store::free{ store = &r }
+    }
+
+    // As it was written before a profile had an account.
+    #test
+    fn an_older_profile_has_no_account { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let place = try start{ &proc, &fs, heap = &h, name = "older" }
+        defer end{ &fs, place }
+        let text: []u8 = "{\"version\":1,\"next_id\":3,\"groups\":[{\"id\":1,\"name\":\"g\"}],\"profiles\":[{\"id\":2,\"name\":\"me\",\"author\":\"Ann\",\"email\":\"a@x.y\",\"ssh_key\":\"/k\",\"matches\":[{\"host\":\"h\",\"owner\":\"o\"}]}]}"
+        try store::write_file{ &fs, heap = &h, dir = place.dir, name = "store.json", bytes = text }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir, ungrouped = name_first{ _ } }
+        @expect(&t, s.condition == store::Condition::good{ left_out = 0 })
+        @require(&t, store::count_profiles{ store = s } == 1)
+        let p = store::get_profile{ store = s, at = 0 }
+        @expect(&t, p.ssh_key == "/k" and p.account == store::Account{ .. } and p.matches.len == 1)
+        store::free{ store = &s }
     }
 
     #test

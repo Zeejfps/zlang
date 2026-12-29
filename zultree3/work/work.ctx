@@ -102,6 +102,9 @@ namespace work {
         profile_keep: Keep,
         profiles: []store::Profile = [],
         pins: []Pin = [],
+        accounts: Part(git::Accounts),
+        accounts_host: git::Text,                           // whose they are
+        accounts_shown: bool = false,
         fetch_every: u64 = 0,
         next_fetch: u64 = 0,                                // when the next round begins
         alarm: u64 = 0,                                     // what the box was last given
@@ -179,6 +182,7 @@ namespace work {
             orders = list::new(*mut Job){ realloc = heap::alloc, heap },
             reports = list::new(Report){ realloc = heap::alloc, heap },
             profile_keep = make_keep{ heap },
+            accounts = make_part(git::Accounts){ heap, data = git::make_accounts{ heap } }, accounts_host = git::make_text{ heap },
             fetch_every = options.fetch_every, ..
         }
     }
@@ -205,6 +209,9 @@ namespace work {
         list::free{ list = &work.seats }
         list::free{ list = &work.repos }
         free_keep{ keep = &work.profile_keep }
+        git::free_accounts{ accounts = &work.accounts.data }
+        free_failure{ failure = &work.accounts.head.why }
+        list::free{ list = &work.accounts_host }
         free_keep{ keep = &work.own }
         list::free{ list = &work.box.mail }
         list::free{ list = &work.box.orders }
@@ -401,6 +408,29 @@ namespace work {
         work.changed = true
     }
 
+    // The accounts that the credential manager has for `host`, for a view that asks in every frame: read as it
+    // begins to, and after one is signed in or out. What other programs do to them isn't seen meanwhile.
+    fn show_accounts { mut work: Work, host: []u8 } -> Seen(git::Accounts) {
+        let part = &work.accounts
+        if list::items{ list = work.accounts_host } != host {
+            list::clear{ list = &work.accounts_host }
+            _ = git::add_text{ text = &work.accounts_host, bytes = host } iferr { return Seen(git::Accounts)::never }
+            replace_read{ &work, head = &part.head }
+            part.head.has = false
+            part.head.failed = false
+            work.accounts_shown = false
+        }
+        if not work.accounts_shown {
+            work.accounts_shown = true
+            part.head.stale = true
+            work.unsettled = true
+        }
+        return see{ part }
+    }
+
+    // The view is gone.
+    fn hide_accounts { mut work: Work } { work.accounts_shown = false }
+
     // The time between fetches in the background, in nanoseconds; 0 for none. The next is so long
     // from now.
     fn set_fetch_every { mut work: Work, nanoseconds: u64 } {
@@ -477,8 +507,8 @@ namespace work {
     // The repo isn't listed, or an action was asked for without the repo it needs.
     error no_repo
 
-    // Does `action` to the repo, after those asked for before: the ticket its Report will have. Clone
-    // and init are given repo 0.
+    // Does `action` to the repo, after those asked for before: the ticket its Report will have. Clone,
+    // init, sign_in and sign_out are given repo 0.
     fn act { mut work: Work, repo: u64, action: Action } -> !u64 {
         return try order{ &work, repo, action, losses = null }
     }
@@ -492,7 +522,7 @@ namespace work {
     fn order { mut work: Work, repo: u64, action: Action, losses: ?git::Losses } -> !u64 {
         let entry = find_entry{ work, repo }
         // git without a folder would work in the program's own.
-        let homeless = action is clone | init
+        let homeless = action is clone | init | sign_in | sign_out
         if homeless != (repo == 0) or (entry == null and not homeless) { return no_repo }
         let job = try make_job{ work, entry, kind = Kind::act }
         fill_act{ &work, job, entry, action, quietly = false, losses } iferr err{ error } {

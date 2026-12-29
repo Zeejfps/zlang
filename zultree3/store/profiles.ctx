@@ -13,10 +13,15 @@ namespace store {
     #json_gen::codec
     struct Match { host: []u8, owner: []u8 = "" }
 
+    // Who it signs in as on `host`, over https: a name that the credential manager keeps the secret of, which
+    // is never here. Without a name it is none.
+    #json_gen::codec
+    struct Account { host: []u8 = "", name: []u8 = "" }
+
     // `name` is the profile's, `author` and `email` what git commits as; `ssh_key` the path of the
     // key it signs in with, empty for the user's own ssh.
     #json_gen::codec
-    struct Profile { id: u64, name: []u8, author: []u8, email: []u8, ssh_key: []u8 = "", matches: []Match = [] }
+    struct Profile { id: u64, name: []u8, author: []u8, email: []u8, ssh_key: []u8 = "", account: Account = Account{ .. }, matches: []Match = [] }
 
     struct HeldProfile { block: []mut u8, matches: []mut Match, profile: Profile }
 
@@ -26,7 +31,7 @@ namespace store {
     fn hold_profile { heap: *mut heap::Heap, id: u64, profile: Profile } -> !HeldProfile {
         let mut texts = list::new([]u8){ realloc = heap::alloc, heap }
         defer list::free{ list = &texts }
-        for t in [profile.name, profile.author, profile.email, profile.ssh_key] { try list::push{ list = &texts, item = t } }
+        for t in [profile.name, profile.author, profile.email, profile.ssh_key, profile.account.host, profile.account.name] { try list::push{ list = &texts, item = t } }
         for m in profile.matches {
             try list::push{ list = &texts, item = m.host }
             try list::push{ list = &texts, item = m.owner }
@@ -41,11 +46,13 @@ namespace store {
         let author = cut_text{ block, &at, len = profile.author.len }
         let email = cut_text{ block, &at, len = profile.email.len }
         let ssh_key = cut_text{ block, &at, len = profile.ssh_key.len }
+        let account_host = cut_text{ block, &at, len = profile.account.host.len }
+        let account = Account{ host = account_host, name = cut_text{ block, &at, len = profile.account.name.len } }
         for m at i in profile.matches {
             let host = cut_text{ block, &at, len = m.host.len }
             matches[i] = Match{ host, owner = cut_text{ block, &at, len = m.owner.len } }
         }
-        return HeldProfile{ block, matches, profile = Profile{ id, name, author, email, ssh_key, matches } }
+        return HeldProfile{ block, matches, profile = Profile{ id, name, author, email, ssh_key, account, matches } }
     }
 
     fn cut_text { block: []u8, mut at: usize, len: usize } -> []u8 {

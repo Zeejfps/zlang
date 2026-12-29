@@ -5,6 +5,9 @@ use build::Build
 // directory.
 fn build { mut b: Build } -> i32 {
     let exe = build::exe{ &b, name = "zultree3_git", root = "." }
+    // In the place of the credential manager, whose accounts are the user's.
+    let fake = build::exe{ &b, name = "fakegcm", root = "../fakegcm" }
+    build::tests_need{ &b, exe, program = fake }
     build::deny_unchecked{ &b, exe, except = [] }
     return 0
 }

@@ -1,14 +1,18 @@
 // Whom git commits as, and signs in as.
 //
-//   write_profile, clear_profile   a repository's own name, email and SSH command
+//   write_profile, clear_profile   a repository's own name, email, SSH command and account
 //   make_profile_env               the same for one call, writing nothing
 //   write_ssh_command              the SSH command that uses one key
 
-use std::{Fs, Proc, heap, list}
+use std::{Fs, Proc, heap, list, proc}
 
 namespace git {
-    // `ssh_command` is a shell's command, as core.sshCommand is; empty for the user's own ssh.
-    struct Profile { name: []u8, email: []u8, ssh_command: []u8 = "" }
+    // A name on a server that is reached over https; the password is the credential helper's.
+    struct Account { host: []u8 = GITHUB, name: []u8 = "" }
+
+    // `ssh_command` is a shell's command, as core.sshCommand is; empty for the user's own ssh. An `account`
+    // without a name is none: the credential helper is left to choose.
+    struct Profile { name: []u8, email: []u8, ssh_command: []u8 = "", account: Account = Account{ .. } }
 
     // One line, as each of these is: a line break would be a setting of its own.
     fn check_setting { value: []u8 } -> ! {
@@ -17,21 +21,32 @@ namespace git {
 
     fn check_profile { profile: Profile } -> ! {
         if trim{ text = profile.name }.len == 0 or trim{ text = profile.email }.len == 0 { return bad_name }
+        try check_values{ profile }
+    }
+
+    fn check_values { profile: Profile } -> ! {
         for value in [profile.name, profile.email, profile.ssh_command] { try check_setting{ value } }
+        if profile.account.name.len > 0 { try check_account{ host = profile.account.host, name = profile.account.name } }
     }
 
     // Writes `profile` in the repository's own config, over whatever it had there: without an SSH
-    // command, one left of another profile goes. Its worktrees share it.
+    // command, one left of another profile goes, and so does an account on the same host. Its worktrees share
+    // it.
     fn write_profile { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, profile: Profile } -> ! {
         try check_profile{ profile }
         try write_setting{ &proc, &fs, &said, dir, key = "user.name", value = profile.name }
         try write_setting{ &proc, &fs, &said, dir, key = "user.email", value = profile.email }
         try write_setting{ &proc, &fs, &said, dir, key = "core.sshCommand", value = profile.ssh_command }
+        let mut key = make_text{ heap = said.heap }
+        defer list::free{ list = &key }
+        try push_fmt{ into = &key, text = @fmt("credential.https://{}.username", profile.account.host) }
+        try write_setting{ &proc, &fs, &said, dir, key = list::items{ list = key }, value = profile.account.name }
     }
 
-    // Takes the repository's own name, email and SSH command out, so that the user's are in effect.
+    // Takes the repository's own name, email, SSH command and account on GitHub out, so that the user's are in
+    // effect.
     fn clear_profile { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> ! {
-        for key in ["user.name", "user.email", "core.sshCommand"] { try write_setting{ &proc, &fs, &said, dir, key, value = "" } }
+        for key in ["user.name", "user.email", "core.sshCommand", "credential.https://github.com.username"] { try write_setting{ &proc, &fs, &said, dir, key, value = "" } }
     }
 
     // Sets `key` in the repository's own config, or takes it out when `value` is empty.
@@ -57,19 +72,31 @@ namespace git {
     }
 
     // What makes a git run as `profile`, over what the repository and the user have set; a name or an email
-    // that is empty stays as they have it. A commit that is made again keeps its author. The entries are `list::items{ list = env.entries }`, to go
-    // with the caller's others in Said.env. Free it with free_profile_env.
-    fn make_profile_env { heap: *mut heap::Heap, profile: Profile } -> !ProfileEnv {
-        for value in [profile.name, profile.email, profile.ssh_command] { try check_setting{ value } }
+    // that is empty stays as they have it. A commit that is made again keeps its author. The account is the one
+    // git asks the credential helper for on its host, over https, whatever is set, unless the remote's URL has a
+    // name itself.
+    //
+    // The entries are `list::items{ list = env.entries }`, to go with the caller's `others` in Said.env, whose
+    // settings (GIT_CONFIG_COUNT) stay. Free it with free_profile_env.
+    fn make_profile_env { mut proc: Proc, heap: *mut heap::Heap, others: [][]u8, profile: Profile } -> !ProfileEnv {
+        try check_values{ profile }
         let mut env = ProfileEnv{ text = make_text{ heap }, spans = list::new(Span){ realloc = heap::alloc, heap }, entries = make_args{ heap } }
-        fill_profile_env{ &env, profile } iferr err{ error } {
+        fill_profile_env{ &env, profile, settings = count_settings{ &proc, others } } iferr err{ error } {
             free_profile_env{ &env }
             return error
         }
         return env
     }
 
-    fn fill_profile_env { mut env: ProfileEnv, profile: Profile } -> ! {
+    // How many settings a git is given by its environment already.
+    fn count_settings { mut proc: Proc, others: [][]u8 } -> u64 {
+        let key: []u8 = "GIT_CONFIG_COUNT="
+        let mut count = proc::env{ &proc, name = key[..key.len - 1] } ifnull ""
+        for e in others { if starts_with{ text = e, prefix = key } { count = e[key.len..] } }
+        return read_number{ text = count } ifnull 0
+    }
+
+    fn fill_profile_env { mut env: ProfileEnv, profile: Profile, settings: u64 } -> ! {
         let keys: [_][]u8 = ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "GIT_SSH_COMMAND"]
         let values: [_][]u8 = [profile.name, profile.name, profile.email, profile.email, profile.ssh_command]
         for key at i in keys {
@@ -77,6 +104,18 @@ namespace git {
             let at = env.text.len
             try push_fmt{ into = &env.text, text = @fmt("{}={}", key, values[i]) }
             try list::push{ list = &env.spans, item = Span{ at, len = env.text.len - at } }
+        }
+        let account = profile.account
+        if account.name.len > 0 {
+            for part in 0..3 {
+                let at = env.text.len
+                match part {
+                    0 => { try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_COUNT={}", settings + 1) } }
+                    1 => { try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_KEY_{}=credential.https://{}.username", settings, account.host) } }
+                    else => { try push_fmt{ into = &env.text, text = @fmt("GIT_CONFIG_VALUE_{}={}", settings, account.name) } }
+                }
+                try list::push{ list = &env.spans, item = Span{ at, len = env.text.len - at } }
+            }
         }
         for span in list::items{ list = env.spans } { try list::push{ list = &env.entries, item = view{ text = env.text, span } } }
     }

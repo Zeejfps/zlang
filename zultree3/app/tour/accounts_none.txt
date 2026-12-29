@@ -1,0 +1,11 @@
+frames 5
+click "status identity"
+frames 3
+click "identity menu/manage profiles"
+frames 5
+click "add profile"
+frames 4
+text "profiles/account note" "Git Credential Manager, which signs in and keeps the passwords, isn’t installed. Git for Windows brings it."
+expect "profiles/sign in" enabled
+expect "profiles/sign out" disabled
+shot {shot}.png

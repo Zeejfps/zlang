@@ -382,6 +382,12 @@ namespace git_half_tests {
     }
 
     // A. A terminal's `git init` and `git submodule add` at the same time.
+    //
+    // Two plain gits that add a submodule at one path never say that it is done and leave it without its
+    // files, in 2,800 tries; in a few of a thousand both fail, and nothing is there. So must ours and one.
+    //
+    // A `git init` that sees no folder, which another makes just then, fails with `cannot mkdir`; next to a
+    // plain git too. It may do so only where ours has made the repository.
     #test
     fn a_repository_made_by_another_stays { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
@@ -395,11 +401,58 @@ namespace git_half_tests {
             let own = list::items{ list = name }
             let path = try scene::join{ heap = &h, a = s.root, b = own }
             let r = try race{ &proc, &fs, &threads, &s, dir = s.root, path, what = Ours::repository, args = ["init", "-q", own], late = 40000000 * @as(u64, i), first = i % 3 == 1 }
-            @expect(&t, r.theirs)
+            @expect(&t, r.theirs or r.ours)
             try scene::run_in{ &proc, &fs, &t, &s, dir = path, args = ["commit", "-q", "--allow-empty", "-m", "x"] }
             let sub = try scene::join{ heap = &h, a = "deep", b = own }
             let added = try race{ &proc, &fs, &threads, &s, dir = s.dir, path = sub, what = Ours::submodule{ url = lib }, args = ["submodule", "--quiet", "add", lib, sub], late = 60000000 * @as(u64, i), first = i % 3 == 1 }
             if added.ours or added.theirs { @expect(&t, try scene::is_there{ &fs, &s, path = try scene::join{ heap = &h, a = sub, b = "a" } }) }
+        }
+    }
+
+    // Puts `path` in the index as a git does that has the lock already.
+    fn stage_behind_lock { mut t: Test, mut proc: Proc, mut fs: Fs, mut s: scene::Scene, path: []u8 } -> ! {
+        let index = try scene::join{ heap = s.heap, a = s.dir, b = ".git/index" }
+        let other = try scene::join{ heap = s.heap, a = s.dir, b = ".git/index-other" }
+        _ = try fs::write_all{ &fs, path = other, bytes = try fs::read_all{ &fs, heap = s.heap, realloc = heap::alloc, path = index } }
+        let env = s.said.env
+        let mut own = git::make_args{ heap = s.heap }
+        try git::add_args{ args = &own, more = env }
+        try git::add_args{ args = &own, more = [try scene::concat{ heap = s.heap, a = "GIT_INDEX_FILE=", b = other }] }
+        s.said.env = list::items{ list = own }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "--force", "--", path] }
+        s.said.env = env
+        try fs::rename{ &fs, from = other, to = index }
+    }
+
+    // A. Ours has cloned it and can't stage it, as another git has the index: that one takes it for the
+    // submodule it adds itself, or it doesn't, or never lets go.
+    #test
+    fn a_submodule_taken_by_another_stays { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "race-stage" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let lib = try scene::join{ heap = &h, a = s.root, b = "lib" }
+        try scene::run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["clone", "-q", s.dir, "lib"] }
+        let lock: []u8 = ".git/index.lock"
+        for sub at i in ["deep/taken", "deep/not", "deep/held"] {
+            let mut one = git::make_said{ heap = &h }
+            one.env = s.said.env
+            let mut call: task::Task(!bool)
+            try task::start_concurrent{ &threads, task = &call, run = make{ &proc, &fs, &threads, said = &one, dir = s.dir, path = sub, what = Ours::submodule{ url = lib }, _ } }
+            let file = try scene::join{ heap = &h, a = sub, b = "a" }
+            // git looks whether it can write the index before it clones.
+            @expect(&t, scene::wait_for{ &fs, &threads, &clock, path = try scene::join{ heap = &h, a = s.dir, b = try scene::join{ heap = &h, a = ".git/modules", b = try scene::join{ heap = &h, a = sub, b = "config" } } } })
+            try scene::write{ &fs, &s, path = lock, bytes = "" }
+            @expect(&t, scene::wait_for{ &fs, &threads, &clock, path = try scene::join{ heap = &h, a = s.dir, b = file } })
+            // For it to have failed, and to wait for the lock.
+            std::thread::sleep{ &threads, nanoseconds = 400000000 }
+            if i == 0 { try stage_behind_lock{ &t, &proc, &fs, &s, path = sub } }
+            if i < 2 { try scene::delete{ &proc, &fs, &s, path = lock } }
+            @expect(&t, not try task::wait{ &threads, task = &call })
+            @expect(&t, try scene::is_there{ &fs, &s, path = file } == (i != 1))
+            @expect(&t, try scene::is_there{ &fs, &s, path = try scene::join{ heap = &h, a = ".git/modules", b = sub } } == (i != 1))
+            @expect(&t, (git::find_text{ text = list::items{ list = one.left_over }, part = sub } != null) == (i != 1))
+            @expect(&t, try scene::is_there{ &fs, &s, path = lock } == (i == 2))
         }
     }
 

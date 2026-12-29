@@ -3,7 +3,7 @@
 // branch_dialogs.ctx and clean_dialog.ctx, of remotes in sync_dialogs.ctx, of tags and stashes in
 // tag_dialogs.ctx and stash_dialogs.ctx, those that merge, rebase and reset in merge_dialogs.ctx and
 // reset_dialog.ctx, of worktrees and submodules in worktree_dialogs.ctx and module_dialogs.ctx, the
-// identity profiles in profiles_dialog.ctx, a repo's icon in icon_dialog.ctx, and Clone is clone_dialog.ctx's.
+// identity profiles in profiles_dialog.ctx with their accounts in accounts.ctx, a repo's icon in icon_dialog.ctx, and Clone is clone_dialog.ctx's.
 
 use std::{Fs, heap, list}
 
@@ -60,6 +60,7 @@ namespace zultree3 {
         kind: DialogKind = DialogKind::none,
         title: git::Text, text: git::Text,
         ticket: u64 = 0, stopping: bool = false,
+        repo: u64 = 0, signs_in: bool = false,      // of the action it did last; whether that failed for want of an account
         gist: git::Text, words: git::Text,
         patch: git::Text, files: DiscardFiles, form: Form,
         fresh: bool = false,            // it has just opened
@@ -83,6 +84,7 @@ namespace zultree3 {
         set_text{ into = &app.dialog.text, text }
         list::clear{ list = &app.dialog.gist }
         list::clear{ list = &app.dialog.words }
+        app.dialog.signs_in = false
         app.dialog.kind = kind
         app.dialog.stopping = false
         app.dialog.fresh = true
@@ -101,6 +103,11 @@ namespace zultree3 {
     fn close_dialog { mut app: App } {
         app.dialog.kind = DialogKind::none
         app.dialog.ticket = 0
+        work::hide_accounts{ work = &app.work }
+        if app.over {
+            app.over = false
+            swap_dialogs{ &app }
+        }
         for which in [SEAT_LEFT, SEAT_PREVIEW, SEAT_IGNORED] { work::leave{ work = &app.work, seat = make_seat{ tab = 0, which } } }
         note_change{ &app }
     }
@@ -110,6 +117,8 @@ namespace zultree3 {
         list::clear{ list = &app.dialog.gist }
         list::clear{ list = &app.dialog.words }
         app.dialog.stopping = false
+        app.dialog.signs_in = false
+        app.dialog.repo = repo
         app.dialog.ticket = work::act{ work = &app.work, repo, action } iferr err{ error } {
             git::push_fmt{ into = &app.dialog.gist, text = @fmt("{}", error) } iferr {}
             return
@@ -123,7 +132,12 @@ namespace zultree3 {
         if app.dialog.ticket == 0 or report.ticket != app.dialog.ticket { return false }
         app.dialog.ticket = 0
         note_change{ &app }
-        if end is wrong{ line, words } {
+        if app.dialog.kind is profiles{ profile } {
+            take_account_report{ &app, report, end, profile }
+            return true
+        }
+        if end is wrong{ line, words, help } {
+            app.dialog.signs_in = help is sign_in
             set_text{ into = &app.dialog.gist, text = line }
             set_text{ into = &app.dialog.words, text = words }
             if app.dialog.kind is abort{ repo, doing } { if report.outcome is aborted{ how } { if how is stuck { app.dialog.kind = DialogKind::abort{ repo, doing, stuck = true } } } }
@@ -145,7 +159,7 @@ namespace zultree3 {
     // The status of a dialog that does an action: `idle` until it has something to say of it.
     fn get_status { app: App, busy: []u8, idle: Status } -> Status {
         if app.dialog.ticket != 0 { return Status::busy{ text = if app.dialog.stopping { tr::dialog_stopping{ lang = app.lang } } else { busy } } }
-        if app.dialog.gist.len > 0 { return Status::failed{ text = list::items{ list = app.dialog.gist }, words = list::items{ list = app.dialog.words } } }
+        if app.dialog.gist.len > 0 { return Status::failed{ text = list::items{ list = app.dialog.gist }, words = list::items{ list = app.dialog.words }, signs_in = app.dialog.signs_in } }
         return idle
     }
 
@@ -158,6 +172,7 @@ namespace zultree3 {
                 work::cancel{ work = &app.work, ticket = app.dialog.ticket }
             }
             details => { open_details{ &app, title = list::items{ list = app.dialog.title }, words = list::items{ list = app.dialog.words } } }
+            sign_in => { open_accounts{ &app, repo = app.dialog.repo } }
             none | go | also => {}
         }
     }

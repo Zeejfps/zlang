@@ -84,7 +84,7 @@ namespace zultree3 {
             note_trouble{ &app, error }
             return
         } }
-        act{ &app, repo, action = work::Action::write_profile{ name = git::trim{ text = profile.author }, email = git::trim{ text = profile.email }, ssh_command = see_text{ text = command } } }
+        act{ &app, repo, action = work::Action::write_profile{ name = git::trim{ text = profile.author }, email = git::trim{ text = profile.email }, ssh_command = see_text{ text = command }, account = if profile.account.name.len > 0 { git::Account{ host = profile.account.host, name = profile.account.name } } else { git::Account{ .. } } } }
     }
 
     // ---- in a dialog
