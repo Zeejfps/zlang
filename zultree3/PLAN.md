@@ -185,6 +185,8 @@ Each step ends with its tests passing and one local commit on the branch `zultre
       - History: the commit picked is at the right, its message, author, hash and parents on top, its files
         below, folded, so that they are the list of files; the arrow of one opens its diff there.
       - A commit opened in a tab of its own is the same view, with the file tree when it is wide enough.
+      - Single hunks and picked lines are staged, unstaged and discarded by small buttons over them.
+      - A file has no tab of its own.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.
