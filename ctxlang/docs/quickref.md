@@ -331,8 +331,8 @@ let p = try alloc::new(Point, arena::Arena){ realloc = arena::alloc, &heap, valu
   `realloc = counting::alloc(heap::Heap), heap = &counted`);
   and the heap, the platform's general-purpose allocator
   (`let mut heap = heap::new{ &mem }`, then `realloc = heap::alloc, &heap`), whose blocks any
-  `Heap` frees, from any thread: each task makes its own. `heap::count_live{ mem }` reads the
-  process-wide bytes, blocks and peak bytes live, for a leak check around some work.
+  `Heap` frees, from any thread: each task makes its own. `heap::count_live{ mem }` asks the
+  platform how many bytes are in use, to watch a program's memory grow; a leak check is counting's.
 - Lists and maps keep a pointer to their allocator state: the state must outlive them.
 - New memory is zero: every allocator hands out zeros past what a resize keeps, an arena after a
   `reset` or `restore` too.

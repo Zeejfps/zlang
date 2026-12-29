@@ -42,7 +42,7 @@ gltf::free_image(S){ realloc, &heap, image }
 - `Skin{ name, joints: []u32 (parts), inverse_bind: []Mat4 }`; `Animation{ name, channels, duration, extras }`; `Channel{ part, path: translation|rotation|scale, interpolation: linear|step, times: []f32, values: []Vec4 }` (rotation as x, y, z, w).
 - The skins and animations become engine/anim's skeleton, clips and mesh bindings by name (engine/anim/README.md, Loading).
 - `Material{ ..., *_texture: ?TextureRef{ texture, scale } }`; `Texture{ uri, kind: png|ktx2, sampler }`; `Light{ kind, color, intensity, range, inner_cone, outer_cone }`.
-- A failed load frees what it built (tested with `heap::count_live`).
+- A failed load frees what it built (tested with std's `counting`).
 
 ## Axes
 - glTF is +Y up, +Z the asset's front, right-handed. The engine is +Z up, right-handed.

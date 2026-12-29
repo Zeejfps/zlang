@@ -53,7 +53,8 @@ namespace app {
         idle{ i: Idle },
     }
 
-    // The heap's live bytes (std) and Box3D's own allocations.
+    // The heap's live bytes (std: the platform's, C libraries' included, on Linux Box3D's too) and
+    // Box3D's own allocations.
     struct Memory { heap: usize, box3d: i64 }
 
     struct Runner {
@@ -623,8 +624,8 @@ namespace app {
             let live = heap::count_live{ mem }
             let box3d = phys::count_bytes{ w = &sync.pw }
             let m = measure_memory{ mem, &sync }
-            io::print_fmt{ &io, text = @fmt("tick {}: memory: heap {} bytes in {} blocks (peak {}), Box3D {} bytes, scratch arena at {} bytes; less the stream's caches: heap {}, Box3D {}\n",
-                tick, live.bytes, live.blocks, live.peak, box3d, arena::mark{ heap = scratch.* }, m.heap, m.box3d) }
+            io::print_fmt{ &io, text = @fmt("tick {}: memory: heap {} bytes, Box3D {} bytes, scratch arena at {} bytes; less the stream's caches: heap {}, Box3D {}\n",
+                tick, live, box3d, arena::mark{ heap = scratch.* }, m.heap, m.box3d) }
             if n == 2 and words[1] == "mark" { run.memory_mark = m }
             return Outcome::next
         }

@@ -713,6 +713,20 @@ namespace std {
             return @as(i32, b[0]) | (@as(i32, b[1]) << 8)
         }
 
+        // ---- the heap's size (std/heap.ctx): glibc's struct mallinfo2.
+
+        struct MallocInfo {
+            arena: usize, free_chunks: usize, fast_chunks: usize, mapped_blocks: usize, mapped_bytes: usize,
+            unused: usize, fast_bytes: usize, used_bytes: usize, free_bytes: usize, top_bytes: usize,
+        }
+        extern fn mallinfo2 { mem: Mem } -> MallocInfo
+
+        // The bytes in use of every arena of glibc's, and of the blocks it maps each by itself.
+        fn heap_live { mem: Mem } -> usize {
+            let info = mallinfo2{ mem }
+            return info.used_bytes + info.mapped_bytes
+        }
+
         // ---- TLS: the distribution's OpenSSL 3, by its libraries' file names, so that no
         // development package is needed and its security updates reach every program. OpenSSL
         // verifies Trust::system's chains itself, with the distribution's roots

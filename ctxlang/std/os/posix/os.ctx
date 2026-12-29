@@ -580,6 +580,9 @@ namespace std {
             c_free_block{ &mem, p }
         }
 
+        // The bytes of the C library's heap in use, by its own numbers (std/os/linux, std/os/macos).
+        fn heap_live { mem: Mem } -> usize { return sys::heap_live{ mem } }
+
         // ---- for std's proc: programs, started by sys::spawn, with fork and exec on Linux and
         // posix_spawnp on macOS, and waited for with waitpid. A child's id is its process id, and
         // its group's, the process group's id, is the same; a pipe's id is its file descriptor.

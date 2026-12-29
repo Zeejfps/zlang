@@ -68,11 +68,14 @@ fn reads_what_it_can { mut t: Test, mut mem: Mem } -> ! {
 #test
 fn frees_what_a_refused_file_took { mut t: Test, mut mem: Mem } {
     let mut h = heap::new{ &mem }
-    let before = heap::count_live{ mem }
-    @expect(&t, not (desk::read_settings{ text = "{", heap = &h } is ok))
-    @expect(&t, not (desk::read_settings{ text = "{\"layouts\":[{\"name\":\"x\",\"saved\":{\"version\":1,\"roots\":[null]}}]} 7", heap = &h } is ok))
-    let after = heap::count_live{ mem }
-    @expect(&t, after.bytes == before.bytes and after.blocks == before.blocks)
+    // The first round shows what the platform keeps at hand of blocks it had back: the next take no more.
+    let mut before: usize = 0
+    for round in 0..10 {
+        if round == 1 { before = heap::count_live{ mem } }
+        @expect(&t, not (desk::read_settings{ text = "{", heap = &h } is ok))
+        @expect(&t, not (desk::read_settings{ text = "{\"layouts\":[{\"name\":\"x\",\"saved\":{\"version\":1,\"roots\":[null]}}]} 7", heap = &h } is ok))
+    }
+    @expect(&t, heap::count_live{ mem } == before)
 }
 
 // `current` names the layout by its place in the file: a broken one before it is left out, and

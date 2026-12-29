@@ -255,11 +255,12 @@ fn keeps_nothing_from_a_sync_that_ran_out_of_memory { mut t: Test, mut mem: Mem 
     let mut keys = list::new(u64){ realloc = heap::alloc, heap = &h }
     defer list::free{ list = &keys }
     for k in 0..50 { try list::push{ list = &keys, item = @as(u64, 5000 + k) } }
-    let before = heap::count_live{ mem }
+    // The first one shows what the platform keeps at hand of blocks it had back: the next take no more.
     let failed = ui::sync_rows{ rows = &s.cache, keys = list::items{ list = keys } } is err
-    let after = heap::count_live{ mem }
     @expect(&t, failed)
-    @expect(&t, after.bytes == before.bytes)
+    let before = heap::count_live{ mem }
+    for _ in 0..10 { @expect(&t, ui::sync_rows{ rows = &s.cache, keys = list::items{ list = keys } } is err) }
+    @expect(&t, heap::count_live{ mem } == before)
     @expect(&t, ui::count_rows{ rows = s.cache } == 100)
 }
 

@@ -331,14 +331,14 @@ namespace app {
 
     fn start_idle { mem: Mem, mut clock: Clock, ticks: u32, scratch: *mut arena::Arena } -> Idle {
         return Idle{
-            ticks, k = 0, start_bytes = heap::count_live{ mem }.bytes, start_scratch = arena::mark{ heap = scratch.* },
+            ticks, k = 0, start_bytes = heap::count_live{ mem }, start_scratch = arena::mark{ heap = scratch.* },
             tick_start = clock::read_monotonic{ &clock }, early_sum = 0.0, early_n = 0, late_sum = 0.0, late_n = 0, max_ms = 0.0,
         }
     }
 
     fn idle_input { mut io: Io, mem: Mem, mut clock: Clock, world: game::World, sync: Sync, mut run: Runner, mut i: Idle, scratch: *mut arena::Arena } -> !?game::Input {
         if i.k >= i.ticks {
-            let bytes = heap::count_live{ mem }.bytes
+            let bytes = heap::count_live{ mem }
             let growth = 100.0 * (@as(f32, bytes) - @as(f32, i.start_bytes)) / @as(f32, @max(i.start_bytes, 1))
             let r = IdleReport{
                 ticks = i.ticks,

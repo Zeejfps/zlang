@@ -21,8 +21,8 @@
 //   mem::release{ &mem, pages = buf }       // scratch, and all it handed out, is gone
 
 namespace std {
-    // Permission to take memory from the system, and to read std's heap's counters (heap::State).
-    capability Mem { ..heap::State }
+    // Permission to take memory from the system, and to ask how much of its heap is in use.
+    capability Mem
 
     namespace mem {
         const PAGE: usize = 4096

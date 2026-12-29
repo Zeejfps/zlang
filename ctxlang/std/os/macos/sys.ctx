@@ -853,5 +853,17 @@ namespace std {
             if code == -67820 { return Verdict{ kind = VERDICT_REVOKED, code } }                          // errSecCertificateRevoked
             return Verdict{ kind = VERDICT_UNTRUSTED, code }    // errSecNotTrusted, errSecCreateChainFailed, ...
         }
+
+        // ---- the heap's size (std/heap.ctx): malloc_statistics_t, malloc/malloc.h.
+
+        struct MallocStatistics { blocks: u32, used: usize, most_used: usize, allocated: usize }
+        extern fn malloc_zone_statistics { mem: Mem, zone: u64, mut stats: MallocStatistics }
+
+        // The bytes in use of all malloc zones, which zone null stands for.
+        fn heap_live { mem: Mem } -> usize {
+            let mut stats = MallocStatistics{ blocks = 0, used = 0, most_used = 0, allocated = 0 }
+            malloc_zone_statistics{ mem, zone = 0, &stats }
+            return stats.used
+        }
     }
 }
