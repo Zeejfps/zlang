@@ -161,18 +161,13 @@ namespace ui {
         return ui.tree.elements[open].axis
     }
 
-    // How wide, in pixels, the element open now was in the last finished frame, or the nearest around it that
-    // has an id and was there: what a widget that is shown for the first time goes by until it knows its own
-    // width, a frame later. Null where none was.
-    fn get_width_around { ui: Ui } -> ?i32 {
-        let mut at = tree::get_open{ ui }
-        while at != tree::NONE and at < ui.tree.count {
-            let e = ui.tree.elements[at]
-            if let r = get_rect{ ui, id = e.id } { return r.w }
-            at = e.parent
-        }
-        return null
-    }
+    // How wide, in pixels, the element open now is, or the nearest around it of which that is known: one of a
+    // fixed size, or one that has an id and was there in the last finished frame. What a widget that is shown for
+    // the first time goes by until it knows its own width, a frame later. Null where none is.
+    fn get_width_around { ui: Ui } -> ?i32 { return tree::find_extent_around{ ui, down = false } }
+
+    // The same for how high it is.
+    fn get_height_around { ui: Ui } -> ?i32 { return tree::find_extent_around{ ui, down = true } }
 
     // One piece of text as an element of its own, sized by the text (a null size in `box` fits it).
     // The text is copied.
@@ -274,6 +269,18 @@ namespace ui {
         // `fix_pixels` is fixed here). `value` is a fixed element's size, `part` the fraction a
         // `take` asks for; `min` and `max` hold the other kinds. Nothing is negative, and nothing
         // is more than MAX_PIXELS.
+        fn find_extent_around { ui: Ui, down: bool } -> ?i32 {
+            let mut at = get_open{ ui }
+            while at != NONE and at < ui.tree.count {
+                let e = ui.tree.elements[at]
+                let own = if down { e.height } else { e.width }
+                if own.kind == SizeKind::fixed or own.kind == SizeKind::pixels { return own.value }
+                if let r = get_rect{ ui, id = e.id } { return if down { r.h } else { r.w } }
+                at = e.parent
+            }
+            return null
+        }
+
         struct Extent { kind: SizeKind = SizeKind::fit, value: i32 = 0, part: f32 = 0.0, min: i32 = 0, max: i32 = MAX_PIXELS }
 
         struct Element {

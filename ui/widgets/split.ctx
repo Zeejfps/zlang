@@ -38,7 +38,7 @@
 // Units. A part's size and the least sizes are logical units, and a share is a fraction, so a
 // split looks the same through a change of scale. The parts' pixels are worked out each frame
 // from the room the split had in the last frame (`get_rect`; in its first frame, before there is
-// one, every part is 0 and the split asks for another frame) and declared as `fix_pixels`, inside
+// one, from `SplitOpts.room`, or the room around it, and the split asks for another frame) and declared as `fix_pixels`, inside
 // a holder that is `take{ 1.0 }` of the split, so the split follows its parent and is never held
 // at its own last size. The rounding: kept parts are their sizes by the length rule (held to their
 // least); the parts that share divide what is left in proportion, and every edge between them is
@@ -68,10 +68,11 @@ namespace ui {
     // (0 to 1) the parts that share keep together at least, each by its fraction, so kept parts
     // (side panels) give room up in proportion as the room narrows rather than squeeze the
     // shared ones (raise_share_least); their kept sizes stay as they were set, and come back as
-    // the room grows. A drag stops there too.
+    // the room grows. A drag stops there too. `room`: how long the split is along its axis in its first
+    // frame, in pixels, where the program knows better than what is around it says (get_width_around).
     struct SplitOpts {
         least: []f32 = [], least_pixels: []i32 = [], reset: []SplitSize = [],
-        enabled: bool = true, tab_stop: bool = true, box: Box = Box{ .. }, rule: bool = true, share_least: f32 = 0.0,
+        enabled: bool = true, tab_stop: bool = true, box: Box = Box{ .. }, rule: bool = true, share_least: f32 = 0.0, room: ?i32 = null,
     }
 
     // The most parts a split has; more are not shown and are counted as dropped.
@@ -190,7 +191,8 @@ namespace ui {
         let bar_count = if n > 1 { n - 1 } else { 0 }
         let last = get_rect{ ui, id = holder_id }
         if last == null { set_animating{ &ui } }
-        let whole: i32 = if let r = last { if axis == Axis::row { r.w } else { r.h } } else { 0 }
+        let first = opts.room ifnull ((if axis == Axis::row { get_width_around{ ui } } else { get_height_around{ ui } }) ifnull 0)
+        let whole: i32 = if let r = last { if axis == Axis::row { r.w } else { r.h } } else { first }
         split.room = pick_max_i32{ a = 0, b = hold_pixels{ v = @as(i64, whole) - @as(i64, bar) * @as(i64, bar_count) } }
         let mut least: [8]i32 = [0; 8]
         for k in 0..n {

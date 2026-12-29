@@ -478,3 +478,55 @@ fn takes_the_extremes { mut t: Test, mut io: Io, mut mem: Mem } -> ! {
     // extremes: a disabled split's bar does not move, and says so
     @expect(&t, off.split.pixels[0] == 100 and disabled and d2.unclean == 0)
 }
+
+// ---- shown for the first time, in a window that was there
+
+struct LateScene { on: bool = false, sizes: [2]ui::SplitSize = [ui::SplitSize::keep{ size = 100.0 }, ui::SplitSize::share{ fraction = 1.0 }], downs: [2]ui::SplitSize = [ui::SplitSize::share{ fraction = 0.5 }, ui::SplitSize::share{ fraction = 0.5 }], room: ?i32 = null, across: [2]i32 = [0, 0], down: [2]i32 = [0, 0], cell: f32 = 0.0 }
+
+// A panel with a split in it, and in that one's second part another, and in the first a table of more rows than show.
+fn show_late_scene { mut ui: ui::Ui, mut s: LateScene } {
+    let panel = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "panel" }, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
+    if s.on {
+        let mut split = ui::begin_split{ &ui, id = "late", axis = ui::Axis::row, sizes = s.sizes[..], opts = ui::SplitOpts{ .. } }
+        while ui::next_split_part{ &ui, split = &split } {
+            if split.part == 0 {
+                let table = ui::begin_table{ &ui, id = "rows", columns = [ui::Column{ title = "one", width = 10.0, grow = true }], count = 100, row_height = 20.0, opts = ui::Opts{ .. } }
+                s.cell = @as(f32, table.widths[0])
+                ui::end{ &ui, scope = table.scope }
+                continue
+            }
+            let mut inner = ui::begin_split{ &ui, id = "inner", axis = ui::Axis::column, sizes = s.downs[..], opts = ui::SplitOpts{ room = s.room, .. } }
+            while ui::next_split_part{ &ui, split = &inner } {}
+            s.down = [inner.pixels[0], inner.pixels[1]]
+            ui::end{ &ui, scope = inner.scope }
+        }
+        s.across = [split.pixels[0], split.pixels[1]]
+        ui::end{ &ui, scope = split.scope }
+    }
+    ui::end{ &ui, scope = panel }
+}
+
+#test
+fn a_split_has_its_room_in_its_first_frame { mut t: Test, mut mem: Mem } -> ! {
+    for scale in [1.0, 1.5] {
+        let mut heap = ui_check::make_heap{ &mem }
+        let mut ui = try make_ui{ &heap, dark = true }
+        let mut d = try make_driver{ &heap, width = 600, height = 300, scale }
+        let mut s = LateScene{ .. }
+        ui_test::step_frames{ &d, &ui, show = show_late_scene{ &s, _ }, count = 2 }
+        s.on = true
+        ui_test::step_frame{ &d, &ui, show = show_late_scene{ &s, _ } }
+        let first = s
+        ui_test::step_frames{ &d, &ui, show = show_late_scene{ &s, _ }, count = 3 }
+        @expect(&t, first.across[1] > 0 and first.across == s.across and first.down[0] > 0 and first.down == s.down)
+        // The table's column too, beside the bar its rows need.
+        @expect(&t, first.cell > 0.0 and first.cell == s.cell)
+        // What the program says of the room goes before what is around it.
+        s.on = false
+        ui_test::step_frame{ &d, &ui, show = show_late_scene{ &s, _ } }
+        s.on = true
+        s.room = 104
+        ui_test::step_frame{ &d, &ui, show = show_late_scene{ &s, _ } }
+        @expect(&t, s.down[0] + s.down[1] == 104 - ui::scale_length{ length = 4.0, scale } and d.unclean == 0)
+    }
+}

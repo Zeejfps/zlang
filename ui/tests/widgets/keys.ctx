@@ -269,6 +269,18 @@ fn enters_the_menu_bar_by_keyboard { mut t: Test, mut io: Io, mut mem: Mem } -> 
     step_board{ &k, &b }
     // bar keys: Alt+F is not Alt alone, and opens nothing (mnemonics are not supported)
     @expect(&t, is_focused_node{ ui = k.ui, path = "field" } and ui::find_node{ ui = k.ui, path = "File/New" } == null)
+    // Alt+Tab, as a host tells it: Alt goes down, comes up as the window loses the keyboard, and it is given back.
+    _ = ui::push_event{ ui = &k.ui, event = ui::Event::key{ key = ui::Key::none, down = true, repeat = false, mods = ui::MOD_ALT } }
+    step_board{ &k, &b }
+    _ = ui::push_event{ ui = &k.ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    _ = ui::push_event{ ui = &k.ui, event = ui::Event::focus{ gained = false } }
+    step_board{ &k, &b }
+    step_board{ &k, &b }
+    _ = ui::push_event{ ui = &k.ui, event = ui::Event::focus{ gained = true } }
+    step_board{ &k, &b }
+    step_board{ &k, &b }
+    // bar keys: leaving the window by Alt+Tab isn't Alt alone: the field has the focus still
+    @expect(&t, is_focused_node{ ui = k.ui, path = "field" })
     // bar keys: every frame is clean
     @expect(&t, k.d.unclean == 0)
 }

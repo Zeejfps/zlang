@@ -152,6 +152,10 @@ namespace ui {
                         b = b + 1
                     }
                     ui.input.pending.mods = 0
+                    // Alt was held to leave (Alt+Tab): SDL lets the keys go before it says so, which looks like
+                    // Alt alone and would give the focus to a menu bar.
+                    let n = @as(usize, ui.input.pending.keys)
+                    if n > 0 { if ui.input.pending_keys[n - 1].key == Key::alt { ui.input.pending.keys = ui.input.pending.keys - 1 } }
                 }
                 return false
             }

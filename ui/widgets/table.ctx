@@ -140,7 +140,10 @@ namespace ui {
             ask_wake{ &ui, after = 0.0 }
             if let w = around {
                 let inset = box.padding ifnull Insets{ .. }
-                room = pick_max_i32{ a = 0, b = sub_pixels{ a = w, b = add_pixels{ a = to_pixels{ ui, length = inset.left }, b = to_pixels{ ui, length = inset.right } } } }
+                // Less the bar there will be beside more rows than there is room for.
+                let more = t.scrollbar_mode == ScrollbarMode::classic and hold_pixels{ v = @as(i64, count) * @as(i64, to_pixels{ ui, length = row_height }) } > (get_height_around{ ui } ifnull MAX_PIXELS)
+                let bar = if more { scroll::get_thickness{ ui } } else { 0 }
+                room = pick_max_i32{ a = 0, b = sub_pixels{ a = w, b = add_pixels{ a = bar, b = add_pixels{ a = to_pixels{ ui, length = inset.left }, b = to_pixels{ ui, length = inset.right } } } } }
             }
         }
         let mut table = Table{ columns = columns[..n], count = @as(u32, n), lines = look.lines, .. }
