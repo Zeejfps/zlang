@@ -7,14 +7,14 @@ its Git part. Everything is a tab, in groups the user moves, splits and floats.
 
 ```
 ┌ menu ─────────────────────────────────────────────────────────────┐
-├ toolbar: Fetch Pull Push | Branch Stash Discard        Open folder ┤
+├───────────────────────────────────────────────────────────────────┤
 │ Repos    │ Branches │ History | Changes        │ Commit            │
 │          │          │                          ├───────────────────┤
 │          │          │                          │ Diff | (opened)   │
 ├ status bar: repo, branch, operation, identity ─────────────────────┤
 ```
 
-The middle is one dock. The picture is the default layout; the user changes it freely and it is
+There is no main toolbar: a panel has its own at its top. The middle is one dock. The picture is the default layout; the user changes it freely and it is
 saved. View > Reset layout puts it back.
 
 ### Panels
@@ -24,9 +24,9 @@ Each exists once, hides when closed, and comes back from the View menu or its ke
 | Tab | Shows |
 |---|---|
 | Repos | groups of repos; under a repo its worktrees and submodules; a dot for changes, counts for ahead and behind |
-| Branches | Local, Remote, Tags and Stashes as trees, folders by `/`, ahead and behind counts |
+| Branches | its toolbar: Fetch, Pull, Push, New branch; Local, Remote, Tags and Stashes as trees, folders by `/`, ahead and behind counts |
 | History | the commit graph, refs, subject, author, hash, date; search |
-| Changes | unstaged and staged files, the commit box, and the operation in progress |
+| Changes | its toolbar: Stash, Discard; unstaged and staged files, the commit box, and the operation in progress |
 | Commit | the commit picked in History: message, author, parents, files |
 | Diff | the file picked last in Changes or Commit |
 
@@ -40,7 +40,7 @@ one. Opened tabs are saved with the layout. A single click never makes a tab.
 
 ### The active repo
 
-There is one active repo. The panels, the toolbar and the status bar show it. Picking a repo shows
+There is one active repo. The panels and the status bar show it. Picking a repo shows
 what was last known of it at once, then refreshes it. Each repo keeps its own selection, folds,
 search, scroll places and unfinished commit message.
 
@@ -131,7 +131,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] 3. `git/` actions: everything under "What it does".
 - [x] 4. Folder watching in std.
 - [x] 5. `store/` and `work/`.
-- [x] 6. The app: window, dock, menu, toolbar, status bar, settings, the Repos tab.
+- [x] 6. The app: window, dock, menu, status bar, settings, the Repos tab.
 - [ ] 7. Branches, History, Commit and Diff tabs, and opened tabs.
 - [ ] 8. The Changes tab: staging, discarding, committing, amending.
 - [ ] 9. Clone, fetch, pull, push; branch, remote, tag and stash dialogs.
