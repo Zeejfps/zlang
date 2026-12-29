@@ -87,8 +87,16 @@ or pinned to a repo; the status bar shows the one in use.
 
 **The rest**: dark and light, UI scale, a shortcuts dialog where keys are changed, settings.
 
-Not part of this: the file browser and editor, language servers, the terminal, review walkthroughs,
-the assistant and agent chat, pairing, the updater. The terminal comes after this plan is done.
+Not part of this: the file browser and editor, language servers, the terminal, and the updater.
+
+GitBench's AI and review features stay out for good: review and walkthroughs, marking files as viewed,
+generated commit messages, the assistant and agent chat, pairing.
+
+## A base to extend
+
+This is a plain Git client that new panels are added to. A new panel is a tab, its own file and its
+commands; nothing else changes. The terminal is the likely next one, then perhaps better ways of
+working with agents.
 
 ## Rules
 
