@@ -13,9 +13,10 @@ namespace std {
         extern fn io_errno { mut io: Io } -> *mut i32
 
         // A sigset_t (1024 bits, signal N's at bit N - 1), and pthread_sigmask's and sigprocmask's
-        // `how` that takes the signals in a set out of the thread's blocked ones.
+        // `how`s: take the signals in a set out of the thread's blocked ones, or block just those.
         struct SigSet { bits: [16]u64 }
         const SIG_UNBLOCK: i32 = 1
+        const SIG_SETMASK: i32 = 2
 
         #c_symbol{ name = "pthread_sigmask" }
         extern fn io_sigmask { mut io: Io, how: i32, set: ?*SigSet, old: ?*mut SigSet } -> i32
@@ -222,6 +223,11 @@ namespace std {
         // that has gone, relies on the signal to end it. sigprocmask, since the child has one
         // thread, and it is async-signal-safe, which pthread_sigmask isn't said to be.
         //
+        // With a `terminal`, the path of the pseudo-terminal that fds are, the child takes it as its
+        // session's controlling terminal (TIOCSCTTY), and gets every signal's default action, and
+        // none blocked: a program started with SIGINT or SIGHUP ignored, as `nohup` and a shell's
+        // background job are, would hand that on, and Ctrl-C would do nothing on the terminal.
+        //
         // Between fork and exec the child is a copy of this program with only the thread that
         // called fork, whose other threads may have held locks, the C library's among them. So it
         // only makes calls that are async-signal-safe, and doesn't allocate, write standard
@@ -239,7 +245,7 @@ namespace std {
         // so on a task's worker it ends with that thread, if that thread ends
         // first. A child whose parent ended before it asked has another parent by then, and exits
         // instead.
-        fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, session: bool, die_with_parent: bool } -> proc::Error!i32 {
+        fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, session: bool, terminal: ?*u8, die_with_parent: bool } -> proc::Error!i32 {
             let parent = os::getpid{ &proc }
             let mut report: [2]i32 = [-1, -1]
             if pipe2{ &proc, fds = &report[0], flags = O_CLOEXEC } != 0 { return os::proc_failed{ code = proc_errno{ &proc }.* } }
@@ -258,11 +264,21 @@ namespace std {
                 return os::proc_failed{ code = e }
             }
             let pipe_only = sigpipe_only{}
+            let no_signals = SigSet{ bits = [0; 16] }
             let pid = fork{ &proc }
             if pid == 0 {
                 let mut code: i32 = 0
                 _ = os::set_signal{ &proc, signal = os::SIGPIPE, handler = os::SIG_DFL }
                 _ = proc_sigmask{ &proc, how = SIG_UNBLOCK, set = &pipe_only, old = null }
+                if terminal != null {
+                    // The C library keeps signals from 32 on, and Linux refuses SIGKILL and SIGSTOP.
+                    let mut signal: i32 = 1
+                    while signal < 32 {
+                        _ = os::set_signal{ &proc, signal, handler = os::SIG_DFL }
+                        signal = signal +% 1
+                    }
+                    _ = proc_sigmask{ &proc, how = SIG_SETMASK, set = &no_signals, old = null }
+                }
                 if die_with_parent {
                     if prctl{ &proc, option = PR_SET_PDEATHSIG, arg2 = 9, arg3 = 0, arg4 = 0, arg5 = 0 } != 0 { code = proc_errno{ &proc }.* }
                     if getppid{ &proc } != parent { exit_now{ &proc, code = 127 } }
@@ -287,6 +303,7 @@ namespace std {
                     }
                     k = k +% 1
                 }
+                if code == 0 and terminal != null and ioctl{ &proc, fd = 0, request = TIOCSCTTY, arg = null } != 0 { code = proc_errno{ &proc }.* }
                 if code == 0 {
                     if let d = dir {
                         if chdir{ &proc, path = d } != 0 { code = proc_errno{ &proc }.* }
@@ -406,10 +423,10 @@ namespace std {
         #c_symbol{ name = "closedir" }
         extern fn proc_closedir { mut proc: os::Proc, dir: u64 } -> i32
 
-        // What a process's /proc/PID/stat says that os needs: its process group's id, when it
-        // started, in clock ticks since the system started (starttime), and whether it has ended
-        // and waits to be reaped (a zombie, Z, or X).
-        struct Stat { group: u64, started: u64, ended: bool }
+        // What a process's /proc/PID/stat says that os needs: its process group's and its session's
+        // ids, when it started, in clock ticks since the system started (starttime), and whether it
+        // has ended and waits to be reaped (a zombie, Z, or X).
+        struct Stat { group: u64, session: u64, started: u64, ended: bool }
 
         // When process `pid` started (os::mark_group): its stat's starttime, in clock ticks since
         // the system started, which this start of the system tells apart (boot_id).
@@ -491,8 +508,9 @@ namespace std {
             return @as(i64, n)
         }
 
-        // A stat's process group (its fifth field) and starttime (its 22nd), read after the ")"
-        // that ends its second, the program's name, which may hold spaces and parentheses.
+        // A stat's process group and session (its fifth and sixth fields) and starttime (its 22nd),
+        // read after the ")" that ends its second, the program's name, which may hold spaces and
+        // parentheses.
         fn parse_stat { text: []u8 } -> ?Stat {
             let mut close = text.len
             while close > 0 and text[close - 1] != ')' { close = close - 1 }
@@ -501,6 +519,7 @@ namespace std {
             let mut field: u32 = 2
             let mut i = close
             let mut group: ?u64 = null
+            let mut session: ?u64 = null
             let mut ended = false
             while i < text.len {
                 if text[i] != ' ' {
@@ -513,10 +532,12 @@ namespace std {
                 let word = text[i + 1..end]
                 if field == 3 { ended = word.len == 1 and (word[0] == 'Z' or word[0] == 'X') }
                 if field == 5 { group = utf8::parse_u64{ s = utf8::String{ bytes = word } } }
+                if field == 6 { session = utf8::parse_u64{ s = utf8::String{ bytes = word } } }
                 if field == 22 {
                     let started = utf8::parse_u64{ s = utf8::String{ bytes = word } } ifnull { return null }
                     let g = group ifnull { return null }
-                    return Stat{ group = g, started, ended }
+                    let s = session ifnull { return null }
+                    return Stat{ group = g, session = s, started, ended }
                 }
                 i = end
             }

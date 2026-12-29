@@ -1,0 +1,182 @@
+// std: os on Linux and macOS, for std's pty (std/pty.ctx): a pseudo-terminal, whose one side
+// (the master) this program holds, and whose other (the line) is the program's terminal. What differs
+// is in namespace sys, std/os/linux/pty.ctx and std/os/macos/pty.ctx.
+//
+// The program leads a session of its own, so its id is the session's too, and what it starts is in
+// that session, each job of a shell in a process group of its own. It isn't reaped before pty_close,
+// which finds the session by that id: until then no other process can get it.
+
+namespace std {
+    namespace os {
+        // A pseudo-terminal, in memory of its own from malloc, which pty_close frees.
+        struct Terminal {
+            master: i32,                    // this program's side: it doesn't block, and exec closes it
+            pid: i32,                       // the program's id, its session's and its process group's
+            grace: u64,
+            reader: sys::Reader,            // what macOS's reads need (sys::start_reader)
+        }
+
+        extern fn posix_openpt { mut proc: Proc, flags: i32 } -> i32
+        extern fn grantpt { mut proc: Proc, fd: i32 } -> i32
+        extern fn unlockpt { mut proc: Proc, fd: i32 } -> i32
+        extern fn ptsname_r { mut proc: Proc, fd: i32, name: *mut u8, size: usize } -> i32
+        extern fn tcgetattr { mut proc: Proc, fd: i32, settings: *mut Settings } -> i32
+        extern fn tcsetattr { mut proc: Proc, fd: i32, when: i32, settings: *Settings } -> i32
+        extern fn waitid { mut proc: Proc, kind: i32, id: u32, info: *mut [128]u8, options: i32 } -> i32
+
+        // struct winsize, whose cells come rows first.
+        struct WindowSize { rows: u16, columns: u16, width: u16, height: u16 }
+
+        // struct termios, of 60 bytes on Linux and 72 on macOS: only its first field, the input
+        // modes, is looked at, a u32 on Linux and a u64 on macOS, whose low half this is.
+        struct Settings { input: u32, rest: [31]u32 }
+        const IUTF8: u32 = 0x4000
+
+        // waitid's: a process by its id; one that has ended, left as it is.
+        const P_PID: i32 = 1
+        const WEXITED: i32 = 4
+        // siginfo_t's si_code, an i32 at 8 on both, for a process that ended by itself; any other was
+        // ended by the signal in si_status.
+        const CLD_EXITED: i32 = 1
+
+        const EIO: i32 = 5
+        const SIGHUP: i32 = 1
+        const NAP_MOST: u64 = 16000000
+
+        fn pty_open { mut proc: Proc, argv: [][]u8, options: proc::Options, size: pty::Size, grace: u64 } -> proc::Error!*mut Terminal {
+            let mem = c_malloc{ &proc, size = @size_of(Terminal) } ifnull { return proc::other{ code = 12 } }      // ENOMEM
+            let terminal = @cast(*mut Terminal, mem)
+            let mut started = false
+            defer {
+                if not started { c_free{ &proc, p = mem } }
+            }
+            let master = above{ &proc, fd = posix_openpt{ &proc, flags = O_RDWR | sys::O_NOCTTY | sys::O_CLOEXEC } }
+            if master < 0 { return proc_failed{ code = sys::proc_errno{ &proc }.* } }
+            defer {
+                if not started { _ = close_fd{ &proc, fd = master } }
+            }
+            let mut path: [128]u8
+            if grantpt{ &proc, fd = master } != 0 or unlockpt{ &proc, fd = master } != 0 or ptsname_r{ &proc, fd = master, name = &path[0], size = path.len } != 0 {
+                return proc_failed{ code = sys::proc_errno{ &proc }.* }
+            }
+            // This program's own hold on the line, for as long as it takes to start the program: macOS
+            // gives a line no size before it has been opened. While it is open the end can't come.
+            let fd = above{ &proc, fd = sys::open_line{ &proc, path = @cast(cstr, &path[0]) } }
+            if fd < 0 { return proc_failed{ code = sys::proc_errno{ &proc }.* } }
+            defer _ = close_fd{ &proc, fd }
+            let mut settings = Settings{ input = 0, rest = [0; 31] }
+            if tcgetattr{ &proc, fd, settings = &settings } == 0 {
+                settings.input = settings.input | IUTF8
+                _ = tcsetattr{ &proc, fd, when = 0, settings = &settings }
+            }
+            try set_window_size{ &proc, fd = master, size }
+            if sys::fcntl{ &proc, fd = master, cmd = F_SETFL, arg = sys::O_NONBLOCK } < 0 { return proc_failed{ code = sys::proc_errno{ &proc }.* } }
+            let child = try start_program{ &proc, argv, options, line = Line{ fd, path = &path[0] } }
+            terminal.* = Terminal{ master, pid = @as(i32, child.id), grace, reader = sys::make_reader{} }
+            started = true
+            sys::start_reader{ &proc, terminal } iferr err{ error } {
+                terminal.grace = 0
+                pty_close{ &proc, terminal }
+                return error
+            }
+            return terminal
+        }
+
+        fn set_window_size { mut proc: Proc, fd: i32, size: pty::Size } -> proc::Error! {
+            let mut w = WindowSize{ rows = @as(u16, size.rows), columns = @as(u16, size.columns), width = @as(u16, size.width), height = @as(u16, size.height) }
+            while sys::ioctl{ &proc, fd, request = sys::TIOCSWINSZ, arg = &w } != 0 {
+                let e = sys::proc_errno{ &proc }.*
+                if e != EINTR { return proc_failed{ code = e } }
+            }
+        }
+
+        // The system signals the size to the terminal's foreground group (SIGWINCH), if it is another.
+        fn pty_resize { mut proc: Proc, terminal: *mut Terminal, size: pty::Size } -> proc::Error! {
+            try set_window_size{ &proc, fd = terminal.master, size }
+        }
+
+        fn pty_read { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, into: []mut u8 } -> proc::Error!usize {
+            return try sys::read_terminal{ &proc, &cancel, terminal, into }
+        }
+
+        // What the master gives now, waiting for it; 0 at the end, which Linux says as EIO.
+        fn read_master { mut proc: Proc, mut cancel: task::Cancel, master: i32, into: []mut u8 } -> proc::Error!usize {
+            return pipe_read{ &proc, &cancel, pipe = @as(u64, master), into } iferr err{ error } {
+                if error is proc::other{ code == EIO } { return 0 }
+                return error
+            }
+        }
+
+        // It polls before each write, not only once the line is full: Linux takes what is written to a
+        // line that nobody holds, until that is full, and says only by POLLHUP that nobody does. macOS
+        // says EIO.
+        fn pty_write { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, bytes: []u8 } -> proc::Error!usize {
+            try task::check{ &cancel }
+            while true {
+                let events = try await_events{ &proc, &cancel, fd = terminal.master, events = POLLOUT }
+                if events & POLLHUP != 0 { return proc::broken_pipe }
+                let n = write_fd{ &proc, fd = terminal.master, buf = bytes.ptr, count = bytes.len }
+                if n >= 0 { return @as(usize, n) }
+                let e = sys::proc_errno{ &proc }.*
+                if e == EIO { return proc::broken_pipe }
+                if e != sys::EAGAIN and e != EINTR { return proc_failed{ code = e } }
+            }
+        }
+
+        fn pty_wait_for { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, nanoseconds: u64 } -> proc::Error!?i32 {
+            try task::check{ &cancel }
+            if not try await_exit_within{ &proc, &cancel, pid = terminal.pid, nanoseconds } { return null }
+            // The code without reaping it (WNOWAIT), as waitpid's would be.
+            let mut info: [128]u8
+            while waitid{ &proc, kind = P_PID, id = @as(u32, terminal.pid), &info, options = WEXITED | sys::WNOWAIT } != 0 {
+                let e = sys::proc_errno{ &proc }.*
+                if e != EINTR { return proc_failed{ code = e } }
+            }
+            let status = i32_at{ &info, at = sys::SI_STATUS }
+            return if i32_at{ &info, at = 8 } == CLD_EXITED { status & 255 } else { 128 + status }
+        }
+
+        fn i32_at { info: *[128]u8, at: usize } -> i32 {
+            return @cast(*i32, @cast(*u8, info) + at).*
+        }
+
+        // Closing the master is what closing a terminal's window does: the system sends SIGHUP to the
+        // program, its session's leader, and to the foreground group, and what they write from then
+        // on fails rather than waits. A shell passes it on to its jobs; what is left of the session
+        // once the program has ended is told here. Then it is all ended, before the program is
+        // reaped.
+        fn pty_close { mut proc: Proc, terminal: *mut Terminal } {
+            let pid = terminal.pid
+            let until = deadline{ &proc, nanoseconds = terminal.grace }
+            sys::stop_reader{ &proc, terminal }
+            _ = close_fd{ &proc, fd = terminal.master }
+            let found = sys::await_exit{ &proc, pid, nanoseconds = terminal.grace, cancel = 0 } iferr { TIMED_OUT }
+            if found == EXITED and sys::signal_session{ &proc, session = pid, signal = SIGHUP } > 0 {
+                _ = sys::signal_session{ &proc, session = pid, signal = sys::SIGCONT }      // for one that is stopped
+                await_session{ &proc, session = pid, signal = 0, until }
+            }
+            _ = c_kill{ &proc, pid = 0 - pid, signal = SIGKILL }
+            await_session{ &proc, session = pid, signal = SIGKILL, until = deadline{ &proc, nanoseconds = SESSION_WAIT } }
+            // Reaped now, or once it ends: what another user runs (sudo) this one may not end.
+            release{ &proc, child = proc::Child{ id = @as(u64, pid), group = 0, cleanup = 0, stdin = null, stdout = null, stderr = null, .. } }
+            c_free{ &proc, p = @cast(*mut u8, terminal) }
+        }
+
+        // How long pty_close waits for processes it has ended to be gone.
+        const SESSION_WAIT: u64 = 1000000000
+
+        // Sends `signal` (0 for none) to what runs of the session, until nothing does, or the time
+        // `until`: again each time, as one may have started another meanwhile. Nothing tells a program
+        // of the end of processes that aren't its children, so it looks, more and more seldom.
+        fn await_session { mut proc: Proc, session: i32, signal: i32, until: u64 } {
+            let mut nap: u64 = 1000000
+            while sys::signal_session{ &proc, session, signal } > 0 {
+                let left = remaining{ &proc, deadline = until }
+                if left == 0 { return }
+                let t = Timespec{ sec = 0, nsec = @as(i64, @min(nap, left)) }
+                _ = proc_nanosleep{ &proc, request = &t, remaining = null }
+                nap = @min(nap * 2, NAP_MOST)
+            }
+        }
+    }
+}

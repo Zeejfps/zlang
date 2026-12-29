@@ -1,0 +1,171 @@
+// std: pty. A program on a pseudo-terminal: what a terminal's window runs its shell on. The program
+// has a terminal as it would in any other window, with a size, colours and keys, and this program
+// is the terminal: it reads what the program writes to it, escape sequences and all, and writes
+// what is typed.
+//
+//   fn run_tests { mut proc: Proc, mut io: Io } -> !i32 {
+//       let env: [1][]u8 = ["TERM=xterm-256color"]
+//       let size = pty::Size{ columns = 120, rows = 40, .. }
+//       let pty = try pty::spawn{ &proc, argv = ["bash"], options = pty::Options{ env = env[..], size, .. } }
+//       defer pty::close{ &proc, pty }                          // whatever still runs, ends
+//       _ = try pty::write{ &proc, pty, bytes = "make test; exit\r" }        // Enter is "\r"
+//       let mut buf: [4096]u8
+//       while true {
+//           let n = try pty::read{ &proc, pty, into = buf[..] }              // waits for more
+//           if n == 0 { break }                                 // nobody holds the terminal now
+//           io::write{ &io, to = io::Stream::out, bytes = buf[..n] }
+//       }
+//       return try pty::wait{ &proc, pty }
+//   }
+//
+// The terminal is the program's controlling one, in a session of its own, so its keys work as they
+// do in a window: Ctrl-C is the byte 3, and ends what runs in front, not the shell; Ctrl-Z, Ctrl-D
+// and job control too. So nothing here sends signals but `close`.
+//
+// A Pty is used from several tasks at once: one may wait in `read` while another is in `write`,
+// `resize` or `wait`. Two that read, or two that write, share what comes or mix what goes. `close`
+// is the one exception: it comes once, after every other call has returned, so cancel the tasks
+// that are in one, and wait for them, first.
+//
+// What the program writes is kept until it is read, up to what the system keeps (from 4 KiB to some
+// 100 KiB); then it waits. So a program that writes without end is slowed to how fast it is read,
+// and one that isn't read may never end. What is written to it is kept until it reads it, and
+// then `write` waits, for that time alone: `read` goes on.
+//
+// std sets no variables: a program finds out what the terminal can do from TERM (as
+// `xterm-256color`) and COLORTERM (`truecolor`), which the caller gives in `env`.
+//
+// The systems differ:
+//
+//   - On Linux and macOS it is a pseudo-terminal, and `read` gives the bytes the program wrote, as
+//     the terminal's settings have them ("\n" is "\r\n" until the program says otherwise). They
+//     start as the system's defaults, with UTF-8 input on (IUTF8). A program that reads by lines
+//     gets no line longer than the system's most (4095 bytes on Linux, 1024 on macOS).
+//   - On Windows it is a pseudo console (ConPTY, Windows 10 1809 and later), which draws what the
+//     program writes on a screen of its own and tells of the screen in escape sequences. So `read`
+//     gives what makes the same picture, not the same bytes, and more than the program wrote:
+//     it sets modes and the title. A program that writes bytes, rather than UTF-16, writes them in
+//     the console's code page, which is the system's until it sets it.
+//   - Before Windows 11 24H2 a pseudo console doesn't say when all that held it are gone, so there
+//     the terminal ends when the program does, and what it left running on it is told to close.
+//   - Windows hands a program its starter's "Ctrl-C ignored" (a program started in a group of its
+//     own has it). `spawn` turns that off for this program, as SetConsoleCtrlHandler(NULL, FALSE)
+//     does, since it can't be turned off for a child alone.
+//   - macOS drops what a program wrote and nobody read once the terminal's last holder has gone, so
+//     there a thread of std's reads ahead, up to 1 MiB. What is written past that by a program that
+//     then ends may be lost.
+
+namespace std {
+    namespace pty {
+        // What these may fail with: proc's errors, for the same reasons. A `write` once the program
+        // is gone, and with it the terminal, fails with proc::broken_pipe.
+        type Error = proc::Error
+
+        // A terminal's size in cells, and in pixels for the programs that draw pictures, 0 where it
+        // isn't known (Windows has no use for them). A number of cells below 1 is taken as 1, and
+        // any past 32767, the most Windows takes, as that.
+        struct Size { columns: u32 = 80, rows: u32 = 24, width: u32 = 0, height: u32 = 0 }
+
+        // How `spawn` starts a program. `env`, `unset_env`, `dir` and `strict_batch_arguments` are
+        // proc::Options', which says more.
+        struct Options {
+            env: [][]u8 = [],               // "KEY=VALUE" entries the program gets besides this one's environment
+            unset_env: [][]u8 = [],         // names of this program's variables the program doesn't get
+            dir: []u8 = "",                 // the program's working directory; "" is this program's
+            size: Size = Size{ .. },
+            grace: u64 = 1000000000,        // how many nanoseconds `close` gives what still runs to end by itself
+            strict_batch_arguments: bool = false,
+        }
+
+        // A program on a pseudo-terminal, from `spawn` until `close`.
+        struct Pty { terminal: *mut os::Terminal }
+
+        // Starts program argv[0] with the arguments argv[1..] on a new pseudo-terminal, as
+        // proc::spawn starts one: found the same way, a batch file too, with the same environment
+        // and the same errors: proc::not_found, proc::permission_denied and proc::bad_argument
+        // among them. Whatever it starts is let go of, if this program ends without `close`: on
+        // Linux and macOS as when a terminal's window is closed, on Windows by ending it.
+        fn spawn { mut proc: Proc, argv: [][]u8, options: Options } -> Error!Pty {
+            try task::check{ cancel = &proc }
+            let start = proc::Options{
+                env = options.env,
+                unset_env = options.unset_env,
+                dir = options.dir,
+                group = true,
+                strict_batch_arguments = options.strict_batch_arguments,
+                ..
+            }
+            try proc::check_program{ argv, options = start }
+            return Pty{ terminal = try os::pty_open{ &proc, argv, options = start, size = clamp_size{ size = options.size }, grace = options.grace } }
+        }
+
+        // Reads at most into.len bytes of what the program, and what it started, wrote to the
+        // terminal. Returns how many; 0 at the end, once none of them has the terminal any more and
+        // all they wrote was read, and on every read after. It waits until there is something. A
+        // cancel or a deadline stops it, and loses nothing: the next read goes on from there.
+        fn read { mut proc: Proc, pty: Pty, into: []mut u8 } -> Error!usize {
+            if into.len == 0 { return 0 }
+            return try os::pty_read{ &proc, cancel = &proc, terminal = pty.terminal, into }
+        }
+
+        // Writes all of `bytes` to the terminal, as if typed: Enter is "\r", and Ctrl-C the byte 3.
+        // It waits while the terminal has no room, as when the program doesn't read; a cancel or a
+        // deadline stops it, with some of the bytes written, and how many isn't known.
+        fn write { mut proc: Proc, pty: Pty, bytes: []u8 } -> Error!usize {
+            let mut done: usize = 0
+            while done < bytes.len {
+                done = done + try os::pty_write{ &proc, cancel = &proc, terminal = pty.terminal, bytes = bytes[done..] }
+            }
+            return done
+        }
+
+        // Gives the terminal another size, which its programs learn of (SIGWINCH, or a console's
+        // event). It never waits. A terminal that has ended takes it, and nothing comes of it.
+        fn resize { mut proc: Proc, pty: Pty, size: Size } -> Error! {
+            try os::pty_resize{ &proc, terminal = pty.terminal, size = clamp_size{ size } }
+        }
+
+        // Waits for the program to end, and returns its exit code as proc::wait does: 128 + N if
+        // signal N ended it. It may be asked again, and by several tasks. What the program wrote is
+        // still there to read, and what it started may run on. A cancel or a deadline stops it.
+        fn wait { mut proc: Proc, pty: Pty } -> Error!i32 {
+            while true {
+                let code = try wait_for{ &proc, pty, nanoseconds = task::FOREVER - 1 }
+                return code ifnull { continue }
+            }
+        }
+
+        // As `wait`, giving up after `nanoseconds`: null if the program still runs. 0 looks without
+        // waiting.
+        fn wait_for { mut proc: Proc, pty: Pty, nanoseconds: u64 } -> Error!?i32 {
+            return try os::pty_wait_for{ &proc, cancel = &proc, terminal = pty.terminal, nanoseconds }
+        }
+
+        // Ends the terminal and what runs on it, and lets go of all it took. First as closing a
+        // terminal's window does: SIGHUP on Linux and macOS, CTRL_CLOSE_EVENT on Windows. What
+        // still runs after Options' `grace` is ended at once, as proc::kill ends it: the
+        // program and everything it started, whether it uses the terminal or not. Only what left
+        // for good is left alone: on Linux and macOS what made a session of its own (setsid, as a
+        // daemon does), on Windows what broke away from its job (CREATE_BREAKAWAY_FROM_JOB), as
+        // proc's `detached` children do.
+        //
+        // It returns once they are gone: at once if nothing ran, and after `grace` at most where
+        // something doesn't end by itself, but before Windows 11 24H2, where Windows itself gives a
+        // program 5 seconds. What the system won't let this program end, such as another user's
+        // (sudo), it waits a second more for, and then leaves. A cancel or a deadline doesn't stop it, so that a `defer` of it leaves
+        // nothing behind however the task ends. What the programs write meanwhile is dropped. No
+        // task may be in another call on this Pty, and none may use it after.
+        fn close { mut proc: Proc, pty: Pty } {
+            os::pty_close{ &proc, terminal = pty.terminal }
+        }
+
+        fn clamp_size { size: Size } -> Size {
+            return Size{
+                columns = @clamp(size.columns, 1, 32767),
+                rows = @clamp(size.rows, 1, 32767),
+                width = @min(size.width, 65535),
+                height = @min(size.height, 65535),
+            }
+        }
+    }
+}

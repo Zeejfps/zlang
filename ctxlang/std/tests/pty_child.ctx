@@ -1,0 +1,200 @@
+// What pty's tests run on a pseudo-terminal (pty.ctx): this test program again, whose first argument
+// after `--pty-child` says what it does there. It says `ready` once it has begun, where a test waits for that.
+
+use std::{Args, Fs, Io, Mem, Proc, Stop, Test, Threads, fs, io, proc, stop, task, test, thread, utf8}
+
+namespace pty_child {
+    fn say { mut io: Io, text: []u8 } {
+        io::write{ &io, to = io::Stream::out, bytes = text }
+        io::flush{ &io }
+    }
+
+    fn number { args: [][]u8, at: usize } -> u64 {
+        if at >= args.len { return 0 }
+        return utf8::parse_u64{ s = utf8::String{ bytes = args[at] } } ifnull 0
+    }
+
+    // The letter at `at` of what the big transfers send, either way, with a line break every 64.
+    fn letter { at: u64 } -> u8 {
+        if at % 64 == 63 { return '\r' }
+        return 'a' + @as(u8, (at / 64 + at) % 26)
+    }
+
+    // How many letters of the pattern came, up to `count`, without a break in it.
+    fn read_pattern { mut io: Io, count: u64 } -> u64 {
+        let mut at: u64 = 0
+        let mut buf: [4096]u8
+        while at < count {
+            let n = io::read{ &io, into = buf[..] }
+            if n == 0 { return at }
+            for c in buf[..n] {
+                if c != letter{ at } { return at }
+                at = at + 1
+            }
+        }
+        return at
+    }
+
+    fn write_lines { mut io: Io, count: u64 } -> bool {
+        for i in 0..count { io::println_fmt{ &io, text = @fmt("line {:06}.", i) } }
+        io::flush{ &io }
+        return true
+    }
+
+    // Starts this program again on the same terminal: `args` say what it does there.
+    fn start_other { mut proc: Proc, args: [][]u8, group: bool } -> !proc::Child {
+        let mut argv: [4][]u8 = [proc::exe_path{ &proc }, "--pty-child", "", ""]
+        for a at i in args { argv[i + 2] = a }
+        return try proc::spawn{ &proc, argv = argv[..args.len + 2], options = proc::Options{ group, leftovers = proc::Leftovers::keep, .. } }
+    }
+
+    // Reads lines, and runs this program with each as its arguments, as a shell does, until `exit`.
+    // Ctrl-C ends what it runs, not it.
+    fn run_shell { mut io: Io, mut proc: Proc } -> !i32 {
+        let mut line: [256]u8
+        while true {
+            say{ &io, text = "shell>" }
+            let text = (io::read_line{ &io, into = line[..] } ifnull { return 1 }).bytes
+            let mut n = text.len
+            while n > 0 and (text[n - 1] == '\r' or text[n - 1] == '\n') { n = n - 1 }
+            if text[..n] == "exit" { return 5 }
+            if n == 0 { continue }
+            let mut child = try start_other{ &proc, args = [text[..n]], group = false }
+            let code = try proc::wait{ &proc, &child }
+            io::println_fmt{ &io, text = @fmt("ended with {}", code) }
+        }
+    }
+
+    // Does what args[0] says, and returns the exit code.
+    fn run { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, mut stop: Stop, args: Args } -> !i32 {
+        pty_system::set_up{ &proc }
+        let what: []u8 = if args.len > 0 { args[0] } else { "" }
+        if what == "exit" { return @trunc(i32, number{ args, at = 1 }) }
+        if what == "say" {
+            say{ &io, text = args[1] }
+            return 0
+        }
+        if what == "about" {
+            let size = pty_system::read_size{ &proc }
+            io::println_fmt{ &io, text = @fmt("terminal {} size {}x{}.", pty_system::is_on_terminal{ &proc }, size[0], size[1]) }
+            return 7
+        }
+        if what == "variables" {
+            for name in args[1..] {
+                if let value = proc::env{ &proc, name } { io::println_fmt{ &io, text = @fmt("{}=[{}]", name, value) } } else { io::println_fmt{ &io, text = @fmt("{} unset", name) } }
+            }
+            return 0
+        }
+        if what == "touch" {
+            _ = try fs::write_all{ &fs, path = args[1], bytes = "here" }
+            return 0
+        }
+        if what == "sleep" {
+            say{ &io, text = "ready\r\n" }
+            thread::sleep{ &threads, nanoseconds = 60000000000 }
+            return 0
+        }
+        if what == "sizes" {
+            // Each size the terminal has, as it changes, until it is `args[1]` columns wide.
+            let mut last: [2]u32 = [0, 0]
+            while last[0] != number{ args, at = 1 } {
+                let size = pty_system::read_size{ &proc }
+                if size != last {
+                    io::println_fmt{ &io, text = @fmt("size {}x{}.", size[0], size[1]) }
+                    io::flush{ &io }
+                }
+                last = size
+                thread::sleep{ &threads, nanoseconds = 2000000 }
+            }
+            return 0
+        }
+        if what == "lines" { return if write_lines{ &io, count = number{ args, at = 1 } } { 0 } else { 1 } }
+        if what == "flood" { while true { _ = write_lines{ &io, count = 1000 } } }
+        if what == "exchange" {
+            // Reads the pattern while it writes lines, as many as args[1] and args[2] say.
+            pty_system::set_raw{ &proc }
+            say{ &io, text = "ready\r\n" }
+            let mut writing: task::Task(bool)
+            try task::start_concurrent{ &threads, task = &writing, run = write_lines{ &io, count = number{ args, at = 2 }, _ } }
+            let count = number{ args, at = 1 }
+            let got = read_pattern{ &io, count }
+            _ = task::wait{ &threads, task = &writing }
+            io::println_fmt{ &io, text = @fmt("got {} of {}.", got, count) }
+            return 0
+        }
+        if what == "echo" {
+            // What is typed, up to a `.`, between brackets.
+            pty_system::set_raw{ &proc }
+            say{ &io, text = "ready[" }
+            let mut buf: [256]u8
+            while true {
+                let n = io::read{ &io, into = buf[..] }
+                if n == 0 { break }
+                let last = buf[n - 1] == '.'
+                say{ &io, text = if last { buf[..n - 1] } else { buf[..n] } }
+                if last { break }
+            }
+            say{ &io, text = "]" }
+            return 0
+        }
+        if what == "take" {
+            // Ends after it has read some of what is typed, and not the rest.
+            pty_system::set_raw{ &proc }
+            say{ &io, text = "ready\r\n" }
+            let count = number{ args, at = 1 }
+            return if read_pattern{ &io, count } >= count { 0 } else { 1 }
+        }
+        if what == "deaf" {
+            // Never reads, never ends by itself, and pays no heed to being asked to; nor does what it
+            // starts, in a group of its own, which starts one more.
+            pty_system::ignore_hangup{ &proc }
+            let left = number{ args, at = 1 }
+            io::println_fmt{ &io, text = @fmt("id {}.", pty_system::read_id{ &proc }) }
+            io::flush{ &io }
+            if left > 0 {
+                let less: []u8 = if left == 2 { "1" } else { "0" }
+                _ = try start_other{ &proc, args = ["deaf", less], group = true }
+            }
+            while true { thread::sleep{ &threads, nanoseconds = 60000000000 } }
+        }
+        if what == "leave" {
+            // Ends at once, and what it leaves on the terminal says its last words after that.
+            // In a group of its own, as a shell's background job is: Linux and macOS end the group in
+            // front with the session's leader.
+            _ = try start_other{ &proc, args = ["late", args[1]], group = true }
+            say{ &io, text = "gone. " }
+            return 3
+        }
+        if what == "late" {
+            // Once the file args[1] is there.
+            while fs::get_kind{ &fs, path = args[1] } is fs::not_found { thread::sleep{ &threads, nanoseconds = 2000000 } }
+            say{ &io, text = "last words.\r\n" }
+            return 0
+        }
+        if what == "farewell" {
+            // Makes the file args[1] when the terminal is closed.
+            pty_system::hold_hangup{ &proc }
+            say{ &io, text = "ready\r\n" }
+            try pty_system::await_hangup{ &proc, &stop }
+            _ = try fs::write_all{ &fs, path = args[1], bytes = "farewell" }
+            return 0
+        }
+        if what == "shell" {
+            _ = try stop::wait_for{ &stop, nanoseconds = 0 }        // takes Ctrl-C over
+            return try run_shell{ &io, &proc }
+        }
+        return 99
+    }
+}
+
+// This program is std's runner of its tests, but for `--pty-child`, with which pty's tests start it.
+#test_main
+fn start_tests { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut stop: Stop, mut t: Test, args: Args, count: usize, case: &fn{ index: usize } -> test::Case, run: &fn{ index: usize } -> i32 } -> i32 {
+    if args.len > 1 and args[0] == "--pty-child" {
+        return pty_child::run{ &io, &fs, &proc, &threads, &stop, args = args[1..] } iferr err{ error } {
+            io::eprintln_fmt{ &io, text = @fmt("pty_child: {}", error) }
+            return 98
+        }
+    }
+    return test::main{ &io, &fs, &mem, &proc, &t, args, count, case, run }
+}

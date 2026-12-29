@@ -1,0 +1,194 @@
+// std: os on Windows, for std's pty (std/pty.ctx): a pseudo console, ConPTY. Windows starts a console
+// host for it (conhost.exe), a program that is the console, which reads and writes this program's two
+// pipes. Those are proc's (make_pipe), so that a cancel stops a read or a write of them.
+//
+// When it ends: once ReleasePseudoConsole has let go of this program's hold, the host ends when the
+// last program on the console has, and has written all it had by then; its pipe then ends, which is
+// the end `read` tells of. Windows before 11 24H2 hasn't that function, and there the host stays until
+// ClosePseudoConsole. That is called when the program ends, on a thread of Windows' pool, since it
+// waits there until the output has been read.
+//
+// The program is in a Job Object, which ends what is in it when this program ends or closes it.
+
+namespace std {
+    namespace os {
+        // A pseudo-terminal, in memory of its own from malloc, which pty_close frees.
+        struct Terminal {
+            child: proc::Child,             // the program, in its Job Object
+            output: u64,                    // this program's end of the pipe the host writes; 0 for none
+            input: u64,                     // and of the one it reads
+            lock: Mutex,                    // held for `console`, which pty_ended may close as another task resizes it
+            console: u64,                   // the HPCON; 0 once it is closed
+            wait: u64,                      // the pool's wait for the program's end, before 11 24H2; 0 for none
+            grace: u64,
+        }
+
+        // Its size is a COORD, two i16s, which C passes as one u32. HRESULTs, 0 or below 0.
+        extern fn CreatePseudoConsole { mut proc: Proc, size: u32, input: u64, output: u64, flags: u32, mut console: u64 } -> i32
+        extern fn ResizePseudoConsole { mut proc: Proc, console: u64, size: u32 } -> i32
+        extern fn ClosePseudoConsole { mut proc: Proc, console: u64 }
+        type ReleaseFn = extern fn{ mut proc: Proc, console: u64 } -> i32
+        extern fn GetModuleHandleW { mut proc: Proc, name: *u16 } -> u64
+        #c_symbol{ name = "GetProcAddress" }
+        extern fn find_release { mut proc: Proc, module: u64, name: cstr } -> ?ReleaseFn
+        extern fn RegisterWaitForSingleObject { mut proc: Proc, mut wait: u64, handle: u64, run: extern fn{ context: ?*mut u8, timed_out: u8 }, context: ?*mut u8, ms: u32, flags: u32 } -> i32
+        extern fn UnregisterWaitEx { mut proc: Proc, wait: u64, event: u64 } -> i32
+        #c_symbol{ name = "SetConsoleCtrlHandler" }
+        extern fn ignore_ctrl_c { mut proc: Proc, handler: ?*u8, ignore: i32 } -> i32
+        #c_symbol{ name = "Sleep" }
+        extern fn proc_sleep { mut proc: Proc, ms: u32 }
+
+        const WT_EXECUTELONGFUNCTION: u32 = 0x10
+        const WT_EXECUTEONLYONCE: u32 = 0x8
+        // UnregisterWaitEx's event for waiting until the callback has returned.
+        const WAIT_FOR_CALLBACK: u64 = 18446744073709551615
+
+        // HRESULT_FROM_WIN32 of ERROR_BROKEN_PIPE and ERROR_NO_DATA: the console host has ended.
+        const HRESULT_BROKEN_PIPE: i32 = -2147024787
+        const HRESULT_NO_DATA: i32 = -2147024664
+
+        fn pty_open { mut proc: Proc, argv: [][]u8, options: proc::Options, size: pty::Size, grace: u64 } -> proc::Error!*mut Terminal {
+            let mem = c_malloc{ &proc, size = @size_of(Terminal) } ifnull { return proc::other{ code = 8 } }       // ERROR_NOT_ENOUGH_MEMORY
+            let terminal = @cast(*mut Terminal, mem)
+            let mut started = false
+            defer {
+                if not started { c_free{ &proc, p = mem } }
+            }
+            let output = try make_pipe{ &proc, inbound = true, inherit = false }
+            let mut open = true                 // output.ours is
+            defer {
+                if not started and open { _ = close_handle{ &proc, handle = output.ours } }
+            }
+            // The console host has its own copies of its ends by the time this returns.
+            defer _ = close_handle{ &proc, handle = output.theirs }
+            let input = try make_pipe{ &proc, inbound = false, inherit = false }
+            defer {
+                if not started { _ = close_handle{ &proc, handle = input.ours } }
+            }
+            defer _ = close_handle{ &proc, handle = input.theirs }
+            let mut console: u64 = 0
+            let made = CreatePseudoConsole{ &proc, size = pack_size{ size }, input = input.theirs, output = output.theirs, flags = 0, &console }
+            if made < 0 { return proc::other{ code = @as(i64, made) } }
+            _ = ignore_ctrl_c{ &proc, handler = null, ignore = 0 }
+            let child = start_program{ &proc, argv, options, terminal = console } iferr err{ error } {
+                // Before 11 24H2 ClosePseudoConsole waits until the host's output has been read, or can't be.
+                _ = close_handle{ &proc, handle = output.ours }
+                open = false
+                ClosePseudoConsole{ &proc, console }
+                return error
+            }
+            terminal.* = Terminal{ child, output = output.ours, input = input.ours, lock = mutex_make{}, console, wait = 0, grace }
+            started = true
+            let kernel32 = KERNEL32
+            if let release = find_release{ &proc, module = GetModuleHandleW{ &proc, name = &kernel32[0] }, name = "ReleasePseudoConsole" } {
+                _ = release{ &proc, console }
+            } else if RegisterWaitForSingleObject{ &proc, wait = &terminal.wait, handle = child.id, run = pty_ended, context = mem, ms = INFINITE, flags = WT_EXECUTEONLYONCE | WT_EXECUTELONGFUNCTION } == 0 {
+                let e = last_error{ &proc }
+                terminal.wait = 0
+                terminal.grace = 0
+                pty_close{ &proc, terminal }
+                return proc_failed{ code = e }
+            }
+            return terminal
+        }
+
+        // "kernel32.dll" and a zero.
+        const KERNEL32: [13]u16 = [107, 101, 114, 110, 101, 108, 51, 50, 46, 100, 108, 108, 0]
+
+        fn pack_size { size: pty::Size } -> u32 {
+            return size.columns | (size.rows << 16)
+        }
+
+        // The program has ended, before 11 24H2: its console is closed, so that the host writes what is
+        // left, and ends. On a thread of Windows' pool. C passes no capability to a callback that any
+        // thread calls (spec §18, Callbacks, rule 6), but this one is the layer's own, which only
+        // pty_open, holding a Proc, hands to Windows.
+        #c_callback{ any_thread = true }
+        fn pty_ended { context: ?*mut u8, timed_out: u8 } {
+            let at = context ifnull { return }
+            let none: u8 = 0
+            let mut proc = @cast(*Proc, &none).*
+            close_console{ &proc, terminal = @cast(*mut Terminal, at) }
+        }
+
+        // Closes the console, if it isn't closed. Its programs get CTRL_CLOSE_EVENT.
+        fn close_console { mut proc: Proc, terminal: *mut Terminal } {
+            mutex_lock{ mutex = &terminal.lock }
+            let console = terminal.console
+            terminal.console = 0
+            mutex_unlock{ mutex = &terminal.lock }
+            if console != 0 { ClosePseudoConsole{ &proc, console } }
+        }
+
+        fn pty_read { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, into: []mut u8 } -> proc::Error!usize {
+            return try pipe_read{ &proc, &cancel, pipe = terminal.output, into }
+        }
+
+        fn pty_write { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, bytes: []u8 } -> proc::Error!usize {
+            return try pipe_write{ &proc, &cancel, pipe = terminal.input, bytes }
+        }
+
+        fn pty_resize { mut proc: Proc, terminal: *mut Terminal, size: pty::Size } -> proc::Error! {
+            mutex_lock{ mutex = &terminal.lock }
+            defer mutex_unlock{ mutex = &terminal.lock }
+            if terminal.console == 0 { return }
+            let r = ResizePseudoConsole{ &proc, console = terminal.console, size = pack_size{ size } }
+            if r < 0 and r != HRESULT_BROKEN_PIPE and r != HRESULT_NO_DATA { return proc::other{ code = @as(i64, r) } }
+        }
+
+        fn pty_wait_for { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, nanoseconds: u64 } -> proc::Error!?i32 {
+            try task::check{ &cancel }
+            let r = await_handle{ &cancel, handle = terminal.child.id, nanoseconds }
+            if r == AWAIT_STOPPED { return task::get_stop_error{ &cancel } }
+            if r == AWAIT_FAILED { return proc_failed{ code = last_error{ &proc } } }
+            if r == AWAIT_TIMED_OUT { return null }
+            return try exit_code{ &proc, id = terminal.child.id }
+        }
+
+        // The output's pipe is closed first, so that nothing waits for it to be read: not the host, nor
+        // ClosePseudoConsole, which before 11 24H2 waits for the host. Then the programs are told
+        // (CTRL_CLOSE_EVENT), given the rest of `grace`, and ended with their job.
+        fn pty_close { mut proc: Proc, terminal: *mut Terminal } {
+            let until = tick_count_of{ &proc } + millis{ nanoseconds = terminal.grace }
+            _ = close_handle{ &proc, handle = terminal.output }
+            if terminal.wait != 0 { _ = UnregisterWaitEx{ &proc, wait = terminal.wait, event = WAIT_FOR_CALLBACK } }
+            close_console{ &proc, terminal }
+            _ = close_handle{ &proc, handle = terminal.input }
+            let child = terminal.child
+            _ = WaitForSingleObject{ &proc, handle = child.id, ms = ms_until{ &proc, until } }
+            await_job{ &proc, job = child.group, until }
+            _ = TerminateJobObject{ &proc, job = child.group, code = @as(u32, proc::KILLED) }
+            let gone = tick_count_of{ &proc } + JOB_WAIT
+            _ = WaitForSingleObject{ &proc, handle = child.id, ms = ms_until{ &proc, until = gone } }
+            await_job{ &proc, job = child.group, until = gone }
+            close_child{ &proc, child }
+            c_free{ &proc, p = @cast(*mut u8, terminal) }
+        }
+
+        #c_symbol{ name = "GetTickCount64" }
+        extern fn tick_count_of { mut proc: Proc } -> u64
+
+        // How long pty_close waits, in milliseconds, for processes it has ended to be gone.
+        const JOB_WAIT: u64 = 1000
+
+        fn ms_until { mut proc: Proc, until: u64 } -> u32 {
+            let now = tick_count_of{ &proc }
+            return if now >= until { 0 } else { @as(u32, @min(until - now, @as(u64, INFINITE - 1))) }
+        }
+
+        // Waits until nothing runs in `job`, or the time `until`. Windows signals nothing for that (a
+        // completion port aside), so it looks, more and more seldom.
+        fn await_job { mut proc: Proc, job: u64, until: u64 } {
+            let mut nap: u32 = 1
+            while true {
+                let mut info = JobAccounting{ times = [0; 4], counts = [0; 4] }
+                if QueryInformationJobObject{ &proc, job, class = JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &info, size = @as(u32, @size_of(JobAccounting)), returned = null } == 0 { return }
+                if info.counts[2] == 0 { return }
+                let left = ms_until{ &proc, until }
+                if left == 0 { return }
+                proc_sleep{ &proc, ms = @min(nap, left) }
+                nap = @min(nap * 2, 16)
+            }
+        }
+    }
+}

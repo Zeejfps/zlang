@@ -1,0 +1,106 @@
+// What pty's tests and the program they run ask of Linux and macOS, which std has no call for.
+
+use std::{Fs, Mem, Proc, Stop, fs, heap, proc}
+
+namespace pty_system {
+    extern fn isatty { mut proc: Proc, fd: i32 } -> i32
+    extern fn tcgetpgrp { mut proc: Proc, fd: i32 } -> i32
+    extern fn getsid { mut proc: Proc, pid: i32 } -> i32
+    extern fn getpid { mut proc: Proc } -> i32
+    extern fn tcgetattr { mut proc: Proc, fd: i32, settings: *mut [32]u64 } -> i32
+    extern fn tcsetattr { mut proc: Proc, fd: i32, when: i32, settings: *[32]u64 } -> i32
+    extern fn cfmakeraw { mut proc: Proc, settings: *mut [32]u64 }
+    // Variadic in C: `size` goes where arm64's macOS reads it (after eight registers' arguments), and
+    // where the others do.
+    extern fn ioctl { mut proc: Proc, fd: i32, request: u64, size: *mut Window, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: *mut Window } -> i32
+    extern fn signal { mut proc: Proc, signal: i32, handler: u64 } -> u64
+    extern fn kill { mut proc: Proc, pid: i32, signal: i32 } -> i32
+    extern fn waitpid { mut proc: Proc, pid: i32, mut status: i32, options: i32 } -> i32
+
+    extern fn sigprocmask { mut proc: Proc, how: i32, set: *[16]u64, old: ?*mut u8 } -> i32
+    extern fn sigwait { mut proc: Proc, set: *[16]u64, mut signal: i32 } -> i32
+
+    struct Window { rows: u16, columns: u16, width: u16, height: u16 }
+
+    fn set_up { mut proc: Proc } {}
+
+    // Input as it is typed: no lines, no echo and no signals; and output as it is written.
+    fn set_raw { mut proc: Proc } {
+        let mut settings: [32]u64
+        _ = tcgetattr{ &proc, fd = 0, settings = &settings }
+        cfmakeraw{ &proc, settings = &settings }
+        _ = tcsetattr{ &proc, fd = 0, when = 0, settings = &settings }
+    }
+
+    // Whether each of the standard streams is the terminal, and it is the program's own: it leads
+    // the session, and is in front.
+    fn is_on_terminal { mut proc: Proc } -> bool {
+        for fd in [0, 1, 2] {
+            if isatty{ &proc, fd } == 0 { return false }
+        }
+        let own = getpid{ &proc }
+        return getsid{ &proc, pid = 0 } == own and tcgetpgrp{ &proc, fd = 0 } == own
+    }
+
+    // The terminal's columns and rows.
+    fn read_size { mut proc: Proc } -> [2]u32 {
+        let mut w = Window{ rows = 0, columns = 0, width = 0, height = 0 }
+        let request: u64 = if proc::os{ &proc } == std::Os::linux { 0x5413 } else { 0x40087468 }       // TIOCGWINSZ
+        if ioctl{ &proc, fd = 1, request, size = &w, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = &w } != 0 { return [0, 0] }
+        return [@as(u32, w.columns), @as(u32, w.rows)]
+    }
+
+    // Goes on when the terminal is closed, and for Ctrl-C.
+    fn ignore_hangup { mut proc: Proc } {
+        _ = signal{ &proc, signal = 1, handler = 1 }
+        _ = signal{ &proc, signal = 2, handler = 1 }
+    }
+
+    // Has this program ignore Ctrl-C and a hangup, as one that nohup started in the background does,
+    // and hand that on.
+    fn ignore_interrupts { mut proc: Proc } { ignore_hangup{ &proc } }
+
+    // Whether a terminal goes on while something holds it, after its program has ended.
+    fn has_lasting_terminals { mut proc: Proc } -> bool { return true }
+
+    // Waits until the terminal is closed (SIGHUP, 1, a set's first bit), which hold_hangup keeps from
+    // ending the program meanwhile. SIG_BLOCK is 0 on Linux and 1 on macOS, where 0 is refused.
+    fn hold_hangup { mut proc: Proc } {
+        let set = hangup_alone{}
+        if sigprocmask{ &proc, how = 0, set = &set, old = null } != 0 { _ = sigprocmask{ &proc, how = 1, set = &set, old = null } }
+    }
+
+    fn await_hangup { mut proc: Proc, mut stop: Stop } -> ! {
+        let set = hangup_alone{}
+        let mut signal: i32 = 0
+        _ = sigwait{ &proc, set = &set, &signal }
+    }
+
+    fn hangup_alone {} -> [16]u64 {
+        let mut set: [16]u64
+        set[0] = 1
+        return set
+    }
+
+    fn read_id { mut proc: Proc } -> u32 { return @as(u32, getpid{ &proc }) }
+
+    fn is_running { mut proc: Proc, id: u32 } -> bool { return kill{ &proc, pid = @as(i32, id), signal = 0 } == 0 }
+
+    // What this process holds: its descriptors, its threads (0 where there is no /proc), and whether
+    // it has a child process, ended ones too.
+    struct Held { handles: usize, threads: usize, children: usize }
+
+    fn count_held { mut proc: Proc, mut fs: Fs, mut mem: Mem } -> Held {
+        let mut status: i32 = 0
+        let r = waitpid{ &proc, pid = -1, &status, options = 1 }
+        return Held{ handles = count_in{ &fs, &mem, path = "/dev/fd" }, threads = count_in{ &fs, &mem, path = "/proc/self/task" }, children = if r >= 0 { 1 } else { 0 } }
+    }
+
+    fn count_in { mut fs: Fs, mut mem: Mem, path: []u8 } -> usize {
+        let mut heap = heap::new{ &mem }
+        let entries = fs::list(heap::Heap){ &fs, &heap, realloc = heap::alloc, path } iferr { return 0 }
+        let count = entries.len
+        fs::list_free(heap::Heap){ &heap, realloc = heap::alloc, names = entries }
+        return count
+    }
+}

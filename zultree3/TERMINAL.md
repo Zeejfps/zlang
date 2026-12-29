@@ -64,7 +64,7 @@ the shell  <->  std's pty  <->  term/ (a task)  ->  the emulator  ->  a frame  -
 
 - [x] T1. The trial: `vt/`, the recorded sessions, a picture of them, and a measure of its speed. Then
       libghostty-vt stays, or an emulator of our own in ctxlang takes its place behind the same calls.
-- [ ] T2. `pty` in std, for the three systems.
+- [x] T2. `pty` in std, for the three systems.
 - [ ] T3. The cell grid in `ui/`.
 - [ ] T4. `term/`: sessions.
 - [ ] T5. The tab: starting, drawing, keyboard, mouse, selection, paste, scrolling.

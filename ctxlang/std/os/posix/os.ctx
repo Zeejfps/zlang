@@ -84,6 +84,7 @@ namespace std {
         struct PollFd { fd: i32, events: i16, revents: i16 }
         const POLLIN: i16 = 1
         const POLLOUT: i16 = 4
+        const POLLHUP: i16 = 16                     // its other end is closed
 
         #c_symbol{ name = "poll" }
         extern fn poll_io { mut io: Io, fds: *mut PollFd, count: u64, ms: i32 } -> i32
@@ -96,13 +97,18 @@ namespace std {
         // and then fails with task::cancelled; and until the calling thread's deadline, if it has
         // one, and then fails with task::deadline_passed.
         fn ready { mut proc: Proc, mut cancel: task::Cancel, fd: i32, events: i16 } -> proc::Error! {
+            _ = try await_events{ &proc, &cancel, fd, events }
+        }
+
+        // As `ready`: which of its events the descriptor has, POLLHUP among them, unasked for.
+        fn await_events { mut proc: Proc, mut cancel: task::Cancel, fd: i32, events: i16 } -> proc::Error!i16 {
             let object = task::get_cancel_object{ &cancel }
             let mut fds: [2]PollFd = [PollFd{ fd, events, revents = 0 }, PollFd{ fd = if object != 0 { @as(i32, object) } else { -1 }, events = POLLIN, revents = 0 }]
             while true {
                 let r = poll_proc{ &proc, fds = &fds[0], count = 2, ms = deadline_poll_millis{ &cancel } }
                 if r > 0 {
                     if fds[1].revents != 0 { return task::cancelled }
-                    return
+                    return fds[0].revents
                 }
                 if r == 0 { try task::check{ &cancel } }
                 if r < 0 {
@@ -645,6 +651,17 @@ namespace std {
         // without a '/' in its name, with room for each path tried; and the descriptors its standard
         // streams become.
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child {
+            return try start_program{ &proc, argv, options, line = null }
+        }
+
+        // The program's side of a pseudo-terminal (std/os/posix/pty.ctx): a descriptor above 2, which
+        // the caller closes, and its path.
+        struct Line { fd: i32, path: *u8 }
+
+        // As `spawn`, on `line`, or on no terminal of its own for null. On one, the program's
+        // standard streams are the terminal, whatever `options` says of them, and it is the
+        // controlling terminal of a session of the program's own (sys::spawn).
+        fn start_program { mut proc: Proc, argv: [][]u8, options: proc::Options, line: ?Line } -> proc::Error!proc::Child {
             reap_released{ &proc }
             let extra = options.env
             let inherited = proc.environ
@@ -734,8 +751,13 @@ namespace std {
                 if sys::fcntl{ &proc, fd = @as(i32, s), cmd = F_GETFD, arg = 0 } < 0 { fds[s] = CLOSED }
                 s = s + 1
             }
+            let mut terminal: ?*u8 = null
+            if let l = line {
+                fds = [l.fd; 3]
+                terminal = l.path
+            }
             s = 0
-            while s < 3 {
+            while s < 3 and terminal == null {
                 let stdio = if s == 0 { options.stdin } else if s == 1 { options.stdout } else { options.stderr }
                 match stdio {
                     inherit => {}
@@ -789,9 +811,11 @@ namespace std {
                 s = s + 1
             }
 
-            // A detached child's session (setsid) is its process group too.
-            let grouped = options.group or options.detached
-            let pid = try sys::spawn{ &proc, file, argv = ptrs.ptr, envp = ptrs.ptr + envp, path, scratch, fds = &fds[0], dir, group = grouped, session = options.detached, die_with_parent = options.die_with_parent }
+            // A detached child's session (setsid) is its process group too, and so is one's on a
+            // terminal.
+            let session = options.detached or terminal != null
+            let grouped = options.group or session
+            let pid = try sys::spawn{ &proc, file, argv = ptrs.ptr, envp = ptrs.ptr + envp, path, scratch, fds = &fds[0], dir, group = grouped, session, terminal, die_with_parent = options.die_with_parent }
             started = true
             let id = @as(u64, pid)
             return proc::Child{

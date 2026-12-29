@@ -180,6 +180,8 @@ they block:
 |---|---|---|---|
 | `proc::read`, `write` (std's child pipes) | overlapped: `WaitForMultipleObjects` on the operation's event and the cancel event; cancelled, `CancelIoEx(handle, &its_overlapped)` cancels this operation only, then waits for it to complete before its buffer is let go | `poll` on the pipe and the eventfd; this program's ends of child pipes are `O_NONBLOCK` | as Linux, with the cancel pipe |
 | `proc::wait`, `wait_for` | `WaitForMultipleObjects` on the child's handle and the cancel event | `poll` on a `pidfd_open` descriptor (Linux 5.3) and the eventfd, then `waitpid` | `kevent` with `EVFILT_PROC`/`NOTE_EXIT` and the cancel pipe, then `waitpid` |
+| `pty::read`, `write` | as `proc`'s pipes, which a pseudo console's are | `poll` on the terminal's master and the eventfd | `write` as Linux; `read` polls the pipe that std's reading thread writes to |
+| `pty::wait`, `wait_for` | as `proc::wait` | as `proc::wait`, then `waitid` with `WNOWAIT`, which leaves the program to `close` | as Linux, after `kevent` |
 | `io::read` (standard input) | a console: wait on the input handle and the cancel event, then `PeekConsoleInputW`; events that aren't key presses are read and dropped and the wait goes on; on a key press the read begins, and waits for its line uninterruptibly. An inherited pipe: `begin_synchronous`, `_read`, `end_synchronous` (below). A file: checked before only | `poll` on fd 0 and the eventfd, then `read` (fd 0 stays blocking: it is shared with other programs) | as Linux |
 | `thread::sleep` | `WaitForSingleObject` on the cancel event, with the time | `poll` on the eventfd, with the time | as Linux |
 | `net`'s | overlapped, as pipes | `poll`, as pipes | as Linux |
@@ -282,7 +284,7 @@ the flag's. Under one, each blocking call reads the clock (QueryPerformanceCount
 |---|---|---|
 | `Fs` | `open`, `read`, `write`, `read_all`, `list`, ... | block the worker; checked before (Cancellation) |
 | `Io` | `read` (standard input), `flush` and writes that fill the buffer | block the worker. Each worker has its own output buffer (it is `#thread_local`), which it writes out when a task ends and before the end is published, ignoring the flag, so a cancelled task's output isn't lost; output that can't be written blocks it, as it would block the program without tasks. A task run at once shares its starter's buffer |
-| `Proc` | `read`, `write` (pipes), `wait`, `wait_for`, `run` | block the worker. A cancelled `wait` or `wait_for` leaves the `Child` as it was: not released, its pipes open, to be waited on or killed. A cancelled `run`, which owns its child, kills it, waits for it uninterruptibly (a killed child ends at once), and fails with `cancelled` |
+| `Proc` | `read`, `write` (pipes), `wait`, `wait_for`, `run`, and `pty`'s | block the worker. A cancelled `wait` or `wait_for` leaves the `Child` as it was: not released, its pipes open, to be waited on or killed. A cancelled `run`, which owns its child, kills it, waits for it uninterruptibly (a killed child ends at once), and fails with `cancelled`. `pty::close` goes on to its end in a cancelled task |
 | `Threads` | `sleep` | waits on the cancel object, and no longer than a deadline |
 | `Net` | connect, accept, send, receive, name lookup | block the worker |
 | `Stop` | `wait`, `wait_for` | block the worker, and wait on the cancel object (Asked to stop, below) |
@@ -725,6 +727,47 @@ their arguments are ordinary text. **`""` for a quote**, not `\"`: cmd.exe has n
 quote inside quotes, and `\"` would end its quoting there while the program's reader stays
 inside, exposing what follows to cmd.exe. No encoding of a quote keeps both cmd.exe's quoting and
 `CommandLineToArgvW`'s, so the one that keeps cmd.exe's, and the UCRT's, wins.
+
+## Pseudo-terminals: std's pty
+
+`std::pty` (std/pty.ctx) runs a program on a pseudo-terminal: `os::pty_open` and the rest, in
+std/os/windows/pty.ctx, and std/os/posix/pty.ctx with a part for Linux and one for macOS. The program is
+started by the layer's own start of a program (`os::start_program`, which `os::spawn` calls without a
+terminal), so that it is found, its arguments quoted and its errors told as `proc::spawn`'s are.
+
+- **Windows.** `CreatePseudoConsole` with two of proc's pipes, whose ends here are overlapped, so that a
+  cancel stops a read or a write, and `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`. The program gets
+  STARTF_USESTDHANDLES with no handles, or it would get this program's where those are redirected, and
+  no console process group of its own, which would have Ctrl-C off. "Ctrl-C ignored" is inherited
+  otherwise too, from this program's own flag, which only `SetConsoleCtrlHandler(NULL, FALSE)` in this
+  program clears. The flags are 0: the others but one (inheriting the cursor) aren't documented.
+- **Windows' end.** From 11 24H2, `ReleasePseudoConsole` has the console host end with its last client,
+  and the output's pipe with it: the end `read` tells of. It is looked up as the program runs, since a
+  program that imports it doesn't start on an older Windows. There the pool waits for the program
+  (RegisterWaitForSingleObject) and then calls `ClosePseudoConsole`, on its own thread, as that waits
+  until the output has been read. `close` closes this program's end of the output first, so that no
+  version of `ClosePseudoConsole` can wait for a reader.
+- **Linux and macOS.** `posix_openpt`, then the line (the program's side) is opened here too, to set its
+  size, which macOS refuses before, and IUTF8. Linux's child takes it by `TIOCSCTTY` after `setsid`, in
+  the branch between fork and exec; macOS's by opening it as its first file action after
+  POSIX_SPAWN_SETSID. Every signal's action is made the default again, and none is blocked: a shell that
+  ignores SIGINT or SIGHUP as its starter did has no Ctrl-C.
+- **The end there.** Linux's `read` fails with EIO once nobody holds the line, which is the end. It takes
+  writes to such a line until its buffer is full, and then says neither that there is room nor an
+  error, only POLLHUP: so `write` polls before each write.
+- **macOS drops what nobody has read** when the line's last holder closes it. Holding the line open here
+  keeps the program from ending. So a thread reads the master from the start into a ring of 1 MiB, and
+  `read` takes from it. This was measured on a Mac by another program (GitBench's terminal), whose
+  answer it is too. std's has been compiled for macOS, and not run there.
+- **`close`** closes the master, for which the system sends SIGHUP to the session's leader and its
+  foreground group. After the leader has ended, or `grace`, it finds what is left by the session's id,
+  in /proc or by `getsid`, since a shell gives each job a process group of its own; tells it (SIGHUP,
+  SIGCONT), and ends it (SIGKILL) until nothing is found. The leader is reaped last, so that its id,
+  the session's, can't be another's meanwhile; that is also why `wait` leaves it unreaped. On Windows
+  the Job Object is all of it.
+
+Its tests (std/tests/pty.ctx) run the test program itself on the terminals, as std/tests/pty_child.ctx
+says, whose `#test_main` leaves all else to std's runner.
 
 ## Long paths on Windows
 

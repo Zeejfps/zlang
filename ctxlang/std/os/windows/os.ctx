@@ -941,6 +941,8 @@ namespace std {
         extern fn open_file { mut proc: Proc, name: *u16, access: u32, share: u32, security: ?*Security, disposition: u32, flags: u32, template: u64 } -> u64
         extern fn InitializeProcThreadAttributeList { mut proc: Proc, list: ?*mut u8, count: u32, flags: u32, mut size: usize } -> i32
         extern fn UpdateProcThreadAttribute { mut proc: Proc, list: *mut u8, flags: u32, attribute: usize, value: *u64, size: usize, previous: ?*mut u8, returned: ?*mut usize } -> i32
+        #c_symbol{ name = "UpdateProcThreadAttribute" }
+        extern fn set_terminal_attribute { mut proc: Proc, list: *mut u8, flags: u32, attribute: usize, terminal: u64, size: usize, previous: ?*mut u8, returned: ?*mut usize } -> i32
         extern fn DeleteProcThreadAttributeList { mut proc: Proc, list: *mut u8 }
         extern fn CreateJobObjectW { mut proc: Proc, security: ?*Security, name: ?*u16 } -> u64
         extern fn SetInformationJobObject { mut proc: Proc, job: u64, class: i32, mut info: JobLimits, size: u32 } -> i32
@@ -1021,6 +1023,7 @@ namespace std {
         const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x80000
         const STARTF_USESTDHANDLES: u32 = 0x100
         const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x20002
+        const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x20016      // its value is the HPCON itself, not where one is
         const DUPLICATE_SAME_ACCESS: u32 = 2
         const INFINITE: u32 = 4294967295
         const WAIT_OBJECT_0: u32 = 0
@@ -1096,6 +1099,15 @@ namespace std {
         // program hasn't, as GetStdHandle says, the child hasn't either. A group's child starts
         // suspended, until it is in its Job Object, so that whatever it starts is in it too.
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child {
+            return try start_program{ &proc, argv, options, terminal = 0 }
+        }
+
+        // As `spawn`, on `terminal`, a pseudo console (std/os/windows/pty.ctx), or with none for 0.
+        // On one, the program's standard streams are the console's own: it is given none, with
+        // STARTF_USESTDHANDLES, or Windows would hand it this program's where those are pipes or
+        // files; and it inherits nothing. A `group` is then a Job Object alone, not a console
+        // process group too, which would have Ctrl-C off.
+        fn start_program { mut proc: Proc, argv: [][]u8, options: proc::Options, terminal: u64 } -> proc::Error!proc::Child {
             close_released{ &proc }
             let env = options.env
             let mut i: usize = 0
@@ -1246,7 +1258,7 @@ namespace std {
                 if not started { close_handles{ &proc, handles = ours[..] } }
             }
             let mut s: usize = 0
-            while s < 3 {
+            while s < 3 and terminal == 0 {
                 let stdio = if s == 0 { options.stdin } else if s == 1 { options.stdout } else { options.stderr }
                 match stdio {
                     inherit => {
@@ -1256,7 +1268,7 @@ namespace std {
                     ignore => { theirs[s] = try null_device{ &proc } }
                     pipe => {
                         // The child reads its standard input, and writes its output and error.
-                        let ends = try make_pipe{ &proc, inbound = s != 0 }
+                        let ends = try make_pipe{ &proc, inbound = s != 0, inherit = true }
                         ours[s] = ends.ours
                         theirs[s] = ends.theirs
                     }
@@ -1272,8 +1284,8 @@ namespace std {
             let grouped = options.group or options.detached
             let mut flags = CREATE_UNICODE_ENVIRONMENT
             if grouped or options.die_with_parent { flags = flags | CREATE_SUSPENDED }
-            if grouped { flags = flags | CREATE_NEW_PROCESS_GROUP }
-            if options.detached or not has_console{ &proc } { flags = flags | CREATE_NO_WINDOW }
+            if grouped and terminal == 0 { flags = flags | CREATE_NEW_PROCESS_GROUP }
+            if terminal == 0 and (options.detached or not has_console{ &proc }) { flags = flags | CREATE_NO_WINDOW }
             if options.detached { flags = flags | CREATE_BREAKAWAY_FROM_JOB }
             let mut startup = StartupInfoEx{
                 info = StartupInfo{ flags = STARTF_USESTDHANDLES, stdin = theirs[0], stdout = theirs[1], stderr = theirs[2], .. },
@@ -1297,7 +1309,7 @@ namespace std {
                     c_free{ &proc, p = a }
                 }
             }
-            if count > 0 {
+            if count > 0 or terminal != 0 {
                 let mut size: usize = 0
                 _ = InitializeProcThreadAttributeList{ &proc, list = null, count = 1, flags = 0, &size }
                 let a = c_malloc{ &proc, size } ifnull { return out_of_memory(proc::Child){} }
@@ -1307,7 +1319,12 @@ namespace std {
                     return proc_failed{ code = e }
                 }
                 attributes = a
-                if UpdateProcThreadAttribute{ &proc, list = a, flags = 0, attribute = PROC_THREAD_ATTRIBUTE_HANDLE_LIST, value = &list[0], size = count * 8, previous = null, returned = null } == 0 {
+                let given = if terminal != 0 {
+                    set_terminal_attribute{ &proc, list = a, flags = 0, attribute = PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, terminal, size = 8, previous = null, returned = null }
+                } else {
+                    UpdateProcThreadAttribute{ &proc, list = a, flags = 0, attribute = PROC_THREAD_ATTRIBUTE_HANDLE_LIST, value = &list[0], size = count * 8, previous = null, returned = null }
+                }
+                if given == 0 {
                     return proc_failed{ code = last_error{ &proc } }
                 }
                 startup.info.size = @as(u32, @size_of(StartupInfoEx))
@@ -1377,11 +1394,11 @@ namespace std {
         // A pipe for a child's standard stream: `inbound` for one the child writes and this program
         // reads, else the other way. It is a named pipe, which unlike CreatePipe's can be
         // overlapped: this program's end is, for pipe_read and pipe_write, and the child's end,
-        // which it may inherit, isn't, as programs expect of their standard handles. Its name is
-        // \\.\pipe\ctx-PID-N, N from a counter that this program's threads share, so that no two
+        // which it may inherit with `inherit`, isn't, as programs expect of their standard handles.
+        // Its name is \\.\pipe\ctx-PID-N, N from a counter that this program's threads share, so that no two
         // take one name; FILE_FLAG_FIRST_PIPE_INSTANCE refuses a name another program took, and
         // the next N is tried.
-        fn make_pipe { mut proc: Proc, inbound: bool } -> proc::Error!PipeEnds {
+        fn make_pipe { mut proc: Proc, inbound: bool, inherit: bool } -> proc::Error!PipeEnds {
             let pid = GetCurrentProcessId{ &proc }
             let mode = (if inbound { PIPE_ACCESS_INBOUND } else { PIPE_ACCESS_OUTBOUND }) | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE
             let mut tries: u32 = 0
@@ -1395,7 +1412,7 @@ namespace std {
                     if e == ERROR_ACCESS_DENIED and tries < 64 { continue }
                     return proc::other{ code = @as(i64, e) }
                 }
-                let security = Security{ size = @as(u32, @size_of(Security)), descriptor = 0, inherit = 1 }
+                let security = Security{ size = @as(u32, @size_of(Security)), descriptor = 0, inherit = if inherit { 1 } else { 0 } }
                 let access = if inbound { GENERIC_WRITE } else { GENERIC_READ }
                 let theirs = open_file{ &proc, name = &name[0], access, share = 0, security = &security, disposition = OPEN_EXISTING, flags = 0, template = 0 }
                 if theirs == INVALID_HANDLE {

@@ -14,7 +14,7 @@ fix, and `ctxc check --fix DIR` makes many of them. Open a page below only when 
 | [build](quickref/build.md) | build programs, `ctxc check` in full, optimizing, call paths of panics |
 | [tests](quickref/tests.md) | writing `#test` functions |
 | [tasks](quickref/tasks.md) | threads, shared values, atomics |
-| [capabilities](quickref/capabilities.md) | effects, C functions and libraries |
+| [capabilities](quickref/capabilities.md) | effects, C functions and libraries; watching a folder, running a program on a terminal |
 | [mistakes](quickref/mistakes.md) | what is written in other languages, and what to write here |
 | [spec.md](spec.md) | the exact rule: search it, don't read it whole |
 

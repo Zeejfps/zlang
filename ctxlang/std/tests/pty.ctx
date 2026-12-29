@@ -1,0 +1,559 @@
+// Tests of std's pty: programs on pseudo-terminals, most of them this one again (pty_child.ctx), a few
+// the system's shells. What a test waits for is what the program writes, or its end, under a deadline
+// that fails the test; none sleeps to let one happen.
+
+use std::{Fs, Mem, Proc, Test, Threads, fs, heap, list, proc, pty, sync, task, test, thread, utf8}
+
+namespace pty_tests {
+    const SECOND: u64 = 1000000000
+
+    type Heap = heap::Heap
+
+    fn is_windows { mut proc: Proc } -> bool { return proc::os{ &proc } == std::Os::windows }
+
+    // The program the tests run on their terminals: this one again (pty_child.ctx).
+    fn find_child { mut proc: Proc } -> []u8 { return proc::exe_path{ &proc } }
+
+    // As a terminal in a window is: wide enough that nothing here wraps.
+    fn make_options {} -> pty::Options {
+        return pty::Options{ size = pty::Size{ columns = 200, rows = 50, .. }, grace = 5 * SECOND, .. }
+    }
+
+    // What a pty gave so far.
+    struct Heard { pty: pty::Pty, text: list::List(u8, Heap), ended: bool }
+
+    fn hear { heap: *mut Heap, pty: pty::Pty } -> Heard {
+        return Heard{ pty, text = list::new(u8){ realloc = heap::alloc, heap }, ended = false }
+    }
+
+    fn read_once { mut proc: Proc, pty: pty::Pty, into: []mut u8 } -> !usize { return try pty::read{ &proc, pty, into } }
+
+    fn read_more { mut proc: Proc, mut heard: Heard } -> ! {
+        let mut buf: [16384]u8
+        let n = try task::run_within{ cancel = &proc, nanoseconds = 30 * SECOND, run = read_once{ &proc, pty = heard.pty, into = buf[..], _ } }
+        if n == 0 { heard.ended = true }
+        for c in buf[..n] { try list::push{ list = &heard.text, item = c } }
+    }
+
+    fn read_all { mut proc: Proc, mut heard: Heard } -> ! {
+        while not heard.ended { try read_more{ &proc, &heard } }
+    }
+
+    fn has { heard: Heard, text: []u8 } -> bool { return count_of{ heard, text } > 0 }
+
+    fn count_of { heard: Heard, text: []u8 } -> usize {
+        let all: []u8 = list::items{ list = heard.text }
+        let mut count: usize = 0
+        let mut at: usize = 0
+        while at + text.len <= all.len {
+            if all[at] == text[0] and all[at..at + text.len] == text { count = count + 1 }
+            at = at + 1
+        }
+        return count
+    }
+
+    // Reads until `text` has come, `times` times in all. An end before that fails.
+    error ended_early
+    fn await_text { mut proc: Proc, mut heard: Heard, text: []u8, times: usize } -> ! {
+        while count_of{ heard, text } < times {
+            if heard.ended { return ended_early }
+            try read_more{ &proc, &heard }
+        }
+    }
+
+    fn wait_within { mut proc: Proc, pty: pty::Pty } -> !i32 {
+        let code = try pty::wait_for{ &proc, pty, nanoseconds = 30 * SECOND }
+        return code ifnull { return task::deadline_passed }
+    }
+
+    // A path of this test's own for a file, where nothing is.
+    fn make_path { mut t: Test, mut fs: Fs, mut heap: Heap, name: []u8 } -> ![]u8 {
+        let mut path = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/{}", test::dir{ &t }, name) }
+        let p = utf8::view{ b = path }.bytes
+        _ = fs::remove{ &fs, path = p } iferr {}
+        return p
+    }
+
+    #test
+    fn runs_a_program_on_a_terminal { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let options = pty::Options{ size = pty::Size{ columns = 91, rows = 33, width = 910, height = 660 }, .. }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "about"], options }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        try read_all{ &proc, &heard }
+        @expect(&t, has{ heard, text = "terminal true size 91x33." })
+        @expect(&t, try wait_within{ &proc, pty } == 7)
+        // Asked again, both say the same.
+        @expect(&t, try wait_within{ &proc, pty } == 7)
+        let mut buf: [16]u8
+        @expect(&t, try read_once{ &proc, pty, into = buf[..] } == 0)
+        // A terminal that has ended takes a size, and no writing.
+        try pty::resize{ &proc, pty, size = pty::Size{ .. } }
+        @expect(&t, pty::write{ &proc, pty, bytes = "x" } is proc::broken_pipe)
+    }
+
+    #test
+    fn keeps_colours_and_moves { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "say", "plain:\x1b[31mred\x1b[0m\x1b[7;12Hthere \x1b]0;a title\x07"], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        try read_all{ &proc, &heard }
+        @expect(&t, has{ heard, text = "plain:\x1b[31mred" })
+        @expect(&t, has{ heard, text = "\x1b[7;12Hthere" })
+        @expect(&t, has{ heard, text = "\x1b]0;a title" })
+    }
+
+    // Letters of one to four bytes, written and typed; typed, up to three, as Windows gives a program
+    // that reads bytes no letter past U+FFFF.
+    #test
+    fn carries_text_beyond_ascii { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let said = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "say", "naïve Ω 日本 🙂"], options = make_options{} }
+        defer pty::close{ &proc, pty = said }
+        let mut heard = hear{ heap = &heap, pty = said }
+        try read_all{ &proc, &heard }
+        @expect(&t, has{ heard, text = "naïve Ω 日本 🙂" })
+
+        let typed = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "echo"], options = make_options{} }
+        defer pty::close{ &proc, pty = typed }
+        let mut back = hear{ heap = &heap, pty = typed }
+        try await_text{ &proc, heard = &back, text = "ready[", times = 1 }
+        _ = try pty::write{ &proc, pty = typed, bytes = "ïΩ日." }
+        try read_all{ &proc, heard = &back }
+        @expect(&t, has{ heard = back, text = "ïΩ日" })
+    }
+
+    // Ctrl-C ends what a shell runs, and the shell goes on, also where this program ignores it.
+    #test
+    fn ctrl_c_ends_what_runs_in_front { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        pty_system::ignore_interrupts{ &proc }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "shell"], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        try await_text{ &proc, &heard, text = "shell>", times = 1 }
+        _ = try pty::write{ &proc, pty, bytes = "sleep\r" }
+        try await_text{ &proc, &heard, text = "ready", times = 1 }
+        _ = try pty::write{ &proc, pty, bytes = "\x03" }
+        let ended: []u8 = if is_windows{ &proc } { "ended with -1073741510" } else { "ended with 130" }
+        try await_text{ &proc, &heard, text = ended, times = 1 }
+        _ = try pty::write{ &proc, pty, bytes = "exit\r" }
+        @expect(&t, try wait_within{ &proc, pty } == 5)
+    }
+
+    #test
+    fn a_program_sees_a_new_size { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "sizes", "1"], options = pty::Options{ size = pty::Size{ columns = 100, rows = 30, .. }, .. } }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        try await_text{ &proc, &heard, text = "size 100x30.", times = 1 }
+        try pty::resize{ &proc, pty, size = pty::Size{ columns = 133, rows = 42, .. } }
+        try await_text{ &proc, &heard, text = "size 133x42.", times = 1 }
+        // The smallest there is, for none.
+        try pty::resize{ &proc, pty, size = pty::Size{ columns = 0, rows = 7, .. } }
+        try read_all{ &proc, &heard }
+        @expect(&t, try wait_within{ &proc, pty } == 0)
+    }
+
+    // Lines numbered 0 to count - 1, each there, in order.
+    fn has_lines { heard: Heard, count: usize } -> bool {
+        let all: []u8 = list::items{ list = heard.text }
+        let mut next: usize = 0
+        let mut at: usize = 0
+        while at + 12 <= all.len {
+            if all[at..at + 5] != "line " {
+                at = at + 1
+                continue
+            }
+            let n = utf8::parse_u64{ s = utf8::of{ chars = all[at + 5..at + 11] } } ifnull { return false }
+            if n != @as(u64, next) { return false }
+            next = next + 1
+            at = at + 12
+        }
+        return next == count
+    }
+
+    // All a program wrote is read before the end is told, by one who reads only once it has ended,
+    // and by one who reads in small pieces.
+    #test
+    fn gives_all_that_was_written { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let few = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "lines", "40"], options = make_options{} }
+        defer pty::close{ &proc, pty = few }
+        @expect(&t, try wait_within{ &proc, pty = few } == 0)
+        let mut late = hear{ heap = &heap, pty = few }
+        try read_all{ &proc, heard = &late }
+        @expect(&t, has_lines{ heard = late, count = 40 })
+
+        let many = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "lines", "20000"], options = make_options{} }
+        defer pty::close{ &proc, pty = many }
+        let mut slow = hear{ heap = &heap, pty = many }
+        let mut buf: [61]u8
+        while true {
+            let n = try task::run_within{ cancel = &proc, nanoseconds = 30 * SECOND, run = read_once{ &proc, pty = many, into = buf[..], _ } }
+            if n == 0 { break }
+            for c in buf[..n] { try list::push{ list = &slow.text, item = c } }
+        }
+        @expect(&t, has_lines{ heard = slow, count = 20000 })
+        @expect(&t, try wait_within{ &proc, pty = many } == 0)
+    }
+
+    // A read that a deadline stopped, again and again, loses nothing.
+    #test
+    fn a_stopped_read_loses_nothing { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "lines", "20000"], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        let mut buf: [4096]u8
+        let mut stopped: usize = 0
+        while true {
+            // 1 microsecond: past already, or passing while it waits.
+            let n = task::run_within{ cancel = &proc, nanoseconds = 1000, run = read_once{ &proc, pty, into = buf[..], _ } } iferr err{ error } {
+                if error is task::deadline_passed {
+                    stopped = stopped + 1
+                    // Then one that waits, so that the test goes on.
+                    if stopped % 2 == 0 { try read_more{ &proc, &heard } }
+                    if heard.ended { break }
+                    continue
+                }
+                return error
+            }
+            if n == 0 { break }
+            for c in buf[..n] { try list::push{ list = &heard.text, item = c } }
+        }
+        @expect(&t, stopped > 0)
+        @expect(&t, has_lines{ heard, count = 20000 })
+    }
+
+    fn read_for_ever { mut proc: Proc, pty: pty::Pty, mut count: sync::Atomic(u64) } -> ! {
+        let mut buf: [16384]u8
+        while true { _ = sync::add(u64){ atomic = &count, value = @as(u64, try pty::read{ &proc, pty, into = buf[..] }) } }
+    }
+
+    // A program that writes without end waits while nobody reads, and is read until a cancel, which
+    // stops the reader at once; and so does closing.
+    #test
+    fn a_flood_is_slowed_and_stopped { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "flood"], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        while heard.text.len < 100000 { try read_more{ &proc, &heard } }
+        @expect(&t, try pty::wait_for{ &proc, pty, nanoseconds = 0 } == null)
+        let mut count = sync::atomic(u64){ value = 0 }
+        let mut reading: task::Task(!)
+        try task::start_concurrent{ &threads, task = &reading, run = read_for_ever{ &proc, pty, &count, _ } }
+        while sync::load(u64){ atomic = &count } < 1000000 { thread::yield_now{ &threads } }
+        @expect(&t, task::cancel{ &threads, task = &reading } is task::cancelled)
+    }
+
+    fn write_pattern { mut proc: Proc, pty: pty::Pty, count: usize } -> !usize {
+        let mut buf: [32768]u8
+        let mut at: usize = 0
+        while at < count {
+            let n = @min(buf.len, count - at)
+            for &c at i in buf[..n] { c = if (at + i) % 64 == 63 { '\r' } else { 'a' + @as(u8, ((at + i) / 64 + at + i) % 26) } }
+            at = at + try pty::write{ &proc, pty, bytes = buf[..n] }
+        }
+        return at
+    }
+
+    // Megabytes both ways at once, all of them, in order.
+    #test
+    fn carries_megabytes_both_ways { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "exchange", "1048576", "80000"], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        try await_text{ &proc, &heard, text = "ready", times = 1 }
+        let mut writing: task::Task(!usize)
+        try task::start_concurrent{ &threads, task = &writing, run = write_pattern{ &proc, pty, count = 1048576, _ } }
+        try read_all{ &proc, &heard }
+        @expect(&t, try task::wait{ &threads, task = &writing } == 1048576)
+        @expect(&t, has_lines{ heard, count = 80000 })
+        @expect(&t, has{ heard, text = "got 1048576 of 1048576." })
+    }
+
+    // A write to a program that doesn't read is stopped by a cancel, and one to a program that ends
+    // meanwhile fails; reading goes on beside both.
+    #test
+    fn a_write_ends_with_its_program { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "take", "10000"], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        try await_text{ &proc, &heard, text = "ready", times = 1 }
+        let mut writing: task::Task(!usize)
+        try task::start_concurrent{ &threads, task = &writing, run = write_pattern{ &proc, pty, count = 1 << 40, _ } }
+        try read_all{ &proc, &heard }
+        @expect(&t, task::wait{ &threads, task = &writing } is proc::broken_pipe)
+        @expect(&t, try wait_within{ &proc, pty } == 0)
+
+        let deaf = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "deaf"], options = pty::Options{ grace = 0, .. } }
+        defer pty::close{ &proc, pty = deaf }
+        let mut said = hear{ heap = &heap, pty = deaf }
+        try await_text{ &proc, heard = &said, text = "id ", times = 1 }
+        let mut stuck: task::Task(!usize)
+        try task::start_concurrent{ &threads, task = &stuck, run = write_pattern{ &proc, pty = deaf, count = 1 << 40, _ } }
+        thread::yield_now{ &threads }
+        @expect(&t, task::cancel{ &threads, task = &stuck } is task::cancelled)
+    }
+
+    #test
+    fn starts_where_and_with_what_it_is_told { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let gone: []u8 = if is_windows{ &proc } { "USERPROFILE" } else { "HOME" }
+        let child = find_child{ &proc }
+        let options = pty::Options{ env = ["CTX_SET=one Ω", "CTX_EMPTY="], unset_env = [gone], size = make_options{}.size, .. }
+        let pty = try pty::spawn{ &proc, argv = [child, "--pty-child", "variables", "CTX_SET", gone, "PATH"], options }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        try read_all{ &proc, &heard }
+        @expect(&t, has{ heard, text = "CTX_SET=[one Ω]" })
+        @expect(&t, has{ heard, text = gone } and has{ heard, text = " unset" })
+        @expect(&t, has{ heard, text = "PATH=[" })
+
+        // A file by its name alone is in the folder the program was started in.
+        let folder = try make_folder{ &t, &fs, &heap, name = "pty Ω folder" }
+        let touched = try join{ &heap, a = folder, b = "touched" }
+        let there = try pty::spawn{ &proc, argv = [child, "--pty-child", "touch", "touched"], options = pty::Options{ dir = folder, .. } }
+        defer pty::close{ &proc, pty = there }
+        @expect(&t, try wait_within{ &proc, pty = there } == 0)
+        try fs::remove{ &fs, path = touched }
+        try fs::remove_dir{ &fs, path = folder }
+    }
+
+    fn join { mut heap: Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut path = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/{}", a, b) }
+        return utf8::view{ b = path }.bytes
+    }
+
+    fn make_folder { mut t: Test, mut fs: Fs, mut heap: Heap, name: []u8 } -> ![]u8 {
+        let path = try join{ &heap, a = test::dir{ &t }, b = name }
+        _ = fs::remove{ &fs, path = try join{ &heap, a = path, b = "touched" } } iferr {}
+        _ = fs::remove_dir{ &fs, path } iferr {}
+        try fs::make_dir{ &fs, path }
+        return path
+    }
+
+    #test
+    fn says_why_it_starts_nothing { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let child = find_child{ &proc }
+        let mut before = pty_system::Held{ handles = 0, threads = 0, children = 0 }
+        for i in 0..20 {
+            @expect(&t, pty::spawn{ &proc, argv = ["ctx-no-such-program"], options = pty::Options{ .. } } is proc::not_found)
+            @expect(&t, pty::spawn{ &proc, argv = ["./no/such/program"], options = pty::Options{ .. } } is proc::not_found)
+            @expect(&t, pty::spawn{ &proc, argv = [test::dir{ &t }], options = pty::Options{ .. } } is proc::permission_denied)
+            @expect(&t, pty::spawn{ &proc, argv = [child, "--pty-child", "a\x00b"], options = pty::Options{ .. } } is proc::bad_argument)
+            @expect(&t, pty::spawn{ &proc, argv = [child, "--pty-child", "about"], options = pty::Options{ dir = "no/such/folder", .. } } is err)
+            // The first makes what stays: what the system loads.
+            if i == 0 { before = pty_system::count_held{ &proc, &fs, &mem } }
+        }
+        let after = count_after{ &proc, &fs, &mem, &threads }
+        @expect(&t, after.handles < before.handles + 10)
+        @expect(&t, after.children == 0)
+    }
+
+    // The number after each "id " in what was heard.
+    fn find_ids { heard: Heard, into: []mut u32 } -> usize {
+        let all: []u8 = list::items{ list = heard.text }
+        let mut count: usize = 0
+        let mut at: usize = 0
+        while at + 3 <= all.len {
+            if all[at..at + 3] == "id " {
+                let mut end = at + 3
+                while end < all.len and all[end] != '.' { end = end + 1 }
+                if end == all.len { return count }          // the rest is to come
+                into[count] = @as(u32, utf8::parse_u64{ s = utf8::of{ chars = all[at + 3..end] } } ifnull 0)
+                count = count + 1
+            }
+            at = at + 1
+        }
+        return count
+    }
+
+    // A program that pays no heed to the terminal's closing is ended, and what it started, in groups
+    // of their own, with it; also by a task that was cancelled.
+    #test
+    fn ends_what_does_not_end_by_itself { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut ids: [3]u32 = [0; 3]
+        let mut running: task::Task(!)
+        let mut ready = sync::atomic(bool){ value = false }
+        try task::start_concurrent{ &threads, task = &running, run = run_deaf{ &proc, &heap, child = find_child{ &proc }, ids = ids[..], &ready, _ } }
+        while not sync::load(bool){ atomic = &ready } and not task::wait_for{ &threads, task = &running, nanoseconds = 1000000 } {}
+        @expect(&t, task::cancel{ &threads, task = &running } is task::cancelled)
+        for id in ids {
+            @expect(&t, id != 0)
+            // Ended, and gone within moments.
+            for _ in 0..1000 {
+                if not pty_system::is_running{ &proc, id } { break }
+                thread::sleep{ &threads, nanoseconds = 5000000 }
+            }
+            @expect(&t, not pty_system::is_running{ &proc, id })
+        }
+    }
+
+    fn run_deaf { mut proc: Proc, mut heap: Heap, child: []u8, ids: []mut u32, mut ready: sync::Atomic(bool) } -> ! {
+        let pty = try pty::spawn{ &proc, argv = [child, "--pty-child", "deaf", "2"], options = pty::Options{ grace = 50000000, .. } }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        while find_ids{ heard, into = ids } < 3 { try read_more{ &proc, &heard } }
+        sync::store(bool){ atomic = &ready, value = true }
+        _ = try pty::wait{ &proc, pty }
+    }
+
+    // A program is told first, and has time to end by itself.
+    #test
+    fn tells_a_program_first { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let path = try make_path{ &t, &fs, &heap, name = "pty_farewell" }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "farewell", path], options = make_options{} }
+        let mut heard = hear{ heap = &heap, pty }
+        await_text{ &proc, &heard, text = "ready", times = 1 } iferr {}
+        pty::close{ &proc, pty }
+        @expect(&t, try fs::read_all(Heap){ &fs, &heap, realloc = heap::alloc, path }.len == "farewell".len)
+        try fs::remove{ &fs, path }
+    }
+
+    // The end comes once nobody holds the terminal, not once the program has ended.
+    #test
+    fn goes_on_while_something_holds_it { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        if not pty_system::has_lasting_terminals{ &proc } {
+            test::skip{ &t, why = "a pseudo console ends with its program before Windows 11 24H2" }
+            return
+        }
+        let path = try make_path{ &t, &fs, &heap, name = "pty_late" }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "leave", path], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        @expect(&t, try wait_within{ &proc, pty } == 3)
+        let mut heard = hear{ heap = &heap, pty }
+        try await_text{ &proc, &heard, text = "gone.", times = 1 }
+        _ = try fs::write_all{ &fs, path, bytes = "" }
+        defer _ = fs::remove{ &fs, path } iferr {}
+        try read_all{ &proc, &heard }
+        @expect(&t, has{ heard, text = "last words." })
+    }
+
+    // What is held once no child process is left, for 5 seconds at most: the console hosts that
+    // Windows starts end by themselves, moments after.
+    fn count_after { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> pty_system::Held {
+        let mut held = pty_system::count_held{ &proc, &fs, &mem }
+        for _ in 0..1000 {
+            if held.children == 0 { break }
+            thread::sleep{ &threads, nanoseconds = 5000000 }
+            held = pty_system::count_held{ &proc, &fs, &mem }
+        }
+        return held
+    }
+
+    // One of many: started, and read to its end, or closed as soon as it runs, or cancelled at some
+    // point on the way.
+    fn run_one { mut proc: Proc, child: []u8, kind: usize } -> ! {
+        let argv: [_][]u8 = [child, "--pty-child", if kind == 0 { "about" } else { "sleep" }]
+        let pty = try pty::spawn{ &proc, argv = argv[..], options = pty::Options{ grace = 0, .. } }
+        defer pty::close{ &proc, pty }
+        let mut buf: [4096]u8
+        while kind != 1 and try pty::read{ &proc, pty, into = buf[..] } > 0 {}
+    }
+
+    fn run_some { mut proc: Proc, mut threads: Threads, child: []u8, count: usize } -> ! {
+        for i in 0..count {
+            if i % 3 < 2 {
+                try run_one{ &proc, child, kind = i % 3 }
+            } else {
+                let mut one: task::Task(!)
+                try task::start_concurrent{ &threads, task = &one, run = run_one{ &proc, child, kind = 2, _ } }
+                _ = task::wait_for{ &threads, task = &one, nanoseconds = @as(u64, i) * 700000 }
+                if not (task::cancel{ &threads, task = &one } is task::cancelled) { return ended_early }
+            }
+        }
+    }
+
+    // Hundreds, a dozen at once, leave no handle, process or thread.
+    #test
+    fn leaves_nothing_behind { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let child = find_child{ &proc }
+        let mut before = pty_system::Held{ handles = 0, threads = 0, children = 0 }
+        for round in 0..2 {
+            let mut group = task::Group{ .. }
+            for _ in 0..12 { try task::start_concurrent_in{ &threads, &group, run = run_some{ &proc, &threads, child, count = 12, _ } } }
+            try task::wait_all{ &threads, &group }
+            // The first round makes what stays: tasks' workers, a few more of which the second may
+            // need, and what the system loads. What each of its 144 left would be far more.
+            if round == 0 { before = pty_system::count_held{ &proc, &fs, &mem } }
+        }
+        let after = count_after{ &proc, &fs, &mem, &threads }
+        @expect(&t, after.children == 0)
+        @expect(&t, after.handles < before.handles + 50)
+        @expect(&t, after.threads < before.threads + 20)
+    }
+
+    fn say_own { mut proc: Proc, mut mem: Mem, child: []u8, text: []u8, other: []u8 } -> !bool {
+        let mut heap = heap::new{ &mem }
+        for _ in 0..5 {
+            let pty = try pty::spawn{ &proc, argv = [child, "--pty-child", "echo"], options = make_options{} }
+            defer pty::close{ &proc, pty }
+            let mut heard = hear{ heap = &heap, pty }
+            try await_text{ &proc, &heard, text = "ready[", times = 1 }
+            _ = try pty::write{ &proc, pty, bytes = text }
+            _ = try pty::write{ &proc, pty, bytes = "." }
+            try read_all{ &proc, &heard }
+            if not has{ heard, text } or has{ heard, text = other } { return false }
+        }
+        return true
+    }
+
+    // Each of two tasks has a terminal of its own.
+    #test
+    fn two_do_not_meet { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
+        let child = find_child{ &proc }
+        let mut a: task::Task(!bool)
+        let mut b: task::Task(!bool)
+        try task::start_concurrent{ &threads, task = &a, run = say_own{ &proc, &mem, child, text = "first", other = "second", _ } }
+        try task::start_concurrent{ &threads, task = &b, run = say_own{ &proc, &mem, child, text = "second", other = "first", _ } }
+        @expect(&t, try task::wait{ &threads, task = &a })
+        @expect(&t, try task::wait{ &threads, task = &b })
+    }
+
+    // The system's own shells: each runs a line, and ends when told.
+    fn run_shell { mut t: Test, mut proc: Proc, mut heap: Heap, argv: [][]u8, line: []u8, says: []u8 } -> ! {
+        let pty = try pty::spawn{ &proc, argv, options = pty::Options{ env = ["TERM=xterm-256color"], size = make_options{}.size, .. } }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        _ = try pty::write{ &proc, pty, bytes = line }
+        try await_text{ &proc, &heard, text = says, times = 1 }
+        _ = try pty::write{ &proc, pty, bytes = "exit 9\r" }
+        try read_all{ &proc, &heard }
+        @expect(&t, try wait_within{ &proc, pty } == 9)
+    }
+
+    // What each is to say isn't in the line it is given, which the terminal shows too.
+    #test
+    fn runs_the_systems_shells { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        if is_windows{ &proc } {
+            try run_shell{ &t, &proc, &heap, argv = ["cmd", "/d"], line = "set /a 6*7000\r", says = "42000" }
+            try run_shell{ &t, &proc, &heap, argv = ["powershell", "-NoLogo", "-NoProfile"], line = "6*7000\r", says = "42000" }
+            return
+        }
+        try run_shell{ &t, &proc, &heap, argv = ["sh", "-i"], line = "echo $((6*7000))\r", says = "42000" }
+        // Job control: Ctrl-Z stops what runs in front, and the shell goes on.
+        let pty = try pty::spawn{ &proc, argv = ["sh", "-i"], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        _ = try pty::write{ &proc, pty, bytes = "sh -c 'echo o''n; exec sleep 60'\r" }
+        try await_text{ &proc, &heard, text = "on\r\n", times = 1 }
+        _ = try pty::write{ &proc, pty, bytes = "\x1a" }
+        try await_text{ &proc, &heard, text = "topped", times = 1 }
+        _ = try pty::write{ &proc, pty, bytes = "echo $((6*7001))\r" }
+        try await_text{ &proc, &heard, text = "42006", times = 1 }
+    }
+}

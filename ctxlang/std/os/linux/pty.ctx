@@ -1,0 +1,51 @@
+// std: os on Linux, for std's pty (std/pty.ctx, std/os/posix/pty.ctx).
+
+namespace std {
+    namespace sys {
+        extern fn ioctl { mut proc: os::Proc, fd: i32, request: u64, arg: ?*mut os::WindowSize } -> i32
+
+        const TIOCSCTTY: u64 = 0x540E
+        const TIOCSWINSZ: u64 = 0x5414
+        const O_NOCTTY: i32 = 0x100
+        const WNOWAIT: i32 = 0x1000000
+        const SI_STATUS: usize = 24                 // siginfo_t's si_status
+        const SIGCONT: i32 = 18
+
+        fn open_line { mut proc: os::Proc, path: cstr } -> i32 {
+            return proc_open{ &proc, path, flags = os::O_RDWR | O_NOCTTY | O_CLOEXEC, mode = 0 }
+        }
+
+        // Linux keeps what was written until it is read, so reads need nothing more than the master.
+        struct Reader {}
+        fn make_reader {} -> Reader { return Reader{} }
+        fn start_reader { mut proc: os::Proc, terminal: *mut os::Terminal } -> proc::Error! {}
+        fn stop_reader { mut proc: os::Proc, terminal: *mut os::Terminal } {}
+
+        fn read_terminal { mut proc: os::Proc, mut cancel: task::Cancel, terminal: *mut os::Terminal, into: []mut u8 } -> proc::Error!usize {
+            return try os::read_master{ &proc, &cancel, master = terminal.master, into }
+        }
+
+        // Sends `signal`, or none for 0, to each process of `session` that hasn't ended, as /proc tells
+        // of them. Returns how many there were.
+        fn signal_session { mut proc: os::Proc, session: i32, signal: i32 } -> usize {
+            let dir = proc_opendir{ &proc, path = "/proc" }
+            if dir == 0 { return 0 }
+            defer _ = proc_closedir{ &proc, dir }
+            let mut count: usize = 0
+            while true {
+                let e = proc_readdir{ &proc, dir } ifnull { return count }
+                let pid = utf8::parse_u64{ s = utf8::String{ bytes = c::bytes{ s = @cast(cstr, e + DIRENT_NAME) } } } ifnull { continue }
+                let mut path: [48]u8
+                let p = stat_path{ into = &path, pid }
+                let mut text: [1024]u8
+                let n = read_small_file{ &proc, path = p, into = text[..] }
+                if n < 0 { continue }
+                let stat = parse_stat{ text = text[..@as(usize, n)] } ifnull { continue }
+                if stat.session != @as(u64, session) or stat.ended { continue }
+                count = count + 1
+                if signal != 0 { _ = os::c_kill{ &proc, pid = @as(i32, pid), signal } }
+            }
+            return count
+        }
+    }
+}

@@ -128,6 +128,7 @@ namespace std {
         extern fn posix_spawn_file_actions_init { mut proc: os::Proc, mut actions: SpawnActions } -> i32
         extern fn posix_spawn_file_actions_destroy { mut proc: os::Proc, mut actions: SpawnActions } -> i32
         extern fn posix_spawn_file_actions_adddup2 { mut proc: os::Proc, mut actions: SpawnActions, fd: i32, to: i32 } -> i32
+        extern fn posix_spawn_file_actions_addopen { mut proc: os::Proc, mut actions: SpawnActions, fd: i32, path: *u8, flags: i32, mode: u16 } -> i32
         extern fn posix_spawn_file_actions_addinherit_np { mut proc: os::Proc, mut actions: SpawnActions, fd: i32 } -> i32
         extern fn posix_spawn_file_actions_addchdir_np { mut proc: os::Proc, mut actions: SpawnActions, path: *u8 } -> i32
         extern fn posix_spawnattr_init { mut proc: os::Proc, mut attr: SpawnAttr } -> i32
@@ -214,7 +215,11 @@ namespace std {
         // `die_with_parent` can't be done on macOS, and is ignored. The child gets SIGPIPE's default
         // action back, which os::start turned off for this program, and SIGPIPE unblocked: the
         // calling thread's blocked signals but SIGPIPE (std/os/linux's spawn says why).
-        fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, session: bool, die_with_parent: bool } -> proc::Error!i32 {
+        //
+        // With a `terminal`, the path of the pseudo-terminal that fds are, the child opens it itself,
+        // as its standard input: macOS makes the first terminal that a session's leader opens its
+        // controlling one. It gets every signal's default action then, and none blocked, as on Linux.
+        fn spawn { mut proc: os::Proc, file: *u8, argv: *?*u8, envp: *?*u8, path: ?*u8, scratch: *mut u8, fds: *i32, dir: ?*u8, group: bool, session: bool, terminal: ?*u8, die_with_parent: bool } -> proc::Error!i32 {
             let mut actions = SpawnActions{ opaque = 0 }
             let made = posix_spawn_file_actions_init{ &proc, &actions }
             if made != 0 { return os::proc_failed{ code = made } }
@@ -226,18 +231,23 @@ namespace std {
             let base = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
             let flags = if session { base | POSIX_SPAWN_SETSID } else if group { base | POSIX_SPAWN_SETPGROUP } else { base }
             let mut e = posix_spawnattr_setflags{ &proc, &attr, flags }
-            let default_signals = SigSet{ bits = SIGPIPE_BIT }
+            let default_signals = SigSet{ bits = if terminal != null { 0xFFFFFFFF } else { SIGPIPE_BIT } }
             if e == 0 { e = posix_spawnattr_setsigdefault{ &proc, &attr, signals = &default_signals } }
             let mut blocked = SigSet{ bits = 0 }
             if e == 0 { e = proc_sigmask{ &proc, how = SIG_BLOCK, set = null, old = &blocked } }
-            blocked.bits = blocked.bits & ~SIGPIPE_BIT
+            blocked.bits = if terminal != null { 0 } else { blocked.bits & ~SIGPIPE_BIT }
             if e == 0 { e = posix_spawnattr_setsigmask{ &proc, &attr, signals = &blocked } }
             if e == 0 and group and not session { e = posix_spawnattr_setpgroup{ &proc, &attr, group = 0 } }
             // With POSIX_SPAWN_CLOEXEC_DEFAULT the child's streams too are only those named here:
             // its own, inherited, or another put in place. One that this program hasn't open isn't
             // named, so the child hasn't it either: addinherit_np would fail on it.
+            if let path = terminal {
+                if e == 0 { e = posix_spawn_file_actions_addopen{ &proc, &actions, fd = 0, path, flags = os::O_RDWR, mode = 0 } }
+                if e == 0 { e = posix_spawn_file_actions_adddup2{ &proc, &actions, fd = 0, to = 1 } }
+                if e == 0 { e = posix_spawn_file_actions_adddup2{ &proc, &actions, fd = 0, to = 2 } }
+            }
             let mut k: usize = 0
-            while e == 0 and k < 3 {
+            while e == 0 and k < 3 and terminal == null {
                 let fd = (fds + k).*
                 let to = @as(i32, k)
                 if fd == os::INHERITED or fd == to {

@@ -22,7 +22,8 @@
 // `wait` waits for it, `wait_for` waits until a deadline, `kill` ends it, and `release` lets go
 // of it without waiting. `mark_group` marks a child's group, which `end_group` ends later, from
 // this program or from another once this one has ended. None of them starts a thread, so a
-// program needn't be threaded to use them (spec §15, Entry point, rule 8).
+// program needn't be threaded to use them (spec §15, Entry point, rule 8). std's `pty`
+// (std/pty.ctx) runs a program on a terminal instead.
 
 namespace std {
     // Permission to start programs and to read this program's environment. It includes what its
@@ -221,6 +222,15 @@ namespace std {
         // (`a" --x` is `a"` and `--x`). Options' `strict_batch_arguments` refuses such an
         // argument, with bad_argument, for text from elsewhere (internals.md, Batch files).
         fn spawn { mut proc: Proc, argv: [][]u8, options: Options } -> !Child {
+            try check_program{ argv, options }
+            io::flush{ io = &proc }
+            return try os::spawn{ &proc, argv, options }
+        }
+
+        // What `spawn` asks of a program and its environment before the platform's layer starts it,
+        // and pty::spawn too: entries that aren't an environment's are the caller's mistake, and
+        // panic, and an argument that no command line can hold fails with bad_argument.
+        fn check_program { argv: [][]u8, options: Options } -> bad_argument! {
             if argv.len == 0 { rt::fail{ msg = "proc: run needs a program to run" } }
             let env = options.env
             let mut i: usize = 0
@@ -237,8 +247,6 @@ namespace std {
                     if c == 0 { return bad_argument }
                 }
             }
-            io::flush{ io = &proc }
-            return try os::spawn{ &proc, argv, options }
         }
 
         // Waits for a child to end, and returns its exit code as `run` does. A `group`'s with

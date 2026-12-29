@@ -1,0 +1,188 @@
+// std: os on macOS, for std's pty (std/pty.ctx, std/os/posix/pty.ctx).
+//
+// macOS throws away what was written to a line and not yet read when its last holder closes it: a
+// program's last words, where nobody reads at that moment. (Holding the line open here would keep
+// them, but then the program can't end until they are read.) So a thread of std's reads the master
+// from the start, into a ring that `read` takes from. A pipe says that there is something in it, so
+// that `read` waits as every call of this layer does, on a cancel and a deadline too.
+
+namespace std {
+    namespace sys {
+        // ioctl is variadic in C: its argument goes where arm64 and x86_64 each read it, as fcntl's.
+        #c_symbol{ name = "ioctl" }
+        extern fn c_ioctl { mut proc: os::Proc, fd: i32, request: u64, arg: ?*mut os::WindowSize, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: ?*mut os::WindowSize } -> i32
+        extern fn getsid { mut proc: os::Proc, pid: i32 } -> i32
+        #c_symbol{ name = "proc_listpids" }
+        extern fn list_processes { mut proc: os::Proc, kind: u32, info: u32, buffer: *mut u8, size: i32 } -> i32
+        #c_symbol{ name = "pthread_create" }
+        extern fn reader_create { mut proc: os::Proc, mut thread: u64, attributes: ?*u8, start: extern fn{ arg: ?*mut u8 } -> ?*mut u8, arg: ?*mut u8 } -> i32
+        #c_symbol{ name = "pthread_join" }
+        extern fn reader_join { mut proc: os::Proc, thread: u64, result: ?*mut u64 } -> i32
+
+        const TIOCSWINSZ: u64 = 0x80087467
+        const O_NOCTTY: i32 = 0x20000
+        const WNOWAIT: i32 = 0x20
+        const SI_STATUS: usize = 20                 // siginfo_t's si_status
+        const SIGCONT: i32 = 19
+        const PROC_ALL_PIDS: u32 = 1
+        const PIDS_MOST: usize = 65536
+
+        fn ioctl { mut proc: os::Proc, fd: i32, request: u64, arg: ?*mut os::WindowSize } -> i32 {
+            return c_ioctl{ &proc, fd, request, arg, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = arg }
+        }
+
+        fn open_line { mut proc: os::Proc, path: cstr } -> i32 {
+            return proc_open{ &proc, path, flags = os::O_RDWR | O_NOCTTY | O_CLOEXEC, mode = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = 0 }
+        }
+
+        // Null until start_reader has made it.
+        struct Reader { ahead: ?*mut Ahead }
+
+        // What the thread has read ahead: `len` bytes from `at` in a ring of AHEAD bytes, which follow
+        // this in its memory. `lock` guards them, `ended` and `stopping`; the free part of the ring is
+        // the thread's alone.
+        struct Ahead {
+            lock: os::Mutex,
+            room: os::Condition,            // there is room again, or `stopping`
+            at: usize,
+            len: usize,
+            ended: bool,                    // the thread has read all there was
+            stopping: bool,                 // it is to end
+            master: i32,
+            filled: [2]i32,                 // a pipe that the thread writes to when it has read something, or ended
+            stop: [2]i32,                   // a pipe that stop_reader writes to
+            thread: u64,
+        }
+
+        const AHEAD: usize = 1048576
+
+        fn make_reader {} -> Reader { return Reader{ ahead = null } }
+
+        fn start_reader { mut proc: os::Proc, terminal: *mut os::Terminal } -> proc::Error! {
+            let mem = os::c_malloc{ &proc, size = @size_of(Ahead) + AHEAD } ifnull { return proc::other{ code = 12 } }     // ENOMEM
+            let ahead = @cast(*mut Ahead, mem)
+            ahead.* = Ahead{ lock = os::mutex_make{}, room = os::condition_make{}, at = 0, len = 0, ended = false, stopping = false, master = terminal.master, filled = [-1; 2], stop = [-1; 2], thread = 0 }
+            let mut code: i32 = 0
+            if make_pipe{ &proc, fds = &ahead.filled[0] } != 0 or make_pipe{ &proc, fds = &ahead.stop[0] } != 0 { code = proc_errno{ &proc }.* }
+            // A full pipe says that something was read already.
+            for fd in ahead.filled {
+                if code == 0 and fcntl{ &proc, fd, cmd = os::F_SETFL, arg = O_NONBLOCK } < 0 { code = proc_errno{ &proc }.* }
+            }
+            if code == 0 { code = reader_create{ &proc, thread = &ahead.thread, attributes = null, start = read_ahead, arg = mem } }
+            if code != 0 {
+                free_ahead{ &proc, ahead }
+                return os::proc_failed{ code }
+            }
+            terminal.reader.ahead = ahead
+        }
+
+        fn stop_reader { mut proc: os::Proc, terminal: *mut os::Terminal } {
+            let ahead = terminal.reader.ahead ifnull { return }
+            os::mutex_lock{ mutex = &ahead.lock }
+            ahead.stopping = true
+            os::condition_broadcast{ condition = &ahead.room }
+            os::mutex_unlock{ mutex = &ahead.lock }
+            let one: u8 = 1
+            _ = os::write_fd{ &proc, fd = ahead.stop[1], buf = &one, count = 1 }
+            _ = reader_join{ &proc, thread = ahead.thread, result = null }
+            free_ahead{ &proc, ahead }
+            terminal.reader.ahead = null
+        }
+
+        fn free_ahead { mut proc: os::Proc, ahead: *mut Ahead } {
+            os::close_all{ &proc, fds = ahead.filled[..] }
+            os::close_all{ &proc, fds = ahead.stop[..] }
+            os::mutex_free{ mutex = &ahead.lock }
+            os::condition_free{ condition = &ahead.room }
+            os::c_free{ &proc, p = @cast(*mut u8, ahead) }
+        }
+
+        fn ring_of { ahead: *mut Ahead } -> []mut u8 {
+            return @slice(@cast(*mut u8, ahead) + @size_of(Ahead), AHEAD)
+        }
+
+        // The thread: reads until the end, or stop_reader. C passes no capability to a callback that
+        // any thread calls (spec §18, Callbacks, rule 6), but this one is the layer's own, which only
+        // start_reader, holding a Proc, hands to pthread_create. All it uses of Proc is errno, the
+        // thread's own.
+        #c_callback{ any_thread = true }
+        fn read_ahead { arg: ?*mut u8 } -> ?*mut u8 {
+            let at = arg ifnull { return null }
+            let none: u8 = 0
+            let mut proc = @cast(*os::Proc, &none).*
+            let ahead = @cast(*mut Ahead, at)
+            let ring = ring_of{ ahead }
+            let mut more = true
+            while more {
+                os::mutex_lock{ mutex = &ahead.lock }
+                while ahead.len == AHEAD and not ahead.stopping { os::condition_wait{ condition = &ahead.room, mutex = &ahead.lock } }
+                let stopping = ahead.stopping
+                let from = (ahead.at + ahead.len) % AHEAD
+                let room = @min(AHEAD - ahead.len, AHEAD - from)
+                os::mutex_unlock{ mutex = &ahead.lock }
+                if stopping { return null }
+                let n = os::read_fd{ &proc, fd = ahead.master, buf = ring[from..from + room].ptr, count = room }
+                if n < 0 {
+                    let e = proc_errno{ &proc }.*
+                    if e == EAGAIN {
+                        let mut fds: [2]os::PollFd = [os::PollFd{ fd = ahead.master, events = os::POLLIN, revents = 0 }, os::PollFd{ fd = ahead.stop[0], events = os::POLLIN, revents = 0 }]
+                        _ = os::poll_proc{ &proc, fds = &fds[0], count = 2, ms = -1 }
+                        continue
+                    }
+                    if e == os::EINTR { continue }
+                }
+                os::mutex_lock{ mutex = &ahead.lock }
+                if n > 0 { ahead.len = ahead.len + @as(usize, n) } else { ahead.ended = true }
+                more = not ahead.ended
+                os::mutex_unlock{ mutex = &ahead.lock }
+                let one: u8 = 1
+                _ = os::write_fd{ &proc, fd = ahead.filled[1], buf = &one, count = 1 }
+            }
+            return null
+        }
+
+        // Takes what was read ahead, waiting for the thread's word that there is more.
+        fn read_terminal { mut proc: os::Proc, mut cancel: task::Cancel, terminal: *mut os::Terminal, into: []mut u8 } -> proc::Error!usize {
+            try task::check{ &cancel }
+            let ahead = terminal.reader.ahead ifnull { return 0 }
+            let ring = ring_of{ ahead }
+            while true {
+                os::mutex_lock{ mutex = &ahead.lock }
+                let n = @min(into.len, @min(ahead.len, AHEAD - ahead.at))
+                if n > 0 {
+                    slice::copy(u8){ dst = into[..n], src = ring[ahead.at..ahead.at + n] }
+                    ahead.at = (ahead.at + n) % AHEAD
+                    ahead.len = ahead.len - n
+                    os::condition_broadcast{ condition = &ahead.room }
+                }
+                let ended = ahead.ended
+                os::mutex_unlock{ mutex = &ahead.lock }
+                if n > 0 { return n }
+                if ended { return 0 }
+                try os::ready{ &proc, &cancel, fd = ahead.filled[0], events = os::POLLIN }
+                // The pipe is emptied before the ring is looked at again: what comes after that writes
+                // to it again.
+                let mut bytes: [64]u8
+                while os::read_fd{ &proc, fd = ahead.filled[0], buf = &bytes[0], count = bytes.len } == bytes.len {}
+            }
+        }
+
+        // Sends `signal`, or none for 0, to each process of `session` that hasn't ended. Returns how
+        // many there were.
+        fn signal_session { mut proc: os::Proc, session: i32, signal: i32 } -> usize {
+            let mem = os::c_malloc{ &proc, size = PIDS_MOST * 4 } ifnull { return 0 }
+            defer os::c_free{ &proc, p = mem }
+            let bytes = list_processes{ &proc, kind = PROC_ALL_PIDS, info = 0, buffer = mem, size = @as(i32, PIDS_MOST * 4) }
+            if bytes <= 0 { return 0 }
+            let mut count: usize = 0
+            for pid in @slice(@cast(*i32, mem), @as(usize, bytes) / 4) {
+                if pid <= 0 or getsid{ &proc, pid } != session { continue }
+                let info = read_info{ &proc, pid } ifnull { continue }
+                if info.ended { continue }
+                count = count + 1
+                if signal != 0 { _ = os::c_kill{ &proc, pid, signal } }
+            }
+            return count
+        }
+    }
+}

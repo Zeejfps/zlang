@@ -230,6 +230,14 @@ namespace std {
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child { return try no_programs(proc::Child){} }
         fn wait { mut proc: Proc, mut cancel: task::Cancel, child: proc::Child, interruptible: bool } -> proc::Error!i32 { return try no_programs(i32){} }
         fn wait_for { mut proc: Proc, mut cancel: task::Cancel, child: proc::Child, nanoseconds: u64 } -> proc::Error!?i32 { return try no_programs(?i32){} }
+        // std's pty (std/pty.ctx).
+        struct Terminal {}
+        fn pty_open { mut proc: Proc, argv: [][]u8, options: proc::Options, size: pty::Size, grace: u64 } -> proc::Error!*mut Terminal { return try no_programs(*mut Terminal){} }
+        fn pty_read { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, into: []mut u8 } -> proc::Error!usize { return try no_programs(usize){} }
+        fn pty_write { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, bytes: []u8 } -> proc::Error!usize { return try no_programs(usize){} }
+        fn pty_resize { mut proc: Proc, terminal: *mut Terminal, size: pty::Size } -> proc::Error! { _ = try no_programs(bool){} }
+        fn pty_wait_for { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, nanoseconds: u64 } -> proc::Error!?i32 { return try no_programs(?i32){} }
+        fn pty_close { mut proc: Proc, terminal: *mut Terminal } { _ = unsupported{ what = "other programs" } }
         fn kill { mut proc: Proc, child: proc::Child } -> proc::Error! { _ = try no_programs(bool){} }
         fn pipe_read { mut proc: Proc, mut cancel: task::Cancel, pipe: u64, into: []mut u8 } -> proc::Error!usize { return try no_programs(usize){} }
         fn pipe_write { mut proc: Proc, mut cancel: task::Cancel, pipe: u64, bytes: []u8 } -> proc::Error!usize { return try no_programs(usize){} }

@@ -1,0 +1,8 @@
+use build::Build
+
+// std's own tests (`kotor/tools/ctxc test ctxlang/std/tests`): this directory's files, and what
+// pty's tests (pty.ctx) ask of the system, in pty/windows or pty/posix.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "std_tests", root = "." }
+    build::add_sources{ &b, exe, dir = if build::os{ &b } == std::Os::windows { "pty/windows" } else { "pty/posix" } }
+}

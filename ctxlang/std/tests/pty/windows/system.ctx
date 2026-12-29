@@ -1,0 +1,127 @@
+// What pty's tests and the program they run ask of Windows, which std has no call for.
+
+use std::{Fs, Mem, Proc, Stop, stop}
+
+namespace pty_system {
+    #c_symbol{ name = "GetStdHandle" }
+    extern fn standard_handle { mut proc: Proc, which: u32 } -> u64
+    extern fn GetConsoleMode { mut proc: Proc, console: u64, mut mode: u32 } -> i32
+    extern fn SetConsoleMode { mut proc: Proc, console: u64, mode: u32 } -> i32
+    extern fn SetConsoleCP { mut proc: Proc, page: u32 } -> i32
+    extern fn SetConsoleOutputCP { mut proc: Proc, page: u32 } -> i32
+    extern fn GetConsoleScreenBufferInfo { mut proc: Proc, console: u64, info: *mut [11]i16 } -> i32
+    #c_symbol{ name = "SetConsoleCtrlHandler" }
+    extern fn set_handler { mut proc: Proc, handler: extern fn{ event: u32 } -> i32, add: i32 } -> i32
+    #c_symbol{ name = "SetConsoleCtrlHandler" }
+    extern fn set_ignored { mut proc: Proc, handler: ?*u8, ignored: i32 } -> i32
+    extern fn GetModuleHandleW { mut proc: Proc, name: *u16 } -> u64
+    extern fn GetProcAddress { mut proc: Proc, module: u64, name: cstr } -> ?extern fn{}
+    #c_symbol{ name = "Sleep" }
+    #pure
+    extern fn sleep_ms { ms: u32 }
+    #c_symbol{ name = "GetCurrentProcessId" }
+    extern fn own_id { mut proc: Proc } -> u32
+    extern fn OpenProcess { mut proc: Proc, access: u32, inherit: i32, id: u32 } -> u64
+    #c_symbol{ name = "WaitForSingleObject" }
+    extern fn wait_handle { mut proc: Proc, handle: u64, ms: u32 } -> u32
+    #c_symbol{ name = "CloseHandle" }
+    extern fn close_handle { mut proc: Proc, handle: u64 } -> i32
+    #c_symbol{ name = "GetCurrentProcess" }
+    extern fn this_process { mut proc: Proc } -> u64
+    extern fn GetProcessHandleCount { mut proc: Proc, process: u64, mut count: u32 } -> i32
+    extern fn CreateToolhelp32Snapshot { mut proc: Proc, flags: u32, process: u32 } -> u64
+    extern fn Process32FirstW { mut proc: Proc, snapshot: u64, mut entry: Entry } -> i32
+    extern fn Process32NextW { mut proc: Proc, snapshot: u64, mut entry: Entry } -> i32
+
+    // PROCESSENTRY32W.
+    struct Entry { size: u32, usage: u32, id: u32, heap: u64, module: u32, threads: u32, parent: u32, rest: [132]u32 }
+
+    const STDIN: u32 = 4294967286
+    const STDOUT: u32 = 4294967285
+    const STDERR: u32 = 4294967284
+
+    // Reads and writes UTF-8, and escape sequences.
+    fn set_up { mut proc: Proc } {
+        _ = SetConsoleCP{ &proc, page = 65001 }
+        _ = SetConsoleOutputCP{ &proc, page = 65001 }
+        let out = standard_handle{ &proc, which = STDOUT }
+        let mut mode: u32 = 0
+        if GetConsoleMode{ &proc, console = out, &mode } != 0 { _ = SetConsoleMode{ &proc, console = out, mode = mode | 4 } }
+    }
+
+    // Input as it is typed: no lines, no echo, no Ctrl-C, and keys as their escape sequences.
+    fn set_raw { mut proc: Proc } {
+        _ = SetConsoleMode{ &proc, console = standard_handle{ &proc, which = STDIN }, mode = 0x200 }
+    }
+
+    // Whether each of the standard streams is the terminal, and it is the program's own.
+    fn is_on_terminal { mut proc: Proc } -> bool {
+        for which in [STDIN, STDOUT, STDERR] {
+            let mut mode: u32 = 0
+            if GetConsoleMode{ &proc, console = standard_handle{ &proc, which }, &mode } == 0 { return false }
+        }
+        return true
+    }
+
+    // The terminal's columns and rows.
+    fn read_size { mut proc: Proc } -> [2]u32 {
+        // CONSOLE_SCREEN_BUFFER_INFO: the buffer's size, the cursor, the colours, the window's left,
+        // top, right and bottom, and its largest size.
+        let mut info: [11]i16
+        if GetConsoleScreenBufferInfo{ &proc, console = standard_handle{ &proc, which = STDOUT }, info = &info } == 0 { return [0, 0] }
+        return [@as(u32, info[7] - info[5] + 1), @as(u32, info[8] - info[6] + 1)]
+    }
+
+    #c_callback{ any_thread = true }
+    fn on_event { event: u32 } -> i32 {
+        if event == 2 { while true { sleep_ms{ ms = 1000 } } }          // CTRL_CLOSE_EVENT
+        return 1
+    }
+
+    // Goes on when the terminal is closed, and for Ctrl-C.
+    fn ignore_hangup { mut proc: Proc } { _ = set_handler{ &proc, handler = on_event, add = 1 } }
+
+    // Has this program ignore Ctrl-C, as one started in a group of its own does, and hand that on.
+    fn ignore_interrupts { mut proc: Proc } { _ = set_ignored{ &proc, handler = null, ignored = 1 } }
+
+    // Whether a terminal goes on while something holds it, after its program has ended: not before
+    // Windows 11 24H2.
+    fn has_lasting_terminals { mut proc: Proc } -> bool {
+        let kernel32: [13]u16 = [107, 101, 114, 110, 101, 108, 51, 50, 46, 100, 108, 108, 0]
+        return GetProcAddress{ &proc, module = GetModuleHandleW{ &proc, name = &kernel32[0] }, name = "ReleasePseudoConsole" } != null
+    }
+
+    // Waits until the terminal is closed, which hold_hangup keeps from ending the program meanwhile.
+    fn hold_hangup { mut proc: Proc } {}
+    fn await_hangup { mut proc: Proc, mut stop: Stop } -> ! { _ = try stop::wait{ &stop } }
+
+    fn read_id { mut proc: Proc } -> u32 { return own_id{ &proc } }
+
+    fn is_running { mut proc: Proc, id: u32 } -> bool {
+        let handle = OpenProcess{ &proc, access = 0x100000, inherit = 0, id }
+        if handle == 0 { return false }
+        defer _ = close_handle{ &proc, handle }
+        return wait_handle{ &proc, handle, ms = 0 } != 0
+    }
+
+    // What this process holds: its handles, its threads and its child processes.
+    struct Held { handles: usize, threads: usize, children: usize }
+
+    fn count_held { mut proc: Proc, mut fs: Fs, mut mem: Mem } -> Held {
+        let own = own_id{ &proc }
+        let snapshot = CreateToolhelp32Snapshot{ &proc, flags = 2, process = 0 }
+        let mut held = Held{ handles = 0, threads = 0, children = 0 }
+        let mut entry = Entry{ size = 568, usage = 0, id = 0, heap = 0, module = 0, threads = 0, parent = 0, rest = [0; 132] }
+        let mut more = Process32FirstW{ &proc, snapshot, &entry } != 0
+        while more {
+            if entry.id == own { held.threads = @as(usize, entry.threads) }
+            if entry.parent == own { held.children = held.children + 1 }
+            more = Process32NextW{ &proc, snapshot, &entry } != 0
+        }
+        _ = close_handle{ &proc, handle = snapshot }
+        let mut count: u32 = 0
+        _ = GetProcessHandleCount{ &proc, process = this_process{ &proc }, &count }
+        held.handles = @as(usize, count)
+        return held
+    }
+}
