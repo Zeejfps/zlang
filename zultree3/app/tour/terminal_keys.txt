@@ -36,7 +36,6 @@ frames 3
 key grave ctrl
 frames 3
 key tab
-key tab
 frames 2
 expect "terminal 1" focused
 # Another, and back by the dock's own keys, each with the keyboard.

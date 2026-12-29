@@ -19,7 +19,7 @@ const PLAIN_COLUMNS: [2]ui::Column = [ui::Column{ title = "Name", width = 100.0,
 const GROW_COLUMNS: [3]ui::Column = [ui::Column{ title = "One", width = 40.0, grow = true }, ui::Column{ title = "Two", width = 40.0, grow = true }, ui::Column{ title = "Three", width = 40.0, grow = true }]
 
 struct RowsScene {
-    columns: []ui::Column, widths: [4]f32 = [0.0; 4], as_list: bool = false,
+    columns: []ui::Column, widths: [4]f32 = [0.0; 4], as_list: bool = false, hidden: bool = false,
     keys: list::List(u64, heap::Heap), select: ui::RowSelection,
     changed: u32 = 0, released: u32 = 0, clicked: i64 = -1, activated: i64 = -1, context: i64 = -1,
     recorded: u32 = 0,
@@ -41,9 +41,11 @@ fn show_rows_scene { mut ui: ui::Ui, mut s: RowsScene } {
     let mut box = ui::place{ x = 10.0, y = 10.0, w = 402.0, h = 146.0 }
     box.gap = 0.0
     let keys = list::items{ list = s.keys }
-    let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box }
+    let col = ui::begin_element{ &ui, id = ui::make_id{ ui, name = "panel" }, axis = ui::Axis::column, box }
     s.recorded = 0
-    if s.as_list {
+    if s.hidden {
+        // Nothing in the panel.
+    } else if s.as_list {
         let l = ui::begin_select_list{ &ui, id = "log", keys, &s.select, row_height = 24.0, opts = ui::Opts{ .. } }
         for i in l.first..l.last {
             let r = ui::begin_select_list_row{ &ui, list = l, index = i, keys, &s.select }
@@ -140,6 +142,27 @@ fn drag_edge { mut rig: RowsRig, mut s: RowsScene, title: []u8, dx: i32, clicks:
     step_rows{ &rig, &s, count = 1 }
     _ = ui_test::push_button{ ui = &rig.ui, button = 0, down = false, clicks }
     step_rows{ &rig, &s, count = 2 }
+}
+
+// A table that comes into a panel has its columns' widths in its first frame, and asks for the next.
+#test
+fn a_table_is_right_in_its_first_frame { mut t: Test, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut s = try make_rows_scene{ heap = &h, columns = [ui::Column{ title = "Subject", width = 1.0, grow = true }, ui::Column{ title = "Hash", width = 60.0, .. }], count = 3 }
+    defer free_rows_scene{ &s }
+    s.widths[1] = 60.0
+    s.hidden = true
+    for scale in [1.0, 1.5] {
+        let mut rig = try make_rows_rig{ &heap, &s, scale }
+        s.hidden = false
+        step_rows{ &rig, &s, count = 1 }
+        let first = [get_width{ rig, title = "log/Subject" }, get_width{ rig, title = "log/Hash" }]
+        @expect(&t, rig.d.requests.wake == 0.0)
+        step_rows{ &rig, &s, count = 3 }
+        @expect(&t, first[0] > first[1] * 2 and first[0] == get_width{ rig, title = "log/Subject" } and first[1] == get_width{ rig, title = "log/Hash" })
+        s.hidden = true
+    }
 }
 
 #test

@@ -60,6 +60,14 @@ namespace zultree3 {
     // Whether there is a program in it, or one on its way: what is lost by closing it.
     fn is_live { terminal: Terminal } -> bool { return terminal.state is starting | running }
 
+    // Whether a repo's row says that a shell runs: in it, or in one under it whose row is folded away.
+    fn shows_shell { app: App, repo: u64, folded: bool } -> bool {
+        if folded { return has_live{ app, repo } }
+        for t in list::items{ list = app.terminals.all } { if t.repo == repo and is_live{ terminal = t.* } { return true } }
+        return false
+    }
+
+    // Whether one runs in a repo, or in one under it.
     fn has_live { app: App, repo: u64 } -> bool {
         for t in list::items{ list = app.terminals.all } {
             if not is_live{ terminal = t.* } { continue }
@@ -72,10 +80,10 @@ namespace zultree3 {
     // ---- opening and closing
 
     // Opens a terminal in `folder` of `repo`, or in the repo's own for an empty one, with the other opened
-    // tabs, or in the group `group` of the dock.
-    fn new_terminal { mut app: App, repo: u64, folder: []u8, group: ?u8 } {
+    // tabs.
+    fn new_terminal { mut app: App, repo: u64, folder: []u8 } {
         let found = store::find_repo{ store = app.store, repo } ifnull { return }
-        let tab = (add_opened{ tabs = &app.tabs, repo, shown = Shown::terminal, group } iferr err{ error } {
+        let tab = (add_opened{ tabs = &app.tabs, repo, shown = Shown::terminal } iferr err{ error } {
             note_trouble{ &app, error }
             return
         }) ifnull { return }
@@ -91,7 +99,7 @@ namespace zultree3 {
     fn open_terminal_in { mut app: App, repo: u64 } {
         let mut folder = make_text_of{ heap = app.heap, text = list::items{ list = app.wish_text } }
         defer list::free{ list = &folder }
-        new_terminal{ &app, repo, folder = list::items{ list = folder }, group = null }
+        new_terminal{ &app, repo, folder = list::items{ list = folder } }
     }
 
     // Its shell ends in its own time.

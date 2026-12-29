@@ -388,10 +388,6 @@ namespace zultree3 {
         }
         // As it was, for the terminals that are to be asked about before they close.
         let before = app.tabs.layout
-        let has_opened = has_opened_groups{ tabs = app.tabs }
-        let new = can_use{ app, command = Command::new_terminal, repo = 0 }
-        let words = get_words{ &ui, command = Command::new_terminal }
-        let new_tip = write_tip{ &ui, words, keys = get_keys{ app, command = Command::new_terminal } }
         let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.tabs.layout, root, opts = ui::DockOpts{ windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, least = ui::DockLeast{ w = 160.0, h = 100.0, share = 0.37 }, .. } }
         if app.tabs.want != 0 {
             if ui::focus_dock_tab{ &ui, &dock, tab = app.tabs.want } { app.tabs.want = 0 }
@@ -410,8 +406,6 @@ namespace zultree3 {
                         if let t = find_terminal{ app, tab = id } { add_terminal_items{ &ui, &app, &dock, t } }
                     }
                     ui::set_dock_tab_icon{ &dock, icon = get_tab_icon{ tabs = app.tabs, tab = id } }
-                    // In the strips opened tabs are in, where one more goes.
-                    if new and has_opened[dock.group] { ui::set_dock_strip_button{ &ui, &dock, icon = ui::lucide::square_terminal, tip = new_tip, key = 0 } }
                 }
                 panel{ id } => {
                     if id == TAB_REPOS {
@@ -443,7 +437,6 @@ namespace zultree3 {
             app.terminals.leaving = 0
             ask_close{ &app, tabs = [tab] }
         }
-        if dock.strip_clicked != ui::DOCK_NONE { new_terminal{ &app, repo = app.store.active, folder = "", group = dock.strip_clicked } }
         note_focused{ tabs = &app.tabs, group = if dock.pressed != ui::DOCK_NONE { dock.pressed } else if active { dock.keyed } else { ui::DOCK_NONE } }
         follow_tabs{ &app }
     }

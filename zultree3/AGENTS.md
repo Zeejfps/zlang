@@ -71,6 +71,8 @@ bash kotor/tools/ctxc run zultree3/app         # the app
 - A test skips, and says why, when `git` is not there.
 - A terminal in a test runs `term/fake`, never the user's shell or profile. A script waits for its screen with
   `await "terminal 1" TEXT` (`app/tour/terminal_test.ctx`).
+- What can be clicked is clicked in a script at least once, each part of a row that does something of its own by
+  itself (`click "repos/#4/fold"`), not only reached by its keys.
 - What draws is tested by script and golden as `ui/tests` does, and by looking at a picture at scale
   1 and 1.5, dark and light.
 

@@ -233,7 +233,7 @@ namespace zultree3 {
             stash => { open_stash{ &app, repo = to } }
             refresh => { work::refresh{ work = &app.work, repo = to } }
             reveal => { wish_for{ &app, kind = WishKind::reveal, repo = to } }
-            new_terminal => { new_terminal{ &app, repo = to, folder = "", group = null } }
+            new_terminal => { new_terminal{ &app, repo = to, folder = "" } }
             terminal => { wish_for{ &app, kind = WishKind::terminal, repo = to } }
             web => { wish_for{ &app, kind = WishKind::web, repo = to } }
             copy_path => {

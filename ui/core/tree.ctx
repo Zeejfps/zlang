@@ -161,6 +161,19 @@ namespace ui {
         return ui.tree.elements[open].axis
     }
 
+    // How wide, in pixels, the element open now was in the last finished frame, or the nearest around it that
+    // has an id and was there: what a widget that is shown for the first time goes by until it knows its own
+    // width, a frame later. Null where none was.
+    fn get_width_around { ui: Ui } -> ?i32 {
+        let mut at = tree::get_open{ ui }
+        while at != tree::NONE and at < ui.tree.count {
+            let e = ui.tree.elements[at]
+            if let r = get_rect{ ui, id = e.id } { return r.w }
+            at = e.parent
+        }
+        return null
+    }
+
     // One piece of text as an element of its own, sized by the text (a null size in `box` fits it).
     // The text is copied.
     fn add_text { mut ui: Ui, text: []u8, style: TextStyle, box: Box } {
