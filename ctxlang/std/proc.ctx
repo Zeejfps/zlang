@@ -28,9 +28,9 @@
 namespace std {
     // Permission to start programs and to read this program's environment. It includes what its
     // platform's layer needs for that, os::Proc (std/os), such as C's environ, the console, which
-    // the programs it starts share (`spawn` writes standard output's buffer out first), and proc's
-    // state.
-    capability Proc { ..os::Proc, ..Io, ..proc::State }
+    // the programs it starts share (`spawn` writes standard output's buffer out first), and the
+    // states of proc and pty.
+    capability Proc { ..os::Proc, ..Io, ..proc::State, ..pty::State }
 
     // An operating system a program is built for: the one this program runs on (`proc::os`), and
     // the one a build is for (`build::os`).

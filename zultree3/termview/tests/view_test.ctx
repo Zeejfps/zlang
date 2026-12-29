@@ -5,11 +5,11 @@ use std::{Clock, Fs, Mem, Proc, Test, Threads, arena, heap, list, mem, sync, tas
 
 namespace termview_tests {
     type Bell = sync::Guarded(u64)
-    fn ring { mut bell: Bell } { sync::with{ guarded = &bell, run = count_ring{ _ } } }
+    fn ring { bell: Bell } { sync::with{ guarded = bell, run = count_ring{ _ } } }
     fn count_ring { mut value: u64 } { value = value + 1 }
 
     struct Rig {
-        ui: ui::Ui, d: ui_test::Driver, fonts: ui::CellFonts, view: termview::View = termview::View{ .. }, session: *mut term::Session,
+        ui: ui::Ui, d: ui_test::Driver, fonts: ui::CellFonts, view: termview::View = termview::View{ .. }, session: term::Session,
         asked: termview::Asked = termview::Asked{ .. }, restarts: u32 = 0, menus: u32 = 0, own: u32 = 0, link: list::List(u8, heap::Heap), copied: list::List(u8, heap::Heap),
     }
 
@@ -34,7 +34,7 @@ namespace termview_tests {
         if let url = asked.link { for c in url { list::push{ list = r.link, item = c } iferr {} } }
     }
 
-    struct RigParts { fonts: ui::CellFonts, view: *mut termview::View, session: *mut term::Session, asked: *mut termview::Asked, restarts: *mut u32, menus: *mut u32, own: *mut u32, link: *mut list::List(u8, heap::Heap) }
+    struct RigParts { fonts: ui::CellFonts, view: *mut termview::View, session: term::Session, asked: *mut termview::Asked, restarts: *mut u32, menus: *mut u32, own: *mut u32, link: *mut list::List(u8, heap::Heap) }
 
     // What the session's tasks have done is taken before each frame, as a program's window does when it is woken.
     fn step { mut r: Rig, mut threads: Threads, count: u32 } {
@@ -74,11 +74,11 @@ namespace termview_tests {
     fn shows_and_works_a_session { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, mut library: vt::Library } -> ! {
         let mut h = heap::new{ &mem }
         let mut arena = arena::new{ buf = mem::reserve{ &mem, size = 1 << 28 } ifnull { return std::alloc::out_of_memory } }
-        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let bell = try sync::make(u64){ &threads, value = 0 }
         let mut crew = task::Group{ .. }
-        let mut terminals = try term::make{ heap = &h }
+        let mut terminals = try term::make{ &threads, heap = &h }
         defer term::quit{ &terminals, &threads, group = &crew }
-        try term::start{ &threads, &terminals, group = &crew, wake = ring{ &bell, _ } }
+        try term::start{ &threads, &terminals, group = &crew, wake = ring{ bell, _ } }
         let mut text = make_text{ heap = &h }
         for i in 0..30 { for c in "line\r\n" { try list::push{ list = &text, item = c } } }
         for c in "one \x1b]8;;https://a.b/c\x1b\\two\x1b]8;;\x1b\\ \x1b]8;;evil:x\x1b\\three\x1b]8;;\x1b\\" { try list::push{ list = &text, item = c } }

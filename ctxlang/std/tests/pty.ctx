@@ -230,9 +230,9 @@ namespace pty_tests {
         @expect(&t, has_lines{ heard, count = 20000 })
     }
 
-    fn read_for_ever { mut proc: Proc, pty: pty::Pty, mut count: sync::Atomic(u64) } -> ! {
+    fn read_for_ever { mut proc: Proc, pty: pty::Pty, count: sync::Atomic(u64) } -> ! {
         let mut buf: [16384]u8
-        while true { _ = sync::add(u64){ atomic = &count, value = @as(u64, try pty::read{ &proc, pty, into = buf[..] }) } }
+        while true { _ = sync::add(u64){ atomic = count, value = @as(u64, try pty::read{ &proc, pty, into = buf[..] }) } }
     }
 
     // A program that writes without end waits while nobody reads, and is read until a cancel, which
@@ -245,10 +245,11 @@ namespace pty_tests {
         let mut heard = hear{ heap = &heap, pty }
         while heard.text.len < 100000 { try read_more{ &proc, &heard } }
         @expect(&t, try pty::wait_for{ &proc, pty, nanoseconds = 0 } == null)
-        let mut count = sync::atomic(u64){ value = 0, .. }
+        let count = try sync::atomic(u64){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = count }
         let mut reading: task::Task(!)
-        try task::start_concurrent{ &threads, task = &reading, run = read_for_ever{ &proc, pty, &count, _ } }
-        while sync::load(u64){ atomic = &count } < 1000000 { thread::yield_now{ &threads } }
+        try task::start_concurrent{ &threads, task = &reading, run = read_for_ever{ &proc, pty, count, _ } }
+        while sync::load(u64){ atomic = count } < 1000000 { thread::yield_now{ &threads } }
         @expect(&t, task::cancel{ &threads, task = &reading } is task::cancelled)
     }
 
@@ -382,13 +383,13 @@ namespace pty_tests {
     // by a task that was cancelled.
     #test
     fn ends_what_does_not_end_by_itself { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
-        let mut heap = heap::new{ &mem }
-        let mut ids: [3]u32 = [0; 3]
+        let said = try sync::make([3]u32){ &threads, value = [0; 3] }
+        defer sync::free{ guarded = said }
         let mut running: task::Task(!)
-        let mut ready = sync::atomic(bool){ value = false, .. }
-        try task::start_concurrent{ &threads, task = &running, run = run_deaf{ &proc, &heap, child = find_child{ &proc }, ids = ids[..], &ready, _ } }
-        while not sync::load(bool){ atomic = &ready } and not task::wait_for{ &threads, task = &running, nanoseconds = 1000000 } {}
+        try task::start_concurrent{ &threads, task = &running, run = run_deaf{ &proc, &mem, child = find_child{ &proc }, said, _ } }
+        while sync::get{ guarded = said }[0] == 0 and not task::wait_for{ &threads, task = &running, nanoseconds = 1000000 } {}
         @expect(&t, task::cancel{ &threads, task = &running } is task::cancelled)
+        let ids = sync::get{ guarded = said }
         for id in ids {
             @expect(&t, id != 0)
             @expect(&t, ends_soon{ &proc, &threads, id })
@@ -437,13 +438,52 @@ namespace pty_tests {
         @expect(&t, ids[0] != 0 and ends_soon{ &proc, &threads, id = ids[0] })
     }
 
-    fn run_deaf { mut proc: Proc, mut heap: Heap, child: []u8, ids: []mut u32, mut ready: sync::Atomic(bool) } -> ! {
+    // Puts the programs' ids in `said`, all at once.
+    fn run_deaf { mut proc: Proc, mut mem: Mem, child: []u8, said: sync::Guarded([3]u32) } -> ! {
+        let mut heap = heap::new{ &mem }
+        let mut ids: [3]u32 = [0; 3]
         let pty = try pty::spawn{ &proc, argv = [child, "--pty-child", "deaf", "2"], options = pty::Options{ grace = 50000000, .. } }
         defer pty::close{ &proc, pty }
         let mut heard = hear{ heap = &heap, pty }
-        while find_ids{ heard, into = ids } < 3 { try read_more{ &proc, &heard } }
-        sync::store(bool){ atomic = &ready, value = true }
+        while find_ids{ heard, into = ids[..] } < 3 { try read_more{ &proc, &heard } }
+        _ = sync::swap{ guarded = said, next = ids }
         _ = try pty::wait{ &proc, pty }
+    }
+
+    // A Pty used after its close never reaches another's terminal, though that has its place.
+    #test{ panics = "pty: a Pty used after pty::close closed it" }
+    fn panics_on_a_closed_pty { mut proc: Proc } -> ! {
+        let child = find_child{ &proc }
+        let old = try pty::spawn{ &proc, argv = [child, "--pty-child", "about"], options = pty::Options{ grace = 0, .. } }
+        pty::close{ &proc, pty = old }
+        let new = try pty::spawn{ &proc, argv = [child, "--pty-child", "echo"], options = pty::Options{ grace = 0, .. } }
+        defer pty::close{ &proc, pty = new }
+        _ = try pty::write{ &proc, pty = new, bytes = "." }
+        _ = try pty::write{ &proc, pty = old, bytes = "." }
+    }
+
+    #test{ panics = "pty: a Pty used after pty::close closed it" }
+    fn panics_on_a_second_close { mut proc: Proc } -> ! {
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "about"], options = pty::Options{ grace = 0, .. } }
+        pty::close{ &proc, pty }
+        pty::close{ &proc, pty }
+    }
+
+    fn wait_and_say { mut proc: Proc, pty: pty::Pty, begun: sync::Atomic(bool) } -> !i32 {
+        sync::store{ atomic = begun, value = true }
+        return try pty::wait{ &proc, pty }
+    }
+
+    #test{ panics = "pty::close of a Pty that another call is using" }
+    fn panics_on_a_close_under_a_wait { mut proc: Proc, mut threads: Threads } -> ! {
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "sleep"], options = pty::Options{ grace = 0, .. } }
+        let begun = try sync::atomic(bool){ &threads, value = false }
+        let mut waiting: task::Task(!i32)
+        try task::start_concurrent{ &threads, task = &waiting, run = wait_and_say{ &proc, pty, begun, _ } }
+        while not sync::load{ atomic = begun } { thread::yield_now{ &threads } }
+        // It is in the wait, or right before it.
+        _ = task::wait_for{ &threads, task = &waiting, nanoseconds = SECOND / 20 }
+        pty::close{ &proc, pty }
     }
 
     // A program is told first, and has time to end by itself.

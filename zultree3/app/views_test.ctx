@@ -1,6 +1,6 @@
 // What History keeps when its commits are read anew.
 
-use std::{Fs, Mem, Proc, Test, heap, list}
+use std::{Fs, Mem, Proc, Test, Threads, heap, list}
 
 namespace zultree3_tests {
     fn number_oid { n: u32 } -> git::Oid {
@@ -28,12 +28,12 @@ namespace zultree3_tests {
     }
 
     #test
-    fn history_keeps_its_place_when_commits_come { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+    fn history_keeps_its_place_when_commits_come { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut store = try store::load{ &fs, &mem, heap = &h, dir = "no/such/folder", ungrouped = zultree3_tests::name_first{ _ } }
         let repo = try store::add_repo{ &store, name = "a", path = "/r/a", group = 0, under = 0, windows = false }
         let work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
-        let mut app = zultree3::make_app{ heap = &h, store, work, terminals = try zultree3::make_terminals{ heap = &h }, windows = false, lang = l10n::pick_tag{ tag = "en" } }
+        let mut app = zultree3::make_app{ heap = &h, store, work, terminals = try zultree3::make_terminals{ &threads, heap = &h }, windows = false, lang = l10n::pick_tag{ tag = "en" } }
         let view = zultree3::find_view{ &app, repo }
         @require(&t, view != null)
         view.row = 24

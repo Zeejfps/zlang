@@ -12,7 +12,8 @@ namespace term {
     const EXTRA_MOST: usize = 1 << 16
     const TYPED_MOST: usize = 1 << 26
 
-    fn read_program { mut proc: Proc, mut clock: Clock, s: *mut Session, pty: pty::Pty } -> ! {
+    fn read_program { mut proc: Proc, mut clock: Clock, session: Session, pty: pty::Pty } -> ! {
+        let s = session.at
         let mut reading = Reading::over
         read_all{ &proc, &clock, s, pty } iferr err{ error } { reading = Reading::failed{ why = error } }
         mutex::lock{ mutex = &s.lock }
@@ -21,7 +22,7 @@ namespace term {
         mutex::unlock{ mutex = &s.lock }
     }
 
-    fn read_all { mut proc: Proc, mut clock: Clock, s: *mut Session, pty: pty::Pty } -> ! {
+    fn read_all { mut proc: Proc, mut clock: Clock, s: *mut Inside, pty: pty::Pty } -> ! {
         let mut h = s.heap.*
         let buf = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = READ_MOST }
         defer free_bytes{ heap = &h, bytes = buf }
@@ -34,7 +35,7 @@ namespace term {
 
     // The window is woken once all of it is parsed, since what a program draws in one go is best seen whole; it
     // may still come in between.
-    fn parse { mut clock: Clock, s: *mut Session, bytes: []u8 } {
+    fn parse { mut clock: Clock, s: *mut Inside, bytes: []u8 } {
         let mut at: usize = 0
         while at < bytes.len {
             let piece = bytes[at..@min(at + PIECE, bytes.len)]
@@ -56,7 +57,7 @@ namespace term {
 
     // Keeps held_since, and says whether an update began that the keeper is to end if the program doesn't. One that was
     // under way before `piece` may have ended in it, and another begun. Under `screen`.
-    fn note_hold { mut clock: Clock, s: *mut Session, piece: []u8 } -> bool {
+    fn note_hold { mut clock: Clock, s: *mut Inside, piece: []u8 } -> bool {
         if not vt::is_held{ terminal = s.emulator.* } {
             s.held_since = 0
             return false
@@ -75,7 +76,7 @@ namespace term {
     // do; `wake`: the window is to be woken. Under `screen`.
     struct Told { ring: bool, wake: bool }
 
-    fn collect { s: *mut Session, typed: bool } -> Told {
+    fn collect { s: *mut Inside, typed: bool } -> Told {
         let e = s.emulator
         let bytes = vt::take_output{ terminal = e }
         let news = vt::take_news{ terminal = e }
@@ -109,7 +110,8 @@ namespace term {
     }
 
     // Writes until nothing waits.
-    fn write_program { mut proc: Proc, s: *mut Session, pty: pty::Pty } -> ! {
+    fn write_program { mut proc: Proc, session: Session, pty: pty::Pty } -> ! {
+        let s = session.at
         let mut sending = make_text{ heap = s.heap }
         defer list::free{ list = &sending }
         while true {
@@ -134,13 +136,14 @@ namespace term {
         }
     }
 
-    fn end_writing { s: *mut Session } {
+    fn end_writing { s: *mut Inside } {
         if not s.out_open { list::clear{ list = &s.out } }
         s.writing = false
         ring{ s }
     }
 
-    fn await_exit { mut proc: Proc, s: *mut Session, pty: pty::Pty } -> ! {
+    fn await_exit { mut proc: Proc, session: Session, pty: pty::Pty } -> ! {
+        let s = session.at
         let code = pty::wait{ &proc, pty }
         mutex::lock{ mutex = &s.lock }
         s.exit = match code { ok{ value } => Exit::code{ code = value }, err{ error } => Exit::unknown{ why = error } }

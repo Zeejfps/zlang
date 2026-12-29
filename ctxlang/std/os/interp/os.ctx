@@ -230,7 +230,12 @@ namespace std {
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child { return try no_programs(proc::Child){} }
         fn wait { mut proc: Proc, mut cancel: task::Cancel, child: proc::Child, interruptible: bool } -> proc::Error!i32 { return try no_programs(i32){} }
         fn wait_for { mut proc: Proc, mut cancel: task::Cancel, child: proc::Child, nanoseconds: u64 } -> proc::Error!?i32 { return try no_programs(?i32){} }
-        // std's pty (std/pty.ctx).
+        // std's pty (std/pty.ctx), whose spawn asks for memory before anything else.
+        fn c_malloc { mut proc: Proc, size: usize } -> ?*mut u8 {
+            _ = unsupported{ what = "other programs" }
+            return null
+        }
+        fn c_free { mut proc: Proc, p: *mut u8 } {}
         struct Terminal {}
         fn pty_open { mut proc: Proc, argv: [][]u8, options: proc::Options, size: pty::Size, grace: u64 } -> proc::Error!*mut Terminal { return try no_programs(*mut Terminal){} }
         fn pty_read { mut proc: Proc, mut cancel: task::Cancel, terminal: *mut Terminal, into: []mut u8 } -> proc::Error!usize { return try no_programs(usize){} }

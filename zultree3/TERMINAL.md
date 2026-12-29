@@ -54,6 +54,10 @@ the shell  <->  std's pty  <->  term/ (a task)  ->  the emulator  ->  a frame  -
 - A session's task reads the shell and feeds the emulator. The window takes the newest frame, under a
   lock held only for that, and draws it. A shell that writes without end slows itself down, not the
   window.
+- `term::Session` is a handle (`#shared`): a pointer to what the session's tasks and the window share, each part under
+  one of its two locks or one task's own (`term/core/session.ctx` says which). Its keeper, the task that has it from its
+  start, frees it, once the window has closed it and its other tasks have ended.
+- The tasks wake the window through one task, which has a copy of `wake`.
 - A frame is taken only when something changed; an idle terminal draws nothing.
 - What a program draws between "begin" and "end" of an update is shown whole, or after 150 ms.
 - The emulator is libghostty-vt 1.1 (MIT), a release checked by its checksum. Windows and macOS use the

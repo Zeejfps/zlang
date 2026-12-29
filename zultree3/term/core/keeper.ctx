@@ -32,9 +32,8 @@ namespace term {
 
     const FOREVER: u64 = 0xFFFFFFFFFFFFFFFF
 
-    fn keep_session { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, address: usize } -> ! {
-        // By its address, as no borrow lasts for what is freed here.
-        let s = @cast(*mut Session, heap::pointer_at{ address })
+    fn keep_session { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, session: Session } -> ! {
+        let s = session.at
         let mut k = Keeping{ size = s.size, size_told = s.size, requests = list::new(Request){ realloc = heap::alloc, heap = s.heap }, .. }
         match s.start.run {
             recording{ bytes, ends } => {
@@ -54,12 +53,12 @@ namespace term {
         list::free{ list = &k.requests }
         if let text = k.asked { free_bytes{ heap = s.heap, bytes = text } }
         let door = s.door
-        free_session{ session = s }
+        free_session{ s }
         count_session{ door, more = false }
         wake{ door }
     }
 
-    fn keep_program { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, s: *mut Session, mut k: Keeping } {
+    fn keep_program { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, s: *mut Inside, mut k: Keeping } {
         let pty = start_in{ &proc, &fs, s } iferr err{ error } {
             close_out{ s }
             k.over = true
@@ -79,7 +78,7 @@ namespace term {
         serve{ &threads, &clock, s, &k }
     }
 
-    fn start_in { mut proc: Proc, mut fs: Fs, s: *mut Session } -> !pty::Pty {
+    fn start_in { mut proc: Proc, mut fs: Fs, s: *mut Inside } -> !pty::Pty {
         let folder = s.start.folder
         if folder.len > 0 and not is_folder{ &fs, path = folder } { return no_folder{ path = folder } }
         let mut h = s.heap.*
@@ -99,14 +98,14 @@ namespace term {
         return kind == fs::Kind::directory or kind == fs::Kind::link
     }
 
-    fn close_out { s: *mut Session } {
+    fn close_out { s: *mut Inside } {
         mutex::lock{ mutex = &s.lock }
         s.out_open = false
         list::clear{ list = &s.out }
         mutex::unlock{ mutex = &s.lock }
     }
 
-    fn tell_state { s: *mut Session, state: State } {
+    fn tell_state { s: *mut Inside, state: State } {
         mutex::lock{ mutex = &s.lock }
         s.news.state = state
         let first = tell_news{ s }
@@ -116,12 +115,12 @@ namespace term {
 
     // Until the window closes the session, or its program and the terminal have both ended. Its handles end the
     // tasks that are left.
-    fn run_program { mut proc: Proc, mut threads: Threads, mut clock: Clock, s: *mut Session, mut k: Keeping, pty: pty::Pty } -> ! {
+    fn run_program { mut proc: Proc, mut threads: Threads, mut clock: Clock, s: *mut Inside, mut k: Keeping, pty: pty::Pty } -> ! {
         let mut reader: task::Task(!)
         let mut waiter: task::Task(!)
         let mut writer: task::Task(!)
-        try task::start_concurrent{ &threads, task = &reader, run = read_program{ &proc, &clock, s, pty, _ } }
-        try task::start_concurrent{ &threads, task = &waiter, run = await_exit{ &proc, s, pty, _ } }
+        try task::start_concurrent{ &threads, task = &reader, run = read_program{ &proc, &clock, session = Session{ at = s }, pty, _ } }
+        try task::start_concurrent{ &threads, task = &waiter, run = await_exit{ &proc, session = Session{ at = s }, pty, _ } }
         let mut started = false
         while true {
             let now = clock::read_monotonic{ &clock }
@@ -143,7 +142,7 @@ namespace term {
             }
             if write {
                 started = true
-                try task::start_concurrent{ &threads, task = &writer, run = write_program{ &proc, s, pty, _ } }
+                try task::start_concurrent{ &threads, task = &writer, run = write_program{ &proc, session = Session{ at = s }, pty, _ } }
             }
 
             let mut until = due
@@ -175,7 +174,7 @@ namespace term {
     }
 
     // What there is to do where no program runs, until the window closes the session.
-    fn serve { mut threads: Threads, mut clock: Clock, s: *mut Session, mut k: Keeping } {
+    fn serve { mut threads: Threads, mut clock: Clock, s: *mut Inside, mut k: Keeping } {
         while true {
             let until = do_requests{ &threads, &clock, s, k = &k, now = clock::read_monotonic{ &clock } }
             mutex::lock{ mutex = &s.lock }
@@ -187,7 +186,7 @@ namespace term {
     }
 
     // Until something was put in the box since the last take, or the time `until`.
-    fn await_ring { mut threads: Threads, mut clock: Clock, s: *mut Session, until: u64 } {
+    fn await_ring { mut threads: Threads, mut clock: Clock, s: *mut Inside, until: u64 } {
         mutex::lock{ mutex = &s.lock }
         defer mutex::unlock{ mutex = &s.lock }
         while not s.rung {
@@ -204,7 +203,7 @@ namespace term {
     // ---- what was asked for
 
     // Does all of it, and what is due by the time; returns when something next is.
-    fn do_requests { mut threads: Threads, mut clock: Clock, s: *mut Session, k: *mut Keeping, now: u64 } -> u64 {
+    fn do_requests { mut threads: Threads, mut clock: Clock, s: *mut Inside, k: *mut Keeping, now: u64 } -> u64 {
         mutex::lock{ mutex = &s.lock }
         s.rung = false
         let requests = s.requests
@@ -251,7 +250,7 @@ namespace term {
     }
 
     // After something was done under `screen`: what came of it goes where it belongs, and the window may look.
-    fn finish { s: *mut Session, long: bool, typed: bool } {
+    fn finish { s: *mut Inside, long: bool, typed: bool } {
         let told = collect{ s, typed }
         if long { leave_long{ s } } else {
             leave{ s }
@@ -261,7 +260,7 @@ namespace term {
         if told.wake { wake{ door = s.door } }
     }
 
-    fn do_request { mut threads: Threads, s: *mut Session, k: *mut Keeping, now: u64, request: Request } {
+    fn do_request { mut threads: Threads, s: *mut Inside, k: *mut Keeping, now: u64, request: Request } {
         let e = s.emulator
         match request {
             key{ press, copies } => {
@@ -379,13 +378,13 @@ namespace term {
     }
 
     // Under `screen`.
-    fn go_to_bottom { s: *mut Session } {
+    fn go_to_bottom { s: *mut Inside } {
         vt::scroll{ terminal = s.emulator, to = vt::Scroll::bottom }
         if vt::has_selection{ terminal = s.emulator.* } { vt::clear_selection{ terminal = s.emulator } }
     }
 
     // `text` is written over.
-    fn send_paste { mut threads: Threads, s: *mut Session, text: []mut u8 } {
+    fn send_paste { mut threads: Threads, s: *mut Inside, text: []mut u8 } {
         enter_long{ &threads, s }
         let typed = write_typed{ text, bracketed = vt::get_modes{ terminal = s.emulator.* }.bracketed_paste }
         let how = vt::paste{ terminal = s.emulator, text = typed, any = true } iferr { vt::Pasted::nothing }
@@ -393,12 +392,12 @@ namespace term {
         finish{ s, long = true, typed = true }
     }
 
-    fn forget_paste { s: *mut Session, k: *mut Keeping } {
+    fn forget_paste { s: *mut Inside, k: *mut Keeping } {
         if let text = k.asked { free_bytes{ heap = s.heap, bytes = text } }
         k.asked = null
     }
 
-    fn tell_found { s: *mut Session, found: Found } {
+    fn tell_found { s: *mut Inside, found: Found } {
         mutex::lock{ mutex = &s.lock }
         s.news.found = found
         let first = tell_news{ s }
@@ -407,7 +406,7 @@ namespace term {
     }
 
     // Whether anything was selected.
-    fn copy_selected { mut threads: Threads, s: *mut Session } -> bool {
+    fn copy_selected { mut threads: Threads, s: *mut Inside } -> bool {
         let mut h = s.heap.*
         enter_long{ &threads, s }
         let text = vt::copy_selection{ realloc = heap::alloc, heap = &h, terminal = s.emulator } iferr { std::slice::empty(u8){} }

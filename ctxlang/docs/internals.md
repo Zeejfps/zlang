@@ -731,6 +731,11 @@ std/os/windows/pty.ctx, and std/os/posix/pty.ctx with a part for Linux and one f
 started by the layer's own start of a program (`os::start_program`, which `os::spawn` calls without a
 terminal), so that it is found, its arguments quoted and its errors told as `proc::spawn`'s are.
 
+- **A `Pty`** is a seat's number and its generation, as a task's handle is its slot's. The seats are in a
+  static of `pty::State`, which `Proc` includes, in pages from malloc that are never freed. A seat's
+  `state` is one atomic: its generation, whether it is open, and how many calls are in it. A call counts
+  itself in if the generation is its own, and `close` raises the generation only while none is in, so a
+  stale Pty panics and never reaches a freed `os::Terminal`.
 - **Windows.** `CreatePseudoConsole` with two of proc's pipes, whose ends here are overlapped, so that a
   cancel stops a read or a write, and `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`. The program gets
   STARTF_USESTDHANDLES with no handles, or it would get this program's where those are redirected, and

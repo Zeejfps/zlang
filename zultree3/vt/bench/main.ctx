@@ -16,7 +16,9 @@ fn open { mut library: vt::Library, heap: *mut heap::Heap } -> !*mut vt::Termina
 fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut library: vt::Library, args: Args } -> ! {
     let mut heap = heap::new{ &mem }
     let mut plain = utf8::builder{ realloc = heap::alloc, &heap }
+    defer utf8::free{ b = &plain }
     let mut coloured = utf8::builder{ realloc = heap::alloc, &heap }
+    defer utf8::free{ b = &coloured }
     for i in 0..2000 {
         try utf8::push_fmt{ b = &plain, text = @fmt("{:>6} the quick brown fox jumps over the lazy dog, and over a line of plain text of the usual length\r\n", i) }
         // As a build's or git's: a few words a line in a colour, some 24-bit.
@@ -24,6 +26,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut library: v
     }
     let path: []u8 = if args.len > 0 { args[0] } else { "zultree3/vt/tests/recordings/claude.bin" }
     let claude = try fs::read_all{ &fs, &heap, realloc = heap::alloc, path }
+    defer _ = heap::alloc{ &heap, mem = claude, new = 0, align = 1 }
 
     let term = try open{ &library, heap = &heap }
     try measure_write{ &io, &clock, &library, heap = &heap, name = "plain text", bytes = utf8::view{ b = plain }.bytes }

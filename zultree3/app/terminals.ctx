@@ -26,7 +26,7 @@ namespace zultree3 {
         given: git::Text,                           // the name the user gave it, empty for none
         named: u64 = 0,                             // the name its tab has, hashed
         lines: u32 = 0,                             // the history its session was told to keep
-        session: ?*mut term::Session = null,
+        session: ?term::Session = null,
         state: term::State,
         view: termview::View = termview::View{ .. },
         again: bool = false,                        // a new shell is to take the ended one's place
@@ -48,8 +48,8 @@ namespace zultree3 {
         leaving: u64 = 0,                           // the tab whose own command to close was given in this frame
     }
 
-    fn make_terminals { heap: *mut heap::Heap } -> !Terminals {
-        return Terminals{ heap, crew = try term::make{ heap }, all = list::new(*mut Terminal){ realloc = heap::alloc, heap }, clip = git::make_text{ heap }, .. }
+    fn make_terminals { mut threads: Threads, heap: *mut heap::Heap } -> !Terminals {
+        return Terminals{ heap, crew = try term::make{ &threads, heap }, all = list::new(*mut Terminal){ realloc = heap::alloc, heap }, clip = git::make_text{ heap }, .. }
     }
 
     fn find_terminal { app: App, tab: u64 } -> ?*mut Terminal {
@@ -237,7 +237,7 @@ namespace zultree3 {
     fn is_blank_letter { c: u8 } -> bool { return c == ' ' or c == '\t' }
 
     // What it told since the last time: whether anything of it is shown but its name.
-    fn take_told { mut app: App, t: *mut Terminal, s: *mut term::Session } -> bool {
+    fn take_told { mut app: App, t: *mut Terminal, s: term::Session } -> bool {
         let news = term::take_news{ session = s }
         if news.state { t.state = term::get_state{ session = s } }
         for text in [news.clipboard, news.copied] {

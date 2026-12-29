@@ -29,6 +29,9 @@ while true {
 return try pty::wait{ &proc, pty }                          // the exit code
 ```
 
-Several tasks may use one `Pty` at once, one in `read` and another in `write`, but `close` comes after every other call
-has returned. A program that isn't read waits, and may never end.
+A `Pty` is a handle: give it to any task, by value. Several may use one at once, one in `read`, another in `write` and a
+third in `wait`, but `close` comes once, after every other call has returned: cancel the tasks that are in one, and wait
+for them, first. A `close` under another call panics, and so does using a `Pty` after its `close`.
+
+A program that isn't read waits, and may never end.
 `close` leaves what isn't on the terminal running: an editor opened from the shell, or what `nohup` started.

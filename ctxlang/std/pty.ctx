@@ -22,10 +22,12 @@
 // do in a window: Ctrl-C is the byte 3, and ends what runs in front, not the shell; Ctrl-Z, Ctrl-D
 // and job control too. So nothing here sends signals but `close`.
 //
-// A Pty is used from several tasks at once: one may wait in `read` while another is in `write`,
-// `resize` or `wait`. Two that read, or two that write, share what comes or mix what goes. `close`
-// is the one exception: it comes once, after every other call has returned, so cancel the tasks
-// that are in one, and wait for them, first.
+// A Pty is a handle, two numbers: copied as they are, and given to any task, which then uses the same
+// terminal. All its calls but `close` may be made at once: one task may wait in `read`
+// while others are in `write`, `resize` or `wait`. Two that read, or two that write, share what comes
+// or mix what goes. `close` comes once, after every other call has returned, so cancel the tasks that
+// are in one, and wait for them, first: closing under a call that goes on panics. So does every use
+// of a Pty after its `close`, by whichever copy, and a second `close`.
 //
 // What the program writes is kept until it is read, up to what the system keeps (from 4 KiB to some
 // 100 KiB); then it waits. So a program that writes without end is slowed to how fast it is read,
@@ -77,8 +79,28 @@ namespace std {
             strict_batch_arguments: bool = false,
         }
 
-        // A program on a pseudo-terminal, from `spawn` until `close`.
-        struct Pty { terminal: *mut os::Terminal }
+        // A program on a pseudo-terminal, from `spawn` until `close`: a number, by which its terminal is
+        // found in the seats below, and the seat's generation when it was given out.
+        struct Pty { seat: u32, generation: u32 }
+
+        // Where a Pty's terminal is. Seats are never given back to the system, only used again, so any
+        // Pty finds its own, and sees by the generation that it was closed.
+        struct Seat {
+            state: u64,                     // atomic: the generation times GENERATION, and FREE, OPEN, or OPEN and the number of calls in it
+            terminal: *mut os::Terminal,    // while it is open: read between `enter` and `leave` only, and `close` goes on only while no call is there
+        }
+
+        const FREE: u64 = 0
+        const OPEN: u64 = 1
+        const GENERATION: u64 = 4294967296
+
+        // The seats (spec §15, rule 13), PER_PAGE to a page, each page made when those before it are
+        // full: 65536 terminals at once, more than any of the systems has.
+        const PER_PAGE: u32 = 64
+        const PAGES: u32 = 1024
+        capability State {
+            static pages: [1024]?*mut Seat, // atomic
+        }
 
         // Starts program argv[0] with the arguments argv[1..] on a new pseudo-terminal, as
         // proc::spawn starts one: found the same way, a batch file too, with the same environment
@@ -97,25 +119,81 @@ namespace std {
                 ..
             }
             try proc::check_program{ argv, options = start }
-            return Pty{ terminal = try os::pty_open{ &proc, argv, options = start, size = clamp_size{ size = options.size }, grace = options.grace } }
+            let pty = try take_seat{ &proc }
+            let seat = find_seat{ &proc, pty }
+            seat.terminal = os::pty_open{ &proc, argv, options = start, size = clamp_size{ size = options.size }, grace = options.grace } iferr err{ error } {
+                @atomic_store_release(&seat.state, @as(u64, pty.generation) * GENERATION + FREE)
+                return error
+            }
+            return pty
         }
+
+        // Opens a free seat, whose `terminal` its caller writes, before anybody has the Pty.
+        fn take_seat { mut proc: Proc } -> Error!Pty {
+            for page in 0..PAGES {
+                let seats = @atomic_load_acquire(&proc.pages[page]) ifnull { try make_page{ &proc, page } }
+                for i in 0..PER_PAGE {
+                    let state = &(seats + @as(usize, i)).state
+                    let now = @atomic_load_relaxed(state)
+                    if now % GENERATION != FREE or @atomic_compare_exchange_acquire(state, now, now + OPEN) != null { continue }
+                    return Pty{ seat = page * PER_PAGE + i, generation = @as(u32, now / GENERATION) }
+                }
+            }
+            return proc::other{ code = os::NO_MEMORY }
+        }
+
+        fn make_page { mut proc: Proc, page: u32 } -> Error!*mut Seat {
+            let mem = os::c_malloc{ &proc, size = @size_of(Seat) * @as(usize, PER_PAGE) } ifnull { return proc::other{ code = os::NO_MEMORY } }
+            let seats = @cast(*mut Seat, mem)
+            // From 1, so that a Pty of zeros is none.
+            for i in 0..PER_PAGE { (seats + @as(usize, i)).state = GENERATION + FREE }
+            // Another thread may have made it meanwhile.
+            let theirs = @atomic_compare_exchange_acquire_release(&proc.pages[page], null, seats) ifnull { return seats }
+            os::c_free{ &proc, p = mem }
+            return theirs ifnull seats
+        }
+
+        fn find_seat { mut proc: Proc, pty: Pty } -> *mut Seat {
+            if pty.seat < PAGES * PER_PAGE {
+                if let seats = @atomic_load_acquire(&proc.pages[pty.seat / PER_PAGE]) { return seats + @as(usize, pty.seat % PER_PAGE) }
+            }
+            @panic("pty: a Pty that pty::spawn didn't make")
+        }
+
+        // The seat of a Pty, for a call that uses its terminal until `leave`. Panics if it was closed.
+        fn enter { mut proc: Proc, pty: Pty } -> *mut Seat {
+            let seat = find_seat{ &proc, pty }
+            while true {
+                let now = @atomic_load_relaxed(&seat.state)
+                if now / GENERATION != @as(u64, pty.generation) { rt::fail{ msg = CLOSED } }
+                if @atomic_compare_exchange_acquire(&seat.state, now, now + 1) == null { return seat }
+            }
+        }
+
+        fn leave { seat: *mut Seat } { _ = @atomic_subtract_release(&seat.state, 1) }
+
+        const CLOSED: []u8 = "pty: a Pty used after pty::close closed it"
 
         // Reads at most into.len bytes of what the program, and what it started, wrote to the
         // terminal. Returns how many; 0 at the end, once none of them has the terminal any more and
         // all they wrote was read, and on every read after. It waits until there is something. A
         // cancel or a deadline stops it, and loses nothing: the next read goes on from there.
         fn read { mut proc: Proc, pty: Pty, into: []mut u8 } -> Error!usize {
+            let seat = enter{ &proc, pty }
+            defer leave{ seat }
             if into.len == 0 { return 0 }
-            return try os::pty_read{ &proc, cancel = &proc, terminal = pty.terminal, into }
+            return try os::pty_read{ &proc, cancel = &proc, terminal = seat.terminal, into }
         }
 
         // Writes all of `bytes` to the terminal, as if typed: Enter is "\r", and Ctrl-C the byte 3.
         // It waits while the terminal has no room, as when the program doesn't read; a cancel or a
         // deadline stops it, with some of the bytes written, and how many isn't known.
         fn write { mut proc: Proc, pty: Pty, bytes: []u8 } -> Error!usize {
+            let seat = enter{ &proc, pty }
+            defer leave{ seat }
             let mut done: usize = 0
             while done < bytes.len {
-                done = done + try os::pty_write{ &proc, cancel = &proc, terminal = pty.terminal, bytes = bytes[done..] }
+                done = done + try os::pty_write{ &proc, cancel = &proc, terminal = seat.terminal, bytes = bytes[done..] }
             }
             return done
         }
@@ -123,7 +201,9 @@ namespace std {
         // Gives the terminal another size, which its programs learn of (SIGWINCH, or a console's
         // event). It never waits. A terminal that has ended takes it, and nothing comes of it.
         fn resize { mut proc: Proc, pty: Pty, size: Size } -> Error! {
-            try os::pty_resize{ &proc, terminal = pty.terminal, size = clamp_size{ size } }
+            let seat = enter{ &proc, pty }
+            defer leave{ seat }
+            try os::pty_resize{ &proc, terminal = seat.terminal, size = clamp_size{ size } }
         }
 
         // Waits for the program to end, and returns its exit code as proc::wait does: 128 + N if
@@ -139,7 +219,9 @@ namespace std {
         // As `wait`, giving up after `nanoseconds`: null if the program still runs. 0 looks without
         // waiting.
         fn wait_for { mut proc: Proc, pty: Pty, nanoseconds: u64 } -> Error!?i32 {
-            return try os::pty_wait_for{ &proc, cancel = &proc, terminal = pty.terminal, nanoseconds }
+            let seat = enter{ &proc, pty }
+            defer leave{ seat }
+            return try os::pty_wait_for{ &proc, cancel = &proc, terminal = seat.terminal, nanoseconds }
         }
 
         // Closes the terminal, as closing its window does, and lets go of all it took. What is on it is
@@ -159,10 +241,18 @@ namespace std {
         // program 5 seconds. What the system won't let this program end, such as another user's
         // (sudo), it waits a second more for, and then leaves. A cancel or a deadline doesn't stop
         // it, so that a `defer` of it leaves nothing on the terminal however the task ends. What the
-        // programs write meanwhile is dropped. No task may be in another call on this Pty, and none
-        // may use it after.
+        // programs write meanwhile is dropped. It panics if a task is in another call
+        // on this Pty, and so does whatever uses it after.
         fn close { mut proc: Proc, pty: Pty } {
-            os::pty_close{ &proc, terminal = pty.terminal }
+            let seat = find_seat{ &proc, pty }
+            let own = @as(u64, pty.generation) * GENERATION + OPEN
+            // From here on no Pty has the seat's generation, and it isn't free, so the terminal is
+            // this call's alone.
+            if let now = @atomic_compare_exchange_acquire_release(&seat.state, own, own + GENERATION) {
+                rt::fail{ msg = if now / GENERATION != @as(u64, pty.generation) { CLOSED } else { "pty::close of a Pty that another call is using" } }
+            }
+            os::pty_close{ &proc, terminal = seat.terminal }
+            @atomic_store_release(&seat.state, own + GENERATION - OPEN + FREE)
         }
 
         fn clamp_size { size: Size } -> Size {
