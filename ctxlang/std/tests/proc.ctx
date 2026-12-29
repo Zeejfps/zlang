@@ -1,7 +1,7 @@
 // Tests of std's proc: detached children, letting go of a child, and ending a group by its mark,
 // with the system's own programs: cmd and ping on Windows, sh and sleep elsewhere.
 
-use std::{Proc, Test, Threads, proc, thread}
+use std::{Proc, Test, Threads, proc, test, thread}
 
 namespace proc_tests {
     // A program that runs for 30 seconds unless it is ended, started by a shell that waits for
@@ -60,6 +60,37 @@ namespace proc_tests {
             @expect(&t, not try proc::end_group{ &proc, mark = proc::GroupMark{ group = mark.group, started = mark.started, boot = mark.boot + 1 } })
         }
         @expect(&t, try proc::wait_for{ &proc, &child, nanoseconds = 0 } == null)
+    }
+
+    // Whether a shell started with `options` ends with exit code 7 for `script`.
+    fn child_says { mut proc: Proc, windows: bool, script: []u8, options: proc::Options } -> !bool {
+        let argv: [3][]u8 = if windows { ["cmd", "/c", script] } else { ["sh", "-c", script] }
+        let mut child = try proc::spawn{ &proc, argv = argv[..], options }
+        return try proc::wait{ &proc, &child } == 7
+    }
+
+    // A variable of this program's environment that `unset_env` names isn't the child's, in any
+    // case on Windows; one that `env` gives as well is what `env` says; and the others stay.
+    #test
+    fn takes_variables_away_from_a_child { mut t: Test, mut proc: Proc } -> ! {
+        let windows = proc::os{ &proc } == std::Os::windows
+        let name: []u8 = if windows { "USERPROFILE" } else { "HOME" }
+        if proc::env{ &proc, name } == null {
+            test::skip{ &t, why = "neither USERPROFILE nor HOME is set" }
+            return
+        }
+        let is_set: []u8 = if windows { "if defined USERPROFILE exit 7" } else { "[ -n \"${HOME+x}\" ] && exit 7; exit 0" }
+        let is_here: []u8 = if windows { "if %USERPROFILE%==here exit 7" } else { "[ \"$HOME\" = here ] && exit 7; exit 0" }
+        let has_path: []u8 = if windows { "if defined SYSTEMROOT exit 7" } else { "[ -n \"${PATH+x}\" ] && exit 7; exit 0" }
+        let unset: [_][]u8 = ["CTX_NOT_SET", if windows { "UserProfile" } else { "HOME" }]
+        let given: [_][]u8 = [if windows { "USERPROFILE=here" } else { "HOME=here" }]
+        // Part of a name is another name.
+        let part: [_][]u8 = [name[..3]]
+        @expect(&t, try child_says{ &proc, windows, script = is_set, options = proc::Options{ .. } })
+        @expect(&t, try child_says{ &proc, windows, script = is_set, options = proc::Options{ unset_env = part[..], .. } })
+        @expect(&t, not try child_says{ &proc, windows, script = is_set, options = proc::Options{ unset_env = unset[..], .. } })
+        @expect(&t, try child_says{ &proc, windows, script = has_path, options = proc::Options{ unset_env = unset[..], .. } })
+        @expect(&t, try child_says{ &proc, windows, script = is_here, options = proc::Options{ unset_env = unset[..], env = given[..], .. } })
     }
 
     // Children let go of are let go of whole once they end: reaped on Linux and macOS, their Job

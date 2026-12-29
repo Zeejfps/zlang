@@ -1,0 +1,248 @@
+// std: os on macOS, for std's watch (std/watch.ctx): FSEvents, with a dispatch queue rather than a
+// run loop, so that no thread of the program's is needed for it. kqueue, which this layer waits on
+// for other things, doesn't fit: it takes an open descriptor for every file and folder watched, and
+// says only that one changed, not what in it did.
+//
+// FSEvents calls watch_called on a thread of the queue's, which copies what it is told into
+// memory the watch shares with it, under a lock, and writes a byte to a pipe; watch_wait polls the
+// pipe as every wait of this layer does. FSEvents gathers what happens to one path within a moment
+// into one event, whose flags say what happened but not in which order, and tells of a rename as
+// of two paths, without saying which belong together: so what is at the path now decides what
+// the change is.
+
+namespace std {
+    namespace sys {
+        #c_link{ lib = "CoreServices", framework = true }
+        #c_link{ lib = "CoreFoundation", framework = true }
+        capability Watches
+    }
+
+    namespace os {
+        struct Watching {
+            shared: ?*mut Told,
+            stream: u64,                    // the FSEventStreamRef; 0 for none
+            started: bool,
+            queue: u64,                     // the dispatch queue; 0 for none
+        }
+
+        // What watch_called and the watch share: `told` holds, for each event, its flags and its
+        // path's length, a u32 each, and its path; `lost`, that there was no memory for one.
+        struct Told {
+            lock: Mutex,
+            told: ?*mut u8,
+            len: usize,
+            room: usize,
+            lost: bool,
+            read_end: i32,
+            write_end: i32,
+        }
+
+        // FSEventStreamContext.
+        struct StreamContext { version: i64, info: *mut Told, retain: u64, release: u64, describe: u64 }
+
+        type StreamCallback = extern fn{ stream: u64, info: *mut Told, count: usize, paths: *cstr, flags: *u32, ids: *u64 }
+
+        #c_symbol{ name = "CFStringCreateWithBytes" }
+        extern fn watch_string { mut watches: sys::Watches, allocator: u64, bytes: *u8, count: i64, encoding: u32, external: u8 } -> u64
+        #c_symbol{ name = "CFArrayCreate" }
+        extern fn watch_array { mut watches: sys::Watches, allocator: u64, values: *u64, count: i64, callbacks: ?*u8 } -> u64
+        #c_symbol{ name = "CFRelease" }
+        extern fn watch_release { mut watches: sys::Watches, object: u64 }
+        extern fn FSEventStreamCreate { mut watches: sys::Watches, allocator: u64, callback: StreamCallback, context: *StreamContext, paths: u64, since: u64, latency: f64, flags: u32 } -> u64
+        extern fn FSEventStreamSetDispatchQueue { mut watches: sys::Watches, stream: u64, queue: u64 }
+        extern fn FSEventStreamStart { mut watches: sys::Watches, stream: u64 } -> u8
+        extern fn FSEventStreamStop { mut watches: sys::Watches, stream: u64 }
+        extern fn FSEventStreamInvalidate { mut watches: sys::Watches, stream: u64 }
+        extern fn FSEventStreamRelease { mut watches: sys::Watches, stream: u64 }
+        extern fn dispatch_queue_create { mut watches: sys::Watches, label: cstr, attributes: u64 } -> u64
+        extern fn dispatch_release { mut watches: sys::Watches, queue: u64 }
+        extern fn dispatch_sync_f { mut watches: sys::Watches, queue: u64, context: ?*mut u8, work: extern fn{ context: ?*mut u8 } }
+        #c_symbol{ name = "pipe" }
+        extern fn watch_pipe { mut fs: Fs, fds: *mut i32 } -> i32
+        #c_symbol{ name = "fcntl" }
+        extern fn watch_fcntl { mut fs: Fs, fd: i32, cmd: i32, arg: i64, r3: u64, r4: u64, r5: u64, r6: u64, r7: u64, stacked: i64 } -> i32
+
+        const FROM_NOW: u64 = 0xFFFFFFFFFFFFFFFF        // kFSEventStreamEventIdSinceNow
+        // How long FSEvents gathers events before it tells of them, in seconds.
+        const LATENCY: f64 = 0.05
+        // kFSEventStreamCreateFlagNoDefer, _WatchRoot and _FileEvents.
+        const STREAM_FLAGS: u32 = 0x2 | 0x4 | 0x10
+
+        // kFSEventStreamEventFlagMustScanSubDirs, _UserDropped, _KernelDropped and _EventIdsWrapped:
+        // events were dropped.
+        const EVENT_DROPPED: u32 = 0x1 | 0x2 | 0x4 | 0x8
+        const EVENT_ROOT_CHANGED: u32 = 0x20
+        const EVENT_CREATED: u32 = 0x100
+        const EVENT_RENAMED: u32 = 0x800
+
+        fn watch_make { heap: *mut watch::Heap } -> Watching {
+            return Watching{ shared = null, stream = 0, started = false, queue = 0 }
+        }
+
+        fn watch_start { mut fs: Fs, state: *mut watch::State, path: []u8 } -> watch::Error! {
+            try set_watch_root{ &fs, state, path }
+            let system = &state.system
+            let mem = fs_malloc{ &fs, size = @size_of(Told) } ifnull { return watch::no_memory{} }
+            let shared = @cast(*mut Told, mem)
+            shared.* = Told{ lock = mutex_make{}, told = null, len = 0, room = 0, lost = false, read_end = -1, write_end = -1 }
+            system.shared = shared
+            let mut fds: [2]i32 = [-1, -1]
+            if watch_pipe{ &fs, fds = &fds[0] } != 0 { return failed{ code = sys::errno{ &fs }.* } }
+            shared.read_end = fds[0]
+            shared.write_end = fds[1]
+            for fd in fds {
+                if watch_fcntl{ &fs, fd, cmd = F_SETFD, arg = FD_CLOEXEC, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = FD_CLOEXEC } < 0
+                    or watch_fcntl{ &fs, fd, cmd = F_SETFL, arg = sys::O_NONBLOCK, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, stacked = sys::O_NONBLOCK } < 0 { return failed{ code = sys::errno{ &fs }.* } }
+            }
+            let string = watch_string{ watches = &fs, allocator = 0, bytes = state.root.ptr, count = @as(i64, state.root.len), encoding = sys::CF_STRING_ENCODING_UTF8, external = 0 }
+            if string == 0 { return watch::no_memory{} }
+            defer watch_release{ watches = &fs, object = string }
+            // Without callbacks the array doesn't retain the string, which outlives it here: the
+            // stream copies the paths.
+            let paths = watch_array{ watches = &fs, allocator = 0, values = &string, count = 1, callbacks = null }
+            if paths == 0 { return watch::no_memory{} }
+            defer watch_release{ watches = &fs, object = paths }
+            let context = StreamContext{ version = 0, info = shared, retain = 0, release = 0, describe = 0 }
+            system.stream = FSEventStreamCreate{ watches = &fs, allocator = 0, callback = watch_called, context = &context, paths, since = FROM_NOW, latency = LATENCY, flags = STREAM_FLAGS }
+            if system.stream == 0 { return watch::no_memory{} }
+            system.queue = dispatch_queue_create{ watches = &fs, label = "ctx.watch", attributes = 0 }
+            if system.queue == 0 { return watch::no_memory{} }
+            FSEventStreamSetDispatchQueue{ watches = &fs, stream = system.stream, queue = system.queue }
+            // It fails where fseventsd can't take another client.
+            if FSEventStreamStart{ watches = &fs, stream = system.stream } == 0 { return watch::out_of_watches }
+            system.started = true
+        }
+
+        // FSEvents' callback, on a thread of the queue's. C passes no capability to a callback that
+        // any thread calls (spec §18, Callbacks, rule 6), but this one is the layer's own, which only
+        // watch_start, holding an Fs, hands to FSEvents: so it makes one, since Fs has no fields.
+        #c_callback{ any_thread = true }
+        fn watch_called { info: *mut Told, count: usize, paths: *cstr, flags: *u32 } {
+            let none: u8 = 0
+            let mut fs = @cast(*Fs, &none).*
+            mutex_lock{ mutex = &info.lock }
+            for i in 0..count {
+                let path = c::bytes{ s = (paths + i).* }
+                if not put_told{ &fs, info, flags = (flags + i).*, path } { info.lost = true }
+            }
+            mutex_unlock{ mutex = &info.lock }
+            // A full pipe says it already.
+            let one: u8 = 1
+            _ = fd_write{ &fs, fd = info.write_end, buf = &one, count = 1 }
+        }
+
+        fn put_told { mut fs: Fs, info: *mut Told, flags: u32, path: []u8 } -> bool {
+            let need = info.len + 8 + path.len
+            if need > info.room {
+                let room = need * 2
+                let more = fs_malloc{ &fs, size = room } ifnull { return false }
+                if let old = info.told {
+                    slice::copy(u8){ dst = @slice(more, room), src = @slice(old, info.len) }
+                    fs_free{ &fs, p = old }
+                }
+                info.told = more
+                info.room = room
+            }
+            let told = info.told ifnull { return false }
+            let into = @slice(told, info.room)
+            put_u32{ into = into[info.len..], n = flags }
+            put_u32{ into = into[info.len + 4..], n = @as(u32, path.len) }
+            slice::copy(u8){ dst = into[info.len + 8..], src = path }
+            info.len = need
+            return true
+        }
+
+        // The numbers go byte by byte, as the paths between them leave none aligned.
+        fn put_u32 { into: []mut u8, n: u32 } {
+            for i in 0..4 { into[i] = @trunc(u8, n >> @as(u32, i * 8)) }
+        }
+
+        fn get_u32 { from: []u8 } -> u32 {
+            return @as(u32, from[0]) | (@as(u32, from[1]) << 8) | (@as(u32, from[2]) << 16) | (@as(u32, from[3]) << 24)
+        }
+
+        fn watch_wait { mut fs: Fs, state: *mut watch::State } -> watch::Error! {
+            let shared = state.system.shared ifnull { return fs::bad_file }
+            try watch_ready{ &fs, fd = shared.read_end }
+            // The pipe is emptied first: what is told after that writes to it again.
+            let mut bytes: [64]u8
+            while fd_read{ &fs, fd = shared.read_end, buf = &bytes[0], count = bytes.len } == bytes.len {}
+            mutex_lock{ mutex = &shared.lock }
+            let told = shared.told
+            let len = shared.len
+            if shared.lost { state.lost = true }
+            shared.told = null
+            shared.len = 0
+            shared.room = 0
+            shared.lost = false
+            mutex_unlock{ mutex = &shared.lock }
+            let first = told ifnull { return }
+            defer fs_free{ &fs, p = first }
+            let events = @slice(first, len)
+            let mut at: usize = 0
+            while at < len and state.over is ok {
+                let flags = get_u32{ from = events[at..] }
+                let size = @as(usize, get_u32{ from = events[at + 4..] })
+                add_told{ &fs, state, flags, path = events[at + 8..at + 8 + size] }
+                at = at + 8 + size
+            }
+        }
+
+        // Adds the change of one event to `path`, which is absolute.
+        fn add_told { mut fs: Fs, state: *mut watch::State, flags: u32, path: []u8 } {
+            if flags & EVENT_ROOT_CHANGED != 0 {
+                state.over = fs::not_found
+                return
+            }
+            if flags & EVENT_DROPPED != 0 {
+                state.lost = true
+                return
+            }
+            let root: []u8 = state.root
+            // The folder itself, or, for one at "/", a path right after it.
+            let lead = if root == "/" { 1 } else { root.len + 1 }
+            if path.len <= lead or path[..root.len] != root or path[lead - 1] != '/' { return }
+            let mut end = path.len
+            while end > lead and path[end - 1] == '/' { end = end - 1 }
+            let below = path[lead..end]
+            // A stream tells of everything below its folder.
+            if not state.below {
+                for c in below { if c == '/' { return } }
+            }
+            if watch::is_below_left_out{ state, path = below } { return }
+            let there = file_kind{ &fs, path } is ok
+            if not there {
+                watch::add{ state, kind = watch::Kind::removed, path = below }
+            } else if flags & (EVENT_CREATED | EVENT_RENAMED) != 0 {
+                watch::add{ state, kind = watch::Kind::made, path = below }
+            } else if not watch::is_left_out_folder{ &fs, state, path = below } {
+                watch::add{ state, kind = watch::Kind::changed, path = below }
+            }
+        }
+
+        #c_callback{ any_thread = true }
+        fn do_nothing { context: ?*mut u8 } {}
+
+        fn watch_stop { mut fs: Fs, state: *mut watch::State } {
+            let system = &state.system
+            if system.stream != 0 {
+                if system.started { FSEventStreamStop{ watches = &fs, stream = system.stream } }
+                // One that was never given its queue isn't to be invalidated.
+                if system.queue != 0 { FSEventStreamInvalidate{ watches = &fs, stream = system.stream } }
+                FSEventStreamRelease{ watches = &fs, stream = system.stream }
+            }
+            if system.queue != 0 {
+                // A call that was under way has returned once the queue, which runs one thing at a
+                // time, gets to this.
+                dispatch_sync_f{ watches = &fs, queue = system.queue, context = null, work = do_nothing }
+                dispatch_release{ watches = &fs, queue = system.queue }
+            }
+            let shared = system.shared ifnull { return }
+            if shared.read_end >= 0 { _ = fd_close{ &fs, fd = shared.read_end } }
+            if shared.write_end >= 0 { _ = fd_close{ &fs, fd = shared.write_end } }
+            if let told = shared.told { fs_free{ &fs, p = told } }
+            mutex_free{ mutex = &shared.lock }
+            fs_free{ &fs, p = @cast(*mut u8, shared) }
+        }
+    }
+}

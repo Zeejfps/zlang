@@ -1,0 +1,10 @@
+// A watch that is closed leaves no handle open, whether it was read, stopped while it was read, had
+// lost its folder, or couldn't be opened. Windows counts a program's handles
+// (GetProcessHandleCount).
+//# only: windows: the handles are Windows'
+//# program: main.ctx
+//# args: {dir}/folder
+//# interp: cannot run
+//# stdout:
+//| told 50 times
+//| no handle left

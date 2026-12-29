@@ -127,6 +127,21 @@ namespace std {
         fn file_is_private { mut fs: Fs, path: []u8 } -> fs::Error!bool { return try no_files(bool){} }
         fn resolve { mut fs: Fs, path: []u8, into: []mut u8 } -> fs::Error!usize { return try no_files(usize){} }
 
+        // What std's watch needs (std/watch.ctx): no memory, so that watch::open stops the run in
+        // fs_malloc, before anything else.
+        capability Watches
+        struct Watching {}
+        const NO_MEMORY: i64 = 0
+        fn fs_malloc { mut fs: Fs, size: usize } -> ?*mut u8 {
+            _ = unsupported{ what = "files" }
+            return null
+        }
+        fn fs_free { mut fs: Fs, p: *mut u8 } {}
+        fn watch_make { heap: *mut watch::Heap } -> Watching { return Watching{} }
+        fn watch_start { mut fs: Fs, state: *mut watch::State, path: []u8 } -> watch::Error! { _ = try no_files(bool){} }
+        fn watch_wait { mut fs: Fs, state: *mut watch::State } -> watch::Error! { _ = try no_files(bool){} }
+        fn watch_stop { mut fs: Fs, state: *mut watch::State } {}
+
         fn is_absolute { path: []u8 } -> bool {
             return target::is_absolute{ path }
         }

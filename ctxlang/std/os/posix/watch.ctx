@@ -1,0 +1,48 @@
+// std: os on Linux and macOS, for std's watch (std/watch.ctx): what their watches share. The rest
+// is each one's own: inotify in std/os/linux/watch.ctx, FSEvents in std/os/macos/watch.ctx.
+
+namespace std {
+    namespace os {
+        // What std's Fs holds for watches: the libraries they need, named by the system's part.
+        capability Watches { ..sys::Watches }
+
+        const NO_MEMORY: i64 = 12                   // ENOMEM
+
+        #c_symbol{ name = "poll" }
+        extern fn poll_fs { mut fs: Fs, fds: *mut PollFd, count: u64, ms: i32 } -> i32
+
+        // Waits until descriptor fd can be read, as `ready` does for a pipe.
+        fn watch_ready { mut fs: Fs, fd: i32 } -> watch::Error! {
+            try task::check{ cancel = &fs }
+            let object = task::get_cancel_object{ cancel = &fs }
+            let mut fds: [2]PollFd = [PollFd{ fd, events = POLLIN, revents = 0 }, PollFd{ fd = if object != 0 { @as(i32, object) } else { -1 }, events = POLLIN, revents = 0 }]
+            while true {
+                let r = poll_fs{ &fs, fds = &fds[0], count = 2, ms = deadline_poll_millis{ cancel = &fs } }
+                if r > 0 {
+                    if fds[1].revents != 0 { return task::cancelled }
+                    return
+                }
+                if r == 0 { try task::check{ cancel = &fs } }
+                if r < 0 {
+                    let e = sys::errno{ &fs }.*
+                    if e != EINTR { return failed{ code = e } }
+                }
+            }
+        }
+
+        // The folder at `path` as it really is, for State's `root`: a watch goes on from there
+        // wherever the program's working directory goes.
+        fn set_watch_root { mut fs: Fs, state: *mut watch::State, path: []u8 } -> watch::Error! {
+            let mut buf: [4096]u8
+            let p = c_path{ path, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
+            let real = fs_realpath{ &fs, path = p, resolved = null } ifnull { return failed{ code = sys::errno{ &fs }.* } }
+            defer fs_free{ &fs, p = real }
+            state.root = watch::copy_text{ heap = &state.heap, text = c::bytes{ s = @cast(cstr, real) } } iferr { return watch::no_memory{} }
+            if not is_dir{ &fs, path = real } {
+                // A folder this program may not read isn't one that isn't a folder.
+                let e = sys::errno{ &fs }.*
+                return failed{ code = e }
+            }
+        }
+    }
+}

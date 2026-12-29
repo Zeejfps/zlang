@@ -1,0 +1,473 @@
+// Tests of std's watch, on folders made beside this file and removed after. What a test waits for
+// is a change, under a deadline that fails the test; none sleeps to let one arrive.
+
+use std::{Fs, Mem, Proc, Test, Threads, fs, heap, list, proc, slice, sync, task, test, thread, utf8, watch}
+
+namespace watch_tests {
+    const SECOND: u64 = 1000000000
+
+    type Heap = heap::Heap
+
+    enum Kind: u8 { made, changed, removed, renamed }
+
+    struct Told { kind: Kind, from: []u8, path: []u8 }
+
+    // What a watch has told of so far.
+    struct Log { told: list::List(Told, Heap), lost: bool }
+
+    fn make_log { heap: *mut Heap } -> Log {
+        return Log{ told = list::new(Told){ realloc = heap::alloc, heap }, lost = false }
+    }
+
+    fn copy { mut heap: Heap, text: []u8 } -> ![]u8 {
+        let out = try std::alloc::make(u8, Heap){ realloc = heap::alloc, &heap, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    fn join { mut heap: Heap, a: []u8, b: []u8 } -> ![]u8 {
+        let mut path = utf8::builder{ realloc = heap::alloc, &heap }
+        try utf8::push_fmt{ b = &path, text = @fmt("{}/{}", a, b) }
+        return utf8::view{ b = path }.bytes
+    }
+
+    // Removes what is at `path`, and everything below it.
+    fn remove_tree { mut fs: Fs, mut heap: Heap, path: []u8 } -> ! {
+        let entries = fs::list_entries(Heap){ &fs, &heap, realloc = heap::alloc, path } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        for e in entries {
+            let child = try join{ &heap, a = path, b = e.name }
+            if e.kind == fs::Kind::directory { try remove_tree{ &fs, &heap, path = child } } else { try fs::remove{ &fs, path = child } }
+        }
+        try fs::remove_dir{ &fs, path }
+    }
+
+    // An empty folder of this test's own.
+    fn make_folder { mut t: Test, mut fs: Fs, mut heap: Heap, name: []u8 } -> ![]u8 {
+        let path = try join{ &heap, a = test::dir{ &t }, b = name }
+        try remove_tree{ &fs, &heap, path }
+        try fs::make_dir{ &fs, path }
+        return path
+    }
+
+    fn make_dir { mut fs: Fs, mut heap: Heap, root: []u8, name: []u8 } -> ! {
+        try fs::make_dir{ &fs, path = try join{ &heap, a = root, b = name } }
+    }
+
+    fn write { mut fs: Fs, mut heap: Heap, root: []u8, name: []u8, bytes: []u8 } -> ! {
+        _ = try fs::write_all{ &fs, path = try join{ &heap, a = root, b = name }, bytes }
+    }
+
+    fn rename { mut fs: Fs, mut heap: Heap, root: []u8, from: []u8, to: []u8 } -> ! {
+        try fs::rename{ &fs, from = try join{ &heap, a = root, b = from }, to = try join{ &heap, a = root, b = to } }
+    }
+
+    fn read_into { mut fs: Fs, mut heap: Heap, watch: watch::Watch, mut log: Log } -> ! {
+        for change in try watch::read{ &fs, watch } {
+            let told = match change {
+                made{ path } => { Told{ kind = Kind::made, from = "", path = try copy{ &heap, text = path } } }
+                changed{ path } => { Told{ kind = Kind::changed, from = "", path = try copy{ &heap, text = path } } }
+                removed{ path } => { Told{ kind = Kind::removed, from = "", path = try copy{ &heap, text = path } } }
+                renamed{ from, path } => {
+                    let old = try copy{ &heap, text = from }
+                    Told{ kind = Kind::renamed, from = old, path = try copy{ &heap, text = path } }
+                }
+                lost => {
+                    log.lost = true
+                    continue
+                }
+            }
+            try list::push{ list = &log.told, item = told }
+        }
+    }
+
+    fn has { log: Log, kind: Kind, path: []u8 } -> bool {
+        for told in list::items{ list = log.told } { if told.kind == kind and told.path == path { return true } }
+        return false
+    }
+
+    fn has_rename { log: Log, from: []u8, path: []u8 } -> bool {
+        for told in list::items{ list = log.told } { if told.kind == Kind::renamed and told.path == path and told.from == from { return true } }
+        return false
+    }
+
+    // Reads until the watch has told of that, for 10 seconds at most.
+    fn await_change { mut fs: Fs, mut heap: Heap, watch: watch::Watch, mut log: Log, kind: Kind, path: []u8 } -> ! {
+        while not has{ log, kind, path } {
+            try task::run_within{ cancel = &fs, nanoseconds = 10 * SECOND, run = read_into{ &fs, &heap, watch, &log, _ } }
+        }
+    }
+
+    // Reads until the watch has told that `from` is `to` now: whole, or as macOS and Windows,
+    // between folders, tell of it.
+    fn await_rename { mut fs: Fs, mut heap: Heap, watch: watch::Watch, mut log: Log, from: []u8, to: []u8 } -> ! {
+        while not has_rename{ log, from, path = to } and not (has{ log, kind = Kind::removed, path = from } and has{ log, kind = Kind::made, path = to }) {
+            try task::run_within{ cancel = &fs, nanoseconds = 10 * SECOND, run = read_into{ &fs, &heap, watch, &log, _ } }
+        }
+    }
+
+    fn read_once { mut fs: Fs, watch: watch::Watch } -> !usize {
+        return (try watch::read{ &fs, watch }).len
+    }
+
+    fn everything {} -> watch::Options { return watch::Options{ below = true, .. } }
+
+    #test
+    fn tells_of_files_below { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_files" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        try make_dir{ &fs, &heap, root, name = "a" }
+        try make_dir{ &fs, &heap, root, name = "a/b" }
+        let w = try watch::open{ &fs, path = root, options = everything{} }
+        defer watch::close{ &fs, watch = w }
+        let mut log = make_log{ heap = &heap }
+        try write{ &fs, &heap, root, name = "a/b/żółw 亀 🐢.txt", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "a/b/żółw 亀 🐢.txt" }
+        list::clear{ list = &log.told }
+        try write{ &fs, &heap, root, name = "a/b/żółw 亀 🐢.txt", bytes = "longer" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::changed, path = "a/b/żółw 亀 🐢.txt" }
+        try rename{ &fs, &heap, root, from = "a/b/żółw 亀 🐢.txt", to = "a/b/é" }
+        try await_rename{ &fs, &heap, watch = w, &log, from = "a/b/żółw 亀 🐢.txt", to = "a/b/é" }
+        if proc::os{ &proc } != std::Os::macos { @expect(&t, has_rename{ log, from = "a/b/żółw 亀 🐢.txt", path = "a/b/é" }) }
+        // To another folder.
+        try rename{ &fs, &heap, root, from = "a/b/é", to = "a/é" }
+        try await_rename{ &fs, &heap, watch = w, &log, from = "a/b/é", to = "a/é" }
+        try fs::remove{ &fs, path = try join{ &heap, a = root, b = "a/é" } }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::removed, path = "a/é" }
+        @expect(&t, not log.lost)
+    }
+
+    // Without `below`, only what is in the folder itself.
+    #test
+    fn tells_of_the_folder_alone { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_alone" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        try make_dir{ &fs, &heap, root, name = "a" }
+        let w = try watch::open{ &fs, path = root, options = watch::Options{ .. } }
+        defer watch::close{ &fs, watch = w }
+        let mut log = make_log{ heap = &heap }
+        try write{ &fs, &heap, root, name = "a/hidden", bytes = "x" }
+        try make_dir{ &fs, &heap, root, name = "c" }
+        try write{ &fs, &heap, root, name = "c/hidden", bytes = "x" }
+        try write{ &fs, &heap, root, name = "last", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "last" }
+        for told in list::items{ list = log.told } { @expect(&t, told.path != "a/hidden" and told.path != "c/hidden") }
+        @expect(&t, has{ log, kind = Kind::made, path = "c" })
+    }
+
+    // Folders made after the watch was opened are watched, and what was made in them at once isn't
+    // missed; and so are those renamed and moved, under their new paths.
+    #test
+    fn follows_folders { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_folders" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        try make_dir{ &fs, &heap, root, name = "out" }
+        try make_dir{ &fs, &heap, root, name = "in" }
+        let inside = try join{ &heap, a = root, b = "in" }
+        let w = try watch::open{ &fs, path = inside, options = everything{} }
+        defer watch::close{ &fs, watch = w }
+        let mut log = make_log{ heap = &heap }
+        let deep: [_][]u8 = ["a", "a/b", "a/b/c", "a/b/c/d"]
+        for name in deep { try make_dir{ &fs, &heap, root = inside, name } }
+        try write{ &fs, &heap, root = inside, name = "a/b/c/d/first", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "a/b/c/d/first" }
+        try write{ &fs, &heap, root = inside, name = "a/b/c/d/second", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "a/b/c/d/second" }
+
+        // Renamed, twice before the watch is read, with a file made after each.
+        try rename{ &fs, &heap, root = inside, from = "a/b", to = "a/e" }
+        try write{ &fs, &heap, root = inside, name = "a/e/c/third", bytes = "x" }
+        try rename{ &fs, &heap, root = inside, from = "a/e", to = "f" }
+        try write{ &fs, &heap, root = inside, name = "f/c/d/fourth", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "f/c/d/fourth" }
+        // Another folder at the old path is itself.
+        try make_dir{ &fs, &heap, root = inside, name = "a/b" }
+        try write{ &fs, &heap, root = inside, name = "a/b/fifth", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "a/b/fifth" }
+
+        // Moved out: nothing in it is told of any more. Moved in again: everything is.
+        try rename{ &fs, &heap, root, from = "in/f", to = "out/f" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::removed, path = "f" }
+        try write{ &fs, &heap, root, name = "out/f/c/outside", bytes = "x" }
+        try rename{ &fs, &heap, root, from = "out/f", to = "in/g" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "g" }
+        @expect(&t, not has{ log, kind = Kind::made, path = "f/c/outside" })
+        try write{ &fs, &heap, root = inside, name = "g/c/d/sixth", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "g/c/d/sixth" }
+
+        // Removed, and made again.
+        try remove_tree{ &fs, &heap, path = try join{ &heap, a = inside, b = "g" } }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::removed, path = "g" }
+        try make_dir{ &fs, &heap, root = inside, name = "g" }
+        try write{ &fs, &heap, root = inside, name = "g/seventh", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "g/seventh" }
+        @expect(&t, not log.lost)
+    }
+
+    // Nothing below a folder left out is told of, by its path or its name, one made later too; and
+    // one that is renamed is left out no longer.
+    #test
+    fn leaves_folders_out { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_left_out" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        let folders: [_][]u8 = [".git", ".git/objects", ".git/refs", "src", "src/deps"]
+        for name in folders { try make_dir{ &fs, &heap, root, name } }
+        let paths: [_][]u8 = [".git/objects/"]
+        let names: [_][]u8 = ["deps"]
+        let w = try watch::open{ &fs, path = root, options = watch::Options{ below = true, skip_paths = paths[..], skip_names = names[..] } }
+        defer watch::close{ &fs, watch = w }
+        let mut log = make_log{ heap = &heap }
+        try write{ &fs, &heap, root, name = ".git/objects/1", bytes = "x" }
+        try write{ &fs, &heap, root, name = "src/deps/2", bytes = "x" }
+        try make_dir{ &fs, &heap, root, name = "deps" }
+        try make_dir{ &fs, &heap, root, name = "deps/more" }
+        try write{ &fs, &heap, root, name = "deps/more/3", bytes = "x" }
+        // Only the whole name counts.
+        try make_dir{ &fs, &heap, root, name = "deps2" }
+        try write{ &fs, &heap, root, name = "deps2/4", bytes = "x" }
+        try write{ &fs, &heap, root, name = ".git/refs/5", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = ".git/refs/5" }
+        @expect(&t, has{ log, kind = Kind::made, path = "deps2/4" })
+        @expect(&t, has{ log, kind = Kind::made, path = "deps" })
+        for told in list::items{ list = log.told } {
+            let path = told.path
+            @expect(&t, path != ".git/objects/1" and path != "src/deps/2" and path != "deps/more" and path != "deps/more/3")
+            // A folder left out isn't told of for what changes in it.
+            @expect(&t, told.kind != Kind::changed or (path != ".git/objects" and path != "src/deps"))
+        }
+        try rename{ &fs, &heap, root, from = "deps", to = "kept" }
+        try await_rename{ &fs, &heap, watch = w, &log, from = "deps", to = "kept" }
+        try write{ &fs, &heap, root, name = "kept/more/6", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "kept/more/6" }
+        try rename{ &fs, &heap, root, from = "kept", to = "src/deps/kept" }
+        try write{ &fs, &heap, root, name = "src/deps/kept/more/7", bytes = "x" }
+        try write{ &fs, &heap, root, name = "end", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "end" }
+        for told in list::items{ list = log.told } { @expect(&t, told.path != "src/deps/kept/more/7" and told.path != "kept/more/7") }
+    }
+
+    const STORM: usize = 5000
+
+    // Thousands of files made and removed while nothing reads: every one is told of, or that
+    // something was lost. The watch goes on after, in a folder made meanwhile too.
+    #test
+    fn a_storm_is_told_whole_or_lost { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_storm" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        try make_dir{ &fs, &heap, root, name = "a" }
+        let w = try watch::open{ &fs, path = root, options = everything{} }
+        defer watch::close{ &fs, watch = w }
+        let mut log = make_log{ heap = &heap }
+        let mut names = list::new([]u8){ realloc = heap::alloc, heap = &heap }
+        for i in 0..STORM {
+            let mut name = utf8::builder{ realloc = heap::alloc, &heap }
+            try utf8::push_fmt{ b = &name, text = @fmt("a file of the storm {}", i) }
+            try list::push{ list = &names, item = utf8::view{ b = name }.bytes }
+        }
+        let first = try join{ &heap, a = root, b = "a" }
+        let second = try join{ &heap, a = root, b = "b" }
+        for name in list::items{ list = names } { try write{ &fs, &heap, root = first, name, bytes = "x" } }
+        try rename{ &fs, &heap, root, from = "a", to = "b" }
+        try make_dir{ &fs, &heap, root, name = "a" }
+        for name in list::items{ list = names } {
+            let path = try join{ &heap, a = second, b = name }
+            _ = try fs::write_all{ &fs, path, bytes = "longer" }
+            try fs::remove{ &fs, path }
+        }
+        try make_dir{ &fs, &heap, root, name = "a/made in the storm" }
+        try write{ &fs, &heap, root, name = "end", bytes = "x" }
+        while not log.lost and not has{ log, kind = Kind::made, path = "end" } {
+            try task::run_within{ cancel = &fs, nanoseconds = 10 * SECOND, run = read_into{ &fs, &heap, watch = w, &log, _ } }
+        }
+        if not log.lost {
+            // By their number, each told of once at least: comparing each with each takes long.
+            @expect(&t, log.told.len >= STORM)
+        }
+        try write{ &fs, &heap, root, name = "a/made in the storm/after", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "a/made in the storm/after" }
+        try write{ &fs, &heap, root, name = "b/after", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "b/after" }
+        @expect(&t, has{ log, kind = Kind::made, path = "b/after" })
+    }
+
+    fn read_and_say { mut fs: Fs, mut begun: sync::Atomic(bool), watch: watch::Watch } -> !usize {
+        sync::store{ atomic = &begun, value = true }
+        return try read_once{ &fs, watch }
+    }
+
+    // A read waiting in a task ends when the task is cancelled, and the watch goes on.
+    #test
+    fn a_cancel_stops_a_read { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_cancel" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        let w = try watch::open{ &fs, path = root, options = everything{} }
+        defer watch::close{ &fs, watch = w }
+        let mut begun = sync::atomic(bool){ value = false }
+        let mut reader: task::Task(!usize)
+        try task::start_concurrent{ &threads, task = &reader, run = read_and_say{ &fs, &begun, watch = w, _ } }
+        while not sync::load{ atomic = &begun } { thread::yield_now{ &threads } }
+        // Still waiting, in the read or right before it.
+        @expect(&t, not task::wait_for{ &threads, task = &reader, nanoseconds = SECOND / 20 })
+        @expect(&t, task::cancel{ &threads, task = &reader } is task::cancelled)
+        try write{ &fs, &heap, root, name = "after", bytes = "x" }
+        let mut log = make_log{ heap = &heap }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "after" }
+    }
+
+    #test
+    fn a_deadline_stops_a_read { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_deadline" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        let w = try watch::open{ &fs, path = root, options = everything{} }
+        defer watch::close{ &fs, watch = w }
+        for _ in 0..3 {
+            @expect(&t, task::run_within{ cancel = &fs, nanoseconds = SECOND / 50, run = read_once{ &fs, watch = w, _ } } is task::deadline_passed)
+        }
+        try write{ &fs, &heap, root, name = "after", bytes = "x" }
+        @expect(&t, task::run_within{ cancel = &fs, nanoseconds = 0, run = read_once{ &fs, watch = w, _ } } is task::deadline_passed)
+        let mut log = make_log{ heap = &heap }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "after" }
+    }
+
+    // Reads until the watch is over, for 10 seconds at most; whether it is over for the folder's
+    // being gone, and stays so.
+    fn ends_gone { mut fs: Fs, watch: watch::Watch } -> bool {
+        for _ in 0..100 {
+            _ = task::run_within{ cancel = &fs, nanoseconds = 10 * SECOND, run = read_once{ &fs, watch, _ } } iferr err{ error } {
+                return error is fs::not_found and watch::read{ &fs, watch } is fs::not_found
+            }
+        }
+        return false
+    }
+
+    // The folder can be removed while it is watched, and its name is free again.
+    #test
+    fn ends_with_its_folder { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let below: [_]bool = [true, false]
+        for b in below {
+            let root = try make_folder{ &t, &fs, &heap, name = "watch_removed" }
+            try make_dir{ &fs, &heap, root, name = "a" }
+            try write{ &fs, &heap, root, name = "a/file", bytes = "x" }
+            let w = try watch::open{ &fs, path = root, options = watch::Options{ below = b, .. } }
+            defer watch::close{ &fs, watch = w }
+            try remove_tree{ &fs, &heap, path = root }
+            @expect(&t, ends_gone{ &fs, watch = w })
+            try fs::make_dir{ &fs, path = root }
+            try fs::remove_dir{ &fs, path = root }
+        }
+    }
+
+    // The folder can be renamed while it is watched: on Windows the watch goes on with it, and
+    // elsewhere it is over.
+    #test
+    fn its_folder_is_renamed { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_renamed" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        try make_dir{ &fs, &heap, root, name = "a" }
+        let w = try watch::open{ &fs, path = try join{ &heap, a = root, b = "a" }, options = everything{} }
+        defer watch::close{ &fs, watch = w }
+        try rename{ &fs, &heap, root, from = "a", to = "b" }
+        if proc::os{ &proc } != std::Os::windows {
+            @expect(&t, ends_gone{ &fs, watch = w })
+            return
+        }
+        try write{ &fs, &heap, root, name = "b/after", bytes = "x" }
+        let mut log = make_log{ heap = &heap }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "after" }
+        @expect(&t, not log.lost)
+    }
+
+    fn open_one { mut fs: Fs, path: []u8 } -> !watch::Watch {
+        return try watch::open{ &fs, path, options = everything{} }
+    }
+
+    // A watch is no thread's: one that a thread opened goes on when the thread has ended.
+    #test
+    fn outlives_the_thread_that_opened_it { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_thread" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        let mut opener: thread::Handle(!watch::Watch)
+        try thread::spawn{ &threads, handle = &opener, run = open_one{ &fs, path = root, _ } }
+        let w = try thread::join{ &threads, handle = &opener }
+        defer watch::close{ &fs, watch = w }
+        let mut log = make_log{ heap = &heap }
+        try write{ &fs, &heap, root, name = "one", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "one" }
+        try write{ &fs, &heap, root, name = "two", bytes = "x" }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = "two" }
+        @expect(&t, not log.lost)
+    }
+
+    // One of several tasks that each watch a folder of their own.
+    fn follow_one { mut fs: Fs, mut mem: Mem, root: []u8, name: []u8, mut ready: sync::Atomic(u32) } -> ! {
+        let mut heap = heap::new{ &mem }
+        let w = try watch::open{ &fs, path = root, options = everything{} }
+        defer watch::close{ &fs, watch = w }
+        _ = sync::add{ atomic = &ready, value = 1 }
+        let mut log = make_log{ heap = &heap }
+        try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = name }
+    }
+
+    #test
+    fn several_watch_at_once { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_several" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        let names: [_][]u8 = ["a", "b", "c", "d", "e", "f"]
+        for name in names { try make_dir{ &fs, &heap, root, name } }
+        let mut ready = sync::atomic(u32){ value = 0 }
+        let mut g = task::Group{ .. }
+        for name in names {
+            try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root = try join{ &heap, a = root, b = name }, name, &ready, _ } }
+        }
+        // And two of one folder, which each tell of everything.
+        try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root, name = "a/a", &ready, _ } }
+        try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root, name = "f/f", &ready, _ } }
+        while sync::load{ atomic = &ready } < 8 and not task::wait_all_for{ &threads, group = &g, nanoseconds = 1000000 } {}
+        for name in names { try write{ &fs, &heap, root = try join{ &heap, a = root, b = name }, name, bytes = "x" } }
+        try task::wait_all{ &threads, group = &g }
+        @expect(&t, sync::load{ atomic = &ready } == 8)
+    }
+
+    #test
+    fn opens_only_a_folder { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut heap = heap::new{ &mem }
+        let dir = test::dir{ &t }
+        @expect(&t, watch::open{ &fs, path = "", options = everything{} } is fs::not_found)
+        @expect(&t, watch::open{ &fs, path = try join{ &heap, a = dir, b = "no_such_folder" }, options = everything{} } is fs::not_found)
+        @expect(&t, watch::open{ &fs, path = try join{ &heap, a = dir, b = "words.txt" }, options = everything{} } is fs::not_directory)
+    }
+
+    // A closed watch leaves no descriptor open (tests/cases/Watch looks at Windows' handles).
+    #test
+    fn leaves_no_descriptor_open { mut t: Test, mut fs: Fs, mut mem: Mem, mut proc: Proc } -> ! {
+        if proc::os{ &proc } == std::Os::windows {
+            test::skip{ &t, why = "Windows has no folder of a program's open files" }
+            return
+        }
+        let mut heap = heap::new{ &mem }
+        let open_files: []u8 = if proc::os{ &proc } == std::Os::linux { "/proc/self/fd" } else { "/dev/fd" }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_leak" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        let before = (try fs::list(Heap){ &fs, &heap, realloc = heap::alloc, path = open_files }).len
+        for _ in 0..50 {
+            let w = try watch::open{ &fs, path = root, options = everything{} }
+            @expect(&t, task::run_within{ cancel = &fs, nanoseconds = 1000, run = read_once{ &fs, watch = w, _ } } is task::deadline_passed)
+            watch::close{ &fs, watch = w }
+            @expect(&t, watch::open{ &fs, path = "/no_such_folder", options = everything{} } is fs::not_found)
+        }
+        @expect(&t, (try fs::list(Heap){ &fs, &heap, realloc = heap::alloc, path = open_files }).len == before)
+    }
+}

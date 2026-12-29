@@ -441,6 +441,8 @@ namespace std {
 
         #c_symbol{ name = "realpath" }
         extern fn fs_realpath { mut fs: Fs, path: *u8, resolved: ?*mut u8 } -> ?*mut u8
+        #c_symbol{ name = "malloc" }
+        extern fn fs_malloc { mut fs: Fs, size: usize } -> ?*mut u8
         #c_symbol{ name = "free" }
         extern fn fs_free { mut fs: Fs, p: *mut u8 }
 
@@ -633,12 +635,12 @@ namespace std {
         const DEFAULT_PATH: []u8 = "/bin:/usr/bin"
 
         // Starts argv[0] as proc::spawn says, with this program's environment, less the entries
-        // options.env replaces, and options.env's own. argv and options.env aren't empty and are
-        // checked (proc::spawn). What the child needs is made first, since on Linux it can't
-        // allocate (sys::spawn): in one block from malloc, the arrays of C strings, the directory,
-        // and PATH, this program's, which execvp and posix_spawnp search for a program without a
-        // '/' in its name, with room for each path tried; and the descriptors its standard streams
-        // become.
+        // options.env replaces or options.unset_env names, and options.env's own. argv and options.env
+        // aren't empty and are checked (proc::spawn). What the child needs is made first, since on
+        // Linux it can't allocate (sys::spawn): in one block from malloc, the arrays of C strings, the
+        // directory, and PATH, this program's, which execvp and posix_spawnp search for a program
+        // without a '/' in its name, with room for each path tried; and the descriptors its standard
+        // streams become.
         fn spawn { mut proc: Proc, argv: [][]u8, options: proc::Options } -> proc::Error!proc::Child {
             reap_released{ &proc }
             let extra = options.env
@@ -680,7 +682,7 @@ namespace std {
             i = 0
             while inherited != null and i < n {
                 let entry = (inherited + i).* ifnull { break }
-                if not proc::overridden{ entry = c::bytes{ s = entry }, env = extra } {
+                if not proc::withheld{ entry = c::bytes{ s = entry }, options } {
                     ptrs[k] = entry
                     k = k + 1
                 }

@@ -16,9 +16,10 @@
 // fails with the errors below that its body can produce (spec §8, Errors), and read_all and list
 // with alloc::out_of_memory when their allocator fails.
 //
-// Permission to use the filesystem.
+// Permission to use the filesystem. It includes what the platform's layer needs to watch a folder
+// (std/watch.ctx), os::Watches.
 namespace std {
-    capability Fs { ..task::Cancel }
+    capability Fs { ..task::Cancel, ..os::Watches }
 
     namespace fs {
         error not_found

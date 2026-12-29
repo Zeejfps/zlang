@@ -1,0 +1,39 @@
+use std::{Args, Fs, Io, fs, io, task, utf8, watch}
+
+extern fn GetCurrentProcess { mut fs: Fs } -> u64
+extern fn GetProcessHandleCount { mut fs: Fs, process: u64, mut count: u32 } -> i32
+
+fn count_handles { mut fs: Fs } -> u32 {
+    let mut count: u32 = 0
+    _ = GetProcessHandleCount{ &fs, process = GetCurrentProcess{ &fs }, &count }
+    return count
+}
+
+fn read_once { mut fs: Fs, watch: watch::Watch } -> !usize {
+    return (try watch::read{ &fs, watch }).len
+}
+
+fn use_watches { mut fs: Fs, path: []u8 } -> !usize {
+    let mut told: usize = 0
+    for i in 0..20 {
+        try fs::make_dir{ &fs, path }
+        let watch = try watch::open{ &fs, path, options = watch::Options{ below = true, .. } }
+        defer watch::close{ &fs, watch }
+        if task::run_within{ cancel = &fs, nanoseconds = 1000, run = read_once{ &fs, watch, _ } } is task::deadline_passed { told = told + 1 }
+        // Half of them are closed after their folder is gone, half before.
+        try fs::remove_dir{ &fs, path }
+        if i % 2 == 0 and read_once{ &fs, watch } is fs::not_found { told = told + 1 }
+        if watch::open{ &fs, path, options = watch::Options{ .. } } is fs::not_found { told = told + 1 }
+    }
+    return told
+}
+
+fn main { mut io: Io, mut fs: Fs, args: Args } -> ! {
+    // Once before counting, for what Windows keeps from the first use of a thing.
+    _ = try use_watches{ &fs, path = args[0] }
+    let before = count_handles{ &fs }
+    let told = try use_watches{ &fs, path = args[0] }
+    io::println_fmt{ &io, text = @fmt("told {} times", told) }
+    let after = count_handles{ &fs }
+    if after == before { io::println{ &io, s = utf8::from_literal{ "no handle left" } } } else { io::println_fmt{ &io, text = @fmt("{} handles before, {} after", before, after) } }
+}

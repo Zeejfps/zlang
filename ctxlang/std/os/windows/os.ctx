@@ -1065,8 +1065,8 @@ namespace std {
         const ERROR_ACCESS_DENIED: u32 = 5
 
         // Starts argv[0] as proc::spawn says, with this program's environment, less the entries
-        // options.env replaces, and options.env's own. argv and options.env aren't empty and are
-        // checked (proc::spawn).
+        // options.env replaces or options.unset_env names, and options.env's own. argv and options.env
+        // aren't empty and are checked (proc::spawn).
         //
         // argv[0] is found as CreateProcessW would find it (find_program), and CreateProcessW is
         // given that full path as the program to start. One whose path ends in `.bat` or `.cmd`
@@ -1192,7 +1192,7 @@ namespace std {
             at = 0
             while (inherited + at).* != 0 {
                 let len = wide_len{ s = inherited + at }
-                if not replaced{ &proc, entry = @slice(inherited + at, len), env } {
+                if not withheld{ &proc, entry = @slice(inherited + at, len), options } {
                     let mut j: usize = 0
                     while j <= len {
                         block[used + j] = (inherited + (at + j)).*
@@ -1475,9 +1475,9 @@ namespace std {
             return n
         }
 
-        // Whether env replaces inherited entry `entry` ("KEY=VALUE"): its key, as UTF-8, is the key
-        // of one of env's entries (proc::overridden).
-        fn replaced { mut proc: Proc, entry: []u16, env: [][]u8 } -> bool {
+        // Whether a child started with `options` doesn't get inherited entry `entry`
+        // ("KEY=VALUE"): its key, as UTF-8, is one options replaces or names (proc::withheld).
+        fn withheld { mut proc: Proc, entry: []u16, options: proc::Options } -> bool {
             let mut n: usize = if entry.len > 0 and entry[0] == 61 { 1 } else { 0 }        // '='
             while n < entry.len and entry[n] != 61 { n = n + 1 }
             if n == 0 { return false }
@@ -1486,7 +1486,7 @@ namespace std {
             let bytes = c_malloc{ &proc, size = @as(usize, k) } ifnull { return false }
             defer c_free{ &proc, p = bytes }
             _ = narrow{ text = entry.ptr, n = @as(i32, n), out = bytes, cap = k, fallback = null, used = null }
-            return proc::overridden{ entry = @slice(bytes, @as(usize, k)), env }
+            return proc::withheld{ entry = @slice(bytes, @as(usize, k)), options }
         }
 
         // Appends arg to the command line at line[..n], as CommandLineToArgvW reads it back: quoted

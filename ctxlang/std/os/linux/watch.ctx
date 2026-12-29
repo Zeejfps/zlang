@@ -1,0 +1,371 @@
+// std: os on Linux, for std's watch (std/watch.ctx): inotify, which tells of what happens in one
+// folder. To watch everything below a folder, each folder below it gets an inotify watch of its
+// own, but for those left out, and Watching keeps which watch is which folder's path:
+//
+//   - A folder that is made or moved in is covered: watched, and then gone through, since things may
+//     have been made in it before it was watched. What it holds is told of as made.
+//   - inotify's watches stay with their folders when those are renamed, so a rename changes the
+//     paths kept, and one that is moved out is let go of.
+//   - When inotify's queue overflowed, folders may have been made or moved that nothing told of.
+//     What is left of the queue is dropped, and every folder gone through again.
+//
+// The events queued are behind what the disk holds by the time they are read. So a path that isn't
+// there any more is no error, its own event is still to come; and a path that is there again is
+// asked for its watch, which inotify gives the same number as before if it is the same folder.
+
+namespace std {
+    namespace sys {
+        // The C library alone has inotify.
+        capability Watches
+
+        const ENOSPC: i32 = 28
+        const EMFILE: i32 = 24
+        const ELOOP: i32 = 40
+    }
+
+    namespace os {
+        struct Watching {
+            fd: i32,                                    // inotify's; -1 for none
+            root: i32,                                  // the watched folder's own watch
+            folders: map::Map(i32, Folder, watch::Heap),    // each watch's folder
+            round: u32,                                 // the last going through (cover_again)
+            quiet: bool,                                // covering tells of nothing
+            buffer: alloc::Bytes,
+        }
+
+        // A folder's path from the watched one, and the last round that found it there.
+        struct Folder { path: alloc::Bytes, round: u32 }
+
+        extern fn inotify_init1 { mut fs: Fs, flags: i32 } -> i32
+        extern fn inotify_add_watch { mut fs: Fs, fd: i32, path: *u8, mask: u32 } -> i32
+        extern fn inotify_rm_watch { mut fs: Fs, fd: i32, wd: i32 } -> i32
+
+        const WATCH_BUFFER: usize = 65536
+
+        const IN_MODIFY: u32 = 0x2
+        const IN_ATTRIB: u32 = 0x4
+        const IN_CLOSE_WRITE: u32 = 0x8                 // tells of writes through a mapping, which IN_MODIFY doesn't
+        const IN_MOVED_FROM: u32 = 0x40
+        const IN_MOVED_TO: u32 = 0x80
+        const IN_CREATE: u32 = 0x100
+        const IN_DELETE: u32 = 0x200
+        const IN_DELETE_SELF: u32 = 0x400
+        const IN_MOVE_SELF: u32 = 0x800
+        const IN_UNMOUNT: u32 = 0x2000
+        const IN_Q_OVERFLOW: u32 = 0x4000
+        const IN_IGNORED: u32 = 0x8000
+        const IN_ONLYDIR: u32 = 0x1000000
+        const IN_DONT_FOLLOW: u32 = 0x2000000
+        const IN_EXCL_UNLINK: u32 = 0x4000000
+        const IN_ISDIR: u32 = 0x40000000
+        const IN_CLOEXEC_NONBLOCK: i32 = 0x80800
+
+        const FOLDER_MASK: u32 = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_ONLYDIR | IN_DONT_FOLLOW | IN_EXCL_UNLINK
+        const ROOT_MASK: u32 = FOLDER_MASK | IN_DELETE_SELF | IN_MOVE_SELF
+
+        fn watch_make { heap: *mut watch::Heap } -> Watching {
+            return Watching{
+                fd = -1,
+                root = -1,
+                folders = map::make(i32, Folder, watch::Heap){ realloc = watch::realloc, heap },
+                round = 0,
+                quiet = true,
+                buffer = slice::empty(u8){},
+            }
+        }
+
+        fn watch_start { mut fs: Fs, state: *mut watch::State, path: []u8 } -> watch::Error! {
+            try set_watch_root{ &fs, state, path }
+            let system = &state.system
+            system.buffer = alloc::make(u8, watch::Heap){ realloc = watch::realloc, heap = &state.heap, count = WATCH_BUFFER } iferr { return watch::no_memory{} }
+            system.fd = inotify_init1{ &fs, flags = IN_CLOEXEC_NONBLOCK }
+            if system.fd < 0 { return watch_failed{ code = sys::errno{ &fs }.* } }
+            system.root = try watch_root{ &fs, state }
+            try cover_again{ &fs, state, path = "" }
+            system.quiet = false
+            return state.over
+        }
+
+        // inotify's errors: a user's most watches (ENOSPC) and instances (EMFILE) are watch's own.
+        fn watch_failed(T) { code: i32 } -> watch::Error!T {
+            if code == sys::ENOSPC or code == sys::EMFILE { return watch::out_of_watches }
+            return failed{ code }
+        }
+
+        // The watch of the folder at State's `root`: the one there is, if it is still the same folder.
+        fn watch_root { mut fs: Fs, state: *mut watch::State } -> watch::Error!i32 {
+            let mut buf: [4096]u8
+            let p = c_path{ path = state.root, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
+            let wd = inotify_add_watch{ &fs, fd = state.system.fd, path = p, mask = ROOT_MASK }
+            if wd < 0 { return watch_failed{ code = sys::errno{ &fs }.* } }
+            return wd
+        }
+
+        // Whether State's `root` still leads to the watched folder; where it doesn't, the watch is
+        // over, since what is below the folder can't be reached.
+        fn is_root_there { mut fs: Fs, state: *mut watch::State } -> bool {
+            let wd = watch_root{ &fs, state } iferr { -1 }
+            if wd == state.system.root { return true }
+            if wd >= 0 { _ = inotify_rm_watch{ &fs, fd = state.system.fd, wd } }
+            state.over = fs::not_found
+            return false
+        }
+
+        fn watch_wait { mut fs: Fs, state: *mut watch::State } -> watch::Error! {
+            try watch_ready{ &fs, fd = state.system.fd }
+            let n = try read_watched{ &fs, state }
+            add_watched{ &fs, state, bytes = state.system.buffer[..n] } iferr err{ error } {
+                // Not every folder is watched any more.
+                state.over = error
+            }
+        }
+
+        // Reads what inotify has queued, as much as the buffer holds: 0 for nothing.
+        fn read_watched { mut fs: Fs, state: *mut watch::State } -> watch::Error!usize {
+            while true {
+                let n = fd_read{ &fs, fd = state.system.fd, buf = state.system.buffer.ptr, count = WATCH_BUFFER }
+                if n >= 0 { return @as(usize, n) }
+                let e = sys::errno{ &fs }.*
+                if e == sys::EAGAIN { return 0 }
+                if e != EINTR { return failed{ code = e } }
+            }
+        }
+
+        // struct inotify_event: after it, `len` bytes of the name, with zeros at its end.
+        struct Event { wd: i32, mask: u32, cookie: u32, len: u32 }
+
+        fn event_at { bytes: []u8, at: usize } -> ?Event {
+            if at + 16 > bytes.len { return null }
+            let event = @cast(*Event, bytes.ptr + at).*
+            if at + 16 + @as(usize, event.len) > bytes.len { return null }
+            return event
+        }
+
+        fn event_name { bytes: []u8, at: usize, event: Event } -> []u8 {
+            let name = bytes[at + 16..at + 16 + @as(usize, event.len)]
+            let mut n: usize = 0
+            while n < name.len and name[n] != 0 { n = n + 1 }
+            return name[..n]
+        }
+
+        // Where in bytes[from..to] the event of `mask` is that is the other half of the rename
+        // `cookie`. inotify queues a rename's halves one right after the other, but for what
+        // other programs' renames put between them.
+        fn find_half { bytes: []u8, from: usize, to: usize, mask: u32, cookie: u32 } -> ?usize {
+            let mut at = from
+            while at < to {
+                let event = event_at{ bytes, at } ifnull { return null }
+                if event.mask & mask != 0 and event.cookie == cookie { return at }
+                at = at + 16 + @as(usize, event.len)
+            }
+            return null
+        }
+
+        // Adds the changes in `bytes`, inotify's events.
+        fn add_watched { mut fs: Fs, state: *mut watch::State, bytes: []u8 } -> watch::Error! {
+            let heap = &state.heap
+            let mut at: usize = 0
+            while state.over is ok {
+                let event = event_at{ bytes, at } ifnull { return }
+                let here = at
+                at = at + 16 + @as(usize, event.len)
+                if event.mask & IN_Q_OVERFLOW != 0 {
+                    state.lost = true
+                    // A program that never stops making changes can't keep this from ending.
+                    for _ in 0..64 { if try read_watched{ &fs, state } == 0 { break } }
+                    if is_root_there{ &fs, state } { try cover_again{ &fs, state, path = "" } }
+                    return
+                }
+                if event.wd == state.system.root and event.mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT | IN_IGNORED) != 0 {
+                    state.over = fs::not_found
+                    return
+                }
+                if event.mask & IN_IGNORED != 0 {
+                    if let gone = map::remove{ m = &state.system.folders, key = event.wd } { watch::free_text{ heap, text = gone.path } }
+                    continue
+                }
+                let name = event_name{ bytes, at = here, event }
+                // Without a name it is about the folder itself, which the one it is in told of.
+                if name.len == 0 { continue }
+                let folder = map::get{ m = state.system.folders, key = event.wd } ifnull { continue }
+                let path = watch::join{ heap, folder = folder.path, name } iferr { return watch::no_memory{} }
+                defer watch::free_text{ heap, text = path }
+                let descends = state.below and event.mask & IN_ISDIR != 0
+                if event.mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB) != 0 { watch::add{ state, kind = watch::Kind::changed, path } }
+                if event.mask & IN_DELETE != 0 { watch::add{ state, kind = watch::Kind::removed, path } }
+                if event.mask & IN_CREATE != 0 {
+                    watch::add{ state, kind = watch::Kind::made, path }
+                    if descends { try cover{ &fs, state, path, again = false } }
+                }
+                if event.mask & IN_MOVED_FROM != 0 {
+                    let other = find_half{ bytes, from = at, to = bytes.len, mask = IN_MOVED_TO, cookie = event.cookie }
+                    let half = event_at{ bytes, at = other ifnull { bytes.len } }
+                    let into = map::get{ m = state.system.folders, key = if let h = half { h.wd } else { -1 } }
+                    if other != null and half != null and into != null {
+                        let new = watch::join{ heap, folder = into.path, name = event_name{ bytes, at = other, event = half } } iferr { return watch::no_memory{} }
+                        defer watch::free_text{ heap, text = new }
+                        watch::add_rename{ state, from = path, path = new }
+                        if descends {
+                            try move_folders{ state, from = path, to = new }
+                            // The new path may be left out, or what was left out no longer.
+                            try cover_again{ &fs, state, path = new }
+                            try cover_again{ &fs, state, path }
+                        }
+                    } else {
+                        watch::add{ state, kind = watch::Kind::removed, path }
+                        if descends { try cover_again{ &fs, state, path } }
+                    }
+                }
+                if event.mask & IN_MOVED_TO != 0 {
+                    // With its other half here, the rename is told of already.
+                    let half = event_at{ bytes, at = find_half{ bytes, from = 0, to = here, mask = IN_MOVED_FROM, cookie = event.cookie } ifnull { bytes.len } }
+                    if half == null or not map::has{ m = state.system.folders, key = half.wd } {
+                        watch::add{ state, kind = watch::Kind::made, path }
+                        if descends { try cover{ &fs, state, path, again = false } }
+                    }
+                }
+            }
+        }
+
+        fn is_at_or_below { path: []u8, folder: []u8 } -> bool {
+            if folder.len == 0 or path == folder { return true }
+            return path.len > folder.len and path[folder.len] == '/' and path[..folder.len] == folder
+        }
+
+        // The folders kept at `from` and below it are at `to` now.
+        fn move_folders { state: *mut watch::State, from: []u8, to: []u8 } -> watch::Error! {
+            let mut cursor: usize = 0
+            while true {
+                let entry = map::next{ m = state.system.folders, &cursor } ifnull { break }
+                let old = entry.value.path
+                if not is_at_or_below{ path = old, folder = from } { continue }
+                let new = move_path{ heap = &state.heap, path = old, from, to } iferr { return watch::no_memory{} }
+                let folder = map::at{ m = state.system.folders, key = entry.key } ifnull { continue }
+                folder.path = new
+                watch::free_text{ heap = &state.heap, text = old }
+            }
+        }
+
+        // `path`, which is `from` or below it, with `to` for `from`.
+        fn move_path { mut heap: watch::Heap, path: []u8, from: []u8, to: []u8 } -> !alloc::Bytes {
+            if path.len == from.len { return try watch::copy_text{ &heap, text = to } }
+            return try watch::join{ &heap, folder = to, name = path[from.len + 1..] }
+        }
+
+        // Goes through what is at `path` and below it now, and lets go of the folders kept there
+        // that weren't found.
+        fn cover_again { mut fs: Fs, state: *mut watch::State, path: []u8 } -> watch::Error! {
+            state.system.round = state.system.round +% 1
+            if not watch::is_left_out{ state, path } and not watch::is_below_left_out{ state, path } { try cover{ &fs, state, path, again = true } }
+            let mut cursor: usize = 0
+            while true {
+                let entry = map::next{ m = state.system.folders, &cursor } ifnull { break }
+                if entry.value.round == state.system.round or not is_at_or_below{ path = entry.value.path, folder = path } { continue }
+                _ = inotify_rm_watch{ &fs, fd = state.system.fd, wd = entry.key }
+                _ = map::remove{ m = &state.system.folders, key = entry.key }
+                watch::free_text{ heap = &state.heap, text = entry.value.path }
+            }
+        }
+
+        // Watches folder `path` and, with `below`, those below it, but for those left out. What a
+        // folder holds that wasn't watched before is told of as made, unless `quiet`. A folder
+        // that is watched already, under the same path, isn't gone through unless `again`.
+        fn cover { mut fs: Fs, state: *mut watch::State, path: []u8, again: bool } -> watch::Error! {
+            let heap = &state.heap
+            if path.len > 0 and watch::is_left_out{ state, path } { return }
+            let mut left = list::new(alloc::Bytes){ realloc = watch::realloc, heap }
+            defer {
+                for p in list::items{ list = left } { watch::free_text{ heap, text = p } }
+                list::free{ list = &left }
+            }
+            watch::add_name{ names = &left, name = path } iferr { return watch::no_memory{} }
+            while true {
+                let next = list::pop{ list = &left } ifnull { return }
+                defer watch::free_text{ heap, text = next }
+                let found = try cover_one{ &fs, state, path = next }
+                if state.over is err { return }
+                if not state.below { return }
+                if found == Cover::gone or (found == Cover::known and not again) { continue }
+                try add_entries{ &fs, state, path = next, tell = found == Cover::new and not state.system.quiet, &left }
+            }
+        }
+
+        // What cover_one found: no folder there; one watched already under that path; or one
+        // that wasn't, or was under another path.
+        enum Cover: u8 { gone, known, moved, new }
+
+        fn cover_one { mut fs: Fs, state: *mut watch::State, path: []u8 } -> watch::Error!Cover {
+            let system = &state.system
+            let heap = &state.heap
+            let mut wd = system.root
+            if path.len > 0 {
+                let full = watch::join{ heap, folder = state.root, name = path } iferr { return watch::no_memory{} }
+                defer watch::free_text{ heap, text = full }
+                let mut buf: [4096]u8
+                let p = c_path{ path = full, buf = buf[..] } ifnull { return failed{ code = sys::ENAMETOOLONG } }
+                wd = inotify_add_watch{ &fs, fd = system.fd, path = p, mask = FOLDER_MASK }
+                if wd < 0 {
+                    let e = sys::errno{ &fs }.*
+                    if e == ENOENT and not is_root_there{ &fs, state } { return Cover::gone }
+                    // Gone since, or a file now, or a link, or not this program's to read.
+                    if e == ENOENT or e == sys::ENOTDIR or e == sys::ELOOP or e == EACCES { return Cover::gone }
+                    return watch_failed{ code = e }
+                }
+            }
+            let known = map::at{ m = system.folders, key = wd }
+            if known != null {
+                known.round = system.round
+                let old: []u8 = known.path
+                if old == path { return Cover::known }
+                let copy = watch::copy_text{ heap, text = path } iferr { return watch::no_memory{} }
+                watch::free_text{ heap, text = known.path }
+                known.path = copy
+                return Cover::moved
+            }
+            let copy = watch::copy_text{ heap, text = path } iferr { return watch::no_memory{} }
+            map::put{ m = &system.folders, key = wd, value = Folder{ path = copy, round = system.round } } iferr {
+                watch::free_text{ heap, text = copy }
+                return watch::no_memory{}
+            }
+            return Cover::new
+        }
+
+        // Goes through folder `path`: adds the folders in it that aren't left out to `left`, and
+        // with `tell` everything in it to the changes, as made.
+        fn add_entries { mut fs: Fs, state: *mut watch::State, path: []u8, tell: bool, left: *mut watch::Names } -> watch::Error! {
+            let heap = &state.heap
+            let full = watch::join{ heap, folder = state.root, name = path } iferr { return watch::no_memory{} }
+            defer watch::free_text{ heap, text = full }
+            // One that can't be read, or is gone since, has nothing to go through.
+            let mut dir = dir_open{ &fs, path = full } iferr { return }
+            defer dir_close{ &fs, &dir }
+            while true {
+                let name = dir_next{ &fs, &dir } iferr { return } ifnull { return }
+                if name == "." or name == ".." { continue }
+                let child = watch::join{ heap, folder = path, name } iferr { return watch::no_memory{} }
+                defer watch::free_text{ heap, text = child }
+                if tell { watch::add{ state, kind = watch::Kind::made, path = child } }
+                let kind = dir_kind{ &fs, dir } ifnull {
+                    let at = watch::join{ heap, folder = full, name } iferr { return watch::no_memory{} }
+                    defer watch::free_text{ heap, text = at }
+                    file_kind{ &fs, path = at } iferr { continue }
+                }
+                if kind == fs::Kind::directory and not watch::is_left_out{ state, path = child } {
+                    watch::add_name{ names = left, name = child } iferr { return watch::no_memory{} }
+                }
+            }
+        }
+
+        fn watch_stop { mut fs: Fs, state: *mut watch::State } {
+            let system = &state.system
+            if system.fd >= 0 { _ = fd_close{ &fs, fd = system.fd } }       // and with it its watches
+            let mut cursor: usize = 0
+            while true {
+                let entry = map::next{ m = system.folders, &cursor } ifnull { break }
+                watch::free_text{ heap = &state.heap, text = entry.value.path }
+            }
+            map::free{ m = &system.folders }
+            watch::free_text{ heap = &state.heap, text = system.buffer }
+        }
+    }
+}

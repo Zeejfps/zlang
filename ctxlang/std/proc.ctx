@@ -73,6 +73,7 @@ namespace std {
         // defaults (spec §7, rule 4): `proc::Options{ stdout = proc::Stdio::pipe, .. }`.
         struct Options {
             env: [][]u8 = [],               // "KEY=VALUE" entries the program gets besides this one's environment, each replacing an entry of the same key
+            unset_env: [][]u8 = [],         // names of variables of this program's environment the program doesn't get; one that `env` gives as well, it gets from there
             dir: []u8 = "",                 // the program's working directory; "" is this program's
             stdin: Stdio = Stdio::inherit,
             stdout: Stdio = Stdio::inherit,
@@ -151,8 +152,9 @@ namespace std {
 
         // Starts program argv[0] with the arguments argv[1..], without waiting for it: several may
         // run at once. argv[0] is looked for on PATH unless it holds a path separator. The program
-        // gets this one's environment plus options.env's "KEY=VALUE" entries, each replacing an
-        // entry of the same key, and its streams go where options says. Every child must be waited
+        // gets this one's environment, less the variables options.unset_env names, plus
+        // options.env's "KEY=VALUE" entries, each replacing an entry of the same key, and its
+        // streams go where options says. Every child must be waited
         // for, once, with `wait`, or with `wait_for` until it returns a code. On Linux and macOS the
         // child has SIGPIPE's default action, which this program's start turned off for itself
         // (internals.md, Broken pipes).
@@ -226,6 +228,9 @@ namespace std {
                 let e = env[i]
                 if e.len == 0 or e[0] == '=' or key_len{ entry = e } == e.len { rt::fail{ msg = "proc: an environment entry is KEY=VALUE" } }
                 i = i + 1
+            }
+            for name in options.unset_env {
+                if name.len == 0 or key_len{ entry = name } < name.len or name[0] == '=' { rt::fail{ msg = "proc: a variable's name isn't empty and has no '='" } }
             }
             for arg in argv {
                 for c in arg {
@@ -383,6 +388,17 @@ namespace std {
                 let e = env[i]
                 if e.len > key and e[key] == '=' and same_key{ a = e[..key], b = entry[..key] } { return true }
                 i = i + 1
+            }
+            return false
+        }
+
+        // Whether a child started with `options` doesn't get this program's environment entry
+        // `entry`: options.env replaces it, or options.unset_env names it.
+        fn withheld { entry: []u8, options: Options } -> bool {
+            if overridden{ entry, env = options.env } { return true }
+            let key = entry[..key_len{ entry }]
+            for name in options.unset_env {
+                if name.len == key.len and same_key{ a = name, b = key } { return true }
             }
             return false
         }

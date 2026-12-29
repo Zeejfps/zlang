@@ -184,9 +184,10 @@ they block:
 | `thread::sleep` | `WaitForSingleObject` on the cancel event, with the time | `poll` on the eventfd, with the time | as Linux |
 | `net`'s | overlapped, as pipes | `poll`, as pipes | as Linux |
 | `stop::wait`, `wait_for` | `WaitForMultipleObjects` on stop's event and the cancel event | `poll` on stop's eventfd and the task's | `poll` on stop's pipe and the task's |
+| `watch::read` | `WaitForMultipleObjects` on the event of the watch's ReadDirectoryChangesW and the cancel event; stopped, the operation stays under way, for the next read | `poll` on the inotify descriptor and the eventfd | `poll` on the pipe that FSEvents' callback writes to and the cancel pipe |
 
 **Checked before only**, by decision, each with its reason, for a deadline too: `fs`'s calls (regular files, and
-metadata: `open`, `list`, `remove`, renames), since disk IO can't be waited on with poll or kqueue
+metadata: `open`, `list`, `remove`, renames) and `watch::open`, since disk IO can't be waited on with poll or kqueue
 and Windows doesn't promise to cancel file system calls (`MoveFileEx` among them), and they finish
 in disk time; reading standard input that is a file, for the same reason; name lookup on POSIX, since
 `getaddrinfo` has no cancellation and `getaddrinfo_a` is glibc's alone (net.md); `mutex::lock`,

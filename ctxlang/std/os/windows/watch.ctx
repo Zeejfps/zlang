@@ -1,0 +1,213 @@
+// std: os on Windows, for std's watch (std/watch.ctx): ReadDirectoryChangesW on a handle to the
+// folder, overlapped, which tells of everything below it by itself. One read is always under way,
+// into the watch's own buffer, and from the first on Windows keeps what happens between two in a
+// buffer of its own of the same size, so nothing is missed between them; what doesn't fit it says
+// it dropped. So a wait that a cancel or a deadline stops leaves the read under way for the next.
+//
+// Windows ends a read when the thread that began it ends (ERROR_OPERATION_ABORTED), and keeps
+// its own buffer: the read is begun again, on the thread that waits now.
+
+namespace std {
+    namespace os {
+        // What std's Fs holds for watches on this platform: nothing.
+        capability Watches
+
+        struct Watching {
+            folder: u64,                    // the folder's handle; 0 for none
+            event: u64,                     // the read's; 0 for none
+            overlapped: Overlapped,         // where the read under way is: it stays in place
+            under_way: bool,
+            buffer: alloc::Bytes,           // WATCH_BUFFER bytes, aligned as malloc aligns
+            path: list::List(u8, watch::Heap),      // a record's path as UTF-8, and a rename's old one
+            from: list::List(u8, watch::Heap),
+        }
+
+        extern fn ReadDirectoryChangesW { mut fs: Fs, folder: u64, buf: *mut u8, size: u32, below: i32, filter: u32, done: ?*mut u32, overlapped: *mut Overlapped, routine: ?*u8 } -> i32
+        #c_symbol{ name = "GetOverlappedResult" }
+        extern fn watch_result { mut fs: Fs, folder: u64, overlapped: *mut Overlapped, mut done: u32, wait: i32 } -> i32
+        #c_symbol{ name = "CancelIoEx" }
+        extern fn watch_cancel { mut fs: Fs, folder: u64, overlapped: *mut Overlapped } -> i32
+        #c_symbol{ name = "CreateEventW" }
+        extern fn watch_event { mut fs: Fs, security: ?*u8, manual: i32, initial: i32, name: ?*u16 } -> u64
+        #c_symbol{ name = "GetFileInformationByHandleEx" }
+        extern fn watch_standard_info { mut fs: Fs, file: u64, class: i32, mut info: StandardInfo, size: u32 } -> i32
+
+        // The most ReadDirectoryChangesW takes for a folder on a network share.
+        const WATCH_BUFFER: usize = 65536
+
+        const FILE_LIST_DIRECTORY: u32 = 1
+        // FILE_NOTIFY_CHANGE_FILE_NAME, _DIR_NAME, _ATTRIBUTES, _SIZE and _LAST_WRITE.
+        const WATCH_FILTER: u32 = 0x1F
+
+        // FILE_NOTIFY_INFORMATION's Action.
+        const FILE_ACTION_ADDED: u32 = 1
+        const FILE_ACTION_REMOVED: u32 = 2
+        const FILE_ACTION_MODIFIED: u32 = 3
+        const FILE_ACTION_RENAMED_OLD_NAME: u32 = 4
+        const FILE_ACTION_RENAMED_NEW_NAME: u32 = 5
+
+        // A read that found more than its buffer holds, on some file systems; on NTFS it succeeds
+        // with 0 bytes.
+        const ERROR_NOTIFY_ENUM_DIR: u32 = 1022
+
+        const NO_MEMORY: i64 = 8                    // ERROR_NOT_ENOUGH_MEMORY
+
+        // FILE_STANDARD_INFO, and GetFileInformationByHandleEx's class for it.
+        struct StandardInfo { allocated: i64, size: i64, links: u32, delete_pending: u8, directory: u8 }
+        const FILE_STANDARD_INFO: i32 = 1
+
+        fn watch_make { heap: *mut watch::Heap } -> Watching {
+            return Watching{
+                folder = 0,
+                event = 0,
+                overlapped = Overlapped{ internal = 0, internal_high = 0, offset = 0, offset_high = 0, event = 0 },
+                under_way = false,
+                buffer = slice::empty(u8){},
+                path = list::new(u8){ realloc = watch::realloc, heap },
+                from = list::new(u8){ realloc = watch::realloc, heap },
+            }
+        }
+
+        fn watch_start { mut fs: Fs, state: *mut watch::State, path: []u8 } -> watch::Error! {
+            state.root = fs::make_absolute(watch::Heap){ &fs, heap = &state.heap, realloc = watch::realloc, path } iferr err{ error } {
+                if error is alloc::out_of_memory { return watch::no_memory{} }
+                return failed{ code = GetLastError{ &fs } }
+            }
+            let mut small: [SMALL_PATH]u16
+            let p = try wide_path{ &fs, path, small = small[..] }
+            defer free_wide{ &fs, wide = p }
+            let attributes = GetFileAttributesW{ &fs, name = p.ptr }
+            if attributes != INVALID_ATTRIBUTES and attributes & ATTRIBUTE_DIRECTORY == 0 { return fs::not_directory }
+            let system = &state.system
+            // Shared for everything, deleting among it, so that others may rename and remove it.
+            let folder = CreateFileW{ &fs, name = p.ptr, access = FILE_LIST_DIRECTORY, share = SHARE_ALL, security = null, disposition = OPEN_EXISTING, flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, template = 0 }
+            if folder == INVALID_HANDLE { return failed{ code = GetLastError{ &fs } } }
+            system.folder = folder
+            system.event = watch_event{ &fs, security = null, manual = 1, initial = 0, name = null }
+            if system.event == 0 { return failed{ code = GetLastError{ &fs } } }
+            system.buffer = alloc::make(u8, watch::Heap){ realloc = watch::realloc, heap = &state.heap, count = WATCH_BUFFER } iferr { return watch::no_memory{} }
+            begin_watch_read{ &fs, state }
+            return state.over
+        }
+
+        // Begins the next read. Where it can't, the watch is over.
+        fn begin_watch_read { mut fs: Fs, state: *mut watch::State } {
+            let system = &state.system
+            system.overlapped = Overlapped{ internal = 0, internal_high = 0, offset = 0, offset_high = 0, event = system.event }
+            let below: i32 = if state.below { 1 } else { 0 }
+            if ReadDirectoryChangesW{ &fs, folder = system.folder, buf = system.buffer.ptr, size = @as(u32, WATCH_BUFFER), below, filter = WATCH_FILTER, done = null, overlapped = &system.overlapped, routine = null } == 0 {
+                end_watch{ &fs, state, code = GetLastError{ &fs } }
+                return
+            }
+            system.under_way = true
+        }
+
+        // The watch is over, for a read that failed with `code`: the folder was removed, or that. Its
+        // handle is closed, since a removed folder's name isn't free until every handle to it is.
+        fn end_watch { mut fs: Fs, state: *mut watch::State, code: u32 } {
+            state.over = if is_watched_gone{ &fs, state } { fs::not_found } else { failed{ code } }
+            _ = CloseHandle{ &fs, handle = state.system.folder }
+            state.system.folder = 0
+        }
+
+        fn is_watched_gone { mut fs: Fs, state: *mut watch::State } -> bool {
+            let mut info = StandardInfo{ allocated = 0, size = 0, links = 0, delete_pending = 0, directory = 0 }
+            if watch_standard_info{ &fs, file = state.system.folder, class = FILE_STANDARD_INFO, &info, size = @as(u32, @size_of(StandardInfo)) } == 0 { return GetLastError{ &fs } == ERROR_ACCESS_DENIED }
+            return info.delete_pending != 0 or info.links == 0
+        }
+
+        fn watch_wait { mut fs: Fs, state: *mut watch::State } -> watch::Error! {
+            try task::check{ cancel = &fs }
+            let system = &state.system
+            let r = await_handle{ cancel = &fs, handle = system.event, nanoseconds = task::FOREVER }
+            if r == AWAIT_STOPPED { return task::get_stop_error{ cancel = &fs } }
+            if r == AWAIT_FAILED { return failed{ code = GetLastError{ &fs } } }
+            let mut done: u32 = 0
+            let ok = watch_result{ &fs, folder = system.folder, overlapped = &system.overlapped, &done, wait = 1 } != 0
+            system.under_way = false
+            if not ok {
+                let code = GetLastError{ &fs }
+                if code == ERROR_NOTIFY_ENUM_DIR { state.lost = true }
+                if code != ERROR_NOTIFY_ENUM_DIR and code != ERROR_OPERATION_ABORTED {
+                    end_watch{ &fs, state, code }
+                    return
+                }
+            } else if done == 0 {
+                // More than the buffer holds; or the folder was removed, which the next read says.
+                if not is_watched_gone{ &fs, state } { state.lost = true }
+            } else {
+                add_watched{ &fs, state, bytes = system.buffer[..@as(usize, done)] }
+            }
+            begin_watch_read{ &fs, state }
+        }
+
+        // Adds the changes in `bytes`, FILE_NOTIFY_INFORMATIONs: each the next one's offset from it
+        // (0 for the last), its Action, its path's length in bytes, and its path, `\` between its
+        // parts. A rename is two, one after the other; one whose other half isn't there is told
+        // of as it is.
+        fn add_watched { mut fs: Fs, state: *mut watch::State, bytes: []u8 } {
+            let system = &state.system
+            let mut renaming = false            // `from` holds the old name of a rename
+            let mut at: usize = 0
+            while at + 12 <= bytes.len {
+                let head = @cast(*[3]u32, bytes.ptr + at).*
+                let len = @as(usize, head[2])
+                if at + 12 + len > bytes.len { break }
+                let wide = @slice(@cast(*u16, bytes.ptr + at + 12), len / 2)
+                let action = head[1]
+                if renaming and action != FILE_ACTION_RENAMED_NEW_NAME {
+                    watch::add{ state, kind = watch::Kind::removed, path = list::items{ list = system.from } }
+                    renaming = false
+                }
+                let into = if action == FILE_ACTION_RENAMED_OLD_NAME { &system.from } else { &system.path }
+                if not narrow_watched{ list = into, wide } { state.lost = true }
+                let path: []u8 = list::items{ list = into.* }
+                if not watch::is_below_left_out{ state, path } {
+                    if action == FILE_ACTION_ADDED { watch::add{ state, kind = watch::Kind::made, path } }
+                    if action == FILE_ACTION_REMOVED { watch::add{ state, kind = watch::Kind::removed, path } }
+                    if action == FILE_ACTION_MODIFIED and not watch::is_left_out_folder{ &fs, state, path } { watch::add{ state, kind = watch::Kind::changed, path } }
+                    if action == FILE_ACTION_RENAMED_OLD_NAME { renaming = true }
+                    if action == FILE_ACTION_RENAMED_NEW_NAME {
+                        if renaming {
+                            watch::add_rename{ state, from = list::items{ list = system.from }, path }
+                        } else {
+                            watch::add{ state, kind = watch::Kind::made, path }
+                        }
+                        renaming = false
+                    }
+                }
+                if head[0] == 0 { break }
+                at = at + @as(usize, head[0])
+            }
+            if renaming { watch::add{ state, kind = watch::Kind::removed, path = list::items{ list = system.from } } }
+        }
+
+        // `wide` as UTF-8 in `list`, with `/` for `\`: false without memory for it.
+        fn narrow_watched { list: *mut list::List(u8, watch::Heap), wide: []u16 } -> bool {
+            list::clear{ list }
+            if wide.len == 0 { return true }
+            let most = wide.len * 3                     // a unit is at most 3 bytes
+            list::reserve{ list, extra = most } iferr { return false }
+            let n = narrow{ text = wide.ptr, n = @as(i32, wide.len), out = list.items.ptr, cap = @as(i32, most), fallback = null, used = null }
+            if n <= 0 { return false }
+            list.len = @as(usize, n)
+            for &c in list.items[..list.len] { if c == '\\' { c = '/' } }
+            return true
+        }
+
+        fn watch_stop { mut fs: Fs, state: *mut watch::State } {
+            let system = &state.system
+            if system.under_way {
+                // Its buffer is let go of only once the read has ended.
+                _ = watch_cancel{ &fs, folder = system.folder, overlapped = &system.overlapped }
+                let mut done: u32 = 0
+                _ = watch_result{ &fs, folder = system.folder, overlapped = &system.overlapped, &done, wait = 1 }
+            }
+            if system.folder != 0 { _ = CloseHandle{ &fs, handle = system.folder } }
+            if system.event != 0 { _ = CloseHandle{ &fs, handle = system.event } }
+            watch::free_text{ heap = &state.heap, text = system.buffer }
+            list::free{ list = &system.path }
+            list::free{ list = &system.from }
+        }
+    }
+}
