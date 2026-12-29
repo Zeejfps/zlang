@@ -67,10 +67,18 @@ type "folder"
 key enter
 await "terminal 4" "lantern"
 frames 2
-# Both repos' rows say that a shell runs.
-text "repos/#1/shell" "A terminal is running"
-text "repos/#2/shell" "A terminal is running"
+# Both repos' rows say that a shell runs, and a click there goes to its terminal: the repo stays the one it is.
+text "repos/#1/shell" "Show terminal"
+text "repos/#2/shell" "Show terminal"
 shot {shot}-repos.png
+click "repos/#1/shell"
+frames 3
+expect "repos/#2/name" selected
+type "found"
+await "terminal 1" "found"
+click "repos/#2/shell"
+frames 3
+expect "terminal 4" focused
 click "repos/#2"
 frames 2
 key delete

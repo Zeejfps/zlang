@@ -60,11 +60,21 @@ namespace zultree3 {
     // Whether there is a program in it, or one on its way: what is lost by closing it.
     fn is_live { terminal: Terminal } -> bool { return terminal.state is starting | running }
 
-    // Whether a repo's row says that a shell runs: in it, or in one under it whose row is folded away.
-    fn shows_shell { app: App, repo: u64, folded: bool } -> bool {
-        if folded { return has_live{ app, repo } }
-        for t in list::items{ list = app.terminals.all } { if t.repo == repo and is_live{ terminal = t.* } { return true } }
-        return false
+    // The terminal that a repo's row goes to: one whose shell runs in it, or in one under it whose row is folded
+    // away. Of several the one after that which is in front, so that all can be gone to.
+    fn find_shell { app: App, repo: u64, folded: bool } -> ?u64 {
+        let mut first: ?u64 = null
+        let mut next = false
+        for t in list::items{ list = app.terminals.all } {
+            if not is_live{ terminal = t.* } { continue }
+            let mut own = t.repo == repo
+            if folded and not own { if let r = store::find_repo{ store = app.store, repo = t.repo } { own = r.under == repo } }
+            if not own { continue }
+            if next { return t.tab }
+            if first == null { first = t.tab }
+            if find_shown_root{ app, tab = t.tab } != null { next = true }
+        }
+        return first
     }
 
     // Whether one runs in a repo, or in one under it.

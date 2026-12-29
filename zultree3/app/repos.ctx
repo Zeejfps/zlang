@@ -232,6 +232,7 @@ namespace zultree3 {
         let renaming = app.repos.rename.key == key
         let mut on_arrow = false            // its arrow was clicked
         let mut on_button = false           // the pointer is on a button of its own
+        let mut to_shell: ?u64 = null       // the terminal whose icon was clicked
         match row {
             group{ id, name, folded } => {
                 on_arrow = add_arrow{ &ui, fold = if folded { Fold::folded } else { Fold::open }, name = "fold", slot = 18.0 }
@@ -254,7 +255,7 @@ namespace zultree3 {
             }
             repo{ id, fold, place } => {
                 on_arrow = add_branching{ &ui, left = REPO_INDENT, depth = place.depth, continues = place.continues, last = place.last, fold }
-                show_repo_row{ &ui, &app, list, repo = id, place, renaming, folded = fold == Fold::folded }
+                to_shell = show_repo_row{ &ui, &app, list, repo = id, place, renaming, folded = fold == Fold::folded }
             }
             inside{ inside, place } => {
                 _ = add_branching{ &ui, left = REPO_INDENT, depth = place.depth, continues = place.continues, last = place.last, fold = Fold::none }
@@ -282,6 +283,11 @@ namespace zultree3 {
         if on_arrow {
             app.repos.cursor = key
             ask.folded = row
+            return
+        }
+        if let tab = to_shell {
+            focus_tab{ tabs = &app.tabs, tab }
+            note_change{ &app }
             return
         }
         if ui::has_dragged{ &ui, id = el.id } { return }
@@ -321,16 +327,17 @@ namespace zultree3 {
         return clicked
     }
 
-    fn show_repo_row { mut ui: ui::Ui, mut app: App, list: ui::List, repo: u64, place: Place, renaming: bool, folded: bool } {
+    // The terminal to go to, where its icon was clicked.
+    fn show_repo_row { mut ui: ui::Ui, mut app: App, list: ui::List, repo: u64, place: Place, renaming: bool, folded: bool } -> ?u64 {
         let t = ui.theme
-        let facts = get_facts{ app, repo } ifnull { return }
+        let facts = get_facts{ app, repo } ifnull { return null }
         let gone = facts.place is missing | not_repository
         let active = repo == app.store.active
         let ink = if gone { t.text_disabled } else if active { t.text } else { t.text_muted }
         if place.depth == 0 { show_repo_icon{ &ui, &app, repo, size = t.font_size + 1.0, color = ink, gone } } else { ui::add_icon{ &ui, icon = get_inside_icon{ app, repo = facts.repo }, size = t.font_size + 1.0, color = ink } }
         if renaming {
             show_rename{ &ui, &app, list }
-            return
+            return null
         }
         let id = ui::make_id{ ui, name = "name" }
         let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
@@ -338,38 +345,46 @@ namespace zultree3 {
         ui::end{ &ui, scope = slot }
         // For scripts, which know a row by its place.
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = 0.0, flags = if active { ui::NODE_SELECTED } else { 0 }, text = facts.repo.name }
-        if shows_shell{ app, repo, folded } { add_shell_mark{ &ui } }
         add_mark{ &ui, mark = find_mark{ app, facts } }
+        let tab = find_shell{ app, repo, folded } ifnull { return null }
+        return if add_shell_button{ &ui } { tab } else { null }
     }
 
-    // Before the others: a terminal's shell runs in the repo.
-    fn add_shell_mark { mut ui: ui::Ui } {
+    // At the row's end: a shell runs in the repo, and a click goes to its terminal. Whether it was clicked, which
+    // isn't the row's then.
+    fn add_shell_button { mut ui: ui::Ui } -> bool {
+        let t = ui.theme
         let id = ui::make_id{ ui, name = "shell" }
-        ui::add_icon{ &ui, icon = ui::lucide::square_terminal, size = ui.theme.font_size - 1.0, color = ui.theme.text_muted }
-        ui::describe_text{ &ui, id, role = ui::Role::label, label = "shell", value = 0.0, flags = 0, text = tr::repo_has_shell{ lang = ui.lang } }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 20.0 }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon = ui::lucide::square_terminal, size = t.font_size, color = if it.hovered { t.text } else { t.text_muted } }
+        ui::end{ &ui, scope = el }
+        let tip = tr::repo_has_shell{ lang = ui.lang }
+        ui::describe_text{ &ui, id, role = ui::Role::button, label = "shell", value = 0.0, flags = 0, text = tip }
+        ui::add_tooltip{ &ui, anchor = id, text = tip }
+        return it.clicked
     }
 
-    enum RepoMark: u8 { none, failed, busy, changed }
+    enum RepoMark: u8 { none, failed, busy }
 
-    // The one mark a repo has of its state: what needs the user first, then that something is on its way, as until
-    // then it isn't known whether anything changed.
+    // The one mark a repo has of its state: what needs the user first, then that something is on its way.
     fn find_mark { app: App, facts: Facts } -> RepoMark {
         if facts.place is failed { return RepoMark::failed }
         for n in list::items{ list = app.notices.all } { if n.tone == Tone::failed and n.repo == facts.repo.id { return RepoMark::failed } }
         let working = if let r = facts.running { not r.background } else { false }
         if working or facts.waiting > 0 or facts.place is unknown or (facts.place is there and not facts.known) { return RepoMark::busy }
-        return if facts.changed { RepoMark::changed } else { RepoMark::none }
+        return RepoMark::none
     }
 
     fn add_mark { mut ui: ui::Ui, mark: RepoMark } {
         let t = ui.theme
         let slow = is_slow{ &ui, name = "busy", waiting = mark == RepoMark::busy }
+        if mark == RepoMark::none or (mark == RepoMark::busy and not slow) { return }
         let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 14.0 }, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
         match mark {
             none => {}
             failed => { add_dot{ &ui, size = 8.0, color = t.danger } }
-            busy => { if slow { ui::add_spinner{ &ui, size = 12.0, color = t.text_muted } } }
-            changed => { add_dot{ &ui, size = 8.0, color = get_dot_color{ theme = t } } }
+            busy => { ui::add_spinner{ &ui, size = 12.0, color = t.text_muted } }
         }
         ui::end{ &ui, scope = slot }
     }
@@ -400,7 +415,7 @@ namespace zultree3 {
         let id = ui::make_id{ ui, name = "name" }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "name", value = @as(f32, @as(u8, inside.state)), flags = if usable { 0 } else { ui::NODE_DISABLED }, text = name }
         // As an opened one has it, which knows more of itself.
-        add_mark{ &ui, mark = match inside.state { conflicted => RepoMark::failed, moved | changed => RepoMark::changed, fine | missing | locked | not_initialised => RepoMark::none } }
+        add_mark{ &ui, mark = if inside.state == InsideState::conflicted { RepoMark::failed } else { RepoMark::none } }
     }
 
     fn mark_active { mut ui: ui::Ui, height: i32 } {

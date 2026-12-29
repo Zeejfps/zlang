@@ -151,21 +151,30 @@ namespace zultree3_tests {
         @expect(&t, not has_tab{ app, tab = three })
     }
 
-    // A repo's row says that a shell runs in it, and for those under it while their rows are folded away.
+    // A repo's row goes to the terminals whose shells run in it, one after the other, and to those under it while
+    // their rows are folded away.
     #test
-    fn a_row_says_that_a_shell_runs { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+    fn a_row_goes_to_its_shells { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_bare_app{ &proc, &threads, &fs, &mem, heap = &h }
         let top = store::get_repo{ store = app.store, at = 0 }.id
         let other = store::get_repo{ store = app.store, at = 1 }.id
         let below = try store::add_repo{ store = &app.store, name = "w", path = "w", group = 0, under = top, windows = false }
-        zultree3::new_terminal{ &app, repo = below, folder = "" }
+        for _ in 0..2 { zultree3::new_terminal{ &app, repo = below, folder = "" } }
+        let all = list::items{ list = app.terminals.all }
+        let one = all[0].tab
+        let two = all[1].tab
         for folded in [false, true] {
-            @expect(&t, zultree3::shows_shell{ app, repo = below, folded } and not zultree3::shows_shell{ app, repo = other, folded })
-            @expect(&t, zultree3::shows_shell{ app, repo = top, folded } == folded)
+            // The newer one is in front.
+            @expect(&t, zultree3::find_shell{ app, repo = below, folded } == one and zultree3::find_shell{ app, repo = other, folded } == null)
+            @expect(&t, zultree3::find_shell{ app, repo = top, folded } == (if folded { one } else { null }))
         }
-        list::items{ list = app.terminals.all }[0].state = term::State::exited{ code = 0 }
-        for folded in [false, true] { @expect(&t, not zultree3::shows_shell{ app, repo = below, folded } and not zultree3::shows_shell{ app, repo = top, folded }) }
+        _ = ui::show_dock_tab{ layout = &app.tabs.layout, tab = one }
+        @expect(&t, zultree3::find_shell{ app, repo = below, folded = false } == two)
+        all[1].state = term::State::exited{ code = 0 }
+        @expect(&t, zultree3::find_shell{ app, repo = below, folded = false } == one)
+        all[0].state = term::State::exited{ code = 0 }
+        for folded in [false, true] { @expect(&t, zultree3::find_shell{ app, repo = below, folded } == null and zultree3::find_shell{ app, repo = top, folded } == null) }
     }
 
     // The next run has no trace of them.

@@ -1119,8 +1119,8 @@ store-unreadable = The file can't be read. It is left as it is, and nothing you 
 failed-keep = Your list and settings can't be written
 
 ## Terminals.
-# The icon on a repository's row.
-repo-has-shell = A terminal is running
+# The icon on a repository's row, which goes to the terminal.
+repo-has-shell = Show terminal
 # A terminal's tab before its program says its name.
 terminal-name = Terminal
 terminal-starting = Starting shell…

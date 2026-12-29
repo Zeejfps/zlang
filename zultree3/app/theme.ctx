@@ -84,7 +84,4 @@ namespace zultree3 {
 
     // The size of what is said beside something: a branch in a repo's row, a count.
     fn get_small { theme: ui::Theme } -> f32 { return theme.font_size - 1.0 }
-
-    // The dot of a repo with changes: a warning's colour, but bright on white too, as it is no text.
-    fn get_dot_color { theme: ui::Theme } -> ui::Color { return if theme.surface.r > 128 { paint{ hex = 0xD08A12 } } else { theme.warning } }
 }
