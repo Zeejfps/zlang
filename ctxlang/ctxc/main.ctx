@@ -20,7 +20,8 @@
 //   ctxc check PATH                             checks the program at PATH, and each executable
 //                                               its build program describes, and reports every
 //                                               error: the front end alone, with no C compiler
-//                                               (drive.ctx)
+//                                               (drive.ctx); `--os windows|macos|linux` checks it
+//                                               for that system (spec §21, rule 14)
 //   --json                                      with run, exe, test and check: the diagnostics
 //                                               as JSON, a line for each (spec §21; report.ctx)
 //   ctxc check --fix [--dry-run] PATH           also applies the fixes that are safe to the
@@ -115,7 +116,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Thr
     if args.len == 3 and slice::eq_bytes{ a = args[0], b = "c" } {
         to_c = true
     } else if args.len != 2 or not slice::eq_bytes{ a = args[0], b = "roundtrip" } {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run [--exe NAME] PATH [-- ARGS...] | ctxc exe [--exe NAME] PATH -o OUT | ctxc test PATH [--exe NAME] [ARGS...] | ctxc check PATH | ctxc graph DIR GEN LIST | ctxc gen [--json] PATH | ctxc where PATH NAME | ctxc api PATH FOLDER | ctxc interp PATH... [-- ARGS...] | ctxc roundtrip FILE.ir | ctxc c FILE.ir OUT.c | ctxc tokens|syntax FILE... | ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...] | ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run [--exe NAME] PATH [-- ARGS...] | ctxc exe [--exe NAME] PATH -o OUT | ctxc test PATH [--exe NAME] [ARGS...] | ctxc check [--os windows|macos|linux] PATH | ctxc graph DIR GEN LIST | ctxc gen [--json] PATH | ctxc where PATH NAME | ctxc api PATH FOLDER | ctxc interp PATH... [-- ARGS...] | ctxc roundtrip FILE.ir | ctxc c FILE.ir OUT.c | ctxc tokens|syntax FILE... | ctxc recover FILE FROM TO [-v] [--every N] [-- FILE...] | ctxc decls|ir STD... -- FILE... | ctxc build OUT.c STD... -- FILE... (FILE...: also --deny-unchecked, --allow-unchecked, --place DIR)" } }
         return 2
     }
     let path = args[1]

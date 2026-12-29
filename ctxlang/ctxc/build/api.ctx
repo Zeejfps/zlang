@@ -193,7 +193,8 @@ namespace build {
     // Looks for exe's libraries in directory `path` too: `-L path`.
     fn lib_path { mut b: Build, exe: Exe, path: []u8 }
 
-    // The operating system the build is for: the one it runs on, for now.
+    // The operating system the build is for: the one it runs on, or the one `ctxc check --os`
+    // checks the program for.
     fn os { mut b: Build } -> Os
 
     // ---- declarations (declarations.ctx)

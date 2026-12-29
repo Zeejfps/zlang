@@ -100,8 +100,11 @@ namespace drive {
     // the runtime's sources; extras are what a build program has besides std's files. unit is
     // about how many bytes of C a unit has, copy how small a function another unit calls must be
     // to be copied into it, and jobs how many C compilers run at once. json: the diagnostics are
-    // written as JSON (`--json`, report.ctx).
-    struct Driver { home: []u8, runs: []u8, work: []u8, program: []u8, std: [][]u8, extras: [][]u8, os: Os, cc: [][]u8, cc_env: [][]u8, rt: u64, unit: usize, copy: usize, jobs: u32, json: bool }
+    // written as JSON (`--json`, report.ctx). os is the system ctxc runs on, which paths, the C
+    // compiler and the build program are of; target the one the program is for, whose layer std
+    // has. They differ only for `check --os` (`for_target`), which builds nothing for target:
+    // host_std is std with os's layer then, which the build program is compiled with.
+    struct Driver { home: []u8, runs: []u8, work: []u8, program: []u8, std: [][]u8, host_std: [][]u8, extras: [][]u8, os: Os, target: Os, cc: [][]u8, cc_env: [][]u8, rt: u64, unit: usize, copy: usize, jobs: u32, json: bool }
 
     // A C compiler compiling a unit, into o_tmp, from its C in c_tmp, to be renamed to o and c.
     struct Job { child: proc::Child, c_tmp: []u8, o_tmp: []u8, c: []u8, o: []u8 }
@@ -208,18 +211,22 @@ namespace drive {
             return 1
         }
         let mut heap = arena::new{ buf = pages }
-        let usage: utf8::String = utf8::from_literal{ "usage: ctxc check [--json] [--fix [--dry-run]] PATH" }
+        let usage: utf8::String = utf8::from_literal{ "usage: ctxc check [--json] [--fix [--dry-run]] [--os windows|macos|linux] PATH" }
         let json = has_flag{ args = args[1..], flag = "--json" }
         let fix = has_flag{ args = args[1..], flag = "--fix" }
         let dry = has_flag{ args = args[1..], flag = "--dry-run" }
-        let given = without_flag{ &heap, args = without_flag{ &heap, args = without_flag{ &heap, args, flag = "--json" }, flag = "--fix" }, flag = "--dry-run" }
+        let picked = os_flag{ &io, &heap, args } ifnull { return 2 }
+        let given = without_flag{ &heap, args = without_flag{ &heap, args = without_flag{ &heap, args = picked.args, flag = "--json" }, flag = "--fix" }, flag = "--dry-run" }
         if given.len != 2 or (given[1].len > 0 and given[1][0] == '-') or (dry and not fix) {
             io::eprintln{ &io, s = usage }
             return 2
         }
         let path = trim_slash{ path = given[1] }
         let has_build = kind_of{ &fs, path } == 2 and kind_of{ &fs, path = join{ &heap, a = path, b = "build.ctx" } } == 1
-        let d = setup{ &io, &fs, &proc, &heap, path, builds = has_build, json } ifnull { return 1 }
+        let mut d = setup{ &io, &fs, &proc, &heap, path, builds = has_build, json } ifnull { return 1 }
+        if let target = picked.os {
+            if not for_target{ &io, &fs, &heap, &d, target } { return 1 }
+        }
 
         let mut round: usize = 0
         while true {
@@ -360,12 +367,13 @@ namespace drive {
         // can't describe.
         let build_file = normalize{ &heap, path = join{ &heap, a = path, b = "build.ctx" } }
         if kind_of{ &fs, path } == 2 and kind_of{ &fs, path = build_file } == 1 {
+            let h = on_host{ d }
             let files = gather_build_files{ &io, &fs, &heap, os = d.os, dir = path, build_file, as_json = d.json } ifnull { return 1 }
-            let all = program_paths{ &heap, d, files, gens = slice::empty(Gen){}, denied = slice::empty(bool){}, deny = false, root = "" }
+            let all = program_paths{ &heap, d = h, files, gens = slice::empty(Gen){}, denied = slice::empty(bool){}, deny = false, root = "" }
             let mut units: [][]u8 = slice::empty([]u8){}
             let mut links: []ir::Link = slice::empty(ir::Link){}
             let mut own = report::found{ &heap }
-            let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = if fix { Mode::fix } else { Mode::check }, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, found = &own, std_own = false }
+            let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = h.std.len, extras = d.extras, mode = if fix { Mode::fix } else { Mode::check }, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, found = &own, std_own = false }
             report::take{ &found, from = own }
             if r != 0 {
                 if own.entries.len == 0 { failed = true }
@@ -961,7 +969,7 @@ namespace drive {
         let extras = build_extras{ &io, &fs, &heap, home } ifnull { return null }
         if not builds {
             return Driver{
-                home, runs, work, program, std, extras, os, cc = slice::empty([]u8){}, cc_env = slice::empty([]u8){}, rt = 0,
+                home, runs, work, program, std, host_std = std, extras, os, target = os, cc = slice::empty([]u8){}, cc_env = slice::empty([]u8){}, rt = 0,
                 unit = 0, copy = 0, jobs = 0, json,
             }
         }
@@ -969,7 +977,7 @@ namespace drive {
         let rt = runtime_hash{ &io, &fs, &heap, home } ifnull { return null }
         let cc = compiler{ &fs, &proc, &heap, os }
         return Driver{
-            home, runs, work, program, std, extras, os, cc, cc_env = cc_env{ &proc, &heap, cc = cc[0], os }, rt,
+            home, runs, work, program, std, host_std = std, extras, os, target = os, cc, cc_env = cc_env{ &proc, &heap, cc = cc[0], os }, rt,
             unit = unit_size{ &proc }, copy = copy_size{ &proc }, jobs = proc::processors{ &proc }, json,
         }
     }
@@ -1160,7 +1168,7 @@ namespace drive {
             why = Why::errors
             return 1
         }
-        let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d, dir = work, name = "build", files, gens = slice::empty(Gen){}, denied = slice::empty(bool){}, deny = false, root = "", level = 1, trace = true, flags = slice::empty([]u8){}, out = "", testing = false, origin = Origin{ kind = Kind::none, dir = "", roots = slice::empty([]u8){} }, &why } ifnull { return 1 }
+        let exe = compile{ &io, &fs, &mem, &proc, &threads, &heap, d = on_host{ d }, dir = work, name = "build", files, gens = slice::empty(Gen){}, denied = slice::empty(bool){}, deny = false, root = "", level = 1, trace = true, flags = slice::empty([]u8){}, out = "", testing = false, origin = Origin{ kind = Kind::none, dir = "", roots = slice::empty([]u8){} }, &why } ifnull { return 1 }
         let graph = claim{ &io, &fs, &heap, base = join{ &heap, a = work, b = "graph" }, ext = ".txt" } ifnull { return 1 }
         defer _ = fs::remove{ &fs, path = graph }
         let mut env = list::new([]u8){ realloc = arena::alloc, &heap }
@@ -1181,6 +1189,8 @@ namespace drive {
             }
         }
         try! list::push{ list = &env, item = cat{ &heap, a = "CTX_BUILD_STD=", b = escaped{ &heap, s = std_list } } }
+        // and says the system its executables are for, which build::os gives.
+        try! list::push{ list = &env, item = cat{ &heap, a = "CTX_BUILD_OS=", b = os_folder{ os = d.target } } }
         let ran = started{ &io, r = proc::run{ &proc, argv = one{ &heap, s = exe }, env = list::items{ list = env } }, what = exe }
         if ran != 0 {
             // The graph is read as far as it goes, for its errors alone.
@@ -1585,6 +1595,66 @@ namespace drive {
             if rest or not slice::eq_bytes{ a, b = flag } { try! list::push{ list = &out, item = a } }
         }
         return list::items{ list = out }
+    }
+
+    // `--os NAME` among check's args, before any `--`: the system to check the program for,
+    // `windows`, `macos` or `linux`, null for the one ctxc runs on; and the args without it.
+    struct Picked { os: ?Os, args: [][]u8 }
+
+    // Null after saying how to write it, for a `--os` without one of the three after it.
+    fn os_flag { mut io: Io, mut heap: Heap, args: [][]u8 } -> ?Picked {
+        let mut out = list::new([]u8){ realloc = arena::alloc, &heap }
+        let mut os: ?Os = null
+        let mut rest = false
+        let mut i: usize = 0
+        while i < args.len {
+            let a = args[i]
+            if slice::eq_bytes{ a, b = "--" } { rest = true }
+            if not rest and slice::eq_bytes{ a, b = "--os" } {
+                let name: []u8 = if i + 1 < args.len { args[i + 1] } else { "" }
+                os = os_named{ name }
+                if os == null {
+                    io::eprintln{ &io, s = utf8::from_literal{ "ctxc: `--os` takes the system to check the program for: `--os windows`, `--os macos` or `--os linux`" } }
+                    return null
+                }
+                i = i + 2
+                continue
+            }
+            try! list::push{ list = &out, item = a }
+            i = i + 1
+        }
+        return Picked{ os, args = list::items{ list = out } }
+    }
+
+    // The system of a name as std/os's folders have it (`windows`, `macos`, `linux`), or null.
+    fn os_named { name: []u8 } -> ?Os {
+        if slice::eq_bytes{ a = name, b = "windows" } { return Os::windows }
+        if slice::eq_bytes{ a = name, b = "macos" } { return Os::macos }
+        if slice::eq_bytes{ a = name, b = "linux" } { return Os::linux }
+        return null
+    }
+
+    fn os_folder { os: Os } -> []u8 {
+        return match os { windows => { "windows" } macos => { "macos" } linux => { "linux" } }
+    }
+
+    // d made for checking a program for target (`check --os`): std with target's layer, which
+    // the program's executables are checked with and build::os gives their build program
+    // (CTX_BUILD_OS), while the build program is still compiled and run for the system ctxc
+    // runs on. Nothing is compiled to C for target, so its C compiler and libraries aren't
+    // needed. False after saying why std's files can't be listed.
+    fn for_target { mut io: Io, mut fs: Fs, mut heap: Heap, mut d: Driver, target: Os } -> bool {
+        if target == d.os { return true }
+        d.std = std_files{ &io, &fs, &heap, home = d.home, os = target, interp = false } ifnull { return false }
+        d.target = target
+        return true
+    }
+
+    // d with std's files for the system ctxc runs on, which the build program is compiled with.
+    fn on_host { d: Driver } -> Driver {
+        let mut h = d
+        h.std = d.host_std
+        return h
     }
 
     // `--exe NAME` among a command's args, before any `--`: the executable to take, by its name

@@ -527,6 +527,8 @@ and its `#test` fns, and builds nothing (§21). Its last line is `check: no erro
 local is declared, the other argument). `--json` on `check`, `run`, `exe` and `test` writes each
 error as a JSON object on a line of standard error (`file`, `line`, `column`, `end_line`,
 `end_column`, `message`, `notes`), then a `summary` (§21, rules 8 to 11; §20, rule 15).
+`ctxc check --os windows DIR` (or `macos`, `linux`) checks it for another system, with that
+system's layer of std and `build::os`, from any machine (§21, rule 14).
 
 `ctxc check --fix DIR` makes the edits an error spells out exactly (`m = &movie` for a pun,
 `_ = ` for an unused result, `..` for missing fields, `(q + i).*`, a missing `,`, `0..n`: §21,

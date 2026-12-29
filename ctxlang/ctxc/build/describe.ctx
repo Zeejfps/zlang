@@ -147,7 +147,7 @@ namespace build {
     }
 
     fn os { mut b: Build } -> Os {
-        return os::OS
+        return said_os{ &b }
     }
 
     // ---- the graph: one record per line, its fields separated by tabs, to the file
@@ -281,5 +281,19 @@ namespace build {
     fn hide_console { mut b: Build, exe: Exe, on: bool } {
         check{ &b, exe }
         record{ &b, kind = "console", exe, a = if on { "0" } else { "1" }, more = "" }
+    }
+
+    // The system the driver says in CTX_BUILD_OS (ctxc/drive.ctx, `build_program`), which is
+    // another than this program runs on for `ctxc check --os`; a build program run by hand has
+    // none, and is for its own.
+    fn said_os { mut b: Build } -> Os {
+        let set = getenv{ &b, name = "CTX_BUILD_OS" }
+        if set is some{ value } {
+            let name = c::bytes{ s = value }
+            if slice::eq_bytes{ a = name, b = "windows" } { return Os::windows }
+            if slice::eq_bytes{ a = name, b = "macos" } { return Os::macos }
+            if slice::eq_bytes{ a = name, b = "linux" } { return Os::linux }
+        }
+        return os::OS
     }
 }

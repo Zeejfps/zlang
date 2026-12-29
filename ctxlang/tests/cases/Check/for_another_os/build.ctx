@@ -1,0 +1,7 @@
+use build::Build
+
+// The folder for the system build::os says, as a program with code for each system has it.
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "main", root = "main" }
+    build::add_sources{ &b, exe, dir = match build::os{ &b } { windows => { "plat/windows" } macos => { "plat/macos" } linux => { "plat/linux" } } }
+}
