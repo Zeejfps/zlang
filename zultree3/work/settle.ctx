@@ -127,13 +127,13 @@ namespace work {
                 work.changed = true
                 return
             }
-            ended{ outcome, words, lock, aside } => {
-                finish_action{ &work, job, outcome, words, lock, aside, ran = true }
+            ended{ outcome, words, lock, aside, left_over } => {
+                finish_action{ &work, job, outcome, words, lock, aside, left_over, ran = true }
                 return
             }
             failed{ why } => {
                 if job.kind == Kind::act {
-                    finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, aside = null, ran = true }
+                    finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, aside = null, left_over = git::make_text{ heap = work.heap }, ran = true }
                     return
                 }
             }
@@ -307,7 +307,7 @@ namespace work {
             // Its end was lost, for want of memory.
             if not job.reported {
                 let why = make_plain_failure{ heap = work.heap, words = "out of memory" }
-                finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, aside = null, ran = true }
+                finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, aside = null, left_over = git::make_text{ heap = work.heap }, ran = true }
             }
         }
         if let entry = find_entry{ work, repo = job.repo } {
@@ -610,7 +610,7 @@ namespace work {
     // ---- an action's end
 
     // `ran` false: it was dropped before it began. The outcome and the texts are the report's then.
-    fn finish_action { mut work: Work, job: *mut Job, outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, ran: bool } {
+    fn finish_action { mut work: Work, job: *mut Job, outcome: Outcome, words: git::Text, lock: git::Text, aside: ?git::Oid, left_over: git::Text, ran: bool } {
         let act{ ticket, action } = job.task else { return }
         job.reported = true
         let entry = find_entry{ work, repo = job.repo }
@@ -627,7 +627,7 @@ namespace work {
         work.changed = true
         // Fetched, by the user or not: the next can wait.
         if action is fetch and entry != null { end_fetch{ &work, entry, outcome, words, background = job.background } }
-        let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, aside, keep = job.keep }
+        let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, aside, left_over, keep = job.keep }
         // The action's texts go with the report.
         job.keep = make_keep{ heap = work.heap }
         if job.background {

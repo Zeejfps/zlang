@@ -80,21 +80,23 @@ namespace git {
     // would_lose named it. `losses` are the names (losses.ctx). `aside`: settle has put changes in
     // the list of stashes, which an action had put aside and not brought back. `undos` and `strays`
     // are what settle is to do; a Said made beside this one (make_aside) has the same `strays`.
+    // `left_over`: what a failed action had begun to make and settle has let be, as it couldn't tell it
+    // from another's, or couldn't delete it: a path or a ref a line.
     struct Said {
         heap: *mut heap::Heap, env: [][]u8, code: i32, err: Text, lock: Text,
-        accept: []Accepted, losses: Losses, aside: ?Oid, undos: Undos, strays: ?*mut Strays, owns_strays: bool,
+        accept: []Accepted, losses: Losses, aside: ?Oid, left_over: Text, undos: Undos, strays: ?*mut Strays, owns_strays: bool,
     }
 
     fn make_said { heap: *mut heap::Heap } -> Said {
         // Without memory for it nothing is noted, and nothing can be: the calls fail too.
         let strays: ?*mut Strays = alloc::new(Strays, heap::Heap){ realloc = heap::alloc, heap, value = Strays{ numbers = [0; STRAYS_MOST], count = 0, child = null } } iferr { null }
-        return Said{ heap, env = [], code = 0, err = make_text{ heap }, lock = make_text{ heap }, accept = [], losses = make_losses{ heap }, aside = null, undos = make_undos{ heap }, strays, owns_strays = true }
+        return Said{ heap, env = [], code = 0, err = make_text{ heap }, lock = make_text{ heap }, accept = [], losses = make_losses{ heap }, aside = null, left_over = make_text{ heap }, undos = make_undos{ heap }, strays, owns_strays = true }
     }
 
     // A Said beside `said`, that runs the same git: free it with free_said.
     fn make_aside { said: Said } -> Said {
         let heap = said.heap
-        return Said{ heap, env = said.env, code = 0, err = make_text{ heap }, lock = make_text{ heap }, accept = said.accept, losses = make_losses{ heap }, aside = null, undos = make_undos{ heap }, strays = said.strays, owns_strays = false }
+        return Said{ heap, env = said.env, code = 0, err = make_text{ heap }, lock = make_text{ heap }, accept = said.accept, losses = make_losses{ heap }, aside = null, left_over = make_text{ heap }, undos = make_undos{ heap }, strays = said.strays, owns_strays = false }
     }
 
     fn free_said { mut said: Said } {
@@ -102,6 +104,7 @@ namespace git {
         list::free{ list = &said.lock }
         free_losses{ losses = &said.losses }
         free_undos{ undos = &said.undos }
+        list::free{ list = &said.left_over }
         if not said.owns_strays { return }
         if let strays = said.strays { alloc::free(Strays, heap::Heap){ realloc = heap::alloc, heap = said.heap, p = strays } }
         said.strays = null

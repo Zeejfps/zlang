@@ -7,7 +7,7 @@
 // may have changed since the list was read. git drops by the place alone, so a drop looks the place
 // up, and then looks at which stash git says it dropped.
 
-use std::{Fs, Proc, heap, list, map}
+use std::{Fs, Proc, fs, heap, list, map}
 
 namespace git {
     // `untracked`: untracked files go with it. `keep_index`: what is staged is stashed and stays
@@ -80,8 +80,8 @@ namespace git {
         }
         let mut reach = make_reach{ heap }
         defer free_reach{ &reach }
-        try reach_tree{ &proc, &fs, said, dir, target = "HEAD", &reach }
-        try reach_disk{ &proc, &fs, said, dir, &reach }
+        let mut index = try reach_reset{ &proc, &fs, said, dir, target = "HEAD", aside = true, &reach }
+        defer free_index{ &index }
         if options.paths.len > 0 {
             let all = list::items{ list = reach.all }
             let mut kept: usize = 0
@@ -98,14 +98,14 @@ namespace git {
             let args: [_][]u8 = ["ls-files", "--others", "--exclude-standard", "-z"]
             if options.paths.len == 0 {
                 if try ask{ &proc, &fs, said, dir, call = Call{ args = args[..], .. }, out = &reach.text } != 0 { return git_failed{ step = "list the untracked files" } }
-            } else { try list_files{ &proc, &fs, said, dir, args = args[..], paths = list::items{ list = paths }, folds = false, into = &reach.text } }
+            } else { try list_files{ &proc, &fs, said, dir, args = args[..], paths = list::items{ list = paths }, into = &reach.text } }
             let mut fields = Fields{ text = list::items{ list = reach.text }, at = from }
             while true {
                 let path = next_field{ &fields } ifnull { break }
-                try list::push{ list = &reach.all, item = Reached{ path, writes = false, known = false, link = false, module = false, target = null } }
+                try list::push{ list = &reach.all, item = Reached{ path, writes = false, .. } }
             }
         }
-        _ = try guard_files{ &proc, &fs, &said, dir, reach, keeper = if options.untracked { Keeper::stash } else { Keeper::nobody }, prefix = "" }
+        _ = try guard_files{ &proc, &fs, &said, dir, reach, keeper = if options.untracked { Keeper::stash } else { Keeper::nobody }, prefix = "", index = &index }
     }
 
     // Whether `path`, or a folder it is in, is among `wanted`.
@@ -183,17 +183,53 @@ namespace git {
         defer list::free{ list = &text }
         if try find_stash{ &proc, &fs, said, dir, oid, &text } == null { return StashApplied::gone }
         // Files in conflict already would pass for this stash's.
-        if (try ask_standing{ &proc, &fs, said, dir }).conflicts > 0 { return StashApplied::applied{ how = Merged::busy } }
+        if (try ask_start{ &proc, &fs, said, dir, name = "" }).conflicts { return StashApplied::applied{ how = Merged::busy } }
         let mut hex: [HEX_MOST]u8
         let name = format_oid{ oid, into = hex[..] }
-        if try finds_untracked{ &proc, &fs, &said, dir, name } { return StashApplied::applied{ how = Merged::would_overwrite } }
-        let mut reach = make_reach{ heap = said.heap }
-        defer free_reach{ &reach }
         let mut base = make_text{ heap = said.heap }
         defer list::free{ list = &base }
         try push_fmt{ into = &base, text = @fmt("{}^1", name) }
+        let mut reach = make_reach{ heap = said.heap }
+        defer free_reach{ &reach }
         try reach_raw{ &proc, &fs, said, dir, args = ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--abbrev=64", "--ignore-submodules=none", list::items{ list = base }, name, "--"], sort = RawSort::done, &reach }
-        if not try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix = "" } { return StashApplied::applied{ how = Merged::would_overwrite } }
+        let mut swapped = make_text{ heap = said.heap }
+        defer list::free{ list = &swapped }
+        if try finds_untracked{ &proc, &fs, &said, dir, name, base = list::items{ list = base }, reach, &swapped } { return StashApplied::applied{ how = Merged::would_overwrite } }
+        // As git merges it, a file may come to be in a folder that has been renamed since.
+        let mut tree = make_text{ heap = said.heap }
+        defer list::free{ list = &tree }
+        {
+            let mut aside = make_aside{ said }
+            defer free_said{ said = &aside }
+            if try act{ &proc, &fs, said = &aside, dir, call = Call{ args = ["write-tree"], .. }, out = &tree } != 0 { tree.len = 0 }
+            tree.len = trim_end{ text = list::items{ list = tree } }.len
+        }
+        if let from = try ask_commit{ &proc, &fs, said, dir, name = list::items{ list = base } } {
+            if tree.len > 0 { _ = try reach_steps{ &proc, &fs, said, dir, start = list::items{ list = tree }, steps = [Step{ base = from, theirs = oid }], &reach } }
+        }
+        if not try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix = "", index = null } { return StashApplied::applied{ how = Merged::would_overwrite } }
+        // git doesn't put a folder where a file is that the index has, though the stash was made where one
+        // was: the file, which the index has just so, makes room, and comes back if the stash doesn't apply.
+        begin_notes{ &said }
+        try clear_swapped{ &fs, &said, dir, swapped = list::items{ list = swapped } }
+        let result = run_apply{ &proc, &fs, &said, dir, name, index }
+        if result is ok{ value == StashApplied::applied{ how = Merged::done } } { forget_undos{ &said } } else { undo_noted{ &proc, &fs, &said } iferr {} }
+        return try result
+    }
+
+    fn clear_swapped { mut fs: Fs, mut said: Said, dir: []u8, swapped: []u8 } -> ! {
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        let mut fields = Fields{ text = swapped, .. }
+        while true {
+            let path = cut{ text = swapped, span = next_field{ &fields } ifnull { return } }
+            try join_path{ dir, path, into = &full }
+            try note_undo{ &said, undo = Undo::cleared, dir, path, token = "" }
+            fs::remove{ &fs, path = list::items{ list = full } } iferr err{ error } { _ = try forgive_missing{ error } }
+        }
+    }
+
+    fn run_apply { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, index: bool } -> !StashApplied {
         let mut args = make_args{ heap = said.heap }
         defer list::free{ list = &args }
         try add_args{ &args, more = ["stash", "apply", "--quiet"] }
@@ -202,7 +238,7 @@ namespace git {
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
         if try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, .. }, &out } == 0 { return StashApplied::applied{ how = Merged::done } }
-        if (try ask_standing{ &proc, &fs, said, dir }).conflicts > 0 { return StashApplied::applied{ how = Merged::conflicts } }
+        if (try ask_start{ &proc, &fs, said, dir, name = "" }).conflicts { return StashApplied::applied{ how = Merged::conflicts } }
         if says{ said, parts = ["onflicts in index"] } { return StashApplied::index_conflicts }
         if says_overwrite{ said } { return StashApplied::applied{ how = Merged::would_overwrite } }
         return git_failed{ step = "apply the stash" }
@@ -210,8 +246,10 @@ namespace git {
 
     // Whether something is on disk where the stash `name` has an untracked file, or where one of its
     // folders goes: git finds that out only once it has brought the tracked ones back. The Said's words are
-    // then what is in the way, a line each.
-    fn finds_untracked { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> !bool {
+    // then what is in the way, a line each. What the stash itself deletes, as `reach`, its changes from
+    // `base`, says, isn't in the way; nor is a file that the stash leaves alone, and the index has as it is
+    // on disk, where the stash was made with a folder: those are added to `swapped`, a NUL after each.
+    fn finds_untracked { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, base: []u8, reach: Reach, mut swapped: Text } -> !bool {
         let heap = said.heap
         let mut third = make_text{ heap }
         defer list::free{ list = &third }
@@ -221,27 +259,81 @@ namespace git {
         let mut names = make_text{ heap }
         defer list::free{ list = &names }
         try run{ &proc, &fs, &said, dir, doing = "read the stash", call = Call{ args = ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit], .. }, out = &names }
+        // False for one that is deleted, true for one that is changed.
+        let mut changes = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &changes }
+        for r in list::items{ list = reach.all } { try map::put{ m = &changes, key = view{ text = reach.text, span = r.path }, value = r.writes } }
         let mut found = make_text{ heap }
         defer list::free{ list = &found }
         let mut full = make_text{ heap }
         defer list::free{ list = &full }
+        let mut judged = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &judged }
         let mut fields = Fields{ text = list::items{ list = names }, .. }
         while true {
             let path = next_field{ &fields } ifnull { break }
             let own = cut{ text = fields.text, span = path }
-            if let end = try find_detour{ &fs, heap, dir, path = own } {
-                // Once for all that goes there.
-                let last = trim_end{ text = list::items{ list = found } }
-                if not ends_with{ text = last, suffix = own[..end] } { try push_fmt{ into = &found, text = @fmt("{}\n", own[..end]) } }
-                continue
+            let detour = try find_detour{ &fs, heap, dir, path = own }
+            let place = if let end = detour { own[..end] } else { own }
+            // Once for all that goes there.
+            if map::has{ m = judged, key = place } { continue }
+            try map::put{ m = &judged, key = place, value = true }
+            try join_path{ dir, path = place, into = &full }
+            let kind = try look_at{ &fs, path = list::items{ list = full } } ifnull { continue }
+            if kind == fs::Kind::directory and detour == null {
+                if try goes_whole{ &fs, heap, dir, path = place, changes } { continue }
+            } else if kind == fs::Kind::file {
+                if let changed = map::get{ m = changes, key = place } { if not changed { continue } } else if detour != null and try is_as_known{ &proc, &fs, said, dir, path = place, base } {
+                    _ = try add_text{ text = &swapped, bytes = place }
+                    _ = try add_text{ text = &swapped, bytes = "\0" }
+                    continue
+                }
             }
-            try join_path{ dir, path = own, into = &full }
-            if try look_at{ &fs, path = list::items{ list = full } } == null { continue }
-            try push_fmt{ into = &found, text = @fmt("{}\n", own) }
+            try push_fmt{ into = &found, text = @fmt("{}\n", place) }
         }
         if found.len == 0 { return false }
         try say{ &said, words = list::items{ list = found } }
         return true
+    }
+
+    // Whether all that is in the folder `path` is deleted by `changes`.
+    fn goes_whole { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, path: []u8, changes: map::Map([]u8, bool, heap::Heap) } -> !bool {
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path, into = &full }
+        let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = list::items{ list = full } }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            let mut inner = make_text{ heap }
+            defer list::free{ list = &inner }
+            try push_fmt{ into = &inner, text = @fmt("{}/{}", path, e.name) }
+            let own = list::items{ list = inner }
+            if e.kind == fs::Kind::directory {
+                if not try goes_whole{ &fs, heap, dir, path = own, changes } { return false }
+            } else if map::get{ m = changes, key = own } ifnull true { return false }
+        }
+        return true
+    }
+
+    // Whether the file at `path` is on disk as the index has it, and was there in the commit `base`.
+    fn is_as_known { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, path: []u8, base: []u8 } -> !bool {
+        let mut rev = make_text{ heap = said.heap }
+        defer list::free{ list = &rev }
+        try push_fmt{ into = &rev, text = @fmt("{}:{}", base, path) }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        let calls: [4]Call = [
+            Call{ args = ["cat-file", "-e", list::items{ list = rev }], may_fail = true, .. },
+            Call{ args = ["ls-files", "--error-unmatch", "--", path], may_fail = true, .. },
+            Call{ args = ["ls-files", "--modified", "-z", "--", path], may_fail = true, .. },
+            Call{ args = ["ls-files", "-v", "-z", "--", path], may_fail = true, .. },
+        ]
+        let mut ends: [4]RunEnd
+        try ask_together{ &proc, &fs, said, dir, calls = calls[..], ends = ends[..], &out }
+        for end in ends { if end.code != 0 { return false } }
+        // Neither changed, nor told to be taken for unchanged.
+        let text: []u8 = list::items{ list = out }
+        return ends[2].to == ends[1].to and starts_with{ text = text[ends[2].to..], prefix = "H " }
     }
 
     // apply_stash, and the stash dropped if it applied with no conflict.

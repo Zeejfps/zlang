@@ -44,7 +44,7 @@ namespace git {
     // with free_operation.
     fn read_operation { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, git_dir: []u8 } -> !Operation {
         let mut operation = try find_operation{ &proc, &fs, &said, dir, git_dir }
-        operation.aside = rescue_aside{ &proc, &fs, said, dir, git_dir, sure = false } iferr err{ error } {
+        operation.aside = rescue_aside{ &proc, &fs, said, dir, git_dir, trust = Trust::nobody } iferr err{ error } {
             free_operation{ &operation }
             return error
         }

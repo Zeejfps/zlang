@@ -3,10 +3,10 @@
 //   clone   a remote's, into a folder that is new or empty
 //   init    an empty one
 //
-// A clone that fails or is stopped leaves the disk as it was: the folders it made go, and nothing
-// that was there before.
+// A clone that fails or is stopped leaves the disk as it was: what it made goes, and nothing that was
+// there before, or that another program has put there since.
 
-use std::{Fs, Proc, Threads, fs, heap, list, thread}
+use std::{Fs, Proc, Threads, fs, list}
 
 namespace git {
     // A path that must be in full, as it is not in any repository.
@@ -30,36 +30,33 @@ namespace git {
         try check_url{ url }
         try check_full_path{ path }
         if options.branch.len > 0 { try check_branch_name{ name = options.branch } }
-        let heap = said.heap
-        let folder = trim_separators{ path }
-        let mut made = Made{ text = make_text{ heap }, folders = list::new(Span){ realloc = heap::alloc, heap }, filled = false }
-        defer {
-            list::free{ list = &made.text }
-            list::free{ list = &made.folders }
+        begin_notes{ &said }
+        let result = clone_into{ &proc, &fs, &said, url, folder = trim_separators{ path }, options, tell }
+        if result is ok{ value } {
+            if value is done {
+                forget_undos{ &said }
+                return value
+            }
         }
-        let result = clone_into{ &proc, &fs, &said, url, folder, options, &made, tell }
-        if result is ok{ value } { if value is done { return value } }
-        // Not while git still writes there.
-        settle{ &proc, &fs, &threads, &said, dir = "" }
-        // A thread is no part of the task, so its files can still be reached.
-        let mut clearing: thread::Handle(bool)
-        thread::spawn{ &threads, handle = &clearing, run = clear_made{ &fs, heap, made, folder, _ } } iferr {
-            _ = clear_made{ &fs, heap, made, folder }
-            return try result
-        }
-        _ = thread::join{ &threads, handle = &clearing }
+        settle{ &proc, &fs, &threads, &said }
         return try result
     }
 
-    // What a clone has made: folders, the outermost first; `filled` once git may have put files in
-    // the last, which was empty or new.
-    struct Made { text: Text, folders: list::List(Span, heap::Heap), filled: bool }
-
-    fn clone_into { mut proc: Proc, mut fs: Fs, mut said: Said, url: []u8, folder: []u8, options: CloneOptions, mut made: Made, tell: &fn{ progress: Progress } } -> !Cloned {
-        if not try make_folders{ &fs, folder, &made } { return Cloned::not_empty }
+    fn clone_into { mut proc: Proc, mut fs: Fs, mut said: Said, url: []u8, folder: []u8, options: CloneOptions, tell: &fn{ progress: Progress } } -> !Cloned {
+        let mut token = make_text{ heap = said.heap }
+        defer list::free{ list = &token }
+        try make_token{ &proc, &fs, said, into = &token }
+        // Made beside its place, in a folder of this call's own, and without its files: git deletes what is in
+        // the folder when it fails, whosever it is.
+        let mut place = make_text{ heap = said.heap }
+        defer list::free{ list = &place }
+        if not try prepare_beside{ &fs, &said, folder, token = list::items{ list = token }, beside = &place } { return Cloned::not_empty }
+        let beside = list::items{ list = place }
+        try fs::make_dir{ &fs, path = beside }
+        try note_undo{ &said, undo = Undo::own, dir = "", path = beside, token = "" }
         let mut args = make_args{ heap = said.heap }
         defer list::free{ list = &args }
-        try add_args{ &args, more = ["clone", "--progress"] }
+        try add_args{ &args, more = ["clone", "--progress", "--no-checkout"] }
         if options.branch.len > 0 { try add_args{ &args, more = ["--branch", options.branch] } }
         let mut depth = make_text{ heap = said.heap }
         defer list::free{ list = &depth }
@@ -71,11 +68,14 @@ namespace git {
         try add_args{ &args, more = ["--", url, "."] }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
-        made.filled = true
-        let code = try act_online{ &proc, &fs, &said, dir = folder, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell }
-        // git ends as its post-checkout hook does, though the clone is whole.
-        if code != 0 and not try is_cloned{ &proc, &fs, said, folder } { return git_failed{ step = "clone" } }
-        if not options.submodules { return Cloned::done{ warned = code != 0 } }
+        if try act_online{ &proc, &fs, &said, dir = beside, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell } != 0 { return git_failed{ step = "clone" } }
+        put_in_place{ &proc, &fs, said, from = beside, to = folder } iferr err{ error } {
+            if error is in_place { return Cloned::not_empty }
+            return error
+        }
+        try note_undo{ &said, undo = Undo::own, dir = "", path = folder, token = "" }
+        let warned = not try fill_checkout{ &proc, &fs, &said, dir = folder }
+        if not options.submodules { return Cloned::done{ warned = warned } }
         let mut words = make_text{ heap = said.heap }
         defer list::free{ list = &words }
         _ = try add_text{ text = &words, bytes = get_message{ said } }
@@ -85,75 +85,8 @@ namespace git {
             return error
         }
         if not (updated is done or updated is up_to_date) { return Cloned::done{ warned = true } }
-        if code != 0 { try say{ &said, words = list::items{ list = words } } }
-        return Cloned::done{ warned = code != 0 }
-    }
-
-    // Whether `folder` is a repository that has got as far as its HEAD's files. git removes what it
-    // made of one that hasn't.
-    fn is_cloned { mut proc: Proc, mut fs: Fs, said: Said, folder: []u8 } -> !bool {
-        let mut link = make_text{ heap = said.heap }
-        defer list::free{ list = &link }
-        if try read_git_link{ &fs, dir = folder, into = &link } == null { return false }
-        return try ask_commit{ &proc, &fs, said, dir = folder, name = "HEAD" } != null
-    }
-
-    // Makes `folder` and those on the way to it: false if there is something in it, or it is no
-    // folder.
-    fn make_folders { mut fs: Fs, folder: []u8, mut made: Made } -> !bool {
-        for i in 1..folder.len + 1 {
-            if i < folder.len and folder[i] != '/' and folder[i] != '\\' { continue }
-            let own = folder[..i]
-            // A drive (`C:`), a share's parts, or two separators together.
-            if own[i - 1] == ':' or own[i - 1] == '/' or own[i - 1] == '\\' { continue }
-            fs::make_dir{ &fs, path = own } iferr err{ error } {
-                if i < folder.len {
-                    if error is fs::exists or fs::get_kind{ &fs, path = own } is ok { continue }
-                    return error
-                }
-                if not (error is fs::exists) { return error }
-                let entries = fs::list_entries{ &fs, heap = made.text.heap, realloc = heap::alloc, path = own } iferr err{ error } {
-                    if error is fs::not_directory { return false }
-                    return error
-                }
-                let empty = entries.len == 0
-                fs::free_entries{ heap = made.text.heap, realloc = heap::alloc, entries }
-                return empty
-            }
-            try list::push{ list = &made.folders, item = try add_text{ text = &made.text, bytes = own } }
-        }
-        return true
-    }
-
-    // Undoes what a clone made: what is in `folder`, which was empty, and then the folders that are
-    // its own and empty now.
-    fn clear_made { mut fs: Fs, heap: *mut heap::Heap, made: Made, folder: []u8 } -> bool {
-        if made.filled { empty_folder{ &fs, heap, folder } iferr { return false } }
-        for i in 0..made.folders.len {
-            let span = list::items{ list = made.folders }[made.folders.len - 1 - i]
-            fs::remove_dir{ &fs, path = view{ text = made.text, span } } iferr { return false }
-        }
-        return true
-    }
-
-    fn empty_folder { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> ! {
-        let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder }
-        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
-        for e in entries {
-            let mut path = make_text{ heap }
-            defer list::free{ list = &path }
-            try join_path{ dir = folder, path = e.name, into = &path }
-            let own = list::items{ list = path }
-            match e.kind {
-                directory => {
-                    let mut left = make_text{ heap }
-                    defer list::free{ list = &left }
-                    _ = try delete_tree{ &fs, heap, dir = own, &left }
-                }
-                link => { try delete_link{ &fs, path = own } }
-                else => { try fs::remove{ &fs, path = own } }
-            }
-        }
+        if warned { try say{ &said, words = list::items{ list = words } } }
+        return Cloned::done{ warned = warned }
     }
 
     // Makes a repository in the folder `path`, in full, which is made if it isn't there; files in it
@@ -163,33 +96,51 @@ namespace git {
         try check_full_path{ path }
         if branch.len > 0 { try check_branch_name{ name = branch } }
         let folder = trim_separators{ path }
-        forget_undos{ &said }
-        try note_folders{ &fs, &said, folder }
+        begin_notes{ &said }
         let result = init_in{ &proc, &fs, &said, folder, branch }
         if result is ok{ value } {
-            forget_undos{ &said }
-            return value
+            if value {
+                fs::remove_dir{ &fs, path = view{ text = said.undos.text, span = list::items{ list = said.undos.all }[said.undos.all.len - 1].path } } iferr {}
+                forget_undos{ &said }
+                return true
+            }
         }
         undo_noted{ &proc, &fs, &said } iferr {}
         return try result
     }
 
+    // The repository is made whole in a folder of its own inside `folder`, and then moved to its place at
+    // one stroke, which fails if there is one: so none of another's is ever touched.
     fn init_in { mut proc: Proc, mut fs: Fs, mut said: Said, folder: []u8, branch: []u8 } -> !bool {
-        let mut made = Made{ text = make_text{ heap = said.heap }, folders = list::new(Span){ realloc = heap::alloc, heap = said.heap }, filled = false }
-        defer {
-            list::free{ list = &made.text }
-            list::free{ list = &made.folders }
-        }
-        _ = try make_folders{ &fs, folder, &made }
-        if try has_note{ &fs, heap = said.heap, git_dir = folder, name = ".git" } { return false }
-        let mut own = make_text{ heap = said.heap }
-        defer list::free{ list = &own }
-        try join_path{ dir = folder, path = ".git", into = &own }
-        try note_undo{ &said, undo = Undo::folder{ stays = false }, dir = "", path = list::items{ list = own } }
+        let heap = said.heap
+        try make_own_folders{ &fs, &said, folder }
+        if try has_note{ &fs, heap, git_dir = folder, name = ".git" } { return false }
+        let mut token = make_text{ heap }
+        defer list::free{ list = &token }
+        try make_token{ &proc, &fs, said, into = &token }
+        let mut name = make_text{ heap }
+        defer list::free{ list = &name }
+        try push_fmt{ into = &name, text = @fmt(".{}", list::items{ list = token }) }
+        let mut place = make_text{ heap }
+        defer list::free{ list = &place }
+        try join_path{ dir = folder, path = list::items{ list = name }, into = &place }
+        let own = list::items{ list = place }
+        try fs::make_dir{ &fs, path = own }
+        try note_undo{ &said, undo = Undo::own, dir = "", path = own, token = "" }
         if branch.len > 0 {
-            try act_well{ &proc, &fs, &said, dir = folder, doing = "make the repository", call = Call{ args = ["init", "--quiet", "--initial-branch", branch], .. } }
+            try act_well{ &proc, &fs, &said, dir = own, doing = "make the repository", call = Call{ args = ["init", "--quiet", "--initial-branch", branch], .. } }
         } else {
-            try act_well{ &proc, &fs, &said, dir = folder, doing = "make the repository", call = Call{ args = ["init", "--quiet"], .. } }
+            try act_well{ &proc, &fs, &said, dir = own, doing = "make the repository", call = Call{ args = ["init", "--quiet"], .. } }
+        }
+        let mut from = make_text{ heap }
+        defer list::free{ list = &from }
+        try join_path{ dir = own, path = ".git", into = &from }
+        let mut to = make_text{ heap }
+        defer list::free{ list = &to }
+        try join_path{ dir = folder, path = ".git", into = &to }
+        put_in_place{ &proc, &fs, said, from = list::items{ list = from }, to = list::items{ list = to } } iferr err{ error } {
+            if error is in_place { return false }
+            return error
         }
         return true
     }

@@ -1,11 +1,31 @@
 // What is left to do after an action, or a read, that didn't get to its end.
 //
-//   settle        undoes what a stopped action had half made (a worktree, its branch, a submodule's
-//                 folder, a file in the temporary folder), and puts changes that git had put aside
-//                 and not brought back in the list of stashes
-//   note_undo     an action notes what it is about to make; forget_undos once that is to stay;
-//                 undo_noted when it has failed
-//   rescue_aside  the last of these alone, for whoever reads the operation in progress
+//   settle        undoes what an action that failed or was stopped had half made, deletes the files a
+//                 stopped call left in the temporary folder, and puts changes that git had put aside
+//                 for it, and not brought back, in the list of stashes
+//   note_undo     an action notes what it has made; forget_undos once that is to stay; undo_noted when
+//                 it has failed
+//   make_token, make_own_folders   making things so that they are known again as this call's
+//   rescue_aside  the changes put aside, for whoever reads the operation in progress; keep_aside, once
+//                 the user says that nothing is at work there
+//
+// Another program, or another call here, may make the same thing at the same moment: that it wasn't
+// there before doesn't make it ours. So nothing goes but what proves to be this call's own:
+//
+//   a folder made     its make_dir succeeded, which it does for one alone; it goes only if it is empty
+//   a folder of ours  its name has the call's token; or it was given its place at one stroke, by a
+//                     rename that fails where anything is
+//   a worktree        git's note of it is locked with the token as the reason; its folder goes while it
+//                     points to that note and no other note claims it
+//   a branch          our own `git branch` made it, which fails for one that is there; it goes while it
+//                     is at the commit it was made on, and nowhere checked out
+//   a submodule       our own git said that it had begun to clone it, after it had found nothing there;
+//                     it goes while the index hasn't got it
+//   changes aside     they were put aside while our own action ran, or are the ones it had found
+//   a file cleared    one that made room for a stash comes back from the index, where nothing is now
+//   temporary files   their making succeeded, for one call alone, and they are gone by nobody else
+//
+// What doesn't prove to be ours stays, and Said.left_over names it.
 //
 // A task asked to stop can touch no file and wait for no program, so settle does all this on a
 // thread of its own then, and waits for it.
@@ -13,17 +33,23 @@
 use std::{Fs, Proc, Threads, fs, heap, list, proc, task, thread}
 
 namespace git {
-    // What to do away with, at a path or by a name.
+    // What to do away with, each as said above. Its path, its name, the repository's folder `dir` and
+    // the call's token are beside it (Noted).
     //
-    //   folder     a folder with all in it; `stays`: what is in it alone, as it was there and empty
-    //   empty      a folder, if there is nothing in it
-    //   worktree   the worktree at the path, of the repository `dir`
-    //   branch     the branch of that name, of the repository `dir`, while it is still `at` the commit
-    //              it was made on
-    //   entry      the path's entry in the index of the repository `dir`
-    union Undo { folder{ stays: bool }, empty, worktree, branch{ at: Oid }, entry }
+    //   made         the folder at the path
+    //   own          the folder at the path, with all in it
+    //   worktree     the worktree at the path, of `dir`
+    //   branch       the branch of that name, of `dir`. Not `sure`: git was ended before it said
+    //                whether it had made it
+    //   module       the submodule of that path, of `dir`
+    //   emptied      the folder at the path was there, with nothing in it, and has made room
+    //   merge        a merge or a rebase that was ended: the changes put aside for it, in `dir`. `stash`:
+    //                the ones there were before it ran, null for none, which are its own if it `went_on`
+    //                with an operation, and another's else
+    //   cleared      the file at the path, of `dir`, was deleted, and the index has it as it was
+    union Undo { made, own, worktree, branch{ at: Oid, sure: bool }, module, emptied, merge{ stash: ?Oid, went_on: bool }, cleared }
 
-    struct Noted { undo: Undo, dir: Span, path: Span }
+    struct Noted { undo: Undo, dir: Span, path: Span, token: Span }
 
     struct Undos { text: Text, all: list::List(Noted, heap::Heap) }
 
@@ -36,11 +62,19 @@ namespace git {
         list::free{ list = &undos.all }
     }
 
-    // Notes that `path` is about to be made.
-    fn note_undo { mut said: Said, undo: Undo, dir: []u8, path: []u8 } -> ! {
+    // An action begins: nothing is noted of it, nor said of the one before.
+    fn begin_notes { mut said: Said } {
+        forget_undos{ &said }
+        list::clear{ list = &said.left_over }
+        said.aside = null
+    }
+
+    fn note_undo { mut said: Said, undo: Undo, dir: []u8, path: []u8, token: []u8 } -> ! {
+        try list::reserve{ list = &said.undos.all, extra = 1 }
         let own_dir = try add_text{ text = &said.undos.text, bytes = dir }
         let own = try add_text{ text = &said.undos.text, bytes = path }
-        try list::push{ list = &said.undos.all, item = Noted{ undo, dir = own_dir, path = own } }
+        let own_token = try add_text{ text = &said.undos.text, bytes = token }
+        try list::push{ list = &said.undos.all, item = Noted{ undo, dir = own_dir, path = own, token = own_token } }
     }
 
     // What was made is to stay.
@@ -48,6 +82,93 @@ namespace git {
         list::clear{ list = &said.undos.text }
         list::clear{ list = &said.undos.all }
     }
+
+    // ---- making what is known again
+
+    // A word that no other call has, now or before, into `into` (emptied first): which process one of
+    // its gits was, and when that began.
+    fn make_token { mut proc: Proc, mut fs: Fs, said: Said, mut into: Text } -> ! {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        let mut child = try launch{ &proc, &fs, said = &aside, dir = ".", call = Call{ args = ["version"], .. }, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore }
+        let marked = proc::mark_group{ &proc, child }
+        _ = proc::wait{ &proc, &child } iferr err{ error } {
+            proc::kill{ &proc, child } iferr {}
+            proc::release{ &proc, &child }
+            return error
+        }
+        let mark = try marked
+        list::clear{ list = &into }
+        try push_fmt{ &into, text = @fmt("zultree3-{:x}-{:x}", mark.group, mark.started) }
+    }
+
+    // Makes `folder` and those on the way to it, and notes those that weren't there.
+    fn make_own_folders { mut fs: Fs, mut said: Said, folder: []u8 } -> ! {
+        for i in 1..folder.len + 1 {
+            if i < folder.len and folder[i] != '/' and folder[i] != '\\' { continue }
+            let own = folder[..i]
+            // A drive (`C:`), a share's parts, or two separators together.
+            if own[i - 1] == ':' or own[i - 1] == '/' or own[i - 1] == '\\' { continue }
+            fs::make_dir{ &fs, path = own } iferr err{ error } {
+                if error is fs::exists or fs::get_kind{ &fs, path = own } is ok { continue }
+                return error
+            }
+            try note_undo{ &said, undo = Undo::made, dir = "", path = own, token = "" }
+        }
+    }
+
+    // Something is where what was made is to go.
+    error in_place
+
+    // Makes ready to make `folder` beside its place: the folders on the way, and into `beside` the path of one
+    // with a name of its own, by `token`, that goes there once it is whole. False if there is something in
+    // `folder`, or it is no folder.
+    fn prepare_beside { mut fs: Fs, mut said: Said, folder: []u8, token: []u8, mut beside: Text } -> !bool {
+        let mut slash = folder.len
+        while slash > 0 and folder[slash - 1] != '/' and folder[slash - 1] != '\\' { slash = slash - 1 }
+        if slash > 1 { try make_own_folders{ &fs, &said, folder = trim_separators{ path = folder[..slash] } } }
+        if try look_at{ &fs, path = folder } != null {
+            if not try is_empty{ &fs, heap = said.heap, folder } { return false }
+            try note_undo{ &said, undo = Undo::emptied, dir = "", path = folder, token = "" }
+        }
+        list::clear{ list = &beside }
+        try push_fmt{ into = &beside, text = @fmt("{}.{}", folder, token) }
+        return true
+    }
+
+    // How often a new folder is moved to its place, where something (a virus scanner) has a file in it.
+    const MOVE_TRIES: usize = 100
+
+    // Puts the folder `from` in its place `to` at one stroke; in_place if there is something by now. A folder
+    // that was there, empty, when prepare_beside looked makes room, if it is empty still.
+    fn put_in_place { mut proc: Proc, mut fs: Fs, said: Said, from: []u8, to: []u8 } -> ! {
+        for one in list::items{ list = said.undos.all } { if one.undo is emptied and view{ text = said.undos.text, span = one.path } == to { fs::remove_dir{ &fs, path = to } iferr {} } }
+        let mut token = make_text{ heap = said.heap }
+        defer list::free{ list = &token }
+        for i in 0..MOVE_TRIES {
+            if fs::rename{ &fs, from, to } is err{ error } {
+                if try look_at{ &fs, path = to } != null { return in_place }
+                if i + 1 == MOVE_TRIES or not (error is fs::permission_denied | fs::other) { return error }
+                // A git's start is a wait too.
+                try make_token{ &proc, &fs, said, into = &token }
+                continue
+            }
+            return
+        }
+    }
+
+    // Whether `folder` is a folder with nothing in it.
+    fn is_empty { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> !bool {
+        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder } iferr err{ error } {
+            if error is fs::not_directory { return false }
+            return error
+        }
+        let count = entries.len
+        fs::free_entries{ heap, realloc = heap::alloc, entries }
+        return count == 0
+    }
+
+    // ---- undoing
 
     // Undoes what is noted, the last first. A task asked to stop leaves it to settle. The Said's words
     // stay.
@@ -57,12 +178,135 @@ namespace git {
         while said.undos.all.len > 0 {
             try task::check{ cancel = &fs }
             let one = list::items{ list = said.undos.all }[said.undos.all.len - 1]
-            undo_one{ &proc, &fs, said = &aside, undo = one.undo, dir = view{ text = said.undos.text, span = one.dir }, path = view{ text = said.undos.text, span = one.path } } iferr err{ error } {
+            undo_one{ &proc, &fs, said = &aside, undo = one.undo, dir = view{ text = said.undos.text, span = one.dir }, path = view{ text = said.undos.text, span = one.path }, token = view{ text = said.undos.text, span = one.token } } iferr err{ error } {
                 if error is task::cancelled | task::deadline_passed { return error }
             }
+            if aside.aside != null { said.aside = aside.aside }
             said.undos.all.len = said.undos.all.len - 1
         }
+        _ = try add_text{ text = &said.left_over, bytes = list::items{ list = aside.left_over } }
         forget_undos{ &said }
+    }
+
+    // Says that `name` stays.
+    fn leave { mut said: Said, name: []u8 } -> ! { try push_fmt{ into = &said.left_over, text = @fmt("{}\n", name) } }
+
+    fn undo_one { mut proc: Proc, mut fs: Fs, mut said: Said, undo: Undo, dir: []u8, path: []u8, token: []u8 } -> ! {
+        let heap = said.heap
+        match undo {
+            // Gone already, or with something in it that has come since.
+            made => { fs::remove_dir{ &fs, path } iferr {} }
+            own => {
+                let mut left = make_text{ heap }
+                defer list::free{ list = &left }
+                if not try delete_tree{ &fs, heap, dir = path, &left } { try leave{ &said, name = path } }
+            }
+            worktree => { try undo_worktree{ &proc, &fs, &said, dir, folder = path, token } }
+            branch{ at, sure } => { try undo_branch{ &proc, &fs, &said, dir, name = path, at, sure } }
+            module => { try undo_module{ &proc, &fs, &said, dir, name = path } }
+            emptied => { fs::make_dir{ &fs, path } iferr {} }
+            cleared => {
+                let mut full = make_text{ heap }
+                defer list::free{ list = &full }
+                try join_path{ dir, path, into = &full }
+                if try look_at{ &fs, path = list::items{ list = full } } == null { try write_files{ &proc, &fs, &said, dir, paths = [path], stage = "--index" } }
+            }
+            merge{ stash, went_on } => {
+                let mut link = make_text{ heap }
+                defer list::free{ list = &link }
+                let own = try read_git_link{ &fs, dir, into = &link } ifnull { return }
+                let git_dir = view{ text = link, span = own }
+                try mend_messages{ &proc, &fs, said, dir, git_dir }
+                let aside = try rescue_aside{ &proc, &fs, said, dir, git_dir, trust = Trust::ours{ stash, went_on } }
+                if aside is kept{ stash = found } { said.aside = found }
+            }
+        }
+    }
+
+    fn undo_worktree { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, folder: []u8, token: []u8 } -> ! {
+        let heap = said.heap
+        let mut repo = try find_repo{ &proc, &fs, &said, dir } ifnull { return }
+        defer free_repo{ &repo }
+        let mut notes = make_text{ heap }
+        defer list::free{ list = &notes }
+        try make_note_path{ git_dir = view{ text = repo.text, span = repo.common_dir }, name = "worktrees", into = &notes }
+        let mut ours = make_text{ heap }
+        defer list::free{ list = &ours }
+        let mut claimed = false
+        let entries: []mut fs::Entry = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = list::items{ list = notes } } iferr err{ error } {
+            _ = try forgive_missing{ error }
+            return
+        }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            let mut own = make_text{ heap }
+            defer list::free{ list = &own }
+            try push_fmt{ into = &own, text = @fmt("{}/{}", list::items{ list = notes }, e.name) }
+            let at = list::items{ list = own }
+            let mut note = make_text{ heap }
+            defer list::free{ list = &note }
+            if try read_note{ &fs, git_dir = at, name = "locked", into = &note } and get_first_line{ text = list::items{ list = note } } == token {
+                _ = try add_text{ text = &ours, bytes = at }
+                continue
+            }
+            // `FOLDER/.git`
+            if not try read_note{ &fs, git_dir = at, name = "gitdir", into = &note } { continue }
+            let file = get_first_line{ text = list::items{ list = note } }
+            if file.len > 5 and try is_same_folder{ &proc, &fs, heap, a = file[..file.len - 5], b = folder } { claimed = true }
+        }
+        // Ended before git had noted it: then it isn't in its place either.
+        if ours.len == 0 { return }
+        let note = list::items{ list = ours }
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        let mut left = make_text{ heap }
+        defer list::free{ list = &left }
+        if let span = try read_git_link{ &fs, dir = folder, into = &link } {
+            if not claimed and try is_same_folder{ &proc, &fs, heap, a = view{ text = link, span }, b = note } { if not try delete_tree{ &fs, heap, dir = folder, &left } { try leave{ &said, name = folder } } }
+        }
+        if not try delete_tree{ &fs, heap, dir = note, &left } { try leave{ &said, name = note } }
+        fs::remove_dir{ &fs, path = list::items{ list = notes } } iferr {}
+    }
+
+    fn undo_branch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, at: Oid, sure: bool } -> ! {
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        let ref = try write_ref{ prefix = "refs/heads/", name, into = &full }
+        // Gone, or moved by another since.
+        let tip = try ask_commit{ &proc, &fs, said, dir, name = ref } ifnull { return }
+        let mut used = tip != at or not sure
+        let mut trees = make_worktrees{ heap = said.heap }
+        defer free_worktrees{ worktrees = &trees }
+        try read_worktrees{ &proc, &fs, &said, dir, worktrees = &trees }
+        for tree in list::items{ list = trees.all } { if tree.checkout is branch{ name = on } { if view{ text = trees.text, span = on } == name { used = true } } }
+        if used { return try leave{ &said, name = ref } }
+        let mut hex: [HEX_MOST]u8
+        // Only while it is still there.
+        try act_well{ &proc, &fs, &said, dir, doing = "take the branch back", call = Call{ args = ["update-ref", "-d", ref, format_oid{ oid = at, into = hex[..] }], .. } }
+    }
+
+    fn undo_module { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8 } -> ! {
+        let heap = said.heap
+        let mut full = make_text{ heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path = name, into = &full }
+        let folder = list::items{ list = full }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        try list_files{ &proc, &fs, said, dir, args = ["ls-files", "-z"], paths = [name], into = &out }
+        let mut place = make_text{ heap }
+        defer list::free{ list = &place }
+        try find_module_dir{ &proc, &fs, said, dir, name, into = &place }
+        let own = list::items{ list = place }
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        let to = try read_git_link{ &fs, dir = folder, into = &link }
+        let elsewhere = if let span = to { not try is_same_folder{ &proc, &fs, heap, a = view{ text = link, span }, b = own } } else { false }
+        if out.len > 0 or elsewhere { return try leave{ &said, name = folder } }
+        let mut left = make_text{ heap }
+        defer list::free{ list = &left }
+        if not try delete_tree{ &fs, heap, dir = folder, &left } { try leave{ &said, name = folder } }
+        if not try delete_tree{ &fs, heap, dir = own, &left } { try leave{ &said, name = own } }
     }
 
     // How long a git that is being ended has, before it is ended without what it started.
@@ -80,7 +324,8 @@ namespace git {
         strays.child = null
     }
 
-    // Deletes the files in the temporary folder that a stopped call left.
+    // Deletes the files in the temporary folder that a stopped call left. Each is that call's still: no
+    // other can make one of its name while it is there, and none deletes one it hasn't made.
     fn delete_strays { mut proc: Proc, mut fs: Fs, said: Said } -> ! {
         let strays = said.strays ifnull { return }
         let mut path = make_text{ heap = said.heap }
@@ -93,82 +338,60 @@ namespace git {
         }
     }
 
-    fn undo_one { mut proc: Proc, mut fs: Fs, mut said: Said, undo: Undo, dir: []u8, path: []u8 } -> ! {
-        let heap = said.heap
-        let mut out = make_text{ heap }
-        defer list::free{ list = &out }
-        let mut left = make_text{ heap }
-        defer list::free{ list = &left }
-        match undo {
-            folder{ stays } => { if stays { try empty_folder{ &fs, heap, folder = path } } else { _ = try delete_tree{ &fs, heap, dir = path, &left } } }
-            empty => { try fs::remove_dir{ &fs, path } }
-            worktree => {
-                if try find_registered{ &proc, &fs, said, dir, path } == null { return }
-                _ = try delete_tree{ &fs, heap, dir = path, &left }
-                // Twice: git has one that it is still making locked.
-                _ = try act{ &proc, &fs, &said, dir, call = Call{ args = ["worktree", "remove", "--force", "--force", "--", path], .. }, &out }
-            }
-            branch{ at = commit } => {
-                let mut hex: [HEX_MOST]u8
-                let mut ref = make_text{ heap }
-                defer list::free{ list = &ref }
-                _ = try act{ &proc, &fs, &said, dir, call = Call{ args = ["update-ref", "-d", try write_ref{ prefix = "refs/heads/", name = path, into = &ref }, format_oid{ oid = commit, into = hex[..] }], .. }, &out }
-            }
-            entry => { _ = try act{ &proc, &fs, &said, dir, call = Call{ args = ["update-index", "--force-remove", "--", path], .. }, &out } }
-        }
-    }
-
     // What an action, or a read, that failed or was stopped has left to do, whatever its task has been
-    // asked. `dir` is the repository's folder, after an action that failed or was stopped: then
-    // changes that git had put aside for it, and didn't bring back, go in the list of stashes, and
-    // Said.aside is that stash. Empty for any other call. The Said's words stay.
-    fn settle { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: Said, dir: []u8 } {
-        said.aside = null
+    // asked. Said.aside is then the stash that has the changes git had put aside for it, and
+    // Said.left_over what stays though it was to go, a name a line. The Said's words stay.
+    fn settle { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: Said } {
         let nothing = if let some = said.strays { some.count == 0 and some.child == null } else { true }
-        if said.undos.all.len == 0 and nothing and dir.len == 0 { return }
+        if said.undos.all.len == 0 and nothing { return }
         let mut other = make_aside{ said }
         other.undos = said.undos
         said.undos = make_undos{ heap = said.heap }
+        let mut left_over = make_text{ heap = said.heap }
+        defer list::free{ list = &left_over }
+        let mut aside: ?Oid = null
         if task::check{ cancel = &fs } is ok {
-            said.aside = tidy{ &proc, &fs, given = other, dir }
-            return
+            aside = tidy{ &proc, &fs, given = other, left_over = &left_over }
+        } else {
+            // A thread is no part of the task.
+            let mut tidying: thread::Handle(?Oid)
+            thread::spawn{ &threads, handle = &tidying, run = tidy{ &proc, &fs, given = other, left_over = &left_over, _ } } iferr {
+                free_said{ said = &other }
+                return
+            }
+            aside = thread::join{ &threads, handle = &tidying }
         }
-        // A thread is no part of the task.
-        let mut tidying: thread::Handle(?Oid)
-        thread::spawn{ &threads, handle = &tidying, run = tidy{ &proc, &fs, given = other, dir, _ } } iferr {
-            free_said{ said = &other }
-            return
-        }
-        said.aside = thread::join{ &threads, handle = &tidying }
+        if aside != null { said.aside = aside }
+        _ = add_text{ text = &said.left_over, bytes = list::items{ list = left_over } } iferr {}
     }
 
     // settle's work, with a Said of its own, which it frees.
-    fn tidy { mut proc: Proc, mut fs: Fs, given: Said, dir: []u8 } -> ?Oid {
+    fn tidy { mut proc: Proc, mut fs: Fs, given: Said, left_over: *mut Text } -> ?Oid {
         let mut said = given
         defer free_said{ &said }
         wait_for_end{ &proc, said }
         undo_noted{ &proc, &fs, &said } iferr {}
-        let aside = rescue_in{ &proc, &fs, said, dir } iferr { Aside::none }
         delete_strays{ &proc, &fs, said } iferr {}
-        return if aside is kept{ stash } { stash } else { null }
+        _ = add_text{ text = left_over, bytes = list::items{ list = said.left_over } } iferr {}
+        return said.aside
     }
 
-    fn rescue_in { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8 } -> !Aside {
-        if dir.len == 0 { return Aside::none }
-        let mut link = make_text{ heap = said.heap }
-        defer list::free{ list = &link }
-        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return Aside::none }
-        return try rescue_aside{ &proc, &fs, said, dir, git_dir = view{ text = link, span = own }, sure = true }
-    }
+    // ---- changes put aside
 
     // Changes that git had put aside for a merge or a rebase (autostash) which has ended without
-    // bringing them back. `left`: they are only in a file of git's, as the merge may still be going on.
-    // `kept`: they are in the list of stashes now.
+    // bringing them back. `left`: they are only in a file of git's, as the merge may still be going on:
+    // keep_aside puts them in the list of stashes, once the user says that none is. `kept`: they are in
+    // the list of stashes now.
     union Aside { none, left{ stash: Oid }, kept{ stash: Oid } }
 
+    // Who says that no git will bring them back. `nobody`: they are taken only if they are a while old,
+    // and no git runs on this machine. `ours`: our own git has ended: those it went on with, or has put
+    // aside itself (Undo::merge). `user`: the user.
+    union Trust { nobody, ours{ stash: ?Oid, went_on: bool }, user }
+
     // Puts changes that were put aside, and that nothing in progress will bring back, in the list of
-    // stashes. Unless `sure` that no git is at it still, only once they are a while old.
-    fn rescue_aside { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, git_dir: []u8, sure: bool } -> !Aside {
+    // stashes.
+    fn rescue_aside { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, git_dir: []u8, trust: Trust } -> !Aside {
         let heap = said.heap
         let mut note = make_text{ heap }
         defer list::free{ list = &note }
@@ -179,17 +402,57 @@ namespace git {
             if not try read_note{ &fs, git_dir, name, into = &note } { continue }
             if try has_note{ &fs, heap, git_dir, name = unless[i] } { continue }
             let stash = read_oid{ text = get_first_line{ text = list::items{ list = note } } } ifnull { continue }
-            if not sure and not try is_old{ &proc, &fs, said, dir, oid = stash } { return Aside::left{ stash } }
+            let sure = match trust {
+                nobody => try is_old{ &proc, &fs, said, dir, oid = stash } and try count_gits{ &proc, heap } == 0
+                ours{ stash = before, went_on } => (before == stash) == went_on
+                user => true
+            }
+            if not sure { return Aside::left{ stash } }
             let mut aside = make_aside{ said }
             defer free_said{ said = &aside }
             let mut text = make_text{ heap }
             defer list::free{ list = &text }
             if try find_stash{ &proc, &fs, said, dir, oid = stash, &text } == null { try store_stash{ &proc, &fs, said = &aside, dir, oid = stash, message = "autostash" } }
-            let folder = find_byte{ text = name, byte = '/' } ifnull name.len
-            try drop_notes{ &proc, &fs, heap, git_dir, names = [name[..folder]] }
+            // The note goes only while it still names those: and of a rebase's folder nothing else does.
+            if not try read_note{ &fs, git_dir, name, into = &note } or read_oid{ text = get_first_line{ text = list::items{ list = note } } } != stash { return Aside::kept{ stash } }
+            let mut path = make_text{ heap }
+            defer list::free{ list = &path }
+            try make_note_path{ git_dir, name, into = &path }
+            fs::remove{ &fs, path = list::items{ list = path } } iferr err{ error } { _ = try forgive_missing{ error } }
+            if let slash = find_byte{ text = name, byte = '/' } {
+                try make_note_path{ git_dir, name = name[..slash], into = &path }
+                fs::remove_dir{ &fs, path = list::items{ list = path } } iferr {}
+            }
             return Aside::kept{ stash }
         }
         return Aside::none
+    }
+
+    // Puts changes that `Operation.aside` says are `left` in the list of stashes, whatever runs. False
+    // when there are none.
+    fn keep_aside { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8 } -> !bool {
+        begin_notes{ &said }
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return false }
+        let aside = try rescue_aside{ &proc, &fs, said, dir, git_dir = view{ text = link, span = own }, trust = Trust::user }
+        let kept{ stash } = aside else { return false }
+        said.aside = stash
+        return true
+    }
+
+    // Notes that a git is to run that may put the user's changes aside in `dir`, or bring back the ones
+    // that are aside.
+    fn note_merge { mut fs: Fs, mut said: Said, dir: []u8 } -> ! {
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return }
+        let mut note = make_text{ heap = said.heap }
+        defer list::free{ list = &note }
+        let git_dir = view{ text = link, span = own }
+        let there = try read_note{ &fs, git_dir, name = "MERGE_AUTOSTASH", into = &note }
+        let went_on = there and try has_note{ &fs, heap = said.heap, git_dir, name = "MERGE_HEAD" }
+        try note_undo{ &said, undo = Undo::merge{ stash = if there { read_oid{ text = get_first_line{ text = list::items{ list = note } } } } else { null }, went_on }, dir, path = "", token = "" }
     }
 
     // Whether the commit `oid` was made more than two minutes ago: longer than git leaves changes

@@ -35,7 +35,7 @@ namespace git {
             let mut reach = make_reach{ heap = said.heap }
             defer free_reach{ &reach }
             try reach_tree{ &proc, &fs, said, dir, target, &reach }
-            if not try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix = "" } { return Switched::would_overwrite }
+            if not try guard_files{ &proc, &fs, &said, dir, reach, keeper = Keeper::git, prefix = "", index = null } { return Switched::would_overwrite }
             // The user's git may be set to check the submodules out with it.
             let mut modules = false
             for r in list::items{ list = reach.all } { if r.module { modules = true } }

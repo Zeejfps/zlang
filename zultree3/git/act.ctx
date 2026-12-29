@@ -100,6 +100,8 @@ namespace git {
         let mut child = try launch{ &proc, &fs, &said, dir, call = own, stdout = proc::Stdio::file{ file = output }, stderr = proc::Stdio::file{ file = err } }
         let code = follow{ &proc, &fs, &child, words, &raw, every, tell } iferr err{ error } {
             stop_action{ &proc, said, child }
+            // What it has said so far tells how far it got.
+            clean_words{ raw = list::items{ list = raw }, into = &said.err } iferr {}
             return error
         }
         try fs::seek{ &fs, file = output, offset = 0 }
@@ -187,6 +189,13 @@ namespace git {
         defer free_said{ said = &aside }
         let end = try run_git{ &proc, &fs, said = &aside, dir, call, &out, most = NO_MOST }
         return end.code
+    }
+
+    // run_together, for reads an action makes on the way.
+    fn ask_together { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, calls: []Call, ends: []mut RunEnd, mut out: Text } -> ! {
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        try run_together{ &proc, &fs, said = &aside, dir, calls, ends, &out }
     }
 
     // ask, for an answer of one line, added to `into`: empty where git failed.

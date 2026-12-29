@@ -140,7 +140,8 @@ namespace git {
     // each step whether it was done.
     fn pull { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, strategy: Strategy, autostash: bool, tell: &fn{ progress: Progress } } -> !Pulled {
         let heap = said.heap
-        if try is_busy{ &proc, &fs, said, dir } { return Pulled::merged{ how = Merged::busy } }
+        let mut start = try ask_start{ &proc, &fs, said, dir, name = "" }
+        if start.conflicts or start.under_way { return Pulled::merged{ how = Merged::busy } }
         let mut text = make_text{ heap }
         defer list::free{ list = &text }
         let mut aside = make_aside{ said }
@@ -192,6 +193,11 @@ namespace git {
         defer list::free{ list = &args }
         try add_settings{ &args, settings = pruning }
         try add_args{ &args, more = ["fetch", "--progress", if modules { "--recurse-submodules" } else { "--no-recurse-submodules" }] }
+        // A remote set to be fetched right into this repository's branches would move the one that is
+        // checked out under its files, or by force away from its own commits: only what is to be brought
+        // in is fetched then, and no branch is written.
+        let into_heads = try fetches_into_heads{ &proc, &fs, said, dir, remote = get_setting{ setting = remote } }
+        if into_heads { try add_args{ &args, more = ["--refmap=", "--no-prune", "--", get_setting{ setting = remote }, get_setting{ setting = merges }] } }
         let mut out = make_text{ heap }
         defer list::free{ list = &out }
         if try act_online{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell } != 0 { return git_failed{ step = "fetch" } }
@@ -200,18 +206,22 @@ namespace git {
         defer list::free{ list = &fetched }
         let count = try read_fetched{ &fs, heap, dir, into = &fetched }
         if count == 0 { return Pulled::gone }
-        let theirs: []u8 = get_first_line{ text = list::items{ list = fetched } }
-        let born = try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } != null
+        // Read here, once: another fetch may write git's file again at any time.
+        let text_of: []u8 = list::items{ list = fetched }
+        let theirs = text_of[..find_byte{ text = text_of, byte = '\t' } ifnull 0]
+        let their_oid = read_oid{ text = theirs } ifnull { return bad_output{ step = "read what was fetched" } }
+        start.named = their_oid
+        let base = if let head = start.head { try ask_base{ &proc, &fs, said, dir, a = head, b = their_oid } } else { null }
         // Several at once are an octopus, which only a merge does.
-        if count == 1 and born {
-            if try ask_ancestor{ &proc, &fs, said, dir, old = theirs, new = "HEAD" } { return Pulled::merged{ how = Merged::up_to_date } }
-            let ahead = not try ask_ancestor{ &proc, &fs, said, dir, old = "HEAD", new = theirs }
+        if count == 1 and start.head != null {
+            if base == their_oid { return Pulled::merged{ how = Merged::up_to_date } }
+            let ahead = base != start.head
             if ahead and (forward == "--ff-only" or not decided) { return Pulled::diverged }
             if rebases and not ahead {
                 rebases = false
                 forward = "--ff-only"
             }
-        } else if rebases and born {
+        } else if rebases and start.head != null {
             try say{ &said, words = "Cannot rebase onto multiple branches." }
             return git_failed{ step = "pull" }
         } else { rebases = false }
@@ -222,28 +232,31 @@ namespace git {
         let mut how = Merged::done
         if rebases {
             let mut after = theirs
-            if fork.len > 0 {
-                let mut base = make_text{ heap }
-                defer list::free{ list = &base }
-                let shared = try ask_line{ &proc, &fs, said, dir, args = ["merge-base", "HEAD", theirs], into = &base }
-                if view{ text = base, span = shared } != list::items{ list = fork } { after = list::items{ list = fork } }
-            }
-            how = try rebase_onto{ &proc, &fs, &said, dir, onto = theirs, after, autostash = stashes, kind, env = env[..] }
+            // The commit it had left its upstream at, unless that is the one they share.
+            if let left_at = read_oid{ text = list::items{ list = fork } } { if base != left_at { after = list::items{ list = fork } } }
+            how = try rebase_onto{ &proc, &fs, &said, dir, start, onto = theirs, after, autostash = stashes, kind, env = env[..] }
         } else {
-            if stashes and born { try guard_reset{ &proc, &fs, &said, dir, target = "HEAD", keeper = Keeper::nobody } }
-            let lines: []u8 = list::items{ list = fetched }
-            let mut at: usize = 0
-            while at < lines.len {
-                let one = trim_end{ text = cut{ text = lines, span = next_line{ text = lines, &at } } }
-                if one.len > 0 and not try guard_merge{ &proc, &fs, &said, dir, theirs = one } { return Pulled::merged{ how = Merged::would_overwrite } }
-            }
+            if start.aside { return Pulled::merged{ how = Merged::busy } }
+            if stashes and start.head != null { try guard_reset{ &proc, &fs, &said, dir, target = "HEAD", aside = true } }
             let mut own_args = make_args{ heap }
             defer list::free{ list = &own_args }
             try add_args{ args = &own_args, more = ["merge", if stashes { "--autostash" } else { "--no-autostash" }] }
             if forward.len > 0 { try list::push{ list = &own_args, item = forward } }
-            // git reads what was fetched, and whence, from its file, for the message too.
-            try list::push{ list = &own_args, item = "FETCH_HEAD" }
-            how = try act_merge{ &proc, &fs, &said, dir, doing = "pull", args = list::items{ list = own_args }, stdin = "", env = env[..], stays = false }
+            // The message as git would write it for these, which says whence they are.
+            let mut message = make_text{ heap }
+            defer list::free{ list = &message }
+            if try ask{ &proc, &fs, said, dir, call = Call{ args = ["fmt-merge-msg", "--no-log"], stdin = text_of, .. }, out = &message } != 0 { return git_failed{ step = "write the merge's message" } }
+            message.len = trim_end{ text = list::items{ list = message } }.len
+            try add_args{ args = &own_args, more = ["-m", list::items{ list = message }] }
+            let mut at: usize = 0
+            while at < text_of.len {
+                let line = cut{ text = text_of, span = next_line{ text = text_of, &at } }
+                let one = line[..find_byte{ text = line, byte = '\t' } ifnull 0]
+                let oid = read_oid{ text = one } ifnull { continue }
+                if not try guard_merge{ &proc, &fs, &said, dir, theirs = oid, moves_up = count == 1 and base == start.head } { return Pulled::merged{ how = Merged::would_overwrite } }
+                try list::push{ list = &own_args, item = one }
+            }
+            how = try act_merge{ &proc, &fs, &said, dir, doing = "pull", args = list::items{ list = own_args }, stdin = "", env = env[..], before = start.head, stays = false }
         }
         if how is not_fast_forward { return Pulled::diverged }
         if not modules or not (how is done or how is stash_conflicts) { return Pulled::merged{ how } }
@@ -299,7 +312,27 @@ namespace git {
         _ = try ask_line{ &proc, &fs, said, dir, args = ["merge-base", "--fork-point", view{ text = out, span = own }, "HEAD"], &into }
     }
 
-    // The commits that the last fetch brought for the branch, a hash on a line each, into `into`: how many.
+    // Whether `remote`'s fetch settings write this repository's own branches.
+    fn fetches_into_heads { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, remote: []u8 } -> !bool {
+        let mut key = make_text{ heap = said.heap }
+        defer list::free{ list = &key }
+        try push_fmt{ into = &key, text = @fmt("remote.{}.fetch", remote) }
+        let mut out = make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["config", "-z", "--get-all", list::items{ list = key }], .. }, &out } != 0 { return false }
+        let mut fields = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let spec = cut{ text = fields.text, span = next_field{ &fields } ifnull { return false } }
+            let colon = find_byte{ text = spec, byte = ':' } ifnull { continue }
+            // `refs/heads/...`, and `refs/*`.
+            let to = spec[colon + 1..]
+            if starts_with{ text = to, prefix = "refs/heads/" } or starts_with{ text = to, prefix = "refs/*" } { return true }
+        }
+        return false
+    }
+
+    // What the last fetch brought for the branch, into `into`, as git has it in its file, a line each,
+    // `HASH<TAB><TAB>WHENCE`: how many.
     fn read_fetched { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, mut into: Text } -> !usize {
         let mut link = make_text{ heap }
         defer list::free{ list = &link }
@@ -315,7 +348,7 @@ namespace git {
             let line = cut{ text, span = next_line{ text, &at } }
             let tab = find_byte{ text = line, byte = '\t' } ifnull { continue }
             if starts_with{ text = line[tab + 1..], prefix = "not-for-merge" } or read_oid{ text = line[..tab] } == null { continue }
-            _ = try add_text{ text = &into, bytes = line[..tab] }
+            _ = try add_text{ text = &into, bytes = line }
             _ = try add_text{ text = &into, bytes = "\n" }
             count = count + 1
         }

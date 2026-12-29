@@ -1,7 +1,7 @@
 // Actions that are stopped, or can't get to their end: what is left is undone, or named, and none of
 // the user's work is only where nothing shows it.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, task, test}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, proc, task, test}
 
 namespace git_half_tests {
     fn start { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
@@ -13,7 +13,7 @@ namespace git_half_tests {
 
     fn merge_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8 } -> ! {
         let r = git::merge{ &proc, &fs, said = said, dir, name = "other", options = git::MergeOptions{ autostash = true, .. } }
-        git::settle{ &proc, &fs, &threads, said = said, dir }
+        git::settle{ &proc, &fs, &threads, said = said }
         _ = try r
     }
 
@@ -48,8 +48,12 @@ namespace git_half_tests {
         try scene::git{ &proc, &fs, &t, &s, args = ["stash", "clear"] }
         try scene::write{ &fs, &s, path = ".git/MERGE_AUTOSTASH", bytes = hash }
         let git_dir = try scene::join{ heap = &h, a = s.dir, b = ".git" }
+        // Taken at once where no git runs on this machine, and else when the user says so.
+        let quiet = try git::count_gits{ &proc, heap = &h } == 0
         let mut operation = try git::read_operation{ &proc, &fs, said = &s.said, dir = s.dir, git_dir }
-        @expect(&t, operation.aside is kept and operation.doing is nothing)
+        @expect(&t, operation.aside is left or operation.aside is kept)
+        @expect(&t, operation.doing is nothing and (operation.aside is kept or not quiet))
+        if operation.aside is left { @expect(&t, try git::keep_aside{ &proc, &fs, said = &s.said, dir = s.dir }) }
         git::free_operation{ &operation }
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "stash@{0}"] } == hash)
         operation = try git::read_operation{ &proc, &fs, said = &s.said, dir = s.dir, git_dir }
@@ -65,9 +69,16 @@ namespace git_half_tests {
         @expect(&t, operation.aside is left)
         git::free_operation{ &operation }
         @expect(&t, try scene::is_there{ &fs, &s, path = ".git/MERGE_AUTOSTASH" })
+        // Nor does a merge of ours take them for its own; and a failed action that has put nothing aside takes nothing: another's merge may run.
+        s.said.aside = null
+        for path in ["x", ""] { @expect(&t, git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["../", path] } is err) }
+        @expect(&t, try git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "nothing", options = git::MergeOptions{ autostash = true, .. } } is busy)
+        git::settle{ &proc, &fs, &threads, said = &s.said }
+        @expect(&t, s.said.aside == null and try scene::is_there{ &fs, &s, path = ".git/MERGE_AUTOSTASH" })
     }
 
-    fn rename_slowly { mut proc: Proc, mut fs: Fs, said: *mut git::Said, dir: []u8, oid: git::Oid } -> ! {
+    fn rename_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8, oid: git::Oid } -> ! {
+        defer git::settle{ &proc, &fs, &threads, said = said }
         _ = try git::rename_stash{ &proc, &fs, said = said, dir, oid, message = "new" }
     }
 
@@ -85,7 +96,7 @@ namespace git_half_tests {
         let hash = try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "stash@{0}"] }
         for step in 1..9 {
             let mut call: task::Task(!)
-            try task::start_concurrent{ &threads, task = &call, run = rename_slowly{ &proc, &fs, said = &s.said, dir = s.dir, oid, _ } }
+            try task::start_concurrent{ &threads, task = &call, run = rename_slowly{ &proc, &fs, &threads, said = &s.said, dir = s.dir, oid, _ } }
             std::thread::sleep{ &threads, nanoseconds = @as(u64, step) * 40000000 }
             _ = task::cancel{ &threads, task = &call } iferr {}
             // A lock that the stopped git left.
@@ -177,7 +188,7 @@ namespace git_half_tests {
 
     fn add_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8, path: []u8 } -> ! {
         let r = git::add_worktree{ &proc, &fs, said = said, dir, path, options = git::WorktreeOptions{ branch = "side", .. }, tell = git::tell_no_one{ _ } }
-        git::settle{ &proc, &fs, &threads, said = said, dir }
+        git::settle{ &proc, &fs, &threads, said = said }
         _ = try r
     }
 
@@ -216,7 +227,7 @@ namespace git_half_tests {
     }
 
     fn read_for_ever { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8 } -> ! {
-        defer git::settle{ &proc, &fs, &threads, said = said, dir = "" }
+        defer git::settle{ &proc, &fs, &threads, said = said }
         while true { _ = try git::find_commit{ &proc, &fs, said = said, dir, name = "HEAD" } }
     }
 
@@ -242,7 +253,7 @@ namespace git_half_tests {
         }
         strays.numbers[0] = k
         strays.count = 1
-        git::settle{ &proc, &fs, &threads, said = &s.said, dir = "" }
+        git::settle{ &proc, &fs, &threads, said = &s.said }
         @expect(&t, fs::get_kind{ &fs, path = list::items{ list = path } } is fs::not_found and strays.count == 0)
         for i in 0..20 {
             let mut call: task::Task(!)
@@ -251,5 +262,175 @@ namespace git_half_tests {
             @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)
             @expect(&t, strays.count == 0)
         }
+    }
+
+    // ---- the same thing made at the same moment by another
+
+    union Ours { worktree{ branch: []u8 }, repository, clone{ url: []u8 }, submodule{ url: []u8 } }
+
+    // True if it says that it is done.
+    fn make { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8, path: []u8, what: Ours } -> !bool {
+        defer git::settle{ &proc, &fs, &threads, said = said }
+        let tell = git::tell_no_one
+        match what {
+            worktree{ branch } => {
+                let r = git::add_worktree{ &proc, &fs, said = said, dir, path, options = git::WorktreeOptions{ branch, .. }, tell = tell{ _ } } iferr { return false }
+                return r is done
+            }
+            repository => { return git::init{ &proc, &fs, said = said, path, branch = "" } iferr { false } }
+            clone{ url } => {
+                let r = git::clone{ &proc, &fs, &threads, said = said, url, path, options = git::CloneOptions{ .. }, tell = tell{ _ } } iferr { return false }
+                return r is done
+            }
+            submodule{ url } => { return git::add_submodule{ &proc, &fs, said = said, dir, url, path, branch = "", force = false, tell = tell{ _ } } iferr { false } }
+        }
+    }
+
+    struct Race { ours: bool, theirs: bool }
+
+    // `what` made by us, and a terminal's `args` begun `late` nanoseconds after, or before where `first`.
+    fn race { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut s: scene::Scene, dir: []u8, path: []u8, what: Ours, args: [][]u8, late: u64, first: bool } -> !Race {
+        let mut argv = git::make_args{ heap = s.heap }
+        try git::add_args{ args = &argv, more = ["git", "-C", dir] }
+        try git::add_args{ args = &argv, more = args }
+        let options = proc::Options{ env = s.said.env, stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore, .. }
+        if first {
+            let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options }
+            std::thread::sleep{ &threads, nanoseconds = late }
+            let ours = try make{ &proc, &fs, &threads, said = &s.said, dir, path, what }
+            return Race{ ours, theirs = try proc::wait{ &proc, &child } == 0 }
+        }
+        let mut call: task::Task(!bool)
+        try task::start_concurrent{ &threads, task = &call, run = make{ &proc, &fs, &threads, said = &s.said, dir, path, what, _ } }
+        std::thread::sleep{ &threads, nanoseconds = late }
+        let mut child = try proc::spawn{ &proc, argv = list::items{ list = argv }, options }
+        let theirs = try proc::wait{ &proc, &child } == 0
+        return Race{ ours = try task::wait{ &threads, task = &call }, theirs }
+    }
+
+    // A.
+    #test
+    fn a_worktree_made_by_another_stays { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "race-tree" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut wins: u32 = 0
+        for i in 0..18 {
+            let mut name = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &name, text = @fmt("tree{}", i) }
+            let tree = list::items{ list = name }
+            let path = try scene::join{ heap = &h, a = s.root, b = tree }
+            let theirs = try scene::concat{ heap = &h, a = "theirs-", b = tree }
+            let r = try race{ &proc, &fs, &threads, &s, dir = s.dir, path, what = Ours::worktree{ branch = try scene::concat{ heap = &h, a = "ours-", b = tree } }, args = ["worktree", "add", "-q", "-b", theirs, path], late = 20000000 * @as(u64, i / 2), first = i % 6 == 1 }
+            @expect(&t, not (r.ours and r.theirs))
+            if not r.ours and not r.theirs { continue }
+            if r.theirs { wins = wins + 1 }
+            let want = try scene::concat{ heap = &h, a = if r.ours { "refs/heads/ours-" } else { "refs/heads/theirs-" }, b = tree }
+            @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = path, args = ["symbolic-ref", "HEAD"] } == want)
+            @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = path, args = ["status", "--porcelain"] } == "")
+            // Ours leaves its branch behind only with its worktree.
+            if r.theirs { @expect(&t, not try git::has_branch{ &proc, &fs, said = s.said, dir = s.dir, name = try scene::concat{ heap = &h, a = "ours-", b = tree } }) }
+        }
+        @expect(&t, wins > 0)
+        // No lock of ours is left on one that is there.
+        @expect(&t, git::find_text{ text = try scene::ask{ &proc, &fs, &t, &s, args = ["worktree", "list", "--porcelain"] }, part = "locked" } == null)
+    }
+
+    fn make_two { mut t: Test, mut proc: Proc, mut fs: Fs, mut threads: Threads, mut s: scene::Scene, path: []u8, a: Ours, b: Ours } -> !Race {
+        let mut one = git::make_said{ heap = s.heap }
+        one.env = s.said.env
+        let mut two = git::make_said{ heap = s.heap }
+        two.env = s.said.env
+        let mut x: task::Task(!bool)
+        let mut y: task::Task(!bool)
+        try task::start_concurrent{ &threads, task = &x, run = make{ &proc, &fs, &threads, said = &one, dir = s.dir, path, what = a, _ } }
+        try task::start_concurrent{ &threads, task = &y, run = make{ &proc, &fs, &threads, said = &two, dir = s.dir, path, what = b, _ } }
+        return Race{ ours = try task::wait{ &threads, task = &x }, theirs = try task::wait{ &threads, task = &y } }
+    }
+
+    // A. Two of our own at once, of each sort: what the one that is done has made is there.
+    #test
+    fn two_of_ours_at_once { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "race-two" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        for i in 0..6 {
+            let mut name = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &name, text = @fmt("in/{}", i) }
+            let own = try scene::join{ heap = &h, a = s.root, b = list::items{ list = name } }
+            let tree = try scene::concat{ heap = &h, a = own, b = "-tree" }
+            let one = try scene::concat{ heap = &h, a = "a", b = own[own.len - 1..] }
+            let two = try scene::concat{ heap = &h, a = "b", b = own[own.len - 1..] }
+            let made = try make_two{ &t, &proc, &fs, &threads, &s, path = tree, a = Ours::worktree{ branch = one }, b = Ours::worktree{ branch = two } }
+            @expect(&t, not (made.ours and made.theirs))
+            if made.ours or made.theirs { @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = tree, args = ["status", "--porcelain"] } == "") }
+
+            let fresh = try scene::concat{ heap = &h, a = own, b = "-new" }
+            let inits = try make_two{ &t, &proc, &fs, &threads, &s, path = fresh, a = Ours::repository, b = Ours::repository }
+            @expect(&t, inits.ours != inits.theirs)
+            @expect(&t, try scene::try_in{ &proc, &fs, &s, dir = fresh, args = ["rev-parse", "--git-dir"] } == 0)
+            @expect(&t, fs::get_kind{ &fs, path = try scene::join{ heap = &h, a = fresh, b = ".git/config" } } is ok)
+            // Nothing beside it.
+            let entries = try fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = fresh }
+            @expect(&t, entries.len == 1)
+
+            let copy = try scene::concat{ heap = &h, a = own, b = "-copy" }
+            let clones = try make_two{ &t, &proc, &fs, &threads, &s, path = copy, a = Ours::clone{ url = s.dir }, b = Ours::clone{ url = s.dir } }
+            if clones.ours or clones.theirs { @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = copy, args = ["log", "-1", "--format=%s"] } == "second") }
+            if clones.ours or clones.theirs { @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = copy, args = ["status", "--porcelain"] } == "") }
+        }
+    }
+
+    // A. A terminal's `git init` and `git submodule add` at the same time.
+    #test
+    fn a_repository_made_by_another_stays { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "race-init" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let lib = try scene::join{ heap = &h, a = s.root, b = "lib" }
+        try scene::run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["clone", "-q", s.dir, "lib"] }
+        for i in 0..6 {
+            let mut name = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &name, text = @fmt("new{}", i) }
+            let own = list::items{ list = name }
+            let path = try scene::join{ heap = &h, a = s.root, b = own }
+            let r = try race{ &proc, &fs, &threads, &s, dir = s.root, path, what = Ours::repository, args = ["init", "-q", own], late = 40000000 * @as(u64, i), first = i % 3 == 1 }
+            @expect(&t, r.theirs)
+            try scene::run_in{ &proc, &fs, &t, &s, dir = path, args = ["commit", "-q", "--allow-empty", "-m", "x"] }
+            let sub = try scene::join{ heap = &h, a = "deep", b = own }
+            let added = try race{ &proc, &fs, &threads, &s, dir = s.dir, path = sub, what = Ours::submodule{ url = lib }, args = ["submodule", "--quiet", "add", lib, sub], late = 60000000 * @as(u64, i), first = i % 3 == 1 }
+            if added.ours or added.theirs { @expect(&t, try scene::is_there{ &fs, &s, path = try scene::join{ heap = &h, a = sub, b = "a" } }) }
+        }
+    }
+
+    fn add_deep { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8, url: []u8 } -> ! {
+        defer git::settle{ &proc, &fs, &threads, said = said }
+        _ = try git::add_submodule{ &proc, &fs, said = said, dir, url, path = "deep/er/sub", branch = "", force = false, tell = git::tell_no_one{ _ } }
+    }
+
+    // G. A stopped add_submodule takes the folders on the way with it.
+    #test
+    fn a_stopped_submodule_leaves_no_folders { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "half-module" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        // The remote's side takes its time.
+        let mut env = git::make_args{ heap = &h }
+        try git::add_args{ args = &env, more = s.said.env }
+        try git::add_args{ args = &env, more = ["GIT_SSH_COMMAND=sleep 20 #"] }
+        s.said.env = list::items{ list = env }
+        let began = try scene::join{ heap = &h, a = s.dir, b = ".git/modules/deep/er/sub/config" }
+        {
+            let mut call: task::Task(!)
+            try task::start_concurrent{ &threads, task = &call, run = add_deep{ &proc, &fs, &threads, said = &s.said, dir = s.dir, url = "git@example.com:a/b.git", _ } }
+            @expect(&t, scene::wait_for{ &fs, &threads, &clock, path = began })
+            // For its words to have been read.
+            std::thread::sleep{ &threads, nanoseconds = 300000000 }
+            @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)
+        }
+        @expect(&t, not try scene::is_there{ &fs, &s, path = "deep" })
+        @expect(&t, not try scene::is_there{ &fs, &s, path = ".git/modules/deep/er/sub" })
+        @expect(&t, s.said.left_over.len == 0)
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "")
     }
 }
