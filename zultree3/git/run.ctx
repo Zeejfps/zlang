@@ -112,7 +112,7 @@ namespace git {
     }
 
     // What git wrote to its standard error, without the line breaks at its end.
-    fn get_message { said: Said } -> []u8 from said {
+    fn get_message { said: Said } -> []u8 {
         return trim_end{ text = list::items{ list = said.err } }
     }
 
@@ -389,7 +389,7 @@ namespace git {
     }
 
     // `path` without the separators at its end (one is kept for a root, `/`).
-    fn trim_separators { path: []u8 } -> []u8 from path {
+    fn trim_separators { path: []u8 } -> []u8 {
         let mut end = path.len
         while end > 1 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
         return path[..end]
@@ -402,7 +402,7 @@ namespace git {
 
     // `path`, from the repository's top folder, as git writes it, in `into` (emptied first): with
     // `/`, on Windows for each `\` too.
-    fn make_git_path { mut proc: Proc, path: []u8, mut into: Text } -> ![]u8 from into {
+    fn make_git_path { mut proc: Proc, path: []u8, mut into: Text } -> ![]u8 {
         list::clear{ list = &into }
         _ = try add_text{ text = &into, bytes = path }
         let own = list::items{ list = into }

@@ -85,7 +85,7 @@ namespace work {
     }
 
     // The branch HEAD is on; empty for none.
-    fn get_head_name { at: git::Where } -> []u8 from at {
+    fn get_head_name { at: git::Where } -> []u8 {
         return match at.head {
             branch{ name } | unborn{ name } => git::view{ text = at.text, span = name },
             detached => "",
@@ -93,7 +93,7 @@ namespace work {
     }
 
     // The branch it follows, `origin/main`; empty for none.
-    fn get_upstream_name { at: git::Where } -> []u8 from at {
+    fn get_upstream_name { at: git::Where } -> []u8 {
         return match at.upstream {
             gone{ name } | there{ name } => git::view{ text = at.text, span = name },
             none => "",
@@ -157,7 +157,7 @@ namespace work {
 
     // The commit at `at` of `history.count`. Its texts and parents are found in `log`
     // (git::get_parents), its row's lines in `graph` (git::get_incoming).
-    fn get_commit { history: *History, at: usize } -> Found from history {
+    fn get_commit { history: *History, at: usize } -> Found {
         let pages = list::items{ list = history.pages }
         let mut lo: usize = 0
         let mut hi = pages.len
@@ -270,7 +270,7 @@ namespace work {
         return Part(T){ head = Head{ why = Failure{ fault = Fault::other, words = git::make_text{ heap }, lock = git::make_text{ heap } }, .. }, data }
     }
 
-    fn see(T) { part: *Part(T) } -> Seen(T) from part {
+    fn see(T) { part: *Part(T) } -> Seen(T) {
         let again = part.head.stale or part.head.job != null
         if part.head.failed { return Seen(T)::failed{ why = &part.head.why, version = part.head.version, older = if part.head.has { &part.data } else { null }, again } }
         if part.head.has { return Seen(T)::ready{ data = &part.data, version = part.head.version, again } }

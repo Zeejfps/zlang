@@ -84,7 +84,7 @@ namespace zultree3 {
         ui::end{ &ui, scope = row }
     }
 
-    fn find_running { app: App } -> ?work::Running from app {
+    fn find_running { app: App } -> ?work::Running {
         if let f = get_facts{ app, repo = 0 } { if let r = f.running { if not r.background { return r } } }
         for i in 0..store::count_repos{ store = app.store } {
             let state = work::get_state{ work = app.work, repo = store::get_repo{ store = app.store, at = i }.id } ifnull { continue }

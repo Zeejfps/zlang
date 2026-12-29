@@ -51,7 +51,7 @@ namespace git {
         list::clear{ list = &log.commits }
     }
 
-    fn get_parents { log: Log, commit: Commit } -> []Oid from log {
+    fn get_parents { log: Log, commit: Commit } -> []Oid {
         return list::items{ list = log.parents }[commit.first_parent..commit.first_parent + @as(usize, commit.parent_count)]
     }
 

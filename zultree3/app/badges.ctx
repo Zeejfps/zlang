@@ -94,7 +94,7 @@ namespace zultree3 {
         return ends.first
     }
 
-    fn get_badge_name { refs: git::Refs, badge: Badge } -> []u8 from refs {
+    fn get_badge_name { refs: git::Refs, badge: Badge } -> []u8 {
         return match badge.kind {
             head => "HEAD",
             branch => git::view{ text = refs.text, span = list::items{ list = refs.branches }[badge.index].name },

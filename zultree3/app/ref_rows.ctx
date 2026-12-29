@@ -143,7 +143,7 @@ namespace zultree3 {
     }
 
     // The whole name of the row's ref, or of its first; empty for a section.
-    fn get_ref_name { refs: git::Refs, row: RefRow } -> []u8 from refs {
+    fn get_ref_name { refs: git::Refs, row: RefRow } -> []u8 {
         let i = @as(usize, row.index)
         let span = match row.kind {
             section => { return "" }

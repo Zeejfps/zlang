@@ -36,7 +36,7 @@ namespace zultree3 {
     // Where a branch starts, as git is to have it: written into `text`.
     union Start { from{ name: []u8 }, ambiguous }
 
-    fn find_start { app: App, repo: u64, mut text: git::Text } -> Start from app and text {
+    fn find_start { app: App, repo: u64, mut text: git::Text } -> Start {
         let f = &app.dialog.form
         let typed = see_name{ text = f.more }
         if typed.len == 0 or typed == see_text{ text = f.was } { return Start::from{ name = "HEAD" } }

@@ -24,7 +24,7 @@ namespace diffview_tests {
     ]
 
     // The rows' kinds, depths and words, as `KIND DEPTH WORDS` lines ("+" a folded folder).
-    fn write_rows { tree: diffview::ChangeTree, files: []diffview::ChangeFile, mut out: list::List(u8, heap::Heap) } -> ![]u8 from out {
+    fn write_rows { tree: diffview::ChangeTree, files: []diffview::ChangeFile, mut out: list::List(u8, heap::Heap) } -> ![]u8 {
         list::clear{ list = &out }
         for r in list::items{ list = tree.rows } {
             let path: []u8 = if r.kind == diffview::ChangeRowKind::more { "" } else { files[r.file].path }

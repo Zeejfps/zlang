@@ -8,7 +8,7 @@ namespace zultree3 {
     fn open_clone { mut app: App } { _ = open_form{ &app, kind = DialogKind::clone, title = tr::clone_title{ lang = app.lang } } }
 
     // The folder's name as `git clone` makes it: the last part of the address, without `.git`.
-    fn find_clone_name { url: []u8 } -> []u8 from url {
+    fn find_clone_name { url: []u8 } -> []u8 {
         let mut text = trim_marks{ text = git::trim{ text = url } }
         if text.len >= 4 and git::starts_with_any_case{ text = text[text.len - 4..], prefix = ".git" } { text = trim_marks{ text = text[..text.len - 4] } }
         let mut from: usize = 0
@@ -16,7 +16,7 @@ namespace zultree3 {
         return git::trim{ text = text[from..] }
     }
 
-    fn trim_marks { text: []u8 } -> []u8 from text {
+    fn trim_marks { text: []u8 } -> []u8 {
         let mut n = text.len
         while n > 0 and (text[n - 1] == '/' or text[n - 1] == '\\') { n = n - 1 }
         return text[..n]
@@ -87,7 +87,7 @@ namespace zultree3 {
         }
     }
 
-    fn get_clone_status { mut ui: ui::Ui, app: App } -> Status from ui {
+    fn get_clone_status { mut ui: ui::Ui, app: App } -> Status {
         let lang = ui.lang
         if app.dialog.stopping { return Status::busy{ text = tr::dialog_stopping{ lang } } }
         let running = work::get_clone{ work = app.work } ifnull { return Status::busy{ text = tr::doing_clone{ lang } } }

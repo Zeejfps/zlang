@@ -60,7 +60,7 @@ namespace zultree3 {
         add_notice{ &app, notice = Notice{ id = 0, tone, title = write_title{ heap, name, title }, line = make_text_of{ heap, text = line }, words = make_text_of{ heap, text = words }, repo, help, help_text = make_text_of{ heap, text = help_text }, until = 0.0 } }
     }
 
-    fn get_repo_name { app: App, repo: u64 } -> []u8 from app {
+    fn get_repo_name { app: App, repo: u64 } -> []u8 {
         let r = store::find_repo{ store = app.store, repo } ifnull { return "" }
         return r.name
     }
@@ -315,7 +315,7 @@ namespace zultree3 {
     // A notice's line isn't the place for a page of words; the details are.
     const LINE_MOST: usize = 240
 
-    fn cut_long { text: []u8 } -> []u8 from text {
+    fn cut_long { text: []u8 } -> []u8 {
         if text.len <= LINE_MOST { return text }
         let mut n = LINE_MOST
         while n > 0 and text[n] & 0xC0 == 0x80 { n = n - 1 }

@@ -132,7 +132,7 @@ namespace zultree3 {
     }
 
     // The status of a dialog that does an action: `idle` until it has something to say of it.
-    fn get_status { app: App, busy: []u8, idle: Status } -> Status from app and busy and idle {
+    fn get_status { app: App, busy: []u8, idle: Status } -> Status {
         if app.dialog.ticket != 0 { return Status::busy{ text = if app.dialog.stopping { tr::dialog_stopping{ lang = app.lang } } else { busy } } }
         if app.dialog.gist.len > 0 { return Status::failed{ text = list::items{ list = app.dialog.gist }, words = list::items{ list = app.dialog.words } } }
         return idle
@@ -287,7 +287,7 @@ namespace zultree3 {
         }
     }
 
-    fn give_text { mut ui: ui::Ui, key: u64, part: u32, text: []u8 } -> ?[]u8 from text {
+    fn give_text { mut ui: ui::Ui, key: u64, part: u32, text: []u8 } -> ?[]u8 {
         _ = ui
         _ = key
         _ = part

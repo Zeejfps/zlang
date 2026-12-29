@@ -173,7 +173,7 @@ namespace git {
     }
 
     // `bytes` without the UTF-8 byte order mark at its start.
-    fn skip_mark { bytes: []u8 } -> []u8 from bytes {
+    fn skip_mark { bytes: []u8 } -> []u8 {
         return if starts_with{ text = bytes, prefix = "\xEF\xBB\xBF" } { bytes[3..] } else { bytes }
     }
 

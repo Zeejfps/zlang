@@ -64,7 +64,7 @@ namespace zultree3 {
     }
 
     // Of a rebase, `feature → main`: which branch goes onto what.
-    fn write_operation_context { mut ui: ui::Ui, operation: *git::Operation } -> []u8 from ui {
+    fn write_operation_context { mut ui: ui::Ui, operation: *git::Operation } -> []u8 {
         let rebase{ branch, onto } = operation.doing else { return "" }
         let from = if let b = branch { git::view{ text = operation.text, span = b } } else { "" }
         let mut hex: [git::HEX_MOST]u8
@@ -75,7 +75,7 @@ namespace zultree3 {
     }
 
     // The commit it stands at.
-    fn get_operation_subject { operation: *git::Operation } -> []u8 from operation {
+    fn get_operation_subject { operation: *git::Operation } -> []u8 {
         let span = match operation.doing {
             rebase{ stopped } => if let s = stopped { s.subject } else { return "" },
             cherry_pick{ commit } | revert{ commit } => if let c = commit { c.subject } else { return "" },

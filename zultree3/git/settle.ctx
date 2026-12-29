@@ -175,7 +175,7 @@ namespace git {
     }
 
     // `path` without its last part.
-    fn get_parent { path: []u8 } -> []u8 from path {
+    fn get_parent { path: []u8 } -> []u8 {
         let own = trim_separators{ path }
         let mut slash = own.len
         while slash > 0 and own[slash - 1] != '/' and own[slash - 1] != '\\' { slash = slash - 1 }

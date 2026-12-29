@@ -64,7 +64,7 @@ namespace git {
         list::free{ list = &diff.lines }
     }
 
-    fn get_hunk_lines { diff: Diff, hunk: Hunk } -> []DiffLine from diff {
+    fn get_hunk_lines { diff: Diff, hunk: Hunk } -> []DiffLine {
         return list::items{ list = diff.lines }[hunk.first..hunk.first + hunk.count]
     }
 

@@ -16,7 +16,7 @@ namespace zultree3 {
     // file's own lines are where they were.
     struct PaneAct { ticket: u64 = 0, ended: bool = false, version: u64 = 0, staged: bool = false }
 
-    fn get_diff_actions { lang: l10n::Lang, source: git::Source, lines: bool, into: []mut diffview::DiffAction } -> []diffview::DiffAction from into {
+    fn get_diff_actions { lang: l10n::Lang, source: git::Source, lines: bool, into: []mut diffview::DiffAction } -> []diffview::DiffAction {
         match source {
             unstaged | untracked => {
                 into[0] = diffview::DiffAction{ id = @as(u32, DiffAct::stage), label = if lines { tr::diff_stage_lines{ lang } } else { tr::changes_stage{ lang } }, .. }

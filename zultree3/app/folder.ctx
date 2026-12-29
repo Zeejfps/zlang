@@ -7,7 +7,7 @@ use std::{Fs, Proc, fs, proc, slice}
 namespace zultree3 {
     // The app's data folder (above), into `into`: `given`, else the platform's. Null when the
     // platform's base folder is not set, or the path does not fit.
-    fn find_app_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 from given and into {
+    fn find_app_folder { mut proc: Proc, given: ?[]u8, into: []mut u8 } -> ?[]u8 {
         if let g = given { return g }
         let windows = proc::os{ &proc } == std::Os::windows
         let base = proc::env{ &proc, name = if windows { "LOCALAPPDATA" } else { "HOME" } } ifnull { return null }

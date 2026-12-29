@@ -163,7 +163,7 @@ namespace zultree3 {
     }
 
     // The branch that HEAD is on its way to; null while it stays where it is.
-    fn get_moving_head { facts: Facts } -> ?[]u8 from facts {
+    fn get_moving_head { facts: Facts } -> ?[]u8 {
         let running = facts.running ifnull { return null }
         return match running.action {
             checkout_branch{ name } | checkout_remote{ name } | attach_head{ name } => name,

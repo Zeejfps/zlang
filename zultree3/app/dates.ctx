@@ -26,7 +26,7 @@ namespace zultree3 {
         return step - s % step
     }
 
-    fn write_ago { mut ui: ui::Ui, now: u64, then: i64 } -> []u8 from ui {
+    fn write_ago { mut ui: ui::Ui, now: u64, then: i64 } -> []u8 {
         let lang = ui.lang
         let a = measure_ago{ now = @saturate(i64, now), then }
         let count = a.count
@@ -66,7 +66,7 @@ namespace zultree3 {
     }
 
     // `2026-12-28 10:00 +01:00`, by the clock of whoever did it.
-    fn write_moment { mut ui: ui::Ui, at: git::Moment } -> []u8 from ui {
+    fn write_moment { mut ui: ui::Ui, at: git::Moment } -> []u8 {
         let d = find_date{ seconds = at.seconds, zone = at.zone }
         let ahead = if at.zone < 0 { -at.zone } else { at.zone }
         ui::write_fmt{ &ui, text = @fmt("{:04}-{:02}-{:02} {:02}:{:02} {}{:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute, if at.zone < 0 { "-" } else { "+" }, ahead / 60, ahead % 60) }

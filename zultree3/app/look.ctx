@@ -205,7 +205,7 @@ namespace zultree3 {
         return ui::begin_list{ &ui, id = name, count = @saturate(u32, count), row_height = ui.theme.row_height, opts = ui::Opts{ box = get_list_box{ theme = ui.theme }, .. } }
     }
 
-    fn write_tip { mut ui: ui::Ui, words: []u8, keys: ui::Shortcut } -> []u8 from ui {
+    fn write_tip { mut ui: ui::Ui, words: []u8, keys: ui::Shortcut } -> []u8 {
         if keys.key == ui::Key::none {
             ui::write_fmt{ &ui, text = @fmt("{}", words) }
         } else {
@@ -216,7 +216,7 @@ namespace zultree3 {
     }
 
     // `why` empty: it can.
-    fn write_hindered_tip { mut ui: ui::Ui, words: []u8, keys: ui::Shortcut, why: []u8 } -> []u8 from ui {
+    fn write_hindered_tip { mut ui: ui::Ui, words: []u8, keys: ui::Shortcut, why: []u8 } -> []u8 {
         let tip = write_tip{ &ui, words, keys }
         if why.len == 0 { return tip }
         ui::write_fmt{ &ui, text = @fmt("{}\n{}", tip, why) }

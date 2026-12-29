@@ -739,7 +739,7 @@ namespace git {
     }
 
     // `path`'s folder; empty for the top one.
-    fn get_folder { path: []u8 } -> []u8 from path {
+    fn get_folder { path: []u8 } -> []u8 {
         return path[..find_last_byte{ text = path, byte = '/' } ifnull 0]
     }
 

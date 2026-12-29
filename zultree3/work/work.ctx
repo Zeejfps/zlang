@@ -245,7 +245,7 @@ namespace work {
 
     // ---- the repos
 
-    fn find_entry { work: Work, repo: u64 } -> ?*mut Entry from work {
+    fn find_entry { work: Work, repo: u64 } -> ?*mut Entry {
         if repo == 0 { return null }
         for e in list::items{ list = work.repos } { if e.id == repo { return e } }
         return null
@@ -585,7 +585,7 @@ namespace work {
     // and kept up while the view asks for it. A view asks in every frame; asking for something else,
     // or `leave`, drops what it asked for before, and the read of it. An answer another view has, or
     // had not long ago, is there at once.
-    fn ask { mut work: Work, seat: u64, repo: u64, ask: Ask } -> Seen(Answer) from work {
+    fn ask { mut work: Work, seat: u64, repo: u64, ask: Ask } -> Seen(Answer) {
         for s at i in list::items{ list = work.seats } {
             if s.seat != seat { continue }
             if s.asked.repo == repo and s.asked.ask == ask { return see{ part = &s.asked.part } }
@@ -722,7 +722,7 @@ namespace work {
     // `stopping`: it was cancelled, and hasn't ended yet. `began` is on Clock's monotonic clock.
     struct Running { ticket: u64, repo: u64, action: Action, progress: ?git::Progress, began: u64, stopping: bool, background: bool }
 
-    fn get_state { work: Work, repo: u64 } -> ?State from work {
+    fn get_state { work: Work, repo: u64 } -> ?State {
         let entry = find_entry{ work, repo } ifnull { return null }
         let mut waiting: usize = 0
         for j in list::items{ list = work.waiting } { if j.repo == repo { waiting = waiting + 1 } }
@@ -749,66 +749,66 @@ namespace work {
         }
     }
 
-    fn see_running { job: *mut Job } -> ?Running from job {
+    fn see_running { job: *mut Job } -> ?Running {
         if job.task is act{ ticket, action } { return Running{ ticket, repo = job.repo, action, progress = job.progress, began = job.began, stopping = @atomic_load(&job.stop) != 0, background = job.background } }
         return null
     }
 
     // The clone or init that runs; more may wait.
-    fn get_clone { work: Work } -> ?Running from work {
+    fn get_clone { work: Work } -> ?Running {
         for j in list::items{ list = work.jobs } { if j.kind == Kind::act and j.repo == 0 { return see_running{ job = j } } }
         return null
     }
 
     // Each is Seen::never for a repo that isn't listed, and for a part its level doesn't need.
-    fn get_summary { work: Work, repo: u64 } -> Seen(Summary) from work {
+    fn get_summary { work: Work, repo: u64 } -> Seen(Summary) {
         let entry = find_entry{ work, repo } ifnull { return Seen(Summary)::never }
         return see{ part = &entry.summary }
     }
 
-    fn get_status { work: Work, repo: u64 } -> Seen(git::Status) from work {
+    fn get_status { work: Work, repo: u64 } -> Seen(git::Status) {
         let entry = find_entry{ work, repo } ifnull { return Seen(git::Status)::never }
         return see{ part = &entry.status }
     }
 
-    fn get_refs { work: Work, repo: u64 } -> Seen(git::Refs) from work {
+    fn get_refs { work: Work, repo: u64 } -> Seen(git::Refs) {
         let entry = find_entry{ work, repo } ifnull { return Seen(git::Refs)::never }
         return see{ part = &entry.refs }
     }
 
-    fn get_history { work: Work, repo: u64 } -> Seen(History) from work {
+    fn get_history { work: Work, repo: u64 } -> Seen(History) {
         let entry = find_entry{ work, repo } ifnull { return Seen(History)::never }
         return see{ part = &entry.history }
     }
 
-    fn get_search { work: Work, repo: u64 } -> Seen(History) from work {
+    fn get_search { work: Work, repo: u64 } -> Seen(History) {
         let entry = find_entry{ work, repo } ifnull { return Seen(History)::never }
         return see{ part = &entry.search }
     }
 
-    fn get_operation { work: Work, repo: u64 } -> Seen(Ongoing) from work {
+    fn get_operation { work: Work, repo: u64 } -> Seen(Ongoing) {
         let entry = find_entry{ work, repo } ifnull { return Seen(Ongoing)::never }
         return see{ part = &entry.operation }
     }
 
-    fn get_worktrees { work: Work, repo: u64 } -> Seen(git::Worktrees) from work {
+    fn get_worktrees { work: Work, repo: u64 } -> Seen(git::Worktrees) {
         let entry = find_entry{ work, repo } ifnull { return Seen(git::Worktrees)::never }
         return see{ part = &entry.worktrees }
     }
 
-    fn get_submodules { work: Work, repo: u64 } -> Seen(git::Submodules) from work {
+    fn get_submodules { work: Work, repo: u64 } -> Seen(git::Submodules) {
         let entry = find_entry{ work, repo } ifnull { return Seen(git::Submodules)::never }
         return see{ part = &entry.submodules }
     }
 
-    fn get_identity { work: Work, repo: u64 } -> Seen(Identity) from work {
+    fn get_identity { work: Work, repo: u64 } -> Seen(Identity) {
         let entry = find_entry{ work, repo } ifnull { return Seen(Identity)::never }
         return see{ part = &entry.identity }
     }
 
     // The profile that actions on the repo are done as; null for git's own settings, and while the
     // identity isn't known and none is pinned.
-    fn get_profile { work: Work, repo: u64 } -> ?store::Profile from work {
+    fn get_profile { work: Work, repo: u64 } -> ?store::Profile {
         let entry = find_entry{ work, repo } ifnull { return null }
         let mut id = get_pinned{ work, entry }
         if id == 0 {

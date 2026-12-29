@@ -111,7 +111,7 @@ namespace zultree3 {
     }
 
     // What git tells of an opened worktree or submodule.
-    fn find_inside { insides: []Inside, windows: bool, repo: store::Repo } -> ?Inside from insides {
+    fn find_inside { insides: []Inside, windows: bool, repo: store::Repo } -> ?Inside {
         for x in insides { if x.under == repo.under and git::is_same_path{ a = x.path, b = repo.path, windows } { return x } }
         return null
     }

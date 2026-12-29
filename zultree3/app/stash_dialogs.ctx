@@ -123,7 +123,7 @@ namespace zultree3 {
     // The stash's message, as the list has it; its place in the list with it.
     struct StashAt { index: usize, message: []u8 }
 
-    fn find_stash_at { app: App, repo: u64, oid: git::Oid } -> ?StashAt from app {
+    fn find_stash_at { app: App, repo: u64, oid: git::Oid } -> ?StashAt {
         let refs = see_data(git::Refs){ seen = work::get_refs{ work = app.work, repo } } ifnull { return null }
         for s at i in list::items{ list = refs.stashes } { if s.oid == oid { return StashAt{ index = i, message = git::view{ text = refs.text, span = s.message } } } }
         return null

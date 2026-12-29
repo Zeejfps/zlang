@@ -68,11 +68,11 @@ namespace store {
     fn count_repos { store: Store } -> usize { return store.repos.len }
 
     // The repo at `at` in the order shown, those of every group in one list.
-    fn get_repo { store: Store, at: usize } -> Repo from store {
+    fn get_repo { store: Store, at: usize } -> Repo {
         return list::items{ list = store.repos }[at].repo
     }
 
-    fn find_repo { store: Store, repo: u64 } -> ?Repo from store {
+    fn find_repo { store: Store, repo: u64 } -> ?Repo {
         let at = find_repo_at{ store, repo } ifnull { return null }
         return get_repo{ store, at }
     }
@@ -92,7 +92,7 @@ namespace store {
 
     fn count_groups { store: Store } -> usize { return store.groups.len }
 
-    fn get_group { store: Store, at: usize } -> Group from store {
+    fn get_group { store: Store, at: usize } -> Group {
         return list::items{ list = store.groups }[at].group
     }
 
@@ -315,7 +315,7 @@ namespace store {
     // The unfinished commit message, and whether it amends.
     struct Draft { message: []u8, amend: bool }
 
-    fn get_draft { store: Store, repo: u64 } -> Draft from store {
+    fn get_draft { store: Store, repo: u64 } -> Draft {
         let at = find_note_at{ store, repo, key = DRAFT_KEY } ifnull { return Draft{ message = "", amend = false } }
         let note = list::items{ list = store.notes }[at].note
         return Draft{ message = note.value, amend = note.amend }
@@ -328,7 +328,7 @@ namespace store {
     }
 
     // What the app keeps of `repo` (0: of the window) under `key`; null for nothing.
-    fn get_note { store: Store, repo: u64, key: []u8 } -> ?[]u8 from store {
+    fn get_note { store: Store, repo: u64, key: []u8 } -> ?[]u8 {
         let at = find_note_at{ store, repo, key } ifnull { return null }
         return list::items{ list = store.notes }[at].note.value
     }

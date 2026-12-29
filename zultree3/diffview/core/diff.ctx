@@ -491,18 +491,18 @@ namespace diffview {
         return list::items{ list = doc.lines }[line]
     }
 
-    fn get_line_at { doc: *DiffDoc, line: u32 } -> *mut CodeLine from doc {
+    fn get_line_at { doc: *DiffDoc, line: u32 } -> *mut CodeLine {
         if line >= FILE_LINE { return list::at{ list = doc.file, i = @as(usize, line - FILE_LINE) } }
         return list::at{ list = doc.lines, i = @as(usize, line) }
     }
 
     // A line as it is in the file, without its carriage return.
-    fn get_line_text { doc: DiffDoc, line: u32 } -> []u8 from doc {
+    fn get_line_text { doc: DiffDoc, line: u32 } -> []u8 {
         let l = get_line{ doc, line }
         return list::items{ list = doc.raw }[l.at..l.end - @as(u32, l.cr)]
     }
 
-    fn get_hunk_heading { doc: DiffDoc, hunk: u32 } -> []u8 from doc {
+    fn get_hunk_heading { doc: DiffDoc, hunk: u32 } -> []u8 {
         let h = list::items{ list = doc.hunks }[hunk]
         return list::items{ list = doc.raw }[h.heading..h.heading_end]
     }

@@ -181,7 +181,7 @@ namespace git_outcome_tests {
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["log", "-1", "--format=%s"] } == "by hand")
     }
 
-    fn join { text: []u8, sides: ?git::SideTexts, choice: git::Pick, mut parts: git::FileParts, mut into: git::Text } -> ![]u8 from into {
+    fn join { text: []u8, sides: ?git::SideTexts, choice: git::Pick, mut parts: git::FileParts, mut into: git::Text } -> ![]u8 {
         list::clear{ list = &into }
         _ = try git::split_by_sides{ text, sides, &parts }
         try git::join_conflicts{ text, parts = list::items{ list = parts }, choices = [choice, choice, choice], &into }

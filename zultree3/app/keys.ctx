@@ -27,7 +27,7 @@ namespace zultree3 {
         return null
     }
 
-    fn write_keys { shortcut: ui::Shortcut, into: []mut u8 } -> []u8 from into {
+    fn write_keys { shortcut: ui::Shortcut, into: []mut u8 } -> []u8 {
         if shortcut.key == ui::Key::none { return into[..0] }
         let mut n: usize = 0
         for m in [KeyMod{ bit = ui::MOD_CTRL, word = "ctrl+" }, KeyMod{ bit = ui::MOD_SHIFT, word = "shift+" }, KeyMod{ bit = ui::MOD_ALT, word = "alt+" }] {
@@ -44,7 +44,7 @@ namespace zultree3 {
     struct KeyMod { bit: u8, word: []u8 }
 
     // The key's name in ui::Key.
-    fn get_key_word { key: ui::Key, into: []mut u8 } -> []u8 from into {
+    fn get_key_word { key: ui::Key, into: []mut u8 } -> []u8 {
         let mut room = fixed::new{ buf = into }
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &room }
         utf8::push_fmt{ &b, text = @fmt("{:?}", key) } iferr { return into[..0] }

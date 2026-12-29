@@ -207,7 +207,7 @@ namespace zultree3 {
     const DIFF_COMMANDS: [4]Command = [Command::diff_split, Command::diff_wrap, Command::diff_blanks, Command::diff_whole]
     const FIND_ITEM: u32 = 4
 
-    fn make_diff_menu { mut ui: ui::Ui, app: App, into: []mut diffview::DiffMenuItem } -> []diffview::DiffMenuItem from into {
+    fn make_diff_menu { mut ui: ui::Ui, app: App, into: []mut diffview::DiffMenuItem } -> []diffview::DiffMenuItem {
         for command at i in DIFF_COMMANDS { into[i] = diffview::DiffMenuItem{ id = @as(u32, i), label = get_words{ &ui, command }, checked = is_diff_on{ app, command }, keys = get_keys{ app, command }, .. } }
         into[4] = diffview::DiffMenuItem{ id = FIND_ITEM, label = tr::diff_find{ lang = ui.lang }, icon = ui::lucide::search, keys = ui::Shortcut{ key = ui::Key::f, mods = CTRL }, .. }
         return into[..5]
@@ -346,7 +346,7 @@ namespace zultree3 {
     }
 
     // As git writes it: `100755`.
-    fn write_mode { mode: u32, into: []mut u8 } -> []u8 from into {
+    fn write_mode { mode: u32, into: []mut u8 } -> []u8 {
         let mut room = std::fixed::new{ buf = into }
         let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &room }
         std::utf8::push_fmt{ &b, text = @fmt("{:06o}", mode) } iferr { return into[..0] }

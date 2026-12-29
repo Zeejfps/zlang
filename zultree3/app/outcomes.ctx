@@ -20,15 +20,15 @@ namespace zultree3 {
         wrong{ line: []u8, words: []u8, help: Help, help_text: []u8 },
     }
 
-    fn make_wrong { line: []u8, words: []u8 } -> End from line and words { return End::wrong{ line, words, help = Help::none, help_text = "" } }
+    fn make_wrong { line: []u8, words: []u8 } -> End { return End::wrong{ line, words, help = Help::none, help_text = "" } }
 
-    fn make_partly { title: []u8, line: []u8, words: []u8 } -> End from title and line and words { return End::partly{ title, line, words, help = Help::none } }
+    fn make_partly { title: []u8, line: []u8, words: []u8 } -> End { return End::partly{ title, line, words, help = Help::none } }
 
     // Whether what was asked for was done.
     fn is_well { end: End } -> bool { return end is quiet or end is done or end is partly }
 
     // `text` is room for what has a name in it; the End lasts as long as that and the report.
-    fn describe_outcome { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from report and text {
+    fn describe_outcome { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End {
         let words = list::items{ list = report.words }
         match report.outcome {
             would_lose => { return End::asks }
@@ -164,7 +164,7 @@ namespace zultree3 {
         }
     }
 
-    fn describe_fault { lang: l10n::Lang, report: *work::Report, fault: work::Fault } -> End from report {
+    fn describe_fault { lang: l10n::Lang, report: *work::Report, fault: work::Fault } -> End {
         let words = list::items{ list = report.words }
         if fault is stopped { return End::stopped }
         let lock = list::items{ list = report.lock }
@@ -176,7 +176,7 @@ namespace zultree3 {
     }
 
     // Of an action whose fn says no: that says there why.
-    fn describe_not_done { lang: l10n::Lang, action: work::Action, words: []u8 } -> End from words {
+    fn describe_not_done { lang: l10n::Lang, action: work::Action, words: []u8 } -> End {
         return match action {
             // It is a repository already.
             init => End::quiet,
@@ -192,7 +192,7 @@ namespace zultree3 {
         }
     }
 
-    fn describe_switched { lang: l10n::Lang, how: git::Switched, words: []u8, mut text: git::Text } -> End from words and text {
+    fn describe_switched { lang: l10n::Lang, how: git::Switched, words: []u8, mut text: git::Text } -> End {
         match how {
             done{ warned, left } => {
                 if let oid = left {
@@ -215,7 +215,7 @@ namespace zultree3 {
 
     // Of a merge, a rebase, a pick or a revert, and of an operation that was gone on with. What is done is
     // in History.
-    fn describe_merged { lang: l10n::Lang, how: git::Merged, action: work::Action, words: []u8 } -> End from words {
+    fn describe_merged { lang: l10n::Lang, how: git::Merged, action: work::Action, words: []u8 } -> End {
         let goes_on = action is continue_operation | skip_operation
         return match how {
             done => if is_squash{ action } { End::done{ text = tr::done_squash{ lang } } } else { End::quiet },
@@ -247,7 +247,7 @@ namespace zultree3 {
         return how is conflicts | stopped | stash_conflicts or (how is done and is_squash{ action = report.action })
     }
 
-    fn describe_pulled { lang: l10n::Lang, how: git::Pulled, words: []u8 } -> End from words {
+    fn describe_pulled { lang: l10n::Lang, how: git::Pulled, words: []u8 } -> End {
         return match how {
             merged{ how = merged } => match merged {
                 done => End::done{ text = tr::done_pull{ lang } },
@@ -266,7 +266,7 @@ namespace zultree3 {
         }
     }
 
-    fn describe_pushed { lang: l10n::Lang, how: git::Pushed, action: work::Action, words: []u8 } -> End from words {
+    fn describe_pushed { lang: l10n::Lang, how: git::Pushed, action: work::Action, words: []u8 } -> End {
         return match how {
             done => End::done{ text = tr::done_push{ lang } },
             up_to_date => End::done{ text = tr::done_push_nothing{ lang } },
@@ -276,7 +276,7 @@ namespace zultree3 {
         }
     }
 
-    fn describe_applied { lang: l10n::Lang, how: git::StashApplied, action: work::Action, words: []u8 } -> End from words {
+    fn describe_applied { lang: l10n::Lang, how: git::StashApplied, action: work::Action, words: []u8 } -> End {
         return match how {
             applied{ how = merged } => match merged {
                 done | up_to_date | nothing => End::done{ text = tr::done_apply{ lang } },
@@ -314,7 +314,7 @@ namespace zultree3 {
         if said.len > 0 { git::push_fmt{ into = &text, text = @fmt("{}\n\n", said) } iferr {} }
     }
 
-    fn describe_deleted { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from text {
+    fn describe_deleted { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End {
         let deleted{ each } = report.outcome else { return End::quiet }
         let delete_branches{ unwanted } = report.action else { return End::quiet }
         let all = list::items{ list = each.all }
@@ -343,7 +343,7 @@ namespace zultree3 {
         return if gone == 0 { make_wrong{ line, words } } else { make_partly{ title = tr::done_delete_some{ lang }, line, words } }
     }
 
-    fn describe_tagged { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End from report and text {
+    fn describe_tagged { lang: l10n::Lang, report: *work::Report, mut text: git::Text } -> End {
         let tagged{ here, remotes } = report.outcome else { return End::quiet }
         let mut name: []u8 = ""
         let mut to: [][]u8 = []
@@ -397,7 +397,7 @@ namespace zultree3 {
 
     // What the fault is, in a line or two; git's own first line for those that have no words of their
     // own.
-    fn get_fault_line { lang: l10n::Lang, fault: work::Fault, words: []u8 } -> []u8 from words {
+    fn get_fault_line { lang: l10n::Lang, fault: work::Fault, words: []u8 } -> []u8 {
         return match fault {
             locked => tr::fault_locked{ lang },
             no_git => tr::fault_no_git{ lang },
@@ -412,7 +412,7 @@ namespace zultree3 {
 
     // The line of git's that says what is wrong: the first that begins `fatal:` or `error:`, without
     // that; or the first there is.
-    fn find_said { words: []u8 } -> []u8 from words {
+    fn find_said { words: []u8 } -> []u8 {
         let mut at: usize = 0
         while at < words.len {
             let line = git::get_first_line{ text = words[at..] }

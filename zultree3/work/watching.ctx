@@ -161,7 +161,7 @@ namespace work {
     }
 
     // `path`'s folder; empty for a root's.
-    fn get_parent { path: []u8 } -> []u8 from path {
+    fn get_parent { path: []u8 } -> []u8 {
         for k in 0..path.len {
             let i = path.len - 1 - k
             if not fs::is_separator{ c = path[i] } { continue }

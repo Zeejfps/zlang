@@ -125,7 +125,7 @@ namespace zultree3 {
         fetch: work::Fetch = work::Fetch::not_yet,
     }
 
-    fn get_facts { app: App, repo: u64 } -> ?Facts from app {
+    fn get_facts { app: App, repo: u64 } -> ?Facts {
         let id = if repo == 0 { app.store.active } else { repo }
         let found = store::find_repo{ store = app.store, repo = id } ifnull { return null }
         let state = work::get_state{ work = app.work, repo = id } ifnull { return null }
@@ -153,7 +153,7 @@ namespace zultree3 {
     }
 
     // What is known, new or old; null for nothing yet.
-    fn see_data(T) { seen: work::Seen(T) } -> ?*T from seen {
+    fn see_data(T) { seen: work::Seen(T) } -> ?*T {
         return match seen { never => null, ready{ data } => data, failed{ older } => older }
     }
 
@@ -279,7 +279,7 @@ namespace zultree3 {
     }
 
     // The folder at or above `folder` that has a repository; null for none.
-    fn find_top { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> ?[]u8 from folder {
+    fn find_top { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> ?[]u8 {
         if is_bare{ &fs, heap, folder } { return folder }
         let mut at = folder
         while true {
@@ -309,13 +309,13 @@ namespace zultree3 {
     }
 
     // Without separators at its end, but for a root's.
-    fn trim_folder { path: []u8 } -> []u8 from path {
+    fn trim_folder { path: []u8 } -> []u8 {
         let mut n = path.len
         while n > 1 and fs::is_separator{ c = path[n - 1] } and path[n - 2] != ':' { n = n - 1 }
         return path[..n]
     }
 
-    fn get_folder_name { path: []u8 } -> []u8 from path {
+    fn get_folder_name { path: []u8 } -> []u8 {
         let folder = trim_folder{ path }
         let at = find_last_separator{ path = folder } ifnull { return folder }
         return if at + 1 < folder.len { folder[at + 1..] } else { folder }

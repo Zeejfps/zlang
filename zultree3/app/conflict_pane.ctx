@@ -76,11 +76,11 @@ namespace zultree3 {
         return match versions.disk { bytes{ span } => if span.len > DIFF_MOST { ConflictKind::large } else { ConflictKind::lines }, too_large => ConflictKind::large, missing | link => ConflictKind::lines }
     }
 
-    fn get_disk_text { versions: work::Conflicted } -> []u8 from versions { return if versions.disk is bytes{ span } { git::view{ text = versions.text, span } } else { "" } }
+    fn get_disk_text { versions: work::Conflicted } -> []u8 { return if versions.disk is bytes{ span } { git::view{ text = versions.text, span } } else { "" } }
 
-    fn get_version_text { versions: work::Conflicted, found: git::Found } -> []u8 from versions { return if found is bytes{ span } { git::view{ text = versions.text, span } } else { "" } }
+    fn get_version_text { versions: work::Conflicted, found: git::Found } -> []u8 { return if found is bytes{ span } { git::view{ text = versions.text, span } } else { "" } }
 
-    fn write_short { mut ui: ui::Ui, oid: git::Oid } -> []u8 from ui {
+    fn write_short { mut ui: ui::Ui, oid: git::Oid } -> []u8 {
         let mut hex: [git::HEX_MOST]u8
         ui::write_fmt{ &ui, text = @fmt("{}", git::format_oid{ oid, into = hex[..] }[..7]) }
         return ui::take_text{ &ui }
@@ -88,7 +88,7 @@ namespace zultree3 {
 
     // Ours is where HEAD is, in a rebase what the commits go onto; theirs is what comes in. `marks`: what git
     // wrote after the markers, for one that no operation tells of.
-    fn name_sides { mut ui: ui::Ui, app: App, repo: u64, conflict: ?git::Conflict, marks: [2][]u8 } -> [2]ConflictSide from ui and app and marks {
+    fn name_sides { mut ui: ui::Ui, app: App, repo: u64, conflict: ?git::Conflict, marks: [2][]u8 } -> [2]ConflictSide {
         let lang = ui.lang
         let mut out = [ConflictSide{ name = tr::conflict_mine{ lang }, .. }, ConflictSide{ name = tr::conflict_theirs{ lang }, .. }]
         if let c = conflict {
@@ -412,7 +412,7 @@ namespace zultree3 {
         return out
     }
 
-    fn write_take { mut ui: ui::Ui, name: []u8 } -> []u8 from ui {
+    fn write_take { mut ui: ui::Ui, name: []u8 } -> []u8 {
         ui::write_fmt{ &ui, text = tr::conflict_take{ lang = ui.lang, name, _ } }
         return ui::take_text{ &ui }
     }
@@ -577,7 +577,7 @@ namespace zultree3 {
         if let view = find_view{ &app, repo } { note_resolved{ &app, view, ticket = c.ticket, paths = [path] } }
     }
 
-    fn join_choices { mut app: App, of: ConflictText, text: []u8, mut into: git::Text } -> ?[]u8 from into {
+    fn join_choices { mut app: App, of: ConflictText, text: []u8, mut into: git::Text } -> ?[]u8 {
         write_joined{ of, text, &into } iferr err{ error } {
             note_trouble{ &app, error }
             return null

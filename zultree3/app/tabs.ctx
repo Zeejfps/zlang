@@ -58,7 +58,7 @@ namespace zultree3 {
         return false
     }
 
-    fn find_opened { tabs: Tabs, tab: u64 } -> ?Opened from tabs {
+    fn find_opened { tabs: Tabs, tab: u64 } -> ?Opened {
         for o in list::items{ list = tabs.opened } { if o.tab == tab { return o } }
         return null
     }

@@ -48,7 +48,7 @@ namespace store {
         return HeldProfile{ block, matches, profile = Profile{ id, name, author, email, ssh_key, matches } }
     }
 
-    fn cut_text { block: []u8, mut at: usize, len: usize } -> []u8 from block {
+    fn cut_text { block: []u8, mut at: usize, len: usize } -> []u8 {
         at = at + len
         return block[at - len..at]
     }
@@ -64,7 +64,7 @@ namespace store {
 
     fn count_profiles { store: Store } -> usize { return store.profiles.len }
 
-    fn get_profile { store: Store, at: usize } -> Profile from store {
+    fn get_profile { store: Store, at: usize } -> Profile {
         return list::items{ list = store.profiles }[at].profile
     }
 

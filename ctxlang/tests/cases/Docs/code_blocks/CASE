@@ -2,7 +2,7 @@
 // the context the HTML comment before it gives, or has exactly the errors its `// error:`
 // comments state; a ```text block is anything else. tests/helpers/docs.ctx says how.
 //# build docs: {home}/tests/helpers/docs.ctx
-//# $ {docs} {ctxc} {dir}/blocks {home}/docs/spec.md {home}/docs/quickref.md {home}/docs/quickref/build.md {home}/docs/quickref/calls.md {home}/docs/quickref/capabilities.md {home}/docs/quickref/control.md {home}/docs/quickref/memory.md {home}/docs/quickref/mistakes.md {home}/docs/quickref/modules.md {home}/docs/quickref/tasks.md {home}/docs/quickref/tests.md {home}/docs/quickref/text.md {home}/docs/quickref/types.md
+//# $ {docs} {ctxc} {dir}/blocks {home}/docs/spec.md {home}/docs/quickref.md {home}/docs/quickref/build.md {home}/docs/quickref/calls.md {home}/docs/quickref/capabilities.md {home}/docs/quickref/control.md {home}/docs/quickref/memory.md {home}/docs/quickref/mistakes.md {home}/docs/quickref/modules.md {home}/docs/quickref/tasks.md {home}/docs/quickref/tests.md {home}/docs/quickref/text.md {home}/docs/quickref/types.md {home}/docs/quickref/watch.md
 //# env: CTX_HOME={home}
 //# timeout: 300
 //# stdout:

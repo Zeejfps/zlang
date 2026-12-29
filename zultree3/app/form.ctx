@@ -40,10 +40,10 @@ namespace zultree3 {
         return true
     }
 
-    fn see_text { text: git::Text } -> []u8 from text { return list::items{ list = text } }
+    fn see_text { text: git::Text } -> []u8 { return list::items{ list = text } }
 
     // What a user types around a name isn't of it.
-    fn see_name { text: git::Text } -> []u8 from text { return git::trim{ text = list::items{ list = text } } }
+    fn see_name { text: git::Text } -> []u8 { return git::trim{ text = list::items{ list = text } } }
 
     fn add_form_label { mut ui: ui::Ui, label: []u8 } {
         ui::add_text{ &ui, text = label, style = ui::TextStyle{ color = ui.theme.text_muted, size = get_small{ theme = ui.theme }, .. }, box = ui::Box{ .. } }
@@ -162,7 +162,7 @@ namespace zultree3 {
 
     // ---- the status
 
-    fn get_form_status { app: App, busy: []u8, bad: ?[]u8, idle: Status } -> Status from app and busy and bad and idle {
+    fn get_form_status { app: App, busy: []u8, bad: ?[]u8, idle: Status } -> Status {
         if app.dialog.ticket == 0 { if let text = bad { return Status::bad{ text } } }
         return get_status{ app, busy, idle }
     }
@@ -214,7 +214,7 @@ namespace zultree3 {
     }
 
     // A commit's subject, from the history as far as it is read; empty where it isn't there.
-    fn find_subject { app: App, repo: u64, oid: git::Oid } -> []u8 from app {
+    fn find_subject { app: App, repo: u64, oid: git::Oid } -> []u8 {
         let history = see_data(work::History){ seen = work::get_history{ work = app.work, repo } } ifnull { return "" }
         for page in list::items{ list = history.pages } { for c in list::items{ list = page.log.commits } { if c.oid == oid { return git::view{ text = page.log.text, span = c.subject } } } }
         return ""

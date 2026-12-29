@@ -50,7 +50,7 @@ namespace git {
     const LOOK_EVERY: u64 = 50000000
 
     // The lock file that made the last action fail with `locked`.
-    fn get_lock { said: Said } -> []u8 from said {
+    fn get_lock { said: Said } -> []u8 {
         return list::items{ list = said.lock }
     }
 
@@ -294,7 +294,7 @@ namespace git {
     }
 
     // `refs/heads/NAME`, or another prefix's, in `into` (emptied first).
-    fn write_ref { prefix: []u8, name: []u8, mut into: Text } -> ![]u8 from into {
+    fn write_ref { prefix: []u8, name: []u8, mut into: Text } -> ![]u8 {
         list::clear{ list = &into }
         _ = try add_text{ text = &into, bytes = prefix }
         _ = try add_text{ text = &into, bytes = name }
@@ -368,7 +368,7 @@ namespace git {
 
     // `GIT_SSH_COMMAND=...`, in `into`: the ssh git would run in `dir`, told never to ask. Empty,
     // for git to go by itself, where that is a program whose options aren't known.
-    fn make_ssh_entry { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 from into {
+    fn make_ssh_entry { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, mut into: Text } -> ![]u8 {
         let key: []u8 = "GIT_SSH_COMMAND="
         let mut set = make_text{ heap = into.heap }
         defer list::free{ list = &set }

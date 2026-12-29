@@ -55,7 +55,7 @@ namespace zultree3 {
     const NO_REMOTE_ONLY: []u8 = "hide remote-only"
     const REF_FOLDS: []u8 = "ref folds"
 
-    fn find_view { mut app: App, repo: u64 } -> ?*mut View from app {
+    fn find_view { mut app: App, repo: u64 } -> ?*mut View {
         for v in list::items{ list = app.views.all } { if v.repo == repo { return v } }
         if repo == 0 or store::find_repo{ store = app.store, repo } == null { return null }
         let heap = app.heap
@@ -95,7 +95,7 @@ namespace zultree3 {
 
     struct Pane { tab: u64, commit: CommitPane, diff: DiffPane, waited: f64 = 0.0 }
 
-    fn find_pane { mut app: App, tab: u64 } -> ?*mut Pane from app {
+    fn find_pane { mut app: App, tab: u64 } -> ?*mut Pane {
         for p in list::items{ list = app.views.panes } { if p.tab == tab { return p } }
         let heap = app.heap
         let pane = std::alloc::new(Pane, heap::Heap){ realloc = heap::alloc, heap, value = Pane{ tab, commit = make_commit_pane{ heap, tab }, diff = make_diff_pane{ heap, tab }, .. } } iferr { return null }

@@ -316,7 +316,7 @@ namespace git {
 
     // `path` as git writes it, in `into`: the index must have a submodule there, so that none of
     // these ever takes a file or a folder away.
-    fn find_module { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, mut into: Text } -> ![]u8 from into {
+    fn find_module { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8, mut into: Text } -> ![]u8 {
         let name = trim_separators{ path = try make_git_path{ &proc, path, &into } }
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }

@@ -207,7 +207,7 @@ namespace zultree3 {
         }
     }
 
-    fn list_file { text: git::Text, file: git::File, source: git::Source } -> ListedFile from text {
+    fn list_file { text: git::Text, file: git::File, source: git::Source } -> ListedFile {
         let f = to_change_file{ text, file }
         return ListedFile{ path = f.path, from = get_path_before{ text, file }, status = f.status, source, submodule = git::is_submodule{ file }, mode_only = f.mode_only }
     }

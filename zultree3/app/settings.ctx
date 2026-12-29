@@ -115,7 +115,7 @@ namespace zultree3 {
 
     fn get_gap { a: f32, b: f32 } -> f32 { return if a > b { a - b } else { b - a } }
 
-    fn write_percent { mut ui: ui::Ui, percent: u32 } -> []u8 from ui {
+    fn write_percent { mut ui: ui::Ui, percent: u32 } -> []u8 {
         ui::write_fmt{ &ui, text = @fmt("{}%", percent) }
         return ui::take_text{ &ui }
     }

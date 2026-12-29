@@ -50,16 +50,16 @@ namespace git {
         list::free{ list = &lanes.lanes }
     }
 
-    fn get_incoming { graph: Graph, row: Row } -> []Line from graph {
+    fn get_incoming { graph: Graph, row: Row } -> []Line {
         return list::items{ list = graph.lines }[row.first..row.first + @as(usize, row.incoming)]
     }
 
-    fn get_passing { graph: Graph, row: Row } -> []Line from graph {
+    fn get_passing { graph: Graph, row: Row } -> []Line {
         let from = row.first + @as(usize, row.incoming)
         return list::items{ list = graph.lines }[from..from + @as(usize, row.passing)]
     }
 
-    fn get_parent_lines { graph: Graph, row: Row } -> []Line from graph {
+    fn get_parent_lines { graph: Graph, row: Row } -> []Line {
         let from = row.first + @as(usize, row.incoming) + @as(usize, row.passing)
         return list::items{ list = graph.lines }[from..from + @as(usize, row.parents)]
     }

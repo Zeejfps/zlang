@@ -349,7 +349,7 @@ namespace zultree3 {
     }
 
     // The branch, or where a detached HEAD is; nothing while it isn't known.
-    fn get_head_words { mut ui: ui::Ui, facts: Facts } -> []u8 from ui and facts {
+    fn get_head_words { mut ui: ui::Ui, facts: Facts } -> []u8 {
         if not facts.detached { return facts.branch }
         let commit = facts.commit ifnull { return "" }
         let mut hex: [git::HEX_MOST]u8
@@ -603,7 +603,7 @@ namespace zultree3 {
     }
 
     // `word` and `n`: an id for one of many alike.
-    fn write_number { word: []u8, n: u64, into: []mut u8 } -> []u8 from into {
+    fn write_number { word: []u8, n: u64, into: []mut u8 } -> []u8 {
         let mut room = std::fixed::new{ buf = into }
         let mut b = std::utf8::builder{ realloc = std::fixed::alloc, heap = &room }
         std::utf8::push_fmt{ &b, text = @fmt("{}{}", word, n) } iferr { return into[..0] }

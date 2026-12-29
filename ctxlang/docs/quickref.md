@@ -15,6 +15,7 @@ fix, and `ctxc check --fix DIR` makes many of them. Open a page below only when 
 | [tests](quickref/tests.md) | writing `#test` functions |
 | [tasks](quickref/tasks.md) | threads, shared values, atomics |
 | [capabilities](quickref/capabilities.md) | effects, C functions and libraries |
+| [watch](quickref/watch.md) | being told of what changes in a folder |
 | [mistakes](quickref/mistakes.md) | what is written in other languages, and what to write here |
 | [spec.md](spec.md) | the exact rule: search it, don't read it whole |
 
