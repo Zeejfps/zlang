@@ -1,0 +1,566 @@
+// One piece of work for a task, what it finds, and how the finds come back to the window's thread.
+//
+//   Job, Task        what is to be done, with a copy of all it needs
+//   Out              something found: a job may find several, and says each as soon as it has it
+//   Box              where the finds wait, under a lock, for the next `step` to take the whole list
+//   run_task         does the job's task, on a task of its own (keeper.ctx)
+//
+// Everything a job is given and finds is on the one heap of Work's: a Heap is a permission and no
+// more, and the platform's heap is every thread's, so what one task has made another may keep and
+// free.
+
+use std::{Clock, Fs, Proc, Threads, clock, fs, heap, list, mutex, proc, sync, task}
+
+namespace work {
+    // What a job reads, or does. The first are a repo's parts, each with a Head.
+    enum Kind: u8 { find, ignores, summary, status, refs, operation, worktrees, submodules, identity, search, more, ask, act, look, watch_files, watch_shared, wait_back }
+
+    // The kinds that have a Head.
+    const PARTS: [_]Kind = [Kind::find, Kind::ignores, Kind::summary, Kind::status, Kind::refs, Kind::operation, Kind::worktrees, Kind::submodules, Kind::identity, Kind::search]
+
+    // `where_only`: the refs have moved and no file has. `early`: nothing is known yet, so the files
+    // are worth having before their lines are counted. `count`: the commits to read. `ours`: the
+    // paths, from the folder watched, that are this package's to look at, as get_root says.
+    union Task {
+        find,
+        ignores,
+        summary{ where_only: bool },
+        status{ early: bool },
+        refs{ remote_only: bool, stashes: bool, count: usize },
+        operation,
+        worktrees,
+        submodules,
+        identity,
+        search{ find: git::Find, remote_only: bool, stashes: bool, count: usize },
+        more{ cursor: Cursor, first: usize, count: usize, of_search: bool },
+        ask{ ask: Ask },
+        act{ ticket: u64, action: Action, as: As, quietly: bool },
+        look{ paths: [][]u8 },
+        watch{ root: Root },
+        wait_back{ missing: bool },
+    }
+
+    // Whom an action is done as: the profile `pinned`, or the one that matches the remote, or for
+    // no profiles as git would by itself.
+    struct As { named: bool, pinned: u64, profiles: []store::Profile }
+
+    // What a watch is of: a working tree; a git folder with one worktree, or the files of a bare
+    // repository; or one that several share, in which this one's own is at `place`.
+    union Root { files{ has_git: bool }, git, shared{ place: []u8 } }
+
+    struct Job {
+        heap: *mut heap::Heap,
+        keep: Keep,                     // what the texts here are in
+        repo: u64,                      // 0 for none
+        kind: Kind,
+        task: Task,
+        dir: []u8, git_dir: []u8, common_dir: []u8,
+        env: [][]u8,
+        // The window's.
+        asked: ?*mut Asked = null,
+        local: bool = false,            // an action that touches the index or the files: `quit` lets it finish
+        brief: bool = false,            // and talks to no remote: reads wait for it
+        background: bool = false,       // a fetch the user didn't ask for
+        reported: bool = false,         // an action's end has come
+        began: u64 = 0,
+        progress: ?git::Progress = null,
+        // Both sides', by atomics: `stop`, it is to end; `finished`, the task has done; `over`, all
+        // of it has ended, and the job is the window's again; `quiet`, how long a watch waits for
+        // changes to stop, in nanoseconds.
+        stop: u32 = 0, finished: u32 = 0, over: u32 = 0, quiet: u64 = QUIET_LEAST,
+        // Folders a watch is to say nothing of. `next_skips` is under the box's lock.
+        skips: ?*mut Skips = null, next_skips: ?*mut Skips = null,
+    }
+
+    struct Skips { keep: Keep, paths: [][]u8 }
+
+    // Why a folder is no repository.
+    enum NoRepo: u8 { missing, not_repository }
+
+    // Why a repo's changes aren't seen as they happen. `out_of_watches`: the system has no more to
+    // give (Linux's fs.inotify.max_user_watches).
+    enum NoWatch: u8 { out_of_watches, refused }
+
+    union Out {
+        found{ repo: git::Repo },
+        not_found{ why: NoRepo },
+        ignores{ skips: *mut Skips },
+        summary{ summary: Summary, whole: bool },
+        status{ status: git::Status, took: u64, last: bool },
+        refs{ refs: git::Refs },
+        history{ history: History },
+        no_history{ why: Failure },             // the refs were read, and the commits not
+        operation{ ongoing: Ongoing },
+        worktrees{ worktrees: git::Worktrees },
+        submodules{ submodules: git::Submodules },
+        identity{ identity: Identity },
+        search{ history: History },
+        more{ page: ?Page, cursor: Cursor, ended: bool, why: ?Failure },
+        answer{ answer: Answer },
+        progress{ progress: git::Progress },
+        ended{ outcome: Outcome, words: git::Text, lock: git::Text },
+        gone{ which: []mut bool },              // of a look's paths
+        watching,
+        changed{ changes: Changes },
+        watch_over{ why: ?NoWatch },            // null: the folder is gone
+        back,
+        failed{ why: Failure },
+    }
+
+    fn free_out { heap: *mut heap::Heap, mut out: Out } {
+        match out {
+            found{ repo } => {
+                let mut own = repo
+                git::free_repo{ repo = &own }
+            }
+            ignores{ skips } => { free_skips{ heap, skips } }
+            summary{ summary } => {
+                let mut own = summary
+                free_summary{ summary = &own }
+            }
+            status{ status } => {
+                let mut own = status
+                git::free_status{ status = &own }
+            }
+            refs{ refs } => {
+                let mut own = refs
+                git::free_refs{ refs = &own }
+            }
+            history{ history } | search{ history } => {
+                let mut own = history
+                free_history{ history = &own }
+            }
+            no_history{ why } | failed{ why } => {
+                let mut own = why
+                free_failure{ failure = &own }
+            }
+            operation{ ongoing } => {
+                let mut own = ongoing
+                free_ongoing{ ongoing = &own }
+            }
+            worktrees{ worktrees } => {
+                let mut own = worktrees
+                git::free_worktrees{ worktrees = &own }
+            }
+            submodules{ submodules } => {
+                let mut own = submodules
+                git::free_submodules{ submodules = &own }
+            }
+            identity{ identity } => {
+                let mut own = identity
+                free_identity{ identity = &own }
+            }
+            more{ page, cursor, why } => {
+                if let p = page {
+                    let mut own = p
+                    free_page{ page = &own }
+                }
+                let mut c = cursor
+                free_cursor{ cursor = &c }
+                if let w = why {
+                    let mut own = w
+                    free_failure{ failure = &own }
+                }
+            }
+            answer{ answer } => {
+                let mut own = answer
+                free_answer{ answer = &own }
+            }
+            ended{ outcome, words, lock } => {
+                let mut own = outcome
+                free_outcome{ outcome = &own }
+                let mut w = words
+                list::free{ list = &w }
+                let mut l = lock
+                list::free{ list = &l }
+            }
+            gone{ which } => { _ = std::alloc::resize(bool, heap::Heap){ realloc = heap::alloc, heap, mem = which, count = 0 } iferr {} }
+            not_found | progress | watching | changed | watch_over | back => {}
+        }
+    }
+
+    fn free_skips { heap: *mut heap::Heap, skips: *mut Skips } {
+        free_keep{ keep = &skips.keep }
+        std::alloc::free(Skips, heap::Heap){ realloc = heap::alloc, heap, p = skips }
+    }
+
+    // A job that is over, or was never started.
+    fn free_job { job: *mut Job } {
+        let heap = job.heap
+        // A walk that never got to a task, or that a stopped one left.
+        if job.task is more{ cursor } {
+            if @atomic_load(&job.finished) == 0 {
+                let mut own = cursor
+                free_cursor{ cursor = &own }
+            }
+        }
+        if let s = job.skips { free_skips{ heap, skips = s } }
+        if let s = job.next_skips { free_skips{ heap, skips = s } }
+        free_keep{ keep = &job.keep }
+        std::alloc::free(Job, heap::Heap){ realloc = heap::alloc, heap, p = job }
+    }
+
+    // ---- the box
+
+    struct Mail { job: *mut Job, out: Out }
+
+    // Reached through a pointer by the window's thread and every task, under `lock` but for the
+    // atomics: `posted`, there is something for the window; `ordered`, for the keeper; `stopping`, a
+    // watch among what is to stop.
+    struct Box {
+        lock: mutex::Mutex,
+        mail: list::List(Mail, heap::Heap),
+        orders: list::List(*mut Job, heap::Heap),       // jobs to start
+        alarm: u64,                                     // when to wake the window; 0 for never
+        posted: u32,
+        ordered: u32,
+        stopping: u32,
+    }
+
+    // Rung for the tasks that wait: when there are orders, when a task has finished, when a job is
+    // to stop. What it holds says nothing.
+    type Bell = sync::Guarded(u64)
+
+    fn ring { mut bell: Bell } { sync::with{ guarded = &bell, run = count_ring{ _ } } }
+
+    fn count_ring { mut value: u64 } { value = value +% 1 }
+
+    // Leaves `out` for the window, and wakes it. Where there is no memory for it, it is lost, and the
+    // window learns when the job is over that nothing came.
+    fn post { box: *mut Box, job: *mut Job, out: Out, wake: &thread fn{} } {
+        let mut own = out
+        let mut kept = true
+        {
+            mutex::lock{ mutex = &box.lock }
+            defer mutex::unlock{ mutex = &box.lock }
+            list::push{ list = &box.mail, item = Mail{ job, out } } iferr { kept = false }
+            @atomic_store(&box.posted, 1)
+        }
+        if not kept { free_out{ heap = job.heap, out = &own } }
+        wake{}
+    }
+
+    // ---- a job's task
+
+    // The task of `job`, to its end. What it finds is posted; when it fails so is why, unless it was
+    // stopped: then nobody wants to know.
+    fn run_task {
+        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut bell: Bell,
+        box: *mut Box, job: *mut Job, wake: &thread fn{},
+    } -> ! {
+        defer {
+            @atomic_store(&job.finished, 1)
+            ring{ &bell }
+        }
+        let mut said = git::make_said{ heap = job.heap }
+        defer git::free_said{ said = &said }
+        said.env = job.env
+        if job.task is act {
+            perform{ &proc, &fs, &threads, &said, box, job, wake }
+            return
+        }
+        if job.task is more {
+            read_more_page{ &proc, &fs, &said, box, job, wake }
+            return
+        }
+        do_task{ &proc, &fs, &clock, &said, box, job, wake } iferr err{ error } {
+            if error is task::cancelled { return }
+            post{ box, job, out = Out::failed{ why = make_failure{ &said, error } }, wake }
+        }
+    }
+
+    fn do_task { mut proc: Proc, mut fs: Fs, mut clock: Clock, mut said: git::Said, box: *mut Box, job: *mut Job, wake: &thread fn{} } -> ! {
+        let heap = job.heap
+        let dir = job.dir
+        match job.task {
+            find => { post{ box, job, out = try find_folder{ &proc, &fs, &said, dir }, wake } }
+            ignores => { post{ box, job, out = Out::ignores{ skips = try read_ignores{ &proc, &fs, &said, dir } }, wake } }
+            summary{ where_only } => {
+                let mut summary = Summary{ at = git::make_where{ heap }, changed = false }
+                read_summary{ &proc, &fs, &said, dir, where_only, &summary } iferr err{ error } {
+                    free_summary{ &summary }
+                    return error
+                }
+                post{ box, job, out = Out::summary{ summary, whole = not where_only }, wake }
+            }
+            status{ early } => { try read_status{ &proc, &fs, &clock, &said, box, job, early, wake } }
+            refs{ remote_only, stashes, count } => { try read_refs{ &proc, &fs, &said, box, job, choice = git::Choice::all{ remote_only, stashes }, count, wake } }
+            operation => {
+                let mut operation = try git::read_operation{ &proc, &fs, &said, dir, git_dir = job.git_dir }
+                let message = git::read_merge_message{ &fs, git_dir = job.git_dir, into = &operation.text } iferr err{ error } {
+                    git::free_operation{ &operation }
+                    return error
+                }
+                post{ box, job, out = Out::operation{ ongoing = Ongoing{ operation, message } }, wake }
+            }
+            worktrees => {
+                let mut worktrees = git::make_worktrees{ heap }
+                git::read_worktrees{ &proc, &fs, &said, dir, &worktrees } iferr err{ error } {
+                    git::free_worktrees{ &worktrees }
+                    return error
+                }
+                post{ box, job, out = Out::worktrees{ worktrees }, wake }
+            }
+            submodules => {
+                let mut submodules = git::make_submodules{ heap }
+                git::read_submodules{ &proc, &fs, &said, dir, &submodules } iferr err{ error } {
+                    git::free_submodules{ &submodules }
+                    return error
+                }
+                post{ box, job, out = Out::submodules{ submodules }, wake }
+            }
+            identity => { post{ box, job, out = Out::identity{ identity = try read_identity{ &proc, &fs, &said, dir } }, wake } }
+            search{ find, remote_only, stashes, count } => {
+                let mut refs = git::make_refs{ heap }
+                defer git::free_refs{ &refs }
+                try git::read_refs{ &proc, &fs, &said, dir, &refs }
+                post{ box, job, out = Out::search{ history = try read_history{ &proc, &fs, &said, dir, refs, choice = git::Choice::all{ remote_only, stashes }, find, count } }, wake }
+            }
+            ask{ ask } => { post{ box, job, out = Out::answer{ answer = try find_answer{ &proc, &fs, &said, dir, common_dir = job.common_dir, ask } }, wake } }
+            look{ paths } => {
+                let which = try std::alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = paths.len }
+                for path at i in paths { which[i] = is_gone{ &fs, path } }
+                post{ box, job, out = Out::gone{ which }, wake }
+            }
+            watch{ root } => { try watch_folder{ &fs, &clock, box, job, root, wake } }
+            wait_back{ missing } => {
+                if try wait_for_return{ &proc, &fs, &said, path = dir, missing } { post{ box, job, out = Out::back, wake } }
+            }
+            more | act => {}
+        }
+    }
+
+    // ---- the reads
+
+    // Settings a read's git has besides the caller's `env`: `git diff` writes the index when it finds
+    // files whose times alone have changed, though it is told to take no locks, and the watch would
+    // see that and set off the next. Added after any the environment has already (GIT_CONFIG_COUNT).
+    fn make_read_env { mut proc: Proc, keep: *mut Keep, env: [][]u8 } -> ![][]u8 {
+        let name: []u8 = "GIT_CONFIG_COUNT="
+        let mut count: []u8 = proc::env{ &proc, name = name[..name.len - 1] } ifnull ""
+        for e in env { if git::starts_with{ text = e, prefix = name } { count = e[name.len..] } }
+        let n = git::read_number{ text = count } ifnull 0
+        let mut text = git::make_text{ heap = keep.heap }
+        defer list::free{ list = &text }
+        try git::push_fmt{ into = &text, text = @fmt("GIT_CONFIG_COUNT={}", n + 1) }
+        let one = text.len
+        try git::push_fmt{ into = &text, text = @fmt("GIT_CONFIG_KEY_{}=diff.autoRefreshIndex", n) }
+        let two = text.len
+        try git::push_fmt{ into = &text, text = @fmt("GIT_CONFIG_VALUE_{}=false", n) }
+        let all: []u8 = list::items{ list = text }
+        let mut entries = list::new([]u8){ realloc = heap::alloc, heap = keep.heap }
+        defer list::free{ list = &entries }
+        for e in env { if not git::starts_with{ text = e, prefix = name } { try list::push{ list = &entries, item = e } } }
+        for e in [all[..one], all[one..two], all[two..]] { try list::push{ list = &entries, item = e } }
+        return try keep_texts{ keep, texts = list::items{ list = entries } }
+    }
+
+    fn is_gone { mut fs: Fs, path: []u8 } -> bool {
+        return fs::get_kind{ &fs, path } is fs::not_found | fs::not_directory
+    }
+
+    // The repository whose top folder is `dir`. One that `dir` is only somewhere in doesn't count: a
+    // folder that has lost its `.git` isn't its parent's repository.
+    fn find_folder { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8 } -> !Out {
+        let kind = fs::get_kind{ &fs, path = dir } iferr err{ error } {
+            // A drive that isn't there has errors of its own.
+            if error is task::cancelled { return error }
+            return Out::not_found{ why = NoRepo::missing }
+        }
+        if kind == fs::Kind::file { return Out::not_found{ why = NoRepo::not_repository } }
+        let mut repo = (try git::find_repo{ &proc, &fs, &said, dir }) ifnull { return Out::not_found{ why = NoRepo::not_repository } }
+        let top = match repo.top { folder{ path } => path, bare => repo.git_dir }
+        let same = git::is_same_folder{ &proc, &fs, heap = said.heap, a = git::view{ text = repo.text, span = top }, b = dir } iferr err{ error } {
+            git::free_repo{ &repo }
+            return error
+        }
+        if same { return Out::found{ repo } }
+        git::free_repo{ &repo }
+        return Out::not_found{ why = NoRepo::not_repository }
+    }
+
+    // The folders in which everything is ignored: what is written there (a build, packages) changes
+    // nothing that git shows. A file in one that is added by force is seen when it is staged, but
+    // what is written to it after isn't seen as it happens, until these are read again.
+    fn read_ignores { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8 } -> !*mut Skips {
+        let heap = said.heap
+        let mut out = git::make_text{ heap }
+        defer list::free{ list = &out }
+        try git::run{ &proc, &fs, &said, dir, doing = "list the ignored folders", call = git::Call{ args = ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], .. }, &out }
+        let mut folders = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &folders }
+        let mut fields = git::Fields{ text = list::items{ list = out }, .. }
+        while true {
+            let field = git::next_field{ &fields } ifnull { break }
+            let path = git::cut{ text = fields.text, span = field }
+            if path.len > 1 and path[path.len - 1] == '/' { try list::push{ list = &folders, item = path[..path.len - 1] } }
+        }
+        let mut keep = make_keep{ heap }
+        let paths = keep_texts{ keep = &keep, texts = list::items{ list = folders } } iferr err{ error } {
+            free_keep{ &keep }
+            return error
+        }
+        return std::alloc::new(Skips, heap::Heap){ realloc = heap::alloc, heap, value = Skips{ keep, paths } } iferr err{ error } {
+            free_keep{ &keep }
+            return error
+        }
+    }
+
+    fn read_summary { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, where_only: bool, mut summary: Summary } -> ! {
+        if where_only { return try git::read_where{ &proc, &fs, &said, dir, at = &summary.at } }
+        summary.changed = try git::read_summary{ &proc, &fs, &said, dir, at = &summary.at }
+    }
+
+    fn read_status { mut proc: Proc, mut fs: Fs, mut clock: Clock, mut said: git::Said, box: *mut Box, job: *mut Job, early: bool, wake: &thread fn{} } -> ! {
+        let from = clock::read_monotonic{ &clock }
+        let mut status = git::make_status{ heap = job.heap }
+        git::read_status{ &proc, &fs, &said, dir = job.dir, &status } iferr err{ error } {
+            git::free_status{ &status }
+            return error
+        }
+        let took = clock::read_monotonic{ &clock } - from
+        if early {
+            let mut first = git::make_status{ heap = job.heap }
+            copy_status{ from = status, into = &first } iferr err{ error } {
+                git::free_status{ status = &first }
+                git::free_status{ &status }
+                return error
+            }
+            post{ box, job, out = Out::status{ status = first, took, last = false }, wake }
+        }
+        git::count_lines{ &proc, &fs, &said, dir = job.dir, &status } iferr err{ error } {
+            if error is task::cancelled {
+                git::free_status{ &status }
+                return error
+            }
+            // The files are known, and only their lines not.
+        }
+        post{ box, job, out = Out::status{ status, took, last = true }, wake }
+    }
+
+    fn read_refs { mut proc: Proc, mut fs: Fs, mut said: git::Said, box: *mut Box, job: *mut Job, choice: git::Choice, count: usize, wake: &thread fn{} } -> ! {
+        let heap = job.heap
+        let mut refs = git::make_refs{ heap }
+        git::read_refs{ &proc, &fs, &said, dir = job.dir, &refs } iferr err{ error } {
+            git::free_refs{ &refs }
+            return error
+        }
+        // The commits are of the same refs: a walk of others could show a branch where it isn't.
+        let mut own = git::make_refs{ heap }
+        defer git::free_refs{ refs = &own }
+        copy_refs{ from = refs, into = &own } iferr err{ error } {
+            git::free_refs{ &refs }
+            return error
+        }
+        post{ box, job, out = Out::refs{ refs }, wake }
+        let history = read_history{ &proc, &fs, &said, dir = job.dir, refs = own, choice, find = git::Find::everything, count } iferr err{ error } {
+            if error is task::cancelled { return error }
+            post{ box, job, out = Out::no_history{ why = make_failure{ &said, error } }, wake }
+            return
+        }
+        post{ box, job, out = Out::history{ history }, wake }
+    }
+
+    fn copy_list(T) { from: list::List(T, heap::Heap), mut into: list::List(T, heap::Heap) } -> ! {
+        try list::reserve{ list = &into, extra = from.len }
+        for x in list::items{ list = from } { try list::push{ list = &into, item = x } }
+    }
+
+    fn copy_status { from: git::Status, mut into: git::Status } -> ! {
+        _ = try git::add_text{ text = &into.text, bytes = list::items{ list = from.text } }
+        into.head = from.head
+        into.upstream = from.upstream
+        into.stashes = from.stashes
+        try copy_list{ from = from.staged, into = &into.staged }
+        try copy_list{ from = from.unstaged, into = &into.unstaged }
+        try copy_list{ from = from.conflicts, into = &into.conflicts }
+    }
+
+    fn copy_refs { from: git::Refs, mut into: git::Refs } -> ! {
+        _ = try git::add_text{ text = &into.text, bytes = list::items{ list = from.text } }
+        into.head = from.head
+        try copy_list{ from = from.branches, into = &into.branches }
+        try copy_list{ from = from.remotes, into = &into.remotes }
+        try copy_list{ from = from.remote_branches, into = &into.remote_branches }
+        try copy_list{ from = from.tags, into = &into.tags }
+        try copy_list{ from = from.stashes, into = &into.stashes }
+    }
+
+    // The first `count` commits, or what a search finds of them.
+    fn read_history { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, refs: git::Refs, choice: git::Choice, find: git::Find, count: usize } -> !History {
+        let heap = said.heap
+        let mut history = make_history{ heap }
+        let mut cursor = Cursor{ walk = try git::start_walk{ heap, refs, choice, find }, lanes = git::make_lanes{ heap } }
+        let page = read_page{ &proc, &fs, &said, dir, &cursor, first = 0, count } iferr err{ error } {
+            free_cursor{ &cursor }
+            return error
+        }
+        list::push{ list = &history.pages, item = page } iferr err{ error } {
+            let mut own = page
+            free_page{ page = &own }
+            free_cursor{ &cursor }
+            return error
+        }
+        history.count = page.log.commits.len
+        history.more = not cursor.walk.ended
+        history.cursor = cursor
+        return history
+    }
+
+    fn read_page { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, mut cursor: Cursor, first: usize, count: usize } -> !Page {
+        let heap = said.heap
+        let mut page = Page{ first, log = git::make_log{ heap }, graph = git::make_graph{ heap } }
+        fill_page{ &proc, &fs, &said, dir, &cursor, count, &page } iferr err{ error } {
+            free_page{ &page }
+            return error
+        }
+        return page
+    }
+
+    fn fill_page { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, mut cursor: Cursor, count: usize, mut page: Page } -> ! {
+        _ = try git::read_page{ &proc, &fs, &said, dir, walk = &cursor.walk, count, log = &page.log }
+        if cursor.walk.find is everything { try git::assign_lanes{ lanes = &cursor.lanes, graph = &page.graph, log = page.log, commits = list::items{ list = page.log.commits } } }
+    }
+
+    // The next page. The walk goes back to the window whatever happens, as it was if git failed, so
+    // that the page can be asked for again.
+    fn read_more_page { mut proc: Proc, mut fs: Fs, mut said: git::Said, box: *mut Box, job: *mut Job, wake: &thread fn{} } {
+        let more{ cursor = given, first, count } = job.task else { return }
+        let mut cursor = given
+        let mut why: ?Failure = null
+        let mut page: ?Page = null
+        match read_page{ &proc, &fs, &said, dir = job.dir, &cursor, first, count } {
+            ok{ value } => { page = value }
+            err{ error } => { why = make_failure{ &said, error } }
+        }
+        post{ box, job, out = Out::more{ page, cursor, ended = cursor.walk.ended, why }, wake }
+    }
+
+    fn read_identity { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8 } -> !Identity {
+        let mut identity = Identity{ git = try git::read_identity{ &proc, &fs, &said, dir }, url = git::make_text{ heap = said.heap } }
+        read_url{ &proc, &fs, &said, dir, into = &identity.url } iferr err{ error } {
+            free_identity{ &identity }
+            return error
+        }
+        return identity
+    }
+
+    // The URL of the remote `origin`, or of the first there is.
+    fn read_url { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, mut into: git::Text } -> ! {
+        let mut out = git::make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        // Records of `KEY LF VALUE`; 1 is for none.
+        let end = try git::run_git{ &proc, &fs, &said, dir, call = git::Call{ args = ["config", "-z", "--get-regexp", "^remote\\..*\\.url$"], .. }, &out, most = git::NO_MOST }
+        if end.code > 1 { return git::git_failed{ step = "read the remotes" } }
+        let mut fields = git::Fields{ text = list::items{ list = out }, .. }
+        let mut url: []u8 = ""
+        while true {
+            let field = git::next_field{ &fields } ifnull { break }
+            let record = git::cut{ text = fields.text, span = field }
+            let line = git::find_byte{ text = record, byte = '\n' } ifnull { continue }
+            if url.len == 0 or record[..line] == "remote.origin.url" { url = record[line + 1..] }
+            if record[..line] == "remote.origin.url" { break }
+        }
+        _ = try git::add_text{ text = &into, bytes = url }
+    }
+}

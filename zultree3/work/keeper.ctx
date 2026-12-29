@@ -1,0 +1,123 @@
+// The tasks: a keeper, which starts one for each job as it is ordered, and rings when it is time to
+// wake the window; and for each job two, one that does it and one that waits for that to end, or for
+// the word to stop it.
+//
+// git and the disk are waited for by blocking, which only a cancel of the very task ends, and a
+// cancel waits for the task: so each job has a task beside it to do that, and neither the window nor
+// the keeper ever waits.
+
+use std::{Clock, Fs, Proc, Threads, clock, heap, list, mutex, sync, task}
+
+namespace work {
+    // Starts the keeper in `group`, which is the caller's to hold; `wake` is called on any task when
+    // there is something for `step` to take. `quit` ends it.
+    fn start {
+        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock,
+        work: Work, mut bell: Bell, mut group: task::Group, wake: &thread fn{},
+    } -> ! {
+        try task::start_concurrent_in{ &threads, &group, run = keep_tasks{ &proc, &fs, &threads, &clock, &bell, box = work.box, wake, _ } }
+    }
+
+    fn keep_tasks { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut bell: Bell, box: *mut Box, wake: &thread fn{} } -> ! {
+        // Watches are waited beside here and not at `bell`, which rings for every job: there may be
+        // a hundred of them, and they end once.
+        let mut stops = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ failures = task::Failures::keep, .. }
+        while true {
+            let alarm = get_alarm{ box }
+            let now = clock::read_monotonic{ &clock }
+            let left = if alarm == 0 { task::FOREVER } else if alarm > now { alarm - now } else { 0 }
+            task::run_within{ cancel = &threads, nanoseconds = left, run = wait_for_orders{ &threads, &bell, box, _ } } iferr err{ error } {
+                if error is task::deadline_passed and alarm != 0 {
+                    drop_alarm{ box, alarm }
+                    wake{}
+                    continue
+                }
+                return error
+            }
+            @atomic_store(&box.ordered, 0)
+            if @atomic_exchange(&box.stopping, 0) != 0 { ring{ bell = &stops } }
+            while true {
+                let job = take_order{ box } ifnull { break }
+                task::start_concurrent_in{ &threads, group = &crew, run = mind_job{ &proc, &fs, &threads, &clock, &bell, &stops, box, job, wake, _ } } iferr {
+                    post{ box, job, out = Out::failed{ why = make_plain_failure{ heap = job.heap, words = "no thread to be had" } }, wake }
+                    end_job{ &bell, box, job, wake }
+                }
+            }
+        }
+    }
+
+    fn wait_for_orders { mut threads: Threads, mut bell: Bell, box: *mut Box } -> ! {
+        try sync::when{ &threads, guarded = &bell, ready = has_orders{ box, _ }, run = go_on{ _ } }
+    }
+
+    // A flag is set before the bell is rung, so nobody misses it who looks at each ring.
+    fn has_orders { box: *mut Box, value: u64 } -> bool { return @atomic_load(&box.ordered) != 0 }
+
+    fn go_on { mut value: u64 } -> ! {}
+
+    fn get_alarm { box: *mut Box } -> u64 {
+        mutex::lock{ mutex = &box.lock }
+        defer mutex::unlock{ mutex = &box.lock }
+        return box.alarm
+    }
+
+    fn drop_alarm { box: *mut Box, alarm: u64 } {
+        mutex::lock{ mutex = &box.lock }
+        defer mutex::unlock{ mutex = &box.lock }
+        if box.alarm == alarm { box.alarm = 0 }
+    }
+
+    // In the order they were given.
+    fn take_order { box: *mut Box } -> ?*mut Job {
+        mutex::lock{ mutex = &box.lock }
+        defer mutex::unlock{ mutex = &box.lock }
+        if box.orders.len == 0 { return null }
+        let job = list::items{ list = box.orders }[0]
+        store::drop_at(*mut Job){ list = &box.orders, at = 0 }
+        return job
+    }
+
+    // Has `job` done, and says when all of it is over.
+    fn mind_job {
+        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut bell: Bell, mut stops: Bell,
+        box: *mut Box, job: *mut Job, wake: &thread fn{},
+    } -> ! {
+        defer end_job{ &bell, box, job, wake }
+        let lasting = job.kind == Kind::watch_files or job.kind == Kind::watch_shared or job.kind == Kind::wait_back
+        let mut worker: task::Task(!)
+        if lasting {
+            task::start_concurrent{ &threads, task = &worker, run = run_task{ &proc, &fs, &threads, &clock, bell = &stops, box, job, wake, _ } } iferr {
+                post{ box, job, out = Out::watch_over{ why = NoWatch::refused }, wake }
+                return
+            }
+            sync::when{ &threads, guarded = &stops, ready = is_to_end{ job, _ }, run = go_on{ _ } } iferr {}
+        } else {
+            task::start_concurrent{ &threads, task = &worker, run = run_task{ &proc, &fs, &threads, &clock, &bell, box, job, wake, _ } } iferr {
+                post{ box, job, out = Out::failed{ why = make_plain_failure{ heap = job.heap, words = "no thread to be had" } }, wake }
+                return
+            }
+            sync::when{ &threads, guarded = &bell, ready = is_to_end{ job, _ }, run = go_on{ _ } } iferr {}
+        }
+        // Stopped, or this task is itself: the other is cancelled as its handle goes.
+        if @atomic_load(&job.finished) != 0 { task::wait{ &threads, task = &worker } iferr {} }
+    }
+
+    fn is_to_end { job: *mut Job, value: u64 } -> bool {
+        return @atomic_load(&job.finished) != 0 or @atomic_load(&job.stop) != 0
+    }
+
+    // The job is the window's from here on.
+    fn end_job { mut bell: Bell, box: *mut Box, job: *mut Job, wake: &thread fn{} } {
+        @atomic_store(&job.over, 1)
+        @atomic_store(&box.posted, 1)
+        ring{ &bell }
+        wake{}
+    }
+
+    fn make_plain_failure { heap: *mut heap::Heap, words: []u8 } -> Failure {
+        let mut out = Failure{ fault = Fault::other, words = git::make_text{ heap }, lock = git::make_text{ heap } }
+        _ = git::add_text{ text = &out.words, bytes = words } iferr {}
+        return out
+    }
+}

@@ -1,0 +1,36 @@
+use std::{Fs, Mem, Proc, Test, fs, heap, list, proc, test}
+
+namespace trash_tests {
+    #test
+    fn writes_a_note { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut out = git::make_text{ heap = &h }
+        try trash::write_note{ path = "/home/ann/a b%é.txt", now = "2026-12-28T10:00:00", into = &out }
+        let text: []u8 = list::items{ list = out }
+        @expect(&t, text == "[Trash Info]\nPath=/home/ann/a%20b%25%C3%A9.txt\nDeletionDate=2026-12-28T10:00:00\n")
+    }
+
+    #test
+    fn refuses_what_is_not_there { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let before = heap::count_live{ mem }
+        @expect(&t, trash::throw_away{ &proc, &fs, heap = &h, path = "relative.txt" } is trash::refused)
+        if git::is_windows{ &proc } { @expect(&t, trash::throw_away{ &proc, &fs, heap = &h, path = "C:/zultree3 no such folder/x.txt" } is trash::refused) }
+        @expect(&t, heap::count_live{ mem }.bytes == before.bytes)
+    }
+
+    // Puts a file in the user's own trash, so only when asked: `ctxc test zultree3/work trash -- trash`.
+    #test
+    fn throws_a_file_away { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let args = test::args{ &t }
+        if args.len == 0 or args[0] != "trash" { test::skip{ &t, why = "it puts a file in your trash: give `trash` after --" } }
+        let mut h = heap::new{ &mem }
+        let temp: []u8 = proc::env{ &proc, name = if git::is_windows{ &proc } { "TEMP" } else { "HOME" } } ifnull "/tmp"
+        let mut path = git::make_text{ heap = &h }
+        try git::push_fmt{ into = &path, text = @fmt("{}/zultree3 trash tést.txt", temp) }
+        let full: []u8 = list::items{ list = path }
+        _ = try fs::write_all{ &fs, path = full, bytes = "thrown away by a test of zultree3\n" }
+        try trash::throw_away{ &proc, &fs, heap = &h, path = full }
+        @expect(&t, fs::get_kind{ &fs, path = full } is fs::not_found)
+    }
+}

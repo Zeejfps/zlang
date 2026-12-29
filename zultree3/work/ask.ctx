@@ -1,0 +1,311 @@
+// What a view asks for by what it is: a commit's details, a file's diff, a preview. Work holds the
+// answers in a small cache (work.ctx, ask).
+//
+//   Ask, Answer, free_answer
+//   find_answer      the answer, on a task
+//   get_ask_time     when what the answer depends on was last seen to change. Pure.
+
+use std::{Fs, Proc, heap, list}
+
+namespace work {
+    // `path` is from the top folder, with `/`; `from` a renamed file's path before.
+    //
+    //   commit            its message, people and files
+    //   diff              a file's
+    //   sides             a file whole, on both sides of a diff, each if it is `most` bytes or fewer
+    //   conflict          a conflicted file's versions, and the file on disk with its markers
+    //   preview_merge, preview_rebase     what it would come to
+    //   amend             the message and the files a commit made again would have
+    //   moved_submodule   the commits between two of the submodule's at `path`
+    //   is_ancestor       whether moving a branch from `old` to `new` loses none of its commits
+    union Ask {
+        commit{ oid: git::Oid },
+        diff{ source: git::Source, path: []u8, from: ?[]u8, options: git::DiffOptions },
+        sides{ source: git::Source, path: []u8, from: ?[]u8, most: usize },
+        conflict{ path: []u8, most: usize },
+        preview_merge{ name: []u8 },
+        preview_rebase{ onto: []u8 },
+        amend,
+        moved_submodule{ path: []u8, old: git::Oid, new: git::Oid, most: usize },
+        is_ancestor{ old: []u8, new: []u8 },
+    }
+
+    // Each is of the ask of its name; `preview` of both.
+    union Answer {
+        none,
+        commit{ details: git::Details },
+        diff{ diff: git::Diff },
+        sides{ sides: Sides },
+        conflict{ versions: Conflicted },
+        not_conflicted,                         // of a conflict: it is over
+        preview{ preview: git::Preview },
+        amend{ amend: git::Amend },
+        no_commit,                              // of an amend: the branch has none yet
+        moved_submodule{ log: git::PointerLog },
+        is_ancestor{ yes: bool },
+    }
+
+    // `lfs`: the file is a Git LFS pointer there, and `found` is what it stands for, or the pointer
+    // where that isn't fetched.
+    struct Side { found: git::Found, lfs: ?git::LfsPointer, fetched: bool }
+
+    // A text's bytes are as they are on that side (git::skip_mark, git::is_binary).
+    struct Sides { text: git::Text, old: Side, new: Side }
+
+    struct Conflicted { text: git::Text, versions: git::Versions, disk: git::Found }
+
+    fn keep_ask { keep: *mut Keep, ask: Ask } -> !Ask {
+        return match ask {
+            commit{ oid } => Ask::commit{ oid },
+            diff{ source, path, from, options } => Ask::diff{ source, path = try keep_text{ keep, text = path }, from = try keep_from{ keep, from }, options },
+            sides{ source, path, from, most } => Ask::sides{ source, path = try keep_text{ keep, text = path }, from = try keep_from{ keep, from }, most },
+            conflict{ path, most } => Ask::conflict{ path = try keep_text{ keep, text = path }, most },
+            preview_merge{ name } => Ask::preview_merge{ name = try keep_text{ keep, text = name } },
+            preview_rebase{ onto } => Ask::preview_rebase{ onto = try keep_text{ keep, text = onto } },
+            amend => Ask::amend,
+            moved_submodule{ path, old, new, most } => Ask::moved_submodule{ path = try keep_text{ keep, text = path }, old, new, most },
+            is_ancestor{ old, new } => Ask::is_ancestor{ old = try keep_text{ keep, text = old }, new = try keep_text{ keep, text = new } },
+        }
+    }
+
+    fn keep_from { keep: *mut Keep, from: ?[]u8 } -> !?[]u8 {
+        let text = from ifnull { return null }
+        return try keep_text{ keep, text }
+    }
+
+    fn free_answer { mut answer: Answer } {
+        match answer {
+            commit{ details } => {
+                let mut own = details
+                git::free_details{ details = &own }
+            }
+            diff{ diff } => {
+                let mut own = diff
+                git::free_diff{ diff = &own }
+            }
+            sides{ sides } => {
+                let mut own = sides.text
+                list::free{ list = &own }
+            }
+            conflict{ versions } => {
+                let mut own = versions.text
+                list::free{ list = &own }
+            }
+            preview{ preview } => {
+                let mut own = preview
+                git::free_preview{ preview = &own }
+            }
+            amend{ amend } => {
+                let mut own = amend
+                git::free_amend{ amend = &own }
+            }
+            moved_submodule{ log } => {
+                let mut own = log
+                git::free_pointer_log{ log = &own }
+            }
+            none | not_conflicted | no_commit | is_ancestor => {}
+        }
+        answer = Answer::none
+    }
+
+    fn is_same_text { a: git::Text, b: git::Text } -> bool {
+        let x: []u8 = list::items{ list = a }
+        let y: []u8 = list::items{ list = b }
+        return x == y
+    }
+
+    fn is_same_list(T) { a: list::List(T, heap::Heap), b: list::List(T, heap::Heap) } -> bool {
+        let x: []T = list::items{ list = a }
+        let y: []T = list::items{ list = b }
+        return x == y
+    }
+
+    fn is_same_answer { a: *Answer, b: *Answer } -> bool {
+        match a.* {
+            none => { return b.* is none }
+            not_conflicted => { return b.* is not_conflicted }
+            no_commit => { return b.* is no_commit }
+            is_ancestor{ yes } => { return b.* is is_ancestor{ yes == yes } }
+            commit{ details } => {
+                let commit{ details = other } = b.* else { return false }
+                return details.oid == other.oid
+            }
+            diff{ diff } => {
+                let diff{ diff = other } = b.* else { return false }
+                return is_same_text{ a = diff.text, b = other.text } and diff.body == other.body and diff.file == other.file and diff.pointer == other.pointer and is_same_list{ a = diff.lines, b = other.lines }
+            }
+            sides{ sides } => {
+                let sides{ sides = other } = b.* else { return false }
+                return is_same_text{ a = sides.text, b = other.text } and sides.old == other.old and sides.new == other.new
+            }
+            conflict{ versions } => {
+                let conflict{ versions = other } = b.* else { return false }
+                return is_same_text{ a = versions.text, b = other.text } and versions.versions == other.versions and versions.disk == other.disk
+            }
+            preview{ preview } => {
+                let preview{ preview = other } = b.* else { return false }
+                return is_same_text{ a = preview.text, b = other.text } and preview.outlook == other.outlook and is_same_list{ a = preview.files, b = other.files }
+            }
+            amend{ amend } => {
+                let amend{ amend = other } = b.* else { return false }
+                return is_same_text{ a = amend.text, b = other.text } and amend.message == other.message and is_same_list{ a = amend.files, b = other.files }
+            }
+            moved_submodule{ log } => {
+                let moved_submodule{ log = other } = b.* else { return false }
+                return is_same_text{ a = log.text, b = other.text } and is_same_list{ a = log.commits, b = other.commits }
+            }
+        }
+    }
+
+    // About how many bytes it holds.
+    fn measure_answer { answer: *Answer } -> usize {
+        return match answer.* {
+            commit{ details } => details.text.len + details.files.len * @size_of(git::File),
+            diff{ diff } => diff.text.len + diff.lines.len * @size_of(git::DiffLine),
+            sides{ sides } => sides.text.len,
+            conflict{ versions } => versions.text.len,
+            preview{ preview } => preview.text.len,
+            amend{ amend } => amend.text.len,
+            moved_submodule{ log } => log.text.len,
+            else => 0,
+        }
+    }
+
+    // The last time, of those in `changes`, that something the answer depends on changed; 0 for none.
+    // What is of commits alone never changes.
+    fn get_ask_time { ask: Ask, changes: Changes } -> u64 {
+        let files = @max(get_time{ changes, sort = Sort::files }, get_time{ changes, sort = Sort::index })
+        let head = get_time{ changes, sort = Sort::head }
+        let refs = @max(head, get_time{ changes, sort = Sort::refs })
+        return match ask {
+            commit => 0,
+            diff{ source } | sides{ source } => match source {
+                commit | between => 0,
+                staged => @max(files, head),
+                unstaged | untracked | conflicted => files,
+            },
+            conflict => files,
+            preview_merge | preview_rebase | is_ancestor => refs,
+            amend => @max(files, head),
+            // It fails until the submodule has both commits.
+            moved_submodule => get_time{ changes, sort = Sort::submodules },
+        }
+    }
+
+    // ---- on a task
+
+    fn find_answer { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, common_dir: []u8, ask: Ask } -> !Answer {
+        let heap = said.heap
+        match ask {
+            commit{ oid } => {
+                let mut details = git::make_details{ heap }
+                git::read_commit{ &proc, &fs, &said, dir, oid, &details } iferr err{ error } {
+                    git::free_details{ &details }
+                    return error
+                }
+                return Answer::commit{ details }
+            }
+            diff{ source, path, from, options } => {
+                let mut diff = git::make_diff{ heap }
+                git::read_diff{ &proc, &fs, &said, dir, source, path, from, options, &diff } iferr err{ error } {
+                    git::free_diff{ &diff }
+                    return error
+                }
+                return Answer::diff{ diff }
+            }
+            sides{ source, path, from, most } => {
+                let missing = Side{ found = git::Found::missing, lfs = null, fetched = false }
+                let mut sides = Sides{ text = git::make_text{ heap }, old = missing, new = missing }
+                read_sides{ &proc, &fs, &said, dir, common_dir, source, path, from = from ifnull path, most, &sides } iferr err{ error } {
+                    list::free{ list = &sides.text }
+                    return error
+                }
+                return Answer::sides{ sides }
+            }
+            conflict{ path, most } => {
+                let mut text = git::make_text{ heap }
+                let found = read_conflict{ &proc, &fs, &said, dir, path, most, &text } iferr err{ error } {
+                    list::free{ list = &text }
+                    return error
+                }
+                if let c = found { return Answer::conflict{ versions = Conflicted{ text, versions = c.versions, disk = c.disk } } }
+                list::free{ list = &text }
+                return Answer::not_conflicted
+            }
+            preview_merge{ name } => {
+                let mut preview = git::make_preview{ heap }
+                git::preview_merge{ &proc, &fs, &said, dir, name, &preview } iferr err{ error } {
+                    git::free_preview{ &preview }
+                    return error
+                }
+                return Answer::preview{ preview }
+            }
+            preview_rebase{ onto } => {
+                let mut preview = git::make_preview{ heap }
+                git::preview_rebase{ &proc, &fs, &said, dir, onto, &preview } iferr err{ error } {
+                    git::free_preview{ &preview }
+                    return error
+                }
+                return Answer::preview{ preview }
+            }
+            amend => {
+                let mut amend = git::make_amend{ heap }
+                let there = git::read_amend{ &proc, &fs, &said, dir, &amend } iferr err{ error } {
+                    git::free_amend{ &amend }
+                    return error
+                }
+                if there { return Answer::amend{ amend } }
+                git::free_amend{ &amend }
+                return Answer::no_commit
+            }
+            moved_submodule{ path, old, new, most } => {
+                let mut folder = git::make_text{ heap }
+                defer list::free{ list = &folder }
+                try git::push_fmt{ into = &folder, text = @fmt("{}/{}", git::trim_separators{ path = dir }, path) }
+                let mut log = git::make_pointer_log{ heap }
+                git::read_pointer_log{ &proc, &fs, &said, dir = list::items{ list = folder }, old, new, most, &log } iferr err{ error } {
+                    git::free_pointer_log{ &log }
+                    return error
+                }
+                return Answer::moved_submodule{ log }
+            }
+            is_ancestor{ old, new } => { return Answer::is_ancestor{ yes = try git::is_ancestor{ &proc, &fs, &said, dir, old, new } } }
+        }
+    }
+
+    struct TwoPlaces { old: ?git::Place, new: git::Place }
+
+    fn get_places { source: git::Source } -> TwoPlaces {
+        return match source {
+            unstaged => TwoPlaces{ old = git::Place::index, new = git::Place::disk },
+            staged => TwoPlaces{ old = git::Place::head, new = git::Place::index },
+            commit{ oid } => TwoPlaces{ old = git::Place::parent{ oid }, new = git::Place::commit{ oid } },
+            between{ old, new } => TwoPlaces{ old = git::Place::commit{ oid = old }, new = git::Place::commit{ oid = new } },
+            untracked => TwoPlaces{ old = null, new = git::Place::disk },
+            conflicted{ stage } => TwoPlaces{ old = git::Place::stage{ stage }, new = git::Place::disk },
+        }
+    }
+
+    fn read_sides { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, common_dir: []u8, source: git::Source, path: []u8, from: []u8, most: usize, mut sides: Sides } -> ! {
+        let places = get_places{ source }
+        if let place = places.old { sides.old = try read_one_side{ &proc, &fs, &said, dir, common_dir, place, path = from, most, text = &sides.text } }
+        sides.new = try read_one_side{ &proc, &fs, &said, dir, common_dir, place = places.new, path, most, text = &sides.text }
+    }
+
+    fn read_one_side { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, common_dir: []u8, place: git::Place, path: []u8, most: usize, mut text: git::Text } -> !Side {
+        let found = try git::read_side{ &proc, &fs, &said, dir, place, path, most, into = &text }
+        let bytes{ span } = found else { return Side{ found, lfs = null, fetched = false } }
+        let pointer = git::read_lfs_pointer{ bytes = git::view{ text, span } } ifnull { return Side{ found, lfs = null, fetched = false } }
+        let content = try git::read_lfs_object{ &fs, common_dir, pointer, most, into = &text }
+        if content is missing { return Side{ found, lfs = pointer, fetched = false } }
+        return Side{ found = content, lfs = pointer, fetched = true }
+    }
+
+    struct ConflictRead { versions: git::Versions, disk: git::Found }
+
+    fn read_conflict { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, path: []u8, most: usize, mut text: git::Text } -> !?ConflictRead {
+        let versions = (try git::read_versions{ &proc, &fs, &said, dir, path, most, into = &text }) ifnull { return null }
+        let disk = try git::read_side{ &proc, &fs, &said, dir, place = git::Place::disk, path, most, into = &text }
+        return ConflictRead{ versions, disk }
+    }
+}

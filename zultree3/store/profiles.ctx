@@ -1,0 +1,149 @@
+// Identity profiles: who the user is, in some repos or on some servers.
+//
+//   add_profile, change_profile, remove_profile, count_profiles, get_profile, list_profiles
+//   match_profile         the one for a remote's URL, by the hosts and owners it has. Pure.
+//
+// Which one a repo is under is its pinned one (get_pinned), or else the one its remote's URL
+// matches.
+
+use std::{arena, heap, json, list}
+
+namespace store {
+    // A server the profile is for, all of it or one owner's repos there (`owner` empty: all).
+    #json_gen::codec
+    struct Match { host: []u8, owner: []u8 = "" }
+
+    // `name` is the profile's, `author` and `email` what git commits as; `ssh_key` the path of the
+    // key it signs in with, empty for the user's own ssh.
+    #json_gen::codec
+    struct Profile { id: u64, name: []u8, author: []u8, email: []u8, ssh_key: []u8 = "", matches: []Match = [] }
+
+    struct HeldProfile { block: []mut u8, matches: []mut Match, profile: Profile }
+
+    error no_profile
+
+    // `profile` with an id of `id`, its texts and matches the store's own.
+    fn hold_profile { heap: *mut heap::Heap, id: u64, profile: Profile } -> !HeldProfile {
+        let mut texts = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &texts }
+        for t in [profile.name, profile.author, profile.email, profile.ssh_key] { try list::push{ list = &texts, item = t } }
+        for m in profile.matches {
+            try list::push{ list = &texts, item = m.host }
+            try list::push{ list = &texts, item = m.owner }
+        }
+        let matches = try std::alloc::make(Match, heap::Heap){ realloc = heap::alloc, heap, count = profile.matches.len }
+        let block = join_texts{ heap, texts = list::items{ list = texts } } iferr err{ error } {
+            free_matches{ heap, matches }
+            return error
+        }
+        let mut at: usize = 0
+        let name = cut_text{ block, &at, len = profile.name.len }
+        let author = cut_text{ block, &at, len = profile.author.len }
+        let email = cut_text{ block, &at, len = profile.email.len }
+        let ssh_key = cut_text{ block, &at, len = profile.ssh_key.len }
+        for m at i in profile.matches {
+            let host = cut_text{ block, &at, len = m.host.len }
+            matches[i] = Match{ host, owner = cut_text{ block, &at, len = m.owner.len } }
+        }
+        return HeldProfile{ block, matches, profile = Profile{ id, name, author, email, ssh_key, matches } }
+    }
+
+    fn cut_text { block: []u8, mut at: usize, len: usize } -> []u8 from block {
+        at = at + len
+        return block[at - len..at]
+    }
+
+    fn free_matches { heap: *mut heap::Heap, matches: []mut Match } {
+        _ = std::alloc::resize(Match, heap::Heap){ realloc = heap::alloc, heap, mem = matches, count = 0 } iferr {}
+    }
+
+    fn free_profile { heap: *mut heap::Heap, held: HeldProfile } {
+        free_matches{ heap, matches = held.matches }
+        free_text{ heap, text = held.block }
+    }
+
+    fn count_profiles { store: Store } -> usize { return store.profiles.len }
+
+    fn get_profile { store: Store, at: usize } -> Profile from store {
+        return list::items{ list = store.profiles }[at].profile
+    }
+
+    fn find_profile_at { store: Store, profile: u64 } -> ?usize {
+        if profile == 0 { return null }
+        for p at i in list::items{ list = store.profiles } { if p.profile.id == profile { return i } }
+        return null
+    }
+
+    // All of them, added to `into`.
+    fn list_profiles(S) { store: Store, mut into: list::List(Profile, S) } -> ! {
+        for p in list::items{ list = store.profiles } { try list::push{ list = &into, item = p.profile } }
+    }
+
+    // Adds `profile`, whose id is given it here: that id.
+    fn add_profile { mut store: Store, profile: Profile } -> !u64 {
+        if profile.name.len == 0 { return empty_text }
+        let held = try hold_profile{ heap = store.heap, id = store.next_id, profile }
+        list::push{ list = &store.profiles, item = held } iferr err{ error } {
+            free_profile{ heap = store.heap, held }
+            return error
+        }
+        store.dirty = true
+        return take_id{ &store }
+    }
+
+    // Puts `profile` in place of the one with its id.
+    fn change_profile { mut store: Store, profile: Profile } -> ! {
+        if profile.name.len == 0 { return empty_text }
+        let at = find_profile_at{ store, profile = profile.id } ifnull { return no_profile }
+        let held = try hold_profile{ heap = store.heap, id = profile.id, profile }
+        let place = list::at{ list = store.profiles, i = at }
+        free_profile{ heap = store.heap, held = place.* }
+        place.* = held
+        store.dirty = true
+    }
+
+    // Takes the profile away, and off the repos it is pinned to.
+    fn remove_profile { mut store: Store, profile: u64 } -> ! {
+        let at = find_profile_at{ store, profile } ifnull { return no_profile }
+        for &r in list::items{ list = store.repos } { if r.repo.profile == profile { r.repo.profile = 0 } }
+        free_profile{ heap = store.heap, held = list::items{ list = store.profiles }[at] }
+        drop_at(HeldProfile){ list = &store.profiles, at }
+        store.dirty = true
+    }
+
+    // The profile for a remote at `url`: the first that names its host and its owner, else the first
+    // that is for all of its host. Null for none, and for a URL that is a folder.
+    fn match_profile { profiles: []Profile, url: []u8 } -> ?u64 {
+        let parts = git::part_url{ url } ifnull { return null }
+        let owner = git::get_owner{ url = parts }
+        let mut whole: ?u64 = null
+        for p in profiles {
+            for m in p.matches {
+                if not is_same_word{ a = m.host, b = parts.host } { continue }
+                if m.owner.len == 0 {
+                    if whole == null { whole = p.id }
+                } else if is_same_word{ a = m.owner, b = owner } {
+                    return p.id
+                }
+            }
+        }
+        return whole
+    }
+
+    // Letters of either case are alike, as in a host's name.
+    fn is_same_word { a: []u8, b: []u8 } -> bool {
+        return a.len == b.len and git::starts_with_any_case{ text = a, prefix = b }
+    }
+
+    fn read_profile_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let profile = try read_profile{ &reader, heap = &scratch, realloc = arena::alloc }
+        if profile.name.len == 0 { return empty_text }
+        try check_id{ &store, id = profile.id }
+        let held = try hold_profile{ heap = store.heap, id = profile.id, profile }
+        list::push{ list = &store.profiles, item = held } iferr err{ error } {
+            free_profile{ heap = store.heap, held }
+            return error
+        }
+    }
+}

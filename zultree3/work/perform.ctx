@@ -1,0 +1,184 @@
+// An action, done on its task: git/'s fn for it, as the profile it is to be done as.
+
+use std::{Fs, Proc, Threads, heap, list}
+
+namespace work {
+    // For a fetch nobody asked for: no helper, program or window may ask for a password. (git itself
+    // and ssh never may.)
+    const QUIET_ENV: [_][]u8 = ["GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=never"]
+
+    fn perform { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, box: *mut Box, job: *mut Job, wake: &thread fn{} } {
+        let act{ action, as, quietly } = job.task else { return }
+        let outcome = perform_as{ &proc, &fs, &threads, &said, box, job, action, as, quietly, wake } iferr err{ error } {
+            let failure = make_failure{ &said, error }
+            post{ box, job, out = Out::ended{ outcome = Outcome::failed{ fault = failure.fault }, words = failure.words, lock = failure.lock }, wake }
+            return
+        }
+        let words = said.err
+        let lock = said.lock
+        said.err = git::make_text{ heap = said.heap }
+        said.lock = git::make_text{ heap = said.heap }
+        post{ box, job, out = Out::ended{ outcome, words, lock }, wake }
+    }
+
+    fn perform_as {
+        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, box: *mut Box, job: *mut Job,
+        action: Action, as: As, quietly: bool, wake: &thread fn{},
+    } -> !Outcome {
+        let mut env = list::new([]u8){ realloc = heap::alloc, heap = said.heap }
+        defer list::free{ list = &env }
+        for e in job.env { try list::push{ list = &env, item = e } }
+        if quietly { for e in QUIET_ENV { try list::push{ list = &env, item = e } } }
+        let profile = try choose_for{ &proc, &fs, &said, dir = job.dir, action, as }
+        if let p = profile {
+            let mut command = git::make_text{ heap = said.heap }
+            defer list::free{ list = &command }
+            if p.ssh_key.len > 0 { _ = try git::write_ssh_command{ path = p.ssh_key, into = &command } }
+            let mut own = try git::make_profile_env{ heap = said.heap, profile = git::Profile{ name = p.author, email = p.email, ssh_command = list::items{ list = command } } }
+            defer git::free_profile_env{ env = &own }
+            for e in list::items{ list = own.entries } { try list::push{ list = &env, item = e } }
+            return try run_with{ &proc, &fs, &threads, &said, env = list::items{ list = env }, box, job, action, wake }
+        }
+        return try run_with{ &proc, &fs, &threads, &said, env = list::items{ list = env }, box, job, action, wake }
+    }
+
+    // The profile for `action`; null where it is done as git would by itself.
+    fn choose_for { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, action: Action, as: As } -> !?store::Profile {
+        if not as.named or as.profiles.len == 0 { return null }
+        let mut id = as.pinned
+        if id == 0 {
+            if action is clone{ url } {
+                id = store::match_profile{ profiles = as.profiles, url } ifnull 0
+            } else {
+                let mut identity = try read_identity{ &proc, &fs, &said, dir }
+                defer free_identity{ &identity }
+                id = choose_profile{ profiles = as.profiles, pinned = 0, identity } ifnull 0
+            }
+        }
+        for p in as.profiles { if p.id == id { return p } }
+        return null
+    }
+
+    // The profile a repo is under: the one pinned, or, unless the repository has a name or an email
+    // of its own, the one its remote's URL matches. Pure.
+    fn choose_profile { profiles: []store::Profile, pinned: u64, identity: Identity } -> ?u64 {
+        for p in profiles { if p.id == pinned { return pinned } }
+        if has_own_identity{ identity = identity.git } { return null }
+        return store::match_profile{ profiles, url = list::items{ list = identity.url } }
+    }
+
+    fn run_with { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, env: [][]u8, box: *mut Box, job: *mut Job, action: Action, wake: &thread fn{} } -> !Outcome {
+        // A Said of its own, whose environment goes with this fn, and whose words don't.
+        let mut own = git::make_said{ heap = said.heap }
+        own.env = env
+        let outcome = run_action{ &proc, &fs, &threads, said = &own, dir = job.dir, action, tell = tell_progress{ box, job, wake, _ } }
+        list::free{ list = &said.err }
+        list::free{ list = &said.lock }
+        said.err = own.err
+        said.lock = own.lock
+        return outcome
+    }
+
+    fn tell_progress { box: *mut Box, job: *mut Job, wake: &thread fn{}, progress: git::Progress } {
+        post{ box, job, out = Out::progress{ progress }, wake }
+    }
+
+    // A git::Away: the system's trash. What it can't take stays.
+    fn throw_away { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
+        return trash::throw_away{ &proc, &fs, heap, path } is ok
+    }
+
+    fn say_done { yes: bool } -> Outcome { return if yes { Outcome::done } else { Outcome::not_done } }
+
+    fn run_action { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, dir: []u8, action: Action, tell: &fn{ progress: git::Progress } } -> !Outcome {
+        let heap = said.heap
+        match action {
+            stage{ paths } => { try git::stage{ &proc, &fs, &said, dir, paths } }
+            unstage{ paths, base } => { try git::unstage{ &proc, &fs, &said, dir, paths, base } }
+            discard{ paths } => { return Outcome::discarded{ how = try git::discard{ &proc, &fs, &said, dir, paths, away = throw_away{ heap, _ } } } }
+            apply_patch{ patch, to, reverse } => { return Outcome::applied{ how = try git::apply_patch{ &proc, &fs, &said, dir, patch, to, reverse } } }
+            commit{ message, options } => { return Outcome::committed{ how = try git::commit{ &proc, &fs, &said, dir, message, options } } }
+            create_branch{ name, start, checkout } => { return Outcome::switched{ how = try git::create_branch{ &proc, &fs, &said, dir, name, start, checkout } } }
+            checkout_branch{ name } => { return Outcome::switched{ how = try git::checkout_branch{ &proc, &fs, &said, dir, name } } }
+            checkout_remote{ name, remote, branch, track } => { return Outcome::switched{ how = try git::checkout_remote{ &proc, &fs, &said, dir, name, remote, branch, track } } }
+            checkout_commit{ oid } => { return Outcome::switched{ how = try git::checkout_commit{ &proc, &fs, &said, dir, oid } } }
+            move_branch{ name, oid, checkout } => { return Outcome::switched{ how = try git::move_branch{ &proc, &fs, &said, dir, name, oid, checkout } } }
+            attach_head{ name } => { return Outcome::attached{ how = try git::attach_head{ &proc, &fs, &said, dir, name } } }
+            rename_branch{ old, new } => { return say_done{ yes = try git::rename_branch{ &proc, &fs, &said, dir, old, new } } }
+            set_upstream{ name, follow } => { try git::set_upstream{ &proc, &fs, &said, dir, name, follow } }
+            delete_branches{ unwanted } => {
+                let mut deletions = git::make_deletions{ heap }
+                git::delete_branches{ &proc, &fs, &said, dir, unwanted, &deletions, tell } iferr err{ error } {
+                    git::free_deletions{ &deletions }
+                    return error
+                }
+                return Outcome::deleted{ each = deletions }
+            }
+            fast_forward{ name, remote, branch } => { return Outcome::forwarded{ how = try git::fast_forward{ &proc, &fs, &said, dir, name, remote, branch, tell } } }
+            fetch{ options } => { try git::fetch{ &proc, &fs, &said, dir, options, tell } }
+            pull{ strategy, autostash } => { return Outcome::pulled{ how = try git::pull{ &proc, &fs, &said, dir, strategy, autostash, tell } } }
+            push{ name, force } => { return Outcome::pushed{ how = try git::push{ &proc, &fs, &said, dir, name, force, tell } } }
+            publish{ name, remote, branch, follow } => { return Outcome::pushed{ how = try git::publish{ &proc, &fs, &said, dir, name, remote, branch, follow, tell } } }
+            add_remote{ name, url } => { return say_done{ yes = try git::add_remote{ &proc, &fs, &said, dir, name, url } } }
+            edit_remote{ name, new, url } => { return say_done{ yes = try git::edit_remote{ &proc, &fs, &said, dir, name, new, url } } }
+            remove_remote{ name } => { try git::remove_remote{ &proc, &fs, &said, dir, name } }
+            merge{ name, options } => { return Outcome::merged{ how = try git::merge{ &proc, &fs, &said, dir, name, options } } }
+            rebase{ onto, autostash } => { return Outcome::merged{ how = try git::rebase{ &proc, &fs, &said, dir, onto, autostash } } }
+            cherry_pick{ oids, parent } => { return Outcome::merged{ how = try git::cherry_pick{ &proc, &fs, &said, dir, oids, parent } } }
+            revert{ oids, parent } => { return Outcome::merged{ how = try git::revert{ &proc, &fs, &said, dir, oids, parent } } }
+            reset{ oid, mode } => { try git::reset{ &proc, &fs, &said, dir, oid, mode } }
+            continue_operation => { return Outcome::merged{ how = try git::continue_operation{ &proc, &fs, &said, dir } } }
+            skip_operation => { return Outcome::merged{ how = try git::skip_operation{ &proc, &fs, &said, dir } } }
+            abort_operation => { return Outcome::aborted{ how = try git::abort_operation{ &proc, &fs, &said, dir } } }
+            clear_operation => { return say_done{ yes = try git::clear_operation{ &proc, &fs, &said, dir } } }
+            take_side{ path, side } => { return Outcome::resolved{ how = try git::take_side{ &proc, &fs, &said, dir, path, side } } }
+            take_both{ path } => { return Outcome::resolved{ how = try git::take_both{ &proc, &fs, &said, dir, path } } }
+            resolve{ path, bytes } => { return Outcome::resolved{ how = try git::resolve{ &proc, &fs, &said, dir, path, bytes } } }
+            mark_resolved{ path } => { return Outcome::resolved{ how = try git::mark_resolved{ &proc, &fs, &said, dir, path } } }
+            create_stash{ options } => { return Outcome::stashed{ how = try git::create_stash{ &proc, &fs, &said, dir, options } } }
+            apply_stash{ oid, index } => { return Outcome::stash_applied{ how = try git::apply_stash{ &proc, &fs, &said, dir, oid, index } } }
+            pop_stash{ oid, index } => { return Outcome::stash_applied{ how = try git::pop_stash{ &proc, &fs, &said, dir, oid, index } } }
+            drop_stash{ oid } => { return say_done{ yes = try git::drop_stash{ &proc, &fs, &said, dir, oid } } }
+            rename_stash{ oid, message } => { return say_done{ yes = try git::rename_stash{ &proc, &fs, &said, dir, oid, message } } }
+            create_tag | push_tag | delete_tag => { return try run_tag_action{ &proc, &fs, &said, dir, action, tell } }
+            add_worktree{ path, options } => { return Outcome::worktree_added{ how = try git::add_worktree{ &proc, &fs, &said, dir, path, options, tell } } }
+            remove_worktree{ path, force } => { return Outcome::worktree_removed{ how = try git::remove_worktree{ &proc, &fs, &said, dir, path, force } } }
+            prune_worktrees => { try git::prune_worktrees{ &proc, &fs, &said, dir } }
+            lock_worktree{ path, reason } => { try git::lock_worktree{ &proc, &fs, &said, dir, path, reason } }
+            unlock_worktree{ path } => { try git::unlock_worktree{ &proc, &fs, &said, dir, path } }
+            add_submodule{ url, path, branch, force } => { return say_done{ yes = try git::add_submodule{ &proc, &fs, &said, dir, url, path, branch, force, tell } } }
+            init_submodules{ paths } => { try git::init_submodules{ &proc, &fs, &said, dir, paths } }
+            update_submodules{ paths, options } => { return Outcome::merged{ how = try git::update_submodules{ &proc, &fs, &said, dir, paths, options, tell } } }
+            stage_submodule{ path } => { return say_done{ yes = try git::stage_submodule{ &proc, &fs, &said, dir, path } } }
+            deinit_submodule{ path, force } => { return say_done{ yes = try git::deinit_submodule{ &proc, &fs, &said, dir, path, force } } }
+            remove_submodule{ path, force } => { return say_done{ yes = try git::remove_submodule{ &proc, &fs, &said, dir, path, force } } }
+            write_profile{ name, email, ssh_command } => { try git::write_profile{ &proc, &fs, &said, dir, profile = git::Profile{ name, email, ssh_command } } }
+            clear_profile => { try git::clear_profile{ &proc, &fs, &said, dir } }
+            use_untracked_cache => { return Outcome::cached{ how = try git::use_untracked_cache{ &proc, &fs, &said, dir } } }
+            write_commit_graph{ paths } => { try git::write_commit_graph{ &proc, &fs, &said, dir, paths } }
+            remove_lock{ path, sure } => { return Outcome::lock_removed{ how = try git::remove_lock{ &proc, &fs, &said, dir, path, sure } } }
+            clone{ url, path, options } => { return Outcome::cloned{ how = try git::clone{ &proc, &fs, &threads, &said, url, path, options, tell } } }
+            init{ path, branch } => { return say_done{ yes = try git::init{ &proc, &fs, &said, path, branch } } }
+        }
+        return Outcome::done
+    }
+
+    fn run_tag_action { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, action: Action, tell: &fn{ progress: git::Progress } } -> !Outcome {
+        let mut ends = git::make_remote_ends{ heap = said.heap }
+        let here = change_tag{ &proc, &fs, &said, dir, action, &ends, tell } iferr err{ error } {
+            git::free_remote_ends{ &ends }
+            return error
+        }
+        return Outcome::tagged{ here, remotes = ends }
+    }
+
+    fn change_tag { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8, action: Action, mut ends: git::RemoteEnds, tell: &fn{ progress: git::Progress } } -> !bool {
+        match action {
+            create_tag{ name, oid, message, remotes } => { return try git::create_tag{ &proc, &fs, &said, dir, name, oid, message, remotes, &ends, tell } }
+            push_tag{ name, remotes } => { try git::push_tag{ &proc, &fs, &said, dir, name, remotes, &ends, tell } }
+            delete_tag{ name, remotes } => { return try git::delete_tag{ &proc, &fs, &said, dir, name, remotes, &ends, tell } }
+            else => {}
+        }
+        return true
+    }
+}

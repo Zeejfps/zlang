@@ -1,0 +1,166 @@
+// The settings, the shortcuts the user has changed, and the repos on Ctrl+1 to Ctrl+9.
+//
+//   set_settings          all of them at once; `store.settings` is them now
+//   set_shortcut, get_shortcut, reset_shortcuts   opaque to the store: the app says what a name and
+//                         its keys mean
+//   set_hotkey            a repo on a slot; `store.hotkeys` is them now
+
+use std::{arena, json, list}
+
+namespace store {
+    const HOTKEYS: usize = 9
+
+    #json_gen::codec
+    enum Theme: u8 { system, dark, light }
+
+    // What a diff leaves out: nothing, blanks that only grew or shrank, every blank.
+    #json_gen::codec
+    enum Blanks: u8 { exact, amount, all }
+
+    // How diffs are shown. `context`: the lines around a change.
+    #json_gen::codec
+    struct DiffView { split: bool = false, wrap: bool = false, whole_file: bool = false, context: u32 = 3, blanks: Blanks = Blanks::exact }
+
+    // `language` is a tag, empty for the system's. `scale` 0 is the monitor's. `fetch_minutes` is how
+    // long between fetches in the background, 0 for none.
+    #json_gen::codec
+    struct Settings { theme: Theme = Theme::system, language: []u8 = "", scale: f32 = 0.0, fetch_minutes: u32 = 10, diff: DiffView = DiffView{ .. }, tree: bool = true }
+
+    // The same as read: a setting that is wrong is the default, and the others stay.
+    #json_gen::codec
+    struct ReadSettings { theme: ?json::Raw = null, language: ?json::Raw = null, scale: ?json::Raw = null, fetch_minutes: ?json::Raw = null, diff: ?json::Raw = null, tree: ?json::Raw = null }
+
+    #json_gen::codec
+    struct Shortcut { name: []u8, keys: []u8 }
+
+    struct HeldShortcut { block: []mut u8, shortcut: Shortcut }
+
+    // A slot past the last.
+    error no_slot
+
+    fn set_settings { mut store: Store, settings: Settings } -> ! {
+        if store.settings == settings { return }
+        try put_settings{ &store, settings }
+        store.dirty = true
+    }
+
+    fn put_settings { mut store: Store, settings: Settings } -> ! {
+        let language = try copy_text{ heap = store.heap, text = settings.language }
+        free_text{ heap = store.heap, text = store.language }
+        store.language = language
+        store.settings = settings
+        store.settings.language = language
+    }
+
+    fn find_shortcut_at { store: Store, name: []u8 } -> ?usize {
+        for s at i in list::items{ list = store.shortcuts } { if s.shortcut.name == name { return i } }
+        return null
+    }
+
+    // The keys the user has given `name`; null where they are the app's own.
+    fn get_shortcut { store: Store, name: []u8 } -> ?[]u8 from store {
+        let at = find_shortcut_at{ store, name } ifnull { return null }
+        return list::items{ list = store.shortcuts }[at].shortcut.keys
+    }
+
+    // `keys` null: back to the app's own. Empty is a shortcut taken off.
+    fn set_shortcut { mut store: Store, name: []u8, keys: ?[]u8 } -> ! {
+        if name.len == 0 { return empty_text }
+        let found = find_shortcut_at{ store, name }
+        if get_shortcut{ store, name } == keys { return }
+        if let own = keys {
+            let block = try join_texts{ heap = store.heap, texts = [name, own] }
+            let held = HeldShortcut{ block, shortcut = Shortcut{ name = block[..name.len], keys = block[name.len..] } }
+            if let at = found {
+                let place = list::at{ list = store.shortcuts, i = at }
+                free_text{ heap = store.heap, text = place.block }
+                place.* = held
+            } else {
+                list::push{ list = &store.shortcuts, item = held } iferr err{ error } {
+                    free_text{ heap = store.heap, text = block }
+                    return error
+                }
+            }
+        } else if let at = found {
+            free_text{ heap = store.heap, text = list::items{ list = store.shortcuts }[at].block }
+            drop_at(HeldShortcut){ list = &store.shortcuts, at }
+        }
+        store.dirty = true
+    }
+
+    // Every shortcut back to the app's own.
+    fn reset_shortcuts { mut store: Store } {
+        if store.shortcuts.len == 0 { return }
+        for s in list::items{ list = store.shortcuts } { free_text{ heap = store.heap, text = s.block } }
+        list::clear{ list = &store.shortcuts }
+        store.dirty = true
+    }
+
+    // Puts the repo on `slot`, from 0, and off any other it was on; `repo` 0 empties the slot.
+    fn set_hotkey { mut store: Store, slot: usize, repo: u64 } -> ! {
+        if slot >= HOTKEYS { return no_slot }
+        if repo != 0 and find_repo_at{ store, repo } == null { return no_repo }
+        if store.hotkeys[slot] == repo { return }
+        if repo != 0 { for &key in store.hotkeys[..] { if key == repo { key = 0 } } }
+        store.hotkeys[slot] = repo
+        store.dirty = true
+    }
+
+    // ---- the file's entries
+
+    fn read_shortcut_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let shortcut = try read_shortcut{ &reader, heap = &scratch, realloc = arena::alloc }
+        try set_shortcut{ &store, name = shortcut.name, keys = shortcut.keys }
+    }
+
+    // Fails when any was wrong, the others being taken all the same.
+    fn read_settings_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let read = try read_read_settings{ &reader, heap = &scratch, realloc = arena::alloc }
+        let mut out = Settings{ .. }
+        let mut wrong: u32 = 0
+        if let r = read.theme { wrong = wrong + count_error{ done = take_theme{ raw = r, &scratch, into = &out.theme } } }
+        if let r = read.language { wrong = wrong + count_error{ done = take_text{ raw = r, &scratch, into = &out.language } } }
+        if let r = read.scale { wrong = wrong + count_error{ done = take_scale{ raw = r, into = &out.scale } } }
+        if let r = read.fetch_minutes { wrong = wrong + count_error{ done = take_minutes{ raw = r, into = &out.fetch_minutes } } }
+        if let r = read.diff { wrong = wrong + count_error{ done = take_diff{ raw = r, &scratch, into = &out.diff } } }
+        if let r = read.tree { wrong = wrong + count_error{ done = take_bool{ raw = r, into = &out.tree } } }
+        try put_settings{ &store, settings = out }
+        if wrong > 0 { return bad_setting }
+    }
+
+    error bad_setting
+
+    fn take_theme { raw: json::Raw, mut scratch: arena::Arena, mut into: Theme } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        into = try read_theme{ &reader, heap = &scratch, realloc = arena::alloc }
+    }
+
+    fn take_diff { raw: json::Raw, mut scratch: arena::Arena, mut into: DiffView } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        into = try read_diff_view{ &reader, heap = &scratch, realloc = arena::alloc }
+    }
+
+    fn take_text { raw: json::Raw, mut scratch: arena::Arena, mut into: []u8 } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let string{ text } = try json::read_token{ &reader } else { return bad_setting }
+        let room = try std::alloc::make(u8, arena::Arena){ realloc = arena::alloc, heap = &scratch, count = text.len }
+        into = (try json::decode_string{ text, into = room }).bytes
+    }
+
+    fn take_scale { raw: json::Raw, mut into: f32 } -> ! {
+        let n = try json::decode_f64{ text = raw.text }
+        if n < 0.0 or n > 16.0 { return bad_setting }
+        into = @as(f32, n)
+    }
+
+    fn take_minutes { raw: json::Raw, mut into: u32 } -> ! {
+        into = @saturate(u32, try json::decode_u64{ text = raw.text })
+    }
+
+    fn take_bool { raw: json::Raw, mut into: bool } -> ! {
+        into = raw.text == "true"
+        if raw.text != "true" and raw.text != "false" { return bad_setting }
+    }
+}

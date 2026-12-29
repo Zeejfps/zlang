@@ -1,0 +1,265 @@
+// What zultree3 keeps on disk between runs: the repos and their groups, the identity profiles, the
+// settings, and for each repo what the window keeps of it. No tasks, no UI.
+//
+//   load, free            the store of a folder
+//   check_dirty, write    whether something isn't written yet, and since when; writing it
+//   repos.ctx             the repos and groups, their order, what is kept of each
+//   profiles.ctx          the profiles, and which one a remote's URL is
+//   settings.ctx          the settings, changed shortcuts, hotkeys
+//   file.ctx              a file read and written whole, as the store's own is: for the dock's layout
+//
+// Everything is in one file, `store.json`. A change is made in memory at once and only marks the
+// store dirty; the caller asks check_dirty now and then and calls write when it has waited long
+// enough (a typed commit message is a change at every key). The file is written whole to a new one
+// that then takes its place, so a crash leaves the old or the new, never half of one.
+//
+// Reading (Condition says how it went):
+//
+//   no file                       an empty store
+//   an entry that is wrong        is left out, and the others are kept; the file as it was is copied
+//                                 to store.json.old before it is written over
+//   not JSON, can't be read, or   an empty store that is never written: the file stays as it is
+//   a later version's
+//
+// Repos, groups and profiles have ids from one count, which only goes up: an id is never used again,
+// and 0 is none. Texts the store gives last until its next change.
+
+use std::{Fs, Mem, arena, heap, json, list, mem}
+
+namespace store {
+    const STORE_FILE: []u8 = "store.json"
+    const STORE_OLD: []u8 = "store.json.old"
+    const VERSION: u32 = 1
+
+    // How reading the file went. `left_out`: how many entries were wrong. The last two are never
+    // written over.
+    union Condition { none, good{ left_out: u32 }, newer{ version: u32 }, unreadable{ why: Trouble } }
+
+    // `at` is the first byte that isn't as it should be.
+    union Trouble { malformed{ at: usize }, cannot_read }
+
+    struct Store {
+        heap: *mut heap::Heap,
+        dir: []mut u8,
+        condition: Condition,
+        next_id: u64 = 1,
+        active: u64 = 0,                                // the active repo
+        repos: list::List(HeldRepo, heap::Heap),        // in the order shown
+        groups: list::List(HeldGroup, heap::Heap),      // the same
+        profiles: list::List(HeldProfile, heap::Heap),
+        notes: list::List(HeldNote, heap::Heap),
+        settings: Settings,
+        language: []mut u8,                             // Settings.language's bytes
+        shortcuts: list::List(HeldShortcut, heap::Heap),
+        hotkeys: [HOTKEYS]u64,
+        dirty: bool,
+        since: ?u64,                                    // when check_dirty first saw it dirty
+        keep_old: bool,                                 // the file is to be copied before it is written over
+    }
+
+    fn make_store { heap: *mut heap::Heap, dir: []u8 } -> !Store {
+        return Store{
+            heap, dir = try copy_text{ heap, text = dir }, condition = Condition::none,
+            repos = list::new(HeldRepo){ realloc = heap::alloc, heap },
+            groups = list::new(HeldGroup){ realloc = heap::alloc, heap },
+            profiles = list::new(HeldProfile){ realloc = heap::alloc, heap },
+            notes = list::new(HeldNote){ realloc = heap::alloc, heap },
+            settings = Settings{ .. }, language = no_text{},
+            shortcuts = list::new(HeldShortcut){ realloc = heap::alloc, heap },
+            hotkeys = [0; HOTKEYS],
+            dirty = false, since = null, keep_old = false, ..
+        }
+    }
+
+    // The store kept in the folder `dir`, which needn't be there. It fails only without memory: what
+    // went wrong with the file is in `condition`.
+    fn load { mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap, dir: []u8 } -> !Store {
+        let mut store = try make_store{ heap, dir }
+        read_store{ &fs, &mem, &store } iferr err{ error } {
+            clear{ &store }
+            match error {
+                std::alloc::out_of_memory => {
+                    free{ &store }
+                    return error
+                }
+                json::malformed{ at } => { store.condition = Condition::unreadable{ why = Trouble::malformed{ at } } }
+                else => { store.condition = Condition::unreadable{ why = Trouble::cannot_read } }
+            }
+        }
+        store.dirty = false
+        return store
+    }
+
+    fn free { mut store: Store } {
+        clear{ &store }
+        list::free{ list = &store.repos }
+        list::free{ list = &store.groups }
+        list::free{ list = &store.profiles }
+        list::free{ list = &store.notes }
+        list::free{ list = &store.shortcuts }
+        free_text{ heap = store.heap, text = store.dir }
+        store.dir = no_text{}
+    }
+
+    // Everything out of the store, but for its folder.
+    fn clear { mut store: Store } {
+        for r in list::items{ list = store.repos } { free_text{ heap = store.heap, text = r.block } }
+        for g in list::items{ list = store.groups } { free_text{ heap = store.heap, text = g.block } }
+        for p in list::items{ list = store.profiles } { free_profile{ heap = store.heap, held = p } }
+        for n in list::items{ list = store.notes } { free_text{ heap = store.heap, text = n.block } }
+        for s in list::items{ list = store.shortcuts } { free_text{ heap = store.heap, text = s.block } }
+        free_text{ heap = store.heap, text = store.language }
+        list::clear{ list = &store.repos }
+        list::clear{ list = &store.groups }
+        list::clear{ list = &store.profiles }
+        list::clear{ list = &store.notes }
+        list::clear{ list = &store.shortcuts }
+        store.settings = Settings{ .. }
+        store.language = no_text{}
+        store.hotkeys = [0; HOTKEYS]
+        store.next_id = 1
+        store.active = 0
+    }
+
+    // ---- writing
+
+    // Whether the store may be written: not over a file it couldn't read.
+    fn is_writable { store: Store } -> bool {
+        return store.condition is none | good
+    }
+
+    // Since when something has been waiting to be written, on the caller's clock: `now` when this is
+    // the first call to see it. Null when all is written, or nothing can be (is_writable).
+    fn check_dirty { mut store: Store, now: u64 } -> ?u64 {
+        if not store.dirty or not is_writable{ store } { return null }
+        if store.since == null { store.since = now }
+        return store.since
+    }
+
+    // Writes the store. After a failure it is as dirty as it was, from the next check_dirty on, so
+    // that the caller waits as long again before it tries again.
+    fn write { mut fs: Fs, mut store: Store } -> ! {
+        if not is_writable{ store } { return }
+        store.since = null
+        if store.keep_old {
+            if let old = try read_file{ &fs, heap = store.heap, dir = store.dir, name = STORE_FILE } {
+                defer free_text{ heap = store.heap, text = old }
+                try write_file{ &fs, heap = store.heap, dir = store.dir, name = STORE_OLD, bytes = old }
+            }
+            store.keep_old = false
+        }
+        let mut writer = json::new_writer{ realloc = heap::alloc, heap = store.heap }
+        defer json::free{ &writer }
+        try write_json{ store, &writer }
+        try write_file{ &fs, heap = store.heap, dir = store.dir, name = STORE_FILE, bytes = json::view{ writer } }
+        store.dirty = false
+    }
+
+    fn take_id { mut store: Store } -> u64 {
+        store.next_id = store.next_id + 1
+        return store.next_id - 1
+    }
+
+    // ---- the file
+
+    // The file as it is read: each entry is taken apart by itself, so that a wrong one is only itself
+    // lost.
+    #json_gen::codec
+    struct ReadFile {
+        version: u32, next_id: u64 = 1, active: u64 = 0,
+        repos: []json::Raw = [], groups: []json::Raw = [], profiles: []json::Raw = [], notes: []json::Raw = [],
+        settings: ?json::Raw = null, shortcuts: []json::Raw = [], hotkeys: []json::Raw = [],
+    }
+
+    // Only as much as every version has.
+    #json_gen::codec
+    struct ReadVersion { version: u32 }
+
+    #json_gen::codec
+    struct WrittenFile {
+        version: u32, next_id: u64, active: u64,
+        groups: []SavedGroup, repos: []Repo, profiles: []Profile, notes: []Note,
+        settings: Settings, shortcuts: []Shortcut, hotkeys: []u64,
+    }
+
+    // Two entries can't have one id, and none is 0 or past the count.
+    error bad_id
+
+    fn read_store { mut fs: Fs, mut mem: Mem, mut store: Store } -> ! {
+        let text = (try read_file{ &fs, heap = store.heap, dir = store.dir, name = STORE_FILE }) ifnull { return }
+        defer free_text{ heap = store.heap, text }
+        // What it reads into: a list's elements while it grows, which an arena keeps.
+        let pages = mem::reserve{ &mem, size = 64 * text.len + 1048576 } ifnull { return std::alloc::out_of_memory }
+        defer mem::release{ &mem, pages }
+        let mut scratch = arena::new{ buf = pages }
+        // The version first: a later one's file may have anything else in it.
+        let mut first = json::Reader{ input = text, .. }
+        let version = (try read_read_version{ reader = &first, heap = &scratch, realloc = arena::alloc }).version
+        if version > VERSION {
+            store.condition = Condition::newer{ version }
+            return
+        }
+        let mut reader = json::Reader{ input = text, .. }
+        let file = try read_read_file{ &reader, heap = &scratch, realloc = arena::alloc }
+        // Its end: anything after it is malformed.
+        _ = try json::read_token{ &reader }
+
+        let mut left_out: u32 = 0
+        store.next_id = @max(file.next_id, 1)
+        for raw in file.groups { left_out = left_out + count_error{ done = read_group_entry{ &store, &scratch, raw } } }
+        for raw in file.profiles { left_out = left_out + count_error{ done = read_profile_entry{ &store, &scratch, raw } } }
+        for raw in file.repos { left_out = left_out + count_error{ done = read_repo_entry{ &store, &scratch, raw } } }
+        for raw in file.notes { left_out = left_out + count_error{ done = read_note_entry{ &store, &scratch, raw } } }
+        for raw in file.shortcuts { left_out = left_out + count_error{ done = read_shortcut_entry{ &store, &scratch, raw } } }
+        if let raw = file.settings { left_out = left_out + count_error{ done = read_settings_entry{ &store, &scratch, raw } } }
+        for raw at i in file.hotkeys {
+            if i >= HOTKEYS { break }
+            let repo = json::decode_u64{ text = raw.text } iferr {
+                left_out = left_out + 1
+                continue
+            }
+            if find_repo_at{ store, repo } != null { store.hotkeys[i] = repo }
+        }
+        if find_repo_at{ store, repo = file.active } != null { store.active = file.active }
+        store.condition = Condition::good{ left_out }
+        store.keep_old = left_out > 0
+    }
+
+    fn count_error { done: ! } -> u32 {
+        return if done is ok { 0 } else { 1 }
+    }
+
+    // An entry's id: its own, and counted.
+    fn check_id { mut store: Store, id: u64 } -> ! {
+        if id == 0 or id > 0xFFFFFFFFFFFFFF { return bad_id }
+        for r in list::items{ list = store.repos } { if r.repo.id == id { return bad_id } }
+        for g in list::items{ list = store.groups } { if g.group.id == id { return bad_id } }
+        for p in list::items{ list = store.profiles } { if p.profile.id == id { return bad_id } }
+        if id >= store.next_id { store.next_id = id + 1 }
+    }
+
+    fn write_json { store: Store, mut writer: json::Writer(heap::Heap) } -> ! {
+        let heap = store.heap
+        let mut groups = list::new(SavedGroup){ realloc = heap::alloc, heap }
+        defer list::free{ list = &groups }
+        for g in list::items{ list = store.groups } { try list::push{ list = &groups, item = SavedGroup{ id = g.group.id, name = g.group.name, folded = g.group.folded } } }
+        let mut repos = list::new(Repo){ realloc = heap::alloc, heap }
+        defer list::free{ list = &repos }
+        for r in list::items{ list = store.repos } { try list::push{ list = &repos, item = r.repo } }
+        let mut profiles = list::new(Profile){ realloc = heap::alloc, heap }
+        defer list::free{ list = &profiles }
+        try list_profiles{ store, into = &profiles }
+        let mut notes = list::new(Note){ realloc = heap::alloc, heap }
+        defer list::free{ list = &notes }
+        for n in list::items{ list = store.notes } { try list::push{ list = &notes, item = n.note } }
+        let mut shortcuts = list::new(Shortcut){ realloc = heap::alloc, heap }
+        defer list::free{ list = &shortcuts }
+        for s in list::items{ list = store.shortcuts } { try list::push{ list = &shortcuts, item = s.shortcut } }
+        let hotkeys = store.hotkeys
+        try write_written_file{ &writer, value = WrittenFile{
+            version = VERSION, next_id = store.next_id, active = store.active,
+            groups = list::items{ list = groups }, repos = list::items{ list = repos }, profiles = list::items{ list = profiles }, notes = list::items{ list = notes },
+            settings = store.settings, shortcuts = list::items{ list = shortcuts }, hotkeys = hotkeys[..],
+        } }
+    }
+}

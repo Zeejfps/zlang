@@ -1,0 +1,381 @@
+// The repos and the groups they are in, and what the window keeps of each repo.
+//
+//   add_repo, rename_repo, remove_repo, find_repo, count_repos, get_repo, find_repo_by_path
+//   move_repo             to another place in its group, into another, or out of any
+//   add_group, rename_group, fold_group, remove_group, move_group
+//   set_active, pin_profile
+//   set_draft, get_draft  the unfinished commit message
+//   set_note, get_note    anything else the app keeps, by a key of its own
+//
+// A linked worktree or a submodule the user has opened is a repo too, `under` the one it belongs to:
+// it is in no group, goes where that one goes, and is pinned to that one's profile unless it has one
+// of its own.
+
+use std::{arena, heap, json, list}
+
+namespace store {
+    // `group` 0: in none. `under` 0: a repo of its own. `profile` 0: none is pinned.
+    #json_gen::codec
+    struct Repo { id: u64, name: []u8, path: []u8, group: u64 = 0, under: u64 = 0, profile: u64 = 0 }
+
+    struct Group { id: u64, name: []u8, folded: bool }
+
+    #json_gen::codec
+    struct SavedGroup { id: u64, name: []u8, folded: bool = false }
+
+    // Something kept of a repo, or of the window for `repo` 0: `amend` and the message under
+    // DRAFT_KEY, the rest under keys of the app's.
+    #json_gen::codec
+    struct Note { repo: u64, key: []u8, value: []u8, amend: bool = false }
+
+    // The key the commit message is kept under, which no key of the app's may be.
+    const DRAFT_KEY: []u8 = ""
+
+    // Each is kept with the block its texts are in.
+    struct HeldRepo { block: []mut u8, repo: Repo }
+    struct HeldGroup { block: []mut u8, group: Group }
+    struct HeldNote { block: []mut u8, note: Note }
+
+    error no_repo
+    error no_group
+    // A name or a path of nothing, or a note's key that is the store's own.
+    error empty_text
+    // The folder is that of the repo `repo` already.
+    error listed{ repo: u64 }
+
+    fn hold_repo { heap: *mut heap::Heap, repo: Repo } -> !HeldRepo {
+        let block = try join_texts{ heap, texts = [repo.name, repo.path] }
+        let mut own = repo
+        own.name = block[..repo.name.len]
+        own.path = block[repo.name.len..]
+        return HeldRepo{ block, repo = own }
+    }
+
+    fn hold_group { heap: *mut heap::Heap, group: Group } -> !HeldGroup {
+        let block = try copy_text{ heap, text = group.name }
+        return HeldGroup{ block, group = Group{ id = group.id, name = block, folded = group.folded } }
+    }
+
+    fn hold_note { heap: *mut heap::Heap, note: Note } -> !HeldNote {
+        let block = try join_texts{ heap, texts = [note.key, note.value] }
+        return HeldNote{ block, note = Note{ repo = note.repo, key = block[..note.key.len], value = block[note.key.len..], amend = note.amend } }
+    }
+
+    // ---- reading them
+
+    fn count_repos { store: Store } -> usize { return store.repos.len }
+
+    // The repo at `at` in the order shown, those of every group and of none in one list.
+    fn get_repo { store: Store, at: usize } -> Repo from store {
+        return list::items{ list = store.repos }[at].repo
+    }
+
+    fn find_repo { store: Store, repo: u64 } -> ?Repo from store {
+        let at = find_repo_at{ store, repo } ifnull { return null }
+        return get_repo{ store, at }
+    }
+
+    fn find_repo_at { store: Store, repo: u64 } -> ?usize {
+        if repo == 0 { return null }
+        for r at i in list::items{ list = store.repos } { if r.repo.id == repo { return i } }
+        return null
+    }
+
+    // The repo at the folder `path`, as written: `/` and `\` are alike on Windows, and letters of
+    // either case. A caller that follows links resolves the path first.
+    fn find_repo_by_path { store: Store, path: []u8, windows: bool } -> ?u64 {
+        for r in list::items{ list = store.repos } { if git::is_same_path{ a = r.repo.path, b = path, windows } { return r.repo.id } }
+        return null
+    }
+
+    fn count_groups { store: Store } -> usize { return store.groups.len }
+
+    fn get_group { store: Store, at: usize } -> Group from store {
+        return list::items{ list = store.groups }[at].group
+    }
+
+    fn find_group_at { store: Store, group: u64 } -> ?usize {
+        if group == 0 { return null }
+        for g at i in list::items{ list = store.groups } { if g.group.id == group { return i } }
+        return null
+    }
+
+    // ---- changing them
+
+    // Adds the repo at the folder `path`, last in `group` (0: none), or `under` another: its id.
+    fn add_repo { mut store: Store, name: []u8, path: []u8, group: u64, under: u64, windows: bool } -> !u64 {
+        if name.len == 0 or path.len == 0 { return empty_text }
+        if let repo = find_repo_by_path{ store, path, windows } { return listed{ repo } }
+        if group != 0 and find_group_at{ store, group } == null { return no_group }
+        if under != 0 and find_repo_at{ store, repo = under } == null { return no_repo }
+        let held = try hold_repo{ heap = store.heap, repo = Repo{ id = store.next_id, name, path, group = if under == 0 { group } else { 0 }, under, .. } }
+        list::push{ list = &store.repos, item = held } iferr err{ error } {
+            free_text{ heap = store.heap, text = held.block }
+            return error
+        }
+        store.dirty = true
+        return take_id{ &store }
+    }
+
+    fn rename_repo { mut store: Store, repo: u64, name: []u8 } -> ! {
+        if name.len == 0 { return empty_text }
+        let at = find_repo_at{ store, repo } ifnull { return no_repo }
+        let place = list::at{ list = store.repos, i = at }
+        if place.repo.name == name { return }
+        let mut next = place.repo
+        next.name = name
+        let held = try hold_repo{ heap = store.heap, repo = next }
+        free_text{ heap = store.heap, text = place.block }
+        place.* = held
+        store.dirty = true
+    }
+
+    // Takes the repo off the list, those under it too, with all that is kept of them. Nothing on disk
+    // is touched.
+    fn remove_repo { mut store: Store, repo: u64 } -> ! {
+        if find_repo_at{ store, repo } == null { return no_repo }
+        let mut i: usize = 0
+        // A worktree may have submodules opened under it: until none is left under one that went.
+        while i < store.repos.len {
+            if list::items{ list = store.repos }[i].repo.under != repo {
+                i = i + 1
+                continue
+            }
+            try remove_repo{ &store, repo = list::items{ list = store.repos }[i].repo.id }
+            i = 0
+        }
+        let at = find_repo_at{ store, repo } ifnull { return no_repo }
+        free_text{ heap = store.heap, text = list::items{ list = store.repos }[at].block }
+        drop_at(HeldRepo){ list = &store.repos, at }
+        i = 0
+        while i < store.notes.len {
+            let held = list::items{ list = store.notes }[i]
+            if held.note.repo != repo {
+                i = i + 1
+                continue
+            }
+            free_text{ heap = store.heap, text = held.block }
+            drop_at(HeldNote){ list = &store.notes, at = i }
+        }
+        for &key in store.hotkeys[..] { if key == repo { key = 0 } }
+        if store.active == repo { store.active = 0 }
+        store.dirty = true
+    }
+
+    // Moves the repo into `group` (0: out of any), before the repo `before` of that group, or last
+    // for 0. One under another stays there.
+    fn move_repo { mut store: Store, repo: u64, group: u64, before: u64 } -> ! {
+        let from = find_repo_at{ store, repo } ifnull { return no_repo }
+        if group != 0 and find_group_at{ store, group } == null { return no_group }
+        let repos = list::items{ list = store.repos }
+        if repos[from].repo.under != 0 { return no_repo }
+        if before == repo { return }
+        let mut to = repos.len
+        if before != 0 {
+            to = find_repo_at{ store, repo = before } ifnull { return no_repo }
+            if repos[to].repo.group != group { return no_repo }
+        }
+        let mut held = repos[from]
+        held.repo.group = group
+        repos[from].repo.group = group
+        shift(HeldRepo){ items = repos, from, to }
+        store.dirty = true
+    }
+
+    fn pin_profile { mut store: Store, repo: u64, profile: u64 } -> ! {
+        let at = find_repo_at{ store, repo } ifnull { return no_repo }
+        if profile != 0 and find_profile_at{ store, profile } == null { return no_profile }
+        let place = list::at{ list = store.repos, i = at }
+        if place.repo.profile == profile { return }
+        place.repo.profile = profile
+        store.dirty = true
+    }
+
+    // The profile pinned to the repo, or to the one it is under; 0 for none.
+    fn get_pinned { store: Store, repo: u64 } -> u64 {
+        let mut at = find_repo{ store, repo } ifnull { return 0 }
+        // Bounded, as a file could have two under each other.
+        for _ in 0..store.repos.len {
+            if at.profile != 0 or at.under == 0 { return at.profile }
+            at = find_repo{ store, repo = at.under } ifnull { return 0 }
+        }
+        return 0
+    }
+
+    // `repo` 0: none is.
+    fn set_active { mut store: Store, repo: u64 } -> ! {
+        if repo != 0 and find_repo_at{ store, repo } == null { return no_repo }
+        if store.active == repo { return }
+        store.active = repo
+        store.dirty = true
+    }
+
+    // ---- groups
+
+    fn add_group { mut store: Store, name: []u8 } -> !u64 {
+        if name.len == 0 { return empty_text }
+        let held = try hold_group{ heap = store.heap, group = Group{ id = store.next_id, name, folded = false } }
+        list::push{ list = &store.groups, item = held } iferr err{ error } {
+            free_text{ heap = store.heap, text = held.block }
+            return error
+        }
+        store.dirty = true
+        return take_id{ &store }
+    }
+
+    fn rename_group { mut store: Store, group: u64, name: []u8 } -> ! {
+        if name.len == 0 { return empty_text }
+        let at = find_group_at{ store, group } ifnull { return no_group }
+        let place = list::at{ list = store.groups, i = at }
+        if place.group.name == name { return }
+        let mut next = place.group
+        next.name = name
+        let held = try hold_group{ heap = store.heap, group = next }
+        free_text{ heap = store.heap, text = place.block }
+        place.* = held
+        store.dirty = true
+    }
+
+    fn fold_group { mut store: Store, group: u64, folded: bool } -> ! {
+        let at = find_group_at{ store, group } ifnull { return no_group }
+        let place = list::at{ list = store.groups, i = at }
+        if place.group.folded == folded { return }
+        place.group.folded = folded
+        store.dirty = true
+    }
+
+    // Takes the group away; its repos stay, in none.
+    fn remove_group { mut store: Store, group: u64 } -> ! {
+        let at = find_group_at{ store, group } ifnull { return no_group }
+        for &r in list::items{ list = store.repos } { if r.repo.group == group { r.repo.group = 0 } }
+        free_text{ heap = store.heap, text = list::items{ list = store.groups }[at].block }
+        drop_at(HeldGroup){ list = &store.groups, at }
+        store.dirty = true
+    }
+
+    // Moves the group before the group `before`, or last for 0.
+    fn move_group { mut store: Store, group: u64, before: u64 } -> ! {
+        let from = find_group_at{ store, group } ifnull { return no_group }
+        let groups = list::items{ list = store.groups }
+        if before == group { return }
+        let mut to = groups.len
+        if before != 0 { to = find_group_at{ store, group = before } ifnull { return no_group } }
+        shift(HeldGroup){ items = groups, from, to }
+        store.dirty = true
+    }
+
+    // Moves the element at `from` to stand before the one that is at `to` now, or last.
+    fn shift(T) { items: []mut T, from: usize, to: usize } {
+        let moved = items[from]
+        if from < to {
+            for i in from + 1..to { items[i - 1] = items[i] }
+            items[to - 1] = moved
+            return
+        }
+        for k in 0..from - to { items[from - k] = items[from - k - 1] }
+        items[to] = moved
+    }
+
+    fn drop_at(T) { mut list: list::List(T, heap::Heap), at: usize } {
+        shift(T){ items = list::items{ list }, from = at, to = list.len }
+        _ = list::pop{ &list }
+    }
+
+    // ---- what is kept of a repo
+
+    // The unfinished commit message, and whether it amends.
+    struct Draft { message: []u8, amend: bool }
+
+    fn get_draft { store: Store, repo: u64 } -> Draft from store {
+        let at = find_note_at{ store, repo, key = DRAFT_KEY } ifnull { return Draft{ message = "", amend = false } }
+        let note = list::items{ list = store.notes }[at].note
+        return Draft{ message = note.value, amend = note.amend }
+    }
+
+    // An empty message that doesn't amend is none.
+    fn set_draft { mut store: Store, repo: u64, message: []u8, amend: bool } -> ! {
+        if find_repo_at{ store, repo } == null { return no_repo }
+        try put_note{ &store, note = Note{ repo, key = DRAFT_KEY, value = message, amend } }
+    }
+
+    // What the app keeps of `repo` (0: of the window) under `key`; null for nothing.
+    fn get_note { store: Store, repo: u64, key: []u8 } -> ?[]u8 from store {
+        let at = find_note_at{ store, repo, key } ifnull { return null }
+        return list::items{ list = store.notes }[at].note.value
+    }
+
+    // An empty value is nothing.
+    fn set_note { mut store: Store, repo: u64, key: []u8, value: []u8 } -> ! {
+        if key.len == 0 { return empty_text }
+        if repo != 0 and find_repo_at{ store, repo } == null { return no_repo }
+        try put_note{ &store, note = Note{ repo, key, value, amend = false } }
+    }
+
+    fn find_note_at { store: Store, repo: u64, key: []u8 } -> ?usize {
+        for n at i in list::items{ list = store.notes } { if n.note.repo == repo and n.note.key == key { return i } }
+        return null
+    }
+
+    fn put_note { mut store: Store, note: Note } -> ! {
+        let empty = note.value.len == 0 and not note.amend
+        let found = find_note_at{ store, repo = note.repo, key = note.key }
+        if found == null and empty { return }
+        if let at = found {
+            let place = list::at{ list = store.notes, i = at }
+            if place.note == note { return }
+            if empty {
+                free_text{ heap = store.heap, text = place.block }
+                drop_at(HeldNote){ list = &store.notes, at }
+            } else {
+                let held = try hold_note{ heap = store.heap, note }
+                free_text{ heap = store.heap, text = place.block }
+                place.* = held
+            }
+            store.dirty = true
+            return
+        }
+        let held = try hold_note{ heap = store.heap, note }
+        list::push{ list = &store.notes, item = held } iferr err{ error } {
+            free_text{ heap = store.heap, text = held.block }
+            return error
+        }
+        store.dirty = true
+    }
+
+    // ---- the file's entries
+
+    fn read_repo_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let mut repo = try read_repo{ &reader, heap = &scratch, realloc = arena::alloc }
+        if repo.name.len == 0 or repo.path.len == 0 { return empty_text }
+        // One under another comes after it.
+        if repo.under != 0 and find_repo_at{ store, repo = repo.under } == null { return no_repo }
+        if find_group_at{ store, group = repo.group } == null { repo.group = 0 }
+        if find_profile_at{ store, profile = repo.profile } == null { repo.profile = 0 }
+        try check_id{ &store, id = repo.id }
+        let held = try hold_repo{ heap = store.heap, repo }
+        list::push{ list = &store.repos, item = held } iferr err{ error } {
+            free_text{ heap = store.heap, text = held.block }
+            return error
+        }
+    }
+
+    fn read_group_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let group = try read_saved_group{ &reader, heap = &scratch, realloc = arena::alloc }
+        if group.name.len == 0 { return empty_text }
+        try check_id{ &store, id = group.id }
+        let held = try hold_group{ heap = store.heap, group = Group{ id = group.id, name = group.name, folded = group.folded } }
+        list::push{ list = &store.groups, item = held } iferr err{ error } {
+            free_text{ heap = store.heap, text = held.block }
+            return error
+        }
+    }
+
+    fn read_note_entry { mut store: Store, mut scratch: arena::Arena, raw: json::Raw } -> ! {
+        let mut reader = json::Reader{ input = raw.text, .. }
+        let note = try read_note{ &reader, heap = &scratch, realloc = arena::alloc }
+        if note.repo != 0 and find_repo_at{ store, repo = note.repo } == null { return no_repo }
+        try put_note{ &store, note }
+    }
+}

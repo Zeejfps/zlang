@@ -1,0 +1,124 @@
+// What a change on disk makes stale. Pure.
+//
+//   Sort             the sorts of things that change in a repository
+//   Changes          when each sort was last seen to change
+//   sort_file        a path of the working tree
+//   sort_own         a path of the repository's own git folder
+//   sort_shared      a path of the git folder a linked worktree shares with the others
+//
+// Left out, as they are written without anything having changed that is shown: lock files, objects,
+// logs (but the stashes'), FETCH_HEAD, ORIG_HEAD, and what a submodule's or a nested repository's git
+// folder has but for where its HEAD is. The index is in: this package's reads never write it
+// (jobs.ctx, make_read_env), or each would set off the next.
+
+use std::ascii
+
+namespace work {
+    // `files`: of the working tree. `index`: what is staged, or in conflict. `head`: the branch or
+    // commit HEAD is on. `refs`: branches, tags, remotes' branches, stashes. `operation`: a merge, a
+    // rebase and so on in progress. `ignores`: which files are ignored.
+    enum Sort: u8 { files, index, head, refs, operation, worktrees, submodules, config, ignores }
+
+    const SORTS: usize = 9
+
+    // For each Sort the time it was last seen to change, 0 for not at all.
+    struct Changes { at: [SORTS]u64 = [0; SORTS] }
+
+    fn note { mut changes: Changes, sort: Sort, at: u64 } { changes.at[@as(usize, sort)] = at }
+
+    fn has_any { changes: Changes } -> bool {
+        for at in changes.at { if at != 0 { return true } }
+        return false
+    }
+
+    fn get_time { changes: Changes, sort: Sort } -> u64 { return changes.at[@as(usize, sort)] }
+
+    // Everything, for a watch that lost track.
+    fn note_all { mut changes: Changes, at: u64 } {
+        for &a in changes.at[..] { a = at }
+    }
+
+    // Each of `sorts` changed.
+    fn note_each { mut changes: Changes, sorts: []Sort, at: u64 } {
+        for sort in sorts { note{ &changes, sort, at } }
+    }
+
+    // `path` is from the working tree's top. A `.git` anywhere in it is another repository's, or this
+    // one's, which sort_own is for: of those only the coming and going of a nested one counts.
+    fn sort_file { mut changes: Changes, path: []u8, at: u64 } {
+        let mut from: usize = 0
+        for i in 0..path.len + 1 {
+            if i < path.len and path[i] != '/' { continue }
+            if is_name{ a = path[from..i], b = ".git" } {
+                if from > 0 and i == path.len { note{ &changes, sort = Sort::files, at } }
+                return
+            }
+            if i < path.len { from = i + 1 }
+        }
+        let name = path[from..]
+        note{ &changes, sort = Sort::files, at }
+        if is_name{ a = path, b = ".gitmodules" } { note{ &changes, sort = Sort::submodules, at } }
+        if is_name{ a = name, b = ".gitignore" } { note{ &changes, sort = Sort::ignores, at } }
+    }
+
+    // The disk's names on Windows and macOS are the same in either case, and a program may write
+    // `.GIT`: elsewhere too such a file is worth a look.
+    fn is_name { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        for c at i in a { if ascii::to_lower{ c } != b[i] { return false } }
+        return true
+    }
+
+    // `path` is from the git folder of a repository that has one to itself.
+    fn sort_own { mut changes: Changes, path: []u8, at: u64 } {
+        if git::ends_with{ text = path, suffix = ".lock" } { return }
+        sort_place{ &changes, path, at }
+        sort_shared{ &changes, path, at }
+    }
+
+    // What is each worktree's own: `path` is from the git folder that has its HEAD.
+    fn sort_place { mut changes: Changes, path: []u8, at: u64 } {
+        if git::ends_with{ text = path, suffix = ".lock" } { return }
+        if path == "HEAD" { note{ &changes, sort = Sort::head, at } }
+        if path == "index" { note{ &changes, sort = Sort::index, at } }
+        if path == "config.worktree" { note{ &changes, sort = Sort::config, at } }
+        if path == "info/sparse-checkout" { note{ &changes, sort = Sort::files, at } }
+        for name in ["MERGE_HEAD", "MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"] {
+            if is_at_or_below{ path, folder = name } { note{ &changes, sort = Sort::operation, at } }
+        }
+    }
+
+    // What all worktrees share: `path` is from the git folder that has the refs.
+    fn sort_shared { mut changes: Changes, path: []u8, at: u64 } {
+        if git::ends_with{ text = path, suffix = ".lock" } { return }
+        // Dropping a stash that isn't the newest changes the log alone.
+        for name in ["refs", "packed-refs", "reftable", "shallow", "logs/refs/stash"] {
+            if is_at_or_below{ path, folder = name } { note{ &changes, sort = Sort::refs, at } }
+        }
+        // With a reftable, HEAD is in it.
+        if is_at_or_below{ path, folder = "reftable" } { note{ &changes, sort = Sort::head, at } }
+        if path == "config" { note{ &changes, sort = Sort::config, at } }
+        if path == "info/exclude" { note{ &changes, sort = Sort::ignores, at } }
+        if path == "worktrees" { note{ &changes, sort = Sort::worktrees, at } }
+        if git::starts_with{ text = path, prefix = "worktrees/" } {
+            // `worktrees/NAME` itself, or the few of its files that say what it is: its index is
+            // written by every status that is run in it.
+            let rest = path["worktrees/".len..]
+            let slash = git::find_byte{ text = rest, byte = '/' }
+            let mut counts = slash == null
+            if let i = slash { for name in ["HEAD", "locked", "gitdir"] { if rest[i + 1..] == name { counts = true } } }
+            if counts { note{ &changes, sort = Sort::worktrees, at } }
+        }
+        if path == "modules" { note{ &changes, sort = Sort::submodules, at } }
+        if git::starts_with{ text = path, prefix = "modules/" } {
+            // A submodule on a branch moves the branch, not HEAD. Its name may have a `/` in it.
+            if git::ends_with{ text = path, suffix = "/HEAD" } or git::find_text{ text = path, part = "/refs/heads/" } != null {
+                if git::find_text{ text = path, part = "/logs/" } == null and git::find_text{ text = path, part = "/refs/remotes/" } == null { note{ &changes, sort = Sort::submodules, at } }
+            }
+        }
+    }
+
+    fn is_at_or_below { path: []u8, folder: []u8 } -> bool {
+        return git::starts_with{ text = path, prefix = folder } and (path.len == folder.len or path[folder.len] == '/')
+    }
+}

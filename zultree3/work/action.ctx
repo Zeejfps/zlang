@@ -1,0 +1,322 @@
+// Everything that changes a repository, as the app asks for it.
+//
+//   Action           each with all it needs; `act` (work.ctx) copies it, so it may point at the
+//                    app's own
+//   Outcome          how it ended
+//   get_effect       what it makes stale, whether it talks to a remote, and whom it is done as. Pure.
+//
+// What each does, and what its fields and its results are, is said at the fn of the same name in
+// ../git.
+
+namespace work {
+    union Action {
+        // Files
+        stage{ paths: [][]u8 },
+        unstage{ paths: [][]u8, base: git::Base },
+        discard{ paths: [][]u8 },                       // untracked ones go to the system's trash
+        apply_patch{ patch: []u8, to: git::Target, reverse: bool },
+        commit{ message: []u8, options: git::CommitOptions },
+        // Branches
+        create_branch{ name: []u8, start: []u8, checkout: bool },
+        checkout_branch{ name: []u8 },
+        checkout_remote{ name: []u8, remote: []u8, branch: []u8, track: bool },
+        checkout_commit{ oid: git::Oid },
+        move_branch{ name: []u8, oid: git::Oid, checkout: bool },
+        attach_head{ name: []u8 },
+        rename_branch{ old: []u8, new: []u8 },
+        set_upstream{ name: []u8, follow: git::Follow },
+        delete_branches{ unwanted: []git::Unwanted },
+        fast_forward{ name: []u8, remote: []u8, branch: []u8 },
+        // Remotes
+        fetch{ options: git::FetchOptions },
+        pull{ strategy: git::Strategy, autostash: bool },
+        push{ name: []u8, force: git::Force },
+        publish{ name: []u8, remote: []u8, branch: []u8, follow: bool },
+        add_remote{ name: []u8, url: []u8 },
+        edit_remote{ name: []u8, new: []u8, url: []u8 },
+        remove_remote{ name: []u8 },
+        // Commits
+        merge{ name: []u8, options: git::MergeOptions },
+        rebase{ onto: []u8, autostash: bool },
+        cherry_pick{ oids: []git::Oid, parent: u32 },
+        revert{ oids: []git::Oid, parent: u32 },
+        reset{ oid: git::Oid, mode: git::ResetMode },
+        // The operation in progress, and its conflicts
+        continue_operation,
+        skip_operation,
+        abort_operation,
+        clear_operation,
+        take_side{ path: []u8, side: git::Side },
+        take_both{ path: []u8 },
+        resolve{ path: []u8, bytes: []u8 },
+        mark_resolved{ path: []u8 },
+        // Stashes and tags
+        create_stash{ options: git::StashOptions },
+        apply_stash{ oid: git::Oid, index: bool },
+        pop_stash{ oid: git::Oid, index: bool },
+        drop_stash{ oid: git::Oid },
+        rename_stash{ oid: git::Oid, message: []u8 },
+        create_tag{ name: []u8, oid: git::Oid, message: []u8, remotes: [][]u8 },
+        push_tag{ name: []u8, remotes: [][]u8 },
+        delete_tag{ name: []u8, remotes: [][]u8 },
+        // Worktrees and submodules
+        add_worktree{ path: []u8, options: git::WorktreeOptions },
+        remove_worktree{ path: []u8, force: bool },
+        prune_worktrees,
+        lock_worktree{ path: []u8, reason: []u8 },
+        unlock_worktree{ path: []u8 },
+        add_submodule{ url: []u8, path: []u8, branch: []u8, force: bool },
+        init_submodules{ paths: [][]u8 },
+        update_submodules{ paths: [][]u8, options: git::UpdateOptions },
+        stage_submodule{ path: []u8 },
+        deinit_submodule{ path: []u8, force: bool },
+        remove_submodule{ path: []u8, force: bool },
+        // Upkeep
+        write_profile{ name: []u8, email: []u8, ssh_command: []u8 },
+        clear_profile,
+        use_untracked_cache,
+        write_commit_graph{ paths: bool },
+        remove_lock{ path: []u8, sure: bool },
+        // These have no repo yet: they are given to `act` with repo 0
+        clone{ url: []u8, path: []u8, options: git::CloneOptions },
+        init{ path: []u8, branch: []u8 },
+    }
+
+    // `done` for an action with nothing more to say; `not_done` for one whose fn says false, which
+    // says there why. The Spans of the others are of the Report's words.
+    union Outcome {
+        done,
+        not_done,
+        failed{ fault: Fault },
+        switched{ how: git::Switched },
+        attached{ how: git::Attached },
+        forwarded{ how: git::Forwarded },
+        deleted{ each: git::Deletions },
+        committed{ how: git::Committed },
+        discarded{ how: git::Discarded },
+        applied{ how: git::Applied },
+        merged{ how: git::Merged },
+        pulled{ how: git::Pulled },
+        pushed{ how: git::Pushed },
+        aborted{ how: git::Aborted },
+        resolved{ how: git::Resolved },
+        stashed{ how: git::Stashed },
+        stash_applied{ how: git::StashApplied },
+        tagged{ here: bool, remotes: git::RemoteEnds },     // `here`: what the fn of a tag made or deleted says
+        worktree_added{ how: git::WorktreeAdded },
+        worktree_removed{ how: git::WorktreeRemoved },
+        cached{ how: git::CacheUse },
+        lock_removed{ how: git::LockRemoved },
+        cloned{ how: git::Cloned },
+    }
+
+    fn free_outcome { mut outcome: Outcome } {
+        match outcome {
+            deleted{ each } => {
+                let mut own = each
+                git::free_deletions{ deletions = &own }
+            }
+            tagged{ remotes } => {
+                let mut own = remotes
+                git::free_remote_ends{ ends = &own }
+            }
+            else => {}
+        }
+        outcome = Outcome::done
+    }
+
+    // Copies all `action` points at into `keep`.
+    fn keep_action { keep: *mut Keep, action: Action } -> !Action {
+        return match action {
+            stage{ paths } => Action::stage{ paths = try keep_texts{ keep, texts = paths } },
+            unstage{ paths, base } => Action::unstage{ paths = try keep_texts{ keep, texts = paths }, base },
+            discard{ paths } => Action::discard{ paths = try keep_texts{ keep, texts = paths } },
+            apply_patch{ patch, to, reverse } => Action::apply_patch{ patch = try keep_text{ keep, text = patch }, to, reverse },
+            commit{ message, options } => Action::commit{ message = try keep_text{ keep, text = message }, options },
+            create_branch{ name, start, checkout } => Action::create_branch{ name = try keep_text{ keep, text = name }, start = try keep_text{ keep, text = start }, checkout },
+            checkout_branch{ name } => Action::checkout_branch{ name = try keep_text{ keep, text = name } },
+            checkout_remote{ name, remote, branch, track } => Action::checkout_remote{ name = try keep_text{ keep, text = name }, remote = try keep_text{ keep, text = remote }, branch = try keep_text{ keep, text = branch }, track },
+            checkout_commit{ oid } => Action::checkout_commit{ oid },
+            move_branch{ name, oid, checkout } => Action::move_branch{ name = try keep_text{ keep, text = name }, oid, checkout },
+            attach_head{ name } => Action::attach_head{ name = try keep_text{ keep, text = name } },
+            rename_branch{ old, new } => Action::rename_branch{ old = try keep_text{ keep, text = old }, new = try keep_text{ keep, text = new } },
+            set_upstream{ name, follow } => Action::set_upstream{ name = try keep_text{ keep, text = name }, follow = try keep_follow{ keep, follow } },
+            delete_branches{ unwanted } => Action::delete_branches{ unwanted = try keep_unwanted{ keep, unwanted } },
+            fast_forward{ name, remote, branch } => Action::fast_forward{ name = try keep_text{ keep, text = name }, remote = try keep_text{ keep, text = remote }, branch = try keep_text{ keep, text = branch } },
+            fetch{ options } => Action::fetch{ options = try keep_fetch{ keep, options } },
+            pull{ strategy, autostash } => Action::pull{ strategy, autostash },
+            push{ name, force } => Action::push{ name = try keep_text{ keep, text = name }, force },
+            publish{ name, remote, branch, follow } => Action::publish{ name = try keep_text{ keep, text = name }, remote = try keep_text{ keep, text = remote }, branch = try keep_text{ keep, text = branch }, follow },
+            add_remote{ name, url } => Action::add_remote{ name = try keep_text{ keep, text = name }, url = try keep_text{ keep, text = url } },
+            edit_remote{ name, new, url } => Action::edit_remote{ name = try keep_text{ keep, text = name }, new = try keep_text{ keep, text = new }, url = try keep_text{ keep, text = url } },
+            remove_remote{ name } => Action::remove_remote{ name = try keep_text{ keep, text = name } },
+            merge{ name, options } => Action::merge{ name = try keep_text{ keep, text = name }, options },
+            rebase{ onto, autostash } => Action::rebase{ onto = try keep_text{ keep, text = onto }, autostash },
+            cherry_pick{ oids, parent } => Action::cherry_pick{ oids = try keep_oids{ keep, oids }, parent },
+            revert{ oids, parent } => Action::revert{ oids = try keep_oids{ keep, oids }, parent },
+            reset{ oid, mode } => Action::reset{ oid, mode },
+            continue_operation => Action::continue_operation,
+            skip_operation => Action::skip_operation,
+            abort_operation => Action::abort_operation,
+            clear_operation => Action::clear_operation,
+            take_side{ path, side } => Action::take_side{ path = try keep_text{ keep, text = path }, side },
+            take_both{ path } => Action::take_both{ path = try keep_text{ keep, text = path } },
+            resolve{ path, bytes } => Action::resolve{ path = try keep_text{ keep, text = path }, bytes = try keep_text{ keep, text = bytes } },
+            mark_resolved{ path } => Action::mark_resolved{ path = try keep_text{ keep, text = path } },
+            create_stash{ options } => Action::create_stash{ options = try keep_stash{ keep, options } },
+            apply_stash{ oid, index } => Action::apply_stash{ oid, index },
+            pop_stash{ oid, index } => Action::pop_stash{ oid, index },
+            drop_stash{ oid } => Action::drop_stash{ oid },
+            rename_stash{ oid, message } => Action::rename_stash{ oid, message = try keep_text{ keep, text = message } },
+            create_tag{ name, oid, message, remotes } => Action::create_tag{ name = try keep_text{ keep, text = name }, oid, message = try keep_text{ keep, text = message }, remotes = try keep_texts{ keep, texts = remotes } },
+            push_tag{ name, remotes } => Action::push_tag{ name = try keep_text{ keep, text = name }, remotes = try keep_texts{ keep, texts = remotes } },
+            delete_tag{ name, remotes } => Action::delete_tag{ name = try keep_text{ keep, text = name }, remotes = try keep_texts{ keep, texts = remotes } },
+            add_worktree{ path, options } => Action::add_worktree{ path = try keep_text{ keep, text = path }, options = try keep_worktree{ keep, options } },
+            remove_worktree{ path, force } => Action::remove_worktree{ path = try keep_text{ keep, text = path }, force },
+            prune_worktrees => Action::prune_worktrees,
+            lock_worktree{ path, reason } => Action::lock_worktree{ path = try keep_text{ keep, text = path }, reason = try keep_text{ keep, text = reason } },
+            unlock_worktree{ path } => Action::unlock_worktree{ path = try keep_text{ keep, text = path } },
+            add_submodule{ url, path, branch, force } => Action::add_submodule{ url = try keep_text{ keep, text = url }, path = try keep_text{ keep, text = path }, branch = try keep_text{ keep, text = branch }, force },
+            init_submodules{ paths } => Action::init_submodules{ paths = try keep_texts{ keep, texts = paths } },
+            update_submodules{ paths, options } => Action::update_submodules{ paths = try keep_texts{ keep, texts = paths }, options },
+            stage_submodule{ path } => Action::stage_submodule{ path = try keep_text{ keep, text = path } },
+            deinit_submodule{ path, force } => Action::deinit_submodule{ path = try keep_text{ keep, text = path }, force },
+            remove_submodule{ path, force } => Action::remove_submodule{ path = try keep_text{ keep, text = path }, force },
+            write_profile{ name, email, ssh_command } => Action::write_profile{ name = try keep_text{ keep, text = name }, email = try keep_text{ keep, text = email }, ssh_command = try keep_text{ keep, text = ssh_command } },
+            clear_profile => Action::clear_profile,
+            use_untracked_cache => Action::use_untracked_cache,
+            write_commit_graph{ paths } => Action::write_commit_graph{ paths },
+            remove_lock{ path, sure } => Action::remove_lock{ path = try keep_text{ keep, text = path }, sure },
+            clone{ url, path, options } => Action::clone{ url = try keep_text{ keep, text = url }, path = try keep_text{ keep, text = path }, options = try keep_clone{ keep, options } },
+            init{ path, branch } => Action::init{ path = try keep_text{ keep, text = path }, branch = try keep_text{ keep, text = branch } },
+        }
+    }
+
+    fn keep_follow { keep: *mut Keep, follow: git::Follow } -> !git::Follow {
+        return match follow {
+            nothing => git::Follow::nothing,
+            remote{ remote, branch } => git::Follow::remote{ remote = try keep_text{ keep, text = remote }, branch = try keep_text{ keep, text = branch } },
+            local{ branch } => git::Follow::local{ branch = try keep_text{ keep, text = branch } },
+        }
+    }
+
+    fn keep_unwanted { keep: *mut Keep, unwanted: []git::Unwanted } -> ![]git::Unwanted {
+        let out = try keep_room(git::Unwanted){ keep, count = unwanted.len }
+        for u at i in unwanted { out[i] = git::Unwanted{ local = try keep_text{ keep, text = u.local }, force = u.force, remote = try keep_text{ keep, text = u.remote }, branch = try keep_text{ keep, text = u.branch }, expected = u.expected } }
+        return out
+    }
+
+    fn keep_fetch { keep: *mut Keep, options: git::FetchOptions } -> !git::FetchOptions {
+        return git::FetchOptions{ remote = try keep_text{ keep, text = options.remote }, prune = options.prune, submodules = options.submodules }
+    }
+
+    fn keep_stash { keep: *mut Keep, options: git::StashOptions } -> !git::StashOptions {
+        return git::StashOptions{ message = try keep_text{ keep, text = options.message }, untracked = options.untracked, keep_index = options.keep_index, paths = try keep_texts{ keep, texts = options.paths } }
+    }
+
+    fn keep_worktree { keep: *mut Keep, options: git::WorktreeOptions } -> !git::WorktreeOptions {
+        return git::WorktreeOptions{ start = try keep_text{ keep, text = options.start }, branch = try keep_text{ keep, text = options.branch }, force = options.force, submodules = options.submodules }
+    }
+
+    fn keep_clone { keep: *mut Keep, options: git::CloneOptions } -> !git::CloneOptions {
+        return git::CloneOptions{ branch = try keep_text{ keep, text = options.branch }, submodules = options.submodules, depth = options.depth }
+    }
+
+    // ---- what it does
+
+    // `online`: it talks to a remote, and may take long; the repo's files and index are the user's
+    // meanwhile. `named`: what it does carries the user's name, or signs in, so it is done as the
+    // profile the repo is under. `stale`: what has changed after it, done or failed on the way.
+    struct Effect { online: bool, named: bool, stale: Changes }
+
+    fn get_effect { action: Action, now: u64 } -> Effect {
+        let mut e = Effect{ online = false, named = false, stale = Changes{ .. } }
+        match action {
+            stage | unstage | stage_submodule => { note_each{ changes = &e.stale, sorts = [Sort::index], at = now } }
+            discard => { note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::submodules], at = now } }
+            apply_patch{ to } => { note_each{ changes = &e.stale, sorts = [if to == git::Target::index { Sort::index } else { Sort::files }], at = now } }
+            commit | cherry_pick | revert => {
+                e.named = true
+                note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::operation], at = now }
+            }
+            merge | rebase | continue_operation | skip_operation => {
+                e.named = true
+                note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::operation, Sort::submodules], at = now }
+            }
+            abort_operation | clear_operation | reset => { note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::operation, Sort::submodules], at = now } }
+            create_branch | checkout_branch | checkout_remote | checkout_commit | move_branch | attach_head => {
+                note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::config, Sort::submodules], at = now }
+            }
+            rename_branch => { note_each{ changes = &e.stale, sorts = [Sort::head, Sort::refs, Sort::config], at = now } }
+            set_upstream | add_remote | edit_remote | remove_remote => { note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::config], at = now } }
+            delete_branches{ unwanted } => {
+                for u in unwanted { if u.remote.len > 0 { e.online = true } }
+                e.named = e.online
+                note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::config], at = now }
+            }
+            fast_forward | fetch | push => {
+                e.online = true
+                e.named = true
+                note_each{ changes = &e.stale, sorts = [Sort::refs], at = now }
+            }
+            publish => {
+                e.online = true
+                e.named = true
+                note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::config], at = now }
+            }
+            pull => {
+                e.online = true
+                e.named = true
+                note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::head, Sort::refs, Sort::operation, Sort::submodules], at = now }
+            }
+            take_side | take_both | resolve | mark_resolved => { note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index], at = now } }
+            create_stash => {
+                e.named = true
+                note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::refs], at = now }
+            }
+            apply_stash | pop_stash => { note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::refs], at = now } }
+            drop_stash | rename_stash => { note_each{ changes = &e.stale, sorts = [Sort::refs], at = now } }
+            create_tag{ remotes } | delete_tag{ remotes } => {
+                e.online = remotes.len > 0
+                e.named = true
+                note_each{ changes = &e.stale, sorts = [Sort::refs], at = now }
+            }
+            push_tag => {
+                e.online = true
+                e.named = true
+            }
+            add_worktree{ options } => {
+                e.online = options.submodules != git::WithSubmodules::no
+                e.named = e.online
+                note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::worktrees], at = now }
+            }
+            remove_worktree | prune_worktrees | lock_worktree | unlock_worktree => { note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::worktrees], at = now } }
+            add_submodule | update_submodules => {
+                e.online = true
+                e.named = true
+                note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::config, Sort::submodules], at = now }
+            }
+            init_submodules => { note_each{ changes = &e.stale, sorts = [Sort::config, Sort::submodules], at = now } }
+            deinit_submodule | remove_submodule => { note_each{ changes = &e.stale, sorts = [Sort::files, Sort::index, Sort::config, Sort::submodules], at = now } }
+            write_profile | clear_profile => { note_each{ changes = &e.stale, sorts = [Sort::config], at = now } }
+            use_untracked_cache | write_commit_graph | remove_lock => {}
+            clone => {
+                e.online = true
+                e.named = true
+            }
+            init => {}
+        }
+        return e
+    }
+
+    // Of what an action has changed, what the repository's other worktrees see: they share the refs
+    // and the config, and git shows in each which branches the others have checked out.
+    fn get_shared { stale: Changes } -> Changes {
+        let mut out = Changes{ .. }
+        let refs = @max(get_time{ changes = stale, sort = Sort::refs }, get_time{ changes = stale, sort = Sort::head })
+        note{ changes = &out, sort = Sort::refs, at = refs }
+        note{ changes = &out, sort = Sort::worktrees, at = @max(get_time{ changes = stale, sort = Sort::worktrees }, get_time{ changes = stale, sort = Sort::head }) }
+        note{ changes = &out, sort = Sort::config, at = get_time{ changes = stale, sort = Sort::config } }
+        return out
+    }
+}

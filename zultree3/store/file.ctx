@@ -1,0 +1,83 @@
+// A file kept whole: read whole, and written to a new one beside it that then takes its place, so
+// that it is always the old one or the new one. The store's own, and any the app keeps beside it, as
+// the dock's layout.
+
+use std::{Fs, alloc, fs, heap, slice}
+
+namespace store {
+    // A name with a folder in it.
+    error bad_name
+
+    // The bytes of the file `name` of the folder `dir`, on `heap` (free_text); null where there is
+    // none.
+    fn read_file { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8 } -> !?[]mut u8 {
+        let path = try join{ heap, dir, name, more = "" }
+        defer free_text{ heap, text = path }
+        return fs::read_all{ &fs, heap, realloc = heap::alloc, path } iferr err{ error } {
+            if error is fs::not_found { return null }
+            return error
+        }
+    }
+
+    // Writes `bytes` as the file `name` of the folder `dir`, which is made if it isn't there; its
+    // parent is not. When it fails the file is as it was.
+    fn write_file { mut fs: Fs, heap: *mut heap::Heap, dir: []u8, name: []u8, bytes: []u8 } -> ! {
+        let path = try join{ heap, dir, name, more = "" }
+        defer free_text{ heap, text = path }
+        let fresh = try join{ heap, dir, name, more = ".new" }
+        defer free_text{ heap, text = fresh }
+        fs::make_dir{ &fs, path = dir } iferr err{ error } { if not (error is fs::exists) { return error } }
+        replace_file{ &fs, path, fresh, bytes } iferr err{ error } {
+            fs::remove{ &fs, path = fresh } iferr {}
+            return error
+        }
+    }
+
+    fn replace_file { mut fs: Fs, path: []u8, fresh: []u8, bytes: []u8 } -> ! {
+        let file = try fs::open{ &fs, path = fresh, mode = fs::Mode::write }
+        // On the disk before it takes the other's place: after a power cut the name must not be a
+        // file whose bytes never came.
+        fill_file{ &fs, file, bytes } iferr err{ error } {
+            fs::close{ &fs, file } iferr {}
+            return error
+        }
+        try fs::close{ &fs, file }
+        try fs::rename{ &fs, from = fresh, to = path }
+    }
+
+    fn fill_file { mut fs: Fs, file: fs::File, bytes: []u8 } -> ! {
+        _ = try fs::write{ &fs, file, bytes }
+        try fs::sync{ &fs, file }
+    }
+
+    fn join { heap: *mut heap::Heap, dir: []u8, name: []u8, more: []u8 } -> ![]mut u8 {
+        if name.len == 0 { return bad_name }
+        for c in name { if fs::is_separator{ c } { return bad_name } }
+        return try join_texts{ heap, texts = [dir, "/", name, more] }
+    }
+
+    // ---- texts
+
+    fn no_text {} -> []mut u8 { return slice::empty(u8){} }
+
+    fn copy_text { heap: *mut heap::Heap, text: []u8 } -> ![]mut u8 {
+        return try join_texts{ heap, texts = [text] }
+    }
+
+    fn join_texts { heap: *mut heap::Heap, texts: [][]u8 } -> ![]mut u8 {
+        let mut len: usize = 0
+        for t in texts { len = len + t.len }
+        if len == 0 { return no_text{} }
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = len }
+        let mut at: usize = 0
+        for t in texts {
+            slice::copy(u8){ dst = out[at..at + t.len], src = t }
+            at = at + t.len
+        }
+        return out
+    }
+
+    fn free_text { heap: *mut heap::Heap, text: []mut u8 } {
+        if text.len > 0 { _ = heap::alloc{ heap, mem = text, new = 0, align = 1 } }
+    }
+}

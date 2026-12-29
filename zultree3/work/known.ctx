@@ -1,0 +1,270 @@
+// What is known of a repository, and how well.
+//
+//   Seen             what the app is given: not read yet, ready, or failed
+//   Summary, History, Ongoing, Identity       what isn't a type of ../git as it is
+//   Part             what Work keeps of each, inside
+
+use std::{heap, list}
+
+namespace work {
+    // `version` goes up when the data, or the failure, is another: while it stays, what was made of
+    // the data is still good. Versions of all repos and asks are from one count, so one that is equal
+    // is of the same thing. `again`: it is known to be old, and is being read again, or will be once
+    // the repo is shown whole; the data is as it was.
+    //
+    // The data lasts until the next `step`, or another change asked of Work.
+    union Seen(T) {
+        never,                                                          // being read, or not needed yet
+        ready{ data: *T, version: u64, again: bool },
+        failed{ why: *Failure, version: u64, older: ?*T, again: bool }, // `older`: as it was before
+    }
+
+    // What went wrong. The words are git's own, or say what else it was.
+    struct Failure { fault: Fault, words: git::Text, lock: git::Text }
+
+    // `no_git`: there is no git on PATH. `locked`: another git has the lock file whose path is in the
+    // `lock` beside this (Action::remove_lock). `bad_name`: a name or a path git would take for
+    // something else. `stopped`: it was cancelled.
+    union Fault { git_failed, no_git, locked, needs_sign_in{ why: git::SignIn }, bad_name, stopped, other }
+
+    fn free_failure { mut failure: Failure } {
+        list::free{ list = &failure.words }
+        list::free{ list = &failure.lock }
+    }
+
+    fn copy_failure { heap: *mut heap::Heap, from: Failure } -> Failure {
+        let mut out = Failure{ fault = from.fault, words = git::make_text{ heap }, lock = git::make_text{ heap } }
+        _ = git::add_text{ text = &out.words, bytes = list::items{ list = from.words } } iferr {}
+        _ = git::add_text{ text = &out.lock, bytes = list::items{ list = from.lock } } iferr {}
+        return out
+    }
+
+    // `error` in words that last; `said` gives its own up.
+    fn make_failure { mut said: git::Said, error: error } -> Failure {
+        let heap = said.heap
+        let mut out = Failure{ fault = Fault::other, words = said.err, lock = said.lock }
+        said.err = git::make_text{ heap }
+        said.lock = git::make_text{ heap }
+        match error {
+            git::git_failed{ step } => {
+                out.fault = Fault::git_failed
+                // git can fail and say nothing.
+                if out.words.len == 0 { git::push_fmt{ into = &out.words, text = @fmt("{}", step) } iferr {} }
+                return out
+            }
+            git::locked => {
+                out.fault = Fault::locked
+                return out
+            }
+            git::needs_sign_in{ why } => {
+                out.fault = Fault::needs_sign_in{ why }
+                return out
+            }
+            git::bad_name | git::bad_path => { out.fault = Fault::bad_name }
+            std::proc::not_found => { out.fault = Fault::no_git }
+            std::task::cancelled => { out.fault = Fault::stopped }
+            else => {}
+        }
+        list::clear{ list = &out.words }
+        git::push_fmt{ into = &out.words, text = @fmt("{}", error) } iferr {}
+        return out
+    }
+
+    // For a repo that is only listed: whether anything in it has changed, and where HEAD is with its
+    // counts of commits ahead and behind.
+    struct Summary { at: git::Where, changed: bool }
+
+    fn is_same_summary { a: *Summary, b: *Summary } -> bool {
+        return a.changed == b.changed and a.at.head == b.at.head and a.at.upstream == b.at.upstream and has_same_names{ a, b }
+    }
+
+    // Heads that are equal are at the same place of their texts, which may differ.
+    fn has_same_names { a: *Summary, b: *Summary } -> bool {
+        return get_head_name{ at = a.at } == get_head_name{ at = b.at } and get_upstream_name{ at = a.at } == get_upstream_name{ at = b.at }
+    }
+
+    // The branch HEAD is on; empty for none.
+    fn get_head_name { at: git::Where } -> []u8 from at {
+        return match at.head {
+            branch{ name } | unborn{ name } => git::view{ text = at.text, span = name },
+            detached => "",
+        }
+    }
+
+    // The branch it follows, `origin/main`; empty for none.
+    fn get_upstream_name { at: git::Where } -> []u8 from at {
+        return match at.upstream {
+            gone{ name } | there{ name } => git::view{ text = at.text, span = name },
+            none => "",
+        }
+    }
+
+    // A Summary of what a whole status says.
+    fn sum_up { heap: *mut heap::Heap, status: git::Status } -> !Summary {
+        let mut out = Summary{ at = git::make_where{ heap }, changed = status.staged.len + status.unstaged.len + status.conflicts.len > 0 }
+        fill_summary{ &out, status } iferr err{ error } {
+            git::free_where{ at = &out.at }
+            return error
+        }
+        return out
+    }
+
+    fn fill_summary { mut out: Summary, status: git::Status } -> ! {
+        out.at.head = match status.head {
+            branch{ name, commit } => git::Head::branch{ name = try git::add_text{ text = &out.at.text, bytes = git::view{ text = status.text, span = name } }, commit },
+            unborn{ name } => git::Head::unborn{ name = try git::add_text{ text = &out.at.text, bytes = git::view{ text = status.text, span = name } } },
+            detached{ commit } => git::Head::detached{ commit },
+        }
+        out.at.upstream = match status.upstream {
+            none => git::Upstream::none,
+            gone{ name } => git::Upstream::gone{ name = try git::add_text{ text = &out.at.text, bytes = git::view{ text = status.text, span = name } } },
+            there{ name, ahead, behind } => git::Upstream::there{ name = try git::add_text{ text = &out.at.text, bytes = git::view{ text = status.text, span = name } }, ahead, behind },
+        }
+    }
+
+    fn free_summary { mut summary: Summary } { git::free_where{ at = &summary.at } }
+
+    fn is_same_status { a: *git::Status, b: *git::Status } -> bool {
+        // The files' lines aren't in the text.
+        return is_same_text{ a = a.text, b = b.text } and is_same_list{ a = a.staged, b = b.staged } and is_same_list{ a = a.unstaged, b = b.unstaged }
+    }
+
+    fn is_same_refs { a: *git::Refs, b: *git::Refs } -> bool {
+        return is_same_text{ a = a.text, b = b.text } and a.head == b.head and is_same_list{ a = a.branches, b = b.branches } and is_same_list{ a = a.stashes, b = b.stashes }
+    }
+
+    fn is_same_worktrees { a: *git::Worktrees, b: *git::Worktrees } -> bool { return is_same_text{ a = a.text, b = b.text } }
+
+    fn is_same_submodules { a: *git::Submodules, b: *git::Submodules } -> bool {
+        return is_same_text{ a = a.text, b = b.text } and is_same_list{ a = a.all, b = b.all }
+    }
+
+    // ---- history
+
+    // The commits from `first` on, with a row of the graph for each; of a search the graph is empty,
+    // as what lies between its commits isn't there.
+    struct Page { first: usize, log: git::Log, graph: git::Graph }
+
+    // Where the next page goes on.
+    struct Cursor { walk: git::Walk, lanes: git::Lanes }
+
+    // `more`: there are commits past the last page (read_more). `cursor` is null while they are read.
+    struct History { pages: list::List(Page, heap::Heap), count: usize, more: bool, cursor: ?Cursor }
+
+    // A commit of a History. `row` is null in a search.
+    struct Found { log: *git::Log, commit: git::Commit, graph: *git::Graph, row: ?git::Row }
+
+    // The commit at `at` of `history.count`. Its texts and parents are found in `log`
+    // (git::get_parents), its row's lines in `graph` (git::get_incoming).
+    fn get_commit { history: *History, at: usize } -> Found from history {
+        let pages = list::items{ list = history.pages }
+        let mut lo: usize = 0
+        let mut hi = pages.len
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if pages[mid].first <= at { lo = mid } else { hi = mid }
+        }
+        let page = &pages[lo]
+        let i = at - page.first
+        let rows = list::items{ list = page.graph.rows }
+        return Found{ log = &page.log, commit = list::items{ list = page.log.commits }[i], graph = &page.graph, row = if rows.len > 0 { rows[i] } else { null } }
+    }
+
+    // Where the commit `oid` is in what has been read; null when it isn't.
+    fn find_commit { history: *History, oid: git::Oid } -> ?usize {
+        for page in list::items{ list = history.pages } {
+            for c at i in list::items{ list = page.log.commits } { if c.oid == oid { return page.first + i } }
+        }
+        return null
+    }
+
+    fn make_history { heap: *mut heap::Heap } -> History {
+        return History{ pages = list::new(Page){ realloc = heap::alloc, heap }, count = 0, more = false, cursor = null }
+    }
+
+    fn free_page { mut page: Page } {
+        git::free_log{ log = &page.log }
+        git::free_graph{ graph = &page.graph }
+    }
+
+    fn free_cursor { mut cursor: Cursor } {
+        git::free_walk{ walk = &cursor.walk }
+        git::free_lanes{ lanes = &cursor.lanes }
+    }
+
+    fn free_history { mut history: History } {
+        for &page in list::items{ list = history.pages } { free_page{ &page } }
+        list::free{ list = &history.pages }
+        if let c = history.cursor {
+            let mut own = c
+            free_cursor{ cursor = &own }
+        }
+        history.cursor = null
+    }
+
+    // Whether what was read anew is the same commits, shown the same, as far as it goes: `a` may have
+    // had a page more since. What a commit says can't change.
+    fn is_same_history { a: *History, b: *History } -> bool {
+        if b.count > a.count or (b.count == a.count and a.more != b.more) or (b.count < a.count and not b.more) { return false }
+        for i in 0..b.count {
+            let x = get_commit{ history = a, at = i }.commit
+            let y = get_commit{ history = b, at = i }.commit
+            if x.oid != y.oid or x.remote_only != y.remote_only or x.stash != y.stash { return false }
+        }
+        return true
+    }
+
+    // ---- the rest
+
+    // `message` is what git has prepared for the merge's commit.
+    struct Ongoing { operation: git::Operation, message: ?git::Span }
+
+    fn free_ongoing { mut ongoing: Ongoing } { git::free_operation{ operation = &ongoing.operation } }
+
+    fn is_same_ongoing { a: *Ongoing, b: *Ongoing } -> bool {
+        return is_same_text{ a = a.operation.text, b = b.operation.text } and a.operation.doing == b.operation.doing and a.operation.conflicts == b.operation.conflicts and a.message == b.message
+    }
+
+    // Who git commits as there by its own settings, and the URL of its remote `origin`, or its first;
+    // empty for none.
+    struct Identity { git: git::Identity, url: git::Text }
+
+    fn free_identity { mut identity: Identity } {
+        git::free_identity{ identity = &identity.git }
+        list::free{ list = &identity.url }
+    }
+
+    fn is_same_identity { a: *Identity, b: *Identity } -> bool {
+        return is_same_text{ a = a.git.text, b = b.git.text } and is_same_text{ a = a.url, b = b.url }
+    }
+
+    // Whether the repository says itself who commits there: that is then left alone.
+    fn has_own_identity { identity: git::Identity } -> bool {
+        for setting in [identity.name, identity.email] {
+            if let s = setting { if s.origin == git::Origin::repository or s.origin == git::Origin::worktree { return true } }
+        }
+        return false
+    }
+
+    // ---- inside
+
+    // How a part is being kept up. `stale`: it is to be read (again). `job` reads it now, and `drop`
+    // says that what it reads is of no use, as an action has changed things since it began. `began`
+    // is when the last read of it did: a change seen before that is in what it reads.
+    // `why` is of use while `failed`.
+    struct Head { has: bool = false, failed: bool = false, stale: bool = true, drop: bool = false, job: ?*mut Job = null, began: u64 = 0, version: u64 = 0, why: Failure }
+
+    // `data` is an empty T until `head.has`.
+    struct Part(T) { head: Head, data: T }
+
+    fn make_part(T) { heap: *mut heap::Heap, data: T } -> Part(T) {
+        return Part(T){ head = Head{ why = Failure{ fault = Fault::other, words = git::make_text{ heap }, lock = git::make_text{ heap } }, .. }, data }
+    }
+
+    fn see(T) { part: *Part(T) } -> Seen(T) from part {
+        let again = part.head.stale or part.head.job != null
+        if part.head.failed { return Seen(T)::failed{ why = &part.head.why, version = part.head.version, older = if part.head.has { &part.data } else { null }, again } }
+        if part.head.has { return Seen(T)::ready{ data = &part.data, version = part.head.version, again } }
+        return Seen(T)::never
+    }
+}

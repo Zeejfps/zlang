@@ -1,0 +1,251 @@
+// The store's tests: folders of the system's temporary one, cleared before and after.
+
+use std::{Fs, Mem, Proc, Test, fs, heap, list, proc}
+
+namespace store_tests {
+    struct Place { heap: *mut heap::Heap, dir: []u8, before: usize }
+
+    fn start { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !Place {
+        let temp: []u8 = proc::env{ &proc, name = if git::is_windows{ &proc } { "TEMP" } else { "TMPDIR" } } ifnull "/tmp"
+        let dir = try store::join_texts{ heap, texts = [temp, "/zultree3-store-test-", name] }
+        scene::remove_tree{ &fs, heap, dir }
+        return Place{ heap, dir, before = 0 }
+    }
+
+    fn end { mut fs: Fs, place: Place } {
+        scene::remove_tree{ &fs, heap = place.heap, dir = place.dir }
+    }
+
+    fn read { mut fs: Fs, place: Place, name: []u8 } -> ![]u8 {
+        if let bytes = try store::read_file{ &fs, heap = place.heap, dir = place.dir, name } { return bytes }
+        return "(none)"
+    }
+
+    // The repos in order, `name` or `group/name`, a space between.
+    fn show { store: store::Store, heap: *mut heap::Heap } -> ![]u8 {
+        let mut out = git::make_text{ heap }
+        for i in 0..store::count_repos{ store } {
+            let r = store::get_repo{ store, at = i }
+            if i > 0 { try git::push_fmt{ into = &out, text = @fmt(" ") } }
+            if let at = store::find_group_at{ store, group = r.group } { try git::push_fmt{ into = &out, text = @fmt("{}/", store::get_group{ store, at }.name) } }
+            try git::push_fmt{ into = &out, text = @fmt("{}", r.name) }
+        }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn keeps_everything { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let place = try start{ &proc, &fs, heap = &h, name = "all" }
+        defer end{ &fs, place }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        @expect(&t, s.condition is none)
+        @expect(&t, store::check_dirty{ store = &s, now = 5 } == null)
+        let work = try store::add_group{ store = &s, name = "work" }
+        let a = try store::add_repo{ store = &s, name = "a", path = "C:/a \"q\" \\ é", group = work, under = 0, windows = true }
+        let b = try store::add_repo{ store = &s, name = "b", path = "C:/b", group = 0, under = 0, windows = true }
+        let tree = try store::add_repo{ store = &s, name = "a-tree", path = "C:/a-tree", group = 0, under = a, windows = true }
+        let me = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "me", author = "Ann", email = "ann@x.y", ssh_key = "C:/key", matches = [store::Match{ host = "github.com", owner = "ann" }] } }
+        try store::pin_profile{ store = &s, repo = a, profile = me }
+        try store::set_active{ store = &s, repo = b }
+        try store::set_draft{ store = &s, repo = b, message = "half a\n\nmessage", amend = true }
+        try store::set_note{ store = &s, repo = b, key = "folds", value = "1 2 3" }
+        try store::set_note{ store = &s, repo = 0, key = "columns", value = "wide" }
+        try store::set_shortcut{ store = &s, name = "commit", keys = "ctrl+enter" }
+        try store::set_hotkey{ store = &s, slot = 2, repo = a }
+        try store::set_settings{ store = &s, settings = store::Settings{ theme = store::Theme::light, language = "de", scale = 1.5, fetch_minutes = 0, diff = store::DiffView{ split = true, blanks = store::Blanks::all, .. }, .. } }
+        @expect(&t, store::check_dirty{ store = &s, now = 7 } == 7)
+        @expect(&t, store::check_dirty{ store = &s, now = 9 } == 7)
+        try store::write{ &fs, store = &s }
+        @expect(&t, store::check_dirty{ store = &s, now = 9 } == null)
+        store::free{ store = &s }
+
+        let mut r = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        @expect(&t, r.condition == store::Condition::good{ left_out = 0 })
+        @expect(&t, try show{ store = r, heap = &h } == "work/a b a-tree")
+        @expect(&t, (store::find_repo{ store = r, repo = a } ifnull { return }).path == "C:/a \"q\" \\ é")
+        @expect(&t, r.active == b)
+        @expect(&t, store::get_pinned{ store = r, repo = tree } == me)
+        @expect(&t, store::get_pinned{ store = r, repo = b } == 0)
+        let draft = store::get_draft{ store = r, repo = b }
+        @expect(&t, draft.message == "half a\n\nmessage")
+        @expect(&t, draft.amend)
+        @expect(&t, store::get_note{ store = r, repo = b, key = "folds" } == "1 2 3")
+        @expect(&t, store::get_note{ store = r, repo = 0, key = "columns" } == "wide")
+        @expect(&t, store::get_note{ store = r, repo = a, key = "folds" } == null)
+        @expect(&t, store::get_shortcut{ store = r, name = "commit" } == "ctrl+enter")
+        @expect(&t, r.hotkeys[2] == a)
+        @expect(&t, r.settings.language == "de")
+        @expect(&t, r.settings.theme == store::Theme::light)
+        @expect(&t, r.settings.scale == 1.5)
+        @expect(&t, r.settings.diff.blanks == store::Blanks::all)
+        let p = store::get_profile{ store = r, at = 0 }
+        @expect(&t, p.matches == [store::Match{ host = "github.com", owner = "ann" }])
+        // No id is used twice, also after the last one is gone.
+        try store::remove_profile{ store = &r, profile = me }
+        @expect(&t, store::get_pinned{ store = r, repo = a } == 0)
+        @expect(&t, try store::add_group{ store = &r, name = "new" } == me + 1)
+        store::free{ store = &r }
+    }
+
+    #test
+    fn a_wrong_entry_loses_no_other { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let place = try start{ &proc, &fs, heap = &h, name = "wrong" }
+        defer end{ &fs, place }
+        let text: []u8 = "{\"version\":1,\"next_id\":3,\"active\":77,\"later\":[1],\"groups\":[{\"id\":1,\"name\":\"g\"},{\"id\":1,\"name\":\"twice\"}],\"repos\":[{\"id\":2,\"name\":\"a\",\"path\":\"/a\",\"group\":1},{\"id\":\"x\"},7,{\"id\":9,\"name\":\"b\",\"path\":\"/b\",\"group\":55},{\"id\":10,\"name\":\"c\",\"path\":\"/c\",\"under\":44}],\"settings\":{\"theme\":\"pink\",\"scale\":2,\"language\":\"fr\"},\"hotkeys\":[2,99]}"
+        try store::write_file{ &fs, heap = &h, dir = place.dir, name = "store.json", bytes = text }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        @expect(&t, s.condition == store::Condition::good{ left_out = 5 })
+        @expect(&t, try show{ store = s, heap = &h } == "g/a b")
+        @expect(&t, s.settings.scale == 2.0)
+        @expect(&t, s.settings.language == "fr")
+        @expect(&t, s.settings.theme == store::Theme::system)
+        @expect(&t, s.active == 0)
+        @expect(&t, s.hotkeys[0] == 2)
+        @expect(&t, s.hotkeys[1] == 0)
+        // Reading changes nothing, and what was wrong is kept beside the first file that is written.
+        @expect(&t, store::check_dirty{ store = &s, now = 1 } == null)
+        @expect(&t, try store::add_group{ store = &s, name = "next" } == 10)
+        try store::write{ &fs, store = &s }
+        @expect(&t, try read{ &fs, place, name = "store.json.old" } == text)
+        store::free{ store = &s }
+        s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        @expect(&t, s.condition == store::Condition::good{ left_out = 0 })
+        store::free{ store = &s }
+    }
+
+    #test
+    fn never_writes_over_what_it_cannot_read { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let place = try start{ &proc, &fs, heap = &h, name = "unreadable" }
+        defer end{ &fs, place }
+        let texts: [_][]u8 = ["{\"version\":1,\"repos\":[", "{\"version\":2,\"repos\":{\"by\":\"name\"}}", "", "{\"version\":1} x", "[]"]
+        for text at i in texts {
+            try store::write_file{ &fs, heap = &h, dir = place.dir, name = "store.json", bytes = text }
+            let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+            if i == 1 { @expect(&t, s.condition == store::Condition::newer{ version = 2 }) } else { @expect(&t, s.condition is unreadable) }
+            _ = try store::add_group{ store = &s, name = "g" }
+            @expect(&t, store::check_dirty{ store = &s, now = 1 } == null)
+            try store::write{ &fs, store = &s }
+            @expect(&t, try read{ &fs, place, name = "store.json" } == text)
+            store::free{ store = &s }
+        }
+        // A folder in the file's place.
+        try fs::remove{ &fs, path = try store::join{ heap = &h, dir = place.dir, name = "store.json", more = "" } }
+        try fs::make_dir{ &fs, path = try store::join{ heap = &h, dir = place.dir, name = "store.json", more = "" } }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+        @expect(&t, s.condition == store::Condition::unreadable{ why = store::Trouble::cannot_read })
+        store::free{ store = &s }
+    }
+
+    #test
+    fn a_failed_write_stays_dirty { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let place = try start{ &proc, &fs, heap = &h, name = "failed" }
+        defer end{ &fs, place }
+        // Its folder's parent isn't there.
+        let dir = try store::join_texts{ heap = &h, texts = [place.dir, "/none"] }
+        let mut s = try store::load{ &fs, &mem, heap = &h, dir }
+        _ = try store::add_group{ store = &s, name = "g" }
+        @expect(&t, store::check_dirty{ store = &s, now = 3 } == 3)
+        @expect(&t, store::write{ &fs, store = &s } is err)
+        @expect(&t, store::check_dirty{ store = &s, now = 8 } == 8)
+        try fs::make_dir{ &fs, path = place.dir }
+        try store::write{ &fs, store = &s }
+        @expect(&t, store::check_dirty{ store = &s, now = 9 } == null)
+        store::free{ store = &s }
+        @expect(&t, store::write_file{ &fs, heap = &h, dir, name = "../out", bytes = "x" } is store::bad_name)
+    }
+
+    #test
+    fn moves_repos_and_groups { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try store::make_store{ heap = &h, dir = "nowhere" }
+        let g = try store::add_group{ store = &s, name = "g" }
+        let k = try store::add_group{ store = &s, name = "k" }
+        let mut ids: [4]u64 = [0; 4]
+        for name at i in ["a", "b", "c", "d"] { ids[i] = try store::add_repo{ store = &s, name, path = name, group = 0, under = 0, windows = false } }
+        try store::move_repo{ store = &s, repo = ids[3], group = 0, before = ids[1] }
+        @expect(&t, try show{ store = s, heap = &h } == "a d b c")
+        try store::move_repo{ store = &s, repo = ids[0], group = 0, before = 0 }
+        @expect(&t, try show{ store = s, heap = &h } == "d b c a")
+        try store::move_repo{ store = &s, repo = ids[1], group = g, before = 0 }
+        try store::move_repo{ store = &s, repo = ids[2], group = g, before = ids[1] }
+        @expect(&t, try show{ store = s, heap = &h } == "d a g/c g/b")
+        @expect(&t, store::move_repo{ store = &s, repo = ids[2], group = k, before = ids[1] } is store::no_repo)
+        try store::move_repo{ store = &s, repo = ids[2], group = 0, before = 0 }
+        @expect(&t, try show{ store = s, heap = &h } == "d a g/b c")
+        try store::move_group{ store = &s, group = k, before = g }
+        @expect(&t, store::get_group{ store = s, at = 0 }.name == "k")
+        try store::move_group{ store = &s, group = k, before = 0 }
+        @expect(&t, store::get_group{ store = s, at = 1 }.name == "k")
+        try store::remove_group{ store = &s, group = g }
+        @expect(&t, try show{ store = s, heap = &h } == "d a b c")
+        store::free{ store = &s }
+    }
+
+    #test
+    fn finds_and_removes_repos { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let before = heap::count_live{ mem }
+        let mut s = try store::make_store{ heap = &h, dir = "nowhere" }
+        let a = try store::add_repo{ store = &s, name = "a", path = "C:/Code/A", group = 0, under = 0, windows = true }
+        @expect(&t, store::find_repo_by_path{ store = s, path = "c:\\code\\a\\", windows = true } == a)
+        @expect(&t, store::find_repo_by_path{ store = s, path = "c:/code/a", windows = false } == null)
+        @expect(&t, store::add_repo{ store = &s, name = "x", path = "C:\\code\\a", group = 0, under = 0, windows = true } is store::listed{ repo == a })
+        let tree = try store::add_repo{ store = &s, name = "tree", path = "C:/tree", group = 0, under = a, windows = true }
+        let deep = try store::add_repo{ store = &s, name = "deep", path = "C:/tree/sub", group = 0, under = tree, windows = true }
+        let b = try store::add_repo{ store = &s, name = "b", path = "C:/b", group = 0, under = 0, windows = true }
+        try store::set_draft{ store = &s, repo = deep, message = "m", amend = false }
+        try store::set_hotkey{ store = &s, slot = 0, repo = tree }
+        try store::set_hotkey{ store = &s, slot = 1, repo = tree }
+        @expect(&t, s.hotkeys[0] == 0)
+        try store::set_active{ store = &s, repo = tree }
+        try store::remove_repo{ store = &s, repo = a }
+        @expect(&t, store::count_repos{ store = s } == 1)
+        @expect(&t, store::get_repo{ store = s, at = 0 }.id == b)
+        @expect(&t, s.active == 0)
+        @expect(&t, s.hotkeys[1] == 0)
+        @expect(&t, s.notes.len == 0)
+        store::free{ store = &s }
+        @expect(&t, heap::count_live{ mem }.bytes == before.bytes)
+    }
+
+    #test
+    fn matches_profiles { mut t: Test } {
+        let all: [_]store::Profile = [
+            store::Profile{ id = 1, name = "host", author = "", email = "", matches = [store::Match{ host = "github.com", .. }], .. },
+            store::Profile{ id = 2, name = "work", author = "", email = "", matches = [store::Match{ host = "git.corp", .. }, store::Match{ host = "GitHub.com", owner = "Acme" }], .. },
+            store::Profile{ id = 3, name = "late", author = "", email = "", matches = [store::Match{ host = "github.com", .. }], .. },
+        ]
+        let rows: [_][]u8 = ["https://github.com/acme/x.git", "git@github.com:acme/x.git", "ssh://git@github.com:22/other/x", "https://git.corp/a/b", "https://gitlab.com/acme/x", "C:/repos/x", ""]
+        let want: [_]?u64 = [2, 2, 1, 2, null, null, null]
+        for url at i in rows { @expect(&t, store::match_profile{ profiles = all[..], url } == want[i]) }
+    }
+
+    // Everything the store makes is given back, whichever way it was read.
+    #test
+    fn leaks_nothing { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let place = try start{ &proc, &fs, heap = &h, name = "leaks" }
+        defer end{ &fs, place }
+        let before = heap::count_live{ mem }
+        for round in 0..3 {
+            let mut s = try store::load{ &fs, &mem, heap = &h, dir = place.dir }
+            let a = try store::add_repo{ store = &s, name = "a", path = if round == 0 { "/a" } else if round == 1 { "/b" } else { "/c" }, group = 0, under = 0, windows = false }
+            _ = try store::add_profile{ store = &s, profile = store::Profile{ id = 0, name = "p", author = "x", email = "y", matches = [store::Match{ host = "h", .. }], .. } }
+            let p = store::get_profile{ store = s, at = 0 }
+            try store::change_profile{ store = &s, profile = p }
+            try store::rename_repo{ store = &s, repo = a, name = "longer" }
+            try store::set_note{ store = &s, repo = a, key = "k", value = "v" }
+            try store::set_note{ store = &s, repo = a, key = "k", value = "w" }
+            try store::set_shortcut{ store = &s, name = "n", keys = "k" }
+            try store::set_shortcut{ store = &s, name = "n", keys = null }
+            try store::set_settings{ store = &s, settings = store::Settings{ language = "en", .. } }
+            try store::write{ &fs, store = &s }
+            store::free{ store = &s }
+        }
+        @expect(&t, heap::count_live{ mem }.blocks == before.blocks)
+    }
+}

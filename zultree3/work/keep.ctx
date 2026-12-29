@@ -1,0 +1,68 @@
+// Memory of one thing's own: what an action, an ask or a job was given is copied here, so that the
+// caller's may go, and all of it goes at once.
+
+use std::{alloc, heap, list, slice}
+
+namespace work {
+    // Blocks of its own on the heap, each with the alignment BLOCK_ALIGN.
+    struct Keep { heap: *mut heap::Heap, blocks: list::List(alloc::Bytes, heap::Heap) }
+
+    const BLOCK_ALIGN: usize = 8
+
+    fn make_keep { heap: *mut heap::Heap } -> Keep {
+        return Keep{ heap, blocks = list::new(alloc::Bytes){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_keep { mut keep: Keep } {
+        for b in list::items{ list = keep.blocks } { _ = heap::alloc{ heap = keep.heap, mem = b, new = 0, align = BLOCK_ALIGN } }
+        list::free{ list = &keep.blocks }
+    }
+
+    // These take the Keep by its pointer, so that a literal may have several of them. What has texts
+    // is made anew around copies of them, never copied first: so the compiler sees that nothing of
+    // the caller's is kept.
+
+    fn keep_room(T) { keep: *mut Keep, count: usize } -> ![]mut T {
+        if count == 0 { return slice::empty(T){} }
+        let block = heap::alloc{ heap = keep.heap, mem = slice::empty(u8){}, new = count * @size_of(T), align = BLOCK_ALIGN } ifnull { return alloc::out_of_memory }
+        list::push{ list = &keep.blocks, item = block } iferr err{ error } {
+            _ = heap::alloc{ heap = keep.heap, mem = block, new = 0, align = BLOCK_ALIGN }
+            return error
+        }
+        return slice::cast(u8, T){ s = block }
+    }
+
+    // Not one fn for every T: the compiler would take each to keep what it is given.
+
+    fn keep_text { keep: *mut Keep, text: []u8 } -> ![]u8 {
+        let out = try keep_room(u8){ keep, count = text.len }
+        slice::copy(u8){ dst = out, src = text }
+        return out
+    }
+
+    fn keep_oids { keep: *mut Keep, oids: []git::Oid } -> ![]git::Oid {
+        let out = try keep_room(git::Oid){ keep, count = oids.len }
+        slice::copy(git::Oid){ dst = out, src = oids }
+        return out
+    }
+
+    fn keep_texts { keep: *mut Keep, texts: [][]u8 } -> ![][]u8 {
+        let out = try keep_room([]u8){ keep, count = texts.len }
+        for text at i in texts { out[i] = try keep_text{ keep, text } }
+        return out
+    }
+
+    // Profiles, for a task to choose from.
+    fn keep_profiles { keep: *mut Keep, profiles: []store::Profile } -> ![]store::Profile {
+        let out = try keep_room(store::Profile){ keep, count = profiles.len }
+        for p at i in profiles {
+            let matches = try keep_room(store::Match){ keep, count = p.matches.len }
+            for m at k in p.matches { matches[k] = store::Match{ host = try keep_text{ keep, text = m.host }, owner = try keep_text{ keep, text = m.owner } } }
+            out[i] = store::Profile{
+                id = p.id, name = try keep_text{ keep, text = p.name }, author = try keep_text{ keep, text = p.author }, email = try keep_text{ keep, text = p.email },
+                ssh_key = try keep_text{ keep, text = p.ssh_key }, matches,
+            }
+        }
+        return out
+    }
+}

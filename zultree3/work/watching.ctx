@@ -1,0 +1,175 @@
+// Following a folder on disk, on a task of its own.
+//
+//   watch_folder      a repo's working tree or git folder: what changes in it, sorted, once it has
+//                     been quiet for a moment
+//   wait_for_return   until a folder that is gone, or is no repository, may be one again
+//
+// Changes come in storms: a save is three to five, a checkout or a build thousands. They are gathered
+// until none has come for as long as the job's `quiet` says (work.ctx sets it by how long the repo's
+// status takes), and GATHER_MOST at most, and told as one, each sort with the time it was last seen.
+
+use std::{Clock, Fs, Proc, clock, fs, heap, list, mutex, task, watch}
+
+namespace work {
+    const QUIET_LEAST: u64 = 250000000
+    const GATHER_MOST: u64 = 2000000000
+
+    // Never worth a word, and the most of what is written: for a watch with a git folder in it.
+    const SKIP_IN_FILES: [_][]u8 = [".git/objects", ".git/lfs"]
+    const SKIP_IN_GIT: [_][]u8 = ["objects", "lfs"]
+
+    // Watches the job's folder until the task is cancelled, or the folder is gone.
+    fn watch_folder { mut fs: Fs, mut clock: Clock, box: *mut Box, job: *mut Job, root: Root, wake: &thread fn{} } -> ! {
+        let mut skips = list::new([]u8){ realloc = heap::alloc, heap = job.heap }
+        defer list::free{ list = &skips }
+        for s in if root is files { SKIP_IN_FILES[..] } else { SKIP_IN_GIT[..] } { try list::push{ list = &skips, item = s } }
+        take_skips{ box, job }
+        if let own = job.skips { for s in own.paths { try list::push{ list = &skips, item = s } } }
+        let opened = watch::open{ &fs, path = job.dir, options = watch::Options{ below = true, skip_paths = list::items{ list = skips }, .. } } iferr err{ error } {
+            return try end_watch{ box, job, error, wake }
+        }
+        defer watch::close{ &fs, watch = opened }
+        post{ box, job, out = Out::watching, wake }
+        follow_folder{ &fs, &clock, box, job, watch = opened, root, wake } iferr err{ error } { return try end_watch{ box, job, error, wake } }
+    }
+
+    fn end_watch { box: *mut Box, job: *mut Job, error: error, wake: &thread fn{} } -> ! {
+        let why: ?NoWatch = match error {
+            task::cancelled => { return error }
+            fs::not_found | fs::not_directory => null,
+            watch::out_of_watches => NoWatch::out_of_watches,
+            else => NoWatch::refused,
+        }
+        post{ box, job, out = Out::watch_over{ why }, wake }
+    }
+
+    // The folders to say nothing of, as last read: taken from under the lock, and the task's then.
+    fn take_skips { box: *mut Box, job: *mut Job } {
+        let mut old: ?*mut Skips = null
+        {
+            mutex::lock{ mutex = &box.lock }
+            defer mutex::unlock{ mutex = &box.lock }
+            if job.next_skips != null {
+                old = job.skips
+                job.skips = job.next_skips
+                job.next_skips = null
+            }
+        }
+        if let s = old { free_skips{ heap = job.heap, skips = s } }
+    }
+
+    fn follow_folder { mut fs: Fs, mut clock: Clock, box: *mut Box, job: *mut Job, watch: watch::Watch, root: Root, wake: &thread fn{} } -> ! {
+        while true {
+            let mut changes = Changes{ .. }
+            sort_all{ &changes, told = try watch::read{ &fs, watch }, box, job, root, &clock }
+            if not has_any{ changes } { continue }
+            let first = clock::read_monotonic{ &clock }
+            while true {
+                let spent = clock::read_monotonic{ &clock } - first
+                if spent >= GATHER_MOST { break }
+                let left = @min(@atomic_load(&job.quiet), GATHER_MOST - spent)
+                let told = task::run_within{ cancel = &fs, nanoseconds = left, run = watch::read{ &fs, watch, _ } } iferr err{ error } {
+                    if error is task::deadline_passed { break }
+                    // What was seen before the folder went is of no use without it.
+                    return error
+                }
+                sort_all{ &changes, told, box, job, root, &clock }
+            }
+            post{ box, job, out = Out::changed{ changes }, wake }
+        }
+    }
+
+    fn sort_all { mut changes: Changes, told: []watch::Change, box: *mut Box, job: *mut Job, root: Root, mut clock: Clock } {
+        take_skips{ box, job }
+        let at = clock::read_monotonic{ &clock }
+        for change in told {
+            match change {
+                made{ path } | changed{ path } | removed{ path } => { sort_change{ &changes, job, root, path, at } }
+                renamed{ from, path } => {
+                    sort_change{ &changes, job, root, path = from, at }
+                    sort_change{ &changes, job, root, path, at }
+                }
+                lost => { note_all{ &changes, at } }
+            }
+        }
+    }
+
+    fn sort_change { mut changes: Changes, job: *mut Job, root: Root, path: []u8, at: u64 } {
+        match root {
+            files{ has_git } => {
+                if has_git and git::starts_with{ text = path, prefix = ".git/" } {
+                    sort_own{ &changes, path = path[5..], at }
+                    return
+                }
+                if let skips = job.skips { for s in skips.paths { if is_at_or_below{ path, folder = s } { return } } }
+                sort_file{ &changes, path, at }
+            }
+            git => { sort_own{ &changes, path, at } }
+            shared{ place } => {
+                if path.len > place.len + 1 and is_at_or_below{ path, folder = place } { sort_place{ &changes, path = path[place.len + 1..], at } }
+                sort_shared{ &changes, path, at }
+            }
+        }
+    }
+
+    // ---- a folder that is gone
+
+    // Waits until the folder `path`, which was gone (`missing`) or no repository, may be one: it is
+    // there again, or something in it has changed. False when nothing on the way to it is there, as
+    // when its drive is gone: nothing can be waited on, and it is looked at when the window gains the
+    // focus.
+    fn wait_for_return { mut proc: Proc, mut fs: Fs, mut said: git::Said, path: []u8, missing: bool } -> !bool {
+        let whole = git::trim_separators{ path }
+        while true {
+            let mut near = whole
+            while near.len > 0 and is_gone{ &fs, path = near } { near = get_parent{ path = near } }
+            if near.len == 0 { return false }
+            let there = near.len == whole.len
+            if there and missing { return true }
+            wait_for_change{ &proc, &fs, &said, folder = near, path = whole } iferr err{ error } {
+                // The folder went meanwhile: look for one further up.
+                if error is fs::not_found | fs::not_directory { continue }
+                return error
+            }
+            if there or not is_gone{ &fs, path = whole } { return true }
+        }
+        return false
+    }
+
+    // Until something in `folder` has changed and been quiet since: a repository being made or moved
+    // in is then whole. At once if `path` has become one before the watch was there.
+    fn wait_for_change { mut proc: Proc, mut fs: Fs, mut said: git::Said, folder: []u8, path: []u8 } -> ! {
+        let opened = try watch::open{ &fs, path = folder, options = watch::Options{ .. } }
+        defer watch::close{ &fs, watch = opened }
+        if folder.len < path.len {
+            if is_gone{ &fs, path } { _ = try watch::read{ &fs, watch = opened } }
+        } else {
+            let now = try find_folder{ &proc, &fs, &said, dir = path }
+            if now is found{ repo } {
+                let mut own = repo
+                git::free_repo{ repo = &own }
+                return
+            }
+            _ = try watch::read{ &fs, watch = opened }
+        }
+        for _ in 0..8 {
+            _ = task::run_within{ cancel = &fs, nanoseconds = QUIET_LEAST, run = watch::read{ &fs, watch = opened, _ } } iferr err{ error } {
+                if error is task::deadline_passed { return }
+                return error
+            }
+        }
+    }
+
+    // `path`'s folder; empty for a root's.
+    fn get_parent { path: []u8 } -> []u8 from path {
+        for k in 0..path.len {
+            let i = path.len - 1 - k
+            if not fs::is_separator{ c = path[i] } { continue }
+            // `C:/` and `/` are folders themselves.
+            let keeps = i == 0 or path[i - 1] == ':'
+            let parent = if keeps { path[..i + 1] } else { git::trim_separators{ path = path[..i] } }
+            return if parent.len < path.len { parent } else { "" }
+        }
+        return ""
+    }
+}

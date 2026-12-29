@@ -1,0 +1,106 @@
+// The tests of what needs no repository: sorting changes, choosing a profile, what is kept.
+
+use std::{Mem, Proc, Test, heap, list}
+
+namespace change_tests {
+    // The names of the sorts in `changes`, a space between.
+    fn show { changes: work::Changes, heap: *mut heap::Heap } -> ![]u8 {
+        let names: [work::SORTS][]u8 = ["files", "index", "head", "refs", "operation", "worktrees", "submodules", "config", "ignores"]
+        let mut out = git::make_text{ heap }
+        for at at i in changes.at { if at != 0 { try git::push_fmt{ into = &out, text = @fmt("{}{}", if out.len > 0 { " " } else { "" }, names[i]) } } }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn sorts_files { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let rows: [_][2][]u8 = [
+            ["a.txt", "files"], ["src/deep/a.txt", "files"], [".gitignore", "files ignores"], ["src/.gitignore", "files ignores"],
+            [".gitmodules", "files submodules"], ["sub/.gitmodules", "files"], [".git", ""], [".git/HEAD", ""], ["sub/.git", "files"], ["sub/.git/index", ""],
+            [".github/x", "files"], ["a.git/x", "files"],
+        ]
+        for row in rows {
+            let mut c = work::Changes{ .. }
+            work::sort_file{ changes = &c, path = row[0], at = 1 }
+            if try show{ changes = c, heap = &h } != row[1] { @expect(&t, row[0] == row[1]) }
+        }
+        @expect(&t, true)
+    }
+
+    #test
+    fn sorts_git_folders { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let rows: [_][2][]u8 = [
+            ["HEAD", "head"], ["index", "index"], ["index.lock", ""], ["HEAD.lock", ""], ["refs/heads/main", "refs"], ["refs/heads/main.lock", ""], ["packed-refs", "refs"],
+            ["refs", "refs"], ["FETCH_HEAD", ""], ["ORIG_HEAD", ""], ["MERGE_HEAD", "operation"], ["rebase-merge/done", "operation"], ["logs/HEAD", ""], ["logs/refs/stash", "refs"],
+            ["config", "config"], ["info/exclude", "ignores"], ["worktrees", "worktrees"], ["worktrees/x", "worktrees"], ["worktrees/x/HEAD", "worktrees"], ["worktrees/x/index", ""],
+            ["worktrees/x/logs/HEAD", ""], ["modules/a/b/HEAD", "submodules"], ["modules/a/index", ""], ["modules/a/refs/heads/x", "submodules"], ["modules/a/refs/remotes/origin/HEAD", ""],
+            ["modules/a/logs/HEAD", ""], ["COMMIT_EDITMSG", ""], ["reftable/tables.list", "head refs"],
+        ]
+        for row in rows {
+            let mut c = work::Changes{ .. }
+            work::sort_own{ changes = &c, path = row[0], at = 1 }
+            if try show{ changes = c, heap = &h } != row[1] { @expect(&t, row[0] == row[1]) }
+        }
+        // Of a folder that is shared, what is the main worktree's own is another's.
+        let mut c = work::Changes{ .. }
+        work::sort_shared{ changes = &c, path = "HEAD", at = 1 }
+        work::sort_shared{ changes = &c, path = "index", at = 1 }
+        work::sort_shared{ changes = &c, path = "MERGE_HEAD", at = 1 }
+        @expect(&t, not work::has_any{ changes = c })
+    }
+
+    #test
+    fn reads_settings_after_the_users { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut keep = work::make_keep{ heap = &h }
+        let env = try work::make_read_env{ &proc, keep = &keep, env = ["A=1", "GIT_CONFIG_COUNT=2"] }
+        @require(&t, env.len == 4)
+        @expect(&t, env[1] == "GIT_CONFIG_COUNT=3")
+        @expect(&t, env[2] == "GIT_CONFIG_KEY_2=diff.autoRefreshIndex")
+        @expect(&t, env[3] == "GIT_CONFIG_VALUE_2=false")
+        work::free_keep{ keep = &keep }
+    }
+
+    #test
+    fn gives_what_it_kept_back { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let before = heap::count_live{ mem }
+        let mut keep = work::make_keep{ heap = &h }
+        let mut name: [3]u8 = ['a', 'b', 'c']
+        let own = try work::keep_action{ keep = &keep, action = work::Action::delete_branches{ unwanted = [git::Unwanted{ local = name[..], remote = "origin", .. }] } }
+        let ask = try work::keep_ask{ keep = &keep, ask = work::Ask::diff{ source = git::Source::staged, path = name[..], from = null, options = git::DiffOptions{ .. } } }
+        name[0] = 'x'
+        @expect(&t, own is delete_branches{ unwanted == [git::Unwanted{ local = "abc", remote = "origin", .. }] })
+        @expect(&t, ask is diff{ path == "abc" })
+        work::free_keep{ keep = &keep }
+        @expect(&t, heap::count_live{ mem }.blocks == before.blocks)
+    }
+
+    // What the app gives may be a buffer of its own that is gone right after: this compiles only
+    // while nothing of it is kept.
+    #test
+    fn takes_buffers_that_go { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let before = heap::count_live{ mem }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
+        {
+            let mut name: [3]u8 = ['a', 'b', 'c']
+            let paths: [1][]u8 = [name[..]]
+            try work::list_repo{ &work, repo = 1, path = name[..], under = 0 }
+            _ = try work::act{ &work, repo = 1, action = work::Action::stage{ paths = paths[..] } }
+            _ = work::ask{ &work, seat = 1, repo = 1, ask = work::Ask::sides{ source = git::Source::staged, path = name[..], from = name[..], most = 9 } }
+            try work::search{ &work, repo = 1, find = git::Find::author{ text = name[..] } }
+            try work::set_profiles{ &work, profiles = [store::Profile{ id = 1, name = name[..], author = "", email = "", .. }], pins = [work::Pin{ repo = 1, profile = 1 }] }
+            name[0] = 'x'
+        }
+        @expect(&t, (work::get_profile{ work, repo = 1 } ifnull { return }).name == "abc")
+        work::cancel{ &work, ticket = 1 }
+        let mut report = work::take_report{ &work } ifnull { return }
+        @expect(&t, report.action is stage{ paths == ["abc"] })
+        work::free_report{ &report }
+        work::unlist_repo{ &work, repo = 1 }
+        work::free{ &work }
+        @expect(&t, heap::count_live{ mem }.blocks == before.blocks)
+    }
+}

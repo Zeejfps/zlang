@@ -1,0 +1,1072 @@
+// What a step does: takes what the tasks have found, marks what has changed, and starts what may be
+// started. All of it on the window's thread; nothing here waits.
+
+use std::{Clock, Os, clock, heap, list, mutex, target}
+
+namespace work {
+    // Takes what has come and starts what is to be done: whether anything the app shows is another.
+    // Call it at every tick, which `wake` brings, and once after a frame that asked for something; it
+    // costs nothing when there is nothing to do.
+    fn step { mut work: Work, mut bell: Bell, mut clock: Clock } -> !bool {
+        work.now = clock::read_monotonic{ &clock }
+        if @atomic_load(&work.box.posted) != 0 {
+            take_mail{ &work } iferr err{ error } {
+                @atomic_store(&work.box.posted, 1)
+                return error
+            }
+        }
+        if not work.quitting {
+            begin_fetches{ &work }
+            if work.unsettled {
+                work.unsettled = false
+                settle{ &work } iferr err{ error } {
+                    work.unsettled = true
+                    return error
+                }
+            }
+        }
+        try hand_over{ &work, &bell }
+        let changed = work.changed
+        work.changed = false
+        return changed
+    }
+
+    // ---- to the tasks
+
+    // A job of the entry's, or of no repo; its task is still to be said.
+    fn make_job { work: Work, entry: ?*mut Entry, kind: Kind } -> !*mut Job {
+        let mut keep = make_keep{ heap = work.heap }
+        let job = std::alloc::new(Job, heap::Heap){ realloc = heap::alloc, heap = work.heap, value = Job{ heap = work.heap, keep, repo = if entry == null { 0 } else { entry.id }, kind, task = Task::find, dir = "", git_dir = "", common_dir = "", env = work.read_env, .. } } iferr err{ error } {
+            free_keep{ &keep }
+            return error
+        }
+        if entry != null {
+            keep_places{ job, entry } iferr err{ error } {
+                free_job{ job }
+                return error
+            }
+        }
+        return job
+    }
+
+    fn keep_places { job: *mut Job, entry: *mut Entry } -> ! {
+        job.dir = try keep_text{ keep = &job.keep, text = entry.path }
+        if entry.standing != Standing::there { return }
+        let repo = entry.repo.data
+        job.git_dir = try keep_text{ keep = &job.keep, text = git::view{ text = repo.text, span = repo.git_dir } }
+        job.common_dir = try keep_text{ keep = &job.keep, text = git::view{ text = repo.text, span = repo.common_dir } }
+    }
+
+    // The job is for the next hand-over. On failure it is still the caller's.
+    fn order_job { mut work: Work, job: *mut Job } -> ! {
+        try list::reserve{ list = &work.jobs, extra = 1 }
+        try list::reserve{ list = &work.orders, extra = 1 }
+        try list::push{ list = &work.jobs, item = job }
+        try list::push{ list = &work.orders, item = job }
+        job.began = work.now
+        if is_read{ kind = job.kind } { work.reads = work.reads + 1 }
+    }
+
+    // What it finds from here on is of no use, but for an action's end.
+    fn stop_job { mut work: Work, job: *mut Job } {
+        if @atomic_load(&job.stop) != 0 { return }
+        @atomic_store(&job.stop, 1)
+        if job.kind == Kind::watch_files or job.kind == Kind::watch_shared or job.kind == Kind::wait_back { work.stopping = true }
+        work.ringing = true
+    }
+
+    fn hand_over { mut work: Work, mut bell: Bell } -> ! {
+        let alarm = if work.fetch_every == 0 or work.quitting { 0 } else { work.next_fetch }
+        if work.orders.len == 0 and not work.ringing and alarm == work.alarm { return }
+        let box = work.box
+        {
+            mutex::lock{ mutex = &box.lock }
+            defer mutex::unlock{ mutex = &box.lock }
+            try list::reserve{ list = &box.orders, extra = work.orders.len }
+            for j in list::items{ list = work.orders } { try list::push{ list = &box.orders, item = j } }
+            box.alarm = alarm
+        }
+        list::clear{ list = &work.orders }
+        work.alarm = alarm
+        if work.stopping { @atomic_store(&box.stopping, 1) }
+        work.stopping = false
+        work.ringing = false
+        @atomic_store(&box.ordered, 1)
+        ring{ &bell }
+    }
+
+    // ---- from the tasks
+
+    fn take_mail { mut work: Work } -> ! {
+        let box = work.box
+        @atomic_store(&box.posted, 0)
+        // Which jobs are over, before their mail is taken: all a job posts, it posts before.
+        let mut over = list::new(*mut Job){ realloc = heap::alloc, heap = work.heap }
+        defer list::free{ list = &over }
+        for j in list::items{ list = work.jobs } { if @atomic_load(&j.over) != 0 { try list::push{ list = &over, item = j } } }
+        let mut mail = list::new(Mail){ realloc = heap::alloc, heap = work.heap }
+        defer list::free{ list = &mail }
+        {
+            mutex::lock{ mutex = &box.lock }
+            defer mutex::unlock{ mutex = &box.lock }
+            let held = box.mail
+            box.mail = mail
+            mail = held
+        }
+        for m in list::items{ list = mail } { take_find{ &work, job = m.job, out = m.out } }
+        for j in list::items{ list = over } { end_of_job{ &work, job = j } }
+    }
+
+    // A find of `job`'s, which is this fn's to keep or free.
+    fn take_find { mut work: Work, job: *mut Job, out: Out } {
+        let mut own = out
+        // An action has its say though its repo is gone from the list, and a clone has none.
+        match out {
+            progress{ progress } => {
+                job.progress = progress
+                work.changed = true
+                return
+            }
+            ended{ outcome, words, lock } => {
+                finish_action{ &work, job, outcome, words, lock, ran = true }
+                return
+            }
+            failed{ why } => {
+                if job.kind == Kind::act {
+                    finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, ran = true }
+                    return
+                }
+            }
+            gone{ which } => {
+                note_gone{ &work, job, which }
+                free_out{ heap = work.heap, out = &own }
+                return
+            }
+            else => {}
+        }
+        if job.kind == Kind::ask {
+            take_answer{ &work, job, out }
+            return
+        }
+        let entry = find_entry{ work, repo = job.repo } ifnull {
+            free_out{ heap = work.heap, out = &own }
+            return
+        }
+        match out {
+            found{ repo } => { take_found{ &work, entry, job, repo } }
+            not_found{ why } => { lose_folder{ &work, entry, job, standing = match why { missing => Standing::missing, not_repository => Standing::not_repository } } }
+            ignores{ skips } => { take_ignores{ &work, entry, job, skips } }
+            summary{ summary, whole } => { take_summary{ &work, entry, job, summary, whole } }
+            status{ status, took, last } => { take_status{ &work, entry, job, status, took, last } }
+            refs{ refs } => { take_part(git::Refs){ &work, part = &entry.refs, job, fresh = refs, same = is_same_refs, free = drop_refs } }
+            history{ history } => { take_history{ &work, part = &entry.history, paging = &entry.more[0], job, fresh = history } }
+            no_history{ why } => { take_failure{ &work, head = &entry.history.head, job, why } }
+            operation{ ongoing } => { take_part(Ongoing){ &work, part = &entry.operation, job, fresh = ongoing, same = is_same_ongoing, free = drop_ongoing } }
+            worktrees{ worktrees } => { take_part(git::Worktrees){ &work, part = &entry.worktrees, job, fresh = worktrees, same = is_same_worktrees, free = drop_worktrees } }
+            submodules{ submodules } => { take_part(git::Submodules){ &work, part = &entry.submodules, job, fresh = submodules, same = is_same_submodules, free = drop_submodules } }
+            identity{ identity } => { take_part(Identity){ &work, part = &entry.identity, job, fresh = identity, same = is_same_identity, free = drop_identity } }
+            search{ history } => { take_history{ &work, part = &entry.search, paging = &entry.more[1], job, fresh = history } }
+            more{ page, cursor, ended, why } => { take_page{ &work, entry, job, page, cursor, ended, why } }
+            watching => { note_watching{ &work, entry, job } }
+            changed{ changes } => { note_changes{ &work, entry, job, changes } }
+            watch_over{ why } => { note_watch_over{ &work, entry, job, why } }
+            back => {
+                if entry.wait == job {
+                    entry.wait = null
+                    entry.repo.head.stale = true
+                }
+            }
+            failed{ why } => {
+                if job.kind == Kind::find {
+                    if entry.repo.head.job == job { lose_folder{ &work, entry, job, standing = Standing::failed } }
+                    take_failure{ &work, head = &entry.repo.head, job, why }
+                    return
+                }
+                if get_head{ entry, kind = job.kind } is head{ head } {
+                    // It may be that the folder is gone, whose own words are better than git's.
+                    if head.job == job { entry.repo.head.stale = true }
+                    // Without the refs there is no history.
+                    if job.kind == Kind::refs { take_failure{ &work, head = &entry.history.head, job, why = copy_failure{ heap = work.heap, from = why } } }
+                    take_failure{ &work, head, job, why }
+                    return
+                }
+                free_out{ heap = work.heap, out = &own }
+            }
+            answer | progress | ended | gone => { free_out{ heap = work.heap, out = &own } }
+        }
+        work.unsettled = true
+    }
+
+    fn take_version { mut work: Work } -> u64 {
+        work.last_version = work.last_version + 1
+        return work.last_version
+    }
+
+    // Puts `fresh` in the part, unless it is the same, when the part keeps its version. What was read
+    // by a job that was given up, or while an action went on, is freed.
+    fn take_part(T) { mut work: Work, part: *mut Part(T), job: *mut Job, fresh: T, same: fn{ a: *T, b: *T } -> bool, free: fn{ mut own: T } } {
+        let mut own = fresh
+        if part.head.job != job or part.head.drop {
+            free{ &own }
+            return
+        }
+        let failed = part.head.failed
+        part.head.failed = false
+        if part.head.has and same{ a = &part.data, b = &own } {
+            free{ &own }
+            if not failed { return }
+        } else {
+            free{ own = &part.data }
+            part.data = own
+            part.head.has = true
+        }
+        part.head.version = take_version{ &work }
+        work.changed = true
+    }
+
+    // A page that is being read goes on when the commits are the same; else it is of a history that is
+    // no more, and is read again of this one.
+    fn take_history { mut work: Work, part: *mut Part(History), paging: *mut Paging, job: *mut Job, fresh: History } {
+        let mut own = fresh
+        if part.head.job == job and not part.head.drop {
+            if part.head.has and is_same_history{ a = &part.data, b = &own } {
+                // Its walk had gone with a job that didn't bring it back.
+                if part.data.cursor == null and paging.job == null and own.count == part.data.count {
+                    part.data.cursor = own.cursor
+                    own.cursor = null
+                }
+            } else if let more = paging.job {
+                stop_job{ &work, job = more }
+                paging.job = null
+            }
+        }
+        take_part(History){ &work, part, job, fresh = own, same = is_same_history, free = drop_history }
+    }
+
+    // The same fns under one shape, for take_part.
+    fn drop_repo { mut own: git::Repo } { git::free_repo{ repo = &own } }
+    fn drop_summary { mut own: Summary } { free_summary{ summary = &own } }
+    fn drop_status { mut own: git::Status } { git::free_status{ status = &own } }
+    fn drop_refs { mut own: git::Refs } { git::free_refs{ refs = &own } }
+    fn drop_history { mut own: History } { free_history{ history = &own } }
+    fn drop_ongoing { mut own: Ongoing } { free_ongoing{ ongoing = &own } }
+    fn drop_worktrees { mut own: git::Worktrees } { git::free_worktrees{ worktrees = &own } }
+    fn drop_submodules { mut own: git::Submodules } { git::free_submodules{ submodules = &own } }
+    fn drop_identity { mut own: Identity } { free_identity{ identity = &own } }
+    fn drop_answer { mut own: Answer } { free_answer{ answer = &own } }
+
+    fn take_failure { mut work: Work, head: *mut Head, job: *mut Job, why: Failure } {
+        let mut own = why
+        if head.job != job or head.drop {
+            free_failure{ failure = &own }
+            return
+        }
+        let same = head.failed and head.why.fault == own.fault and is_same_text{ a = head.why.words, b = own.words }
+        free_failure{ failure = &head.why }
+        head.why = own
+        head.failed = true
+        if same { return }
+        head.version = take_version{ &work }
+        work.changed = true
+    }
+
+    union MaybeHead { none, head{ head: *mut Head } }
+
+    // The part a kind of job reads.
+    fn get_head { entry: *mut Entry, kind: Kind } -> MaybeHead from entry {
+        return MaybeHead::head{ head = match kind {
+            find => &entry.repo.head,
+            ignores => &entry.ignores.head,
+            summary => &entry.summary.head,
+            status => &entry.status.head,
+            refs => &entry.refs.head,
+            operation => &entry.operation.head,
+            worktrees => &entry.worktrees.head,
+            submodules => &entry.submodules.head,
+            identity => &entry.identity.head,
+            search => &entry.search.head,
+            else => return MaybeHead::none,
+        } }
+    }
+
+    // The job is over, and its mail taken: it is freed, and what it was for is free for the next.
+    fn end_of_job { mut work: Work, job: *mut Job } {
+        work.unsettled = true
+        for j at i in list::items{ list = work.jobs } {
+            if j != job { continue }
+            store::drop_at(*mut Job){ list = &work.jobs, at = i }
+            break
+        }
+        if let asked = job.asked { end_read{ &work, head = &asked.part.head, job } }
+        if job.kind == Kind::act {
+            work.changed = true
+            // Its end was lost, for want of memory.
+            if not job.reported {
+                let why = make_plain_failure{ heap = work.heap, words = "out of memory" }
+                finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, ran = true }
+            }
+        }
+        if let entry = find_entry{ work, repo = job.repo } {
+            for kind in PARTS { if get_head{ entry, kind } is head{ head } { end_read{ &work, head, job } } }
+            end_read{ &work, head = &entry.history.head, job }
+            for &m in entry.more[..] { if m.job == job { m = Paging{ .. } } }
+            if entry.watch_files == job { entry.watch_files = null }
+            if entry.watch_shared == job { entry.watch_shared = null }
+            if entry.wait == job {
+                // It had nothing to wait on.
+                entry.wait = null
+                entry.watching = Watching::not_watching{ why = NoWatch::refused }
+            }
+        }
+        if job.kind == Kind::act { resume_folders{ &work, ticket = get_ticket{ job } } }
+        free_job{ job }
+    }
+
+    // The repos that were let go of for an action (clear_folder) are looked for again.
+    fn resume_folders { mut work: Work, ticket: u64 } {
+        for e in list::items{ list = work.repos } {
+            if e.paused != ticket or ticket == 0 { continue }
+            e.paused = 0
+            e.repo.head.stale = true
+        }
+        work.unsettled = true
+    }
+
+    fn end_read { mut work: Work, head: *mut Head, job: *mut Job } {
+        if head.job != job { return }
+        head.job = null
+        head.drop = false
+        if head.has or head.failed or head.stale or job.kind == Kind::find { return }
+        if @atomic_load(&job.stop) != 0 {
+            head.stale = true
+            return
+        }
+        // It ended by itself and left nothing.
+        head.failed = true
+        head.why.fault = Fault::other
+        _ = git::add_text{ text = &head.why.words, bytes = "out of memory" } iferr {}
+        head.version = take_version{ &work }
+    }
+
+    // What is read now is of something else than what is wanted.
+    fn replace_read { mut work: Work, head: *mut Head } {
+        if let job = head.job { stop_job{ &work, job } }
+        head.job = null
+        head.drop = false
+        head.stale = true
+    }
+
+    // ---- finds that say more
+
+    fn take_found { mut work: Work, entry: *mut Entry, job: *mut Job, repo: git::Repo } {
+        if entry.repo.head.job != job {
+            let mut own = repo
+            git::free_repo{ repo = &own }
+            return
+        }
+        let same = entry.standing == Standing::there and is_same_repo{ a = &entry.repo.data, b = &repo }
+        take_part(git::Repo){ &work, part = &entry.repo, job, fresh = repo, same = is_same_repo, free = drop_repo }
+        if same { return }
+        entry.standing = Standing::there
+        stop_watches{ &work, entry }
+        mark_all{ &work, entry }
+        work.changed = true
+    }
+
+    fn is_same_repo { a: *git::Repo, b: *git::Repo } -> bool {
+        return is_same_text{ a = a.text, b = b.text } and a.top == b.top and a.git_dir == b.git_dir and a.common_dir == b.common_dir
+    }
+
+    // The folder isn't a repository, or isn't there. What was known of it stays.
+    fn lose_folder { mut work: Work, entry: *mut Entry, job: *mut Job, standing: Standing } {
+        if entry.repo.head.job != job { return }
+        entry.repo.head.failed = false
+        stop_watches{ &work, entry }
+        if entry.standing == standing { return }
+        entry.standing = standing
+        work.changed = true
+    }
+
+    fn stop_watches { mut work: Work, entry: *mut Entry } {
+        for watch in [entry.watch_files, entry.watch_shared, entry.wait] { if let job = watch { stop_job{ &work, job } } }
+        entry.watch_files = null
+        entry.watch_shared = null
+        entry.wait = null
+        entry.watched = 0
+        entry.watching = Watching::not_yet
+        // The next watch has the ignored folders to be told anew.
+        entry.ignores.head.has = false
+        entry.ignores.head.stale = true
+        entry.skips_hash = 0
+    }
+
+    fn take_ignores { mut work: Work, entry: *mut Entry, job: *mut Job, skips: *mut Skips } {
+        if entry.ignores.head.job != job {
+            free_skips{ heap = work.heap, skips }
+            return
+        }
+        entry.ignores.head.failed = false
+        // The same as before, as after everything was read anew, is no cause to do anything.
+        let hash = @hash(skips.paths)
+        if entry.ignores.head.has and entry.skips_hash == hash {
+            free_skips{ heap = work.heap, skips }
+            return
+        }
+        entry.ignores.head.has = true
+        entry.skips_hash = hash
+        if let old = entry.skips { free_skips{ heap = work.heap, skips = old } }
+        entry.skips = skips
+        if target_is_linux{} and entry.watch_files != null {
+            // The folders left out are left out of the watch itself there, which so takes less of the
+            // system: it is made again. What changes meanwhile is read for once it is open.
+            stop_watches{ &work, entry }
+            entry.ignores.head.has = true
+            entry.ignores.head.stale = false
+            entry.skips_hash = hash
+            return
+        }
+        give_skips{ &work, entry }
+    }
+
+    // The watch of the files, if there is one, has the folders to say nothing of.
+    fn give_skips { mut work: Work, entry: *mut Entry } {
+        let job = entry.watch_files ifnull { return }
+        let skips = entry.skips ifnull { return }
+        entry.skips = null
+        mutex::lock{ mutex = &work.box.lock }
+        defer mutex::unlock{ mutex = &work.box.lock }
+        if let old = job.next_skips { free_skips{ heap = work.heap, skips = old } }
+        job.next_skips = skips
+    }
+
+    fn take_summary { mut work: Work, entry: *mut Entry, job: *mut Job, summary: Summary, whole: bool } {
+        let mut own = summary
+        if not whole { own.changed = entry.summary.data.changed }
+        take_part(Summary){ &work, part = &entry.summary, job, fresh = own, same = is_same_summary, free = drop_summary }
+    }
+
+    fn take_status { mut work: Work, entry: *mut Entry, job: *mut Job, status: git::Status, took: u64, last: bool } {
+        let head = &entry.status.head
+        if head.job == job and not head.drop and (last or not head.has) {
+            // It says all a summary does, and is as new.
+            if let summary = sum_up{ heap = work.heap, status } iferr null {
+                entry.summary.head.job = job
+                entry.summary.head.drop = false
+                take_part(Summary){ &work, part = &entry.summary, job, fresh = summary, same = is_same_summary, free = drop_summary }
+                entry.summary.head.job = null
+                entry.summary.head.stale = head.stale
+                entry.summary.head.began = head.began
+                entry.whole_summary = head.stale
+            }
+        } else if not last {
+            let mut own = status
+            git::free_status{ status = &own }
+            return
+        }
+        let before = head.version
+        take_part(git::Status){ &work, part = &entry.status, job, fresh = status, same = is_same_status, free = drop_status }
+        if last { pace_watches{ &work, entry, took, new = head.version != before } }
+    }
+
+    // How long the repo's watches wait for quiet: as long as its status takes, and twice as long for
+    // each time in a row that what they told of came to nothing, as a build's files do that git
+    // ignores one by one.
+    fn pace_watches { mut work: Work, entry: *mut Entry, took: u64, new: bool } {
+        if new or work.now - entry.told > CALM_AFTER { entry.idle = 0 } else { entry.idle = @min(entry.idle + 1, 4) }
+        let mut quiet = @clamp(took, QUIET_LEAST, GATHER_MOST)
+        for _ in 0..entry.idle { quiet = @min(quiet * 2, GATHER_MOST) }
+        for watch in [entry.watch_files, entry.watch_shared] { if let job = watch { @atomic_store(&job.quiet, quiet) } }
+    }
+
+    fn take_page { mut work: Work, entry: *mut Entry, job: *mut Job, page: ?Page, cursor: Cursor, ended: bool, why: ?Failure } {
+        let mut own = Out::more{ page, cursor, ended, why }
+        for &m at i in entry.more[..] {
+            if m.job != job { continue }
+            // The next may be asked for from here on.
+            m = Paging{ .. }
+            let part = if i == 0 { &entry.history } else { &entry.search }
+            let history = &part.data
+            if let failure = why {
+                history.cursor = cursor
+                part.head.job = job
+                take_failure{ &work, head = &part.head, job, why = failure }
+                part.head.job = null
+                return
+            }
+            let p = page ifnull { break }
+            list::push{ list = &history.pages, item = p } iferr { break }
+            history.count = history.count + p.log.commits.len
+            history.more = not ended
+            history.cursor = cursor
+            part.head.failed = false
+            part.head.version = take_version{ &work }
+            work.changed = true
+            return
+        }
+        // The history has been read anew meanwhile.
+        free_out{ heap = work.heap, out = &own }
+    }
+
+    fn take_answer { mut work: Work, job: *mut Job, out: Out } {
+        let mut own = out
+        let asked = job.asked ifnull {
+            free_out{ heap = work.heap, out = &own }
+            return
+        }
+        match out {
+            answer{ answer } => { take_part(Answer){ &work, part = &asked.part, job, fresh = answer, same = is_same_answer, free = drop_answer } }
+            failed{ why } => { take_failure{ &work, head = &asked.part.head, job, why } }
+            else => { free_out{ heap = work.heap, out = &own } }
+        }
+    }
+
+    // Of the folders that were looked at, those that are gone.
+    fn note_gone { mut work: Work, job: *mut Job, which: []bool } {
+        let look{ paths } = job.task else { return }
+        for path at i in paths {
+            if not which[i] { continue }
+            for e in list::items{ list = work.repos } { if e.path == path { e.repo.head.stale = true } }
+        }
+        work.unsettled = true
+    }
+
+    // ---- what the watches tell
+
+    fn note_watching { mut work: Work, entry: *mut Entry, job: *mut Job } {
+        if entry.watch_files != job and entry.watch_shared != job { return }
+        entry.watched = entry.watched + 1
+        let wanted = @as(u32, entry.watch_files != null) + @as(u32, entry.watch_shared != null)
+        if entry.watched < wanted { return }
+        entry.watching = Watching::watching
+        work.changed = true
+        // What was read before now may have changed unseen.
+        mark_all{ &work, entry }
+    }
+
+    fn note_changes { mut work: Work, entry: *mut Entry, job: *mut Job, changes: Changes } {
+        if entry.watch_files != job and entry.watch_shared != job { return }
+        if get_time{ changes, sort = Sort::files } != 0 or get_time{ changes, sort = Sort::index } != 0 { entry.told = work.now }
+        mark{ &work, entry, changes, by_action = false }
+    }
+
+    // `why` null: the folder is gone.
+    fn note_watch_over { mut work: Work, entry: *mut Entry, job: *mut Job, why: ?NoWatch } {
+        if entry.watch_files != job and entry.watch_shared != job { return }
+        stop_watches{ &work, entry }
+        entry.repo.head.stale = true
+        work.changed = true
+        // Where the folder is there all the same, it isn't watched again until the window is looked
+        // at: what refused once would again.
+        entry.watching = Watching::not_watching{ why = why ifnull NoWatch::refused }
+    }
+
+    // ---- what is stale
+
+    // Marks what `changes` have made stale. `by_action`: they are an action's, which has ended.
+    fn mark { mut work: Work, entry: *mut Entry, changes: Changes, by_action: bool } {
+        let files = get_time{ changes, sort = Sort::files }
+        let index = get_time{ changes, sort = Sort::index }
+        let head = get_time{ changes, sort = Sort::head }
+        let config = get_time{ changes, sort = Sort::config }
+        let worktrees = get_time{ changes, sort = Sort::worktrees }
+        let submodules = get_time{ changes, sort = Sort::submodules }
+        let refs = @max(@max(get_time{ changes, sort = Sort::refs }, head), config)
+        let tree = @max(@max(files, index), @max(head, submodules))
+        // A submodule's files are the submodule's, and whether they have changed is in the list.
+        let inside = if entry.submodules.data.all.len > 0 { @max(files, index) } else { 0 }
+        if tree > entry.summary.head.began { entry.whole_summary = true }
+        touch{ head = &entry.summary.head, at = @max(tree, refs), by_action }
+        touch{ head = &entry.status.head, at = @max(tree, refs), by_action }
+        touch{ head = &entry.refs.head, at = @max(refs, worktrees), by_action }
+        touch{ head = &entry.search.head, at = refs, by_action }
+        touch{ head = &entry.operation.head, at = @max(get_time{ changes, sort = Sort::operation }, index), by_action }
+        touch{ head = &entry.worktrees.head, at = @max(worktrees, head), by_action }
+        touch{ head = &entry.submodules.head, at = @max(@max(submodules, config), inside), by_action }
+        touch{ head = &entry.identity.head, at = config, by_action }
+        touch{ head = &entry.ignores.head, at = get_time{ changes, sort = Sort::ignores }, by_action }
+        for a in list::items{ list = work.asked } {
+            if a.repo == entry.id { touch{ head = &a.part.head, at = get_ask_time{ ask = a.ask, changes }, by_action } }
+        }
+        work.unsettled = true
+    }
+
+    // A change at `at`, 0 for none. A read that began after it has it already.
+    fn touch { head: *mut Head, at: u64, by_action: bool } {
+        if at == 0 or (at < head.began and not by_action) { return }
+        head.stale = true
+        if by_action and head.job != null { head.drop = true }
+    }
+
+    fn mark_all { mut work: Work, entry: *mut Entry } {
+        let mut all = Changes{ .. }
+        note_all{ changes = &all, at = work.now + 1 }
+        mark{ &work, entry, changes = all, by_action = false }
+    }
+
+    // ---- an action's end
+
+    // `ran` false: it was dropped before it began. The outcome and the texts are the report's then.
+    fn finish_action { mut work: Work, job: *mut Job, outcome: Outcome, words: git::Text, lock: git::Text, ran: bool } {
+        let act{ ticket, action } = job.task else { return }
+        job.reported = true
+        let entry = find_entry{ work, repo = job.repo }
+        if ran {
+            let stale = get_effect{ action, now = work.now + 1 }.stale
+            if entry != null {
+                mark{ &work, entry, changes = stale, by_action = true }
+                let shared = get_shared{ stale }
+                for e in list::items{ list = work.repos } {
+                    if e != entry and is_same_family{ work, repo = e.id, other = entry.id } { mark{ &work, entry = e, changes = shared, by_action = true } }
+                }
+            }
+        }
+        work.changed = true
+        // Fetched, by the user or not: the next can wait.
+        if action is fetch and entry != null { end_fetch{ &work, entry, outcome, words, background = job.background } }
+        let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, keep = job.keep }
+        // The action's texts go with the report.
+        job.keep = make_keep{ heap = work.heap }
+        if job.background {
+            free_report{ &report }
+            return
+        }
+        list::push{ list = &work.reports, item = report } iferr { free_report{ &report } }
+    }
+
+    // ---- fetching in the background
+
+    // A round begins when its time has come: every repo is due then, and settle starts them one by
+    // one.
+    fn begin_fetches { mut work: Work } {
+        if work.fetch_every == 0 { return }
+        if work.next_fetch == 0 { work.next_fetch = work.now + work.fetch_every }
+        if work.now < work.next_fetch { return }
+        work.next_fetch = work.now + work.fetch_every
+        for e in list::items{ list = work.repos } { e.fetch_due = true }
+        work.unsettled = true
+    }
+
+    fn end_fetch { mut work: Work, entry: *mut Entry, outcome: Outcome, words: git::Text, background: bool } {
+        // One that was stopped for an action's sake is still due.
+        if outcome is failed{ fault } { if fault is stopped { return } }
+        for e in list::items{ list = work.repos } {
+            if e != entry and not is_same_family{ work, repo = e.id, other = entry.id } { continue }
+            e.fetch_due = false
+            // One the user asked for has its report to say how it failed.
+            if outcome is failed and not background { continue }
+            list::clear{ list = &e.fetch_why.words }
+            e.fetch = Fetched::done
+            if outcome is failed{ fault } {
+                e.fetch = Fetched::failed
+                e.fetch_why.fault = fault
+                _ = git::add_text{ text = &e.fetch_why.words, bytes = list::items{ list = words } } iferr {}
+            }
+        }
+    }
+
+    // ---- starting
+
+    // Whether two repos are worktrees of one repository, as far as is known.
+    fn is_same_family { work: Work, repo: u64, other: u64 } -> bool {
+        if repo == other { return true }
+        let a = find_entry{ work, repo } ifnull { return false }
+        let b = find_entry{ work, repo = other } ifnull { return false }
+        if not a.repo.head.has or not b.repo.head.has { return false }
+        return git::is_same_path{ a = git::view{ text = a.repo.data.text, span = a.repo.data.common_dir }, b = git::view{ text = b.repo.data.text, span = b.repo.data.common_dir }, windows = work.windows }
+    }
+
+    // Whether the action `job` is on the repo or on another worktree of it, also when the one it is on
+    // has been taken off the list.
+    fn is_on_family { work: Work, job: *mut Job, repo: u64 } -> bool {
+        if job.repo == repo { return true }
+        let entry = find_entry{ work, repo } ifnull { return false }
+        if job.common_dir.len == 0 or not entry.repo.head.has { return false }
+        return git::is_same_path{ a = job.common_dir, b = git::view{ text = entry.repo.data.text, span = entry.repo.data.common_dir }, windows = work.windows }
+    }
+
+    fn is_read { kind: Kind } -> bool {
+        return match kind { act | look | watch_files | watch_shared | wait_back => false, else => true }
+    }
+
+    // The action that runs on the repo, or on another worktree of it. Those with no repo are one
+    // family too, so clones run one after another.
+    fn find_running { work: Work, repo: u64 } -> ?*mut Job from work {
+        for j in list::items{ list = work.jobs } { if j.kind == Kind::act and is_on_family{ work, job = j, repo } { return j } }
+        return null
+    }
+
+    fn settle { mut work: Work } -> ! {
+        try start_actions{ &work }
+        try start_fetch{ &work }
+        try start_watches{ &work }
+        try start_reads{ &work }
+    }
+
+    fn start_actions { mut work: Work } -> ! {
+        let mut i: usize = 0
+        while i < work.waiting.len {
+            let job = list::items{ list = work.waiting }[i]
+            if not may_start{ &work, job, at = i } {
+                i = i + 1
+                continue
+            }
+            // The repo may not have been found yet when it was asked for.
+            if let entry = find_entry{ work, repo = job.repo } { if job.common_dir.len == 0 { try keep_places{ job, entry } } }
+            try order_job{ &work, job }
+            store::drop_at(*mut Job){ list = &work.waiting, at = i }
+            work.changed = true
+        }
+    }
+
+    // Whether nothing stands before the action: another on the repository, running or asked for
+    // earlier; a watch of a folder that it removes.
+    fn may_start { mut work: Work, job: *mut Job, at: usize } -> bool {
+        for k in 0..at { if is_same_family{ work, repo = list::items{ list = work.waiting }[k].repo, other = job.repo } { return false } }
+        if let entry = find_entry{ work, repo = job.repo } {
+            // Its worktrees aren't known until it is found, which takes a moment.
+            if entry.standing == Standing::unknown { return false }
+        }
+        if let running = find_running{ work, repo = job.repo } {
+            // Nobody waits for a fetch nobody asked for.
+            if running.background { stop_job{ &work, job = running } }
+            return false
+        }
+        return clear_folder{ &work, job }
+    }
+
+    // On Windows a folder that is watched can't be wholly removed. So a repo of the list whose folder
+    // the action takes away is let go of first, and looked for again after: whether it is by now.
+    fn clear_folder { mut work: Work, job: *mut Job } -> bool {
+        let act{ ticket, action } = job.task else { return true }
+        let mut clear = true
+        for e in list::items{ list = work.repos } {
+            let taken = match action {
+                remove_worktree{ path } => git::is_same_path{ a = e.path, b = path, windows = work.windows },
+                deinit_submodule{ path } | remove_submodule{ path } => is_inside{ path = e.path, folder = job.dir, name = path, windows = work.windows },
+                else => return true,
+            }
+            if not taken { continue }
+            if e.paused != ticket {
+                e.paused = ticket
+                stop_watches{ &work, entry = e }
+            }
+            for j in list::items{ list = work.jobs } {
+                if j.repo != e.id or j.kind == Kind::act { continue }
+                stop_job{ &work, job = j }
+                clear = false
+            }
+        }
+        return clear
+    }
+
+    // Whether `path` is `folder/name`.
+    fn is_inside { path: []u8, folder: []u8, name: []u8, windows: bool } -> bool {
+        let base = git::trim_separators{ path = folder }
+        return path.len > base.len + 1 and git::is_same_path{ a = path[..base.len], b = base, windows } and git::is_same_path{ a = path[base.len + 1..], b = name, windows }
+    }
+
+    fn start_fetch { mut work: Work } -> ! {
+        for j in list::items{ list = work.jobs } { if j.background { return } }
+        for e in list::items{ list = work.repos } {
+            if not e.fetch_due or e.standing != Standing::there or e.paused != 0 { continue }
+            // One that is known to have no remote has nothing to fetch.
+            if e.refs.head.has and e.refs.data.remotes.len == 0 {
+                e.fetch_due = false
+                continue
+            }
+            if find_running{ work, repo = e.id } != null or is_awaited{ work, repo = e.id } { continue }
+            let job = try make_job{ work, entry = e, kind = Kind::act }
+            start_quiet_fetch{ &work, entry = e, job } iferr err{ error } {
+                free_job{ job }
+                return error
+            }
+            return
+        }
+    }
+
+    fn start_quiet_fetch { mut work: Work, entry: *mut Entry, job: *mut Job } -> ! {
+        try fill_act{ &work, job, entry, action = Action::fetch{ options = git::FetchOptions{ .. } }, quietly = true }
+        try order_job{ &work, job }
+    }
+
+    fn is_awaited { work: Work, repo: u64 } -> bool {
+        for j in list::items{ list = work.waiting } { if is_same_family{ work, repo, other = j.repo } { return true } }
+        return false
+    }
+
+    // ---- watches
+
+    fn target_is_linux {} -> bool { return target::OS == Os::linux }
+
+    fn start_watches { mut work: Work } -> ! {
+        for e in list::items{ list = work.repos } {
+            if e.paused != 0 or e.repo.head.job != null or e.repo.head.stale { continue }
+            if e.standing == Standing::missing or e.standing == Standing::not_repository {
+                if e.wait == null and not e.watching is not_watching { try start_wait{ &work, entry = e } }
+                continue
+            }
+            if e.standing != Standing::there or e.watching is not_watching { continue }
+            if e.watch_files != null or e.watch_shared != null { continue }
+            // Linux takes from the system for every folder that is watched: not before it is known
+            // which ones are ignored.
+            if target_is_linux{} and not e.ignores.head.has and not e.ignores.head.failed and e.repo.data.top is folder { continue }
+            try start_watch{ &work, entry = e }
+        }
+    }
+
+    fn start_wait { mut work: Work, entry: *mut Entry } -> ! {
+        let job = try make_job{ work, entry, kind = Kind::wait_back }
+        job.task = Task::wait_back{ missing = entry.standing == Standing::missing }
+        order_job{ &work, job } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        entry.wait = job
+    }
+
+    fn start_watch { mut work: Work, entry: *mut Entry } -> ! {
+        let repo = entry.repo.data
+        let git_dir = git::view{ text = repo.text, span = repo.git_dir }
+        let common = git::view{ text = repo.text, span = repo.common_dir }
+        let mut outside = true
+        entry.watched = 0
+        if repo.top is folder{ path } {
+            let top = git::view{ text = repo.text, span = path }
+            // Whether the git folder is in the files' own, where the one watch sees it.
+            let inside = common.len > 5 and git::is_same_path{ a = common[common.len - 5..], b = "/.git", windows = work.windows } and git::is_same_path{ a = common[..common.len - 5], b = top, windows = work.windows }
+            outside = not inside
+            entry.watch_files = try start_watch_of{ &work, entry, kind = Kind::watch_files, folder = top, root = Root::files{ has_git = inside } }
+            give_skips{ &work, entry }
+        }
+        if not outside { return }
+        let mut root = Root::git
+        if git_dir.len > common.len + 1 and git::is_same_path{ a = git_dir[..common.len], b = common, windows = work.windows } { root = Root::shared{ place = git_dir[common.len + 1..] } }
+        entry.watch_shared = try start_watch_of{ &work, entry, kind = Kind::watch_shared, folder = common, root }
+    }
+
+    fn start_watch_of { mut work: Work, entry: *mut Entry, kind: Kind, folder: []u8, root: Root } -> !*mut Job {
+        let job = try make_job{ work, entry, kind }
+        fill_watch{ job, folder, root } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        order_job{ &work, job } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        return job
+    }
+
+    fn fill_watch { job: *mut Job, folder: []u8, root: Root } -> ! {
+        job.dir = try keep_text{ keep = &job.keep, text = folder }
+        job.task = Task::watch{ root = match root {
+            files{ has_git } => Root::files{ has_git },
+            git => Root::git,
+            shared{ place } => Root::shared{ place = try keep_text{ keep = &job.keep, text = place } },
+        } }
+    }
+
+    // ---- reads
+
+    // What of a repo is read, by how much of it is shown, the most wanted first.
+    const WHOLE: [_]Kind = [Kind::status, Kind::refs, Kind::operation, Kind::identity, Kind::search, Kind::worktrees, Kind::submodules, Kind::ignores]
+    const INSIDE: [_]Kind = [Kind::summary, Kind::worktrees, Kind::submodules, Kind::ignores]
+    const LISTED: [_]Kind = [Kind::summary, Kind::ignores]
+
+    fn get_kinds { level: Level } -> []Kind {
+        return match level { whole => WHOLE[..], inside => INSIDE[..], listed => LISTED[..] }
+    }
+
+    fn start_reads { mut work: Work } -> ! {
+        let mut all: usize = 0
+        let mut others: usize = 0
+        for j in list::items{ list = work.jobs } {
+            if not is_read{ kind = j.kind } { continue }
+            all = all + 1
+            if j.repo != work.active { others = others + 1 }
+        }
+        if let active = find_entry{ work, repo = work.active } {
+            while all < READS and try start_one{ &work, entry = active } { all = all + 1 }
+        }
+        // One slot is kept for the active repo, whatever the others have to read.
+        let most = if work.active == 0 { READS } else { READS - 1 }
+        for level in [Level::whole, Level::inside, Level::listed] {
+            for e in list::items{ list = work.repos } {
+                if e.id == work.active or get_level{ work, entry = e } != level { continue }
+                while all < READS and others < most and try start_one{ &work, entry = e } {
+                    all = all + 1
+                    others = others + 1
+                }
+            }
+        }
+    }
+
+    // Starts the read of the repo that is wanted most, of those that may start: false for none.
+    fn start_one { mut work: Work, entry: *mut Entry } -> !bool {
+        if entry.repo.head.stale and entry.repo.head.job == null and entry.paused == 0 {
+            try start_part{ &work, entry, kind = Kind::find, head = &entry.repo.head, task = Task::find }
+            return true
+        }
+        if entry.standing != Standing::there or entry.repo.head.job != null or entry.paused != 0 { return false }
+        // What is read before the watch is there would have to be read again. It is there at once,
+        // but on Linux, where it goes through every folder first.
+        if not target_is_linux{} and entry.watching is not_yet { return false }
+        // An action is changing what would be read, and will soon have done.
+        let mut held = false
+        if let running = find_running{ work, repo = entry.id } { held = running.brief }
+        for a in list::items{ list = work.asked } {
+            if a.repo != entry.id or a.seats == 0 or not a.part.head.stale or a.part.head.job != null or (held and a.part.head.has) { continue }
+            try start_ask{ &work, entry, asked = a }
+            return true
+        }
+        let bare = entry.repo.data.top is bare
+        for kind in get_kinds{ level = get_level{ work, entry } } {
+            let head{ head } = get_head{ entry, kind } else { continue }
+            if not head.stale or head.job != null or (held and head.has) { continue }
+            if bare and (kind == Kind::status or kind == Kind::submodules or kind == Kind::ignores) { continue }
+            if kind == Kind::search and entry.find == null { continue }
+            try start_part{ &work, entry, kind, head, task = get_task{ entry, kind, bare } ifnull { continue } }
+            return true
+        }
+        for i in 0..entry.more.len {
+            if not entry.more[i].wanted or entry.more[i].job != null { continue }
+            if try start_more{ &work, entry, at = i } { return true }
+        }
+        return false
+    }
+
+    fn get_task { entry: *mut Entry, kind: Kind, bare: bool } -> ?Task {
+        return match kind {
+            status => Task::status{ early = not entry.status.head.has },
+            refs => Task::refs{ remote_only = entry.remote_only, stashes = entry.stashes, count = count_again{ history = &entry.history.data } },
+            operation => Task::operation,
+            identity => Task::identity,
+            search => Task::search{ find = entry.find ifnull { return null }, remote_only = entry.remote_only, stashes = entry.stashes, count = count_again{ history = &entry.search.data } },
+            worktrees => Task::worktrees,
+            submodules => Task::submodules,
+            ignores => Task::ignores,
+            summary => Task::summary{ where_only = bare or (entry.summary.head.has and not entry.whole_summary) },
+            else => return null,
+        }
+    }
+
+    // How many commits to read to have those there are again, and to see the end where it was seen.
+    fn count_again { history: *History } -> usize {
+        return @max(PAGE, history.count + @as(usize, not history.more))
+    }
+
+    fn start_part { mut work: Work, entry: *mut Entry, kind: Kind, head: *mut Head, task: Task } -> ! {
+        let job = try make_job{ work, entry, kind }
+        give_task{ job, task } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        order_job{ &work, job } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        begin_read{ work, head, job }
+        if kind == Kind::summary { entry.whole_summary = false }
+        if kind == Kind::refs { begin_read{ work, head = &entry.history.head, job } }
+    }
+
+    fn give_task { job: *mut Job, task: Task } -> ! {
+        job.task = task
+        if task is search{ find, remote_only, stashes, count } {
+            let own = (try keep_find{ keep = &job.keep, find }) ifnull git::Find::everything
+            job.task = Task::search{ find = own, remote_only, stashes, count }
+        }
+    }
+
+    fn begin_read { work: Work, head: *mut Head, job: *mut Job } {
+        head.job = job
+        head.stale = false
+        head.drop = false
+        head.began = work.now
+    }
+
+    fn start_ask { mut work: Work, entry: *mut Entry, asked: *mut Asked } -> ! {
+        let job = try make_job{ work, entry, kind = Kind::ask }
+        fill_ask{ &work, job, asked } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        job.asked = asked
+        begin_read{ work, head = &asked.part.head, job }
+    }
+
+    fn fill_ask { mut work: Work, job: *mut Job, asked: *mut Asked } -> ! {
+        job.task = Task::ask{ ask = try keep_ask{ keep = &job.keep, ask = asked.ask } }
+        try order_job{ &work, job }
+    }
+
+    // False when there is nothing to go on from: the history is being read anew, or has no more.
+    fn start_more { mut work: Work, entry: *mut Entry, at: usize } -> !bool {
+        let part = if at == 0 { &entry.history } else { &entry.search }
+        if part.head.job != null or not part.head.has { return false }
+        let cursor = part.data.cursor ifnull {
+            entry.more[at].wanted = false
+            return false
+        }
+        if not part.data.more {
+            entry.more[at].wanted = false
+            return false
+        }
+        let job = try make_job{ work, entry, kind = Kind::more }
+        order_job{ &work, job } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        // The walk is the job's until it comes back with the page.
+        job.task = Task::more{ cursor, first = part.data.count, count = PAGE, of_search = at == 1 }
+        part.data.cursor = null
+        entry.more[at].job = job
+        return true
+    }
+
+    // ---- an entry
+
+    fn make_entry { heap: *mut heap::Heap, repo: u64, path: []u8, under: u64 } -> !*mut Entry {
+        let own = try store::copy_text{ heap, text = path }
+        let none = git::Span{ at = 0, len = 0 }
+        return std::alloc::new(Entry, heap::Heap){ realloc = heap::alloc, heap, value = Entry{
+            id = repo, under, path = own,
+            repo = make_part(git::Repo){ heap, data = git::Repo{ text = git::make_text{ heap }, top = git::Top::bare, git_dir = none, common_dir = none } },
+            ignores = make_part(bool){ heap, data = false },
+            summary = make_part(Summary){ heap, data = Summary{ at = git::make_where{ heap }, changed = false } },
+            status = make_part(git::Status){ heap, data = git::make_status{ heap } },
+            refs = make_part(git::Refs){ heap, data = git::make_refs{ heap } },
+            history = make_part(History){ heap, data = make_history{ heap } },
+            operation = make_part(Ongoing){ heap, data = Ongoing{ operation = git::Operation{ text = git::make_text{ heap }, doing = git::Doing::nothing, conflicts = 0 }, message = null } },
+            worktrees = make_part(git::Worktrees){ heap, data = git::make_worktrees{ heap } },
+            submodules = make_part(git::Submodules){ heap, data = git::make_submodules{ heap } },
+            identity = make_part(Identity){ heap, data = Identity{ git = git::Identity{ text = git::make_text{ heap }, name = null, email = null, ssh_command = null, signing_key = null, signs = false }, url = git::make_text{ heap } } },
+            search = make_part(History){ heap, data = make_history{ heap } },
+            find_keep = make_keep{ heap },
+            fetch_why = Failure{ fault = Fault::other, words = git::make_text{ heap }, lock = git::make_text{ heap } }, ..
+        } } iferr err{ error } {
+            store::free_text{ heap, text = own }
+            return error
+        }
+    }
+
+    fn free_entry { heap: *mut heap::Heap, entry: *mut Entry } {
+        store::free_text{ heap, text = entry.path }
+        git::free_repo{ repo = &entry.repo.data }
+        free_summary{ summary = &entry.summary.data }
+        git::free_status{ status = &entry.status.data }
+        git::free_refs{ refs = &entry.refs.data }
+        free_history{ history = &entry.history.data }
+        free_ongoing{ ongoing = &entry.operation.data }
+        git::free_worktrees{ worktrees = &entry.worktrees.data }
+        git::free_submodules{ submodules = &entry.submodules.data }
+        free_identity{ identity = &entry.identity.data }
+        free_history{ history = &entry.search.data }
+        for kind in PARTS { if get_head{ entry, kind } is head{ head } { free_failure{ failure = &head.why } } }
+        free_failure{ failure = &entry.history.head.why }
+        free_failure{ failure = &entry.fetch_why }
+        free_keep{ keep = &entry.find_keep }
+        if let s = entry.skips { free_skips{ heap, skips = s } }
+        std::alloc::free(Entry, heap::Heap){ realloc = heap::alloc, heap, p = entry }
+    }
+}

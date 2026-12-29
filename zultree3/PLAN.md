@@ -129,7 +129,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
       changed words, side by side, hidden lines, the patch of what is picked.
 - [x] 3. `git/` actions: everything under "What it does".
 - [x] 4. Folder watching in std.
-- [ ] 5. `store/` and `work/`.
+- [x] 5. `store/` and `work/`.
 - [ ] 6. The app: window, dock, menu, toolbar, status bar, settings, the Repos tab.
 - [ ] 7. Branches, History, Commit and Diff tabs, and opened tabs.
 - [ ] 8. The Changes tab: staging, discarding, committing, amending.

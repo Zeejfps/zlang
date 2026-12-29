@@ -1,0 +1,807 @@
+// git off the window's thread: what is known of each repository, kept up as it changes, and actions
+// done in order. The app calls this package from the window's thread alone, never waits for it but
+// to quit, and never takes a lock.
+//
+//   let mut work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
+//   let mut bell = sync::make(u64){ &threads, value = 0 }        // what the tasks wait on; only to be passed along
+//   let mut crew = task::Group{ .. }                             // the tasks
+//   try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = ui_sdl::wake{ waking = &sdl, waker, _ } }
+//   try work::list_repo{ &work, repo = 7, path = "C:/code/x", under = 0 }
+//   work::activate{ &work, repo = 7 }
+//   ...
+//   changed = try work::step{ &work, &bell, &clock }              // at every tick, and after every frame
+//   match work::get_status{ work, repo = 7 } { ready{ data } => ... }
+//   let ticket = try work::act{ &work, repo = 7, action = work::Action::stage{ paths } }
+//   while true { let mut report = work::take_report{ &work } ifnull { break } ... }
+//   ...
+//   work::quit{ &work, &bell, &threads, &clock, group = &crew }
+//   work::free{ &work }
+//
+// Everything a call is given is copied; everything that takes `mut work` returns at once.
+//
+// Who owns what
+//
+//   Work     the window's: all that is known, what is to be read, the actions that wait, the answers
+//            to asks. Nothing else reads or writes it, so the app reads it freely in a frame. What it
+//            gives lasts until the next `step` or other change asked of it.
+//   Job      one read, action or watch, with copies of all it needs. The window makes it, hands it
+//            over, and has it back, to free, when it is over.
+//   Box      between the two: finds on their way to the window, jobs on their way to the tasks. Under
+//            a lock that is held only to add one or to take the whole list. A find is a value that
+//            is moved: the lists in it are never copied.
+//
+// Which task does what (keeper.ctx)
+//
+//   the keeper        starts jobs as they come, and wakes the window when it asked to be (the alarm,
+//                     for the fetch timer): nothing polls
+//   a job's task      runs git/'s fn, and posts what it finds
+//   a job's minder    waits for that task, or stops it
+//   a watch's task    a job's that doesn't end: gathers what changes on disk (watching.ctx)
+//
+// What happens in what order
+//
+//   Nothing is started but in `step`. It takes what has come; marks what that makes stale; then
+//   settles (settle.ctx): starts the actions that may start, then reads while there are slots; and
+//   hands them over. So the order of things is decided in one place, on one thread.
+//
+//   A repo is found (its git folder), then watched, then read. What is read depends on how much of
+//   it is shown (`activate`, `open`, `show_inside`): a repo that is only listed has its summary.
+//
+//   Whatever changes a repo, an action, another program, an editor, comes down to a set of sorts
+//   (change.ctx) and the times they were seen, and marks stale the parts that depend on them. A part
+//   whose last read began after the change has it already, and is left: so what an action writes is
+//   read once and not again when the watch tells of it. A part that is stale is read once, however
+//   many asked; one that turns stale while it is read is read once more after.
+//
+//   What was read while an action changed the repo may be neither before nor after it: it is dropped,
+//   and read again. After a change from outside it is shown, and read again: with an editor saving
+//   all the time there would else be nothing to show.
+//
+//   Reads take at most READS slots, and other repos' than the active one's all but one of them.
+//   Actions and watches take none. One action at a time runs on a repository, its worktrees
+//   counted as one, in the order they were asked for; different repositories' run side by side.
+//   While one that talks to no remote runs, what is known already of the repo isn't read again.
+//
+// Reads write nothing in the repository, so they never set the watch off: see make_read_env.
+
+use std::{Clock, Proc, Threads, clock, heap, list, mutex, sync, task}
+
+namespace work {
+    // How many reads run at once. The active repo's own first few fill them.
+    const READS: usize = 4
+    // The commits of a page of history.
+    const PAGE: usize = 500
+    // Answers nobody looks at that are kept: so many, and so many bytes of them.
+    const SPARE_ANSWERS: usize = 32
+    const SPARE_BYTES: usize = 0x4000000
+    // How long `quit` lets an action on the files finish.
+    const GRACE: u64 = 5000000000
+    // A watch that keeps finding nothing new is made to wait longer, until it has been this long.
+    const CALM_AFTER: u64 = 10000000000
+
+    // `env`: `NAME=VALUE` entries every git gets besides this program's. `fetch_every`: nanoseconds
+    // between fetches in the background, 0 for none.
+    struct Options { env: [][]u8 = [], fetch_every: u64 = 0 }
+
+    struct Work {
+        heap: *mut heap::Heap,
+        box: *mut Box,
+        windows: bool,
+        own: Keep,                                          // env and read_env
+        env: [][]u8,
+        read_env: [][]u8,
+        repos: list::List(*mut Entry, heap::Heap),
+        active: u64 = 0,
+        asked: list::List(*mut Asked, heap::Heap),
+        seats: list::List(Seat, heap::Heap),
+        waiting: list::List(*mut Job, heap::Heap),          // actions not started, in order
+        jobs: list::List(*mut Job, heap::Heap),             // handed over, and not over yet
+        orders: list::List(*mut Job, heap::Heap),           // of those, the ones the next hand-over takes
+        reports: list::List(Report, heap::Heap),
+        profile_keep: Keep,
+        profiles: []store::Profile = [],
+        pins: []Pin = [],
+        fetch_every: u64 = 0,
+        next_fetch: u64 = 0,                                // when the next round begins
+        alarm: u64 = 0,                                     // what the box was last given
+        now: u64 = 0,                                       // the last step's time
+        last_version: u64 = 0,
+        last_ticket: u64 = 0,
+        uses: u64 = 0,                                      // counts asks, to tell the oldest answer
+        reads: u64 = 0,                                     // reads started so far
+        unsettled: bool = true,
+        ringing: bool = false,                              // something is to be told to the tasks, though no job is ordered
+        stopping: bool = false,                             // a watch is to stop
+        changed: bool = false,                              // what the app shows isn't what is known
+        quitting: bool = false,
+    }
+
+    // How much of a repo is shown.
+    enum Level: u8 { listed, inside, whole }
+
+    struct Entry {
+        id: u64, under: u64,
+        path: []mut u8,
+        opened: u32 = 0,                // how many of the app's views need all of it
+        inside: bool = false,
+        standing: Standing = Standing::unknown,
+        repo: Part(git::Repo),
+        ignores: Part(bool),
+        summary: Part(Summary),
+        whole_summary: bool = true,     // files have changed since the summary, not refs alone
+        status: Part(git::Status),
+        refs: Part(git::Refs),
+        history: Part(History),         // read with the refs
+        operation: Part(Ongoing),
+        worktrees: Part(git::Worktrees),
+        submodules: Part(git::Submodules),
+        identity: Part(Identity),
+        search: Part(History),
+        remote_only: bool = true, stashes: bool = true,
+        find_keep: Keep, find: ?git::Find = null,       // what `search` is of
+        more: [2]Paging = [Paging{ .. }; 2],            // of the history, and of the search
+        watch_files: ?*mut Job = null, watch_shared: ?*mut Job = null, wait: ?*mut Job = null,
+        watched: u32 = 0,               // how many of them have begun
+        skips: ?*mut Skips = null,      // for the watch when it is made
+        skips_hash: u64 = 0,            // of the ignored folders last read
+        watching: Watching = Watching::not_yet,
+        paused: u64 = 0,                // the ticket of an action that is to remove the folder: no watch may hold it
+        idle: u32 = 0,                  // watches' tellings in a row after which nothing was new
+        told: u64 = 0,                  // the last of them
+        fetch_due: bool = false,
+        fetch: Fetched = Fetched::not_yet,
+        fetch_why: Failure,
+    }
+
+    struct Paging { wanted: bool = false, job: ?*mut Job = null }
+
+    enum Standing: u8 { unknown, there, missing, not_repository, failed }
+    enum Fetched: u8 { not_yet, done, failed }
+
+    // ---- making it
+
+    // `heap` must outlive it. Nothing runs until `start`.
+    fn make { mut proc: Proc, heap: *mut heap::Heap, options: Options } -> !Work {
+        let box = try std::alloc::new(Box, heap::Heap){ realloc = heap::alloc, heap, value = Box{
+            lock = mutex::make{}, mail = list::new(Mail){ realloc = heap::alloc, heap }, orders = list::new(*mut Job){ realloc = heap::alloc, heap },
+            alarm = 0, posted = 0, ordered = 0, stopping = 0,
+        } }
+        let mut own = make_keep{ heap }
+        let env = try keep_texts{ keep = &own, texts = options.env }
+        let read_env = try make_read_env{ &proc, keep = &own, env }
+        return Work{
+            heap, box, windows = git::is_windows{ &proc }, own, env, read_env,
+            repos = list::new(*mut Entry){ realloc = heap::alloc, heap },
+            asked = list::new(*mut Asked){ realloc = heap::alloc, heap },
+            seats = list::new(Seat){ realloc = heap::alloc, heap },
+            waiting = list::new(*mut Job){ realloc = heap::alloc, heap },
+            jobs = list::new(*mut Job){ realloc = heap::alloc, heap },
+            orders = list::new(*mut Job){ realloc = heap::alloc, heap },
+            reports = list::new(Report){ realloc = heap::alloc, heap },
+            profile_keep = make_keep{ heap },
+            fetch_every = options.fetch_every, ..
+        }
+    }
+
+    // Everything back to the heap, after `quit`.
+    fn free { mut work: Work } {
+        for r in list::items{ list = work.reports } {
+            let mut own = r
+            free_report{ report = &own }
+        }
+        for j in list::items{ list = work.waiting } { free_job{ job = j } }
+        for j in list::items{ list = work.jobs } { free_job{ job = j } }
+        for a in list::items{ list = work.asked } { free_asked{ heap = work.heap, asked = a } }
+        for e in list::items{ list = work.repos } { free_entry{ heap = work.heap, entry = e } }
+        for m in list::items{ list = work.box.mail } {
+            let mut own = m.out
+            free_out{ heap = work.heap, out = &own }
+        }
+        list::free{ list = &work.reports }
+        list::free{ list = &work.waiting }
+        list::free{ list = &work.jobs }
+        list::free{ list = &work.orders }
+        list::free{ list = &work.asked }
+        list::free{ list = &work.seats }
+        list::free{ list = &work.repos }
+        free_keep{ keep = &work.profile_keep }
+        free_keep{ keep = &work.own }
+        list::free{ list = &work.box.mail }
+        list::free{ list = &work.box.orders }
+        std::alloc::free(Box, heap::Heap){ realloc = heap::alloc, heap = work.heap, p = work.box }
+    }
+
+    // Stops reads, watches and what talks to a remote, drops the actions that wait, and lets one that
+    // is on the files finish, for GRACE at most; then ends the tasks. It is the one call that waits.
+    fn quit { mut work: Work, mut bell: Bell, mut threads: Threads, mut clock: Clock, mut group: task::Group } {
+        work.quitting = true
+        for j in list::items{ list = work.waiting } { free_job{ job = j } }
+        list::clear{ list = &work.waiting }
+        for j in list::items{ list = work.jobs } { if j.kind != Kind::act or not j.local { stop_job{ &work, job = j } } }
+        let mut until = clock::read_monotonic{ &clock } + GRACE
+        let mut late = false
+        while true {
+            _ = step{ &work, &bell, &clock } iferr {}
+            if work.jobs.len == 0 { break }
+            let now = clock::read_monotonic{ &clock }
+            if now >= until {
+                // After a second GRACE cancelling the tasks is all there is left to do.
+                if late { break }
+                late = true
+                until = now + GRACE
+                for j in list::items{ list = work.jobs } { stop_job{ &work, job = j } }
+                continue
+            }
+            _ = task::run_within{ cancel = &threads, nanoseconds = until - now, run = wait_for_post{ &threads, &bell, box = work.box, _ } } iferr {}
+        }
+        task::cancel_all{ &threads, &group }
+    }
+
+    fn wait_for_post { mut threads: Threads, mut bell: Bell, box: *mut Box } -> ! {
+        try sync::when{ &threads, guarded = &bell, ready = has_post{ box, _ }, run = go_on{ _ } }
+    }
+
+    fn has_post { box: *mut Box, value: u64 } -> bool { return @atomic_load(&box.posted) != 0 }
+
+    // ---- the repos
+
+    fn find_entry { work: Work, repo: u64 } -> ?*mut Entry from work {
+        if repo == 0 { return null }
+        for e in list::items{ list = work.repos } { if e.id == repo { return e } }
+        return null
+    }
+
+    // Takes the repo in, whose id (the store's) no other has: it is found, watched, and its summary
+    // read. `under`: the repo it is a worktree or a submodule of, whose profile it goes by; 0 for
+    // none.
+    fn list_repo { mut work: Work, repo: u64, path: []u8, under: u64 } -> ! {
+        if find_entry{ work, repo } != null { return }
+        let entry = try make_entry{ heap = work.heap, repo, path, under }
+        list::push{ list = &work.repos, item = entry } iferr err{ error } {
+            free_entry{ heap = work.heap, entry }
+            return error
+        }
+        work.unsettled = true
+        work.changed = true
+    }
+
+    // Forgets the repo: its reads and watches are stopped, its waiting actions dropped. An action
+    // that runs goes on, and is reported.
+    fn unlist_repo { mut work: Work, repo: u64 } {
+        let entry = find_entry{ work, repo } ifnull { return }
+        let mut i: usize = 0
+        while i < work.seats.len {
+            if list::items{ list = work.seats }[i].asked.repo == repo { drop_seat{ &work, at = i } } else { i = i + 1 }
+        }
+        i = 0
+        while i < work.asked.len {
+            let a = list::items{ list = work.asked }[i]
+            if a.repo == repo { drop_asked{ &work, at = i } } else { i = i + 1 }
+        }
+        i = 0
+        while i < work.waiting.len {
+            let j = list::items{ list = work.waiting }[i]
+            if j.repo != repo {
+                i = i + 1
+                continue
+            }
+            store::drop_at(*mut Job){ list = &work.waiting, at = i }
+            resume_folders{ &work, ticket = get_ticket{ job = j } }
+            free_job{ job = j }
+        }
+        for j in list::items{ list = work.jobs } { if j.repo == repo and (j.kind != Kind::act or j.background) { stop_job{ &work, job = j } } }
+        for e at k in list::items{ list = work.repos } {
+            if e != entry { continue }
+            store::drop_at(*mut Entry){ list = &work.repos, at = k }
+            break
+        }
+        free_entry{ heap = work.heap, entry }
+        if work.active == repo { work.active = 0 }
+        work.unsettled = true
+        work.changed = true
+    }
+
+    // The repo the panels show, 0 for none: all of it is read, and before the others'.
+    fn activate { mut work: Work, repo: u64 } {
+        if work.active == repo { return }
+        work.active = repo
+        if let entry = find_entry{ work, repo } {
+            if entry.watching is not_watching {
+                entry.repo.head.stale = true
+                mark_all{ &work, entry }
+            }
+        }
+        work.unsettled = true
+        work.changed = true
+    }
+
+    // A view of another repo than the active one needs all of it; `close` when it is gone. Views are
+    // counted.
+    fn open { mut work: Work, repo: u64 } {
+        let entry = find_entry{ work, repo } ifnull { return }
+        entry.opened = entry.opened + 1
+        work.unsettled = true
+    }
+
+    fn close { mut work: Work, repo: u64 } {
+        let entry = find_entry{ work, repo } ifnull { return }
+        if entry.opened > 0 { entry.opened = entry.opened - 1 }
+    }
+
+    // Whether the worktrees and submodules of a repo that is only listed are shown under it.
+    fn show_inside { mut work: Work, repo: u64, on: bool } {
+        let entry = find_entry{ work, repo } ifnull { return }
+        if entry.inside == on { return }
+        entry.inside = on
+        work.unsettled = true
+    }
+
+    fn get_level { work: Work, entry: *mut Entry } -> Level {
+        if entry.id == work.active or entry.opened > 0 { return Level::whole }
+        return if entry.inside { Level::inside } else { Level::listed }
+    }
+
+    // Reads all that is shown of the repo again, for a user who asks for it.
+    fn refresh { mut work: Work, repo: u64 } {
+        let entry = find_entry{ work, repo } ifnull { return }
+        entry.repo.head.stale = true
+        mark_all{ &work, entry }
+        work.unsettled = true
+    }
+
+    // The window has gained the focus. Repos whose changes aren't known to be seen are looked at
+    // again, and those whose folder is gone or wasn't a repository. Of the others only whether the
+    // folder is still there: a watch goes along with one that is renamed.
+    fn gain_focus { mut work: Work } -> ! {
+        for j in list::items{ list = work.jobs } { if j.kind == Kind::look { return } }
+        let job = try make_job{ work, entry = null, kind = Kind::look }
+        look_again{ &work, job } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+    }
+
+    fn look_again { mut work: Work, job: *mut Job } -> ! {
+        let mut paths = list::new([]u8){ realloc = heap::alloc, heap = work.heap }
+        defer list::free{ list = &paths }
+        for e in list::items{ list = work.repos } {
+            if e.watching is watching {
+                try list::push{ list = &paths, item = e.path }
+                continue
+            }
+            e.repo.head.stale = true
+            // The watch is tried again too.
+            e.watching = Watching::not_yet
+            if e.standing == Standing::there { mark_all{ &work, entry = e } }
+        }
+        work.unsettled = true
+        job.task = Task::look{ paths = try keep_texts{ keep = &job.keep, texts = list::items{ list = paths } } }
+        try order_job{ &work, job }
+    }
+
+    // ---- what they are read for
+
+    // The identity profiles, and the repos that are pinned to one, listed or not. They are copied.
+    // Which one a repo is under is get_profile's to say.
+    fn set_profiles { mut work: Work, profiles: []store::Profile, pins: []Pin } -> ! {
+        let mut keep = make_keep{ heap = work.heap }
+        let own = keep_profiles{ keep = &keep, profiles } iferr err{ error } {
+            free_keep{ &keep }
+            return error
+        }
+        let own_pins = keep_room(Pin){ keep = &keep, count = pins.len } iferr err{ error } {
+            free_keep{ &keep }
+            return error
+        }
+        for pin at i in pins { own_pins[i] = pin }
+        free_keep{ keep = &work.profile_keep }
+        work.profile_keep = keep
+        work.profiles = own
+        work.pins = own_pins
+        work.changed = true
+    }
+
+    // The time between fetches in the background, in nanoseconds; 0 for none. The next is so long
+    // from now.
+    fn set_fetch_every { mut work: Work, nanoseconds: u64 } {
+        work.fetch_every = nanoseconds
+        work.next_fetch = 0
+        if nanoseconds == 0 { for e in list::items{ list = work.repos } { e.fetch_due = false } }
+        work.unsettled = true
+    }
+
+    // What the history of the repo is over: the branches only a remote has, and the stashes, or not.
+    fn set_history { mut work: Work, repo: u64, remote_only: bool, stashes: bool } {
+        let entry = find_entry{ work, repo } ifnull { return }
+        if entry.remote_only == remote_only and entry.stashes == stashes { return }
+        entry.remote_only = remote_only
+        entry.stashes = stashes
+        replace_read{ &work, head = &entry.refs.head }
+        entry.history.head.job = null
+        replace_read{ &work, head = &entry.search.head }
+        work.unsettled = true
+    }
+
+    // Looks for commits, whose result is get_search's; null ends it.
+    fn search { mut work: Work, repo: u64, find: ?git::Find } -> ! {
+        let entry = find_entry{ work, repo } ifnull { return }
+        if entry.find == find { return }
+        let mut keep = make_keep{ heap = work.heap }
+        let own = keep_find{ keep = &keep, find } iferr err{ error } {
+            free_keep{ &keep }
+            return error
+        }
+        free_keep{ keep = &entry.find_keep }
+        entry.find_keep = keep
+        entry.find = own
+        replace_read{ &work, head = &entry.search.head }
+        if let more = entry.more[1].job { stop_job{ &work, job = more } }
+        entry.more[1] = Paging{ .. }
+        // What another search found is not this one's.
+        if entry.search.head.has or entry.search.head.failed {
+            free_history{ history = &entry.search.data }
+            entry.search.data = make_history{ heap = work.heap }
+            entry.search.head.has = false
+            entry.search.head.failed = false
+            entry.search.head.version = take_version{ &work }
+        }
+        work.unsettled = true
+        work.changed = true
+    }
+
+    fn keep_find { keep: *mut Keep, find: ?git::Find } -> !?git::Find {
+        let f = find ifnull { return null }
+        return match f {
+            everything => git::Find::everything,
+            message{ text } => git::Find::message{ text = try keep_text{ keep, text } },
+            author{ text } => git::Find::author{ text = try keep_text{ keep, text } },
+            hash{ text } => git::Find::hash{ text = try keep_text{ keep, text } },
+            path{ path } => git::Find::path{ path = try keep_text{ keep, text = path } },
+            path_part{ text } => git::Find::path_part{ text = try keep_text{ keep, text } },
+        }
+    }
+
+    // The next page of the history, or of the search, if there is more: asked for as the user comes
+    // near the end, as often as one likes.
+    fn read_more { mut work: Work, repo: u64, of_search: bool } {
+        let entry = find_entry{ work, repo } ifnull { return }
+        let at: usize = if of_search { 1 } else { 0 }
+        let history = if of_search { &entry.search.data } else { &entry.history.data }
+        if entry.more[at].wanted or entry.more[at].job != null or not history.more { return }
+        entry.more[at].wanted = true
+        work.unsettled = true
+    }
+
+    // ---- actions
+
+    // The repo isn't listed, or an action was asked for without the repo it needs.
+    error no_repo
+
+    // Does `action` to the repo, after those asked for before: the ticket its Report will have. Clone
+    // and init are given repo 0.
+    fn act { mut work: Work, repo: u64, action: Action } -> !u64 {
+        let entry = find_entry{ work, repo }
+        // git without a folder would work in the program's own.
+        let homeless = action is clone | init
+        if homeless != (repo == 0) or (entry == null and not homeless) { return no_repo }
+        let job = try make_job{ work, entry, kind = Kind::act }
+        fill_act{ &work, job, entry, action, quietly = false } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        list::push{ list = &work.waiting, item = job } iferr err{ error } {
+            free_job{ job }
+            return error
+        }
+        work.unsettled = true
+        work.changed = true
+        return work.last_ticket
+    }
+
+    fn fill_act { mut work: Work, job: *mut Job, entry: ?*mut Entry, action: Action, quietly: bool } -> ! {
+        let own = try keep_action{ keep = &job.keep, action }
+        let effect = get_effect{ action, now = 1 }
+        let as = As{ named = effect.named, pinned = get_pinned{ work, entry }, profiles = if effect.named { try keep_profiles{ keep = &job.keep, profiles = work.profiles } } else { [] } }
+        work.last_ticket = work.last_ticket + 1
+        job.task = Task::act{ ticket = work.last_ticket, action = own, as, quietly }
+        job.local = not effect.online or action is pull | update_submodules | add_submodule
+        job.brief = not effect.online
+        job.env = work.env
+        job.background = quietly
+    }
+
+    // The profile pinned to the repo or to one it is under.
+    fn get_pinned { work: Work, entry: ?*mut Entry } -> u64 {
+        let mut at = entry ifnull { return 0 }
+        for _ in 0..work.repos.len {
+            for p in work.pins { if p.repo == at.id { return p.profile } }
+            at = find_entry{ work, repo = at.under } ifnull { return 0 }
+        }
+        return 0
+    }
+
+    // Drops an action that waits, or stops the one that runs: it is reported either way, as `stopped`
+    // unless it had ended by itself.
+    fn cancel { mut work: Work, ticket: u64 } {
+        for j at i in list::items{ list = work.waiting } {
+            if get_ticket{ job = j } != ticket { continue }
+            store::drop_at(*mut Job){ list = &work.waiting, at = i }
+            resume_folders{ &work, ticket }
+            finish_action{ &work, job = j, outcome = Outcome::failed{ fault = Fault::stopped }, words = git::make_text{ heap = work.heap }, lock = git::make_text{ heap = work.heap }, ran = false }
+            free_job{ job = j }
+            work.unsettled = true
+            return
+        }
+        for j in list::items{ list = work.jobs } { if get_ticket{ job = j } == ticket { stop_job{ &work, job = j } } }
+        work.changed = true
+    }
+
+    fn get_ticket { job: *mut Job } -> u64 {
+        return if job.task is act{ ticket } { ticket } else { 0 }
+    }
+
+    // How an action ended. `action` is what was asked for. Spans in `outcome` are of `words`, which are
+    // git's own; `lock` is the path of the lock file that was in the way of one that is `locked`.
+    struct Report { ticket: u64, repo: u64, action: Action, outcome: Outcome, words: git::Text, lock: git::Text, keep: Keep }
+
+    // The oldest report not taken yet: each is given once, to be freed with free_report.
+    fn take_report { mut work: Work } -> ?Report {
+        if work.reports.len == 0 { return null }
+        let report = list::items{ list = work.reports }[0]
+        store::drop_at(Report){ list = &work.reports, at = 0 }
+        return report
+    }
+
+    fn free_report { mut report: Report } {
+        free_outcome{ outcome = &report.outcome }
+        list::free{ list = &report.words }
+        list::free{ list = &report.lock }
+        free_keep{ keep = &report.keep }
+    }
+
+    // ---- asks
+
+    // A view that asks: one thing at a time.
+    struct Seat { seat: u64, asked: *mut Asked }
+
+    struct Asked { repo: u64, keep: Keep, ask: Ask, seats: u32, used: u64, part: Part(Answer) }
+
+    // What `ask` comes to, for the view `seat`, a number of the app's own: read if it isn't known,
+    // and kept up while the view asks for it. A view asks in every frame; asking for something else,
+    // or `leave`, drops what it asked for before, and the read of it. An answer another view has, or
+    // had not long ago, is there at once.
+    fn ask { mut work: Work, seat: u64, repo: u64, ask: Ask } -> Seen(Answer) from work {
+        for s at i in list::items{ list = work.seats } {
+            if s.seat != seat { continue }
+            if s.asked.repo == repo and s.asked.ask == ask { return see{ part = &s.asked.part } }
+            drop_seat{ &work, at = i }
+            break
+        }
+        if find_entry{ work, repo } == null { return Seen(Answer)::never }
+        let asked = sit_down{ &work, seat, repo, ask } iferr { return Seen(Answer)::never }
+        return see{ part = &asked.part }
+    }
+
+    // The view is gone.
+    fn leave { mut work: Work, seat: u64 } {
+        for s at i in list::items{ list = work.seats } {
+            if s.seat != seat { continue }
+            drop_seat{ &work, at = i }
+            return
+        }
+    }
+
+    fn sit_down { mut work: Work, seat: u64, repo: u64, ask: Ask } -> !*mut Asked {
+        try list::reserve{ list = &work.seats, extra = 1 }
+        work.uses = work.uses + 1
+        work.unsettled = true
+        for a in list::items{ list = work.asked } {
+            if a.repo != repo or a.ask != ask { continue }
+            a.seats = a.seats + 1
+            a.used = work.uses
+            try list::push{ list = &work.seats, item = Seat{ seat, asked = a } }
+            return a
+        }
+        let mut keep = make_keep{ heap = work.heap }
+        let asked = make_asked{ &work, repo, keep = &keep, ask } iferr err{ error } {
+            free_keep{ &keep }
+            return error
+        }
+        try list::push{ list = &work.seats, item = Seat{ seat, asked } }
+        return asked
+    }
+
+    fn make_asked { mut work: Work, repo: u64, keep: *mut Keep, ask: Ask } -> !*mut Asked {
+        try list::reserve{ list = &work.asked, extra = 1 }
+        let own = try keep_ask{ keep, ask }
+        let asked = try std::alloc::new(Asked, heap::Heap){ realloc = heap::alloc, heap = work.heap, value = Asked{ repo, keep = keep.*, ask = own, seats = 1, used = work.uses, part = make_part(Answer){ heap = work.heap, data = Answer::none } } }
+        try list::push{ list = &work.asked, item = asked }
+        return asked
+    }
+
+    fn free_asked { heap: *mut heap::Heap, asked: *mut Asked } {
+        free_answer{ answer = &asked.part.data }
+        free_failure{ failure = &asked.part.head.why }
+        free_keep{ keep = &asked.keep }
+        std::alloc::free(Asked, heap::Heap){ realloc = heap::alloc, heap, p = asked }
+    }
+
+    fn drop_seat { mut work: Work, at: usize } {
+        let asked = list::items{ list = work.seats }[at].asked
+        store::drop_at(Seat){ list = &work.seats, at }
+        asked.seats = asked.seats - 1
+        if asked.seats > 0 { return }
+        if let job = asked.part.head.job {
+            stop_job{ &work, job }
+            job.asked = null
+            asked.part.head.job = null
+            asked.part.head.stale = true
+        }
+        if not asked.part.head.has or asked.part.head.failed {
+            for a at i in list::items{ list = work.asked } {
+                if a != asked { continue }
+                drop_asked{ &work, at = i }
+                break
+            }
+            return
+        }
+        drop_spares{ &work }
+    }
+
+    fn drop_asked { mut work: Work, at: usize } {
+        let asked = list::items{ list = work.asked }[at]
+        if let job = asked.part.head.job {
+            stop_job{ &work, job }
+            job.asked = null
+        }
+        store::drop_at(*mut Asked){ list = &work.asked, at }
+        free_asked{ heap = work.heap, asked }
+    }
+
+    // The oldest answers nobody looks at, past what is kept of them.
+    fn drop_spares { mut work: Work } {
+        while true {
+            let mut count: usize = 0
+            let mut bytes: usize = 0
+            let mut oldest: ?usize = null
+            let mut least: u64 = 0xFFFFFFFFFFFFFFFF
+            let all = list::items{ list = work.asked }
+            for a at i in all {
+                if a.seats > 0 { continue }
+                count = count + 1
+                bytes = bytes + measure_answer{ answer = &a.part.data }
+                if a.used < least {
+                    least = a.used
+                    oldest = i
+                }
+            }
+            if count <= SPARE_ANSWERS and bytes <= SPARE_BYTES { return }
+            drop_asked{ &work, at = oldest ifnull { return } }
+        }
+    }
+
+    // ---- what is known
+
+    // What the panels show of a repo that isn't in its parts.
+    struct State {
+        place: Place,
+        watching: Watching,
+        fetch: Fetch,
+        running: ?Running,          // the action on it now, or on another worktree of the repository
+        waiting: usize,             // its actions that haven't started
+        reading: bool,
+    }
+
+    // `missing`: nothing is there; what was known of it stays. `failed`: git refused to look.
+    union Place { unknown, there{ repo: *git::Repo }, missing, not_repository, failed{ why: *Failure } }
+
+    // Whether changes are seen as they happen. Where they aren't, the repo is looked at when the
+    // window gains the focus.
+    union Watching { not_yet, watching, not_watching{ why: NoWatch } }
+
+    // The last fetch in the background, which says nothing else of how it went.
+    union Fetch { not_yet, done, failed{ why: *Failure } }
+
+    // `stopping`: it was cancelled, and hasn't ended yet. `began` is on Clock's monotonic clock.
+    struct Running { ticket: u64, repo: u64, action: Action, progress: ?git::Progress, began: u64, stopping: bool, background: bool }
+
+    fn get_state { work: Work, repo: u64 } -> ?State from work {
+        let entry = find_entry{ work, repo } ifnull { return null }
+        let mut waiting: usize = 0
+        for j in list::items{ list = work.waiting } { if j.repo == repo { waiting = waiting + 1 } }
+        let mut reading = false
+        let mut running: ?Running = null
+        for j in list::items{ list = work.jobs } {
+            if j.kind == Kind::act {
+                if is_on_family{ work, job = j, repo } { running = see_running{ job = j } }
+            } else if j.repo == repo and is_read{ kind = j.kind } {
+                reading = true
+            }
+        }
+        return State{
+            place = match entry.standing {
+                unknown => Place::unknown,
+                there => Place::there{ repo = &entry.repo.data },
+                missing => Place::missing,
+                not_repository => Place::not_repository,
+                failed => Place::failed{ why = &entry.repo.head.why },
+            },
+            watching = entry.watching,
+            fetch = match entry.fetch { not_yet => Fetch::not_yet, done => Fetch::done, failed => Fetch::failed{ why = &entry.fetch_why } },
+            running, waiting, reading,
+        }
+    }
+
+    fn see_running { job: *mut Job } -> ?Running from job {
+        if job.task is act{ ticket, action } { return Running{ ticket, repo = job.repo, action, progress = job.progress, began = job.began, stopping = @atomic_load(&job.stop) != 0, background = job.background } }
+        return null
+    }
+
+    // The clone or init that runs; more may wait.
+    fn get_clone { work: Work } -> ?Running from work {
+        for j in list::items{ list = work.jobs } { if j.kind == Kind::act and j.repo == 0 { return see_running{ job = j } } }
+        return null
+    }
+
+    // Each is Seen::never for a repo that isn't listed, and for a part its level doesn't need.
+    fn get_summary { work: Work, repo: u64 } -> Seen(Summary) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(Summary)::never }
+        return see{ part = &entry.summary }
+    }
+
+    fn get_status { work: Work, repo: u64 } -> Seen(git::Status) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(git::Status)::never }
+        return see{ part = &entry.status }
+    }
+
+    fn get_refs { work: Work, repo: u64 } -> Seen(git::Refs) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(git::Refs)::never }
+        return see{ part = &entry.refs }
+    }
+
+    fn get_history { work: Work, repo: u64 } -> Seen(History) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(History)::never }
+        return see{ part = &entry.history }
+    }
+
+    fn get_search { work: Work, repo: u64 } -> Seen(History) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(History)::never }
+        return see{ part = &entry.search }
+    }
+
+    fn get_operation { work: Work, repo: u64 } -> Seen(Ongoing) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(Ongoing)::never }
+        return see{ part = &entry.operation }
+    }
+
+    fn get_worktrees { work: Work, repo: u64 } -> Seen(git::Worktrees) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(git::Worktrees)::never }
+        return see{ part = &entry.worktrees }
+    }
+
+    fn get_submodules { work: Work, repo: u64 } -> Seen(git::Submodules) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(git::Submodules)::never }
+        return see{ part = &entry.submodules }
+    }
+
+    fn get_identity { work: Work, repo: u64 } -> Seen(Identity) from work {
+        let entry = find_entry{ work, repo } ifnull { return Seen(Identity)::never }
+        return see{ part = &entry.identity }
+    }
+
+    // The profile that actions on the repo are done as; null for git's own settings, and while the
+    // identity isn't known and none is pinned.
+    fn get_profile { work: Work, repo: u64 } -> ?store::Profile from work {
+        let entry = find_entry{ work, repo } ifnull { return null }
+        let mut id = get_pinned{ work, entry }
+        if id == 0 {
+            if not entry.identity.head.has { return null }
+            id = choose_profile{ profiles = work.profiles, pinned = 0, identity = entry.identity.data } ifnull { return null }
+        }
+        for p in work.profiles { if p.id == id { return p } }
+        return null
+    }
+
+    // A repo pinned to a profile.
+    struct Pin { repo: u64, profile: u64 }
+}

@@ -1,0 +1,914 @@
+// work's tests, on small repositories of the scene's (../git/scene_test.ctx): their git reads none
+// of the user's settings. Nothing sleeps: a test waits for the wake, under a deadline that fails it.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, sync, task}
+
+namespace work_tests {
+    const SECOND: u64 = 1000000000
+    // How long a test waits for what must come.
+    const PATIENCE: u64 = 20 * SECOND
+    // How long nothing must come for things to be quiet: longer than a watch gathers for.
+    const SILENCE: u64 = 900000000
+
+    // What a test waits for.
+    type Check = &fn{ work: *work::Work } -> bool
+
+    fn is_rung { seen: u64, value: u64 } -> bool { return value != seen }
+
+    fn wait_ring { mut threads: Threads, mut woken: work::Bell, seen: u64 } -> ! {
+        try sync::when{ &threads, guarded = &woken, ready = is_rung{ seen, _ }, run = work::go_on{ _ } }
+    }
+
+    // Steps at each wake until `check` holds: whether it did in time.
+    fn wait_until { mut threads: Threads, mut clock: Clock, mut work: work::Work, mut bell: work::Bell, mut woken: work::Bell, check: Check } -> !bool {
+        let until = clock::read_monotonic{ &clock } + PATIENCE
+        while true {
+            let seen = sync::get{ guarded = &woken }
+            _ = try work::step{ &work, &bell, &clock }
+            if check{ work = &work } { return true }
+            let now = clock::read_monotonic{ &clock }
+            if now >= until { return false }
+            _ = task::run_within{ cancel = &threads, nanoseconds = until - now, run = wait_ring{ &threads, &woken, seen, _ } } iferr {}
+        }
+        return false
+    }
+
+    // Steps until nothing has come for SILENCE: how many reads that took. Panics at none coming to
+    // an end, which is a loop.
+    fn wait_quiet { mut threads: Threads, mut clock: Clock, mut work: work::Work, mut bell: work::Bell, mut woken: work::Bell } -> !u64 {
+        let from = work.reads
+        let until = clock::read_monotonic{ &clock } + PATIENCE
+        while clock::read_monotonic{ &clock } < until {
+            let seen = sync::get{ guarded = &woken }
+            _ = try work::step{ &work, &bell, &clock }
+            let idle = is_idle{ work = &work }
+            _ = task::run_within{ cancel = &threads, nanoseconds = SILENCE, run = wait_ring{ &threads, &woken, seen, _ } } iferr {
+                if idle { return work.reads - from }
+            }
+        }
+        @panic("it doesn't go quiet")
+    }
+
+    fn is_idle { work: *work::Work } -> bool {
+        for j in list::items{ list = work.jobs } { if work::is_read{ kind = j.kind } or j.kind == work::Kind::act { return false } }
+        return work.waiting.len == 0
+    }
+
+    // All that a whole repo has, up to date, and its watch.
+    fn is_whole { repo: u64, work: *work::Work } -> bool {
+        let state = work::get_state{ work = work.*, repo } ifnull { return false }
+        return state.watching is watching and is_known{ repo, work }
+    }
+
+    fn is_known { repo: u64, work: *work::Work } -> bool {
+        return work::get_status{ work = work.*, repo } is ready{ again == false } and work::get_refs{ work = work.*, repo } is ready{ again == false }
+            and work::get_history{ work = work.*, repo } is ready{ again == false } and work::get_operation{ work = work.*, repo } is ready{ again == false }
+            and work::get_worktrees{ work = work.*, repo } is ready{ again == false } and work::get_submodules{ work = work.*, repo } is ready{ again == false }
+            and work::get_identity{ work = work.*, repo } is ready{ again == false } and work::get_summary{ work = work.*, repo } is ready{ again == false }
+    }
+
+    fn has_reports { count: usize, work: *work::Work } -> bool { return work.reports.len >= count }
+
+    fn is_running { repo: u64, work: *work::Work } -> bool {
+        let state = work::get_state{ work = work.*, repo } ifnull { return false }
+        return state.running != null
+    }
+
+    // The unstaged and staged files, `path path | path`.
+    fn show_status { work: *work::Work, repo: u64, heap: *mut heap::Heap } -> ![]u8 {
+        let ready{ data } = work::get_status{ work = work.*, repo } else { return "(not ready)" }
+        let mut out = git::make_text{ heap }
+        for f in list::items{ list = data.unstaged } { try git::push_fmt{ into = &out, text = @fmt("{} ", git::view{ text = data.text, span = f.path }) } }
+        try git::push_fmt{ into = &out, text = @fmt("|") }
+        for f in list::items{ list = data.staged } { try git::push_fmt{ into = &out, text = @fmt(" {}", git::view{ text = data.text, span = f.path }) } }
+        return try list::take{ list = &out }
+    }
+
+    fn has_status { repo: u64, heap: *mut heap::Heap, want: []u8, work: *work::Work } -> bool {
+        return (show_status{ work, repo, heap } iferr { return false }) == want
+    }
+
+    fn count_history { work: *work::Work, repo: u64 } -> usize {
+        return match work::get_history{ work = work.*, repo } { ready{ data } => data.count, failed | never => 0 }
+    }
+
+    fn has_history { repo: u64, count: usize, work: *work::Work } -> bool { return count_history{ work, repo } == count }
+
+    fn has_branch { repo: u64, name: []u8, work: *work::Work } -> bool {
+        let ready{ data } = work::get_refs{ work = work.*, repo } else { return false }
+        for b in list::items{ list = data.branches } { if git::view{ text = data.text, span = b.name } == name { return true } }
+        return false
+    }
+
+    struct Versions { status: u64, refs: u64, history: u64, operation: u64, summary: u64, worktrees: u64 }
+
+    fn get_versions { work: *work::Work, repo: u64 } -> Versions {
+        let e = work::find_entry{ work = work.*, repo } ifnull { return Versions{ status = 0, refs = 0, history = 0, operation = 0, summary = 0, worktrees = 0 } }
+        return Versions{ status = e.status.head.version, refs = e.refs.head.version, history = e.history.head.version, operation = e.operation.head.version, summary = e.summary.head.version, worktrees = e.worktrees.head.version }
+    }
+
+    #test
+    fn reads_and_keeps_versions { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-reads" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\ntwo\n", message = "second" }
+        try scene::write{ &fs, &s, path = "b.txt", bytes = "1\n2\n" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        @expect(&t, work::get_status{ work, repo = 7 } is never)
+        try work::list_repo{ &work, repo = 7, path = s.dir, under = 0 }
+        // Only listed, it has its summary and no more.
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_summary{ repo = 7, _ } })
+        @expect(&t, work::get_status{ work, repo = 7 } is never)
+        let ready{ data = summary } = work::get_summary{ work, repo = 7 } else { return }
+        @expect(&t, summary.changed)
+        @expect(&t, work::get_head_name{ at = summary.at } == "main")
+        work::activate{ &work, repo = 7 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 7, _ } })
+        @expect(&t, try show_status{ work = &work, repo = 7, heap = &h } == "b.txt |")
+        let ready{ data = status } = work::get_status{ work, repo = 7 } else { return }
+        @expect(&t, list::items{ list = status.unstaged }[0].lines == git::Lines::text{ added = 2, removed = 0 })
+        let ready{ data = history } = work::get_history{ work, repo = 7 } else { return }
+        @expect(&t, history.count == 2)
+        let top = work::get_commit{ history, at = 0 }
+        @expect(&t, git::view{ text = top.log.text, span = top.commit.subject } == "second")
+        @expect(&t, top.row != null)
+
+        // Read again, nothing is another.
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        let before = get_versions{ work = &work, repo = 7 }
+        let reads = work.reads
+        work::refresh{ &work, repo = 7 }
+        @expect(&t, work::get_status{ work, repo = 7 } is ready{ again })
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        @expect(&t, work.reads >= reads + 7)
+        @expect(&t, get_versions{ work = &work, repo = 7 } == before)
+        @expect(&t, is_whole{ repo = 7, work = &work })
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn has_summary { repo: u64, work: *work::Work } -> bool { return work::get_summary{ work = work.*, repo } is ready }
+
+    // Changes made by an editor and by another git, seen by the watch; and no read after the last.
+    #test
+    fn sees_changes_from_outside { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-outside" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = ".gitignore", bytes = "out/\n", message = "first" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "second" }
+        try scene::write{ &fs, &s, path = "out/x", bytes = "x" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+
+        // An editor.
+        try scene::write{ &fs, &s, path = "a.txt", bytes = "one\nmore\n" }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_status{ repo = 1, heap = &h, want = "a.txt |", _ } })
+        // The index, which a read must not write or it would go on for ever.
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "a.txt"] }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_status{ repo = 1, heap = &h, want = "| a.txt", _ } })
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "third"] }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_history{ repo = 1, count = 3, _ } })
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "side"] }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_branch{ repo = 1, name = "side", _ } })
+        // A file whose time alone is another: `git diff` would write the index for it.
+        try scene::write{ &fs, &s, path = "a.txt", bytes = "one\nmore\n" }
+        @expect(&t, try wait_quiet{ &threads, &clock, &work, &bell, &woken } <= 3)
+        @expect(&t, has_status{ repo = 1, heap = &h, want = "|", work = &work })
+        @expect(&t, is_whole{ repo = 1, work = &work })
+        // Nothing more is read, and what is ignored isn't looked at.
+        let before = work.reads
+        try scene::write{ &fs, &s, path = "out/y", bytes = "y" }
+        try scene::write{ &fs, &s, path = "out/deep/z", bytes = "z" }
+        @expect(&t, try wait_quiet{ &threads, &clock, &work, &bell, &woken } == 0)
+        @expect(&t, work.reads == before)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn act { mut work: work::Work, repo: u64, action: work::Action } -> !u64 { return try work::act{ &work, repo, action } }
+
+    // Actions on one repo, asked for at once, are done in order, and what each leaves is read.
+    #test
+    fn does_actions_in_order { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-order" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        try scene::write{ &fs, &s, path = "b.txt", bytes = "b\n" }
+        try scene::write{ &fs, &s, path = "c.txt", bytes = "c\n" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        // Before it is even found.
+        let first = try act{ &work, repo = 1, action = work::Action::stage{ paths = ["b.txt"] } }
+        _ = try act{ &work, repo = 1, action = work::Action::commit{ message = "b", options = git::CommitOptions{ .. } } }
+        _ = try act{ &work, repo = 1, action = work::Action::create_branch{ name = "side", start = "HEAD", checkout = true } }
+        _ = try act{ &work, repo = 1, action = work::Action::checkout_branch{ name = "nowhere" } }
+        _ = try act{ &work, repo = 1, action = work::Action::stage{ paths = ["c.txt"] } }
+        let last = try act{ &work, repo = 1, action = work::Action::commit{ message = "c", options = git::CommitOptions{ .. } } }
+        @expect(&t, last == first + 5)
+        @expect(&t, (work::get_state{ work, repo = 1 } ifnull { return }).waiting == 6)
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 6, _ } })
+        for i in 0..6 {
+            let mut report = work::take_report{ &work } ifnull { return }
+            defer work::free_report{ &report }
+            @expect(&t, report.ticket == first + @as(u64, i))
+            match i {
+                0 | 4 => { @expect(&t, report.outcome is done) }
+                1 | 5 => { @expect(&t, report.outcome is committed) }
+                2 => { @expect(&t, report.outcome is switched{ how == git::Switched::done{ warned = false } }) }
+                else => {
+                    @expect(&t, report.outcome is failed{ fault == work::Fault::git_failed })
+                    @expect(&t, git::find_text{ text = list::items{ list = report.words }, part = "nowhere" } != null)
+                    @expect(&t, report.action is checkout_branch{ name == "nowhere" })
+                }
+            }
+        }
+        @expect(&t, work::take_report{ &work } == null)
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        @expect(&t, has_history{ repo = 1, count = 3, work = &work })
+        @expect(&t, has_status{ repo = 1, heap = &h, want = "|", work = &work })
+        let ready{ data } = work::get_summary{ work, repo = 1 } else { return }
+        @expect(&t, work::get_head_name{ at = data.at } == "side")
+        // The watch told of what the actions wrote, which was read once already.
+        @expect(&t, try wait_quiet{ &threads, &clock, &work, &bell, &woken } <= 3)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    // A pre-commit hook.
+    fn add_hook { mut fs: Fs, mut proc: Proc, mut t: Test, mut s: scene::Scene, dir: []u8, script: []u8 } -> ! {
+        let path = try scene::join{ heap = s.heap, a = dir, b = ".git/hooks/pre-commit" }
+        fs::make_dir{ &fs, path = try scene::join{ heap = s.heap, a = dir, b = ".git/hooks" } } iferr {}
+        _ = try fs::write_all{ &fs, path, bytes = script }
+        if not git::is_windows{ &proc } { _ = try std::proc::run{ &proc, argv = ["chmod", "+x", path], env = [] } }
+    }
+
+    // Two repositories' actions run side by side: each one's hook waits for the other's to have
+    // begun. And two worktrees' of one repository never do: a hook there fails if it finds another.
+    #test
+    fn acts_side_by_side { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-beside" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        let other = try scene::join{ heap = &h, a = s.root, b = "other" }
+        let tree = try scene::join{ heap = &h, a = s.root, b = "tree" }
+        try scene::run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["clone", "-q", s.dir, other] }
+        let both: [2][]u8 = [s.dir, other]
+        for dir at i in both {
+            let mut script = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &script, text = @fmt("#!/bin/sh\ntouch ../began-{}\ni=0\nwhile [ ! -e ../began-{} ]; do i=$((i+1)); [ $i -gt 200 ] && exit 1; sleep 0.05; done\nexit 0\n", i, 1 - i) }
+            try add_hook{ &fs, &proc, &t, &s, dir, script = list::items{ list = script } }
+        }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        for dir at i in both { try work::list_repo{ &work, repo = @as(u64, i) + 1, path = dir, under = 0 } }
+        let empty = git::CommitOptions{ empty = true, .. }
+        for repo in [1, 2] { _ = try act{ &work, repo, action = work::Action::commit{ message = "x", options = empty } } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 2, _ } })
+        for _ in 0..2 {
+            let mut report = work::take_report{ &work } ifnull { return }
+            @expect(&t, report.outcome is committed)
+            work::free_report{ &report }
+        }
+
+        try add_hook{ &fs, &proc, &t, &s, dir = s.dir, script = "#!/bin/sh\nd=$(git rev-parse --git-common-dir)/busy\nmkdir $d || exit 1\nsleep 0.2\nrmdir $d\n" }
+        _ = try act{ &work, repo = 1, action = work::Action::add_worktree{ path = tree, options = git::WorktreeOptions{ branch = "tree", .. } } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        let mut added = work::take_report{ &work } ifnull { return }
+        @expect(&t, added.outcome is worktree_added{ how == git::WorktreeAdded::done{ warned = false } })
+        work::free_report{ report = &added }
+        try work::list_repo{ &work, repo = 3, path = tree, under = 1 }
+        for repo in [1, 3, 1, 3] { _ = try act{ &work, repo, action = work::Action::commit{ message = "y", options = empty } } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 4, _ } })
+        for _ in 0..4 {
+            let mut report = work::take_report{ &work } ifnull { return }
+            @expect(&t, report.outcome is committed)
+            work::free_report{ &report }
+        }
+        // What one does, the other shows.
+        work::activate{ &work, repo = 3 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 3, _ } })
+        _ = try act{ &work, repo = 1, action = work::Action::create_branch{ name = "from-main", start = "HEAD", checkout = false } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_branch{ repo = 3, name = "from-main", _ } })
+        // Its folder goes, though it is watched, and the repo says so.
+        _ = try act{ &work, repo = 1, action = work::Action::remove_worktree{ path = tree, force = false } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_missing{ repo = 3, _ } })
+        @expect(&t, fs::get_kind{ &fs, path = tree } is fs::not_found)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn is_missing { repo: u64, work: *work::Work } -> bool {
+        return (work::get_state{ work = work.*, repo } ifnull { return false }).place is missing
+    }
+
+    fn is_answered { seat: u64, repo: u64, ask: work::Ask, work: *mut work::Work } -> bool {
+        return work::ask{ work, seat, repo, ask } is ready{ again == false }
+    }
+
+    // Waits for an ask as wait_until does.
+    fn wait_answer { mut threads: Threads, mut clock: Clock, mut work: work::Work, mut bell: work::Bell, mut woken: work::Bell, seat: u64, repo: u64, ask: work::Ask } -> !bool {
+        _ = work::ask{ &work, seat, repo, ask }
+        return try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_seat_ready{ seat, _ } }
+    }
+
+    fn is_seat_ready { seat: u64, work: *work::Work } -> bool {
+        for s in list::items{ list = work.seats } { if s.seat == seat { return s.asked.part.head.has and not s.asked.part.head.stale and s.asked.part.head.job == null } }
+        return false
+    }
+
+    fn count_added { answer: *work::Answer } -> usize {
+        let diff{ diff } = answer.* else { return 0 }
+        let mut n: usize = 0
+        for l in list::items{ list = diff.lines } { if l.kind == git::LineKind::added { n = n + 1 } }
+        return n
+    }
+
+    #test
+    fn answers_asks { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-asks" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "side"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "b.txt", bytes = "b\n", message = "second" }
+        try scene::write{ &fs, &s, path = "a.txt", bytes = "one\ntwo\n" }
+        let head = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        let diff = work::Ask::diff{ source = git::Source::unstaged, path = "a.txt", from = null, options = git::DiffOptions{ .. } }
+        @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 1, repo = 1, ask = diff })
+        let ready{ data, version } = work::ask{ &work, seat = 1, repo = 1, ask = diff } else { return }
+        @expect(&t, count_added{ answer = data } == 1)
+        // Another view of the same has it at once.
+        @expect(&t, work::ask{ &work, seat = 2, repo = 1, ask = diff } is ready)
+        // The file changes, and so does the answer; a commit's never does.
+        @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 2, repo = 1, ask = work::Ask::commit{ oid = head } })
+        let ready{ version = commit_version } = work::ask{ &work, seat = 2, repo = 1, ask = work::Ask::commit{ oid = head } } else { return }
+        try scene::write{ &fs, &s, path = "a.txt", bytes = "one\ntwo\nthree\n" }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_added{ seat = 1, count = 2, _ } })
+        @expect(&t, not (work::ask{ &work, seat = 1, repo = 1, ask = diff } is ready{ version == version }))
+        @expect(&t, work::ask{ &work, seat = 2, repo = 1, ask = work::Ask::commit{ oid = head } } is ready{ version == commit_version })
+        // The rest of them.
+        let asks: [_]work::Ask = [
+            work::Ask::sides{ source = git::Source::unstaged, path = "a.txt", from = null, most = 1000 },
+            work::Ask::conflict{ path = "a.txt", most = 1000 },
+            work::Ask::preview_merge{ name = "side" },
+            work::Ask::preview_rebase{ onto = "side" },
+            work::Ask::amend,
+            work::Ask::is_ancestor{ old = "side", new = "main" },
+        ]
+        for ask at i in asks {
+            @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 3, repo = 1, ask })
+            let ready{ data = found } = work::ask{ &work, seat = 3, repo = 1, ask } else { return }
+            match i {
+                0 => {
+                    let sides{ sides } = found.* else { return }
+                    let bytes{ span } = sides.new.found else { return }
+                    @expect(&t, git::view{ text = sides.text, span } == "one\ntwo\nthree\n")
+                }
+                1 => { @expect(&t, found.* is not_conflicted) }
+                2 => { @expect(&t, found.* is preview) }
+                3 => { @expect(&t, found.* is preview) }
+                4 => { @expect(&t, found.* is amend) }
+                else => { @expect(&t, found.* is is_ancestor{ yes == true }) }
+            }
+        }
+        // One that can't be answered says why.
+        let wrong = work::Ask::preview_merge{ name = "no-such-branch" }
+        _ = work::ask{ &work, seat = 3, repo = 1, ask = wrong }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_seat_failed{ seat = 3, _ } })
+        // What no view wants any more is dropped, before it is read or while it is.
+        for i in 0..40 {
+            _ = work::ask{ &work, seat = 4, repo = 1, ask = work::Ask::diff{ source = git::Source::unstaged, path = "a.txt", from = null, options = git::DiffOptions{ context = i, .. } } }
+            if i % 3 == 0 { _ = try work::step{ &work, &bell, &clock } }
+        }
+        work::leave{ &work, seat = 4 }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        @expect(&t, work.asked.len < 12)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn has_added { seat: u64, count: usize, work: *work::Work } -> bool {
+        for s in list::items{ list = work.seats } { if s.seat == seat { return count_added{ answer = &s.asked.part.data } == count } }
+        return false
+    }
+
+    fn has_seat_failed { seat: u64, work: *work::Work } -> bool {
+        for s in list::items{ list = work.seats } { if s.seat == seat { return s.asked.part.head.failed } }
+        return false
+    }
+
+    fn has_finished_status { work: *work::Work } -> bool {
+        for j in list::items{ list = work.jobs } { if j.kind == work::Kind::status { return @atomic_load(&j.over) != 0 } }
+        return false
+    }
+
+    // A status read before an action ended isn't shown after it.
+    #test
+    fn drops_what_an_action_made_stale { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-stale" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        let version = get_versions{ work = &work, repo = 1 }.status
+        try scene::write{ &fs, &s, path = "b.txt", bytes = "b\n" }
+        work::refresh{ &work, repo = 1 }
+        // The read is done, and what it found is on its way, when an action ends.
+        let until = clock::read_monotonic{ &clock } + PATIENCE
+        let mut stepped = false
+        while clock::read_monotonic{ &clock } < until {
+            let seen = sync::get{ guarded = &woken }
+            if not stepped { _ = try work::step{ &work, &bell, &clock } }
+            stepped = has_status_job{ work = &work }
+            if stepped and has_finished_status{ work = &work } { break }
+            task::run_within{ cancel = &threads, nanoseconds = SECOND, run = wait_ring{ &threads, &woken, seen, _ } } iferr {}
+        }
+        @require(&t, has_finished_status{ work = &work })
+        let entry = work::find_entry{ work, repo = 1 } ifnull { return }
+        let mut changes = work::Changes{ .. }
+        work::note{ &changes, sort = work::Sort::index, at = clock::read_monotonic{ &clock } }
+        work::mark{ &work, entry, changes, by_action = true }
+        _ = try work::step{ &work, &bell, &clock }
+        @expect(&t, get_versions{ work = &work, repo = 1 }.status == version)
+        @expect(&t, work::get_status{ work, repo = 1 } is ready{ again == true })
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_status{ repo = 1, heap = &h, want = "b.txt |", _ } })
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn has_status_job { work: *work::Work } -> bool {
+        for j in list::items{ list = work.jobs } { if j.kind == work::Kind::status { return true } }
+        return false
+    }
+
+    #test
+    fn cancels { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-cancel" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        try add_hook{ &fs, &proc, &t, &s, dir = s.dir, script = "#!/bin/sh\ntouch ../began\nsleep 60\n" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        let slow = try act{ &work, repo = 1, action = work::Action::commit{ message = "x", options = git::CommitOptions{ empty = true, .. } } }
+        let next = try act{ &work, repo = 1, action = work::Action::create_branch{ name = "side", start = "HEAD", checkout = false } }
+        let after = try act{ &work, repo = 1, action = work::Action::create_branch{ name = "after", start = "HEAD", checkout = false } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_running{ repo = 1, _ } })
+        let from = clock::read_monotonic{ &clock }
+        work::cancel{ &work, ticket = next }
+        work::cancel{ &work, ticket = slow }
+        work::cancel{ &work, ticket = 999 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 3, _ } })
+        @expect(&t, clock::read_monotonic{ &clock } - from < 10 * SECOND)
+        for want in [next, slow, after] {
+            let mut report = work::take_report{ &work } ifnull { return }
+            @expect(&t, report.ticket == want)
+            if want == after { @expect(&t, report.outcome is switched) } else { @expect(&t, report.outcome is failed{ fault == work::Fault::stopped }) }
+            work::free_report{ &report }
+        }
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn is_there { repo: u64, work: *work::Work } -> bool {
+        let state = work::get_state{ work = work.*, repo } ifnull { return false }
+        return state.place is there and state.watching is watching
+    }
+
+    fn is_no_repository { repo: u64, work: *work::Work } -> bool {
+        return (work::get_state{ work = work.*, repo } ifnull { return false }).place is not_repository
+    }
+
+    // A repo whose folder is removed, by another program, and put back; one that was never one, and
+    // is made one; one that is moved away while it is watched.
+    #test
+    fn follows_folders_that_go_and_come { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-folders" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        let copy = try scene::join{ heap = &h, a = s.root, b = "copy" }
+        let plain = try scene::join{ heap = &h, a = s.root, b = "plain" }
+        let away = try scene::join{ heap = &h, a = s.root, b = "away" }
+        try scene::run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["clone", "-q", s.dir, copy] }
+        try fs::make_dir{ &fs, path = plain }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = copy, under = 0 }
+        try work::list_repo{ &work, repo = 2, path = plain, under = 0 }
+        // On a drive that isn't there, where nothing can be waited on: it isn't looked for again and
+        // again.
+        try work::list_repo{ &work, repo = 3, path = "Q:/no such drive/repo", under = 0 }
+        work::activate{ &work, repo = 1 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_no_repository{ repo = 2, _ } })
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_missing{ repo = 3, _ } })
+        // What was known stays when the folder goes. No git is in it now, which on Windows would keep
+        // it there.
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        scene::remove_tree{ &fs, heap = &h, dir = copy }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_missing{ repo = 1, _ } })
+        @expect(&t, count_history{ work = &work, repo = 1 } == 1 or work::get_history{ work, repo = 1 } is failed)
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "two\n", message = "second" }
+        try scene::run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["clone", "-q", s.dir, copy] }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_history{ repo = 1, count = 2, _ } })
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        try scene::run_in{ &proc, &fs, &t, &s, dir = plain, args = ["init", "-q"] }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_there{ repo = 2, _ } })
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        // On Windows a watch goes along with a folder that is renamed, and says nothing: the focus
+        // finds out.
+        try fs::rename{ &fs, from = copy, to = away }
+        try work::gain_focus{ &work }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_missing{ repo = 1, _ } })
+        try fs::rename{ &fs, from = away, to = copy }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_there{ repo = 1, _ } })
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    // Quit while it reads, acts and clones, at one point after another; and all memory is given back.
+    #test
+    fn quits_in_the_middle { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-quit" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        let to = try scene::join{ heap = &h, a = s.root, b = "cloned" }
+        let file = try scene::join{ heap = &h, a = s.dir, b = "b.txt" }
+        let env = s.said.env
+        for round in 0..6 {
+            let before = heap::count_live{ mem }
+            {
+                let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env, fetch_every = SECOND / 20, .. } }
+                let mut bell = sync::make(u64){ &threads, value = 0 }
+                let mut woken = sync::make(u64){ &threads, value = 0 }
+                let mut crew = task::Group{ .. }
+                try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+                try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+                try work::list_repo{ &work, repo = 2, path = to, under = 0 }
+                work::activate{ &work, repo = 1 }
+                _ = work::ask{ &work, seat = 1, repo = 1, ask = work::Ask::amend }
+                try work::search{ &work, repo = 1, find = git::Find::message{ text = "FIRST" } }
+                _ = try fs::write_all{ &fs, path = file, bytes = "b\n" }
+                _ = try act{ &work, repo = 1, action = work::Action::stage{ paths = ["b.txt"] } }
+                _ = try act{ &work, repo = 1, action = work::Action::commit{ message = "x", options = git::CommitOptions{ empty = true, .. } } }
+                _ = try act{ &work, repo = 0, action = work::Action::clone{ url = s.dir, path = to, options = git::CloneOptions{ .. } } }
+                for _ in 0..round * 6 {
+                    let seen = sync::get{ guarded = &woken }
+                    _ = try work::step{ &work, &bell, &clock }
+                    task::run_within{ cancel = &threads, nanoseconds = SECOND / 4, run = wait_ring{ &threads, &woken, seen, _ } } iferr {}
+                }
+                work::quit{ &work, &bell, &threads, &clock, group = &crew }
+                @expect(&t, work.jobs.len == 0)
+                work::free{ &work }
+            }
+            @expect(&t, heap::count_live{ mem }.blocks == before.blocks)
+            scene::remove_tree{ &fs, heap = &h, dir = to }
+        }
+    }
+
+    fn has_ahead { repo: u64, behind: u32, work: *work::Work } -> bool {
+        let ready{ data } = work::get_summary{ work = work.*, repo } else { return false }
+        return data.at.upstream is there{ behind == behind }
+    }
+
+    fn has_fetch_failed { repo: u64, work: *work::Work } -> bool {
+        return (work::get_state{ work = work.*, repo } ifnull { return false }).fetch is failed
+    }
+
+    fn has_fetched { repo: u64, work: *work::Work } -> bool {
+        return (work::get_state{ work = work.*, repo } ifnull { return false }).fetch is done
+    }
+
+    // Fetches on the timer, tells of a failure only in the state, and is no report.
+    #test
+    fn fetches_in_the_background { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-fetch" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        let remote = try scene::add_origin{ &proc, &fs, &t, &s }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_ahead{ repo = 1, behind = 0, _ } })
+        try scene::push_from_peer{ &proc, &fs, &t, &s, remote, branch = "main", path = "p.txt", bytes = "p\n" }
+        work::set_fetch_every{ &work, nanoseconds = SECOND / 5 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_ahead{ repo = 1, behind = 1, _ } })
+        @expect(&t, has_fetched{ repo = 1, work = &work })
+        // The remote goes, while no git has it open.
+        let gone = try scene::join{ heap = &h, a = s.root, b = "elsewhere.git" }
+        work::set_fetch_every{ &work, nanoseconds = 0 }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        try fs::rename{ &fs, from = remote.bare, to = gone }
+        work::set_fetch_every{ &work, nanoseconds = SECOND / 5 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_fetch_failed{ repo = 1, _ } })
+        @expect(&t, work.reports.len == 0)
+        // An action of the user's isn't kept waiting by it.
+        _ = try act{ &work, repo = 1, action = work::Action::create_branch{ name = "side", start = "HEAD", checkout = false } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        work::set_fetch_every{ &work, nanoseconds = 0 }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        try fs::rename{ &fs, from = gone, to = remote.bare }
+        work::set_fetch_every{ &work, nanoseconds = SECOND / 5 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_fetched{ repo = 1, _ } })
+        work::set_fetch_every{ &work, nanoseconds = 0 }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    // Commits are made as the profile that is pinned, or that the remote matches, unless the
+    // repository has a name of its own.
+    #test
+    fn commits_as_a_profile { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-profile" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "origin", "git@github.com:acme/x.git"] }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        let profiles: [_]store::Profile = [
+            store::Profile{ id = 5, name = "work", author = "Wanda Work", email = "w@acme.example", matches = [store::Match{ host = "github.com", owner = "acme" }], .. },
+            store::Profile{ id = 6, name = "home", author = "Hal Home", email = "h@home.example", .. },
+        ]
+        let commit = work::Action::commit{ message = "x", options = git::CommitOptions{ empty = true, .. } }
+        let wants: [_][]u8 = ["Ann Example", "Wanda Work", "Hal Home", "Rita Repo"]
+        for want at i in wants {
+            if i == 1 { try work::set_profiles{ &work, profiles = profiles[..], pins = [] } }
+            if i == 2 { try work::set_profiles{ &work, profiles = profiles[..], pins = [work::Pin{ repo = 1, profile = 6 }] } }
+            if i == 3 {
+                try scene::git{ &proc, &fs, &t, &s, args = ["config", "user.name", "Rita Repo"] }
+                try scene::git{ &proc, &fs, &t, &s, args = ["config", "user.email", "r@repo.example"] }
+                try work::set_profiles{ &work, profiles = profiles[..], pins = [] }
+            }
+            _ = try act{ &work, repo = 1, action = commit }
+            @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+            let mut report = work::take_report{ &work } ifnull { return }
+            @expect(&t, report.outcome is committed)
+            work::free_report{ &report }
+            @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["log", "-1", "--format=%cn"] } == want)
+            if i == 1 or i == 2 {
+                @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+                @expect(&t, (work::get_profile{ work, repo = 1 } ifnull { return }).author == want)
+            }
+        }
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn has_search { repo: u64, count: usize, work: *work::Work } -> bool {
+        return work::get_search{ work = work.*, repo } is ready{ again == false } and (match work::get_search{ work = work.*, repo } { ready{ data } => data.count == count, else => false })
+    }
+
+    #test
+    fn pages_history_and_searches { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-pages" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut stream = git::make_text{ heap = &h }
+        for i in 0..1100 {
+            let text = if i % 550 == 7 { "needle" } else { "straw" }
+            try git::push_fmt{ into = &stream, text = @fmt("commit refs/heads/main\ncommitter Ann <a@x> {} +0000\ndata {}\n{}\n", 1600000000 + 60 * i, text.len, text) }
+        }
+        let mut out = git::make_text{ heap = &h }
+        try git::run{ &proc, &fs, said = &s.said, dir = s.dir, doing = "import", call = git::Call{ args = ["fast-import", "--quiet"], stdin = list::items{ list = stream }, .. }, &out }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        for count in [500, 1000, 1100] {
+            @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_history{ repo = 1, count, _ } })
+            work::read_more{ &work, repo = 1, of_search = false }
+            work::read_more{ &work, repo = 1, of_search = false }
+        }
+        let ready{ data } = work::get_history{ work, repo = 1 } else { return }
+        @expect(&t, not data.more)
+        for at in [0, 499, 500, 999, 1000, 1099] { @expect(&t, work::get_commit{ history = data, at }.commit.commit_time == 1600000000 + 60 * (1099 - at)) }
+        @expect(&t, work::find_commit{ history = data, oid = work::get_commit{ history = data, at = 777 }.commit.oid } == 777)
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        // Read anew it is one page, and the same.
+        let version = get_versions{ work = &work, repo = 1 }.history
+        work::refresh{ &work, repo = 1 }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        @expect(&t, get_versions{ work = &work, repo = 1 }.history == version)
+        // Typed letter by letter, the last is what is found.
+        for text in ["n", "ne", "nee", "needle"] {
+            try work::search{ &work, repo = 1, find = git::Find::message{ text } }
+            _ = try work::step{ &work, &bell, &clock }
+        }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_search{ repo = 1, count = 2, _ } })
+        @expect(&t, has_history{ repo = 1, count = 1100, work = &work })
+        try work::search{ &work, repo = 1, find = null }
+        @expect(&t, work::get_search{ work, repo = 1 } is never)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    // Clone and init, which have no repo; a merge that conflicts, seen as the operation in progress.
+    #test
+    fn clones_and_merges { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-clone" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "side"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "side\n", message = "side" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "main\n", message = "main" }
+        let to = try scene::join{ heap = &h, a = s.root, b = "cloned" }
+        let fresh = try scene::join{ heap = &h, a = s.root, b = "fresh" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        // Listed before it is there: it is found as soon as it is.
+        try work::list_repo{ &work, repo = 2, path = to, under = 0 }
+        _ = try act{ &work, repo = 0, action = work::Action::clone{ url = s.dir, path = to, options = git::CloneOptions{ .. } } }
+        _ = try act{ &work, repo = 0, action = work::Action::init{ path = fresh, branch = "trunk" } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 2, _ } })
+        let mut cloned = work::take_report{ &work } ifnull { return }
+        @expect(&t, cloned.outcome is cloned{ how == git::Cloned::done{ warned = false } })
+        work::free_report{ report = &cloned }
+        let mut made = work::take_report{ &work } ifnull { return }
+        @expect(&t, made.outcome is done)
+        work::free_report{ report = &made }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_there{ repo = 2, _ } })
+
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        _ = try act{ &work, repo = 1, action = work::Action::merge{ name = "side", options = git::MergeOptions{ .. } } }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        let mut merged = work::take_report{ &work } ifnull { return }
+        @expect(&t, merged.outcome is merged{ how == git::Merged::conflicts })
+        work::free_report{ report = &merged }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        let ready{ data } = work::get_operation{ work, repo = 1 } else { return }
+        @expect(&t, data.operation.doing is merge)
+        @expect(&t, data.operation.conflicts == 1)
+        @require(&t, data.message != null)
+        @expect(&t, git::view{ text = data.operation.text, span = data.message ifnull { return } } == "Merge branch 'side'")
+        _ = try act{ &work, repo = 1, action = work::Action::take_side{ path = "a.txt", side = git::Side::them } }
+        _ = try act{ &work, repo = 1, action = work::Action::continue_operation }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_history{ repo = 1, count = 4, _ } })
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        let ready{ data = after } = work::get_operation{ work, repo = 1 } else { return }
+        @expect(&t, after.operation.doing is nothing)
+        // Taken off the list, it is no more, and nothing of it goes on.
+        work::unlist_repo{ &work, repo = 1 }
+        @expect(&t, work::get_status{ work, repo = 1 } is never)
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        @expect(&t, work.repos.len == 1)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    fn count_reads { work: *work::Work, but: u64 } -> usize {
+        let mut n: usize = 0
+        for j in list::items{ list = work.jobs } { if work::is_read{ kind = j.kind } and j.repo != but { n = n + 1 } }
+        return n
+    }
+
+    // Many repos at once: never more reads than there are slots, one of them always the active
+    // repo's, which so is read while the others still are.
+    #test
+    fn shares_the_slots { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-slots" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        // One folder is as good as many: each is a repo of its own to be read.
+        for repo in 1..25 { try work::list_repo{ &work, repo, path = s.dir, under = 0 } }
+        for repo in 2..8 { work::open{ &work, repo } }
+        work::activate{ &work, repo = 24 }
+        let until = clock::read_monotonic{ &clock } + PATIENCE
+        let mut most: usize = 0
+        let mut most_others: usize = 0
+        let mut others_left = false
+        let mut done = false
+        while not done and clock::read_monotonic{ &clock } < until {
+            let seen = sync::get{ guarded = &woken }
+            _ = try work::step{ &work, &bell, &clock }
+            most = @max(most, count_reads{ work = &work, but = 0 })
+            most_others = @max(most_others, count_reads{ work = &work, but = 24 })
+            if is_whole{ repo = 24, work = &work } and not has_summary{ repo = 23, work = &work } { others_left = true }
+            done = true
+            for repo in 1..25 { if not has_summary{ repo, work = &work } { done = false } }
+            if not done { task::run_within{ cancel = &threads, nanoseconds = SECOND, run = wait_ring{ &threads, &woken, seen, _ } } iferr {} }
+        }
+        @expect(&t, done)
+        @expect(&t, most == work::READS)
+        @expect(&t, most_others == work::READS - 1)
+        @expect(&t, others_left)
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        for repo in 2..8 { @expect(&t, is_whole{ repo, work = &work }) }
+        @expect(&t, work::get_status{ work, repo = 20 } is never)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+
+    // A repo whose watch the system took away says so, and is looked at when the window gains the
+    // focus, and watched again.
+    #test
+    fn looks_again_at_the_focus { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-focus" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        let entry = work::find_entry{ work, repo = 1 } ifnull { return }
+        work::note_watch_over{ &work, entry, job = entry.watch_files ifnull { return }, why = work::NoWatch::out_of_watches }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        @expect(&t, (work::get_state{ work, repo = 1 } ifnull { return }).watching == work::Watching::not_watching{ why = work::NoWatch::out_of_watches })
+        try scene::write{ &fs, &s, path = "b.txt", bytes = "b\n" }
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        @expect(&t, has_status{ repo = 1, heap = &h, want = "|", work = &work })
+        try work::gain_focus{ &work }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_status{ repo = 1, heap = &h, want = "b.txt |", _ } })
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = is_whole{ repo = 1, _ } })
+        // It is quiet after, and the next focus finds nothing to read.
+        _ = try wait_quiet{ &threads, &clock, &work, &bell, &woken }
+        try work::gain_focus{ &work }
+        @expect(&t, try wait_quiet{ &threads, &clock, &work, &bell, &woken } == 0)
+        // What git must not be run for.
+        @expect(&t, work::act{ &work, repo = 9, action = work::Action::continue_operation } is work::no_repo)
+        @expect(&t, work::act{ &work, repo = 0, action = work::Action::abort_operation } is work::no_repo)
+        @expect(&t, work::act{ &work, repo = 1, action = work::Action::init{ path = s.dir, branch = "" } } is work::no_repo)
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+}
