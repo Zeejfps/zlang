@@ -127,12 +127,22 @@ namespace ui {
             border = color_sides{ color = t.border }, border_width = inset{ by = t.border_width },
             padding = inset{ by = t.border_width }, ..
         }
-        let outer = begin_element{ &ui, id = table_id, axis = Axis::column, box = merge_box{ box = opts.box, base } }
+        let box = merge_box{ box = opts.box, base }
+        let around = get_width_around{ ui }
+        let outer = begin_element{ &ui, id = table_id, axis = Axis::column, box }
         describe{ &ui, id = table_id, role = Role::table, label = id, value = @as(f32, count), flags = if opts.enabled { 0 } else { NODE_DISABLED } }
         _ = push_id{ &ui, name = id }
 
-        // The widths, from the rows' view in the last frame.
-        let room: ?i32 = if let v = get_scroll{ ui, id = make_id{ ui, name = TABLE_ROWS } } { v.view_w } else { null }
+        // The widths, from the rows' view in the last frame. A table that wasn't there goes by what it is in, and
+        // has them right in the next.
+        let mut room: ?i32 = null
+        if let v = get_scroll{ ui, id = make_id{ ui, name = TABLE_ROWS } } { room = v.view_w } else {
+            ask_wake{ &ui, after = 0.0 }
+            if let w = around {
+                let inset = box.padding ifnull Insets{ .. }
+                room = pick_max_i32{ a = 0, b = sub_pixels{ a = w, b = add_pixels{ a = to_pixels{ ui, length = inset.left }, b = to_pixels{ ui, length = inset.right } } } }
+            }
+        }
         let mut table = Table{ columns = columns[..n], count = @as(u32, n), lines = look.lines, .. }
         let sized = widths[..@min(widths.len, n)]
         share_columns{ ui, columns = columns[..n], sized, room, widths = table.widths[..] }

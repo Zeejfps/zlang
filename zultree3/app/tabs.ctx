@@ -152,14 +152,13 @@ namespace zultree3 {
             show_panel{ &tabs, tab = o.tab }
             return o.tab
         }
-        return try add_opened{ &tabs, repo, shown, group = null }
+        return try add_opened{ &tabs, repo, shown }
     }
 
-    // The new tab, focused, in the group `group` or where an opened one goes. Null where the dock has no room for it.
-    fn add_opened { mut tabs: Tabs, repo: u64, shown: Shown, group: ?u8 } -> !?u64 {
+    // The new tab, focused, where an opened one goes. Null where the dock has no room for it.
+    fn add_opened { mut tabs: Tabs, repo: u64, shown: Shown } -> !?u64 {
         let tab = tabs.next
-        let placed = if let g = group { ui::add_dock_tab{ layout = &tabs.layout, tab, to = ui::DockPlace::in_group{ group = g, index = @as(u32, ui::DOCK_TABS) } } } else { place_opened{ layout = &tabs.layout, last = tabs.last, tab } }
-        if not placed { return null }
+        if not place_opened{ layout = &tabs.layout, last = tabs.last, tab } { return null }
         let mut keep = work::make_keep{ heap = tabs.heap }
         let own = try keep_shown{ keep = &keep, shown }
         try list::push{ list = &tabs.opened, item = Opened{ tab, repo, shown = own, keep } }
@@ -167,14 +166,6 @@ namespace zultree3 {
         tabs.last = tab
         focus_tab{ &tabs, tab }
         return tab
-    }
-
-    // The groups of the dock that opened tabs go to: Diff's, and those that have one.
-    fn has_opened_groups { tabs: Tabs } -> [ui::DOCK_NODES]bool {
-        let mut has = [false; ui::DOCK_NODES]
-        if let group = ui::find_dock_group{ layout = tabs.layout, tab = TAB_DIFF } { has[group] = true }
-        for o in list::items{ list = tabs.opened } { if let group = ui::find_dock_group{ layout = tabs.layout, tab = o.tab } { has[group] = true } }
-        return has
     }
 
     fn keep_shown { keep: *mut work::Keep, shown: Shown } -> !Shown {

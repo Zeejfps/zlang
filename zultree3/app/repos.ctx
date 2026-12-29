@@ -228,13 +228,11 @@ namespace zultree3 {
         // A key that moved the cursor here isn't a click.
         let clicked = el.clicked and list.picked != index
         let renaming = app.repos.rename.key == key
-        // Which of the row's parts are its own: the arrow that folds it.
-        let mut on_arrow = false
-        let mut on_button = false
+        let mut on_arrow = false            // its arrow was clicked
+        let mut on_button = false           // the pointer is on a button of its own
         match row {
             group{ id, name, folded } => {
-                on_arrow = true
-                _ = add_arrow{ &ui, fold = if folded { Fold::folded } else { Fold::open }, name = "fold", slot = 18.0 }
+                on_arrow = add_arrow{ &ui, fold = if folded { Fold::folded } else { Fold::open }, name = "fold", slot = 18.0 }
                 if renaming { show_rename{ &ui, &app, list } } else {
                     add_heading{ &ui, text = name, selected = el.selected }
                     // Over the row, or the button in it.
@@ -282,28 +280,34 @@ namespace zultree3 {
             ui::open_popup_on{ &ui, id = REPO_MENU, anchor = el.id, side = ui::PopupSide::below }
         }
         start_row_drag{ &ui, app, row, id = el.id }
+        if on_arrow {
+            app.repos.cursor = key
+            ask.folded = row
+            return
+        }
         if ui::has_dragged{ &ui, id = el.id } { return }
         if clicked and not on_button {
             app.repos.cursor = key
-            if on_arrow { ask.folded = row } else { ask.opened = row }
+            if row is group { ask.folded = row } else { ask.opened = row }
         } else if list.activated and list.cursor == index {
             ask.opened = row
         }
     }
 
-    // The arrow of a row that unfolds, or its room. Whether the pointer is on it.
+    // The arrow of a row that unfolds, or its room. Whether it was clicked: a click on it isn't the row's.
     fn add_arrow { mut ui: ui::Ui, fold: Fold, name: []u8, slot: f32 } -> bool {
         let t = ui.theme
         let id = ui::make_id{ ui, name }
-        let over = if let r = ui::get_rect{ ui, id } { is_in{ rect = r, at = ui::get_pointer{ ui } } } else { false }
+        if fold == Fold::none {
+            add_room{ &ui, pixels = ui::to_pixels{ ui, length = slot } }
+            return false
+        }
+        let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = slot }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
-        if fold != Fold::none { ui::add_icon{ &ui, icon = if fold == Fold::open { ui::lucide::chevron_down } else { ui::lucide::chevron_right }, size = t.font_size, color = if over { t.text } else { t.text_muted } } }
+        ui::add_icon{ &ui, icon = if fold == Fold::open { ui::lucide::chevron_down } else { ui::lucide::chevron_right }, size = t.font_size, color = if it.hovered { t.text } else { t.text_muted } }
         ui::end{ &ui, scope = el }
-        return over and fold != Fold::none
-    }
-
-    fn is_in { rect: ui::Rect, at: ui::Point } -> bool {
-        return at.x >= rect.x and at.y >= rect.y and at.x < rect.x + rect.w and at.y < rect.y + rect.h
+        ui::describe{ &ui, id, role = ui::Role::button, label = name, value = if fold == Fold::open { 1.0 } else { 0.0 }, flags = 0 }
+        return it.clicked
     }
 
     fn add_guides { mut ui: ui::Ui, place: Place } {
@@ -638,7 +642,7 @@ namespace zultree3 {
         } }
         // One that git has no more is only to be taken off the list.
         for command in [Command::rename, Command::remove, Command::copy_path, Command::reveal] { add_command_item{ &ui, &app, command, repo } }
-        if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang = ui.lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, enabled = can_use{ app, command = Command::new_terminal, repo }, .. } } { new_terminal{ &app, repo, folder = "", group = null } }
+        if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang = ui.lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, enabled = can_use{ app, command = Command::new_terminal, repo }, .. } } { new_terminal{ &app, repo, folder = "" } }
         add_command_item{ &ui, &app, command = Command::web, repo }
         if not own { return }
         let facts = get_facts{ app, repo } ifnull { return }
@@ -682,7 +686,7 @@ namespace zultree3 {
             say_done{ &app, repo = 0, title = tr::done_copy_path{ lang }, words = "" }
         }
         if ui::add_menu_item{ &ui, label = tr::command_reveal{ lang }, opts = ui::Opts{ id = "open nested folder", icon = ui::lucide::folder_open, enabled = inside.state != InsideState::missing, .. } } { wish_for_path{ &app, kind = WishKind::reveal, repo = inside.under, path = inside.path, url = "" } }
-        if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang }, opts = ui::Opts{ id = "open nested terminal", icon = ui::lucide::square_terminal, enabled = inside.state != InsideState::missing, .. } } { new_terminal{ &app, repo = if repo != 0 { repo } else { inside.under }, folder = inside.path, group = null } }
+        if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang }, opts = ui::Opts{ id = "open nested terminal", icon = ui::lucide::square_terminal, enabled = inside.state != InsideState::missing, .. } } { new_terminal{ &app, repo = if repo != 0 { repo } else { inside.under }, folder = inside.path } }
         if ui::add_menu_item{ &ui, label = tr::command_web{ lang }, opts = ui::Opts{ id = "open nested page", icon = ui::lucide::globe, enabled = usable, .. } } { wish_for_path{ &app, kind = WishKind::web, repo = if repo != 0 { repo } else { inside.under }, path = inside.path, url = if repo == 0 { inside.url } else { "" } } }
         if inside.submodule {
             if ui::add_menu_item{ &ui, label = tr::module_update{ lang }, opts = ui::Opts{ id = "update submodule", icon = ui::lucide::arrow_down_to_line, .. } } { open_update_modules{ &app, repo = inside.under, path = inside.name } }

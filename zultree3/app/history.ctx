@@ -207,7 +207,8 @@ namespace zultree3 {
         let mut set = own
         if not read_numbers{ store = app.store, key = HISTORY_COLUMNS, into = set[..] } { set = own }
         for &w at k in set[..] { if w < COLUMN_LEAST { w = own[k] } }
-        let room = if let v = last { @as(f32, v.view_w) / ui::get_scale{ ui } } else { 600.0 }
+        // Before it has been shown, that of the panel around it.
+        let room = @as(f32, if let v = last { v.view_w } else { ui::get_width_around{ ui } ifnull 600 }) / ui::get_scale{ ui }
         let shown = fit_columns{ set, room }
         let all = [ui::Column{ title = tr::history_commit{ lang }, width = COLUMN_LEAST, grow = true }, ui::Column{ title = tr::history_author{ lang }, width = own[0], .. }, ui::Column{ title = tr::history_hash{ lang }, width = own[1], .. }, ui::Column{ title = tr::history_date{ lang }, width = own[2], .. }]
         let mut columns: [4]ui::Column = all

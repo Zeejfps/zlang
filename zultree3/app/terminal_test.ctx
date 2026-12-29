@@ -48,7 +48,7 @@ namespace zultree3_tests {
         let mut h = heap::new{ &mem }
         let mut app = try make_bare_app{ &proc, &fs, &mem, heap = &h }
         let repo = store::get_repo{ store = app.store, at = 0 }.id
-        for _ in 0..2 { zultree3::new_terminal{ &app, repo, folder = "", group = null } }
+        for _ in 0..2 { zultree3::new_terminal{ &app, repo, folder = "" } }
         let one = list::items{ list = app.terminals.all }[0]
         let own = zultree3::get_own_name{ app, t = one }
         @expect(&t, own == "Terminal" and zultree3::count_alike{ app, t = one } == 1)
@@ -106,9 +106,9 @@ namespace zultree3_tests {
         let mut app = try make_bare_app{ &proc, &fs, &mem, heap = &h }
         let a = store::get_repo{ store = app.store, at = 0 }.id
         let b = store::get_repo{ store = app.store, at = 1 }.id
-        zultree3::new_terminal{ &app, repo = a, folder = "elsewhere", group = null }
-        zultree3::new_terminal{ &app, repo = b, folder = "a/src", group = null }
-        zultree3::new_terminal{ &app, repo = b, folder = "", group = null }
+        zultree3::new_terminal{ &app, repo = a, folder = "elsewhere" }
+        zultree3::new_terminal{ &app, repo = b, folder = "a/src" }
+        zultree3::new_terminal{ &app, repo = b, folder = "" }
         @expect(&t, zultree3::count_inside{ app, folder = "a" } == 2)
         list::items{ list = app.terminals.all }[1].state = term::State::exited{ code = 0 }
         @expect(&t, zultree3::count_inside{ app, folder = "a" } == 1)
@@ -124,7 +124,7 @@ namespace zultree3_tests {
         zultree3::ask_quit{ &app }
         @expect(&t, app.quit)
         app.quit = false
-        for _ in 0..3 { zultree3::new_terminal{ &app, repo, folder = "", group = null } }
+        for _ in 0..3 { zultree3::new_terminal{ &app, repo, folder = "" } }
         @expect(&t, app.terminals.all.len == 3 and get_tab{ app, at = 0 } != get_tab{ app, at = 1 } and zultree3::is_in_front{ tabs = app.tabs, tab = get_tab{ app, at = 2 } })
         let one = get_tab{ app, at = 0 }
         let two = get_tab{ app, at = 1 }
@@ -159,7 +159,7 @@ namespace zultree3_tests {
         let top = store::get_repo{ store = app.store, at = 0 }.id
         let other = store::get_repo{ store = app.store, at = 1 }.id
         let below = try store::add_repo{ store = &app.store, name = "w", path = "w", group = 0, under = top, windows = false }
-        zultree3::new_terminal{ &app, repo = below, folder = "", group = null }
+        zultree3::new_terminal{ &app, repo = below, folder = "" }
         for folded in [false, true] {
             @expect(&t, zultree3::shows_shell{ app, repo = below, folded } and not zultree3::shows_shell{ app, repo = other, folded })
             @expect(&t, zultree3::shows_shell{ app, repo = top, folded } == folded)
@@ -176,8 +176,8 @@ namespace zultree3_tests {
         let repo = store::get_repo{ store = app.store, at = 0 }.id
         let mut plain = json::new_writer{ realloc = heap::alloc, heap = &h }
         try zultree3::write_tabs{ tabs = app.tabs, writer = &plain }
-        zultree3::new_terminal{ &app, repo, folder = "", group = null }
-        zultree3::new_terminal{ &app, repo, folder = "", group = null }
+        zultree3::new_terminal{ &app, repo, folder = "" }
+        zultree3::new_terminal{ &app, repo, folder = "" }
         _ = ui::float_dock_tab{ layout = &app.tabs.layout, tab = get_tab{ app, at = 1 }, place = ui::Placement{ width = 300.0, height = 200.0, .. } }
         let mut with = json::new_writer{ realloc = heap::alloc, heap = &h }
         try zultree3::write_tabs{ tabs = app.tabs, writer = &with }
@@ -186,8 +186,5 @@ namespace zultree3_tests {
         let mut scratch = arena::new{ buf = pages }
         let back = try zultree3::read_tabs{ heap = &h, &scratch, text = json::view{ writer = with }, keep = is_repo{ gone = 0, _ } }
         @expect(&t, back.opened.len == 0 and is_sound{ tabs = back } and not ui::has_dock_floating{ layout = back.layout, root = 1 })
-        // A strip has the button where opened tabs go.
-        let has = zultree3::has_opened_groups{ tabs = app.tabs }
-        @expect(&t, has[get_group{ tabs = app.tabs, tab = zultree3::TAB_DIFF }] and not has[get_group{ tabs = app.tabs, tab = zultree3::TAB_REPOS }])
     }
 }

@@ -82,7 +82,7 @@ namespace zultree3 {
         for i in shown.first..shown.last {
             let r = rows[i]
             let el = ui::begin_list_row{ &ui, list = shown, index = i, selected = r.key == view.cursor }
-            show_ref_row{ &ui, app, refs, row = r, selected = el.selected, id = el.id }
+            let on_arrow = show_ref_row{ &ui, app, refs, row = r, selected = el.selected, id = el.id }
             ui::end{ &ui, scope = el.scope }
             if el.context {
                 view.cursor = r.key
@@ -91,7 +91,7 @@ namespace zultree3 {
             if shown.focused and r.key == view.cursor and ui::take_key{ &ui, key = ui::Key::menu, mods = 0 } { ui::open_popup_on{ &ui, id = REF_MENU, anchor = el.id, side = ui::PopupSide::below } }
             // A key that moved the cursor here is no click.
             let entered = shown.activated and shown.cursor == @as(i64, i)
-            if (el.clicked and shown.picked != @as(i64, i)) or (entered and can_fold{ row = r }) {
+            if on_arrow or (el.clicked and shown.picked != @as(i64, i)) or (entered and can_fold{ row = r }) {
                 view.cursor = r.key
                 if can_fold{ row = r } { fold = r } else { go = r }
             }
@@ -147,16 +147,17 @@ namespace zultree3 {
 
     // ---- a row
 
-    fn show_ref_row { mut ui: ui::Ui, app: App, refs: *git::Refs, row: RefRow, selected: bool, id: ui::Id } {
+    // Whether its arrow was clicked.
+    fn show_ref_row { mut ui: ui::Ui, app: App, refs: *git::Refs, row: RefRow, selected: bool, id: ui::Id } -> bool {
         let t = ui.theme
         let lang = ui.lang
         let name_id = ui::make_id{ ui, name = "name" }
         if row.kind == RefKind::section {
-            _ = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = 14.0 }
+            let on_arrow = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = 14.0 }
             let words = match row.section { local => tr::branches_local{ lang }, remotes => tr::branches_remote{ lang }, stashes => tr::branches_stashes{ lang } }
             add_heading{ &ui, text = words, selected }
             ui::describe_text{ &ui, id = name_id, role = ui::Role::label, label = "name", value = 0.0, flags = 0, text = words }
-            return
+            return on_arrow
         }
         {
             let guides = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, .. } }
@@ -172,8 +173,9 @@ namespace zultree3 {
         let mut ink = t.text
         let mut current = false
         let mut elsewhere = false
+        let mut on_arrow = false
         if can_fold{ row } {
-            _ = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = 12.0 }
+            on_arrow = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = 12.0 }
             icon = if row.folded { ui::lucide::folder } else { ui::lucide::folder_open }
             if row.kind == RefKind::remote { ink = if selected { t.text } else { t.text_muted } }
         }
@@ -197,6 +199,7 @@ namespace zultree3 {
         let beside = ui::to_pixels{ ui, length = 40.0 + 16.0 * @as(f32, row.depth) + (if row.kind == RefKind::branch { 50.0 } else { 0.0 }) }
         if let r = ui::get_rect{ ui, id } { if ui::measure_text{ &ui, font, size = ui::to_font_size{ ui, size = t.font_size }, text } > r.w - beside { ui::add_tooltip{ &ui, anchor = id, text = whole } } }
         if row.kind == RefKind::branch { show_branch_sync{ &ui, app, name = whole, tracking = list::items{ list = refs.branches }[row.index].tracking, current } }
+        return on_arrow
     }
 
     // Capitals, small and muted: a heading of the tree, here and in Repos.

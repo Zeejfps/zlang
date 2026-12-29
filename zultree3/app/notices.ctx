@@ -344,7 +344,7 @@ namespace zultree3 {
                         clear_leftovers => { clear_leftovers{ &app, repo = n.repo, paths = list::items{ list = n.help_text } } }
                         open_folder => { wish_for_path{ &app, kind = WishKind::reveal, repo = 0, path = list::items{ list = n.help_text }, url = "" } }
                         keep_aside | drop_aside => { act{ &app, repo = n.repo, action = work::Action::keep_aside } }
-                        open_terminal => { new_terminal{ &app, repo = n.repo, folder = "", group = null } }
+                        open_terminal => { new_terminal{ &app, repo = n.repo, folder = "" } }
                         sign_in => { open_accounts{ &app, repo = n.repo } }
                         none => {}
                     }
