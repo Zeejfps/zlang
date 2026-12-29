@@ -1,4 +1,4 @@
-// std: os on Linux, for std's watch (std/watch.ctx): inotify, which tells of what happens in one
+// std: os on Linux, for std's watch (std/watch/): inotify, which tells of what happens in one
 // folder. To watch everything below a folder, each folder below it gets an inotify watch of its
 // own, but for those left out, and Watching keeps which watch is which folder's path:
 //

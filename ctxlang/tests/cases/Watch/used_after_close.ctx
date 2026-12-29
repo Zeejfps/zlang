@@ -1,0 +1,22 @@
+// A watch is a handle: one used after it was closed panics, though what it was in is another
+// watch's by then, which goes on.
+use std::{Args, Fs, Io, fs, io, watch}
+
+fn main { mut io: Io, mut fs: Fs, args: Args } -> ! {
+    let first = try watch::open{ &fs, path = args[0], options = watch::Options{ .. } }
+    watch::close{ &fs, watch = first }
+    let second = try watch::open{ &fs, path = args[0], options = watch::Options{ .. } }
+    // Left by a run before this one, it goes; either is a change.
+    if fs::remove_dir{ &fs, path = args[1] } is err { try fs::make_dir{ &fs, path = args[1] } }
+    io::print_fmt{ &io, text = @fmt("{}\n", (try watch::read{ &fs, watch = second }).len > 0) }
+    _ = try watch::read{ &fs, watch = first }
+}
+//# args: {dir} {dir}/made
+//# stdout:
+//| true
+//# interp: cannot run
+//# panic: program: panic: watch: a watch used after watch::close closed it
+//# path:
+//|   at std::watch::begin_use (std/watch/watch.ctx:{n}:{n})
+//|   at std::watch::read (std/watch/watch.ctx:{n}:{n})
+//|   at main (used_after_close.ctx:12:24)

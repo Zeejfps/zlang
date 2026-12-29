@@ -1,0 +1,87 @@
+// std's watching of a folder. This folder is a module (spec §10, Modules), and this file its
+// contract: all that code outside it, the platform layers included, names of `watch::`. watch.ctx
+// defines it, and says what a watch tells of and how the systems differ.
+namespace std {
+    namespace watch {
+        // No more folders can be watched: Linux's limit on a user's inotify watches or instances.
+        // `read` fails with it too, and then so does every read after, when a folder made below
+        // is one too many: the watch no longer sees everything.
+        error out_of_watches
+
+        // What `open` and `read` may fail with, on every platform.
+        type Error = error(fs::Error, out_of_watches)
+
+        // What `open` watches. A folder left out may still be told of itself, as something in the
+        // folder it is in, but nothing below it is.
+        struct Options {
+            below: bool = false,            // everything below the folder, not only what is in it; a link to a folder isn't followed
+            skip_paths: [][]u8 = [],        // with `below`: folders left out, by their paths from the folder, as `.git/objects`
+            skip_names: [][]u8 = [],        // with `below`: folders left out wherever they are, by their names, as `node_modules`
+        }
+
+        // One change. Paths are from the watched folder, with `/` between their parts.
+        union Change {
+            made{ path: []u8 },
+            changed{ path: []u8 },                  // its bytes, its size, its permissions or attributes, or its times
+            removed{ path: []u8 },
+            renamed{ from: []u8, path: []u8 },
+            lost,                                   // too much happened, and what isn't known: look at everything again
+        }
+
+        // An open watch: a handle, copied like a number, that any task may be given (spec §15, Tasks).
+        // One that was closed panics where it is used.
+        #shared
+        type Watch
+
+        fn open { mut fs: Fs, path: []u8, options: Options } -> Error!Watch
+        fn read { mut fs: Fs, watch: Watch } -> Error![]Change
+        fn close { mut fs: Fs, watch: Watch }
+
+        // Where closed watches are kept for the next `open`. std's Fs includes it (std/fs.ctx).
+        capability Closed
+
+        // ---- for the platform's layer (std/os), whose part of a watch is os::Watching: watch_make
+        // gives an empty one, watch_start opens it for a path and sets `root`, watch_wait waits for
+        // the system and adds the changes it tells of, and watch_stop lets go of what it holds,
+        // whatever of that watch_start had come to.
+
+        struct State {
+            heap: Heap,
+            below: bool,
+            skip_paths: Names,
+            skip_names: Names,
+            root: alloc::Bytes,                     // the folder's absolute path
+            records: list::List(Record, Heap),      // the changes not yet read, their text in `text`
+            text: list::List(u8, Heap),
+            changes: list::List(Change, Heap),      // the batch `read` gave last
+            lost: bool,                             // the next batch is `lost`
+            over: Error!,                           // why the watch is over, if it is
+            all_lost: [1]Change,
+            system: os::Watching,
+        }
+
+        type Names = list::List(alloc::Bytes, Heap)
+
+        enum Kind: u8 { made, changed, removed, renamed }
+
+        // A change whose paths are parts of State's `text`, which moves as it grows: `from_len` bytes
+        // at `at` for a rename's old path, 0 for the others, then `path_len` bytes.
+        struct Record { kind: Kind, at: usize, from_len: usize, path_len: usize }
+
+        // The C library's malloc, which an Fs reaches, as an allocator for what a watch keeps: `open`
+        // needs no memory of the caller's, and any task may read or close the watch.
+        struct Heap { fs: Fs }
+
+        fn realloc { mut heap: Heap, mem: alloc::Bytes, new: usize, align: usize } -> ?alloc::Bytes
+        fn no_memory(T) {} -> Error!T
+        fn copy_text { mut heap: Heap, text: []u8 } -> alloc::out_of_memory!alloc::Bytes
+        fn free_text { mut heap: Heap, text: alloc::Bytes }
+        fn join { mut heap: Heap, folder: []u8, name: []u8 } -> alloc::out_of_memory!alloc::Bytes
+        fn add_name { mut names: Names, name: []u8 } -> alloc::out_of_memory!
+        fn add { state: *mut State, kind: Kind, path: []u8 }
+        fn add_rename { state: *mut State, from: []u8, path: []u8 }
+        fn is_left_out { state: *mut State, path: []u8 } -> bool
+        fn is_below_left_out { state: *mut State, path: []u8 } -> bool
+        fn is_left_out_folder { mut fs: Fs, state: *mut State, path: []u8 } -> bool
+    }
+}

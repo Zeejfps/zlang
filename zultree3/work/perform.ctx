@@ -10,21 +10,21 @@ namespace work {
     // How long a sign-in waits for the user's browser, in nanoseconds: ten minutes.
     const SIGN_IN_MOST: u64 = 600000000000
 
-    fn perform { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, box: *mut Box, job: *mut Job, wake: &thread fn{} } {
-        let act{ action, as, quietly, accept } = job.task else { return }
+    fn perform { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand } {
+        let act{ action, as, quietly, accept } = errand.task else { return }
         said.accept = accept
-        let outcome = perform_as{ &proc, &fs, &threads, &said, box, job, action, as, quietly, wake } iferr err{ error } {
+        let outcome = perform_as{ &proc, &fs, &threads, &said, line, wake, errand, action, as, quietly } iferr err{ error } {
             let aside = said.aside
             let left_over = said.left_over
             said.left_over = git::make_text{ heap = said.heap }
             if error is git::would_lose {
                 let losses = said.losses
                 said.losses = git::make_losses{ heap = said.heap }
-                post{ box, job, out = Out::ended{ outcome = Outcome::would_lose{ losses }, words = git::make_text{ heap = said.heap }, lock = git::make_text{ heap = said.heap }, aside, left_over }, wake }
+                post{ line, wake, errand, out = Out::ended{ outcome = Outcome::would_lose{ losses }, words = git::make_text{ heap = said.heap }, lock = git::make_text{ heap = said.heap }, aside, left_over } }
                 return
             }
             let failure = make_failure{ &said, error }
-            post{ box, job, out = Out::ended{ outcome = Outcome::failed{ fault = failure.fault }, words = failure.words, lock = failure.lock, aside, left_over }, wake }
+            post{ line, wake, errand, out = Out::ended{ outcome = Outcome::failed{ fault = failure.fault }, words = failure.words, lock = failure.lock, aside, left_over } }
             return
         }
         let words = said.err
@@ -33,18 +33,18 @@ namespace work {
         said.lock = git::make_text{ heap = said.heap }
         let left_over = said.left_over
         said.left_over = git::make_text{ heap = said.heap }
-        post{ box, job, out = Out::ended{ outcome, words, lock, aside = said.aside, left_over }, wake }
+        post{ line, wake, errand, out = Out::ended{ outcome, words, lock, aside = said.aside, left_over } }
     }
 
     fn perform_as {
-        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, box: *mut Box, job: *mut Job,
-        action: Action, as: As, quietly: bool, wake: &thread fn{},
+        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand,
+        action: Action, as: As, quietly: bool,
     } -> !Outcome {
         let mut env = list::new([]u8){ realloc = heap::alloc, heap = said.heap }
         defer list::free{ list = &env }
-        for e in job.env { try list::push{ list = &env, item = e } }
+        for e in errand.env { try list::push{ list = &env, item = e } }
         if quietly { for e in QUIET_ENV { try list::push{ list = &env, item = e } } }
-        let profile = try choose_for{ &proc, &fs, &said, dir = job.dir, action, as }
+        let profile = try choose_for{ &proc, &fs, &said, dir = errand.dir, action, as }
         if let p = profile {
             let mut command = git::make_text{ heap = said.heap }
             defer list::free{ list = &command }
@@ -53,9 +53,9 @@ namespace work {
             let mut own = try git::make_profile_env{ &proc, heap = said.heap, others = list::items{ list = env }, profile = git::Profile{ name = p.author, email = p.email, ssh_command = list::items{ list = command }, account } }
             defer git::free_profile_env{ env = &own }
             for e in list::items{ list = own.entries } { try list::push{ list = &env, item = e } }
-            return try run_with{ &proc, &fs, &threads, &said, env = list::items{ list = env }, box, job, action, wake }
+            return try run_with{ &proc, &fs, &threads, &said, env = list::items{ list = env }, line, wake, errand, action }
         }
-        return try run_with{ &proc, &fs, &threads, &said, env = list::items{ list = env }, box, job, action, wake }
+        return try run_with{ &proc, &fs, &threads, &said, env = list::items{ list = env }, line, wake, errand, action }
     }
 
     // The profile for `action`; null where it is done as git would by itself.
@@ -83,11 +83,11 @@ namespace work {
         return store::match_profile{ profiles, url = list::items{ list = identity.url } }
     }
 
-    fn run_with { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, env: [][]u8, box: *mut Box, job: *mut Job, action: Action, wake: &thread fn{} } -> !Outcome {
+    fn run_with { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut said: git::Said, env: [][]u8, line: Line, wake: &thread fn{}, errand: Errand, action: Action } -> !Outcome {
         // A Said of its own, whose environment goes with this fn, and whose words don't.
         let mut own = git::make_aside{ said }
         own.env = env
-        let outcome = run_action{ &proc, &fs, &threads, said = &own, dir = job.dir, action, tell = tell_progress{ box, job, wake, _ } }
+        let outcome = run_action{ &proc, &fs, &threads, said = &own, dir = errand.dir, action, tell = tell_progress{ line, wake, errand, _ } }
         git::settle{ &proc, &fs, &threads, said = &own }
         list::free{ list = &said.err }
         list::free{ list = &said.lock }
@@ -102,8 +102,8 @@ namespace work {
         return outcome
     }
 
-    fn tell_progress { box: *mut Box, job: *mut Job, wake: &thread fn{}, progress: git::Progress } {
-        post{ box, job, out = Out::progress{ progress }, wake }
+    fn tell_progress { line: Line, wake: &thread fn{}, errand: Errand, progress: git::Progress } {
+        post{ line, wake, errand, out = Out::progress{ progress } }
     }
 
     // A git::Away: the system's trash. What it can't take stays.

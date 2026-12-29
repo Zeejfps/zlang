@@ -1,17 +1,17 @@
 // What a step does: takes what the tasks have found, marks what has changed, and starts what may be
 // started. All of it on the window's thread; nothing here waits.
 
-use std::{Clock, Os, clock, heap, list, mutex, target}
+use std::{Clock, Os, clock, heap, list, sync, target}
 
 namespace work {
     // Takes what has come and starts what is to be done: whether anything the app shows is another.
     // Call it at every tick, which `wake` brings, and once after a frame that asked for something; it
     // costs nothing when there is nothing to do.
-    fn step { mut work: Work, mut bell: Bell, mut clock: Clock } -> !bool {
+    fn step { mut work: Work, mut clock: Clock } -> !bool {
         work.now = clock::read_monotonic{ &clock }
-        if @atomic_load(&work.box.posted) != 0 {
+        if sync::load{ atomic = work.posted } {
             take_mail{ &work } iferr err{ error } {
-                @atomic_store(&work.box.posted, 1)
+                sync::store{ atomic = work.posted, value = true }
                 return error
             }
         }
@@ -25,7 +25,7 @@ namespace work {
                 }
             }
         }
-        try hand_over{ &work, &bell }
+        try hand_over{ &work }
         let changed = work.changed
         work.changed = false
         return changed
@@ -34,10 +34,13 @@ namespace work {
     // ---- to the tasks
 
     // A job of the entry's, or of no repo; its task is still to be said.
-    fn make_job { work: Work, entry: ?*mut Entry, kind: Kind } -> !*mut Job {
+    fn make_job { mut work: Work, entry: ?*mut Entry, kind: Kind } -> !*mut Job {
+        let signs = try sync::make(Signs){ threads = &work.threads, value = Signs{ .. } }
+        work.last_job = work.last_job + 1
         let mut keep = make_keep{ heap = work.heap }
-        let job = std::alloc::new(Job, heap::Heap){ realloc = heap::alloc, heap = work.heap, value = Job{ heap = work.heap, keep, repo = if entry == null { 0 } else { entry.id }, kind, task = Task::find, dir = "", git_dir = "", common_dir = "", env = work.env, .. } } iferr err{ error } {
+        let job = std::alloc::new(Job, heap::Heap){ realloc = heap::alloc, heap = work.heap, value = Job{ id = work.last_job, heap = work.heap, keep, signs, repo = if entry == null { 0 } else { entry.id }, kind, task = Task::find, dir = "", git_dir = "", common_dir = "", env = work.env, .. } } iferr err{ error } {
             free_keep{ &keep }
+            sync::free{ guarded = signs }
             return error
         }
         if entry != null {
@@ -68,53 +71,65 @@ namespace work {
     }
 
     // What it finds from here on is of no use, but for an action's end.
-    fn stop_job { mut work: Work, job: *mut Job } {
-        if @atomic_load(&job.stop) != 0 { return }
-        @atomic_store(&job.stop, 1)
-        if job.kind == Kind::watch_files or job.kind == Kind::watch_shared or job.kind == Kind::wait_back { work.stopping = true }
-        work.ringing = true
+    fn stop_job { job: *mut Job } {
+        if job.stopping { return }
+        job.stopping = true
+        sync::with{ guarded = job.signs, run = say_stop{ _ } }
     }
 
-    fn hand_over { mut work: Work, mut bell: Bell } -> ! {
+    fn hand_over { mut work: Work } -> ! {
         let alarm = if work.fetch_every == 0 or work.quitting { 0 } else { work.next_fetch }
-        if work.orders.len == 0 and not work.ringing and alarm == work.alarm { return }
-        let box = work.box
-        {
-            mutex::lock{ mutex = &box.lock }
-            defer mutex::unlock{ mutex = &box.lock }
-            try list::reserve{ list = &box.orders, extra = work.orders.len }
-            for j in list::items{ list = work.orders } { try list::push{ list = &box.orders, item = j } }
-            box.alarm = alarm
-        }
+        if work.orders.len == 0 and alarm == work.alarm { return }
+        let orders = list::items{ list = work.orders }
+        try sync::with{ guarded = work.box, run = put_orders{ orders, jobs = work.jobs.len, alarm, _ } }
+        for job in orders { job.given = true }
         list::clear{ list = &work.orders }
         work.alarm = alarm
-        if work.stopping { @atomic_store(&box.stopping, 1) }
-        work.stopping = false
-        work.ringing = false
-        @atomic_store(&box.ordered, 1)
-        ring{ &bell }
+    }
+
+    // All of them or none. `jobs`: how many there are now, each of which is to find room for its end.
+    fn put_orders { orders: []*mut Job, jobs: usize, alarm: u64, mut value: Box } -> ! {
+        try list::reserve{ list = &value.over, extra = jobs }
+        try list::reserve{ list = &value.orders, extra = orders.len }
+        for job in orders { try list::push{ list = &value.orders, item = make_errand{ job } } }
+        value.alarm = alarm
     }
 
     // ---- from the tasks
 
     fn take_mail { mut work: Work } -> ! {
-        let box = work.box
-        @atomic_store(&box.posted, 0)
-        // Which jobs are over, before their mail is taken: all a job posts, it posts before.
-        let mut over = list::new(*mut Job){ realloc = heap::alloc, heap = work.heap }
+        let mut over = list::new(u64){ realloc = heap::alloc, heap = work.heap }
         defer list::free{ list = &over }
-        for j in list::items{ list = work.jobs } { if @atomic_load(&j.over) != 0 { try list::push{ list = &over, item = j } } }
+        // It goes into the box in the place of the one there: with room for the end of every job.
+        try list::reserve{ list = &over, extra = work.jobs.len }
         let mut mail = list::new(Mail){ realloc = heap::alloc, heap = work.heap }
         defer list::free{ list = &mail }
-        {
-            mutex::lock{ mutex = &box.lock }
-            defer mutex::unlock{ mutex = &box.lock }
-            let held = box.mail
-            box.mail = mail
-            mail = held
+        sync::with{ guarded = work.box, run = swap_mail{ &mail, &over, posted = work.posted, _ } }
+        for m in list::items{ list = mail } {
+            let job = find_job{ work, id = m.job } ifnull {
+                let mut own = m.out
+                free_out{ heap = work.heap, out = &own }
+                continue
+            }
+            take_find{ &work, job, out = m.out }
         }
-        for m in list::items{ list = mail } { take_find{ &work, job = m.job, out = m.out } }
-        for j in list::items{ list = over } { end_of_job{ &work, job = j } }
+        // All a job posts, it posts before.
+        for id in list::items{ list = over } { if let job = find_job{ work, id } { end_of_job{ &work, job } } }
+    }
+
+    fn swap_mail { mut mail: list::List(Mail, heap::Heap), mut over: list::List(u64, heap::Heap), posted: sync::Atomic(bool), mut value: Box } {
+        let held = value.mail
+        value.mail = mail
+        mail = held
+        let ended = value.over
+        value.over = over
+        over = ended
+        sync::store{ atomic = posted, value = false }
+    }
+
+    fn find_job { work: Work, id: u64 } -> ?*mut Job {
+        for job in list::items{ list = work.jobs } { if job.id == id { return job } }
+        return null
     }
 
     // A find of `job`'s, which is this fn's to keep or free.
@@ -248,7 +263,7 @@ namespace work {
                     own.cursor = null
                 }
             } else if let more = paging.job {
-                stop_job{ &work, job = more }
+                stop_job{ job = more }
                 paging.job = null
             }
         }
@@ -318,6 +333,7 @@ namespace work {
                 let why = make_plain_failure{ heap = work.heap, words = "out of memory" }
                 finish_action{ &work, job, outcome = Outcome::failed{ fault = why.fault }, words = why.words, lock = why.lock, aside = null, left_over = git::make_text{ heap = work.heap }, ran = true }
             }
+            give_report{ &work, job }
         }
         if let entry = find_entry{ work, repo = job.repo } {
             for kind in PARTS { if get_head{ entry, kind } is head{ head } { end_read{ &work, head, job } } }
@@ -350,7 +366,7 @@ namespace work {
         head.job = null
         head.drop = false
         if head.has or head.failed or head.stale or job.kind == Kind::find { return }
-        if @atomic_load(&job.stop) != 0 {
+        if job.stopping {
             head.stale = true
             return
         }
@@ -363,7 +379,7 @@ namespace work {
 
     // What is read now is of something else than what is wanted.
     fn replace_read { mut work: Work, head: *mut Head } {
-        if let job = head.job { stop_job{ &work, job } }
+        if let job = head.job { stop_job{ job } }
         head.job = null
         head.drop = false
         head.stale = true
@@ -401,7 +417,7 @@ namespace work {
     }
 
     fn stop_watches { mut work: Work, entry: *mut Entry } {
-        for watch in [entry.watch_files, entry.watch_shared, entry.wait] { if let job = watch { stop_job{ &work, job } } }
+        for watch in [entry.watch_files, entry.watch_shared, entry.wait] { if let job = watch { stop_job{ job } } }
         entry.watch_files = null
         entry.watch_shared = null
         entry.wait = null
@@ -446,10 +462,10 @@ namespace work {
         let job = entry.watch_files ifnull { return }
         let skips = entry.skips ifnull { return }
         entry.skips = null
-        mutex::lock{ mutex = &work.box.lock }
-        defer mutex::unlock{ mutex = &work.box.lock }
-        if let old = job.next_skips { free_skips{ heap = work.heap, skips = old } }
-        job.next_skips = skips
+        // What it hasn't taken yet comes back.
+        let mut own: ?*mut Skips = skips
+        sync::with{ guarded = job.signs, run = swap_skips{ skips = &own, _ } }
+        if let old = own { free_skips{ heap = work.heap, skips = old } }
     }
 
     fn take_summary { mut work: Work, entry: *mut Entry, job: *mut Job, summary: Summary, whole: bool } {
@@ -488,7 +504,7 @@ namespace work {
         if new or work.now - entry.told > CALM_AFTER { entry.idle = 0 } else { entry.idle = @min(entry.idle + 1, 4) }
         let mut quiet = @clamp(took, QUIET_LEAST, GATHER_MOST)
         for _ in 0..entry.idle { quiet = @min(quiet * 2, GATHER_MOST) }
-        for watch in [entry.watch_files, entry.watch_shared] { if let job = watch { @atomic_store(&job.quiet, quiet) } }
+        for watch in [entry.watch_files, entry.watch_shared] { if let job = watch { sync::with{ guarded = job.signs, run = set_quiet{ quiet, _ } } } }
     }
 
     fn take_page { mut work: Work, entry: *mut Entry, job: *mut Job, page: ?Page, cursor: Cursor, ended: bool, why: ?Failure } {
@@ -640,13 +656,17 @@ namespace work {
         }
         // Fetched, by the user or not: the next can wait.
         if action is fetch and entry != null { end_fetch{ &work, entry, outcome, words, background = job.background } }
-        let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, aside, left_over, keep = job.keep }
-        // The action's texts go with the report.
+        let mut report = Report{ ticket, repo = job.repo, action, outcome, words, lock, aside, left_over, keep = make_keep{ heap = work.heap } }
+        if job.background { free_report{ &report } } else { job.report = report }
+    }
+
+    // The report of an action that is over is the app's, and the job's texts, which the action's are, go with
+    // it: not before, as the job has a use for them until then.
+    fn give_report { mut work: Work, job: *mut Job } {
+        let mut report = job.report ifnull { return }
+        job.report = null
+        report.keep = job.keep
         job.keep = make_keep{ heap = work.heap }
-        if job.background {
-            free_report{ &report }
-            return
-        }
         list::push{ list = &work.reports, item = report } iferr { free_report{ &report } }
     }
 
@@ -745,7 +765,7 @@ namespace work {
         }
         if let running = find_running{ work, repo = job.repo } {
             // Nobody waits for a fetch nobody asked for.
-            if running.background { stop_job{ &work, job = running } }
+            if running.background { stop_job{ job = running } }
             return false
         }
         return clear_folder{ &work, job }
@@ -769,7 +789,7 @@ namespace work {
             }
             for j in list::items{ list = work.jobs } {
                 if j.repo != e.id or j.kind == Kind::act { continue }
-                stop_job{ &work, job = j }
+                stop_job{ job = j }
                 clear = false
             }
         }
@@ -792,7 +812,7 @@ namespace work {
                 continue
             }
             if find_running{ work, repo = e.id } != null or is_awaited{ work, repo = e.id } { continue }
-            let job = try make_job{ work, entry = e, kind = Kind::act }
+            let job = try make_job{ &work, entry = e, kind = Kind::act }
             start_quiet_fetch{ &work, entry = e, job } iferr err{ error } {
                 free_job{ job }
                 return error
@@ -832,7 +852,7 @@ namespace work {
     }
 
     fn start_wait { mut work: Work, entry: *mut Entry } -> ! {
-        let job = try make_job{ work, entry, kind = Kind::wait_back }
+        let job = try make_job{ &work, entry, kind = Kind::wait_back }
         job.task = Task::wait_back{ missing = entry.standing == Standing::missing }
         order_job{ &work, job } iferr err{ error } {
             free_job{ job }
@@ -862,7 +882,7 @@ namespace work {
     }
 
     fn start_watch_of { mut work: Work, entry: *mut Entry, kind: Kind, folder: []u8, root: Root } -> !*mut Job {
-        let job = try make_job{ work, entry, kind }
+        let job = try make_job{ &work, entry, kind }
         fill_watch{ job, folder, root } iferr err{ error } {
             free_job{ job }
             return error
@@ -920,7 +940,7 @@ namespace work {
     }
 
     fn start_accounts { mut work: Work } -> ! {
-        let job = try make_job{ work, entry = null, kind = Kind::accounts }
+        let job = try make_job{ &work, entry = null, kind = Kind::accounts }
         fill_accounts{ &work, job } iferr err{ error } {
             free_job{ job }
             return error
@@ -988,7 +1008,7 @@ namespace work {
     }
 
     fn start_part { mut work: Work, entry: *mut Entry, kind: Kind, head: *mut Head, task: Task } -> ! {
-        let job = try make_job{ work, entry, kind }
+        let job = try make_job{ &work, entry, kind }
         give_task{ job, task } iferr err{ error } {
             free_job{ job }
             return error
@@ -1018,7 +1038,7 @@ namespace work {
     }
 
     fn start_ask { mut work: Work, entry: *mut Entry, asked: *mut Asked } -> ! {
-        let job = try make_job{ work, entry, kind = Kind::ask }
+        let job = try make_job{ &work, entry, kind = Kind::ask }
         fill_ask{ &work, job, asked } iferr err{ error } {
             free_job{ job }
             return error
@@ -1044,7 +1064,7 @@ namespace work {
             entry.more[at].wanted = false
             return false
         }
-        let job = try make_job{ work, entry, kind = Kind::more }
+        let job = try make_job{ &work, entry, kind = Kind::more }
         order_job{ &work, job } iferr err{ error } {
             free_job{ job }
             return error

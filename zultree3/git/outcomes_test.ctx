@@ -1,7 +1,7 @@
 // What an action says it did is what it did: whatever a hook writes, whatever a message has in it, and
 // whichever of two things has a name.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, task}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, sync, task}
 
 namespace git_outcome_tests {
     fn start { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
@@ -248,7 +248,8 @@ namespace git_outcome_tests {
         @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "UU a")
     }
 
-    fn fetch_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, dir: []u8 } -> ! {
+    fn fetch_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, lent: scene::Lent, dir: []u8 } -> ! {
+        let said = sync::take{ owned = lent }
         defer git::settle{ &proc, &fs, &threads, said = said }
         try git::fetch{ &proc, &fs, said = said, dir, options = git::FetchOptions{ .. }, tell = git::tell_no_one{ _ } }
     }
@@ -272,7 +273,7 @@ namespace git_outcome_tests {
         let from = clock::read_monotonic{ &clock }
         {
             let mut call: task::Task(!)
-            try task::start_concurrent{ &threads, task = &call, run = fetch_slowly{ &proc, &fs, &threads, said = &s.said, dir = s.dir, _ } }
+            try task::start_concurrent{ &threads, task = &call, run = fetch_slowly{ &proc, &fs, &threads, lent = scene::lend{ said = &s.said }, dir = s.dir, _ } }
             @expect(&t, scene::wait_for{ &fs, &threads, &clock, path = began })
             @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)
         }

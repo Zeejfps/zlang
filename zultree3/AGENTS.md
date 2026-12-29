@@ -81,7 +81,8 @@ bash kotor/tools/ctxc run zultree3/app         # the app
 - Solve a problem or leave it out and say why. No "for now" or "later" in code or comments.
 - Raise a bound that is in the way rather than squeezing under it. Text and lists that depend on the
   repository (paths, messages, file counts, commits) have no fixed most: they are on the heap.
-- Contracts (`from`, `into`) aren't written on a function with a body: the compiler infers them.
+- A task gets copies and handles (`ctxlang/docs/quickref/tasks.md`). `sync::own` and `#shared` say in a comment who
+  owns the memory, and why nobody else uses it meanwhile.
 - A state that can't happen can't be written down: an `enum` with fields, not a bag of optionals.
 - Git's output is read once, where it comes in, into a type. Nothing after that parses text.
 

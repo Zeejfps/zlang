@@ -1,6 +1,6 @@
 // Remotes: what goes to them and comes from them, with a bare folder for one.
 
-use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, task}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, sync, task}
 
 namespace git_remote_tests {
     // `main` with a commit, pushed, and a clone of someone else's.
@@ -242,7 +242,8 @@ namespace git_remote_tests {
         @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = fresh, args = ["symbolic-ref", "HEAD"] } == "refs/heads/trunk")
     }
 
-    fn clone_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, said: *mut git::Said, url: []u8, path: []u8 } -> !git::Cloned {
+    fn clone_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, lent: scene::Lent, url: []u8, path: []u8 } -> !git::Cloned {
+        let said = sync::take{ owned = lent }
         return try git::clone{ &proc, &fs, &threads, said = said, url, path, options = git::CloneOptions{ .. }, tell = git::tell_no_one{ _ } }
     }
 
@@ -273,7 +274,7 @@ namespace git_remote_tests {
         let from = clock::read_monotonic{ &clock }
         {
             let mut call: task::Task(!git::Cloned)
-            try task::start_concurrent{ &threads, task = &call, run = clone_slowly{ &proc, &fs, &threads, said = &s.said, url = "git@example.com:a/b.git", path = folder, _ } }
+            try task::start_concurrent{ &threads, task = &call, run = clone_slowly{ &proc, &fs, &threads, lent = scene::lend{ said = &s.said }, url = "git@example.com:a/b.git", path = folder, _ } }
             while (try find_inside{ &fs, heap = &h, dir = beside } == null) and clock::read_monotonic{ &clock } - from < 20000000000 { std::thread::sleep{ &threads, nanoseconds = 5000000 } }
             @expect(&t, try find_inside{ &fs, heap = &h, dir = beside } != null)
             @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)

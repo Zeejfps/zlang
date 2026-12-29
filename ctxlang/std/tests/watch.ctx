@@ -297,8 +297,8 @@ namespace watch_tests {
         @expect(&t, has{ log, kind = Kind::made, path = "b/after" })
     }
 
-    fn read_and_say { mut fs: Fs, mut begun: sync::Atomic(bool), watch: watch::Watch } -> !usize {
-        sync::store{ atomic = &begun, value = true }
+    fn read_and_say { mut fs: Fs, begun: sync::Atomic(bool), watch: watch::Watch } -> !usize {
+        sync::store{ atomic = begun, value = true }
         return try read_once{ &fs, watch }
     }
 
@@ -310,10 +310,11 @@ namespace watch_tests {
         defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
         let w = try watch::open{ &fs, path = root, options = everything{} }
         defer watch::close{ &fs, watch = w }
-        let mut begun = sync::atomic(bool){ value = false, .. }
+        let begun = try sync::atomic(bool){ &threads, value = false }
+        defer sync::free_atomic{ atomic = begun }
         let mut reader: task::Task(!usize)
-        try task::start_concurrent{ &threads, task = &reader, run = read_and_say{ &fs, &begun, watch = w, _ } }
-        while not sync::load{ atomic = &begun } { thread::yield_now{ &threads } }
+        try task::start_concurrent{ &threads, task = &reader, run = read_and_say{ &fs, begun, watch = w, _ } }
+        while not sync::load{ atomic = begun } { thread::yield_now{ &threads } }
         // Still waiting, in the read or right before it.
         @expect(&t, not task::wait_for{ &threads, task = &reader, nanoseconds = SECOND / 20 })
         @expect(&t, task::cancel{ &threads, task = &reader } is task::cancelled)
@@ -410,12 +411,40 @@ namespace watch_tests {
         @expect(&t, not log.lost)
     }
 
+    fn close_one { mut fs: Fs, watch: watch::Watch } -> ! { watch::close{ &fs, watch } }
+
+    // A watch is a handle that tasks are given: one opens it, another reads it, a third closes it.
+    // What it was in is used again, by a watch of another folder, which tells of its own alone.
+    #test
+    fn is_given_to_tasks { mut t: Test, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let root = try make_folder{ &t, &fs, &heap, name = "watch_given" }
+        defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
+        for name in ["a", "b"] { try make_dir{ &fs, &heap, root, name } }
+        for i in 0..20 {
+            let folder = try join{ &heap, a = root, b = if i % 2 == 0 { "a" } else { "b" } }
+            let mut opener: task::Task(!watch::Watch)
+            try task::start_concurrent{ &threads, task = &opener, run = open_one{ &fs, path = folder, _ } }
+            let w = try task::wait{ &threads, task = &opener }
+            // Written while nobody reads.
+            let mut name = utf8::builder{ realloc = heap::alloc, &heap }
+            try utf8::push_fmt{ b = &name, text = @fmt("file {}", i) }
+            try write{ &fs, &heap, root = folder, name = utf8::view{ b = name }.bytes, bytes = "x" }
+            let mut reader: task::Task(!usize)
+            try task::start_concurrent{ &threads, task = &reader, run = read_once{ &fs, watch = w, _ } }
+            @expect(&t, try task::wait{ &threads, task = &reader } > 0)
+            let mut closer: task::Task(!)
+            try task::start_concurrent{ &threads, task = &closer, run = close_one{ &fs, watch = w, _ } }
+            try task::wait{ &threads, task = &closer }
+        }
+    }
+
     // One of several tasks that each watch a folder of their own.
-    fn follow_one { mut fs: Fs, mut mem: Mem, root: []u8, name: []u8, mut ready: sync::Atomic(u32) } -> ! {
+    fn follow_one { mut fs: Fs, mut mem: Mem, root: []u8, name: []u8, ready: sync::Atomic(u32) } -> ! {
         let mut heap = heap::new{ &mem }
         let w = try watch::open{ &fs, path = root, options = everything{} }
         defer watch::close{ &fs, watch = w }
-        _ = sync::add{ atomic = &ready, value = 1 }
+        _ = sync::add{ atomic = ready, value = 1 }
         let mut log = make_log{ heap = &heap }
         try await_change{ &fs, &heap, watch = w, &log, kind = Kind::made, path = name }
     }
@@ -427,18 +456,19 @@ namespace watch_tests {
         defer _ = remove_tree{ &fs, &heap, path = root } iferr {}
         let names: [_][]u8 = ["a", "b", "c", "d", "e", "f"]
         for name in names { try make_dir{ &fs, &heap, root, name } }
-        let mut ready = sync::atomic(u32){ value = 0, .. }
+        let ready = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = ready }
         let mut g = task::Group{ .. }
         for name in names {
-            try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root = try join{ &heap, a = root, b = name }, name, &ready, _ } }
+            try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root = try join{ &heap, a = root, b = name }, name, ready, _ } }
         }
         // And two of one folder, which each tell of everything.
-        try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root, name = "a/a", &ready, _ } }
-        try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root, name = "f/f", &ready, _ } }
-        while sync::load{ atomic = &ready } < 8 and not task::wait_all_for{ &threads, group = &g, nanoseconds = 1000000 } {}
+        try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root, name = "a/a", ready, _ } }
+        try task::start_concurrent_in{ &threads, group = &g, run = follow_one{ &fs, &mem, root, name = "f/f", ready, _ } }
+        while sync::load{ atomic = ready } < 8 and not task::wait_all_for{ &threads, group = &g, nanoseconds = 1000000 } {}
         for name in names { try write{ &fs, &heap, root = try join{ &heap, a = root, b = name }, name, bytes = "x" } }
         try task::wait_all{ &threads, group = &g }
-        @expect(&t, sync::load{ atomic = &ready } == 8)
+        @expect(&t, sync::load{ atomic = ready } == 8)
     }
 
     #test

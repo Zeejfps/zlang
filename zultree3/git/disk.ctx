@@ -86,25 +86,10 @@ namespace git {
     }
 
     // Deletes the link at `path` and not what it points to. On Windows one to a folder goes as a
-    // folder does. Elsewhere fs::remove takes one to a folder for that folder, and refuses: a file is
-    // given its name, which puts it in the link's place, and goes.
+    // folder does.
     fn delete_link { mut fs: Fs, path: []u8 } -> ! {
         if fs::remove_dir{ &fs, path } is ok { return }
-        fs::remove{ &fs, path } iferr err{ error } {
-            if target::OS == Os::windows or not (error is fs::is_directory) or try fs::get_kind{ &fs, path } != fs::Kind::link { return error }
-            let end: []u8 = ".z3-unlinked"
-            let mut own: [4096]u8
-            if path.len + end.len > own.len { return error }
-            for part at i in [path, end] { for c at k in part { own[i * path.len + k] = c } }
-            let file = own[..path.len + end.len]
-            let made = try fs::open{ &fs, path = file, mode = fs::Mode::create }
-            fs::close{ &fs, file = made } iferr {}
-            fs::rename{ &fs, from = file, to = path } iferr err{ error = why } {
-                fs::remove{ &fs, path = file } iferr {}
-                return why
-            }
-            try fs::remove{ &fs, path }
-        }
+        try fs::remove{ &fs, path }
     }
 
     // Deletes the folder `dir` with all in it, going on past what can't be: true if nothing is left.

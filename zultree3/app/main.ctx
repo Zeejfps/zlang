@@ -92,19 +92,19 @@ fn main {
     let lang = choose_language{ forced = opts.host.lang, language = store.settings.language, system = system_lang }
     _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
 
-    let mut work = work::make{ &proc, heap = &h, options = work::Options{ .. } } iferr err{ error } {
+    let mut work = work::make{ &proc, &threads, heap = &h, options = work::Options{ .. } } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) }
         return 1
     }
-    let mut bell = sync::make(u64){ &threads, value = 0 }
-    // Rung whenever the window is woken, for a scripted run, which waits here and not at SDL.
+    // Rung whenever the window is woken, for a scripted run, which waits here and not at SDL. It lasts as
+    // long as the program, as the tasks that ring it may.
     let woken = sync::make(u64){ &threads, value = 0 } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) }
         return 1
     }
     let mut crew = task::Group{ .. }
     let waker = ui_sdl::make_waker{ &sdl }
-    work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = wake_window{ &sdl, waker, woken, _ } } iferr err{ error } {
+    work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = wake_window{ &sdl, waker, woken, _ } } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree3: can't start its tasks: {}\n", error) }
         return 1
     }
@@ -133,13 +133,13 @@ fn main {
     if let path = opts.repo { open_path{ &fs, &app, path } }
     let mut log: [16384]u8
     let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, hold = opts.hold, unsettled = opts.unsettled, timing = opts.timing, times = list::new(u32){ realloc = heap::alloc, heap = &h }, .. }
-    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, &bell, woken, &library, group = &keepers, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, mono, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, woken, &library, group = &keepers, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, mono, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         1
     }
     // The shells end with the app; then what was asked of git before is done, as far as it ends soon, and what came of it is kept.
     term::quit{ terminals = &app.terminals.crew, &threads, group = &keepers }
-    work::quit{ work = &app.work, &bell, &threads, &clock, group = &crew }
+    work::quit{ work = &app.work, &threads, &clock, group = &crew }
     _ = zultree3::take_reports{ &app }
     write_store{ &io, &fs, &app }
     save_tabs{ &io, &fs, &shell }
@@ -281,7 +281,7 @@ struct Shell {
 }
 
 fn run {
-    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut fs: Fs, mut bell: work::Bell, woken: work::Bell, mut library: vt::Library, mut group: task::Group, mut shell: Shell,
+    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut fs: Fs, woken: work::Bell, mut library: vt::Library, mut group: task::Group, mut shell: Shell,
     mut heap: arena::Arena, clip_heap: *mut heap::Heap, opts: Options, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mono: ui_fonts::MonoFaces, log: []mut u8,
 } -> !i32 {
     let mut host = opts.host
@@ -316,7 +316,7 @@ fn run {
     shell.system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark
     shell.docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang = shell.lang } }
     follow_scale{ &shell, desk = &d }
-    let failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = host, program = take_turn{ &shell, &clock, &proc, &threads, &bell, woken, &library, &group, _ } }
+    let failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = host, program = take_turn{ &shell, &clock, &proc, &threads, woken, &library, &group, _ } }
     follow_place{ &shell, desk = &d, &sdl }
     if shell.placed and shell.place.known { zultree3::keep_window_place{ store = &shell.app.store, place = shell.place } }
     if let dir = opts.shots {
@@ -330,7 +330,7 @@ fn run {
 }
 
 fn take_turn {
-    mut shell: Shell, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut bell: work::Bell, woken: work::Bell, mut library: vt::Library, mut group: task::Group,
+    mut shell: Shell, mut clock: Clock, mut proc: Proc, mut threads: Threads, woken: work::Bell, mut library: vt::Library, mut group: task::Group,
     mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
 } -> ui_desk::Reply {
     let app = shell.app
@@ -348,8 +348,8 @@ fn take_turn {
             app.now = if shell.clock_now > 0 { shell.clock_now } else { @as(u64, @max(clock::read_wall{ &clock }, 0)) / 1000000000 }
             app.live = shell.clock_now == 0
             take_dropped{ &fs, app = &app.* }
-            if shell.scripted { settle_work{ &shell, &fs, &threads, &clock, &bell, woken } }
-            let mut changed = work::step{ work = &app.work, &bell, &clock } iferr { false }
+            if shell.scripted { settle_work{ &shell, &fs, &threads, &clock, woken } }
+            let mut changed = work::step{ work = &app.work, &clock } iferr { false }
             if zultree3::take_reports{ app = &app.* } { changed = true }
             if zultree3::follow_terminals{ &proc, &fs, &threads, &clock, &library, &group, app = &app.*, redraw = owe_root{ &desk, docks = shell.docks, _ } } { changed = true }
             if app.terminals.clipped {
@@ -390,7 +390,7 @@ fn take_turn {
             shell.docks = own
             grant_wish{ &shell, &desk, &sdl, &proc, &fs, &ui }
             zultree3::drop_views{ &ui, app = &app.* }
-            let known = work::step{ work = &app.work, &bell, &clock } iferr { false }
+            let known = work::step{ work = &app.work, &clock } iferr { false }
             return ui_desk::Reply{ changed = known or app.changes != before or app.tabs.layout != layout, quit = app.quit }
         }
         event{ window, event } => {
@@ -511,13 +511,13 @@ fn keep { mut shell: Shell, mut clock: Clock, mut desk: ui_desk::Desk, mut sdl: 
 const HOLD_LOOK: u64 = 10000000
 
 // Until git has done all that is wanted, and nothing holds it.
-fn settle_work { mut shell: Shell, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut bell: work::Bell, woken: work::Bell } {
+fn settle_work { mut shell: Shell, mut fs: Fs, mut threads: Threads, mut clock: Clock, woken: work::Bell } {
     let app = shell.app
     let until = clock::read_monotonic{ &clock } + PATIENCE
     while true {
         // What wakes it from here on is heard.
         let seen = sync::get{ guarded = woken }
-        _ = work::step{ work = &app.work, &bell, &clock } iferr { return }
+        _ = work::step{ work = &app.work, &clock } iferr { return }
         _ = zultree3::take_reports{ app = &app.* }
         let now = clock::read_monotonic{ &clock }
         let held = if let path = shell.hold { fs::get_kind{ &fs, path } is ok } else { false }

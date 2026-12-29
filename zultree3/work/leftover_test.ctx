@@ -23,22 +23,21 @@ namespace work_tests {
         for one in list::items{ list = s.said.undos.all } { if one.undo is own{ lock } { if let file = lock { try fs::close{ &fs, file } } } }
         git::forget_undos{ said = &s.said }
 
-        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
-        let mut bell = sync::make(u64){ &threads, value = 0 }
-        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let woken = try sync::make(u64){ &threads, value = 0 }
         let mut crew = task::Group{ .. }
-        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = work::ring{ bell = woken, _ } }
         try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
         work::activate{ &work, repo = 1 }
         // The folder the repository is in, and one that is named.
         for ask in [work::Ask::leftovers{ folder = "" }, work::Ask::leftovers{ folder = s.root }] {
-            @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 5, repo = 1, ask })
+            @require(&t, try wait_answer{ &threads, &clock, &work, woken, seat = 5, repo = 1, ask })
             @expect(&t, count_leftovers{ &work, ask } == 1)
         }
         // Done, and then there is none.
         for cleared in [true, false] {
             _ = try act{ &work, repo = 1, action = work::Action::clear_leftover{ path = folder } }
-            @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+            @require(&t, try wait_until{ &threads, &clock, &work, woken, check = has_reports{ count = 1, _ } })
             let mut report = work::take_report{ &work } ifnull { return }
             @expect(&t, if cleared { report.outcome is done } else { report.outcome is not_done })
             work::free_report{ &report }
@@ -46,18 +45,19 @@ namespace work_tests {
         // Asked for anew, it is looked for anew.
         work::leave{ &work, seat = 5 }
         let ask = work::Ask::leftovers{ folder = "" }
-        @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 5, repo = 1, ask })
+        @require(&t, try wait_answer{ &threads, &clock, &work, woken, seat = 5, repo = 1, ask })
         @expect(&t, count_leftovers{ &work, ask } == 0)
 
         // A broken note of git's, put away.
         try scene::write{ &fs, &s, path = ".git/MERGE_AUTOSTASH", bytes = "" }
         _ = try act{ &work, repo = 1, action = work::Action::keep_aside }
-        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        @require(&t, try wait_until{ &threads, &clock, &work, woken, check = has_reports{ count = 1, _ } })
         let mut report = work::take_report{ &work } ifnull { return }
         @expect(&t, report.outcome is aside_kept{ how == git::AsideKept::unusable })
         @expect(&t, git::ends_with{ text = list::items{ list = report.words }, suffix = "MERGE_AUTOSTASH.bad" })
         work::free_report{ &report }
-        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::quit{ &work, &threads, &clock, group = &crew }
         work::free{ &work }
+        sync::free{ guarded = woken }
     }
 }

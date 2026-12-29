@@ -50,9 +50,13 @@ namespace git_leftover_tests {
     fn stop_making { mut t: Test, mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut s: scene::Scene, dir: []u8, path: []u8, what: git_half_tests::Ours, folder: []u8, saves: Saves } -> ! {
         let heap = s.heap
         try write_in{ &fs, heap, dir = s.root, path = "go", bytes = "" }
+        // The user's git is run beside ours, whose Said is lent meanwhile.
+        let mut other = git::make_said{ heap }
+        defer git::free_said{ said = &other }
+        other.env = s.said.env
         {
             let mut call: task::Task(!bool)
-            try task::start_concurrent{ &threads, task = &call, run = git_half_tests::make{ &proc, &fs, &threads, said = &s.said, dir, path, what, _ } }
+            try task::start_concurrent{ &threads, task = &call, run = git_half_tests::make_lent{ &proc, &fs, &threads, lent = scene::lend{ said = &s.said }, dir, path, what, _ } }
             let began = scene::wait_for{ &fs, &threads, &clock, path = try scene::join{ heap, a = s.root, b = "began" } }
             if not began {
                 _ = task::cancel{ &threads, task = &call } iferr {}
@@ -69,7 +73,6 @@ namespace git_leftover_tests {
                 ignored => { try write_in{ &fs, heap, dir = folder, path = "mine.o", bytes = "x" } }
                 edited => { try write_in{ &fs, heap, dir = folder, path = "a", bytes = "0\nmine\n" } }
                 committed => {
-                    let mut other = git::make_aside{ said = s.said }
                     let mut out = git::make_text{ heap }
                     _ = try git::run_git{ &proc, &fs, said = &other, dir = folder, call = git::Call{ args = ["commit-tree", "-m", "mine", "-p", "HEAD", "HEAD^{tree}"], .. }, &out, most = git::NO_MOST }
                     _ = try git::run_git{ &proc, &fs, said = &other, dir = folder, call = git::Call{ args = ["update-ref", "--no-deref", "HEAD", git::trim_end{ text = list::items{ list = out } }], .. }, &out, most = git::NO_MOST }

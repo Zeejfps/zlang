@@ -2,19 +2,18 @@
 // done in order. The app calls this package from the window's thread alone, never waits for it but
 // to quit, and never takes a lock.
 //
-//   let mut work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
-//   let mut bell = sync::make(u64){ &threads, value = 0 }        // what the tasks wait on; only to be passed along
+//   let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ .. } }
 //   let mut crew = task::Group{ .. }                             // the tasks
-//   try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = ui_sdl::wake{ waking = &sdl, waker, _ } }
+//   try work::start{ &proc, &fs, &threads, &clock, work, group = &crew, wake = ui_sdl::wake{ waking = &sdl, waker, _ } }
 //   try work::list_repo{ &work, repo = 7, path = "C:/code/x", under = 0 }
 //   work::activate{ &work, repo = 7 }
 //   ...
-//   changed = try work::step{ &work, &bell, &clock }              // at every tick, and after every frame
+//   changed = try work::step{ &work, &clock }                     // at every tick, and after every frame
 //   match work::get_status{ work, repo = 7 } { ready{ data } => ... }
 //   let ticket = try work::act{ &work, repo = 7, action = work::Action::stage{ paths } }
 //   while true { let mut report = work::take_report{ &work } ifnull { break } ... }
 //   ...
-//   work::quit{ &work, &bell, &threads, &clock, group = &crew }
+//   work::quit{ &work, &threads, &clock, group = &crew }
 //   work::free{ &work }
 //
 // Everything a call is given is copied; everything that takes `mut work` returns at once.
@@ -24,11 +23,19 @@
 //   Work     the window's: all that is known, what is to be read, the actions that wait, the answers
 //            to asks. Nothing else reads or writes it, so the app reads it freely in a frame. What it
 //            gives lasts until the next `step` or other change asked of it.
-//   Job      one read, action or watch, with copies of all it needs. The window makes it, hands it
-//            over, and has it back, to free, when it is over.
-//   Box      between the two: finds on their way to the window, jobs on their way to the tasks. Under
-//            a lock that is held only to add one or to take the whole list. A find is a value that
-//            is moved: the lists in it are never copied.
+//   Job      the window's too: one read, action or watch, with copies of all it needs. It makes it,
+//            and frees it when it is over.
+//   Errand   what the job's one task is handed of it, once (sync::own, in keeper.ctx): the texts, which
+//            nobody changes until the job is over, and the walk of a page to be read, which is the
+//            task's until it posts it back.
+//   Signs    a value under a lock for each job: whether it is to stop and whether it has finished; and
+//            for a watch, how long to wait for quiet, and the folders to say nothing of, which are the
+//            task's once it has taken them.
+//   Box      between the two, a value under a lock (sync::Guarded), held only to add one or to take the
+//            whole list: finds on their way to the window, jobs on their way to the tasks. A find is a
+//            value that is moved: the lists in it are never copied.
+//
+// So no task has a pointer to anything of Work's but what an Errand holds.
 //
 // Which task does what (keeper.ctx)
 //
@@ -66,7 +73,7 @@
 // operation in progress, does so once: it puts changes that a merge had left aside in the list of
 // stashes (git::Aside).
 
-use std::{Clock, Proc, Threads, clock, heap, list, mutex, sync, task}
+use std::{Clock, Proc, Threads, clock, heap, list, sync, task}
 
 namespace work {
     // How many reads run at once. The active repo's own first few fill them.
@@ -87,7 +94,9 @@ namespace work {
 
     struct Work {
         heap: *mut heap::Heap,
-        box: *mut Box,
+        threads: Threads,                                   // for a job's signs, which std keeps
+        box: sync::Guarded(Box),
+        posted: sync::Atomic(bool),                         // there is something in the box for the window
         windows: bool,
         own: Keep,                                          // env
         env: [][]u8,
@@ -96,7 +105,7 @@ namespace work {
         asked: list::List(*mut Asked, heap::Heap),
         seats: list::List(Seat, heap::Heap),
         waiting: list::List(*mut Job, heap::Heap),          // actions not started, in order
-        jobs: list::List(*mut Job, heap::Heap),             // handed over, and not over yet
+        jobs: list::List(*mut Job, heap::Heap),             // ordered or handed over, and not over yet
         orders: list::List(*mut Job, heap::Heap),           // of those, the ones the next hand-over takes
         reports: list::List(Report, heap::Heap),
         profile_keep: Keep,
@@ -111,11 +120,10 @@ namespace work {
         now: u64 = 0,                                       // the last step's time
         last_version: u64 = 0,
         last_ticket: u64 = 0,
+        last_job: u64 = 0,
         uses: u64 = 0,                                      // counts asks, to tell the oldest answer
         reads: u64 = 0,                                     // reads started so far
         unsettled: bool = true,
-        ringing: bool = false,                              // something is to be told to the tasks, though no job is ordered
-        stopping: bool = false,                             // a watch is to stop
         changed: bool = false,                              // what the app shows isn't what is known
         quitting: bool = false,
     }
@@ -165,15 +173,23 @@ namespace work {
     // ---- making it
 
     // `heap` must outlive it. Nothing runs until `start`.
-    fn make { mut proc: Proc, heap: *mut heap::Heap, options: Options } -> !Work {
-        let box = try std::alloc::new(Box, heap::Heap){ realloc = heap::alloc, heap, value = Box{
-            lock = mutex::make{}, mail = list::new(Mail){ realloc = heap::alloc, heap }, orders = list::new(*mut Job){ realloc = heap::alloc, heap },
-            alarm = 0, posted = 0, ordered = 0, stopping = 0,
-        } }
+    fn make { mut proc: Proc, mut threads: Threads, heap: *mut heap::Heap, options: Options } -> !Work {
         let mut own = make_keep{ heap }
-        let env = try keep_texts{ keep = &own, texts = options.env }
+        let env = keep_texts{ keep = &own, texts = options.env } iferr err{ error } {
+            free_keep{ keep = &own }
+            return error
+        }
+        let posted = sync::atomic(bool){ &threads, value = false } iferr err{ error } {
+            free_keep{ keep = &own }
+            return error
+        }
+        let box = sync::make(Box){ &threads, value = Box{ mail = list::new(Mail){ realloc = heap::alloc, heap }, over = list::new(u64){ realloc = heap::alloc, heap }, orders = list::new(Errand){ realloc = heap::alloc, heap }, alarm = 0 } } iferr err{ error } {
+            sync::free_atomic{ atomic = posted }
+            free_keep{ keep = &own }
+            return error
+        }
         return Work{
-            heap, box, windows = git::is_windows{ &proc }, own, env,
+            heap, threads, box, posted, windows = git::is_windows{ &proc }, own, env,
             repos = list::new(*mut Entry){ realloc = heap::alloc, heap },
             asked = list::new(*mut Asked){ realloc = heap::alloc, heap },
             seats = list::new(Seat){ realloc = heap::alloc, heap },
@@ -197,10 +213,6 @@ namespace work {
         for j in list::items{ list = work.jobs } { free_job{ job = j } }
         for a in list::items{ list = work.asked } { free_asked{ heap = work.heap, asked = a } }
         for e in list::items{ list = work.repos } { free_entry{ heap = work.heap, entry = e } }
-        for m in list::items{ list = work.box.mail } {
-            let mut own = m.out
-            free_out{ heap = work.heap, out = &own }
-        }
         list::free{ list = &work.reports }
         list::free{ list = &work.waiting }
         list::free{ list = &work.jobs }
@@ -213,22 +225,34 @@ namespace work {
         free_failure{ failure = &work.accounts.head.why }
         list::free{ list = &work.accounts_host }
         free_keep{ keep = &work.own }
-        list::free{ list = &work.box.mail }
-        list::free{ list = &work.box.orders }
-        std::alloc::free(Box, heap::Heap){ realloc = heap::alloc, heap = work.heap, p = work.box }
+        sync::with{ guarded = work.box, run = empty_box{ heap = work.heap, _ } }
+        sync::free{ guarded = work.box }
+        sync::free_atomic{ atomic = work.posted }
+    }
+
+    // Everything in it back to the heap.
+    fn empty_box { heap: *mut heap::Heap, mut value: Box } {
+        for m in list::items{ list = value.mail } {
+            let mut own = m.out
+            free_out{ heap, out = &own }
+        }
+        for errand in list::items{ list = value.orders } { free_errand{ errand } }
+        list::free{ list = &value.mail }
+        list::free{ list = &value.over }
+        list::free{ list = &value.orders }
     }
 
     // Stops reads, watches and what talks to a remote, drops the actions that wait, and lets one that
     // is on the files finish, for GRACE at most; then ends the tasks. It is the one call that waits.
-    fn quit { mut work: Work, mut bell: Bell, mut threads: Threads, mut clock: Clock, mut group: task::Group } {
+    fn quit { mut work: Work, mut threads: Threads, mut clock: Clock, mut group: task::Group } {
         work.quitting = true
         for j in list::items{ list = work.waiting } { free_job{ job = j } }
         list::clear{ list = &work.waiting }
-        for j in list::items{ list = work.jobs } { if j.kind != Kind::act or not j.local { stop_job{ &work, job = j } } }
+        for j in list::items{ list = work.jobs } { if j.kind != Kind::act or not j.local { stop_job{ job = j } } }
         let mut until = clock::read_monotonic{ &clock } + GRACE
         let mut late = false
         while true {
-            _ = step{ &work, &bell, &clock } iferr {}
+            _ = step{ &work, &clock } iferr {}
             if work.jobs.len == 0 { break }
             let now = clock::read_monotonic{ &clock }
             if now >= until {
@@ -236,19 +260,21 @@ namespace work {
                 if late { break }
                 late = true
                 until = now + GRACE
-                for j in list::items{ list = work.jobs } { stop_job{ &work, job = j } }
+                for j in list::items{ list = work.jobs } { stop_job{ job = j } }
                 continue
             }
-            _ = task::run_within{ cancel = &threads, nanoseconds = until - now, run = wait_for_post{ &threads, &bell, box = work.box, _ } } iferr {}
+            _ = task::run_within{ cancel = &threads, nanoseconds = until - now, run = wait_for_post{ &threads, box = work.box, _ } } iferr {}
         }
         task::cancel_all{ &threads, &group }
     }
 
-    fn wait_for_post { mut threads: Threads, mut bell: Bell, box: *mut Box } -> ! {
-        try sync::when{ &threads, guarded = &bell, ready = has_post{ box, _ }, run = go_on{ _ } }
+    fn wait_for_post { mut threads: Threads, box: sync::Guarded(Box) } -> ! {
+        try sync::when{ &threads, guarded = box, ready = has_post{ _ }, run = leave_box{ _ } }
     }
 
-    fn has_post { box: *mut Box, value: u64 } -> bool { return @atomic_load(&box.posted) != 0 }
+    fn has_post { value: Box } -> bool { return value.mail.len > 0 or value.over.len > 0 }
+
+    fn leave_box { mut value: Box } -> ! {}
 
     // ---- the repos
 
@@ -296,7 +322,7 @@ namespace work {
             resume_folders{ &work, ticket = get_ticket{ job = j } }
             free_job{ job = j }
         }
-        for j in list::items{ list = work.jobs } { if j.repo == repo and (j.kind != Kind::act or j.background) { stop_job{ &work, job = j } } }
+        for j in list::items{ list = work.jobs } { if j.repo == repo and (j.kind != Kind::act or j.background) { stop_job{ job = j } } }
         for e at k in list::items{ list = work.repos } {
             if e != entry { continue }
             store::drop_at(*mut Entry){ list = &work.repos, at = k }
@@ -361,7 +387,7 @@ namespace work {
     // folder is still there: a watch goes along with one that is renamed.
     fn gain_focus { mut work: Work } -> ! {
         for j in list::items{ list = work.jobs } { if j.kind == Kind::look { return } }
-        let job = try make_job{ work, entry = null, kind = Kind::look }
+        let job = try make_job{ &work, entry = null, kind = Kind::look }
         look_again{ &work, job } iferr err{ error } {
             free_job{ job }
             return error
@@ -465,7 +491,7 @@ namespace work {
         entry.find_keep = keep
         entry.find = own
         replace_read{ &work, head = &entry.search.head }
-        if let more = entry.more[1].job { stop_job{ &work, job = more } }
+        if let more = entry.more[1].job { stop_job{ job = more } }
         entry.more[1] = Paging{ .. }
         // What another search found is not this one's.
         if entry.search.head.has or entry.search.head.failed {
@@ -524,7 +550,7 @@ namespace work {
         // git without a folder would work in the program's own.
         let homeless = action is clone | init | sign_in | sign_out
         if homeless != (repo == 0) or (entry == null and not homeless) { return no_repo }
-        let job = try make_job{ work, entry, kind = Kind::act }
+        let job = try make_job{ &work, entry, kind = Kind::act }
         fill_act{ &work, job, entry, action, quietly = false, losses } iferr err{ error } {
             free_job{ job }
             return error
@@ -569,11 +595,12 @@ namespace work {
             store::drop_at(*mut Job){ list = &work.waiting, at = i }
             resume_folders{ &work, ticket }
             finish_action{ &work, job = j, outcome = Outcome::failed{ fault = Fault::stopped }, words = git::make_text{ heap = work.heap }, lock = git::make_text{ heap = work.heap }, aside = null, left_over = git::make_text{ heap = work.heap }, ran = false }
+            give_report{ &work, job = j }
             free_job{ job = j }
             work.unsettled = true
             return
         }
-        for j in list::items{ list = work.jobs } { if get_ticket{ job = j } == ticket { stop_job{ &work, job = j } } }
+        for j in list::items{ list = work.jobs } { if get_ticket{ job = j } == ticket { stop_job{ job = j } } }
         work.changed = true
     }
 
@@ -679,7 +706,7 @@ namespace work {
         asked.seats = asked.seats - 1
         if asked.seats > 0 { return }
         if let job = asked.part.head.job {
-            stop_job{ &work, job }
+            stop_job{ job }
             job.asked = null
             asked.part.head.job = null
             asked.part.head.stale = true
@@ -698,7 +725,7 @@ namespace work {
     fn drop_asked { mut work: Work, at: usize } {
         let asked = list::items{ list = work.asked }[at]
         if let job = asked.part.head.job {
-            stop_job{ &work, job }
+            stop_job{ job }
             job.asked = null
         }
         store::drop_at(*mut Asked){ list = &work.asked, at }
@@ -780,7 +807,7 @@ namespace work {
     }
 
     fn see_running { job: *mut Job } -> ?Running {
-        if job.task is act{ ticket, action } { return Running{ ticket, repo = job.repo, action, progress = job.progress, began = job.began, stopping = @atomic_load(&job.stop) != 0, background = job.background } }
+        if job.task is act{ ticket, action } { return Running{ ticket, repo = job.repo, action, progress = job.progress, began = job.began, stopping = job.stopping, background = job.background } }
         return null
     }
 

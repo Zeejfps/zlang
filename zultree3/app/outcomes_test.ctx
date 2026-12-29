@@ -119,7 +119,7 @@ namespace zultree3_tests {
     fn what_an_action_left_behind_is_told { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let store = try store::load{ &fs, &mem, heap = &h, dir = "no such folder", ungrouped = name_group{ _ } }
-        let work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
+        let work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ .. } }
         let mut app = zultree3::make_app{ heap = &h, store, work, terminals = try zultree3::make_terminals{ &threads, heap = &h }, windows = true, lang = l10n::pick_tag{ tag = "en" } }
         let mut report = make_report{ heap = &h, action = work::Action::fetch{ options = git::FetchOptions{ .. } }, outcome = work::Outcome::failed{ fault = work::Fault::stopped }, words = "" }
         report.repo = 0

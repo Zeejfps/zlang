@@ -1,6 +1,8 @@
 // One piece of work for a task, what it finds, and how the finds come back to the window's thread.
 //
-//   Job, Task        what is to be done, with a copy of all it needs
+//   Job, Task        what is to be done, with a copy of all it needs: the window's
+//   Errand           what the job's task is handed of it
+//   Signs            what the window says to the task meanwhile, and the task to its minder
 //   Out              something found: a job may find several, and says each as soon as it has it
 //   Box              where the finds wait, under a lock, for the next `step` to take the whole list
 //   run_task         does the job's task, on a task of its own (keeper.ctx)
@@ -9,7 +11,7 @@
 // more, and the platform's heap is every thread's, so what one task has made another may keep and
 // free.
 
-use std::{Clock, Fs, Proc, Threads, clock, fs, heap, list, mutex, sync, task}
+use std::{Clock, Fs, Proc, Threads, clock, fs, heap, list, sync, task}
 
 namespace work {
     // What a job reads, or does. The first are a repo's parts, each with a Head.
@@ -49,28 +51,63 @@ namespace work {
     // repository; or one that several share, in which this one's own is at `place`.
     union Root { files{ has_git: bool }, git, shared{ place: []u8 } }
 
+    // Of the window's thread alone: a task has the job's number, and its Errand.
     struct Job {
+        id: u64,                        // no other's, before or after
         heap: *mut heap::Heap,
-        keep: Keep,                     // what the texts here are in
+        keep: Keep,                     // what the texts here are in, which don't change from the hand-over on
         repo: u64,                      // 0 for none
         kind: Kind,
         task: Task,
         dir: []u8, git_dir: []u8, common_dir: []u8,
         env: [][]u8,
-        // The window's.
+        signs: sync::Guarded(Signs),
         asked: ?*mut Asked = null,
         local: bool = false,            // an action that touches the index or the files: `quit` lets it finish
         brief: bool = false,            // and talks to no remote: reads wait for it
         background: bool = false,       // a fetch the user didn't ask for
         reported: bool = false,         // an action's end has come
+        report: ?Report = null,         // its report, until all of the job is over: the action's texts are in `keep`
+        given: bool = false,            // handed over: the walk of a `more` is the Errand's
+        stopping: bool = false,         // told to end
         began: u64 = 0,
         progress: ?git::Progress = null,
-        // Both sides', by atomics: `stop`, it is to end; `finished`, the task has done; `over`, all
-        // of it has ended, and the job is the window's again; `quiet`, how long a watch waits for
-        // changes to stop, in nanoseconds.
-        stop: u32 = 0, finished: u32 = 0, over: u32 = 0, quiet: u64 = QUIET_LEAST,
-        // Folders a watch is to say nothing of. `next_skips` is under the box's lock.
-        skips: ?*mut Skips = null, next_skips: ?*mut Skips = null,
+    }
+
+    // A job as its task has it. It is handed over once (keep_tasks) and holds pointers:
+    //
+    //   the texts   the job's, which nobody changes, and which the window frees once the job is over
+    //   the walk    of a `more`, the task's from the hand-over until it posts it back
+    //   `heap`      Work's, through which nothing is written but by the platform's heap, any thread's
+    struct Errand { job: u64, heap: *mut heap::Heap, kind: Kind, task: Task, dir: []u8, git_dir: []u8, common_dir: []u8, env: [][]u8, signs: sync::Guarded(Signs) }
+
+    fn make_errand { job: *mut Job } -> Errand {
+        return Errand{ job = job.id, heap = job.heap, kind = job.kind, task = job.task, dir = job.dir, git_dir = job.git_dir, common_dir = job.common_dir, env = job.env, signs = job.signs }
+    }
+
+    // One that no task has begun.
+    fn free_errand { errand: Errand } {
+        if errand.task is more{ cursor } {
+            let mut own = cursor
+            free_cursor{ cursor = &own }
+        }
+    }
+
+    // What is said of a job while it goes on. `stop`: it is to end; `finished`: its task has done;
+    // `quiet`: how long a watch waits for changes to stop, in nanoseconds; `skips`: folders a watch is
+    // to say nothing of, whoever takes them having them to free.
+    struct Signs { stop: bool = false, finished: bool = false, quiet: u64 = QUIET_LEAST, skips: ?*mut Skips = null }
+
+    fn say_stop { mut value: Signs } { value.stop = true }
+    fn say_finished { mut value: Signs } { value.finished = true }
+    fn is_finished { mut value: Signs } -> bool { return value.finished }
+    fn set_quiet { quiet: u64, mut value: Signs } { value.quiet = quiet }
+
+    // Puts `skips` in the place of what it had, which it holds then.
+    fn swap_skips { mut skips: ?*mut Skips, mut value: Signs } {
+        let held = value.skips
+        value.skips = skips
+        skips = held
     }
 
     struct Skips { keep: Keep, paths: [][]u8 }
@@ -195,113 +232,123 @@ namespace work {
     // A job that is over, or was never started.
     fn free_job { job: *mut Job } {
         let heap = job.heap
-        // A walk that never got to a task, or that a stopped one left.
-        if job.task is more{ cursor } {
-            if @atomic_load(&job.finished) == 0 {
-                let mut own = cursor
-                free_cursor{ cursor = &own }
-            }
+        if not job.given { free_errand{ errand = make_errand{ job } } }
+        let mut skips: ?*mut Skips = null
+        sync::with{ guarded = job.signs, run = swap_skips{ &skips, _ } }
+        if let s = skips { free_skips{ heap, skips = s } }
+        sync::free{ guarded = job.signs }
+        if let left = job.report {
+            let mut own = left
+            free_report{ report = &own }
         }
-        if let s = job.skips { free_skips{ heap, skips = s } }
-        if let s = job.next_skips { free_skips{ heap, skips = s } }
         free_keep{ keep = &job.keep }
         std::alloc::free(Job, heap::Heap){ realloc = heap::alloc, heap, p = job }
     }
 
     // ---- the box
 
-    struct Mail { job: *mut Job, out: Out }
+    // `job`: the number of the one that found it.
+    struct Mail { job: u64, out: Out }
 
-    // Reached through a pointer by the window's thread and every task, under `lock` but for the
-    // atomics: `posted`, there is something for the window; `ordered`, for the keeper; `stopping`, a
-    // watch among what is to stop.
+    // Under a lock (sync::Guarded), which whoever adds one or takes a list holds for no longer than
+    // that. What is in it is moved: from the window to the keeper in `orders`, from a task to the window
+    // in `mail`, whose lists are the taker's from then on, and the giver's no more.
     struct Box {
-        lock: mutex::Mutex,
         mail: list::List(Mail, heap::Heap),
-        orders: list::List(*mut Job, heap::Heap),       // jobs to start
+        over: list::List(u64, heap::Heap),              // jobs all of whose tasks have ended, whose mail is in before them
+        orders: list::List(Errand, heap::Heap),         // to start, in order
         alarm: u64,                                     // when to wake the window; 0 for never
-        posted: u32,
-        ordered: u32,
-        stopping: u32,
     }
 
-    // Rung for the tasks that wait: when there are orders, when a task has finished, when a job is
-    // to stop. What it holds says nothing.
-    type Bell = sync::Guarded(u64)
-
-    fn ring { mut bell: Bell } { sync::with{ guarded = &bell, run = count_ring{ _ } } }
-
-    fn count_ring { mut value: u64 } { value = value +% 1 }
+    // What every task has of the window's: the box, and whether there is something in it for the window,
+    // which so needn't lock it to see. `wake`, beside it everywhere, wakes the window.
+    struct Line { box: sync::Guarded(Box), posted: sync::Atomic(bool) }
 
     // Leaves `out` for the window, and wakes it. Where there is no memory for it, it is lost, and the
     // window learns when the job is over that nothing came.
-    fn post { box: *mut Box, job: *mut Job, out: Out, wake: &thread fn{} } {
+    fn post { line: Line, wake: &thread fn{}, errand: Errand, out: Out } {
         let mut own = out
-        let mut kept = true
-        {
-            mutex::lock{ mutex = &box.lock }
-            defer mutex::unlock{ mutex = &box.lock }
-            list::push{ list = &box.mail, item = Mail{ job, out } } iferr { kept = false }
-            @atomic_store(&box.posted, 1)
-        }
-        if not kept { free_out{ heap = job.heap, out = &own } }
+        let kept = sync::with{ guarded = line.box, run = put_mail{ mail = Mail{ job = errand.job, out }, posted = line.posted, _ } }
+        if not kept { free_out{ heap = errand.heap, out = &own } }
         wake{}
     }
 
+    fn put_mail { mail: Mail, posted: sync::Atomic(bool), mut value: Box } -> bool {
+        list::push{ list = &value.mail, item = mail } iferr { return false }
+        sync::store{ atomic = posted, value = true }
+        return true
+    }
+
+    // The job is the window's to end from here on.
+    fn end_job { line: Line, wake: &thread fn{}, job: u64 } {
+        sync::with{ guarded = line.box, run = put_over{ job, posted = line.posted, _ } }
+        wake{}
+    }
+
+    // There is room for it: the window makes that for every job it hands over (put_orders, take_mail).
+    fn put_over { job: u64, posted: sync::Atomic(bool), mut value: Box } {
+        list::push{ list = &value.over, item = job } iferr { @panic("no room was kept for a job's end") }
+        sync::store{ atomic = posted, value = true }
+    }
+
+    // Rung to tell who waits at it that something has happened. What it holds says nothing.
+    type Bell = sync::Guarded(u64)
+
+    fn ring { bell: Bell } { sync::with{ guarded = bell, run = count_ring{ _ } } }
+
+    fn count_ring { mut value: u64 } { value = value +% 1 }
+
+    fn go_on { mut value: u64 } -> ! {}
+
     // ---- a job's task
 
-    // The task of `job`, to its end. What it finds is posted; when it fails so is why, unless it was
+    // The task of a job, to its end. What it finds is posted; when it fails so is why, unless it was
     // stopped: then nobody wants to know.
-    fn run_task {
-        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut bell: Bell,
-        box: *mut Box, job: *mut Job, wake: &thread fn{},
-    } -> ! {
-        defer {
-            @atomic_store(&job.finished, 1)
-            ring{ &bell }
-        }
-        let mut said = git::make_said{ heap = job.heap }
+    fn run_task { mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, line: Line, wake: &thread fn{}, given: sync::Owned(Errand) } -> ! {
+        let errand = sync::take{ owned = given }
+        defer sync::with{ guarded = errand.signs, run = say_finished{ _ } }
+        let mut said = git::make_said{ heap = errand.heap }
         defer git::free_said{ said = &said }
         // What a task that is asked to stop can't clear up itself.
         defer git::settle{ &proc, &fs, &threads, said = &said }
-        said.env = job.env
-        if job.task is act {
-            perform{ &proc, &fs, &threads, &said, box, job, wake }
+        said.env = errand.env
+        if errand.task is act {
+            perform{ &proc, &fs, &threads, &said, line, wake, errand }
             return
         }
-        if job.task is more {
-            read_more_page{ &proc, &fs, &said, box, job, wake }
+        if errand.task is more {
+            read_more_page{ &proc, &fs, &said, line, wake, errand }
             return
         }
-        do_task{ &proc, &fs, &clock, &said, box, job, wake } iferr err{ error } {
+        do_task{ &proc, &fs, &clock, &said, line, wake, errand } iferr err{ error } {
             if error is task::cancelled { return }
-            post{ box, job, out = Out::failed{ why = make_failure{ &said, error } }, wake }
+            post{ line, wake, errand, out = Out::failed{ why = make_failure{ &said, error } } }
         }
     }
 
-    fn do_task { mut proc: Proc, mut fs: Fs, mut clock: Clock, mut said: git::Said, box: *mut Box, job: *mut Job, wake: &thread fn{} } -> ! {
-        let heap = job.heap
-        let dir = job.dir
-        match job.task {
-            find => { post{ box, job, out = try find_folder{ &proc, &fs, &said, dir }, wake } }
-            ignores => { post{ box, job, out = Out::ignores{ skips = try read_ignores{ &proc, &fs, &said, dir } }, wake } }
+    fn do_task { mut proc: Proc, mut fs: Fs, mut clock: Clock, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand } -> ! {
+        let heap = errand.heap
+        let dir = errand.dir
+        match errand.task {
+            find => { post{ line, wake, errand, out = try find_folder{ &proc, &fs, &said, dir } } }
+            ignores => { post{ line, wake, errand, out = Out::ignores{ skips = try read_ignores{ &proc, &fs, &said, dir } } } }
             summary{ where_only } => {
                 let mut summary = Summary{ at = git::make_where{ heap }, changed = false }
                 read_summary{ &proc, &fs, &said, dir, where_only, &summary } iferr err{ error } {
                     free_summary{ &summary }
                     return error
                 }
-                post{ box, job, out = Out::summary{ summary, whole = not where_only }, wake }
+                post{ line, wake, errand, out = Out::summary{ summary, whole = not where_only } }
             }
-            status{ early } => { try read_status{ &proc, &fs, &clock, &said, box, job, early, wake } }
-            refs{ remote_only, stashes, count } => { try read_refs{ &proc, &fs, &said, box, job, choice = git::Choice::all{ remote_only, stashes }, count, wake } }
+            status{ early } => { try read_status{ &proc, &fs, &clock, &said, line, wake, errand, early } }
+            refs{ remote_only, stashes, count } => { try read_refs{ &proc, &fs, &said, line, wake, errand, choice = git::Choice::all{ remote_only, stashes }, count } }
             operation => {
-                let mut operation = try git::read_operation{ &proc, &fs, &said, dir, git_dir = job.git_dir }
-                let message = git::read_merge_message{ &fs, git_dir = job.git_dir, into = &operation.text } iferr err{ error } {
+                let mut operation = try git::read_operation{ &proc, &fs, &said, dir, git_dir = errand.git_dir }
+                let message = git::read_merge_message{ &fs, git_dir = errand.git_dir, into = &operation.text } iferr err{ error } {
                     git::free_operation{ &operation }
                     return error
                 }
-                post{ box, job, out = Out::operation{ ongoing = Ongoing{ operation, message } }, wake }
+                post{ line, wake, errand, out = Out::operation{ ongoing = Ongoing{ operation, message } } }
             }
             worktrees => {
                 let mut worktrees = git::make_worktrees{ heap }
@@ -309,7 +356,7 @@ namespace work {
                     git::free_worktrees{ &worktrees }
                     return error
                 }
-                post{ box, job, out = Out::worktrees{ worktrees }, wake }
+                post{ line, wake, errand, out = Out::worktrees{ worktrees } }
             }
             submodules => {
                 let mut submodules = git::make_submodules{ heap }
@@ -317,25 +364,25 @@ namespace work {
                     git::free_submodules{ &submodules }
                     return error
                 }
-                post{ box, job, out = Out::submodules{ submodules }, wake }
+                post{ line, wake, errand, out = Out::submodules{ submodules } }
             }
-            identity => { post{ box, job, out = Out::identity{ identity = try read_identity{ &proc, &fs, &said, dir } }, wake } }
+            identity => { post{ line, wake, errand, out = Out::identity{ identity = try read_identity{ &proc, &fs, &said, dir } } } }
             search{ find, remote_only, stashes, count } => {
                 let mut refs = git::make_refs{ heap }
                 defer git::free_refs{ &refs }
                 try git::read_refs{ &proc, &fs, &said, dir, &refs }
-                post{ box, job, out = Out::search{ history = try read_history{ &proc, &fs, &said, dir, refs, choice = git::Choice::all{ remote_only, stashes }, find, count } }, wake }
+                post{ line, wake, errand, out = Out::search{ history = try read_history{ &proc, &fs, &said, dir, refs, choice = git::Choice::all{ remote_only, stashes }, find, count } } }
             }
-            ask{ ask } => { post{ box, job, out = Out::answer{ answer = try find_answer{ &proc, &fs, &said, dir, common_dir = job.common_dir, ask } }, wake } }
+            ask{ ask } => { post{ line, wake, errand, out = Out::answer{ answer = try find_answer{ &proc, &fs, &said, dir, common_dir = errand.common_dir, ask } } } }
             look{ paths } => {
                 let which = try std::alloc::make(bool, heap::Heap){ realloc = heap::alloc, heap, count = paths.len }
                 for path at i in paths { which[i] = is_gone{ &fs, path } }
-                post{ box, job, out = Out::gone{ which }, wake }
+                post{ line, wake, errand, out = Out::gone{ which } }
             }
-            accounts{ host } => { post{ box, job, out = Out::accounts{ accounts = try git::read_accounts{ &proc, &fs, &said, host } }, wake } }
-            watch{ root } => { try watch_folder{ &fs, &clock, box, job, root, wake } }
+            accounts{ host } => { post{ line, wake, errand, out = Out::accounts{ accounts = try git::read_accounts{ &proc, &fs, &said, host } } } }
+            watch{ root } => { try watch_folder{ &fs, &clock, line, wake, errand, root } }
             wait_back{ missing } => {
-                if try wait_for_return{ &proc, &fs, &said, path = dir, missing } { post{ box, job, out = Out::back, wake } }
+                if try wait_for_return{ &proc, &fs, &said, path = dir, missing } { post{ line, wake, errand, out = Out::back } }
             }
             more | act => {}
         }
@@ -399,37 +446,37 @@ namespace work {
         summary.changed = try git::read_summary{ &proc, &fs, &said, dir, at = &summary.at }
     }
 
-    fn read_status { mut proc: Proc, mut fs: Fs, mut clock: Clock, mut said: git::Said, box: *mut Box, job: *mut Job, early: bool, wake: &thread fn{} } -> ! {
+    fn read_status { mut proc: Proc, mut fs: Fs, mut clock: Clock, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand, early: bool } -> ! {
         let from = clock::read_monotonic{ &clock }
-        let mut status = git::make_status{ heap = job.heap }
-        git::read_status{ &proc, &fs, &said, dir = job.dir, &status } iferr err{ error } {
+        let mut status = git::make_status{ heap = errand.heap }
+        git::read_status{ &proc, &fs, &said, dir = errand.dir, &status } iferr err{ error } {
             git::free_status{ &status }
             return error
         }
         let took = clock::read_monotonic{ &clock } - from
         if early {
-            let mut first = git::make_status{ heap = job.heap }
+            let mut first = git::make_status{ heap = errand.heap }
             copy_status{ from = status, into = &first } iferr err{ error } {
                 git::free_status{ status = &first }
                 git::free_status{ &status }
                 return error
             }
-            post{ box, job, out = Out::status{ status = first, took, last = false }, wake }
+            post{ line, wake, errand, out = Out::status{ status = first, took, last = false } }
         }
-        git::count_lines{ &proc, &fs, &said, dir = job.dir, &status } iferr err{ error } {
+        git::count_lines{ &proc, &fs, &said, dir = errand.dir, &status } iferr err{ error } {
             if error is task::cancelled {
                 git::free_status{ &status }
                 return error
             }
             // The files are known, and only their lines not.
         }
-        post{ box, job, out = Out::status{ status, took, last = true }, wake }
+        post{ line, wake, errand, out = Out::status{ status, took, last = true } }
     }
 
-    fn read_refs { mut proc: Proc, mut fs: Fs, mut said: git::Said, box: *mut Box, job: *mut Job, choice: git::Choice, count: usize, wake: &thread fn{} } -> ! {
-        let heap = job.heap
+    fn read_refs { mut proc: Proc, mut fs: Fs, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand, choice: git::Choice, count: usize } -> ! {
+        let heap = errand.heap
         let mut refs = git::make_refs{ heap }
-        git::read_refs{ &proc, &fs, &said, dir = job.dir, &refs } iferr err{ error } {
+        git::read_refs{ &proc, &fs, &said, dir = errand.dir, &refs } iferr err{ error } {
             git::free_refs{ &refs }
             return error
         }
@@ -440,13 +487,13 @@ namespace work {
             git::free_refs{ &refs }
             return error
         }
-        post{ box, job, out = Out::refs{ refs }, wake }
-        let history = read_history{ &proc, &fs, &said, dir = job.dir, refs = own, choice, find = git::Find::everything, count } iferr err{ error } {
+        post{ line, wake, errand, out = Out::refs{ refs } }
+        let history = read_history{ &proc, &fs, &said, dir = errand.dir, refs = own, choice, find = git::Find::everything, count } iferr err{ error } {
             if error is task::cancelled { return error }
-            post{ box, job, out = Out::no_history{ why = make_failure{ &said, error } }, wake }
+            post{ line, wake, errand, out = Out::no_history{ why = make_failure{ &said, error } } }
             return
         }
-        post{ box, job, out = Out::history{ history }, wake }
+        post{ line, wake, errand, out = Out::history{ history } }
     }
 
     fn copy_list(T) { from: list::List(T, heap::Heap), mut into: list::List(T, heap::Heap) } -> ! {
@@ -512,16 +559,16 @@ namespace work {
 
     // The next page. The walk goes back to the window whatever happens, as it was if git failed, so
     // that the page can be asked for again.
-    fn read_more_page { mut proc: Proc, mut fs: Fs, mut said: git::Said, box: *mut Box, job: *mut Job, wake: &thread fn{} } {
-        let more{ cursor = given, first, count } = job.task else { return }
+    fn read_more_page { mut proc: Proc, mut fs: Fs, mut said: git::Said, line: Line, wake: &thread fn{}, errand: Errand } {
+        let more{ cursor = given, first, count } = errand.task else { return }
         let mut cursor = given
         let mut why: ?Failure = null
         let mut page: ?Page = null
-        match read_page{ &proc, &fs, &said, dir = job.dir, &cursor, first, count } {
+        match read_page{ &proc, &fs, &said, dir = errand.dir, &cursor, first, count } {
             ok{ value } => { page = value }
             err{ error } => { why = make_failure{ &said, error } }
         }
-        post{ box, job, out = Out::more{ page, cursor, ended = cursor.walk.ended, why }, wake }
+        post{ line, wake, errand, out = Out::more{ page, cursor, ended = cursor.walk.ended, why } }
     }
 
     fn read_identity { mut proc: Proc, mut fs: Fs, mut said: git::Said, dir: []u8 } -> !Identity {

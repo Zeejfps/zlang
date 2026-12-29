@@ -5,10 +5,11 @@
 //   wait_for_return   until a folder that is gone, or is no repository, may be one again
 //
 // Changes come in storms: a save is three to five, a checkout or a build thousands. They are gathered
-// until none has come for as long as the job's `quiet` says (work.ctx sets it by how long the repo's
-// status takes), and GATHER_MOST at most, and told as one, each sort with the time it was last seen.
+// until none has come for as long as the job's signs say (`quiet`, which settle.ctx sets by how long the
+// repo's status takes), and GATHER_MOST at most, and told as one, each sort with the time it was last
+// seen.
 
-use std::{Clock, Fs, Proc, clock, fs, heap, list, mutex, task, watch}
+use std::{Clock, Fs, Proc, clock, fs, heap, list, sync, task, watch}
 
 namespace work {
     const QUIET_LEAST: u64 = 250000000
@@ -18,90 +19,95 @@ namespace work {
     const SKIP_IN_FILES: [_][]u8 = [".git/objects", ".git/lfs"]
     const SKIP_IN_GIT: [_][]u8 = ["objects", "lfs"]
 
+    // What the window has told a watch: how long it waits for quiet, and the folders to say nothing of,
+    // the task's own.
+    struct Heard { quiet: u64, skips: ?*mut Skips }
+
     // Watches the job's folder until the task is cancelled, or the folder is gone.
-    fn watch_folder { mut fs: Fs, mut clock: Clock, box: *mut Box, job: *mut Job, root: Root, wake: &thread fn{} } -> ! {
-        let mut skips = list::new([]u8){ realloc = heap::alloc, heap = job.heap }
+    fn watch_folder { mut fs: Fs, mut clock: Clock, line: Line, wake: &thread fn{}, errand: Errand, root: Root } -> ! {
+        let mut heard = Heard{ quiet = QUIET_LEAST, skips = null }
+        defer if let own = heard.skips { free_skips{ heap = errand.heap, skips = own } }
+        let mut skips = list::new([]u8){ realloc = heap::alloc, heap = errand.heap }
         defer list::free{ list = &skips }
         for s in if root is files { SKIP_IN_FILES[..] } else { SKIP_IN_GIT[..] } { try list::push{ list = &skips, item = s } }
-        take_skips{ box, job }
-        if let own = job.skips { for s in own.paths { try list::push{ list = &skips, item = s } } }
-        let opened = watch::open{ &fs, path = job.dir, options = watch::Options{ below = true, skip_paths = list::items{ list = skips }, .. } } iferr err{ error } {
-            return try end_watch{ box, job, error, wake }
+        hear{ errand, &heard }
+        if let own = heard.skips { for s in own.paths { try list::push{ list = &skips, item = s } } }
+        let opened = watch::open{ &fs, path = errand.dir, options = watch::Options{ below = true, skip_paths = list::items{ list = skips }, .. } } iferr err{ error } {
+            return try end_watch{ line, wake, errand, error }
         }
         defer watch::close{ &fs, watch = opened }
-        post{ box, job, out = Out::watching, wake }
-        follow_folder{ &fs, &clock, box, job, watch = opened, root, wake } iferr err{ error } { return try end_watch{ box, job, error, wake } }
+        post{ line, wake, errand, out = Out::watching }
+        follow_folder{ &fs, &clock, line, wake, errand, watch = opened, root, &heard } iferr err{ error } { return try end_watch{ line, wake, errand, error } }
     }
 
-    fn end_watch { box: *mut Box, job: *mut Job, error: error, wake: &thread fn{} } -> ! {
+    fn end_watch { line: Line, wake: &thread fn{}, errand: Errand, error: error } -> ! {
         let why: ?NoWatch = match error {
             task::cancelled => { return error }
             fs::not_found | fs::not_directory => null,
             watch::out_of_watches => NoWatch::out_of_watches,
             else => NoWatch::refused,
         }
-        post{ box, job, out = Out::watch_over{ why }, wake }
+        post{ line, wake, errand, out = Out::watch_over{ why } }
     }
 
-    // The folders to say nothing of, as last read: taken from under the lock, and the task's then.
-    fn take_skips { box: *mut Box, job: *mut Job } {
-        let mut old: ?*mut Skips = null
-        {
-            mutex::lock{ mutex = &box.lock }
-            defer mutex::unlock{ mutex = &box.lock }
-            if job.next_skips != null {
-                old = job.skips
-                job.skips = job.next_skips
-                job.next_skips = null
-            }
-        }
-        if let s = old { free_skips{ heap = job.heap, skips = s } }
+    // What has been said since: folders come in the place of those it had.
+    fn hear { errand: Errand, mut heard: Heard } {
+        let mut fresh: ?*mut Skips = null
+        sync::with{ guarded = errand.signs, run = take_signs{ quiet = &heard.quiet, &fresh, _ } }
+        if fresh == null { return }
+        if let old = heard.skips { free_skips{ heap = errand.heap, skips = old } }
+        heard.skips = fresh
     }
 
-    fn follow_folder { mut fs: Fs, mut clock: Clock, box: *mut Box, job: *mut Job, watch: watch::Watch, root: Root, wake: &thread fn{} } -> ! {
+    fn take_signs { mut quiet: u64, mut fresh: ?*mut Skips, mut value: Signs } {
+        quiet = value.quiet
+        swap_skips{ skips = &fresh, &value }
+    }
+
+    fn follow_folder { mut fs: Fs, mut clock: Clock, line: Line, wake: &thread fn{}, errand: Errand, watch: watch::Watch, root: Root, mut heard: Heard } -> ! {
         while true {
             let mut changes = Changes{ .. }
-            sort_all{ &changes, told = try watch::read{ &fs, watch }, box, job, root, &clock }
+            sort_all{ &changes, told = try watch::read{ &fs, watch }, errand, root, &clock, &heard }
             if not has_any{ changes } { continue }
             let first = clock::read_monotonic{ &clock }
             while true {
                 let spent = clock::read_monotonic{ &clock } - first
                 if spent >= GATHER_MOST { break }
-                let left = @min(@atomic_load(&job.quiet), GATHER_MOST - spent)
+                let left = @min(heard.quiet, GATHER_MOST - spent)
                 let told = task::run_within{ cancel = &fs, nanoseconds = left, run = watch::read{ &fs, watch, _ } } iferr err{ error } {
                     if error is task::deadline_passed { break }
                     // What was seen before the folder went is of no use without it.
                     return error
                 }
-                sort_all{ &changes, told, box, job, root, &clock }
+                sort_all{ &changes, told, errand, root, &clock, &heard }
             }
-            post{ box, job, out = Out::changed{ changes }, wake }
+            post{ line, wake, errand, out = Out::changed{ changes } }
         }
     }
 
-    fn sort_all { mut changes: Changes, told: []watch::Change, box: *mut Box, job: *mut Job, root: Root, mut clock: Clock } {
-        take_skips{ box, job }
+    fn sort_all { mut changes: Changes, told: []watch::Change, errand: Errand, root: Root, mut clock: Clock, mut heard: Heard } {
+        hear{ errand, &heard }
         let at = clock::read_monotonic{ &clock }
         for change in told {
             match change {
-                made{ path } | changed{ path } | removed{ path } => { sort_change{ &changes, job, root, path, at } }
+                made{ path } | changed{ path } | removed{ path } => { sort_change{ &changes, heard, root, path, at } }
                 renamed{ from, path } => {
-                    sort_change{ &changes, job, root, path = from, at }
-                    sort_change{ &changes, job, root, path, at }
+                    sort_change{ &changes, heard, root, path = from, at }
+                    sort_change{ &changes, heard, root, path, at }
                 }
                 lost => { note_all{ &changes, at } }
             }
         }
     }
 
-    fn sort_change { mut changes: Changes, job: *mut Job, root: Root, path: []u8, at: u64 } {
+    fn sort_change { mut changes: Changes, heard: Heard, root: Root, path: []u8, at: u64 } {
         match root {
             files{ has_git } => {
                 if has_git and git::starts_with{ text = path, prefix = ".git/" } {
                     sort_own{ &changes, path = path[5..], at }
                     return
                 }
-                if let skips = job.skips { for s in skips.paths { if is_at_or_below{ path, folder = s } { return } } }
+                if let skips = heard.skips { for s in skips.paths { if is_at_or_below{ path, folder = s } { return } } }
                 sort_file{ &changes, path, at }
             }
             git => { sort_own{ &changes, path, at } }
