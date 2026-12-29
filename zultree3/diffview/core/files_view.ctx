@@ -22,6 +22,10 @@ namespace diffview {
 
     struct FilesOpts { actions: []DiffAction = [], row_height: f32 = 24.0, box: ui::Box = ui::Box{ .. }, enabled: bool = true }
 
+    // The room of a folder's arrow, and what is between it and the icon.
+    const ARROW: f32 = 16.0
+    const ARROW_GAP: f32 = 4.0
+
     // The files `files`, the rows made from `from` (change_tree.ctx).
     fn show_change_files { mut ui: ui::Ui, id: []u8, mut tree: ChangeTree, from: RowsFrom, files: []ChangeFile, opts: FilesOpts } -> FilesAsk {
         let t = ui.theme
@@ -41,7 +45,13 @@ namespace diffview {
             let r = list::items{ list = tree.rows }[i]
             let row = ui::begin_select_list_row{ &ui, list = shown, index = i, keys, select = &tree.select }
             let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, align_y = ui::Align::center, .. } }
-            ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, .. } }
+            // In a tree what isn't a folder begins below the folders' icons, not below their arrows.
+            let more = if from.tree and r.kind != ChangeRowKind::folder { ARROW + ARROW_GAP } else { 0.0 }
+            ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, more, .. } }
+            if r.depth == 0 and more > 0.0 {
+                let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = more }, .. } }
+                ui::end{ &ui, scope = room }
+            }
             match r.kind {
                 file => {
                     show_file{ &ui, f = files[r.file], r, tree = from.tree }
@@ -169,10 +179,10 @@ namespace diffview {
     // clicked.
     fn show_folder { mut ui: ui::Ui, path: []u8, r: ChangeRow } -> bool {
         let t = ui.theme
-        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 4.0, align_y = ui::Align::center, .. } }
+        let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = ARROW_GAP, align_y = ui::Align::center, .. } }
         let id = ui::make_id{ ui, name = "fold" }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
-        let mark = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 16.0 }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+        let mark = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = ARROW }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
         ui::add_icon{ &ui, icon = if r.folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = t.font_size * 0.9, color = if it.hovered { t.text } else { t.text_muted } }
         ui::end{ &ui, scope = mark }
         ui::describe{ &ui, id, role = ui::Role::button, label = "fold", value = @as(f32, @as(i32, not r.folded)), flags = 0 }

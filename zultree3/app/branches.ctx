@@ -153,7 +153,7 @@ namespace zultree3 {
         let lang = ui.lang
         let name_id = ui::make_id{ ui, name = "name" }
         if row.kind == RefKind::section {
-            let on_arrow = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = 14.0 }
+            let on_arrow = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = ARROW }
             let words = match row.section { local => tr::branches_local{ lang }, remotes => tr::branches_remote{ lang }, stashes => tr::branches_stashes{ lang } }
             add_heading{ &ui, text = words, selected }
             ui::describe_text{ &ui, id = name_id, role = ui::Role::label, label = "name", value = 0.0, flags = 0, text = words }
@@ -161,7 +161,7 @@ namespace zultree3 {
         }
         {
             let guides = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, .. } }
-            ui::add_tree_guides{ &ui, depth = row.depth, continues = row.continues, last = row.last, guides = ui::TreeGuides{ step = 16.0, at = 6.0, tick = true, .. } }
+            ui::add_tree_guides{ &ui, depth = row.depth, continues = row.continues, last = row.last, guides = ui::TreeGuides{ step = 16.0, at = 6.0, tick = true, more = if can_fold{ row } { 0.0 } else { ARROW + t.gap }, .. } }
             ui::end{ &ui, scope = guides }
         }
         let whole = get_ref_name{ refs = refs.*, row }
@@ -175,7 +175,7 @@ namespace zultree3 {
         let mut elsewhere = false
         let mut on_arrow = false
         if can_fold{ row } {
-            on_arrow = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = 12.0 }
+            on_arrow = add_arrow{ &ui, fold = if row.folded { Fold::folded } else { Fold::open }, name = "fold", slot = ARROW }
             icon = if row.folded { ui::lucide::folder } else { ui::lucide::folder_open }
             if row.kind == RefKind::remote { ink = if selected { t.text } else { t.text_muted } }
         }

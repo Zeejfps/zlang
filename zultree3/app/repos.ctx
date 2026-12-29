@@ -15,6 +15,8 @@ namespace zultree3 {
     const NO_ROW: u64 = 6
     // A repo's row begins so much further in than its group's heading.
     const REPO_INDENT: f32 = 10.0
+    // The room of a row's arrow, in Repos and in Branches.
+    const ARROW: f32 = 14.0
 
     // A name being changed in its row; `key` 0 for none. `fresh`: its field is to take the keys.
     struct Rename { key: u64 = 0, text: [NAME_MOST]u8 = [0; NAME_MOST], len: usize = 0, fresh: bool = false, held: bool = false }
@@ -251,14 +253,13 @@ namespace zultree3 {
                 }
             }
             repo{ id, fold, place } => {
-                add_guides{ &ui, place }
-                // Under another, only one that unfolds has room for the arrow, as the lines lead to it.
+                add_guides{ &ui, place, arrow = fold != Fold::none }
                 if place.depth == 0 { add_room{ &ui, pixels = ui::to_pixels{ ui, length = REPO_INDENT - ui.theme.gap } } }
-                if place.depth == 0 or fold != Fold::none { on_arrow = add_arrow{ &ui, fold, name = "fold", slot = 14.0 } }
+                if place.depth == 0 or fold != Fold::none { on_arrow = add_arrow{ &ui, fold, name = "fold", slot = ARROW } }
                 show_repo_row{ &ui, &app, list, repo = id, place, renaming, folded = fold == Fold::folded }
             }
             inside{ inside, place } => {
-                add_guides{ &ui, place }
+                add_guides{ &ui, place, arrow = false }
                 show_inside_row{ &ui, inside }
             }
         }
@@ -310,10 +311,12 @@ namespace zultree3 {
         return it.clicked
     }
 
-    fn add_guides { mut ui: ui::Ui, place: Place } {
+    // The lines that lead to a row under a repo, from below its arrow. Without an `arrow` they go on over its room, so that the icons of a
+    // level are below each other.
+    fn add_guides { mut ui: ui::Ui, place: Place, arrow: bool } {
         if place.depth == 0 { return }
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, padding = ui::Insets{ left = 22.0 + REPO_INDENT, .. }, .. } }
-        ui::add_tree_guides{ &ui, depth = place.depth, continues = place.continues, last = place.last, guides = ui::TreeGuides{ step = 16.0, at = 6.0, tick = true, .. } }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, padding = ui::Insets{ left = REPO_INDENT, .. }, .. } }
+        ui::add_tree_guides{ &ui, depth = place.depth, continues = place.continues, last = place.last, guides = ui::TreeGuides{ step = 16.0, at = 6.0, tick = true, more = if arrow { 0.0 } else { ARROW + ui.theme.gap }, .. } }
         ui::end{ &ui, scope = row }
     }
 
