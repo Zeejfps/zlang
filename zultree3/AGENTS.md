@@ -14,6 +14,9 @@ GitBench (`G:/Dev/C#/GitBench`) is the reference for behaviour: `zdev/Zdev.Git/`
 `GitBench/Features/` its screens, `GitBench/Localization/Strings/en.json` its words. Its comments
 record bugs that were hit: read them and keep the fix. Its structure is C#'s; do not copy that.
 
+A screen shows what GitBench's same screen shows, and no more. Read its file before you build one. An
+idea of your own goes in your report, not in the app.
+
 ## Where
 
 - Work only in the worktree `G:/Dev/zlang-zultree3`. `G:/Dev/zlang` is the owner's checkout: never

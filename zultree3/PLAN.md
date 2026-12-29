@@ -3,6 +3,12 @@
 A desktop Git client in ctxlang on `ui/`. It replaces GitBench (`G:/Dev/C#/GitBench`), starting with
 its Git part. Everything is a tab, in groups the user moves, splits and floats.
 
+## The look
+
+Each screen shows what GitBench's same screen shows: its rows, buttons and menus, and no more. What is
+different: everything is a movable tab, and a panel has its own toolbar. Anything else GitBench
+doesn't have goes in a menu, or is asked of the owner first.
+
 ## The window
 
 ```
@@ -23,8 +29,8 @@ Each exists once, hides when closed, and comes back from the View menu or its ke
 
 | Tab | Shows |
 |---|---|
-| Repos | groups of repos; under a repo its worktrees and submodules; a dot for changes, counts for ahead and behind |
-| Branches | its toolbar: Fetch, Pull, Push, New branch; Local, Remote, Tags and Stashes as trees, folders by `/`, ahead and behind counts |
+| Repos | groups of repos; under a repo its worktrees and submodules; one mark a row: working, an error, or changes |
+| Branches | its toolbar: Fetch, Pull, Push, New branch; the branch you are on; Local, Remote and Stashes as trees, folders by `/`, ahead and behind counts |
 | History | the commit graph, refs, subject, author, hash, date; search |
 | Changes | its toolbar: Stash, Discard; unstaged and staged files, the commit box, and the operation in progress |
 | Commit | the commit picked in History: message, author, parents, files |
@@ -47,7 +53,7 @@ search, scroll places and unfinished commit message.
 ## What it does
 
 **Repos**: open a folder, clone with progress and cancel, make a new repo, groups, drag to order and
-to group, rename, remove from the list, copy path, open folder, open in browser. Ctrl+1 to Ctrl+9
+to group, rename, choose an icon or a color, remove from the list, copy path, open folder, open in browser. Ctrl+1 to Ctrl+9
 switch to a repo.
 
 **Branches and remotes**: checkout, checkout from a remote, create, rename, delete (local, remote,
@@ -136,5 +142,5 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [ ] 8. The Changes tab: staging, discarding, committing, amending.
 - [ ] 9. Clone, fetch, pull, push; branch, remote, tag and stash dialogs.
 - [ ] 10. Merge, rebase, cherry-pick, revert, reset and conflicts.
-- [ ] 11. Worktrees, submodules and identity profiles.
+- [ ] 11. Worktrees, submodules, identity profiles and repo icons.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
