@@ -120,7 +120,7 @@ namespace zultree3_tests {
         let mut h = heap::new{ &mem }
         let store = try store::load{ &fs, &mem, heap = &h, dir = "no such folder", ungrouped = name_group{ _ } }
         let work = try work::make{ &proc, heap = &h, options = work::Options{ .. } }
-        let mut app = zultree3::make_app{ heap = &h, store, work, windows = true, lang = l10n::pick_tag{ tag = "en" } }
+        let mut app = zultree3::make_app{ heap = &h, store, work, terminals = try zultree3::make_terminals{ heap = &h }, windows = true, lang = l10n::pick_tag{ tag = "en" } }
         let mut report = make_report{ heap = &h, action = work::Action::fetch{ options = git::FetchOptions{ .. } }, outcome = work::Outcome::failed{ fault = work::Fault::stopped }, words = "" }
         report.repo = 0
         report.left_over = zultree3::make_text_of{ heap = &h, text = "C:/code/half\n" }

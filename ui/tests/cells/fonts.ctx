@@ -38,10 +38,14 @@ fn keeps_every_character_in_its_cell { mut t: Test, mut mem: Mem, mut fonts: ui_
         for face in 0..4 {
             let style = ui::CellStyle{ ink = WHITE, bold = face % 2 == 1, italic = face >= 2, .. }
             for text in narrow {
-                let cells = stage_text{ &bed, size = @as(f32, size), columns = 1, text, shape = ui::CellShape::narrow, style }
+                // With a letter after it, as a symbol may take a blank cell (below).
+                let mut bytes: [8]u8
+                std::slice::copy(u8){ dst = bytes[..text.len], src = text }
+                bytes[text.len] = 'i'
+                let cells = stage_text{ &bed, size = @as(f32, size), columns = 2, text = bytes[..text.len + 1], shape = ui::CellShape::narrow, style }
                 let g = bed.staged.glyphs[0]
                 let left = @as(f32, cells.width) * 2.0
-                let fits = bed.staged.glyph_count == 1 and g.x >= left and g.x + g.w <= left + @as(f32, cells.width) and g.y >= 400.0 - @as(f32, cells.height) and g.y + g.h <= 400.0
+                let fits = bed.staged.glyph_count == 2 and g.x >= left and g.x + g.w <= left + @as(f32, cells.width) and g.y >= 400.0 - @as(f32, cells.height) and g.y + g.h <= 400.0
                 wrong = wrong + @as(u32, not fits)
             }
             for text in ["日", "語", "한", "\u{1F600}", "👩\u{200D}💻", "\u{2764}\u{FE0F}"] {
@@ -108,6 +112,65 @@ fn shapes_a_cell_of_several_characters_as_one { mut t: Test, mut mem: Mem, mut f
     let n = ui_fonts::shape_text{ &lib, handle, pixels = 28, text = "👩\u{200D}💻", out = out[..] }
     // Windows' emoji face has it as one.
     if chain == 6 { @expect(&t, n == 1) } else { @expect(&t, n > 0) }
+}
+
+// A symbol wider than its cell goes on into the next one where that is blank, at the size of the text;
+// before a letter, beside another symbol and under a block cursor it is as wide as its cell at most.
+#test
+fn gives_a_wide_symbol_the_blank_cell_after_it { mut t: Test, mut mem: Mem, mut fonts: ui_fonts::Fonts } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut bed = try make_bed{ &heap }
+    let mut lib = try ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } }
+    defer ui_fonts::close{ &lib }
+    _ = try set_faces{ &t, &lib, &bed }
+    let style = ui::CellStyle{ ink = WHITE, .. }
+    for size in [13.0, 14.0, 20.0, 28.0] {
+        let mut wider: u32 = 0
+        for text in ["⚠", "✻", "✔", "★", "⏵", "➜", "⚡"] {
+            let mut bytes: [8]u8
+            let n = text.len
+            std::slice::copy(u8){ dst = bytes[..n], src = text }
+            // At the end of what is written, before a space of its run, and where its run is longer than its text.
+            let cells = stage_text{ &bed, size = @as(f32, size), columns = 1, text, shape = ui::CellShape::narrow, style }
+            let left = @as(f32, cells.width) * 2.0
+            let alone = bed.staged.glyphs[0]
+            @expect(&t, bed.staged.glyph_count == 1 and alone.x >= left and alone.x + alone.w < left + @as(f32, cells.width) * 2.0)
+            bytes[n] = ' '
+            _ = stage_text{ &bed, size = @as(f32, size), columns = 2, text = bytes[..n + 1], shape = ui::CellShape::narrow, style }
+            @expect(&t, bed.staged.glyph_count == 1 and bed.staged.glyphs[0] == alone)
+            _ = stage_text{ &bed, size = @as(f32, size), columns = 6, text, shape = ui::CellShape::narrow, style }
+            @expect(&t, bed.staged.glyph_count == 1 and bed.staged.glyphs[0] == alone)
+            // Before a letter it is in its cell, and no higher.
+            bytes[n] = 'a'
+            _ = stage_text{ &bed, size = @as(f32, size), columns = 2, text = bytes[..n + 1], shape = ui::CellShape::narrow, style }
+            let tight = bed.staged.glyphs[0]
+            @expect(&t, bed.staged.glyph_count == 2 and tight.x >= left and tight.x + tight.w <= left + @as(f32, cells.width) and tight.h <= alone.h)
+            wider = wider + @as(u32, alone.w > @as(f32, cells.width))
+            // Two of them are alike, whatever is after them.
+            std::slice::copy(u8){ dst = bytes[n..n + n], src = text }
+            _ = stage_text{ &bed, size = @as(f32, size), columns = 4, text = bytes[..n + n], shape = ui::CellShape::narrow, style }
+            @expect(&t, bed.staged.glyph_count == 2 and bed.staged.glyphs[0].w == tight.w and bed.staged.glyphs[1].w == tight.w)
+        }
+        // Not every platform's faces have them wide; Windows' have.
+        if std::target::OS == std::Os::windows { @expect(&t, wider > 2) }
+    }
+    // What is in the next run counts as what is in the same.
+    for next in ["", " ", "a"] {
+        begin{ ui = &bed.ui, scale = 1.0 }
+        let cells = ui::measure_cells{ ui = &bed.ui, fonts = bed.fonts, size = 28.0 }
+        let grid = ui::paint_cell_grid{ ui = &bed.ui, cells, place = ui::CellPlace{ x = 0, y = 0, columns = 4, rows = 1 } }
+        ui::paint_cells{ ui = &bed.ui, grid, row = 0, column = 1, columns = 1, text = "⚠", shape = ui::CellShape::narrow, style }
+        if next.len > 0 { ui::paint_cells{ ui = &bed.ui, grid, row = 0, column = 2, columns = 1, text = next, shape = ui::CellShape::narrow, style = ui::CellStyle{ ink = RED, .. } } }
+        // There is no cell after the last.
+        ui::paint_cells{ ui = &bed.ui, grid, row = 0, column = 3, columns = 1, text = "⚠", shape = ui::CellShape::narrow, style }
+        finish{ &bed }
+        let count = bed.staged.glyph_count
+        let first = bed.staged.glyphs[0]
+        let end = bed.staged.glyphs[count - 1]
+        @expect(&t, end.x + end.w <= @as(f32, cells.width) * 4.0 and end.w <= @as(f32, cells.width))
+        @expect(&t, if next == "a" { first.w == end.w } else { first.w >= end.w })
+        if std::target::OS == std::Os::windows and next != "a" { @expect(&t, first.w > @as(f32, cells.width)) }
+    }
 }
 
 // The slanted face that stands in for an italic one is as wide as the upright.

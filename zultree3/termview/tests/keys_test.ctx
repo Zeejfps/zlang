@@ -1,0 +1,105 @@
+// Keys, links and paths, without a window or a session.
+
+use std::{Mem, Test, arena, heap, list, mem}
+
+namespace termview_tests {
+    const LAST_KEY: u8 = @as(u8, ui::Key::alt)
+
+    fn make_text { heap: *mut heap::Heap } -> list::List(u8, heap::Heap) { return list::new(u8){ realloc = heap::alloc, heap } }
+
+    struct KeyCase { key: ui::Key, mods: u8 = 0, text: []u8 = "", want: ?vt::KeyPress }
+
+    #test
+    fn strokes_are_the_programs_keys { mut t: Test } {
+        let ctrl = vt::Mods{ control = true, .. }
+        let alt = vt::Mods{ alt = true, .. }
+        let both = vt::Mods{ alt = true, control = true, .. }
+        for c in [
+            KeyCase{ key = ui::Key::a, text = "a", want = vt::KeyPress{ key = vt::Key::a, text = "a", letter = 'a', .. }, .. },
+            KeyCase{ key = ui::Key::z, mods = ui::MOD_SHIFT, text = "Z", want = vt::KeyPress{ key = vt::Key::z, text = "Z", letter = 'z', mods = vt::Mods{ shift = true, .. }, .. } },
+            KeyCase{ key = ui::Key::digit_7, text = "7", want = vt::KeyPress{ key = vt::Key::digit_7, text = "7", letter = '7', .. }, .. },
+            KeyCase{ key = ui::Key::f12, want = vt::KeyPress{ key = vt::Key::f12, .. }, .. },
+            KeyCase{ key = ui::Key::tab, want = vt::KeyPress{ key = vt::Key::tab, .. }, .. },
+            KeyCase{ key = ui::Key::c, mods = ui::MOD_CTRL, want = vt::KeyPress{ key = vt::Key::c, letter = 'c', mods = ctrl, .. }, .. },
+            KeyCase{ key = ui::Key::left_bracket, mods = ui::MOD_CTRL, want = vt::KeyPress{ key = vt::Key::bracket_left, letter = '[', mods = ctrl, .. }, .. },
+            KeyCase{ key = ui::Key::b, mods = ui::MOD_ALT, want = vt::KeyPress{ key = vt::Key::b, letter = 'b', mods = alt, .. }, .. },
+            // AltGr comes as Ctrl and Alt, with what it types.
+            KeyCase{ key = ui::Key::q, mods = ui::MOD_CTRL | ui::MOD_ALT, text = "@", want = vt::KeyPress{ key = vt::Key::q, text = "@", letter = 'q', mods = both, .. } },
+            // Alt with Shift brings no text of its own.
+            KeyCase{ key = ui::Key::period, mods = ui::MOD_ALT | ui::MOD_SHIFT, want = vt::KeyPress{ key = vt::Key::period, text = ">", letter = '.', mods = vt::Mods{ alt = true, shift = true, .. }, .. }, .. },
+            KeyCase{ key = ui::Key::b, mods = ui::MOD_ALT | ui::MOD_SHIFT, want = vt::KeyPress{ key = vt::Key::b, text = "B", letter = 'b', mods = vt::Mods{ alt = true, shift = true, .. }, .. }, .. },
+            // A letter that typed nothing is part of a composition; Alt alone is no key of a terminal's.
+            KeyCase{ key = ui::Key::a, want = null, .. }, KeyCase{ key = ui::Key::alt, want = null, .. },
+        ] {
+            let got = termview::make_press{ stroke = ui::KeyStroke{ key = c.key, mods = c.mods, .. }, text = c.text }
+            @expect(&t, got == c.want)
+        }
+        // Every key ui names but none and alt has a place.
+        for i in 1..LAST_KEY { @expect(&t, termview::get_key_place{ key = @as(ui::Key, i) }.key != vt::Key::none) }
+    }
+
+    fn is_tab { stroke: ui::KeyStroke } -> bool { return stroke.key == ui::Key::tab }
+
+    // Text goes to the stroke that typed it, and all comes in the order it was typed.
+    #test
+    fn text_goes_with_its_stroke { mut t: Test, mut mem: Mem } -> ! {
+        let mut heap = arena::new{ buf = mem::pages{ &mem, size = 1 << 28 } ifnull { return std::alloc::out_of_memory } }
+        let mut ui = try ui::make{ realloc = arena::alloc, &heap, cap = ui::Capacity{ .. } }
+        // a, Ctrl+V, a keypad's 7 with no stroke, Tab (left for the app), a dead key and its letter, Enter, 日本.
+        ui::input::push_text{ &ui, text = "" }
+        for step in [["a", "a"], ["v", ""], ["", "7"], ["tab", ""], ["grave", ""], ["e", "è"], ["enter", ""], ["", "日本"]] {
+            let key = match step[0].len { 0 => ui::Key::none, 3 => ui::Key::tab, 5 => if step[0] == "grave" { ui::Key::grave } else { ui::Key::enter }, else => if step[0] == "a" { ui::Key::a } else if step[0] == "v" { ui::Key::v } else { ui::Key::e } }
+            if key != ui::Key::none { _ = ui::push_event{ &ui, event = ui::Event::key{ key, down = true, repeat = false, mods = if key == ui::Key::v { ui::MOD_CTRL } else { 0 } } } }
+            ui::input::push_text{ &ui, text = step[1] }
+        }
+        ui::begin_frame{ &ui, frame = ui::FrameInfo{ width = 100, height = 100, scale = 1.0, dt = 0.016 } }
+        let mut at: usize = 0
+        let mut got = list::new([]u8){ realloc = arena::alloc, heap = &heap }
+        while true {
+            match termview::take_typed_next{ &ui, &at, skips = is_tab{ _ } } ifnull { break } {
+                stroke{ stroke, text } => {
+                    try list::push{ list = &got, item = ui::get_key_name{ lang = l10n::pick_tag{ tag = "en" }, key = stroke.key } }
+                    try list::push{ list = &got, item = text }
+                }
+                text{ text } => { try list::push{ list = &got, item = text } }
+            }
+        }
+        let all: [][]u8 = list::items{ list = got }
+        @expect(&t, all == ["A", "a", "V", "", "7", "`", "", "E", "è", "Enter", "", "日本"])
+        @expect(&t, at == 1 and ui::get_keys{ ui }.len == 1)
+        ui::end_frame{ &ui }
+    }
+
+    fn view_text { text: list::List(u8, heap::Heap) } -> []u8 { return list::items{ list = text } }
+
+    #test
+    fn only_pages_and_files_are_links { mut t: Test, mut mem: Mem } {
+        for url in ["http://a.b", "HTTPS://a.b/c?d=e#f"] { @expect(&t, termview::find_link{ url } is page) }
+        for url in ["", "http://", "javascript:alert(1)", "ssh://a", "ms-settings:x", "a.exe", "https://a b", "https://a\"b", "C:/a.exe", "file:a"] { @expect(&t, termview::find_link{ url } is none) }
+        let mut h = heap::new{ &mem }
+        let mut path = make_text{ heap = &h }
+        for c in [["file:///C:/a%20b/c.txt", "C:/a b/c.txt"], ["file://localhost/D:/x#12", "D:/x"], ["file:///C:/%C3%A9", "C:/é"]] {
+            @expect(&t, termview::write_link_path{ url = c[0], windows = true, into = &path } and list::items{ list = path } == c[1])
+        }
+        // Another machine's, a device's, one that is no path.
+        for url in ["file://server/share/a.exe", "file:////server/share", "file:///%2F%2Fserver/share", "file:///%5C%5Cserver/share", "file:////?/C:/a", "file:///a/b", "file:///C:/%zz", "file:///C:/a%00b", "file:///C:/a%2", "file://"] { @expect(&t, not termview::write_link_path{ url, windows = true, into = &path }) }
+        @expect(&t, termview::write_link_path{ url = "file:///a/b%20c", windows = false, into = &path } and view_text{ text = path } == "/a/b c")
+        @expect(&t, not termview::write_link_path{ url = "file://other/a", windows = false, into = &path })
+    }
+
+    #test
+    fn paths_are_one_word_each { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        for c in [
+            ["bash", "/a/b.txt", "/a/b.txt"], ["bash", "/a b/it's", "'/a b/it'\\''s'"], ["bash", "C:\\a\\b", "'C:\\a\\b'"], ["zsh", "/$HOME;x", "'/$HOME;x'"], ["bash", "-rf", "'-rf'"], ["bash", "/é", "/é"],
+            ["pwsh", "C:\\a\\b.txt", "C:\\a\\b.txt"], ["PowerShell", "C:\\a b\\it's", "'C:\\a b\\it''s'"], ["cmd", "C:\\a b\\c&d", "\"C:\\a b\\c&d\""], ["cmd", "C:\\a", "C:\\a"],
+        ] {
+            let mut text = make_text{ heap = &h }
+            try termview::push_quoted{ into = &text, path = c[1], quoting = termview::find_quoting{ program = c[0] } }
+            @expect(&t, list::items{ list = text } == c[2])
+        }
+        let mut two = make_text{ heap = &h }
+        for path in ["a", "b c"] { try termview::push_quoted{ into = &two, path, quoting = termview::Quoting::posix } }
+        @expect(&t, view_text{ text = two } == "a 'b c'")
+    }
+}

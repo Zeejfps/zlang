@@ -1,0 +1,108 @@
+// A frame's key strokes and typed text as ../../vt has a terminal's keys.
+//
+//   make_press         a key stroke with the text it typed: vt's key press
+//   take_typed_next    a frame's strokes and typed text, in the order they came
+//
+// A key that types is told with its text, which the system brings after the stroke (ui's KeyStroke.typed says
+// where it belongs): dead keys, AltGr and other layouts are the system's to know. One that types but
+// brought no text is part of a composition, and is nothing to the program.
+
+use std::utf8
+
+namespace termview {
+    // The key's place, and what it types with nothing held, 0 for nothing: on a US keyboard, as ui names keys.
+    struct KeyPlace { key: vt::Key = vt::Key::none, letter: u32 = 0 }
+
+    fn get_key_place { key: ui::Key } -> KeyPlace {
+        let n = @as(i32, @as(u8, key))
+        return match key {
+            none | alt => KeyPlace{ .. },
+            tab => KeyPlace{ key = vt::Key::tab, .. }, enter => KeyPlace{ key = vt::Key::enter, .. }, escape => KeyPlace{ key = vt::Key::escape, .. },
+            backspace => KeyPlace{ key = vt::Key::backspace, .. }, delete => KeyPlace{ key = vt::Key::delete, .. }, insert => KeyPlace{ key = vt::Key::insert, .. },
+            left => KeyPlace{ key = vt::Key::left, .. }, right => KeyPlace{ key = vt::Key::right, .. }, up => KeyPlace{ key = vt::Key::up, .. }, down => KeyPlace{ key = vt::Key::down, .. },
+            home => KeyPlace{ key = vt::Key::home, .. }, end => KeyPlace{ key = vt::Key::end, .. }, page_up => KeyPlace{ key = vt::Key::page_up, .. }, page_down => KeyPlace{ key = vt::Key::page_down, .. },
+            menu => KeyPlace{ key = vt::Key::menu, .. }, space => KeyPlace{ key = vt::Key::space, letter = ' ' },
+            a => make_letter{ c = 'a' }, b => make_letter{ c = 'b' }, c => make_letter{ c = 'c' }, d => make_letter{ c = 'd' }, e => make_letter{ c = 'e' }, f => make_letter{ c = 'f' },
+            g => make_letter{ c = 'g' }, h => make_letter{ c = 'h' }, i => make_letter{ c = 'i' }, j => make_letter{ c = 'j' }, k => make_letter{ c = 'k' }, l => make_letter{ c = 'l' },
+            m => make_letter{ c = 'm' }, n => make_letter{ c = 'n' }, o => make_letter{ c = 'o' }, p => make_letter{ c = 'p' }, q => make_letter{ c = 'q' }, r => make_letter{ c = 'r' },
+            s => make_letter{ c = 's' }, t => make_letter{ c = 't' }, u => make_letter{ c = 'u' }, v => make_letter{ c = 'v' }, w => make_letter{ c = 'w' }, x => make_letter{ c = 'x' },
+            y => make_letter{ c = 'y' }, z => make_letter{ c = 'z' },
+            digit_0 | digit_1 | digit_2 | digit_3 | digit_4 | digit_5 | digit_6 | digit_7 | digit_8 | digit_9 => {
+                let digit = n - @as(i32, @as(u8, ui::Key::digit_0))
+                KeyPlace{ key = @as(vt::Key, @as(i32, vt::Key::digit_0) + digit), letter = @as(u32, '0' + digit) }
+            }
+            f1 | f2 | f3 | f4 | f5 | f6 | f7 | f8 | f9 | f10 | f11 | f12 => KeyPlace{ key = @as(vt::Key, @as(i32, vt::Key::f1) + n - @as(i32, @as(u8, ui::Key::f1))), .. }
+            minus => KeyPlace{ key = vt::Key::minus, letter = '-' }, equals => KeyPlace{ key = vt::Key::equal, letter = '=' }, plus => KeyPlace{ key = vt::Key::equal, letter = '+' },
+            comma => KeyPlace{ key = vt::Key::comma, letter = ',' }, period => KeyPlace{ key = vt::Key::period, letter = '.' }, slash => KeyPlace{ key = vt::Key::slash, letter = '/' },
+            backslash => KeyPlace{ key = vt::Key::backslash, letter = '\\' }, semicolon => KeyPlace{ key = vt::Key::semicolon, letter = ';' }, apostrophe => KeyPlace{ key = vt::Key::quote, letter = '\'' },
+            grave => KeyPlace{ key = vt::Key::backquote, letter = '`' }, left_bracket => KeyPlace{ key = vt::Key::bracket_left, letter = '[' }, right_bracket => KeyPlace{ key = vt::Key::bracket_right, letter = ']' },
+        }
+    }
+
+    fn make_letter { c: u8 } -> KeyPlace { return KeyPlace{ key = @as(vt::Key, @as(i32, vt::Key::a) + @as(i32, c - 'a')), letter = @as(u32, c) } }
+
+    fn make_mods { mods: u8 } -> vt::Mods { return vt::Mods{ shift = mods & ui::MOD_SHIFT != 0, control = mods & ui::MOD_CTRL != 0, alt = mods & ui::MOD_ALT != 0, .. } }
+
+    // What Shift makes of a key's letter on a US keyboard: for Alt with Shift, which brings no text.
+    const SHIFTED: [_][2]u8 = [['1', '!'], ['2', '@'], ['3', '#'], ['4', '$'], ['5', '%'], ['6', '^'], ['7', '&'], ['8', '*'], ['9', '('], ['0', ')'], ['-', '_'], ['=', '+'], [',', '<'], ['.', '>'], ['/', '?'], ['\\', '|'], [';', ':'], ['\'', '"'], ['`', '~'], ['[', '{'], [']', '}']]
+    const SHIFTED_LETTERS: []u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+    fn get_shifted { letter: u32 } -> []u8 {
+        if letter >= 'a' and letter <= 'z' { return SHIFTED_LETTERS[letter - 'a'..letter - 'a' + 1] }
+        for &pair in SHIFTED { if pair[0] == letter { return pair[1..2] } }
+        return ""
+    }
+
+    // Null for a stroke that isn't the program's: one that types, but typed nothing. `text`: what it typed.
+    fn make_press { stroke: ui::KeyStroke, text: []u8 } -> ?vt::KeyPress {
+        let place = get_key_place{ key = stroke.key }
+        if place.key == vt::Key::none { return null }
+        let mods = make_mods{ mods = stroke.mods }
+        let mut own = text
+        if place.letter != 0 and text.len == 0 {
+            if not mods.control and not mods.alt { return null }
+            if mods.alt and mods.shift and not mods.control { own = get_shifted{ letter = place.letter } }
+        }
+        return vt::KeyPress{ key = place.key, action = if stroke.repeat { vt::Action::repeat } else { vt::Action::press }, mods, text = own, letter = place.letter }
+    }
+
+    // One thing typed: a stroke with its text, or text from no key that ui knows (an input method, a digit
+    // of the keypad).
+    union Typed { stroke{ stroke: ui::KeyStroke, text: []u8 }, text{ text: []u8 } }
+
+    // The next thing typed in this frame that is the terminal's, taken; null when there is no more. `at`: how many
+    // strokes were left for the app, from 0. `skips` says which those are.
+    fn take_typed_next { mut ui: ui::Ui, mut at: usize, skips: &fn{ stroke: ui::KeyStroke } -> bool } -> ?Typed {
+        while true {
+            let keys = ui::get_keys{ ui }
+            if at >= keys.len {
+                let rest = ui::take_typed{ &ui }
+                return if rest.len > 0 { Typed::text{ text = rest } } else { null }
+            }
+            let stroke = keys[at]
+            let before = ui::take_typed_before{ &ui, key = stroke }
+            if before.len > 0 { return Typed::text{ text = before } }
+            if skips{ stroke } {
+                at = at + 1
+                continue
+            }
+            ui::take_key_at{ &ui, index = at }
+            let mut text: []u8 = ""
+            // With Ctrl alone a key types nothing; with Ctrl and Alt, which is AltGr, it may.
+            if get_key_place{ key = stroke.key }.letter != 0 and stroke.mods & (ui::MOD_CTRL | ui::MOD_ALT) != ui::MOD_CTRL {
+                // Only the first character of what follows is surely its own: a digit of the keypad brings no stroke.
+                let left = ui::get_typed{ ui }
+                let next = ui::get_keys{ ui }
+                let bound = if at < next.len { @as(usize, next[at].typed - @min(next[at].typed, stroke.typed)) } else { left.len }
+                let n = @min(@min(left.len, bound), if left.len > 0 { @max(utf8::seq_len{ bytes = left, i = 0 }, 1) } else { 0 })
+                if n > 0 {
+                    let mut own = stroke
+                    own.typed = stroke.typed + @as(u32, n)
+                    text = ui::take_typed_before{ &ui, key = own }
+                }
+            }
+            return Typed::stroke{ stroke, text }
+        }
+        return null
+    }
+}

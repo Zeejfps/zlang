@@ -2,7 +2,7 @@
 // have are form.ctx's. Those of Changes are in discard.ctx and operation.ctx, of branches in
 // branch_dialogs.ctx and clean_dialog.ctx, of remotes in sync_dialogs.ctx, of tags and stashes in
 // tag_dialogs.ctx and stash_dialogs.ctx, those that merge, rebase and reset in merge_dialogs.ctx and
-// reset_dialog.ctx, of worktrees and submodules in worktree_dialogs.ctx and module_dialogs.ctx, the
+// reset_dialog.ctx, of terminals in terminal_dialogs.ctx, of worktrees and submodules in worktree_dialogs.ctx and module_dialogs.ctx, the
 // identity profiles in profiles_dialog.ctx with their accounts in accounts.ctx, a repo's icon in icon_dialog.ctx, and Clone is clone_dialog.ctx's.
 
 use std::{Fs, heap, list}
@@ -53,6 +53,7 @@ namespace zultree3 {
         remove_module{ repo: u64 },
         profiles{ profile: u64 },       // the one that is shown, 0 for none
         customize{ repo: u64 },
+        paste_lines{ tab: u64, lines: usize },      // into a terminal; `text` is the first
     }
 
     // `ticket`: the action it waits for, 0 for none. `gist` and `words`: how that failed.
@@ -217,9 +218,11 @@ namespace zultree3 {
             remove_module{ repo } => { show_remove_module{ &ui, &app, repo } }
             profiles{ profile } => { show_profiles{ &ui, &app, profile } }
             customize{ repo } => { show_customize{ &ui, &fs, &app, repo } }
+            paste_lines{ tab, lines } => { show_paste{ &ui, &app, tab, lines } }
         }
         show_losing{ &ui, &app }
         if app.details.open { show_details{ &ui, &app } }
+        if app.terminals.ending.up { show_ending{ &ui, &app } }
     }
 
     // One line of what the dialog is about.
@@ -244,7 +247,7 @@ namespace zultree3 {
         let words = ui::take_text{ &ui }
         add_words{ &ui, text = words }
         add_path{ &ui, text = found.path }
-        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, danger = true, status = Status::hint{ text = tr::remove_note{ lang } }, .. } }
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::button_remove{ lang }, danger = true, status = if has_live{ app, repo } { Status::ask{ text = tr::remove_terminal{ lang } } } else { Status::hint{ text = tr::remove_note{ lang } } }, .. } }
         if pressed == Pressed::go {
             close_dialog{ &app }
             forget_repo{ &app, repo }

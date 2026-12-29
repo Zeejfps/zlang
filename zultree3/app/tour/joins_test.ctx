@@ -344,7 +344,7 @@ namespace tour_tests {
         let looks: [5][][]u8 = [dark[..], light[..], dark_large[..], light_large[..], wide[..]]
         let mut runs: [5]?Running = [null; 5]
         for name at i in ["joins-dark", "joins-light", "joins-dark-1.5x", "joins-light-1.5x", "joins-wide"] {
-            runs[i] = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name, script = if i == 4 { "joins_wide.txt" } else { "joins_looks.txt" }, data = "", repo = REPO, more = looks[i] } }
+            runs[i] = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name, script = if i == 4 { "joins_wide.txt" } else { "joins_looks.txt" }, data = "", repo = REPO, more = looks[i], .. } }
         }
         for r in runs { if let run = r { try finish{ &t, &proc, &fs, d = &b.d, run } } }
         clear_bench{ &fs, b }

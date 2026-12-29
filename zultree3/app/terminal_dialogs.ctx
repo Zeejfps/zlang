@@ -1,0 +1,154 @@
+// What is asked about terminals, in GitBench's words: whether a shell that still runs may end, by closing its
+// tab, several at once, or the app; and whether the lines of a paste are to run.
+//
+// A shell that only waits at its prompt is asked about too, as GitBench does: what it holds (its history, its
+// variables, a job behind it) isn't known from outside.
+//
+// The first is over whatever dialog is up, which stays as it is: that one may be busy, and the app is to
+// be quit all the same.
+
+use std::list
+
+namespace zultree3 {
+    // `quits`: the app is to go; else the tabs marked `closing` are.
+    struct Ending { up: bool = false, quits: bool = false, fresh: bool = false }
+
+    // Closes the tabs given that are to be asked about no more, and asks about the others: those with a shell that
+    // runs. What the dock closed itself is put back first (settle_closed).
+    fn ask_close { mut app: App, tabs: []u64 } {
+        for t in list::items{ list = app.terminals.all } { t.closing = false }
+        let mut asks = false
+        for tab in tabs {
+            let t = find_terminal{ app, tab } ifnull { continue }
+            if is_live{ terminal = t.* } {
+                t.closing = true
+                asks = true
+            } else {
+                _ = ui::close_dock_tab{ layout = &app.tabs.layout, tab }
+            }
+        }
+        drop_closed{ tabs = &app.tabs }
+        if asks { open_ending{ &app, quits = false } }
+        note_change{ &app }
+    }
+
+    // Quits, or asks first while a shell runs.
+    fn ask_quit { mut app: App } {
+        note_change{ &app }
+        for t in list::items{ list = app.terminals.all } {
+            if is_live{ terminal = t.* } {
+                open_ending{ &app, quits = true }
+                return
+            }
+        }
+        app.quit = true
+    }
+
+    fn open_ending { mut app: App, quits: bool } {
+        app.terminals.ending = Ending{ up = true, quits, fresh = true }
+        app.tabs.raise = 0
+    }
+
+    // After the dock closed tabs, by a button, a menu, a key or a window's: the terminals among them whose shell
+    // runs come back where they were, and are asked about. `before`: the layout as it was.
+    fn settle_closed { mut app: App, before: ui::DockLayout } {
+        let mut asked: [ui::DOCK_TABS]u64
+        let mut count: usize = 0
+        for t in list::items{ list = app.terminals.all } {
+            if not is_live{ terminal = t.* } or ui::find_dock_tab_at{ layout = app.tabs.layout, tab = t.tab } != null or ui::find_dock_tab_at{ layout = before, tab = t.tab } == null { continue }
+            asked[count] = t.tab
+            count = count + 1
+        }
+        if count > 0 {
+            // As it was, less what went with them and isn't asked about.
+            let after = app.tabs.layout
+            app.tabs.layout = before
+            for o in list::items{ list = app.tabs.opened } {
+                if ui::find_dock_tab_at{ layout = after, tab = o.tab } != null { continue }
+                let mut stays = false
+                for tab in asked[..count] { if tab == o.tab { stays = true } }
+                if not stays { _ = ui::close_dock_tab{ layout = &app.tabs.layout, tab = o.tab } }
+            }
+            for p in PANELS { if ui::is_dock_tab_hidden{ layout = after, tab = p } and not ui::is_dock_tab_hidden{ layout = before, tab = p } { hide_panel{ tabs = &app.tabs, tab = p } } }
+            ask_close{ &app, tabs = asked[..count] }
+        }
+        drop_closed{ tabs = &app.tabs }
+    }
+
+    fn close_ending { mut app: App } {
+        app.terminals.ending.up = false
+        for t in list::items{ list = app.terminals.all } { t.closing = false }
+        note_change{ &app }
+    }
+
+    fn is_ending { app: App, t: *Terminal } -> bool { return is_live{ terminal = t.* } and (app.terminals.ending.quits or t.closing) }
+
+    fn show_ending { mut ui: ui::Ui, mut app: App } {
+        let lang = ui.lang
+        let quits = app.terminals.ending.quits
+        let mut count: i64 = 0
+        for t in list::items{ list = app.terminals.all } { count = count + @as(i64, is_ending{ app, t }) }
+        // They ended by themselves meanwhile: there is nothing left to ask.
+        if count == 0 {
+            end_them{ &app }
+            return
+        }
+        ui::write_fmt{ &ui, text = tr::terminal_end_title{ lang, count, _ } }
+        let title = ui::take_text{ &ui }
+        let frame = begin_frame{ &ui, name = "end terminals", title, size = FrameSize{ width = 460.0, height = 190.0 }, busy = false }
+        ui::write_fmt{ &ui, text = if quits { tr::terminal_end_quit{ lang, count, _ } } else { tr::terminal_end_close{ lang, count, _ } } }
+        let words = ui::take_text{ &ui }
+        add_words{ &ui, text = words }
+        // By the tabs' names; by their repos when it is the app that goes, as they may be out of sight.
+        let mut names: []u8 = ""
+        for t at i in list::items{ list = app.terminals.all } {
+            if not is_ending{ app, t } { continue }
+            let name = if quits { get_repo_name{ app, repo = t.repo } } else { get_own_name{ app, t } }
+            let mut said = false
+            if quits { for other in list::items{ list = app.terminals.all }[..i] { if other.repo == t.repo and is_ending{ app, t = other } { said = true } } }
+            if said { continue }
+            ui::write_fmt{ &ui, text = @fmt("{}{}{}", names, if names.len > 0 { ", " } else { "" }, name) }
+            names = ui::take_text{ &ui }
+        }
+        ui::add_text{ &ui, text = names, style = ui::TextStyle{ color = ui.theme.text_muted, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let fresh = app.terminals.ending.fresh
+        app.terminals.ending.fresh = false
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::terminal_end_go{ lang }, away = tr::terminal_end_stay{ lang }, danger = true, plain = true, fresh, .. } }
+        if pressed == Pressed::go { end_them{ &app } } else if pressed == Pressed::close { close_ending{ &app } }
+    }
+
+    fn end_them { mut app: App } {
+        if app.terminals.ending.quits { app.quit = true } else {
+            for t in list::items{ list = app.terminals.all } { if t.closing { _ = ui::close_dock_tab{ layout = &app.tabs.layout, tab = t.tab } } }
+            drop_closed{ tabs = &app.tabs }
+        }
+        close_ending{ &app }
+    }
+
+    // ---- a paste of several lines
+
+    // False where another dialog is busy.
+    fn open_paste { mut app: App, t: *mut Terminal, lines: usize, first: []u8 } -> bool { return open_dialog{ &app, kind = DialogKind::paste_lines{ tab = t.tab, lines }, title = "", text = first } }
+
+    fn show_paste { mut ui: ui::Ui, mut app: App, tab: u64, lines: usize } {
+        let lang = ui.lang
+        let t = find_terminal{ app, tab } ifnull {
+            close_dialog{ &app }
+            return
+        }
+        ui::write_fmt{ &ui, text = tr::paste_title{ lang, count = @as(i64, lines), _ } }
+        let title = ui::take_text{ &ui }
+        let frame = begin_frame{ &ui, name = "paste lines", title, size = FrameSize{ width = 540.0, height = 180.0 }, busy = false }
+        add_words{ &ui, text = tr::paste_body{ lang } }
+        ui::write_fmt{ &ui, text = tr::paste_first{ lang, line = list::items{ list = app.dialog.text }, _ } }
+        let line = ui::take_text{ &ui }
+        add_cut_text{ &ui, name = "first line", text = line, style = ui::TextStyle{ color = ui.theme.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let fresh = take_fresh{ &app }
+        // The one that runs nothing is the main one; the other is apart from both.
+        let pressed = end_frame{ &ui, frame, foot = Foot{ go = tr::paste_flatten{ lang }, also = tr::paste_run{ lang }, plain = true, fresh, .. } }
+        let answer = match pressed { go => term::Answer::one_line, also => term::Answer::run_all, close | stop => term::Answer::nothing, none | details | sign_in => { return } }
+        if let s = t.session { term::answer_paste{ session = s, answer } }
+        t.view.take_focus = true
+        close_dialog{ &app }
+    }
+}

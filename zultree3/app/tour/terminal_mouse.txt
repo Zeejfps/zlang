@@ -1,0 +1,34 @@
+# A program that asked for the mouse has it, but for what is done with Shift.
+frames 4
+key t ctrl shift
+await "terminal 1" "echoing"
+hold
+move 1020 500
+frames 2
+down
+frames 1
+move 1036 500
+frames 1
+up
+frames 1
+down 1
+frames 1
+up 1
+frames 1
+wheel 1
+await "terminal 1" "\e[<0;1;1M\e[<32;3;1M\e[<0;3;1m\e[<2;3;1M\e[<2;3;1m\e[<64;3;1M\e[<64;3;1M\e[<64;3;1M"
+hold shift
+move 1020 500
+down
+frames 1
+move 1060 500
+frames 1
+up
+frames 1
+down 1
+frames 1
+up 1
+hold
+frames 3
+expect "terminal.copy" enabled
+shot {shot}.png

@@ -16,6 +16,10 @@
 //  - One whose advance is wider than its cells (a fallback face's, a wider bold's), or whose ink in
 //    another face is wider or higher than they are, is shaped again at the size that fits, and
 //    keeps its middle at the height it had.
+//  - A symbol (is_symbol) that is wider than its one cell, as most are in a fallback face, isn't made
+//    smaller where the cell after it is blank: it begins at its cell's edge and goes on into that one
+//    (`roomy`). Not beside another symbol, so that several in a row are of one size, and not under a
+//    block cursor, whose ink is only seen on the block.
 //  - Ink that still lies past an edge is moved in if it fits, and else cut.
 //  - A character no face has is a box.
 
@@ -164,7 +168,7 @@ namespace ui_stage {
             if run.part == ui::CellPart::link { push_layer{ &out, f, run, window, y = lines.under, high = lines.t } }
             if run.underline != ui::CellUnderline::none or run.overlined { push_lines{ &out, list, provider, f, run, window, lines, face = faces[0] } }
         }
-        for run in runs { if run.part == ui::CellPart::text and run.text.len > 0 { push_text{ &out, list, provider, f, run, window, face = faces[run.face & 3], shapes = faces[0], block } } }
+        for run at i in runs { if run.part == ui::CellPart::text and run.text.len > 0 { push_text{ &out, list, provider, f, runs, at = i, last = rect.w / w, window, face = faces[run.face & 3], shapes = faces[0], block } } }
         for run in runs { if run.struck { push_layer{ &out, f, run, window, y = lines.through, high = lines.t } } }
         if others {
             // A bar and an underline are thicker than a line, to be seen.
@@ -226,15 +230,58 @@ namespace ui_stage {
                         dashed => DASHES + @as(u32, column * f.w % (t * 5)),
                         else => WAVE,
                     }
-                    let g = get_cell_glyph{ &out, list, provider, face, code, text = "", columns = 1 } ifnull { continue }
+                    let g = get_cell_glyph{ &out, list, provider, face, code, text = "", columns = 1, roomy = false } ifnull { continue }
                     push_glyph{ &out, f, row = r.row, column, g, color }
                 }
             }
         }
     }
 
-    // A run's characters. Those under a block cursor are in its ink.
-    fn push_text { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, f: Frame, run: ui::CellRun, window: Window, face: usize, shapes: usize, block: ?ui::CellRun } {
+    // What is a sign and no letter, which may be drawn past its cell: arrows, technical and
+    // geometric signs, dingbats, what fonts for terminals keep in the private use areas, pictures.
+    fn is_symbol { code: u32 } -> bool {
+        if code < 0x2190 { return false }
+        return match code {
+            0x2190..=0x24FF | 0x25A0..=0x27BF | 0x27F0..=0x27FF | 0x2900..=0x297F | 0x2B00..=0x2BFF | 0xE000..=0xE0AF | 0xE0D8..=0xF8FF | 0x1F000..=0x1FAFF | 0xF0000..=0x10FFFD => not is_cell_shape{ code },          // and powerline's, which are to meet their neighbours, aren't
+            else => false,
+        }
+    }
+
+    // Whether the cell after run `at` is there, of the row's `last` cells, and shows nothing.
+    fn is_blank_after { list: *ui::DrawList, runs: []ui::CellRun, at: usize, last: i32 } -> bool {
+        let end = @as(i32, runs[at].column) + @as(i32, runs[at].columns)
+        if end >= last { return false }
+        for r in runs[at + 1..] {
+            if r.row != runs[at].row { break }
+            if r.part != ui::CellPart::text or @as(i32, r.column) + @as(i32, r.columns) <= end { continue }
+            if r.column > end { return true }
+            let text = ui::draw::get_text{ list = list.*, span = r.text }
+            return text.len == 0 or text[0] == ' '
+        }
+        return true
+    }
+
+    // Whether what is in the cell before run `at` is a symbol.
+    fn is_symbol_before { list: *ui::DrawList, runs: []ui::CellRun, at: usize } -> bool {
+        let mut i = at
+        while i > 0 {
+            i = i - 1
+            let r = runs[i]
+            if r.part != ui::CellPart::text { continue }
+            if r.row != runs[at].row or @as(i32, r.column) + @as(i32, r.columns) != runs[at].column or r.shape != ui::CellShape::narrow { return false }
+            let text = ui::draw::get_text{ list = list.*, span = r.text }
+            if text.len == 0 or text[text.len - 1] < 128 { return false }
+            let mut from = text.len - 1
+            while from > 0 and text[from] & 0xC0 == 0x80 { from = from - 1 }
+            return is_symbol{ code = ui::decode_char{ text, at = from, encoding = ui::Encoding::utf8 }.code }
+        }
+        return false
+    }
+
+    // The characters of run `at` of `runs`. Those under a block cursor are in its ink. `last`: the
+    // grid's columns.
+    fn push_text { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, f: Frame, runs: []ui::CellRun, at: usize, last: i32, window: Window, face: usize, shapes: usize, block: ?ui::CellRun } {
+        let run = runs[at]
         let row = @as(i32, run.row)
         if row < window.top or row >= window.bottom { return }
         let ink = tint_ink{ f, color = run.ink }
@@ -253,28 +300,35 @@ namespace ui_stage {
             if start >= window.right or end <= window.left { return }
             let d = ui::decode_char{ text, at = 0, encoding = ui::Encoding::utf8 }
             let alone = d.len == text.len
-            let g = get_cell_glyph{ &out, list, provider, face = if is_cell_shape{ code = d.code } and alone { shapes } else { face }, code = d.code, text = if alone { "" } else { text }, columns = @clamp(@as(i32, run.columns), 1, 2) } ifnull { return }
+            let g = get_cell_glyph{ &out, list, provider, face = if is_cell_shape{ code = d.code } and alone { shapes } else { face }, code = d.code, text = if alone { "" } else { text }, columns = @clamp(@as(i32, run.columns), 1, 2), roomy = false } ifnull { return }
             push_glyph{ &out, f, row, column = start, g, color = if under == start { under_ink } else { ink } }
             return
         }
         let step: i32 = if run.shape == ui::CellShape::wide { 2 } else { 1 }
         let mut column = start
-        let mut at: usize = 0
-        while at < text.len and column + step <= end and column < window.right {
-            let mut code = @as(u32, text[at])
+        let mut byte: usize = 0
+        let mut after_symbol: ?bool = null          // whether the cell before is a symbol; null before it is known
+        while byte < text.len and column + step <= end and column < window.right {
+            let mut code = @as(u32, text[byte])
             let mut len: usize = 1
             if code >= 128 {
-                let d = ui::decode_char{ text, at, encoding = ui::Encoding::utf8 }
+                let d = ui::decode_char{ text, at = byte, encoding = ui::Encoding::utf8 }
                 code = d.code
                 len = d.len
             }
-            at = at + len
+            byte = byte + len
+            let symbol = step == 1 and is_symbol{ code }
+            let mut roomy = symbol and column != under
+            if roomy { roomy = not (after_symbol ifnull (column == start and is_symbol_before{ list, runs, at })) }
+            // A run may be longer than its text: the rest of it is blank.
+            if roomy { roomy = if byte < text.len { text[byte] == ' ' } else if column + 1 < end { true } else { is_blank_after{ list, runs, at, last } } }
+            after_symbol = symbol
             if code != ' ' and column + step > window.left {
                 let direct = find_direct{ code }
                 let on = if code >= 0x2500 and is_cell_shape{ code } { shapes } else { face }
                 let mut g = CellGlyph{ .. }
                 if step == 1 and direct < DIRECT { g = out.faces[on].direct[direct] }
-                if not g.known { g = get_cell_glyph{ &out, list, provider, face = on, code, text = "", columns = step } ifnull CellGlyph{ .. } }
+                if not g.known or roomy { g = get_cell_glyph{ &out, list, provider, face = on, code, text = "", columns = step, roomy } ifnull CellGlyph{ .. } }
                 push_glyph{ &out, f, row, column, g, color = if column == under { under_ink } else { ink } }
             }
             column = column + step
@@ -327,11 +381,12 @@ namespace ui_stage {
     // ---- the characters
 
     // The character `code` of `columns` cells in face `face`, or, where `text` is given, all of that
-    // as one character. Null, counted as dropped, when the atlas or the cache has no room.
-    fn get_cell_glyph { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, face: usize, code: u32, text: []u8, columns: i32 } -> ?CellGlyph {
+    // as one character. `roomy`: a symbol of one cell that may go on into the next. Null, counted as
+    // dropped, when the atlas or the cache has no room.
+    fn get_cell_glyph { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, face: usize, code: u32, text: []u8, columns: i32, roomy: bool } -> ?CellGlyph {
         let id = out.faces[face].id
         // A cell's owner is no sized face's id, which is 32 bits.
-        let owner = (@as(u64, 1) << 63) | (id << 1) | @as(u64, columns - 1)
+        let owner = (@as(u64, 1) << 63) | (id << 2) | (@as(u64, roomy) << 1) | @as(u64, columns - 1)
         let key = if text.len == 0 { @as(u64, code) } else { hash_cluster{ text } | (@as(u64, 1) << 63) }
         let mut entry = find_glyph{ out, owner, glyph = key, outline = true }
         if entry == null {
@@ -340,7 +395,7 @@ namespace ui_stage {
                 out.dropped = out.dropped + 1
                 return null
             }
-            let w = out.faces[face].width * columns
+            let w = out.faces[face].width * (if roomy { 2 } else { columns })
             let h = out.faces[face].height
             let size = @as(u64, w) * @as(u64, h)
             if size > out.cell.len {
@@ -349,7 +404,7 @@ namespace ui_stage {
             }
             let c = Canvas{ pixels = out.cell[..@as(usize, size)], w, h }
             slice::fill(u8){ s = c.pixels, v = 0 }
-            if not draw_cell{ &out, list, provider, face, c, code, text } { return null }
+            if not draw_cell{ &out, list, provider, face, c, code, text, roomy } { return null }
             entry = try_keep_cell{ &out, c, owner, key } ifnull {
                 out.dropped = out.dropped + 1
                 return null
@@ -358,7 +413,7 @@ namespace ui_stage {
         let e = entry ifnull { return null }
         let g = CellGlyph{ u = e.x, v = e.y, w = @as(u16, e.w), h = @as(u16, e.h), left = @as(u16, e.left), top = @as(u16, e.top), known = true }
         let direct = find_direct{ code }
-        if text.len == 0 and columns == 1 and direct < DIRECT { out.faces[face].direct[direct] = g }
+        if text.len == 0 and columns == 1 and not roomy and direct < DIRECT { out.faces[face].direct[direct] = g }
         return g
     }
 
@@ -400,7 +455,7 @@ namespace ui_stage {
 
     // Draws `code`, or `text`, into the blank cell `c`. False when it cannot be known what it is (no
     // provider, or one that refuses): nothing is kept then.
-    fn draw_cell { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, face: usize, c: Canvas, code: u32, text: []u8 } -> bool {
+    fn draw_cell { mut out: Staged, list: *ui::DrawList, provider: ?ui::TextProvider, face: usize, c: Canvas, code: u32, text: []u8, roomy: bool } -> bool {
         let f = &out.faces[face]
         let ascent = f.ascent
         let t = get_line_width{ width = f.width }
@@ -411,7 +466,7 @@ namespace ui_stage {
                     draw_broken{ c, top = lines.under, on = t * 3, period = t * 5, phase = @as(i32, code - DASHES), t }
                 } else if code >= DOTS {
                     draw_broken{ c, top = lines.under, on = t, period = t * 2, phase = @as(i32, code - DOTS), t }
-                } else if code == WAVE { draw_wave{ c, top = lines.wave, room = lines.room, t } } else { draw_missing{ c, ascent, t } }
+                } else if code == WAVE { draw_wave{ c, top = lines.wave, room = lines.room, t } } else { draw_missing{ c, w = c.w, ascent, t } }
                 return true
             }
             if is_cell_shape{ code } {
@@ -426,12 +481,12 @@ namespace ui_stage {
             bitmap => draw_table_cell{ &out, def, size = f.size, c, text = given },
             outline{ handle } => {
                 let p = provider ifnull { return false }
-                draw_outline_cell{ &out, provider = p, handle, face, c, text = given } ifnull { return false }
+                draw_outline_cell{ &out, provider = p, handle, face, c, text = given, roomy } ifnull { return false }
             }
         }
         if not drawn {
             slice::fill(u8){ s = c.pixels, v = 0 }
-            draw_missing{ c, ascent, t }
+            draw_missing{ c, w = if roomy { f.width } else { c.w }, ascent, t }
         }
         return true
     }
@@ -488,11 +543,16 @@ namespace ui_stage {
     struct Ink { x0: i32 = 0, y0: i32 = 0, x1: i32 = 0, y1: i32 = 0, any: bool = false, refused: bool = false, faint_left: bool = false }
 
     // `text` as one character, fitted (the top of the file). False when no face has it; null when the
-    // provider refuses to shape it.
-    fn draw_outline_cell { mut out: Staged, provider: ui::TextProvider, handle: u32, face: usize, c: Canvas, text: []u8 } -> ?bool {
+    // provider refuses to shape it. `roomy`: its own cell is the first half of `c`.
+    fn draw_outline_cell { mut out: Staged, provider: ui::TextProvider, handle: u32, face: usize, c: Canvas, text: []u8, roomy: bool } -> ?bool {
         let size = @as(i32, ui::text::get_pixel_size{ size = out.faces[face].size })
         let own = out.faces[face].own
-        let limit = @max(@as(f32, c.w), out.faces[face].natural * @as(f32, c.w / out.faces[face].width))
+        let width = out.faces[face].width
+        // What it is centred in, and how wide it may be: a roomy one ends short of what comes after.
+        let cell = if roomy { width } else { c.w }
+        let room = if roomy { @max(c.w - @max(width / 8, 1), width) } else { c.w }
+        // A roomy one goes by its ink, as nothing is placed by where its advance ends.
+        let limit = if roomy { 1000000.0 } else { @max(@as(f32, c.w), out.faces[face].natural * @as(f32, c.w / width)) }
         let mut pixels = size
         let mut count: usize = 0
         let mut advance: f32 = 0.0
@@ -514,7 +574,7 @@ namespace ui_stage {
             let mut fit: f32 = 1.0
             if advance > limit + 0.01 { fit = limit / advance }
             if (foreign or pixels < size) and ink.any {
-                fit = @min(fit, @as(f32, c.w) / @as(f32, ink.x1 - ink.x0))
+                fit = @min(fit, @as(f32, room) / @as(f32, ink.x1 - ink.x0))
                 fit = @min(fit, @as(f32, c.h) / @as(f32, ink.y1 - ink.y0))
             }
             if fit >= 1.0 or pixels == 1 or turn == 3 { break }
@@ -523,8 +583,8 @@ namespace ui_stage {
         if not ink.any { return true }
 
         let wide = ink.x1 - ink.x0
-        let mut x = @round_saturate(i32, (@as(f32, c.w) - advance) * 0.5)
-        if wide <= c.w { x = @clamp(x, -ink.x0, c.w - ink.x1) } else {
+        let mut x = @round_saturate(i32, (@as(f32, cell) - advance) * 0.5)
+        if wide <= cell { x = @clamp(x, -ink.x0, cell - ink.x1) } else if wide <= c.w { x = -ink.x0 } else {
             // One column too many is cut on the side it is fainter; more, on both.
             let over = wide - c.w
             x = -ink.x0 - (if over == 1 { @as(i32, ink.faint_left) } else { over / 2 })

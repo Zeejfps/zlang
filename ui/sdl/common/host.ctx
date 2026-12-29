@@ -104,6 +104,7 @@ namespace ui_sdl {
         focused: ?Window,                          // the window with the keyboard focus: at the start the main one if the OS gave it the focus (an offscreen host's always)
         text_input: bool, text_rect: Rect,         // whether OS text input is on, and its rectangle
         copy: []mut u8,                            // the clipboard text going out, NUL-terminated for SDL
+        own_clip: ?usize,                          // the host has a clipboard of its own (keep_clipboard_apart): how much of `copy` is on it
         paste: []mut u8, paste_len: usize, has_paste: bool,   // the clipboard text coming in
         long_paste: ?*mut u8,                      // a paste longer than `paste`, in SDL's own buffer until the next is read
         text_windows: u32, image_windows: u32,     // the windows (a bit a slot) whose frames asked for a paste: its text, its picture
@@ -212,7 +213,7 @@ namespace ui_sdl {
             monitors = [Monitor{ .. }; 16], monitor_count = 0, owners = OwnerCalls{ .. },
             looks = Looks{ .. },
             focused = if hidden or (SDL_GetWindowFlags{ &sdl, window } & WINDOW_INPUT_FOCUS) != 0 { MAIN_WINDOW } else { null }, text_input = false, text_rect = Rect{ x = 0, y = 0, w = 0, h = 0 },
-            copy, paste, paste_len = 0, has_paste = false, long_paste = null, text_windows = 0, image_windows = 0, cut = 0, watch,
+            copy, own_clip = null, paste, paste_len = 0, has_paste = false, long_paste = null, text_windows = 0, image_windows = 0, cut = 0, watch,
             title = &title_cell[0], follow = TitleFollow{ .. },
             clip = ClipboardCalls{ .. }, image = null, image_len = 0, image_dib = false, has_image = false, dropped = null,
             notices = &notices_cell[0], folders = &folders_cell[0], ..
@@ -727,7 +728,7 @@ namespace ui_sdl {
         }
         if kind == KEYDOWN or kind == KEYUP {
             let k = raw.key
-            return Event::key{ down = kind == KEYDOWN, repeat = k.repeat != 0, keycode = k.keysym.sym, mods = k.keysym.mods }
+            return Event::key{ down = kind == KEYDOWN, repeat = k.repeat != 0, keycode = name_key{ scancode = k.keysym.scancode, sym = k.keysym.sym, mods = k.keysym.mods }, mods = k.keysym.mods }
         }
         if kind == TEXTINPUT {
             let t = raw.text
@@ -765,6 +766,25 @@ namespace ui_sdl {
         if kind >= USEREVENT and kind < LASTEVENT { return Event::woken }
         return Event::other{ kind }
     }
+
+    // The key code a key is taken by. On a layout with letters of its own (Cyrillic, Greek, a German ö) a
+    // key whose code is one of those is taken by its place, as on a US keyboard, so that Ctrl+C is there
+    // too; the text it types comes as text. The keypad's digits with NumLock off are the keys written
+    // under them, which SDL leaves to the program (macOS has no NumLock).
+    fn name_key { scancode: i32, sym: i32, mods: u16 } -> i32 {
+        if sym >= 0x80 and sym < 0x40000000 {
+            if scancode >= 4 and scancode < 4 + @as(i32, PLACES.len) and PLACES[scancode - 4] != ' ' { return @as(i32, PLACES[scancode - 4]) }
+            return sym
+        }
+        if target::OS != Os::macos and (mods & KMOD_NUM) == 0 and sym >= key::KP_1 and sym <= key::KP_PERIOD { return PAD_KEYS[sym - key::KP_1] }
+        return sym
+    }
+
+    // What the keys at SDL's scancodes from 4 on type on a US keyboard; a blank for one that has a code of
+    // its own on every layout.
+    const PLACES: []u8 = "abcdefghijklmnopqrstuvwxyz1234567890     -=[]\\\\;'`,./"
+    // KP_1 to KP_9, KP_0 and KP_PERIOD without NumLock; the 5 is nothing.
+    const PAD_KEYS: [11]i32 = [key::END, key::DOWN, key::PAGEDOWN, key::LEFT, key::KP_1 + 4, key::RIGHT, key::HOME, key::UP, key::PAGEUP, key::INSERT, key::DELETE]
 
     // The core's number for one of SDL's pointer buttons. SDL counts left 1, middle 2, right 3 and
     // the two side buttons 4 and 5; the core counts left 0, right 1, middle 2 (the button a widget
@@ -947,10 +967,21 @@ namespace ui_sdl {
         return n
     }
 
+    // From here on what is copied stays with this host, on a clipboard of its own that is empty now, and the
+    // system's is neither read nor written: for a program run by a script, beside others and beside the user,
+    // whose clipboard it is. It holds text alone, as much as the host's buffer.
+    fn keep_clipboard_apart { mut host: Host } { host.own_clip = 0 }
+
     // Text longer than the host's buffer (a Ui's copy can be as long as its Capacity.copy, which
     // the host does not know) goes through a buffer of its own from SDL, freed once it is set; only
     // when SDL has no memory for it is it cut to the host's buffer.
     fn set_clipboard { mut sdl: Sdl, mut host: Host, text: []u8 } {
+        if host.own_clip != null {
+            let n = fit_utf8{ text, room = host.copy.len - 1 }
+            slice::copy(u8){ dst = host.copy[..n], src = text[..n] }
+            host.own_clip = n
+            return
+        }
         if text.len >= host.copy.len {
             if let p = SDL_malloc{ &sdl, size = text.len + 1 } {
                 let buf = @slice(p, text.len + 1)
@@ -989,6 +1020,13 @@ namespace ui_sdl {
     // any length reaches the Ui (whose Capacity.paste the host does not know).
     fn read_clipboard { mut sdl: Sdl, mut host: Host } {
         drop_long_paste{ &sdl, &host }
+        if let n = host.own_clip {
+            let len = fit_utf8{ text = host.copy[..n], room = host.paste.len }
+            slice::copy(u8){ dst = host.paste[..len], src = host.copy[..len] }
+            host.has_paste = true
+            host.paste_len = len
+            return
+        }
         let p = SDL_GetClipboardText{ &sdl } ifnull { return }
         let mut len: usize = 0
         while (p + len).* != 0 { len = len + 1 }
@@ -1039,6 +1077,7 @@ namespace ui_sdl {
     // true when the clipboard held one (each platform's clipboard.ctx). The platform's calls are
     // opened at the first.
     fn read_clipboard_image { mut sdl: Sdl, mut host: Host } -> bool {
+        if host.own_clip != null { return false }
         drop_image{ &sdl, &host }
         if not host.clip.opened {
             host.clip.opened = true

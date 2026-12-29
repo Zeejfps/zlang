@@ -528,7 +528,7 @@ ui/
                 one subsystem each: its state (a field of Ui) and make_state, reset_state, finish_frame
     input.ctx   push_event, get_pointer, get_time, is_released, is_pressed, get_press_point and get_release_point (where a
                 button's last press and release came, each as its event did), take_first_shortcut, take_key, get_keys, take_key_at, take_typed,
-                take_typed_before (typed text and strokes in the order they came), take_paste, count_typed, count_paste,
+                take_typed_before (typed text and strokes in the order they came), get_key_ups (the keys that came up), take_paste, count_typed, count_paste,
                 get_typed, get_paste (what an editor makes room for first), carry_input (the rest of a frame's input put
                 off to the next, in its order: after the editor's Enter or Tab), set_cursor,
                 hold_cursor (what holds the pointer: wins while a button is down), show_busy (`progress` for the arrow),

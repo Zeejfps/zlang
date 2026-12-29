@@ -1,0 +1,105 @@
+// Terminals in the app: their keys, mouse, selection, pastes and endings, over term's fake shell (../../term/fake), and
+// their looks, over what programs once wrote (../../vt/tests/recordings). No test runs the user's shell.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, test}
+
+namespace tour_tests {
+    // A tour whose new terminals run the fake shell with `steps`.
+    struct ShellTour { script: []u8, steps: [][]u8 = [], more: [][]u8 = [] }
+
+    fn start_shell { mut t: Test, mut proc: Proc, mut fs: Fs, d: demo::Demo, app: []u8, shell: []u8, tour: ShellTour } -> !Running {
+        let mut more = list::new([]u8){ realloc = heap::alloc, heap = d.heap }
+        for word in ["--shell", shell] { try list::push{ list = &more, item = word } }
+        for step in tour.steps { for word in ["--shell", step] { try list::push{ list = &more, item = word } } }
+        for word in tour.more { try list::push{ list = &more, item = word } }
+        return try start{ &t, &proc, &fs, d, app, tour = Tour{ name = tour.script[..tour.script.len - ".txt".len], script = tour.script, more = list::items{ list = more }, .. } }
+    }
+
+    struct Look { name: []u8, recording: []u8, ends: []u8, says: []u8, more: [][]u8 }
+
+    #test
+    fn works_shells_in_tabs { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let app = test::program{ &t, name = "zultree3" } ifnull { return }
+        let shell = test::program{ &t, name = "faketerm" } ifnull {
+            test::skip{ &t, why = "it needs the shell that ctxc test builds for it" }
+            return
+        }
+        let mut h = heap::new{ &mem }
+        let root = demo::make_demo{ &proc, &fs, &mem, &threads, heap = &h, folder = try name_folder{ &proc, &clock, heap = &h, name = "shells" } } iferr err{ error } {
+            if error is std::proc::not_found {
+                test::skip{ &t, why = "needs git on PATH" }
+                return
+            }
+            return error
+        }
+        let mut d = demo::Demo{ heap = &h, root, said = git::make_said{ heap = &h } }
+        d.said.env = try demo::make_env{ d, when = demo::NOW }
+        let dark: [2][]u8 = ["--theme", "dark"]
+        let light: [2][]u8 = ["--theme", "light"]
+        let shots = try store::join_texts{ heap = &h, texts = [root, "/data-terminal_float"] }
+        let float: [4][]u8 = ["--theme", "dark", "--shots", shots]
+        let mouse: [3][]u8 = ["raw", "say=\\e[?1002h\\e[?1006hon ", "echo"]
+        let wheel: [3][]u8 = ["raw", "say=\\e[?1049h\\e[?1007h\\e[Hfull ", "echo"]
+        let mut all = list::new(Running){ realloc = heap::alloc, heap = &h }
+        for tour in [
+            ShellTour{ script = "terminal_keys.txt", more = dark[..], .. },
+            ShellTour{ script = "terminal_select.txt", more = dark[..], .. },
+            ShellTour{ script = "terminal_paste.txt", more = dark[..], .. },
+            ShellTour{ script = "terminal_scroll.txt", more = light[..], .. },
+            ShellTour{ script = "terminal_mouse.txt", steps = mouse[..], more = light[..] },
+            ShellTour{ script = "terminal_wheel.txt", steps = wheel[..], .. },
+            ShellTour{ script = "terminal_ends.txt", more = light[..], .. },
+            ShellTour{ script = "terminal_float.txt", more = float[..], .. },
+            ShellTour{ script = "terminal_idle.txt", .. },
+            ShellTour{ script = "terminal_from.txt", more = dark[..], .. },
+        ] { try list::push{ list = &all, item = try start_shell{ &t, &proc, &fs, d, app, shell, tour } } }
+        for r in list::items{ list = all } { try finish{ &t, &proc, &fs, &d, run = r } }
+        // The floating window's picture, by the others.
+        let picture = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try store::join_texts{ heap = &h, texts = [shots, "/zultree3-dock-float1.png"] } }
+        _ = try fs::write_all{ &fs, path = try store::join_texts{ heap = &h, texts = [test::dir{ &t }, "/../../../ui/out/zultree3-terminal_float-window.png"] }, bytes = picture }
+        // Nothing of them is kept.
+        let layout = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try store::join_texts{ heap = &h, texts = [root, "/data-terminal_keys/layout.json"] } }
+        @expect(&t, git::find_text{ text = layout, part = "\"opened\":[]" } != null)
+        demo::remove_tree{ &fs, d, dir = root }
+    }
+
+    // The pictures of programs: ui/out/zultree3-terminal-*.png.
+    #test
+    fn draws_what_programs_wrote { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let app = test::program{ &t, name = "zultree3" } ifnull { return }
+        let mut h = heap::new{ &mem }
+        let root = demo::make_demo{ &proc, &fs, &mem, &threads, heap = &h, folder = try name_folder{ &proc, &clock, heap = &h, name = "looks" } } iferr err{ error } {
+            if error is std::proc::not_found {
+                test::skip{ &t, why = "needs git on PATH" }
+                return
+            }
+            return error
+        }
+        let mut d = demo::Demo{ heap = &h, root, said = git::make_said{ heap = &h } }
+        d.said.env = try demo::make_env{ d, when = demo::NOW }
+        let mut all = list::new(Running){ realloc = heap::alloc, heap = &h }
+        for look in [
+            Look{ name = "terminal-claude-dark", recording = "claude", ends = "\x1b[?1049l", says = "Beaming", more = ["--theme", "dark"] },
+            Look{ name = "terminal-claude-light-1.5x", recording = "claude", ends = "\x1b[?1049l", says = "Beaming", more = ["--theme", "light", "--scale", "1.5"] },
+            Look{ name = "terminal-vim-light-1.25x", recording = "vim", ends = "\x1b[?1049l", says = "line three", more = ["--theme", "light", "--scale", "1.25"] },
+            Look{ name = "terminal-vim-dark", recording = "vim", ends = "\x1b[?1049l", says = "line three", more = ["--theme", "dark"] },
+            Look{ name = "terminal-less-dark-1.25x", recording = "less", ends = "\x1b[?1049l", says = "row 500", more = ["--theme", "dark", "--scale", "1.25"] },
+            Look{ name = "terminal-git-log-dark-1.5x", recording = "git-log", ends = "", says = "stability", more = ["--theme", "dark", "--scale", "1.5"] },
+            Look{ name = "terminal-git-log-light", recording = "git-log", ends = "", says = "stability", more = ["--theme", "light"] },
+        ] {
+            // As it was before the program gave the screen back.
+            let whole = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try store::join_texts{ heap = &h, texts = [test::dir{ &t }, "/../../vt/tests/recordings/", look.recording, ".bin"] } }
+            let mut end: usize = 0
+            while look.ends.len > 0 { end = end + 1 + (git::find_text{ text = whole[end..], part = look.ends } ifnull { break }) }
+            let bytes = if end > 0 { whole[..end - 1] } else { whole }
+            let path = try store::join_texts{ heap = &h, texts = [root, "/", look.name, ".bin"] }
+            _ = try fs::write_all{ &fs, path, bytes }
+            let mut more = list::new([]u8){ realloc = heap::alloc, heap = &h }
+            for word in ["--replay", path, "--size", "1000x640"] { try list::push{ list = &more, item = word } }
+            for word in look.more { try list::push{ list = &more, item = word } }
+            try list::push{ list = &all, item = try start{ &t, &proc, &fs, d, app, tour = Tour{ name = look.name, script = "terminal_looks.txt", more = list::items{ list = more }, says = look.says, .. } } }
+        }
+        for r in list::items{ list = all } { try finish{ &t, &proc, &fs, &d, run = r } }
+        demo::remove_tree{ &fs, d, dir = root }
+    }
+}

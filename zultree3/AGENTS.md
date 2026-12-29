@@ -53,6 +53,8 @@ kotor/tools/ctxc test zultree3/git lanes       # the tests whose names contain a
   repositories of `scene` and `demo` have none (`ZULTREE3_GCM=none`); `fake::start` and `fake::set_up`
   (`git/account_test.ctx`) give them the tests' own, `fakegcm/`.
 - A test skips, and says why, when `git` is not there.
+- A terminal in a test runs `term/fake`, never the user's shell or profile. A script waits for its screen with
+  `await "terminal 1" TEXT` (`app/tour/terminal_test.ctx`).
 - What draws is tested by script and golden as `ui/tests` does, and by looking at a picture at scale
   1 and 1.5, dark and light.
 

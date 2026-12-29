@@ -749,6 +749,28 @@ fn says_a_shortcuts_repeat_and_a_popup_up { mut t: Test, mut io: Io, mut mem: Me
     @expect(&t, not ui::is_layer_up{ ui })
 }
 
+// The keys that came up are told in the frame they did, taken by nobody, and none is a stroke.
+#test
+fn tells_which_keys_came_up { mut t: Test, mut mem: Mem } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut ui = try make_ui{ &heap }
+    let mut d = try make_driver{ &heap }
+    _ = ui_test::tap_key{ &ui, key = ui::Key::a, mods = 0 }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::up, down = false, repeat = false, mods = 0 } }
+    _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::none, down = false, repeat = false, mods = 0 } }
+    ui::begin_frame{ &ui, frame = d.info }
+    @expect(&t, ui::get_key_ups{ ui } == [ui::Key::a, ui::Key::up] and ui::get_keys{ ui }.len == 1)
+    ui::end_frame{ &ui }
+    ui::begin_frame{ &ui, frame = d.info }
+    @expect(&t, ui::get_key_ups{ ui }.len == 0)
+    ui::end_frame{ &ui }
+    // More than there is room for are left out, and are no fault.
+    for _ in 0..100 { _ = ui::push_event{ &ui, event = ui::Event::key{ key = ui::Key::b, down = false, repeat = false, mods = 0 } } }
+    ui::begin_frame{ &ui, frame = d.info }
+    @expect(&t, ui::get_key_ups{ ui }.len == ui::input::KEY_UPS and ui.stats.dropped == 0)
+    ui::end_frame{ &ui }
+}
+
 // The strokes a frame leaves are the next frame's shortcuts: taken once, by exact modifiers, not
 // those a widget took nor Tab or a plain arrow, not behind a modal; the frame that leaves them asks
 // for the next at once. Alt pressed and released alone is a stroke of its own.

@@ -1,13 +1,15 @@
-// The tabs the user opened (tabs.ctx): a commit with its files and their diffs, or one file's diff,
-// each on its own repo, active or not.
+// The tabs the user opened (tabs.ctx): a commit with its files and their diffs, one file's diff, or a
+// terminal (terminals.ctx), each on its own repo, active or not.
 
 namespace zultree3 {
     // The tab's label: the commit's hash or the file's name, and the repo's where it isn't the
     // active one's.
     fn name_opened { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
         let o = find_opened{ tabs = app.tabs, tab } ifnull { return "" }
+        if o.shown is terminal { return name_terminal{ &ui, app, tab } }
         let mut hex: [git::HEX_MOST]u8
         let name = match o.shown {
+            terminal => "",
             commit{ oid } => git::format_oid{ oid, into = hex[..] }[..7],
             diff{ path } => get_folder_name{ path },
         }
@@ -23,6 +25,7 @@ namespace zultree3 {
         let repo = get_repo_name{ app, repo = o.repo }
         let mut hex: [git::HEX_MOST]u8
         match o.shown {
+            terminal => { return write_terminal_tip{ &ui, app, tab } }
             commit{ oid } => {
                 let mut subject: []u8 = ""
                 for k in 0..2 {
@@ -63,9 +66,14 @@ namespace zultree3 {
     // As wide as this a commit's tab has its files beside the diff, else above it.
     const OPENED_BESIDE: f32 = 760.0
 
-    fn show_opened { mut ui: ui::Ui, mut app: App, tab: u64 } {
+    // `seat`: where it is in the dock.
+    fn show_opened { mut ui: ui::Ui, mut app: App, tab: u64, seat: Seat } {
         let lang = ui.lang
         let o = find_opened{ tabs = app.tabs, tab } ifnull { return }
+        if o.shown is terminal {
+            if let t = find_terminal{ app, tab } { show_terminal{ &ui, &app, t, seat } }
+            return
+        }
         let pane = find_pane{ &app, tab } ifnull { return }
         let repo = o.repo
         // A repo that can't be read says so; what was read of it before stays.
@@ -75,6 +83,7 @@ namespace zultree3 {
             return
         }
         match o.shown {
+            terminal => {}
             diff{ source, path, from } => { _ = show_diff_pane{ &ui, &app, pane = &pane.diff, repo, file = PickedFile{ source, path, from }, own = true } }
             commit{ oid } => {
                 let slow = is_overdue_since{ app, since = pane.waited }

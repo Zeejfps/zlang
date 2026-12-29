@@ -14,6 +14,8 @@
 //   --size WxH           the main window in logical units (1440x900); without it a window opens where it
 //                        was closed the last time, maximised if it was
 //   --timing             when it stops, how long its frames took: made, laid out and handed to GL
+//   --shell WORD         what new terminals run in place of the user's shell; again for each of its arguments
+//   --replay FILE        new terminals play FILE, what a program once wrote, in place of a shell, on 120 by 34 cells
 //   --hold PATH          a scripted run stands still while a file is at PATH, for another program to do
 //                        something meanwhile that the app is to see
 //   --unsettled          a scripted run waits for what is read, and not for what is done: to see it on its way
@@ -22,7 +24,8 @@
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree3-dock-NAME.png
 //
 // A scripted run waits before each frame until git has done all it was asked for, so that a picture
-// never depends on how fast it is.
+// never depends on how fast it is. For a terminal it doesn't wait, as a shell is never done: the script says what
+// it waits for, `await "terminal 1" TEXT` (ui/test/script.ctx), TEXT being on the screen of the first one opened.
 //
 // A store that can't be read is said on the console and in the window, and the app runs with an empty one that is
 // never written, so the file stays as it is. The exit code is 1 when a frame wasn't well formed,
@@ -39,14 +42,14 @@ const WRITE_AFTER: u64 = 1000000000
 // The longest a scripted frame waits for git, in nanoseconds.
 const PATIENCE: u64 = 20000000000
 
-struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false }
+struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false, shell: [16][]u8 = [""; 16], shell_len: usize = 0, replay: ?[]u8 = null }
 
 fn main {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
-    mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, args: Args,
+    mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, mut library: vt::Library, args: Args,
 } -> i32 {
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--shell WORD]... [--replay FILE] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH]" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -77,6 +80,7 @@ fn main {
     }
     let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
     let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
+    let mono = ui_fonts::add_mono_faces{ &lib, family = null }
 
     let mut h = heap::new{ &mem }
     let system_lang = ui_sdl::get_preferred_languages{ &sdl }
@@ -101,18 +105,38 @@ fn main {
         io::eprint_fmt{ &io, text = @fmt("zultree3: can't start its tasks: {}\n", error) }
         return 1
     }
-    let mut app = zultree3::make_app{ heap = &h, store, work, windows = git::is_windows{ &proc }, lang }
+    let mut terminals = zultree3::make_terminals{ heap = &h } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) }
+        return 1
+    }
+    terminals.told = opts.host.script != null
+    terminals.choice.argv = opts.shell[..opts.shell_len]
+    if let path = opts.replay {
+        terminals.choice.replay = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path } iferr err{ error } {
+            io::eprint_fmt{ &io, text = @fmt("zultree3: can't read {}: {}\n", path, error) }
+            return 1
+        }
+    }
+    // Both ends of its life are here: what is bound is used until term::quit. A group of its own, as quit waits for
+    // all that is in it.
+    let mut keepers = task::Group{ .. }
+    term::start{ &threads, terminals = &terminals.crew, group = &keepers, wake = wake_window{ &sdl, waker, &woken, _ } } iferr err{ error } {
+        io::eprint_fmt{ &io, text = @fmt("zultree3: can't start its tasks: {}\n", error) }
+        return 1
+    }
+    let mut app = zultree3::make_app{ heap = &h, store, work, terminals, windows = git::is_windows{ &proc }, lang }
     let frozen = load_tabs{ &io, &fs, &mem, &app, folder }
     zultree3::list_repos{ &app } iferr err{ error } { io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) } }
     zultree3::note_condition{ &app }
     if let path = opts.repo { open_path{ &fs, &app, path } }
     let mut log: [16384]u8
     let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, hold = opts.hold, unsettled = opts.unsettled, timing = opts.timing, times = list::new(u32){ realloc = heap::alloc, heap = &h }, .. }
-    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, &bell, &woken, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, &bell, &woken, &library, group = &keepers, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, mono, log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         1
     }
-    // What was asked of git before is done, as far as it ends soon, and what came of it is kept.
+    // The shells end with the app; then what was asked of git before is done, as far as it ends soon, and what came of it is kept.
+    term::quit{ terminals = &app.terminals.crew, &threads, group = &keepers }
     work::quit{ work = &app.work, &bell, &threads, &clock, group = &crew }
     _ = zultree3::take_reports{ &app }
     write_store{ &io, &fs, &app }
@@ -172,6 +196,11 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
             o.shots = v
         } else if a == "--hold" {
             o.hold = v
+        } else if a == "--replay" {
+            o.replay = v
+        } else if a == "--shell" and o.shell_len < o.shell.len {
+            o.shell[o.shell_len] = v
+            o.shell_len = o.shell_len + 1
         } else if a == "--now" {
             o.now = json::decode_u64{ text = v } iferr { return null }
         } else {
@@ -250,8 +279,8 @@ struct Shell {
 }
 
 fn run {
-    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut fs: Fs, mut bell: work::Bell, mut woken: work::Bell, mut shell: Shell,
-    mut heap: arena::Arena, clip_heap: *mut heap::Heap, opts: Options, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, log: []mut u8,
+    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut fs: Fs, mut bell: work::Bell, mut woken: work::Bell, mut library: vt::Library, mut group: task::Group, mut shell: Shell,
+    mut heap: arena::Arena, clip_heap: *mut heap::Heap, opts: Options, face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mono: ui_fonts::MonoFaces, log: []mut u8,
 } -> !i32 {
     let mut host = opts.host
     // Shown once its first frames are drawn, so that it doesn't open empty.
@@ -259,6 +288,12 @@ fn run {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = host, least_width = 480.0, least_height = 320.0, log }
     defer ui_desk::close{ desk = &d, &sdl }
     d.provider = ui_fonts::get_provider{ lib = &lib }
+    // Other tests go on beside a headless run, and so does the user.
+    if d.headless { ui_sdl::keep_clipboard_apart{ host = &d.host } }
+    // The app asks before it goes while a shell runs.
+    d.ask_quit = true
+    // A large terminal of many colours is more than a frame has room for at first.
+    ui_stage::give_heap{ out = &d.staged, heap = clip_heap }
     // Where it was the last time, on the monitors there are now; a size that is asked for goes first.
     shell.placed = not host.headless
     if shell.placed and not opts.sized {
@@ -272,11 +307,13 @@ fn run {
     for k in 0..DOCK_UIS {
         uis[k] = try ui_fonts::make_text_ui{ &lib, &heap, face, icons, styles, lang = shell.lang, cap = ui::Capacity{ elements = 32768, cmds = 65536, .. } }
         ui::give_heap{ ui = &uis[k], heap = clip_heap }
+        // The windows' Uis are made alike, so these are the same fonts in each.
+        shell.app.terminals.fonts = ui_fonts::make_cell_fonts{ &lib, ui = &uis[k], faces = mono }
     }
     shell.system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark
     shell.docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang = shell.lang } }
     follow_scale{ &shell, desk = &d }
-    let failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = host, program = take_turn{ &shell, &clock, &proc, &threads, &bell, &woken, _ } }
+    let failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = host, program = take_turn{ &shell, &clock, &proc, &threads, &bell, &woken, &library, &group, _ } }
     follow_place{ &shell, desk = &d, &sdl }
     if shell.placed and shell.place.known { zultree3::keep_window_place{ store = &shell.app.store, place = shell.place } }
     if let dir = opts.shots {
@@ -290,7 +327,7 @@ fn run {
 }
 
 fn take_turn {
-    mut shell: Shell, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut bell: work::Bell, mut woken: work::Bell,
+    mut shell: Shell, mut clock: Clock, mut proc: Proc, mut threads: Threads, mut bell: work::Bell, mut woken: work::Bell, mut library: vt::Library, mut group: task::Group,
     mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
 } -> ui_desk::Reply {
     let app = shell.app
@@ -311,6 +348,11 @@ fn take_turn {
             if shell.scripted { settle_work{ &shell, &fs, &threads, &clock, &bell, &woken } }
             let mut changed = work::step{ work = &app.work, &bell, &clock } iferr { false }
             if zultree3::take_reports{ app = &app.* } { changed = true }
+            if zultree3::follow_terminals{ &proc, &fs, &threads, &clock, &library, &group, app = &app.*, redraw = owe_root{ &desk, docks = shell.docks, _ } } { changed = true }
+            if app.terminals.clipped {
+                app.terminals.clipped = false
+                ui_sdl::set_clipboard{ &sdl, host = &desk.host, text = list::items{ list = app.terminals.clip } }
+            }
             if let docks = shell.docks {
                 let mut own = docks
                 if ui_desk::follow_docks{ docks = &own, &desk, &sdl, layout = &app.tabs.layout, main = ui } { changed = true }
@@ -336,13 +378,14 @@ fn take_turn {
             let before = app.changes
             let layout = app.tabs.layout
             let mut own = docks
+            app.terminals.front = ui_sdl::get_focused_window{ host = desk.host } == window or (desk.headless and window == ui_sdl::MAIN_WINDOW)
             zultree3::show_window{ &ui, &fs, app = &app.*, root, windows = &own.windows, active = ui_sdl::get_focused_window{ host = desk.host } == window }
             if let r = app.tabs.raise {
                 if let w = own.roots[r] { ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = w } }
                 app.tabs.raise = null
             }
             shell.docks = own
-            grant_wish{ &shell, &desk, &sdl, &proc, &ui }
+            grant_wish{ &shell, &desk, &sdl, &proc, &fs, &ui }
             zultree3::drop_views{ &ui, app = &app.* }
             let known = work::step{ work = &app.work, &bell, &clock } iferr { false }
             return ui_desk::Reply{ changed = known or app.changes != before or app.tabs.layout != layout, quit = app.quit }
@@ -354,8 +397,13 @@ fn take_turn {
                 if ticket == shell.ticket { take_folder{ &shell, &fs, path } }
                 return ui_desk::Reply{ changed = true, .. }
             }
+            if event is quit or (event is close and window == ui_sdl::MAIN_WINDOW) {
+                zultree3::ask_quit{ app = &app.* }
+                return ui_desk::Reply{ changed = true, quit = app.quit }
+            }
             if let docks = shell.docks {
                 let mut own = docks
+                let before = app.tabs.layout
                 let took = ui_desk::take_docks_event{ docks = &own, &desk, &sdl, layout = &app.tabs.layout, window, event }
                 shell.docks = own
                 if took { return ui_desk::Reply{ changed = true, .. } }
@@ -364,6 +412,14 @@ fn take_turn {
         drawn => {}
     }
     return ui_desk::Reply{ .. }
+}
+
+// A frame for the window of a root of the dock: a terminal in it has changed.
+fn owe_root { mut desk: ui_desk::Desk, docks: ?ui_desk::Docks, root: u8 } {
+    let d = docks ifnull { return }
+    let window = d.roots[root] ifnull { return }
+    let slot = ui_desk::find_state{ desk, window } ifnull { return }
+    desk.windows[slot].owed = @max(desk.windows[slot].owed, 1)
 }
 
 fn say_times { mut io: Io, times: []mut u32 } {
@@ -489,7 +545,7 @@ fn is_settled { app: zultree3::App, acts: bool } -> bool {
 
 // ---- what the app wishes for
 
-fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut proc: Proc, mut ui: ui::Ui } {
+fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut proc: Proc, mut fs: Fs, mut ui: ui::Ui } {
     let app = shell.app
     let kind = app.wish.kind
     app.wish.kind = zultree3::WishKind::none
@@ -520,6 +576,20 @@ fn grant_wish { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl,
             let mut opened = zultree3::open_editor{ &proc, path = text } iferr { false }
             // One that opening would run isn't given to the system.
             if not opened and not zultree3::is_run_when_opened{ path = text } { opened = if let url = zultree3::write_file_url{ path = text, into = buf[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false } }
+            if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
+        }
+        link => {
+            // What the program in a terminal wrote is there, or it isn't opened; a file as from Changes, which runs none.
+            let mut path = git::make_text{ heap = app.heap }
+            defer list::free{ list = &path }
+            let mut buf: [12400]u8
+            let mut opened = false
+            if termview::write_link_path{ url = text, windows = app.windows, into = &path } {
+                let own = list::items{ list = path }
+                let found = fs::get_kind{ &fs, path = own } iferr { fs::Kind::other }
+                if found == fs::Kind::file { opened = zultree3::open_editor{ &proc, path = own } iferr { false } }
+                if not opened and (found == fs::Kind::directory or (found == fs::Kind::file and not zultree3::is_run_when_opened{ path = own })) { opened = if let url = zultree3::write_file_url{ path = own, into = buf[..] } iferr null { ui_sdl::open_url{ &sdl, url } } else { false } }
+            }
             if not opened { zultree3::note_not_opened{ app = &app.*, what = text } }
         }
         terminal => { zultree3::open_terminal{ &proc, path = text } iferr { zultree3::note_not_opened{ app = &app.*, what = text } } }

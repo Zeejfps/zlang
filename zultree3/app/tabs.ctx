@@ -5,10 +5,12 @@
 //                         shows, and stays on that
 //   make_default_layout   PLAN.md's picture
 //   open_tab              a commit or a diff in a tab of its own; the one there is, if there is one
+//   add_opened            a tab more, whatever there is: a terminal's (terminals.ctx)
 //   show_panel, hide_panel, reset_tabs, close_tabs_of
 //   write_tabs, read_tabs     as text, for layout.json
 //
-// An opened tab goes to the group an opened tab was last focused in, or else to Diff's.
+// An opened tab goes to the group an opened tab was last focused in, or else to Diff's. A terminal ends with the
+// app, so its tab isn't written.
 
 use std::{arena, heap, json, list}
 
@@ -29,7 +31,7 @@ namespace zultree3 {
     const SIDE_WIDTH: f32 = 430.0
 
     // What an opened tab shows. A path is from the repository's top folder.
-    union Shown { commit{ oid: git::Oid }, diff{ source: git::Source, path: []u8, from: ?[]u8 } }
+    union Shown { commit{ oid: git::Oid }, diff{ source: git::Source, path: []u8, from: ?[]u8 }, terminal }
 
     struct Opened { tab: u64, repo: u64, shown: Shown, keep: work::Keep }
 
@@ -135,12 +137,18 @@ namespace zultree3 {
     // Null where the dock has no room for another.
     fn open_tab { mut tabs: Tabs, repo: u64, shown: Shown } -> !?u64 {
         for o in list::items{ list = tabs.opened } {
-            if o.repo != repo or o.shown != shown { continue }
+            if o.repo != repo or o.shown != shown or shown is terminal { continue }
             show_panel{ &tabs, tab = o.tab }
             return o.tab
         }
+        return try add_opened{ &tabs, repo, shown, group = null }
+    }
+
+    // The new tab, focused, in the group `group` or where an opened one goes. Null where the dock has no room for it.
+    fn add_opened { mut tabs: Tabs, repo: u64, shown: Shown, group: ?u8 } -> !?u64 {
         let tab = tabs.next
-        if not place_opened{ layout = &tabs.layout, last = tabs.last, tab } { return null }
+        let placed = if let g = group { ui::add_dock_tab{ layout = &tabs.layout, tab, to = ui::DockPlace::in_group{ group = g, index = @as(u32, ui::DOCK_TABS) } } } else { place_opened{ layout = &tabs.layout, last = tabs.last, tab } }
+        if not placed { return null }
         let mut keep = work::make_keep{ heap = tabs.heap }
         let own = try keep_shown{ keep = &keep, shown }
         try list::push{ list = &tabs.opened, item = Opened{ tab, repo, shown = own, keep } }
@@ -150,9 +158,17 @@ namespace zultree3 {
         return tab
     }
 
+    // The groups of the dock that opened tabs go to: Diff's, and those that have one.
+    fn has_opened_groups { tabs: Tabs } -> [ui::DOCK_NODES]bool {
+        let mut has = [false; ui::DOCK_NODES]
+        if let group = ui::find_dock_group{ layout = tabs.layout, tab = TAB_DIFF } { has[group] = true }
+        for o in list::items{ list = tabs.opened } { if let group = ui::find_dock_group{ layout = tabs.layout, tab = o.tab } { has[group] = true } }
+        return has
+    }
+
     fn keep_shown { keep: *mut work::Keep, shown: Shown } -> !Shown {
         return match shown {
-            commit{ oid } => Shown::commit{ oid },
+            commit{ oid } => Shown::commit{ oid }, terminal => Shown::terminal,
             diff{ source, path, from } => Shown::diff{ source, path = try work::keep_text{ keep, text = path }, from = try work::keep_from{ keep, from } },
         }
     }
@@ -224,7 +240,9 @@ namespace zultree3 {
         try json::write_key{ &writer, key = "version" }
         try json::write_u64{ &writer, n = TABS_VERSION }
         try json::write_key{ &writer, key = "layout" }
-        try ui::write_dock(heap::Heap){ &writer, layout = tabs.layout }
+        let mut layout = tabs.layout
+        for o in list::items{ list = tabs.opened } { if o.shown is terminal { _ = ui::close_dock_tab{ &layout, tab = o.tab } } }
+        try ui::write_dock(heap::Heap){ &writer, layout }
         try json::write_key{ &writer, key = "opened" }
         try json::begin_array{ &writer }
         for o in list::items{ list = tabs.opened } {
@@ -232,6 +250,7 @@ namespace zultree3 {
             let mut b: [git::HEX_MOST]u8
             let mut out = SavedTab{ tab = o.tab, repo = o.repo, .. }
             match o.shown {
+                terminal => { continue }
                 commit{ oid } => { out.old = git::format_oid{ oid, into = a[..] } }
                 diff{ source, path, from } => {
                     out.path = path

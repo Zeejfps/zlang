@@ -306,6 +306,10 @@ namespace ui_desk {
                 return drawn >= least and drawn <= most
             }
             answer_folder{ path } => { return answer_kept_folder{ &desk, path } }
+            rest => {
+                _ = pump{ &desk, &sdl, &io, &fs, uis, wait = true, timeout = 10, program }
+                return not desk.quit
+            }
         }
     }
 

@@ -256,6 +256,7 @@ namespace ui_sdl {
     const KMOD_SHIFT: u16 = 0x3
     const KMOD_CTRL: u16 = 0xC0
     const KMOD_ALT: u16 = 0x300
+    const KMOD_NUM: u16 = 0x1000
 
     struct CommonEvent { kind: u32, timestamp: u32 }
     struct WindowEvent { kind: u32, timestamp: u32, window_id: u32, event: u8, padding1: u8, padding2: u8, padding3: u8, data1: i32, data2: i32 }
@@ -342,6 +343,8 @@ namespace ui_sdl {
         const KP_ENTER: i32 = 0x40000058
         const KP_MINUS: i32 = 0x40000056
         const KP_PLUS: i32 = 0x40000057
+        const KP_1: i32 = 0x40000059              // KP_1 to KP_9, then KP_0 and KP_PERIOD
+        const KP_PERIOD: i32 = 0x40000063
         const INSERT: i32 = 0x40000049
         const F1: i32 = 0x4000003A                // F1 to F12 are 0x4000003A to 0x40000045
         const F12: i32 = 0x40000045

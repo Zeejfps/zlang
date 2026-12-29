@@ -1,0 +1,16 @@
+# In a window of its own; the pictures are of every window (--shots).
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+type "say=\e[1;34mfloating\e[0m\x2e\n"
+key enter
+await "terminal 1" "floating."
+move 1110 470
+down 1
+frames 1
+up 1
+frames 3
+click "Open in a new window"
+frames 6
+wait 0.5
+shot {shot}.png

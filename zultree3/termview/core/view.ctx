@@ -1,0 +1,553 @@
+// termview: a terminal's session (../../term) shown in a program's window, and worked by its user. It knows ui,
+// vt and term, and nothing of the program that shows it.
+//
+//   let asked = termview::show{ &ui, view = &tab.view, session, look, seat, keys = pick_key{ &app, _ } }
+//   // the program's part: opening asked.link, a menu where asked.menu, another shell where asked.restart ...
+//   termview::act{ &ui, view, session, act = termview::Act::copy, holder = seat.holder }     // what its menu's items do
+//
+//   View        what is kept of one session's view, by the program
+//   Look        its faces, size and colours; Seat: where it is, and what of the keyboard is its
+//   Asked       what is the program's to do. A copy and a paste to be asked about are the session's news
+//               (term::take_news), as those come from its programs too
+//   note_frame  the session has a newer frame, which the program took (term::take_frame)
+//   leave       the view isn't drawn: the keyboard is another's
+//
+// The screen is the frame taken last. What the user does is asked of the session, which does it in its own time
+// and tells of a newer frame: so nothing here waits, and nothing is drawn while nothing changes but the cursor's
+// blink, which rests after a while.
+//
+// The keyboard: while the view has the focus every key is the terminal's program's, but for those that `keys` says
+// are not. Once the shell has ended all but Enter are left alone. The view takes the focus when it is told to (`take_focus`), when it
+// comes to be drawn in the seat in use, and when what holds it for the view (`Seat.holder`, a strip of tabs) was clicked.
+//
+// The mouse: a program that asked for it has it, and Shift takes it back, as with the wheel. A press selects by letter, a double by
+// word, a triple by line, with Alt a box, and Shift goes on from the last. Ctrl and a click open a link.
+
+use std::{heap, list}
+
+namespace termview {
+    // What the pointer does while a button is down. A press that began as one of them stays it, whatever
+    // keys come up on the way: selecting text, a program's own, or a link that opens if it comes up there.
+    union Gesture { none, selecting{ moved: bool }, reporting{ button: u8 }, link{ link: u32 } }
+
+    struct View {
+        size: ?vt::Size = null,                     // as it was drawn last: what a session is to be opened at
+        take_focus: bool = true,                    // it is to have the keyboard once it is drawn
+        theme: ?vt::Theme = null,                   // the colours the session was given last
+        fresh: bool = false,                        // there is a newer frame than the one drawn
+        drawn: u64 = 0,                             // the frame of its window it was drawn in last
+        lit_since: f64 = 0.0,                       // when the cursor's blink began anew
+        held: [256]bool = [false; 256],             // the keys whose press the program was given, by ui::Key
+        pasting: bool = false,                      // the clipboard was asked for
+        gesture: Gesture = Gesture::none,
+        anchored: bool = false,                     // something was selected from, which Shift goes on from
+        pointer: ui::Point = ui::Point{ x = -1, y = -1 },
+        wheel: f32 = 0.0,                           // what is left of a turn less than a line
+        bar_at: i32 = 0, bar_asked: ?u64 = null,    // the scroll bar's offset as it was set, and the line the user took it to
+    }
+
+    // `size` in logical units. `theme` is the session's too, which is given it when it changes. `selection` is
+    // to be seen through, so that what is under it stays as it is. `label` names it for scripts, and with `told` its
+    // screen is told as text, a line each, for one to read.
+    struct Look { fonts: ui::CellFonts, size: f32, theme: vt::Theme, selection: ui::Color, link: ui::Color, label: []u8 = "terminal", told: bool = false }
+
+    // `front`: its window has the keyboard. `keyed`: so has its part of the window (a dock's group), if nothing there has the focus.
+    // `holder`: the element that may have the focus in its place, ui::NO_ID for none. `now`: the time in seconds.
+    struct Seat { front: bool, keyed: bool, holder: ui::Id = ui::NO_ID, now: f64 }
+
+    // What the view does for a key or a menu's item.
+    enum Act: u8 { copy, paste, select_all, page_up, page_down, line_up, line_down, to_top, to_bottom, leave }
+
+    // Whose a stroke is: the terminal's program's, left in the frame for whoever else takes it, the view's own, or the
+    // program's that shows it, by a number of its own (Asked.own).
+    union KeyUse { terminal, left, act{ act: Act }, own{ code: u8 } }
+
+    // `id`: the screen's element. `sized`: its size is known now, and wasn't. `menu`: the right button went down, and is no
+    // terminal program's. `link`: open it, once the frame is over; it lasts until the session's next frame.
+    // `restart`: Enter was pressed in one that has ended.
+    struct Asked { id: ui::Id = ui::NO_ID, sized: bool = false, menu: bool = false, link: ?[]u8 = null, restart: bool = false, own: ?u8 = null }
+
+    // Around the text, in logical units. What is over of a cell is at the right and the bottom.
+    const LEFT: f32 = 8.0
+    const TOP: f32 = 6.0
+    const BOTTOM: f32 = 4.0
+
+    // The cursor is on and off for as long, as a field's caret is, and stays on once nothing has happened for
+    // BLINKS seconds, so that a terminal left alone costs nothing.
+    const BLINK: f64 = 0.53
+    const BLINKS: f64 = 15.0
+    // Lines for a notch of the wheel.
+    const WHEEL_LINES: f32 = 3.0
+    // How far the pointer goes, in logical units, before a press is a drag.
+    const DRAG_FROM: f32 = 3.0
+
+    // The view as it is drawn in this frame. `rect` is the screen's element, in the window's pixels.
+    struct Drawn { id: ui::Id, cells: ui::Cells, place: ui::CellPlace, rect: ui::Rect }
+
+    fn note_frame { mut view: View } { view.fresh = true }
+
+    // Another session takes the place of the one before.
+    fn start_anew { mut view: View } {
+        let size = view.size
+        view = View{ size, .. }
+    }
+
+    // The keyboard is another's: the program is told, and that the keys it had are up.
+    fn leave { mut view: View, session: *mut term::Session } {
+        for down at i in view.held { if down { send_key_up{ &view, s = session, key = @as(ui::Key, i) } } }
+        term::set_focus{ session, focused = false }
+    }
+
+    fn is_live { state: term::State } -> bool { return state is starting | running }
+
+    // Fills what it is recorded in. `session` null: there is none yet, and it is an empty screen.
+    fn show { mut ui: ui::Ui, mut view: View, session: ?*mut term::Session, look: Look, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse } -> Asked {
+        if view.theme != look.theme {
+            if view.theme != null { if let s = session { term::set_theme{ session = s, theme = look.theme } } }
+            view.theme = look.theme
+        }
+        if view.fresh {
+            view.fresh = false
+            view.lit_since = seat.now
+        }
+        let mut ground = to_color{ color = look.theme.background }
+        if let s = session {
+            let head = &term::get_frame{ session = s }.head
+            if head.columns > 0 { ground = to_color{ color = head.background } }
+        }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = ground, .. } }
+        let id = ui::make_id{ ui, name = "screen" }
+        let mut asked = Asked{ id, .. }
+        let cells = ui::measure_cells{ &ui, fonts = look.fonts, size = look.size }
+        let left = ui::to_pixels{ ui, length = LEFT }
+        let top = ui::to_pixels{ ui, length = TOP }
+        let mut drawn = Drawn{ id, cells, place = ui::CellPlace{ x = left, y = top, .. }, rect = ui::Rect{ .. } }
+        let known = ui::get_rect{ ui, id }
+        if let r = known {
+            drawn.rect = r
+            drawn.place = ui::fit_cells{ cells, rect = ui::Rect{ x = left, y = top, w = r.w - left, h = r.h - top - ui::to_pixels{ ui, length = BOTTOM } } }
+            // Not while what it is in is squeezed to nothing.
+            if r.w > left + cells.width * 2 and r.h > top + cells.height {
+                let size = vt::Size{ columns = @saturate(u16, drawn.place.columns), rows = @saturate(u16, drawn.place.rows), cell_width = @as(u32, cells.width), cell_height = @as(u32, cells.height) }
+                asked.sized = view.size == null
+                view.size = size
+                if let s = session { term::resize{ session = s, size } }
+            }
+        } else { ui::ask_wake{ &ui, after = 0.0 } }
+
+        let hovered = take_input{ &ui, &view, session, look = drawn, seat, keys, &asked }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, clip = true, .. } }
+        if let s = session { if known != null { paint_screen{ &ui, view, s, colors = look, look = drawn, seat, link = hovered } } }
+        ui::end{ &ui, scope = el }
+        describe_screen{ &ui, session, look, id }
+        show_bar{ &ui, &view, session, screen = id }
+        ui::end{ &ui, scope = row }
+        view.drawn = ui.frame
+        return asked
+    }
+
+    // ---- drawing
+
+    fn to_color { color: vt::Rgb } -> ui::Color { return ui::Color{ r = color.r, g = color.g, b = color.b, .. } }
+
+    fn paint_screen { mut ui: ui::Ui, view: View, s: *mut term::Session, colors: Look, look: Drawn, seat: Seat, link: u32 } {
+        let frame = term::get_frame{ session = s }
+        let head = &frame.head
+        if head.columns == 0 { return }
+        // As large as the program's screen, which follows the tab's size a moment later.
+        let grid = ui::paint_cell_grid{ &ui, cells = look.cells, place = ui::CellPlace{ x = look.place.x, y = look.place.y, columns = @as(i32, head.columns), rows = @as(i32, head.rows) } }
+        for line at y in vt::get_lines{ frame = frame.* } {
+            let row = @as(i32, y)
+            for run in vt::get_runs{ line } {
+                let text = vt::get_text{ line, run }
+                let c = vt::get_colors{ frame = frame.*, style = run.style }
+                let lined = run.style.underline != vt::Underline::none or run.style.struck or run.style.overlined
+                if link != 0 and run.link == link { ui::paint_cell_underline{ &ui, grid, row, from = @as(i32, run.column), to = @as(i32, run.column) + @as(i32, run.columns), color = colors.link } }
+                if c.background == null and not lined and is_blank{ text } { continue }
+                let style = ui::CellStyle{
+                    ink = to_color{ color = c.foreground }, ground = if let g = c.background { to_color{ color = g } } else { ui::Color{ a = 0, .. } }, line = to_color{ color = c.underline }, underline = to_cell_underline{ underline = run.style.underline },
+                    bold = run.style.bold, italic = run.style.italic, struck = run.style.struck, overlined = run.style.overlined, ..
+                }
+                ui::paint_cells{ &ui, grid, row, column = @as(i32, run.column), columns = @as(i32, run.columns), text, shape = match run.shape { narrow => ui::CellShape::narrow, wide => ui::CellShape::wide, cluster => ui::CellShape::cluster }, style }
+            }
+            if let span = line.selected { ui::paint_cell_selection{ &ui, grid, row, from = @as(i32, span.from), to = @as(i32, span.to), color = colors.selection } }
+        }
+        let cursor = head.cursor ifnull { return }
+        if not cursor.shown or not is_live{ state = term::get_state{ session = s } } { return }
+        let keyed = has_keyboard{ ui, seat, id = look.id }
+        if keyed and cursor.blinks and not is_lit{ &ui, now = seat.now, since = view.lit_since } { return }
+        let shape = if not keyed { ui::CellCursor::hollow } else { match cursor.shape { block => ui::CellCursor::block, bar => ui::CellCursor::bar, underline => ui::CellCursor::underline } }
+        ui::paint_cell_cursor{ &ui, grid, row = @as(i32, cursor.row), column = @as(i32, cursor.column), look = shape, color = to_color{ color = head.cursor_color }, ink = to_color{ color = head.background } }
+    }
+
+    fn is_blank { text: []u8 } -> bool {
+        for c in text { if c != ' ' { return false } }
+        return true
+    }
+
+    fn to_cell_underline { underline: vt::Underline } -> ui::CellUnderline {
+        return match underline { none => ui::CellUnderline::none, single => ui::CellUnderline::single, double => ui::CellUnderline::double, curly => ui::CellUnderline::curly, dotted => ui::CellUnderline::dotted, dashed => ui::CellUnderline::dashed }
+    }
+
+    // Whether the cursor is on in its blink, which began at `since`; it asks for the frame in which that changes.
+    fn is_lit { mut ui: ui::Ui, now: f64, since: f64 } -> bool {
+        let passed = @max(now - since, 0.0)
+        if passed >= BLINKS { return true }
+        let turn = @as(i64, passed / BLINK)
+        ui::ask_wake{ &ui, after = @as(f32, @as(f64, turn + 1) * BLINK - passed) }
+        return turn % 2 == 0
+    }
+
+    // Whether what is typed goes to it.
+    fn has_keyboard { ui: ui::Ui, seat: Seat, id: ui::Id } -> bool { return seat.front and ui::is_focused{ ui, id } }
+
+    // The scroll bar as every list has it: a region as high as the history whose offset is the view's.
+    fn show_bar { mut ui: ui::Ui, mut view: View, session: ?*mut term::Session, screen: ui::Id } {
+        let width = ui.theme.scrollbar
+        let id = ui::make_id{ ui, name = "history" }
+        // Scrolling by hand leaves the keyboard with the terminal.
+        if ui::is_pressed{ ui, button = 0 } and ui::is_pointer_over{ ui, id } { ui::claim_focus{ &ui, id = screen } }
+        let room = if let r = ui::get_rect{ ui, id } { r.h } else { 0 }
+        let mut over: u64 = 0
+        let mut first: u64 = 0
+        if let s = session {
+            let at = term::get_frame{ session = s }.head.view
+            over = at.lines - @min(at.shown, at.lines)
+            first = @min(at.first, over)
+        }
+        let step = if view.size == null { 16 } else { @as(i32, (view.size ifnull vt::Size{ .. }).cell_height) }
+        let unit = @clamp(@saturate(i32, @as(u64, ui::MAX_PIXELS / 4) / @max(over, 1)), 1, @max(step, 1))
+        // Whether what moves it is the user, by the thumb or the wheel on it.
+        let thumb = ui.interact.active == ui::scroll::get_part_id{ id, part = "\x00thumb_y" }
+        let users = thumb or ui.scroll.wheel_y_to == id
+        let scope = ui::begin_scroll{ &ui, id = "history", opts = ui::Opts{ box = ui::Box{ width = ui::fix{ size = width }, height = ui::GROW, .. }, .. } }
+        let now = if let v = ui::get_scroll_now{ ui, id } { v.y } else { 0 }
+        let at = @saturate(i32, first * @as(u64, unit))
+        if over > 0 and users and now != view.bar_at {
+            let line = @min((@as(u64, now) + @as(u64, unit / 2)) / @as(u64, unit), over)
+            view.bar_at = now
+            if view.bar_asked != line {
+                view.bar_asked = line
+                if let s = session { term::scroll{ session = s, to = vt::Scroll::row{ index = line } } }
+            }
+        }
+        // The thumb stays where the hand has it, and until the view has come to where it was taken.
+        if (view.bar_asked == first and not thumb) or over == 0 { view.bar_asked = null }
+        if view.bar_asked == null and not thumb and now != at {
+            ui::set_scroll{ &ui, id, x = 0, y = at }
+            view.bar_at = at
+        }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 1.0 }, height = ui::fix_pixels{ size = @min(room + @saturate(i32, over * @as(u64, unit)), ui::MAX_PIXELS / 2) }, .. } }
+        ui::end{ &ui, scope = el }
+        ui::end{ &ui, scope }
+    }
+
+    fn describe_screen { mut ui: ui::Ui, session: ?*mut term::Session, look: Look, id: ui::Id } {
+        let flags = if ui::is_focused{ ui, id } { ui::NODE_FOCUSED } else { 0 }
+        let s = session ifnull {
+            ui::describe{ &ui, id, role = ui::Role::none, label = look.label, value = 0.0, flags }
+            return
+        }
+        let frame = term::get_frame{ session = s }
+        // As text goes into the Ui's own, piece by piece.
+        let mut text: []u8 = ""
+        if look.told {
+            for line in vt::get_lines{ frame = frame.* } {
+                for run in vt::get_runs{ line } { ui::write_fmt{ &ui, text = @fmt("{}", vt::get_text{ line, run }) } }
+                if not line.wraps { ui::write_fmt{ &ui, text = @fmt("\n") } }
+            }
+            text = ui::take_text{ &ui }
+        }
+        ui::describe_text{ &ui, id, role = ui::Role::none, label = look.label, value = @as(f32, frame.head.view.first), flags, text }
+    }
+
+    // ---- input
+
+    // All that is done to it in this frame. The link the pointer is on, by its number in the frame, 0 for none that
+    // would open.
+    fn take_input { mut ui: ui::Ui, mut view: View, session: ?*mut term::Session, look: Drawn, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } -> u32 {
+        let id = look.id
+        let left = ui::press{ &ui, id, opts = ui::PressOpts{ .. } }
+        let right = ui::press{ &ui, id, opts = ui::PressOpts{ button = 1, focusable = false, .. } }
+        let middle = ui::press{ &ui, id, opts = ui::PressOpts{ button = 2, focusable = false, .. } }
+        if right.pressed or middle.pressed { ui::claim_focus{ &ui, id } }
+        take_keyboard{ &ui, &view, id, seat }
+        let s = session ifnull { return 0 }
+        let ended = not is_live{ state = term::get_state{ session = s } }
+        let keyed = has_keyboard{ ui, seat, id }
+        if keyed { term::set_focus{ session = s, focused = true } } else { leave{ &view, session = s } }
+
+        if let drop = ui::accept_file_drop{ &ui, id }.drop { if not ended { paste_paths{ &ui, &view, s, drop } } }
+        if view.pasting {
+            let text = ui::take_paste{ &ui }
+            if text.len > 0 and not ended { term::paste{ session = s, text } }
+            view.pasting = false
+        }
+        // What is over the window has the keys while it is there.
+        if keyed and not ui::is_layer_up{ ui } {
+            if ended { take_ended_keys{ &ui, &view, s, seat, keys, &asked } } else { take_keys{ &ui, &view, s, look, seat, keys, &asked } }
+        }
+
+        let frame = term::get_frame{ session = s }
+        let modes = frame.head.modes
+        let shift = ui::get_mods{ ui } & ui::MOD_SHIFT != 0
+        // The mouse is its program's.
+        let theirs = not ended and modes.mouse != vt::Mouse::off and (not shift or modes.mouse_takes_shift)
+        let hovered = take_mouse{ &ui, &view, s, look, theirs, buttons = [left, right, middle], &asked }
+        turn_wheel{ &ui, &view, s, look, shift, ended }
+        asked.menu = right.pressed and not theirs
+        return hovered
+    }
+
+    // Gives it the keyboard where it is to have it (the top of the file).
+    fn take_keyboard { mut ui: ui::Ui, mut view: View, id: ui::Id, seat: Seat } {
+        let arrived = view.drawn +% 1 != ui.frame
+        let on_strip = ui::is_focused{ ui, id = seat.holder }
+        // Its tabs were reached by keys, by which they are to be left too.
+        let by_keys = on_strip and ui::is_focus_visible{ ui }
+        let mut takes = view.take_focus or (arrived and seat.keyed and seat.front and not by_keys)
+        // Once what is over the window is gone.
+        if ui::is_layer_up{ ui } {
+            view.take_focus = takes
+            return
+        }
+        if on_strip and not by_keys and not ui.input.now.down[0] { takes = true }
+        view.take_focus = false
+        if not takes or ui::is_focused{ ui, id } { return }
+        ui::set_focus{ &ui, id }
+        ui::set_focus_visible{ &ui, visible = false }
+        view.lit_since = seat.now
+        // The cursor is drawn as the keyboard's in the frame after.
+        ui::ask_wake{ &ui, after = 0.0 }
+    }
+
+    fn is_left { keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, stroke: ui::KeyStroke } -> bool { return keys{ stroke } is left }
+
+    fn take_keys { mut ui: ui::Ui, mut view: View, s: *mut term::Session, look: Drawn, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } {
+        for key in ui::get_key_ups{ ui } { if view.held[@as(u8, key)] { send_key_up{ &view, s, key } } }
+        let mut at: usize = 0
+        while true {
+            match take_typed_next{ &ui, &at, skips = is_left{ keys, _ } } ifnull { break } {
+                text{ text } => { term::send_key{ session = s, key = vt::KeyPress{ text, .. } } }
+                stroke{ stroke, text } => {
+                    match keys{ stroke } {
+                        act{ act = what } => {
+                            act{ &ui, &view, session = s, act = what, holder = seat.holder }
+                            if what != Act::paste and what != Act::leave { continue }
+                        }
+                        own{ code } => { asked.own = code }
+                        left => { continue }
+                        terminal => {
+                            let key = make_press{ stroke, text } ifnull { continue }
+                            term::send_key{ session = s, key }
+                            view.held[@as(u8, stroke.key)] = true
+                            view.lit_since = seat.now
+                            continue
+                        }
+                    }
+                    // What was typed after a paste comes after it, in the next frame, and what after leaving or a
+                    // command of the program's may be another's.
+                    ui::carry_input{ &ui, from = at }
+                    break
+                }
+            }
+            view.lit_since = seat.now
+        }
+        // The input method's window goes by the cursor.
+        let mut caret = ui::get_cell_rect{ cells = look.cells, place = look.place, column = 0, row = 0, columns = 1 }
+        if let c = term::get_frame{ session = s }.head.cursor { caret = ui::get_cell_rect{ cells = look.cells, place = look.place, column = @as(i32, c.column), row = @as(i32, c.row), columns = 1 } }
+        caret.x = caret.x + look.rect.x
+        caret.y = caret.y + look.rect.y
+        ui::set_text_input{ &ui, rect = caret }
+    }
+
+    // Of a shell that has ended: Enter asks for another, but not the Enter that is still down from `exit`.
+    fn take_ended_keys { mut ui: ui::Ui, mut view: View, s: *mut term::Session, seat: Seat, keys: &fn{ stroke: ui::KeyStroke } -> KeyUse, mut asked: Asked } {
+        let mut at: usize = 0
+        while true {
+            let strokes = ui::get_keys{ ui }
+            if at >= strokes.len { break }
+            let stroke = strokes[at]
+            if stroke.key == ui::Key::enter and stroke.mods == 0 {
+                ui::take_key_at{ &ui, index = at }
+                if not stroke.repeat { asked.restart = true }
+                continue
+            }
+            match keys{ stroke } {
+                act{ act = what } => {
+                    ui::take_key_at{ &ui, index = at }
+                    act{ &ui, &view, session = s, act = what, holder = seat.holder }
+                }
+                own{ code } => {
+                    ui::take_key_at{ &ui, index = at }
+                    asked.own = code
+                }
+                terminal | left => { at = at + 1 }
+            }
+        }
+    }
+
+    // `holder`: what takes the focus when it is left (Seat).
+    fn act { mut ui: ui::Ui, mut view: View, session: *mut term::Session, act: Act, holder: ui::Id } {
+        let page = @as(i64, @max((view.size ifnull vt::Size{ .. }).rows, 1))
+        match act {
+            copy => { term::copy{ session } }
+            paste => {
+                ui::ask_paste{ &ui }
+                view.pasting = true
+            }
+            select_all => { term::select_all{ session } }
+            page_up => { term::scroll{ session, to = vt::Scroll::lines{ count = -page } } }
+            page_down => { term::scroll{ session, to = vt::Scroll::lines{ count = page } } }
+            line_up => { term::scroll{ session, to = vt::Scroll::lines{ count = -1 } } }
+            line_down => { term::scroll{ session, to = vt::Scroll::lines{ count = 1 } } }
+            to_top => { term::scroll{ session, to = vt::Scroll::top } }
+            to_bottom => { term::scroll{ session, to = vt::Scroll::bottom } }
+            leave => {
+                ui::set_focus{ &ui, id = holder }
+                ui::set_focus_visible{ &ui, visible = true }
+            }
+        }
+    }
+
+    fn send_key_up { mut view: View, s: *mut term::Session, key: ui::Key } {
+        view.held[@as(u8, key)] = false
+        let place = get_key_place{ key }
+        term::send_key{ session = s, key = vt::KeyPress{ key = place.key, action = vt::Action::release, letter = place.letter, .. } }
+    }
+
+    // Files let go over it are typed as their paths.
+    fn paste_paths { mut ui: ui::Ui, mut view: View, s: *mut term::Session, drop: ui::FileDrop } {
+        let mut text = list::new(u8){ realloc = heap::alloc, heap = ui.heap ifnull { return } }
+        defer list::free{ list = &text }
+        let quoting = find_quoting{ program = term::get_name{ session = s } }
+        for i in 0..drop.count { push_quoted{ into = &text, path = ui::get_drop_path{ drop, index = i }, quoting } iferr { return } }
+        term::paste{ session = s, text = list::items{ list = text } }
+        view.take_focus = true
+    }
+
+    // ---- the mouse
+
+    struct Spot { x: f64, y: f64 }
+
+    // A place of the window's, in pixels from the first cell.
+    fn find_spot { look: Drawn, at: ui::Point } -> Spot { return Spot{ x = @as(f64, at.x) - @as(f64, look.rect.x) - @as(f64, look.place.x), y = @as(f64, at.y) - @as(f64, look.rect.y) - @as(f64, look.place.y) } }
+
+    fn to_vt_button { button: u8 } -> vt::Button { return match button { 0 => vt::Button::left, 1 => vt::Button::right, else => vt::Button::middle } }
+
+    fn send_mouse_event { ui: ui::Ui, s: *mut term::Session, look: Drawn, at: ui::Point, action: vt::MouseAction, button: vt::Button, held: bool } {
+        let spot = find_spot{ look, at }
+        term::send_mouse{ session = s, event = vt::MouseEvent{ action, button, held, mods = make_mods{ mods = ui::get_mods{ ui } }, x = @as(f32, spot.x), y = @as(f32, spot.y) } }
+    }
+
+    // `buttons`: left, right and middle, by ui's numbers.
+    fn take_mouse { mut ui: ui::Ui, mut view: View, s: *mut term::Session, look: Drawn, theirs: bool, buttons: [3]ui::Interaction, mut asked: Asked } -> u32 {
+        let pointer = ui::get_pointer{ ui }
+        let moved = pointer != view.pointer
+        view.pointer = pointer
+        let mods = ui::get_mods{ ui }
+        for it at i in buttons {
+            if not it.pressed { continue }
+            let button = @as(u8, i)
+            let at = ui::get_press_point{ ui, button }
+            let link = find_link_at{ s, look, at }
+            if button == 0 and mods & ui::MOD_CTRL != 0 and link != 0 { view.gesture = Gesture::link{ link } } else if theirs {
+                view.gesture = Gesture::reporting{ button }
+                send_mouse_event{ ui, s, look, at, action = vt::MouseAction::press, button = to_vt_button{ button }, held = true }
+            } else if button == 0 {
+                begin_selecting{ &view, s, spot = find_spot{ look, at }, clicks = it.clicks, extend = mods & ui::MOD_SHIFT != 0, block = mods & ui::MOD_ALT != 0 }
+            }
+        }
+
+        let over = find_link_at{ s, look, at = pointer }
+        match view.gesture {
+            none => { if theirs and moved and buttons[0].hovered { send_mouse_event{ ui, s, look, at = pointer, action = vt::MouseAction::move, button = vt::Button::none, held = false } } }
+            selecting{ moved = begun } => {
+                let far = ui::to_pixels{ ui, length = DRAG_FROM }
+                let it = buttons[0]
+                let goes = begun or it.drag_x > far or it.drag_x < -far or it.drag_y > far or it.drag_y < -far
+                if goes and (moved or not begun) and it.held {
+                    let spot = find_spot{ look, at = pointer }
+                    term::drag_selection{ session = s, x = spot.x, y = spot.y, block = mods & ui::MOD_ALT != 0 }
+                    view.gesture = Gesture::selecting{ moved = true }
+                }
+                if not it.held or ui::is_released{ ui, button = 0 } {
+                    term::end_selection{ session = s }
+                    view.gesture = Gesture::none
+                }
+            }
+            reporting{ button } => {
+                let it = buttons[button]
+                let up = not it.held or ui::is_released{ ui, button }
+                if moved and it.held and not it.pressed { send_mouse_event{ ui, s, look, at = pointer, action = vt::MouseAction::move, button = to_vt_button{ button }, held = true } }
+                if up {
+                    send_mouse_event{ ui, s, look, at = if it.held { ui::get_release_point{ ui, button } } else { pointer }, action = vt::MouseAction::release, button = to_vt_button{ button }, held = false }
+                    view.gesture = Gesture::none
+                }
+            }
+            link{ link } => {
+                let it = buttons[0]
+                if not it.held { view.gesture = Gesture::none } else if ui::is_released{ ui, button = 0 } {
+                    // What is under the pointer now: the screen may have moved on since the press.
+                    let far = ui::to_pixels{ ui, length = DRAG_FROM }
+                    if over == link and it.drag_x <= far and it.drag_x >= -far and it.drag_y <= far and it.drag_y >= -far { asked.link = find_url_at{ s, look, at = pointer } }
+                    view.gesture = Gesture::none
+                }
+            }
+        }
+        let shows = over != 0 and buttons[0].hovered and (view.gesture is none | link)
+        if shows { ui::set_cursor{ &ui, cursor = ui::Cursor::hand } }
+        return if shows { over } else { 0 }
+    }
+
+    // A press selects by letter, a double by word, a triple by line. With Shift it goes on from where the last one began.
+    fn begin_selecting { mut view: View, s: *mut term::Session, spot: Spot, clicks: u8, extend: bool, block: bool } {
+        if extend and view.anchored { term::drag_selection{ session = s, x = spot.x, y = spot.y, block } } else {
+            let by = if clicks <= 1 { vt::Unit::letter } else if clicks == 2 { vt::Unit::word } else { vt::Unit::line }
+            term::start_selection{ session = s, x = spot.x, y = spot.y, by }
+            view.anchored = true
+        }
+        view.gesture = Gesture::selecting{ moved = false }
+    }
+
+    // The run of the screen under a place of the window's, where it has a link that is opened.
+    fn find_url_at { s: *mut term::Session, look: Drawn, at: ui::Point } -> []u8 {
+        let frame = term::get_frame{ session = s }
+        let spot = ui::find_cell{ cells = look.cells, place = look.place, x = ui::sub_pixels{ a = at.x, b = look.rect.x }, y = ui::sub_pixels{ a = at.y, b = look.rect.y } }
+        let lines = vt::get_lines{ frame = frame.* }
+        if not spot.inside or spot.row >= lines.len { return "" }
+        let line = lines[spot.row]
+        for run in vt::get_runs{ line } {
+            if spot.column < run.column or spot.column >= @as(i32, run.column) + @as(i32, run.columns) { continue }
+            let url = vt::get_link{ line, run }
+            return if url.len > 0 and not (find_link{ url } is none) { url } else { "" }
+        }
+        return ""
+    }
+
+    fn find_link_at { s: *mut term::Session, look: Drawn, at: ui::Point } -> u32 {
+        let url = find_url_at{ s, look, at }
+        if url.len == 0 { return 0 }
+        let frame = term::get_frame{ session = s }
+        let spot = ui::find_cell{ cells = look.cells, place = look.place, x = ui::sub_pixels{ a = at.x, b = look.rect.x }, y = ui::sub_pixels{ a = at.y, b = look.rect.y } }
+        for run in vt::get_runs{ line = vt::get_lines{ frame = frame.* }[spot.row] } { if spot.column >= run.column and spot.column < @as(i32, run.column) + @as(i32, run.columns) { return run.link } }
+        return 0
+    }
+
+    // The history's with Shift, else whoever's it is (vt::turn_wheel).
+    fn turn_wheel { mut ui: ui::Ui, mut view: View, s: *mut term::Session, look: Drawn, shift: bool, ended: bool } {
+        // With Shift a turn down is one to the right (ui/core/scroll.ctx).
+        let turned = ui::take_wheel{ &ui, id = look.id } + (if shift { -ui::take_wheel_x{ &ui, id = look.id } } else { 0.0 })
+        if turned == 0.0 { return }
+        if (turned > 0.0) != (view.wheel > 0.0) { view.wheel = 0.0 }
+        view.wheel = view.wheel + turned * WHEEL_LINES
+        let lines = @saturate(i32, view.wheel)
+        view.wheel = view.wheel - @as(f32, lines)
+        if lines == 0 { return }
+        // Up is away from the user, and towards the oldest line.
+        if shift or ended { term::scroll{ session = s, to = vt::Scroll::lines{ count = -@as(i64, lines) } } } else {
+            let spot = find_spot{ look, at = ui::get_pointer{ ui } }
+            term::turn_wheel{ session = s, lines = -lines, x = @as(f32, spot.x), y = @as(f32, spot.y), mods = make_mods{ mods = ui::get_mods{ ui } } }
+        }
+    }
+}

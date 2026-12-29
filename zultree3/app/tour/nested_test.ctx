@@ -185,7 +185,7 @@ namespace tour_tests {
         let mut runs = list::new(Running){ realloc = heap::alloc, heap = &h }
         let dark: [4][]u8 = ["--theme", "dark", "--size", "1100x700"]
         let light: [6][]u8 = ["--theme", "light", "--scale", "1.5", "--size", "1100x700"]
-        for large in [false, true] { try list::push{ list = &runs, item = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = if large { "nested-light-1.5x" } else { "nested-dark" }, script = "nested_looks.txt", data = "", repo = REPO, more = if large { light[..] } else { dark[..] } } } } }
+        for large in [false, true] { try list::push{ list = &runs, item = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = if large { "nested-light-1.5x" } else { "nested-dark" }, script = "nested_looks.txt", data = "", repo = REPO, more = if large { light[..] } else { dark[..] }, .. } } } }
         for r in list::items{ list = runs } { try finish{ &t, &proc, &fs, d = &b.d, run = r } }
         clear_bench{ &fs, b }
     }
@@ -237,7 +237,7 @@ namespace tour_tests {
             let whole = try store::join_texts{ heap = &h, texts = ["operation-", name, if small { "-narrow" } else { "" }] }
             let repo = try store::join_texts{ heap = &h, texts = ["repos/", name] }
             let steps = name != "merge" and name != "unmerged" and name != "bisect"
-            try list::push{ list = &runs, item = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = whole, script = if steps { "operation_steps.txt" } else if name == "bisect" { "operation_bisect.txt" } else { "operation_commit.txt" }, data = "", repo, more = if small { narrow[..] } else { wide[..] } } } }
+            try list::push{ list = &runs, item = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = whole, script = if steps { "operation_steps.txt" } else if name == "bisect" { "operation_bisect.txt" } else { "operation_commit.txt" }, data = "", repo, more = if small { narrow[..] } else { wide[..] }, .. } } }
         } }
         for r in list::items{ list = runs } { try finish{ &t, &proc, &fs, d = &b.d, run = r } }
         clear_bench{ &fs, b }

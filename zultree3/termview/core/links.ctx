@@ -1,0 +1,94 @@
+// What of a terminal's text is opened, and what is typed into it for a file.
+//
+//   find_link, write_link_path     whether a link is one to open, and the path of one to a file
+//   find_quoting, push_quoted      a path as one word of a shell's
+
+use std::{ascii, heap, list}
+
+namespace termview {
+    fn is_same_word { a: []u8, b: []u8 } -> bool {
+        if a.len != b.len { return false }
+        for c at i in a { if ascii::to_lower{ c } != ascii::to_lower{ c = b[i] } { return false } }
+        return true
+    }
+
+    fn add { mut into: list::List(u8, heap::Heap), text: []u8 } -> ! { for c in text { try list::push{ list = &into, item = c } } }
+
+    // ---- links
+
+    // What a link in a terminal opens: a page, or a file or folder of this machine. Its text comes from
+    // whatever runs in it, so nothing else is opened, and a link that isn't opened isn't shown as one.
+    union LinkTarget { none, page, file }
+
+    fn find_link { url: []u8 } -> LinkTarget {
+        for c in url { if c <= 32 or c == 127 or c == '"' or c == '<' or c == '>' or c == '`' { return LinkTarget::none } }
+        if has_scheme{ url, scheme = "https://" } or has_scheme{ url, scheme = "http://" } { return LinkTarget::page }
+        return if has_scheme{ url, scheme = "file://" } { LinkTarget::file } else { LinkTarget::none }
+    }
+
+    fn has_scheme { url: []u8, scheme: []u8 } -> bool { return url.len > scheme.len and is_same_word{ a = url[..scheme.len], b = scheme } }
+
+    // The path of a `file:` link into `into`: false where it is on another machine, or is none. `windows`: a drive's
+    // comes without the `/` before it. What isn't written as a link's (`%zz`, a NUL) is no path.
+    fn write_link_path { url: []u8, windows: bool, mut into: list::List(u8, heap::Heap) } -> bool {
+        list::clear{ list = &into }
+        if not (find_link{ url } is file) { return false }
+        let rest = url["file://".len..]
+        let mut cut: usize = 0
+        while cut < rest.len and rest[cut] != '/' { cut = cut + 1 }
+        if cut == rest.len { return false }
+        if cut > 0 and not is_same_word{ a = rest[..cut], b = "localhost" } { return false }
+        let mut i = cut
+        while i < rest.len {
+            let mut c = rest[i]
+            i = i + 1
+            if c == '?' or c == '#' { break }
+            if c == '%' {
+                if i + 2 > rest.len { return false }
+                c = (read_hex_digit{ c = rest[i] } ifnull { return false }) * 16 + (read_hex_digit{ c = rest[i + 1] } ifnull { return false })
+                i = i + 2
+            }
+            if c < 32 { return false }
+            list::push{ list = &into, item = if windows and c == '\\' { '/' } else { c } } iferr { return false }
+        }
+        let path = list::items{ list = into }
+        // `//server/share` is another machine's, and `//?/` a device.
+        if path.len > 1 and path[1] == '/' { return false }
+        if not windows { return path.len > 0 }
+        if path.len < 3 or path[2] != ':' { return false }
+        for k in 1..path.len { list::at{ list = into, i = k - 1 }.* = path[k] }
+        _ = list::pop{ list = &into }
+        return true
+    }
+
+    fn read_hex_digit { c: u8 } -> ?u8 { return match c { '0'..='9' => c - '0', 'a'..='f' => c - 'a' + 10, 'A'..='F' => c - 'A' + 10, else => null } }
+
+    // ---- paths for a shell
+
+    enum Quoting: u8 { posix, powershell, cmd }
+
+    fn find_quoting { program: []u8 } -> Quoting {
+        for name in ["powershell", "pwsh"] { if is_same_word{ a = program, b = name } { return Quoting::powershell } }
+        return if is_same_word{ a = program, b = "cmd" } { Quoting::cmd } else { Quoting::posix }
+    }
+
+    // `path` as one word of the shell's, as it is where that is one. A blank before it unless it is the first.
+    fn push_quoted { mut into: list::List(u8, heap::Heap), path: []u8, quoting: Quoting } -> ! {
+        if into.len > 0 { try add{ &into, text = " " } }
+        let mut plain = path.len > 0 and path[0] != '-' and path[0] != '~'
+        for c in path {
+            let safe = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == ':' or c == '+' or c >= 128 or c == '~' or (c == '\\' and quoting != Quoting::posix)
+            if not safe { plain = false }
+        }
+        if plain {
+            try add{ &into, text = path }
+            return
+        }
+        // A Windows path has no `"`.
+        let quote: []u8 = if quoting == Quoting::cmd { "\"" } else { "'" }
+        let inside: []u8 = match quoting { posix => "'\\''", powershell => "''", cmd => "" }
+        try add{ &into, text = quote }
+        for i in 0..path.len { try add{ &into, text = if path[i] == quote[0] { inside } else { path[i..i + 1] } } }
+        try add{ &into, text = quote }
+    }
+}

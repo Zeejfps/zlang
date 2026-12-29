@@ -57,6 +57,27 @@ namespace vt_tests {
         @expect(&t, try drag{ &s, by = vt::Unit::line, from = Place{ column = 7, row = 1 }, to = Place{ column = 1, row = 2 }, block = false } == "    second line\nthird")
     }
 
+    // A drag after the button came up goes on from where the selection began: what a click with Shift does. It is
+    // the same after more came and the view moved.
+    #test
+    fn goes_on_after_its_end { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 3 }
+        try feed{ &s, text = "abcdefgh\r\nijklmnop" }
+        @expect(&t, try drag{ &s, by = vt::Unit::letter, from = Place{ column = 1, row = 0 }, to = Place{ column = 3, row = 0 }, block = false } == "bcd")
+        _ = vt::drag_selection{ terminal = s.t, x = 5.0 * 8.0 + 7.0, y = mid_y{ row = 0 }, block = false }
+        vt::end_selection{ terminal = s.t }
+        @expect(&t, try copied{ &s } == "bcdef")
+        try feed{ &s, text = "\r\nqrst\r\nuvwx" }
+        _ = vt::drag_selection{ terminal = s.t, x = 1.0 * 8.0 + 7.0, y = mid_y{ row = 0 }, block = false }
+        vt::end_selection{ terminal = s.t }
+        @expect(&t, try copied{ &s } == "bcdefgh\nij")
+        // After a click that selected nothing too.
+        vt::start_selection{ terminal = s.t, x = 1.0, y = mid_y{ row = 1 }, by = vt::Unit::letter }
+        vt::end_selection{ terminal = s.t }
+        _ = vt::drag_selection{ terminal = s.t, x = 2.0 * 8.0 + 7.0, y = mid_y{ row = 1 }, block = false }
+        @expect(&t, try copied{ &s } == "qrs")
+    }
+
     // The selection stays on its text while more comes; a drag past the top scrolls the history under it.
     #test
     fn it_stays_on_its_text { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {

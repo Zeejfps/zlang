@@ -364,6 +364,24 @@ fn converts_keys_and_modifiers { mut t: Test, mut io: Io } -> ! {
     @expect(&t, mods)
 }
 
+// A key of a layout with letters of its own is taken by its place, and the keypad without NumLock is
+// the keys written under its digits.
+#test
+fn names_keys_by_their_place_where_they_have_no_code { mut t: Test } {
+    let num: u16 = 0x1000
+    // Russian с, х, ё, ю and German ö, ß, by SDL's scancodes.
+    for c in [[6, 0x441, 'c'], [47, 0x445, '['], [53, 0x451, '`'], [55, 0x44E, '.'], [51, 0xF6, ';'], [45, 0xDF, '-'], [50, 0x451, '\\']] { @expect(&t, ui_sdl::name_key{ scancode = c[0], sym = c[1], mods = 0 } == c[2]) }
+    // One that has a code of its own keeps it, wherever it is (a French a), and a place that isn't known its letter's.
+    for c in [[20, 'a'], [4, 'q'], [40, ui_sdl::key::RETURN], [79, ui_sdl::key::RIGHT], [200, 0xE9]] { @expect(&t, ui_sdl::name_key{ scancode = c[0], sym = c[1], mods = 0 } == c[1]) }
+    let off: i32 = ui_sdl::name_key{ scancode = 95, sym = 0x4000005F, mods = 0 }
+    @expect(&t, ui_sdl::name_key{ scancode = 95, sym = 0x4000005F, mods = num } == 0x4000005F)
+    if std::target::OS != std::Os::macos {
+        @expect(&t, off == ui_sdl::key::HOME)
+        @expect(&t, ui_sdl::name_key{ scancode = 98, sym = 0x40000062, mods = 0x1 } == ui_sdl::key::INSERT and ui_sdl::name_key{ scancode = 99, sym = 0x40000063, mods = 0 } == ui_sdl::key::DELETE)
+        @expect(&t, ui_sdl::name_key{ scancode = 90, sym = 0x4000005A, mods = 0 } == ui_sdl::key::DOWN)
+    }
+}
+
 // ---- the pointer, the wheel, text and paste
 
 fn is_move { e: ?ui::Event, x: i32, y: i32 } -> bool {

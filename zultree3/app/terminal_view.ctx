@@ -1,0 +1,140 @@
+// A terminal's tab: its session's view, which is ../termview, the line under it once its shell has ended, and its
+// menu.
+//
+//   show_terminal    all of it, in a panel of the dock
+//
+// The terminal has the keyboard once it is opened, or comes to the front of the group in use, or its tab is clicked.
+// Then every key is its program's but for those of the commands table (Reach::terminal, `over`) and the dock's Ctrl+Tab.
+
+use std::list
+
+namespace zultree3 {
+    // Where a terminal is in the dock: the id of its group's strip of tabs, and whether that group is the one in use.
+    struct Seat { strip: ui::Id, keyed: bool }
+
+    fn show_terminal { mut ui: ui::Ui, mut app: App, t: *mut Terminal, seat: Seat } {
+        let theme = ui.theme
+        let lang = ui.lang
+        let fonts = app.terminals.fonts ifnull {
+            show_note{ &ui, icon = ui::lucide::square_terminal, title = tr::terminal_no_font{ lang }, hint = "" }
+            return
+        }
+        t.dark = theme.surface.r < 128
+        let ended = not is_live{ terminal = t.* }
+        let all = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, clip = true, .. } }
+        ui::write_fmt{ &ui, text = @fmt("terminal {}", t.number) }
+        let label = ui::take_text{ &ui }
+        let look = termview::Look{ fonts, size = theme.font_size, theme = make_terminal_theme{ dark = t.dark }, selection = get_picked_color{ theme }, link = theme.accent, label, told = app.terminals.told }
+        let place = termview::Seat{ front = app.terminals.front, keyed = seat.keyed, holder = seat.strip, now = app.time }
+        let asked = termview::show{ &ui, view = &t.view, session = t.session, look, seat = place, keys = pick_use{ app = &app, _ } }
+        if asked.sized { note_change{ &app } }
+        if asked.restart { restart{ t } }
+        if let url = asked.link { wish_for_link{ &app, url } }
+        // Once the dock has been walked (show_dock).
+        if asked.own != null { app.terminals.leaving = t.tab }
+        show_terminal_menu{ &ui, app, t, target = if asked.menu { asked.id } else { ui::NO_ID }, seat, ended }
+        if app.terminals.told { tell_copied{ &ui, app } }
+        if ended { show_terminal_end{ &ui, t } } else { show_starting{ &ui, t } }
+        ui::end{ &ui, scope = all }
+    }
+
+    // What a stroke is to a terminal, by the commands table.
+    fn pick_use { app: *App, stroke: ui::KeyStroke } -> termview::KeyUse {
+        if is_kept_from_terminal{ app = app.*, stroke } { return termview::KeyUse::left }
+        let command = find_terminal_command{ app = app.*, stroke } ifnull { return termview::KeyUse::terminal }
+        if let act = get_act{ command } { return termview::KeyUse::act{ act } }
+        return termview::KeyUse::own{ code = 0 }        // close_terminal, the one that is the app's
+    }
+
+    fn get_act { command: Command } -> ?termview::Act {
+        return match command {
+            copy_text => termview::Act::copy, paste_text => termview::Act::paste, select_text => termview::Act::select_all,
+            page_up => termview::Act::page_up, page_down => termview::Act::page_down, line_up => termview::Act::line_up, line_down => termview::Act::line_down,
+            to_top => termview::Act::to_top, to_bottom => termview::Act::to_bottom, leave_terminal => termview::Act::leave,
+            else => null,
+        }
+    }
+
+    // Seen through, so that what is under it, and ink made for that, stay as they are.
+    fn get_picked_color { theme: ui::Theme } -> ui::Color { return ui::Color{ r = theme.accent.r, g = theme.accent.g, b = theme.accent.b, a = if theme.surface.r < 128 { 96 } else { 64 } } }
+
+    // Opened once the frame is over, by the system (main.ctx).
+    fn wish_for_link { mut app: App, url: []u8 } {
+        if url.len == 0 { return }
+        list::clear{ list = &app.wish_text }
+        _ = git::add_text{ text = &app.wish_text, bytes = url } iferr { return }
+        app.wish = Wish{ kind = if termview::find_link{ url } is page { WishKind::web } else { WishKind::link } }
+    }
+
+    // `target`: what was pressed with the right button in this frame.
+    fn show_terminal_menu { mut ui: ui::Ui, app: App, t: *mut Terminal, target: ui::Id, seat: Seat, ended: bool } {
+        let s = t.session ifnull { return }
+        // Each has a menu of its own, as several are drawn at once.
+        let mut buf: [40]u8
+        let menu = ui::begin_context_menu{ &ui, id = write_number{ word = "terminal menu ", n = t.number, into = buf[..] }, target, opts = ui::Opts{ .. } }
+        if menu.open {
+            for command in [Command::copy_text, Command::paste_text, Command::select_text] {
+                if command == Command::select_text { ui::add_menu_separator{ &ui } }
+                let info = find_info{ command }
+                let label = get_words{ &ui, command }
+                let enabled = match command { copy_text => term::has_selection{ session = s }, paste_text => not ended, else => true }
+                let picked = ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = info.name, icon = info.icon, shortcut = get_menu_keys{ &ui, app, command }, enabled, .. } }
+                if picked { if let act = get_act{ command } { termview::act{ &ui, view = &t.view, session = s, act, holder = seat.strip } } }
+            }
+        }
+        ui::end{ &ui, scope = menu }
+    }
+
+    // For a script: what was copied last, as `copied`.
+    fn tell_copied { mut ui: ui::Ui, app: App } {
+        let id = ui::make_id{ ui, name = "copied" }
+        let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ .. }, .. } }
+        ui::end{ &ui, scope = el }
+        ui::describe_text{ &ui, id, role = ui::Role::none, label = "copied", value = 0.0, flags = 0, text = list::items{ list = app.terminals.clip } }
+    }
+
+    // A word over the empty screen of a shell that takes long to come.
+    fn show_starting { mut ui: ui::Ui, t: *mut Terminal } {
+        let waiting = t.state is starting
+        if not is_slow{ &ui, name = "starting", waiting } { return }
+        let over = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ place = ui::Place{ x = termview::LEFT, y = termview::TOP, .. }, .. } }
+        ui::add_text{ &ui, text = tr::terminal_starting{ lang = ui.lang }, style = ui::TextStyle{ color = ui.theme.text_muted, .. }, box = ui::Box{ .. } }
+        ui::end{ &ui, scope = over }
+    }
+
+    // That the shell has ended, and the way to another, under what it wrote.
+    fn show_terminal_end { mut ui: ui::Ui, t: *mut Terminal } {
+        let theme = ui.theme
+        let lang = ui.lang
+        let mut words = tr::terminal_ended{ lang }
+        match t.state {
+            exited{ code } => {
+                if code != 0 {
+                    ui::write_fmt{ &ui, text = tr::terminal_ended_code{ lang, code = @as(i64, code), _ } }
+                    words = ui::take_text{ &ui }
+                }
+            }
+            failed{ why } => {
+                if why is term::no_folder { words = tr::terminal_no_folder{ lang } } else {
+                    ui::write_fmt{ &ui, text = @fmt("{}", why) }
+                    let said = ui::take_text{ &ui }
+                    ui::write_fmt{ &ui, text = tr::terminal_failed{ lang, why = said, _ } }
+                    words = ui::take_text{ &ui }
+                }
+            }
+            starting | running => {}
+        }
+        let id = ui::make_id{ ui, name = "ended" }
+        let bar = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 6.0, top = 5.0, bottom = 5.0 }, gap = 8.0, align_y = ui::Align::center, fill = ui::get_chrome{ theme }, border = ui::color_sides{ color = theme.border }, border_width = ui::Insets{ top = theme.border_width, .. }, .. } }
+        add_cut_text{ &ui, name = "why", text = words, style = ui::TextStyle{ color = theme.text_muted, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        let tip = write_tip{ &ui, words = tr::terminal_restart{ lang }, keys = ui::Shortcut{ key = ui::Key::enter, mods = 0 } }
+        if add_look_button{ &ui, name = "restart", label = tr::terminal_restart{ lang }, icon = ui::lucide::square_terminal, look = ButtonLook::outline, enabled = true, tip } { restart{ t } }
+        ui::end{ &ui, scope = bar }
+        ui::describe_text{ &ui, id, role = ui::Role::label, label = "ended", value = 0.0, flags = 0, text = words }
+    }
+
+    fn restart { t: *mut Terminal } {
+        t.again = true
+        t.view.take_focus = true
+    }
+}

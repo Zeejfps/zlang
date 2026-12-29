@@ -127,7 +127,7 @@ namespace term {
 
     // `failed`: it couldn't be started (no_folder, or proc's errors, or pty's), or its terminal couldn't be read.
     union State { starting, running, exited{ code: i32 }, failed{ why: error } }
-    error no_folder
+    error no_folder{ path: []u8 }       // the one it was to start in
 
     struct Ask { lines: usize, first: []u8 }                // how many lines would run, and the first of them
     struct Found { count: usize, at: ?usize = null }        // the places there are, and which is selected, 0 the newest
@@ -142,8 +142,8 @@ namespace term {
     }
     fn take_news { session: *mut Session } -> News from session
 
-    // As of the last take_news.
-    fn get_state { session: *mut Session } -> State
+    // As of the last take_news. What `why` has of text is the session's.
+    fn get_state { session: *mut Session } -> State from session
     fn get_title { session: *mut Session } -> []u8 from session     // what the program calls itself, "" for nothing
     fn get_name { session: *mut Session } -> []u8 from session      // the program's file, without folder and ending; "" until it runs
     fn get_folder { session: *mut Session } -> vt::Folder from session

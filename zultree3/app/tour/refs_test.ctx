@@ -153,7 +153,7 @@ namespace tour_tests {
         try do_git{ &proc, &fs, &b, args = ["branch", "side"] }
         try put{ &fs, b, name = ".git/hooks/post-checkout", bytes = "#!/bin/sh\nsleep 2\n" }
         if not git::is_windows{ &proc } { try run_plain{ &proc, argv = ["chmod", "+x", try store::join_texts{ heap = &h, texts = [b.d.root, "/", REPO, "/.git/hooks/post-checkout"] }] } }
-        let run = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = "switching", script = "refs_switching.txt", data = "", repo = REPO, more = ["--unsettled"] } }
+        let run = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = "switching", script = "refs_switching.txt", data = "", repo = REPO, more = ["--unsettled"], .. } }
         try finish{ &t, &proc, &fs, d = &b.d, run }
         @expect(&t, try ask{ &proc, &fs, &b, args = ["symbolic-ref", "--short", "HEAD"] } == "side")
         clear_bench{ &fs, b }
@@ -246,7 +246,7 @@ namespace tour_tests {
         let looks: [4][][]u8 = [dark[..], light[..], dark_large[..], light_large[..]]
         let mut runs: [4]?Running = [null; 4]
         for name at i in ["dialogs-dark", "dialogs-light", "dialogs-dark-1.5x", "dialogs-light-1.5x"] {
-            runs[i] = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name, script = "refs_looks.txt", data = "", repo = REPO, more = looks[i] } }
+            runs[i] = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name, script = "refs_looks.txt", data = "", repo = REPO, more = looks[i], .. } }
         }
         for r in runs { if let run = r { try finish{ &t, &proc, &fs, d = &b.d, run } } }
         clear_bench{ &fs, b }

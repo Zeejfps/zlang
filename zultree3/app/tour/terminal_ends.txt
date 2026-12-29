@@ -1,0 +1,75 @@
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+type "say=some words\n"
+key enter
+type "exit=3"
+key enter
+await "ended" "The shell exited with code 3."
+frames 3
+expect "terminal 1" focused
+shot {shot}.png
+# What it wrote is there; Enter starts another, and so does the button.
+await "terminal 1" "some words"
+key enter
+frames 3
+type "exit=0"
+await "terminal 1" "fake> exit=0"
+expect "terminal 1" focused
+key enter
+await "ended" "The shell exited."
+click "restart"
+type "size"
+await "terminal 1" "fake> size"
+expect "terminal 1" focused
+# Closing one whose shell runs asks, whichever way it is closed.
+key w ctrl shift
+frames 4
+expect "end terminals"
+shot {shot}-close.png
+key escape
+frames 3
+expect "terminal 1" focused
+key t ctrl shift
+await "terminal 2" "fake>"
+key w ctrl shift
+frames 3
+click "end terminals/go"
+frames 4
+expect "terminal 1" focused
+key t ctrl shift
+await "terminal 3" "fake>"
+key grave ctrl
+frames 3
+key w ctrl
+frames 4
+expect "end terminals"
+click "end terminals/cancel"
+frames 4
+key grave ctrl
+frames 2
+key q ctrl
+frames 4
+expect "end terminals"
+shot {shot}-quit.png
+click "end terminals/cancel"
+frames 3
+# Another repo: its own terminal, in its own folder, and the names say whose they are.
+click "repos/#2"
+frames 4
+key t ctrl shift
+await "terminal 4" "fake>"
+type "folder"
+key enter
+await "terminal 4" "lantern"
+frames 2
+shot {shot}-repos.png
+click "repos/#2"
+frames 2
+key delete
+frames 4
+text "remove repo/status" "A shell is still running here. Removing the repository ends it."
+shot {shot}-remove.png
+click "remove repo/go"
+frames 5
+expect "terminal 3"

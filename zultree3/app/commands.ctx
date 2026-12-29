@@ -18,21 +18,23 @@ namespace zultree3 {
         show_repos, show_branches, show_history, show_changes, show_commit, show_diff, back, forward, reset_layout,
         diff_split, diff_wrap, diff_blanks, diff_whole,
         move_files, discard_files, view_file, discard_all, stash, commit,
+        new_terminal, copy_text, paste_text, select_text, page_up, page_down, line_up, line_down, to_top, to_bottom, close_terminal, leave_terminal,
     }
 
     enum Menu: u8 { none, file, repo, view }
 
     // Where its keys work: in the whole window, or only in the list of repos, the lists of changed files
-    // or the commit box, while that has the keyboard.
-    enum Reach: u8 { window, repos, files, message }
+    // the commit box or a terminal, while that has the keyboard.
+    enum Reach: u8 { window, repos, files, message, terminal }
 
-    // `apart`: a line above it in its menu.
-    struct CommandInfo { command: Command, name: []u8, icon: ?ui::Icon = null, keys: ui::Shortcut = ui::Shortcut{ .. }, menu: Menu = Menu::none, apart: bool = false, reach: Reach = Reach::window }
+    // `apart`: a line above it in its menu. `over`: its keys work while a terminal has the keyboard too, whose
+    // program gets all others but those of Reach::terminal and the dock's Ctrl+Tab (is_kept_from_terminal).
+    struct CommandInfo { command: Command, name: []u8, icon: ?ui::Icon = null, keys: ui::Shortcut = ui::Shortcut{ .. }, menu: Menu = Menu::none, apart: bool = false, reach: Reach = Reach::window, over: bool = false }
 
     const CTRL: u8 = ui::MOD_CTRL
     const CTRL_SHIFT: u8 = ui::MOD_CTRL | ui::MOD_SHIFT
 
-    const COMMAND_COUNT: usize = 36
+    const COMMAND_COUNT: usize = 48
 
     const COMMANDS: [COMMAND_COUNT]CommandInfo = [
         CommandInfo{ command = Command::add_repo, name = "file.open", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::o, mods = CTRL }, menu = Menu::file, .. },
@@ -47,11 +49,12 @@ namespace zultree3 {
         CommandInfo{ command = Command::push, name = "repo.push", icon = ui::lucide::arrow_up_from_line, keys = ui::Shortcut{ key = ui::Key::p, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
         CommandInfo{ command = Command::new_branch, name = "repo.new-branch", icon = ui::lucide::git_branch_plus, .. },
         CommandInfo{ command = Command::refresh, name = "repo.refresh", icon = ui::lucide::refresh_cw, keys = ui::Shortcut{ key = ui::Key::f5, mods = 0 }, menu = Menu::repo, .. },
-        CommandInfo{ command = Command::reveal, name = "repo.open-folder", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::e, mods = CTRL_SHIFT }, menu = Menu::repo, apart = true, .. },
-        CommandInfo{ command = Command::terminal, name = "repo.open-terminal", icon = ui::lucide::terminal, keys = ui::Shortcut{ key = ui::Key::t, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
+        CommandInfo{ command = Command::new_terminal, name = "repo.new-terminal", icon = ui::lucide::square_terminal, keys = ui::Shortcut{ key = ui::Key::t, mods = CTRL_SHIFT }, menu = Menu::repo, apart = true, over = true, .. },
+        CommandInfo{ command = Command::reveal, name = "repo.open-folder", icon = ui::lucide::folder_open, keys = ui::Shortcut{ key = ui::Key::e, mods = CTRL_SHIFT }, menu = Menu::repo, .. },
+        CommandInfo{ command = Command::terminal, name = "repo.open-terminal", icon = ui::lucide::terminal, menu = Menu::repo, .. },
         CommandInfo{ command = Command::web, name = "repo.open-browser", icon = ui::lucide::globe, menu = Menu::repo, .. },
         CommandInfo{ command = Command::copy_path, name = "repo.copy-path", icon = ui::lucide::copy, menu = Menu::repo, .. },
-        CommandInfo{ command = Command::rename, name = "repo.rename", icon = ui::lucide::pencil_line, keys = ui::Shortcut{ key = ui::Key::f2, mods = 0 }, menu = Menu::repo, apart = true, reach = Reach::repos },
+        CommandInfo{ command = Command::rename, name = "repo.rename", icon = ui::lucide::pencil_line, keys = ui::Shortcut{ key = ui::Key::f2, mods = 0 }, menu = Menu::repo, apart = true, reach = Reach::repos, .. },
         CommandInfo{ command = Command::remove, name = "repo.remove", icon = ui::lucide::trash_2, keys = ui::Shortcut{ key = ui::Key::delete, mods = 0 }, menu = Menu::repo, reach = Reach::repos, .. },
 
         CommandInfo{ command = Command::show_repos, name = "view.repos", keys = ui::Shortcut{ key = ui::Key::digit_1, mods = ui::MOD_ALT }, menu = Menu::view, .. },
@@ -76,6 +79,20 @@ namespace zultree3 {
         CommandInfo{ command = Command::discard_all, name = "changes.discard-all", icon = ui::lucide::trash, .. },
         CommandInfo{ command = Command::stash, name = "changes.stash", icon = ui::lucide::archive, .. },
         CommandInfo{ command = Command::commit, name = "changes.commit", icon = ui::lucide::check, keys = ui::Shortcut{ key = ui::Key::enter, mods = CTRL }, reach = Reach::message, .. },
+
+        // While a terminal has the keyboard: keys that no program is sent by the terminals people know.
+        CommandInfo{ command = Command::copy_text, name = "terminal.copy", icon = ui::lucide::copy, keys = ui::Shortcut{ key = ui::Key::c, mods = CTRL_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::paste_text, name = "terminal.paste", icon = ui::lucide::clipboard_paste, keys = ui::Shortcut{ key = ui::Key::v, mods = CTRL_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::select_text, name = "terminal.select-all", icon = ui::lucide::box_select, keys = ui::Shortcut{ key = ui::Key::a, mods = CTRL_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::page_up, name = "terminal.page-up", keys = ui::Shortcut{ key = ui::Key::page_up, mods = ui::MOD_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::page_down, name = "terminal.page-down", keys = ui::Shortcut{ key = ui::Key::page_down, mods = ui::MOD_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::line_up, name = "terminal.line-up", keys = ui::Shortcut{ key = ui::Key::up, mods = CTRL_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::line_down, name = "terminal.line-down", keys = ui::Shortcut{ key = ui::Key::down, mods = CTRL_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::to_top, name = "terminal.top", keys = ui::Shortcut{ key = ui::Key::home, mods = CTRL_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::to_bottom, name = "terminal.bottom", keys = ui::Shortcut{ key = ui::Key::end, mods = CTRL_SHIFT }, reach = Reach::terminal, .. },
+        CommandInfo{ command = Command::close_terminal, name = "terminal.close", icon = ui::lucide::x, keys = ui::Shortcut{ key = ui::Key::w, mods = CTRL_SHIFT }, reach = Reach::terminal, .. },
+        // Out by the keyboard: to the strip of its tabs, from which Tab goes on through the window.
+        CommandInfo{ command = Command::leave_terminal, name = "terminal.leave", keys = ui::Shortcut{ key = ui::Key::grave, mods = CTRL }, reach = Reach::terminal, .. },
     ]
 
     fn find_info { command: Command } -> CommandInfo {
@@ -104,6 +121,9 @@ namespace zultree3 {
             reset_layout => tr::command_reset_layout{ lang },
             diff_split => tr::settings_diff_split{ lang }, diff_wrap => tr::settings_wrap{ lang }, diff_blanks => tr::diff_blanks{ lang }, diff_whole => tr::settings_whole{ lang },
             move_files => tr::command_move_files{ lang }, discard_files => tr::command_discard_files{ lang }, view_file => tr::changes_view{ lang }, discard_all => tr::changes_discard_all{ lang }, stash => tr::command_stash{ lang }, commit => tr::command_commit{ lang },
+            new_terminal => tr::command_new_terminal{ lang }, copy_text => tr::terminal_copy{ lang }, paste_text => tr::terminal_paste{ lang }, select_text => tr::terminal_select_all{ lang },
+            page_up => tr::terminal_page_up{ lang }, page_down => tr::terminal_page_down{ lang }, line_up => tr::terminal_line_up{ lang }, line_down => tr::terminal_line_down{ lang },
+            to_top => tr::terminal_top{ lang }, to_bottom => tr::terminal_bottom{ lang }, close_terminal => tr::terminal_close{ lang }, leave_terminal => tr::terminal_leave{ lang },
             else => get_panel_name{ lang, tab = get_panel{ command } ifnull 0 },
         }
     }
@@ -131,6 +151,8 @@ namespace zultree3 {
             add_repo | clone_repo | new_repo | new_group | settings | quit | reset_layout | show_repos | show_branches | show_history | show_changes | show_commit | show_diff | diff_split | diff_wrap | diff_blanks | diff_whole => { return Hindrance::none }
             else => {}
         }
+        // Of the terminal they are used in, which has them only where it can (terminal_view.ctx).
+        if find_info{ command }.reach == Reach::terminal { return Hindrance::none }
         let facts = get_facts{ app, repo } ifnull { return Hindrance::no_repo }
         if command == Command::discard_all { return if has_unstaged{ app, repo = facts.repo.id } { Hindrance::none } else { Hindrance::no_changes } }
         if command == Command::move_files or command == Command::discard_files or command == Command::view_file or command == Command::commit { return Hindrance::none }
@@ -139,7 +161,7 @@ namespace zultree3 {
             else => {}
         }
         if facts.place is missing | failed { return Hindrance::not_there }
-        if command == Command::reveal or command == Command::terminal { return Hindrance::none }
+        if command == Command::reveal or command == Command::terminal or command == Command::new_terminal { return Hindrance::none }
         if facts.place is not_repository { return Hindrance::not_there }
         if command == Command::web { return if facts.remotes == 0 { Hindrance::no_remote } else { Hindrance::none } }
         if command == Command::stash { return if has_conflicts{ app, repo = facts.repo.id } { Hindrance::conflicts } else if has_changes{ app, repo = facts.repo.id } { Hindrance::none } else { Hindrance::nothing_changed } }
@@ -203,7 +225,7 @@ namespace zultree3 {
             }
             new_group => { start_group{ &app } }
             settings => { open_settings{ &app } }
-            quit => { app.quit = true }
+            quit => { ask_quit{ &app } }
             fetch => { act{ &app, repo = to, action = work::Action::fetch{ options = git::FetchOptions{ .. } } } }
             pull => { act{ &app, repo = to, action = work::Action::pull{ strategy = git::Strategy::ask, autostash = false } } }
             push => { start_push{ &app, repo = to } }
@@ -211,6 +233,7 @@ namespace zultree3 {
             stash => { open_stash{ &app, repo = to } }
             refresh => { work::refresh{ work = &app.work, repo = to } }
             reveal => { wish_for{ &app, kind = WishKind::reveal, repo = to } }
+            new_terminal => { new_terminal{ &app, repo = to, folder = "", group = null } }
             terminal => { wish_for{ &app, kind = WishKind::terminal, repo = to } }
             web => { wish_for{ &app, kind = WishKind::web, repo = to } }
             copy_path => {
@@ -260,6 +283,19 @@ namespace zultree3 {
     fn take_command_key { mut ui: ui::Ui, app: App, command: Command } -> bool {
         let keys = get_keys{ app, command }
         return keys.key != ui::Key::none and ui::take_key{ &ui, key = keys.key, mods = keys.mods }
+    }
+
+    // Whether a stroke is one that a terminal leaves for the app and the dock.
+    fn is_kept_from_terminal { app: App, stroke: ui::KeyStroke } -> bool {
+        if stroke.key == ui::Key::tab and stroke.mods & ui::MOD_CTRL != 0 and stroke.mods & ui::MOD_ALT == 0 { return true }
+        for c at i in COMMANDS { if c.over and app.keys[i].key == stroke.key and app.keys[i].mods == stroke.mods { return true } }
+        return false
+    }
+
+    // The terminal's own command that a stroke is; null for one that is its program's.
+    fn find_terminal_command { app: App, stroke: ui::KeyStroke } -> ?Command {
+        for c at i in COMMANDS { if c.reach == Reach::terminal and app.keys[i].key == stroke.key and app.keys[i].mods == stroke.mods { return c.command } }
+        return null
     }
 
     // ---- as menu items

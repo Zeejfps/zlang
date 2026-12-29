@@ -1,0 +1,101 @@
+// What is done to a terminal, and its tab, without a window and without a shell.
+
+use std::{Fs, Mem, Proc, Test, arena, heap, json, list, mem}
+
+namespace zultree3_tests {
+    #test
+    fn few_keys_stay_the_apps { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let app = try make_bare_app{ &proc, &fs, &mem, heap = &h }
+        let mut kept: usize = 0
+        let mut own: usize = 0
+        for i in 1..zultree3::LAST_KEY + 1 {
+            for mods in 0..8 {
+                let stroke = ui::KeyStroke{ key = @as(ui::Key, i), mods = @as(u8, mods), .. }
+                kept = kept + @as(usize, zultree3::is_kept_from_terminal{ app, stroke })
+                if let command = zultree3::find_terminal_command{ app, stroke } {
+                    own = own + 1
+                    // None that a shell or an editor is known by.
+                    @expect(&t, stroke.mods != 0 and (stroke.mods != ui::MOD_CTRL or command == zultree3::Command::leave_terminal) and stroke.mods & ui::MOD_ALT == 0)
+                }
+            }
+        }
+        // Ctrl+Tab, with Shift, and a new terminal's.
+        @expect(&t, kept == 3 and own == 11)
+    }
+
+    #test
+    fn a_programs_path_is_shown_as_its_name { mut t: Test } {
+        for c in [["C:\\Windows\\System32\\cmd.exe", "cmd"], ["C:\\Program Files\\PowerShell\\7\\pwsh.EXE", "pwsh"], ["me@box: ~/src", "me@box: ~/src"], ["npm run a.exe", "npm run a.exe"], ["vim C:\\a.exe", "vim C:\\a.exe"], ["", ""]] { @expect(&t, zultree3::trim_title{ title = c[0] } == c[1]) }
+    }
+
+    fn make_bare_app { mut proc: Proc, mut fs: Fs, mut mem: Mem, heap: *mut heap::Heap } -> !zultree3::App {
+        let mut store = try store::load{ &fs, &mem, heap, dir = "no/such/folder", ungrouped = zultree3_tests::name_first{ _ } }
+        for name in ["a", "b"] { _ = try store::add_repo{ &store, name, path = name, group = 0, under = 0, windows = false } }
+        let work = try work::make{ &proc, heap, options = work::Options{ .. } }
+        return zultree3::make_app{ heap, store, work, terminals = try zultree3::make_terminals{ heap }, windows = false, lang = l10n::pick_tag{ tag = "en" } }
+    }
+
+    fn get_tab { app: zultree3::App, at: usize } -> u64 { return list::items{ list = app.terminals.all }[at].tab }
+    fn has_tab { app: zultree3::App, tab: u64 } -> bool { return ui::find_dock_tab_at{ layout = app.tabs.layout, tab } != null }
+
+    // A tab whose shell runs is closed once that is agreed to, whoever closes it.
+    #test
+    fn a_running_shell_is_asked_about { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_bare_app{ &proc, &fs, &mem, heap = &h }
+        try zultree3::list_repos{ &app }
+        let repo = store::get_repo{ store = app.store, at = 0 }.id
+        zultree3::ask_quit{ &app }
+        @expect(&t, app.quit)
+        app.quit = false
+        for _ in 0..3 { zultree3::new_terminal{ &app, repo, folder = "", group = null } }
+        @expect(&t, app.terminals.all.len == 3 and get_tab{ app, at = 0 } != get_tab{ app, at = 1 } and zultree3::is_in_front{ tabs = app.tabs, tab = get_tab{ app, at = 2 } })
+        let one = get_tab{ app, at = 0 }
+        let two = get_tab{ app, at = 1 }
+        let three = get_tab{ app, at = 2 }
+        // The second has ended: it goes with no word.
+        list::items{ list = app.terminals.all }[1].state = term::State::exited{ code = 0 }
+        let before = app.tabs.layout
+        for tab in [one, two, three] { _ = ui::close_dock_tab{ layout = &app.tabs.layout, tab } }
+        zultree3::settle_closed{ &app, before }
+        @expect(&t, has_tab{ app, tab = one } and not has_tab{ app, tab = two } and has_tab{ app, tab = three } and app.terminals.ending.up and not app.terminals.ending.quits)
+        @expect(&t, is_sound{ tabs = app.tabs } and zultree3::is_in_front{ tabs = app.tabs, tab = three })
+        zultree3::close_ending{ &app }
+        @expect(&t, has_tab{ app, tab = one } and not list::items{ list = app.terminals.all }[0].closing)
+        zultree3::ask_close{ &app, tabs = [one] }
+        zultree3::end_them{ &app }
+        @expect(&t, not has_tab{ app, tab = one } and has_tab{ app, tab = three } and not app.terminals.ending.up)
+        // Quitting asks for the one that is left, and then goes.
+        zultree3::ask_quit{ &app }
+        @expect(&t, not app.quit and app.terminals.ending.quits)
+        zultree3::end_them{ &app }
+        @expect(&t, app.quit)
+        @expect(&t, zultree3::has_live{ app, repo })
+        zultree3::forget_repo{ &app, repo }
+        @expect(&t, not has_tab{ app, tab = three })
+    }
+
+    // The next run has no trace of them.
+    #test
+    fn terminals_are_not_written { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut app = try make_bare_app{ &proc, &fs, &mem, heap = &h }
+        let repo = store::get_repo{ store = app.store, at = 0 }.id
+        let mut plain = json::new_writer{ realloc = heap::alloc, heap = &h }
+        try zultree3::write_tabs{ tabs = app.tabs, writer = &plain }
+        zultree3::new_terminal{ &app, repo, folder = "", group = null }
+        zultree3::new_terminal{ &app, repo, folder = "", group = null }
+        _ = ui::float_dock_tab{ layout = &app.tabs.layout, tab = get_tab{ app, at = 1 }, place = ui::Placement{ width = 300.0, height = 200.0, .. } }
+        let mut with = json::new_writer{ realloc = heap::alloc, heap = &h }
+        try zultree3::write_tabs{ tabs = app.tabs, writer = &with }
+        @expect(&t, json::view{ writer = with } == json::view{ writer = plain })
+        let pages = mem::pages{ &mem, size = 1 << 22 } ifnull { return std::alloc::out_of_memory }
+        let mut scratch = arena::new{ buf = pages }
+        let back = try zultree3::read_tabs{ heap = &h, &scratch, text = json::view{ writer = with }, keep = is_repo{ gone = 0, _ } }
+        @expect(&t, back.opened.len == 0 and is_sound{ tabs = back } and not ui::has_dock_floating{ layout = back.layout, root = 1 })
+        // A strip has the button where opened tabs go.
+        let has = zultree3::has_opened_groups{ tabs = app.tabs }
+        @expect(&t, has[get_group{ tabs = app.tabs, tab = zultree3::TAB_DIFF }] and not has[get_group{ tabs = app.tabs, tab = zultree3::TAB_REPOS }])
+    }
+}

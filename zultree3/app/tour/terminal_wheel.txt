@@ -1,0 +1,9 @@
+# On a full-screen program's screen the wheel is arrow keys.
+frames 4
+key t ctrl shift
+await "terminal 1" "echoing"
+hold
+move 1200 700
+frames 1
+wheel -1
+await "terminal 1" "\e[B\e[B\e[B"

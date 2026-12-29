@@ -41,6 +41,7 @@ the shell  <->  std's pty  <->  term/ (a task)  ->  the emulator  ->  a frame  -
 | `zultree3/vt/` | libghostty-vt from ctxlang: bytes in; out come a frame's rows and cells, the cursor, the title, replies, selection, and what keys, mouse and paste are as bytes. No tasks, no UI |
 | `zultree3/term/` | a session: a shell, its emulator and its task; the frame the window draws. No UI |
 | `ui/` | text on a grid of cells: every cell whole pixels, boxes and blocks drawn as shapes so that they join |
+| `zultree3/termview/` | a session shown and worked: drawing, scrolling, keyboard, mouse, links. It knows nothing of the app |
 | `zultree3/app/` | the tab, its commands, menus and dialogs |
 
 - A session's task reads the shell and feeds the emulator. The window takes the newest frame, under a
@@ -51,6 +52,22 @@ the shell  <->  std's pty  <->  term/ (a task)  ->  the emulator  ->  a frame  -
 - The emulator is libghostty-vt 1.1 (MIT), a release checked by its checksum. Windows and macOS use the
   project's own builds; Linux builds its source. Its files aren't in the repository: a script gets
   them, once. A program that doesn't use the terminal doesn't need them.
+
+## Its keys
+
+All keys are the program's but these, which the commands table has (`zultree3/app/commands.ctx`):
+
+| Keys | |
+|---|---|
+| Ctrl+Shift+C, V, A | copy, paste, select all; Ctrl+C and Ctrl+V are the program's |
+| Shift+Page Up, Page Down | scroll by a page |
+| Ctrl+Shift+Up, Down, Home, End | scroll by a line, to the top, to the bottom |
+| Ctrl+Shift+T, W | a new terminal, close this one |
+| Ctrl+Tab, Ctrl+Shift+Tab | the next and the previous tab (the dock's) |
+| Ctrl+` | out, to the strip of tabs |
+
+With Shift the mouse and the wheel are ours where a program has asked for them; Alt selects a box; Ctrl+click opens a
+link.
 
 ## Tests
 
@@ -65,9 +82,15 @@ the shell  <->  std's pty  <->  term/ (a task)  ->  the emulator  ->  a frame  -
 - [x] T1. The trial: `vt/`, the recorded sessions, a picture of them, and a measure of its speed. Then
       libghostty-vt stays, or an emulator of our own in ctxlang takes its place behind the same calls.
 - [x] T2. `pty` in std, for the three systems.
-- [ ] T3. The cell grid in `ui/`.
+- [x] T3. The cell grid in `ui/`.
 - [x] T4. `term/`: sessions.
-- [ ] T5. The tab: starting, drawing, keyboard, mouse, selection, paste, scrolling.
+- [x] T5. The tab: starting, drawing, keyboard, mouse, selection, paste, scrolling.
 - [ ] T6. The rest: titles, renaming, links, the dialogs, the menus' items, settings (font size, lines
       of scrollback, the shell), and a pass with real programs.
 - [ ] T7. Linux, and what can be checked for the Mac from here.
+
+## Open
+
+- `terminal_mouse.txt` once failed as the wheel's three reports never came to the program, after all of the
+  buttons' had. 1 of about 15 runs of `works_shells_in_tabs`, with 40 programs running; none of 640 runs of the
+  same script by itself. Not explained.

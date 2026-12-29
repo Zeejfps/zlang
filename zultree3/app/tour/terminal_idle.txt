@@ -1,0 +1,27 @@
+# Ten that do nothing cost nothing: the cursor's blink rests after a while.
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+key t ctrl shift
+await "terminal 2" "fake>"
+key t ctrl shift
+await "terminal 3" "fake>"
+key t ctrl shift
+await "terminal 4" "fake>"
+key t ctrl shift
+await "terminal 5" "fake>"
+key t ctrl shift
+await "terminal 6" "fake>"
+key t ctrl shift
+await "terminal 7" "fake>"
+key t ctrl shift
+await "terminal 8" "fake>"
+key t ctrl shift
+await "terminal 9" "fake>"
+key t ctrl shift
+await "terminal 10" "fake>"
+frames 3
+idle 1.0 1 3
+wait 16
+frames 3
+idle 5 0 0

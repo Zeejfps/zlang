@@ -1082,7 +1082,9 @@ whole pixels, whatever is in it (`ui/core/cells.ctx`, `ui/stage/cells.ctx`, `cel
   stretched), so a grid is one run of glyph instances, and no backend or shader knows of it.
 - **A character** is shaped alone, so nothing is ligated, and composed into one bitmap for its cell or
   two. A fallback face's, or a wider bold's, that is too wide or too high is shaped at the size that
-  fits; ink past an edge is moved in, or else cut. A character no face has is a box. Emoji are in
+  fits; ink past an edge is moved in, or else cut. A symbol of one cell (a dingbat, an arrow, a private
+  use sign) that is wider goes on into the next cell at its own size where that one is blank, but not beside
+  another symbol, so that several in a row are alike. A character no face has is a box. Emoji are in
   one colour: the atlas is coverage. A joined emoji is given the one face that makes the fewest
   glyphs of it, in every text (`ui/fonts/shape.ctx`); on Windows Segoe UI Emoji is the last fallback.
 - **Shapes.** U+2500 to U+259F, Braille, sextants, octants, the eighths of U+1FB70 to U+1FB8B and

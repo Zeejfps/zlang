@@ -10,7 +10,8 @@
 //   frames N                 run N frames
 //   wait SECONDS             run frames until that much frame time has passed
 //   move X Y                 the pointer to the pixel (X, Y)
-//   down [BUTTON]            a pointer button goes down (0 left, the default; 1 right; 2 middle)
+//   down [BUTTON [CLICKS]]   a pointer button goes down (0 left, the default; 1 right; 2 middle), as which
+//                            click of a series (1, the default; 2 a double click's second press)
 //   up [BUTTON]              and comes up
 //   click PATH               move to the node's centre, press and release the left button: 3 frames
 //   drag PATH DX DY          press at the node's centre, move by (DX, DY) pixels, release: 4 frames
@@ -32,6 +33,9 @@
 //   expect PATH [FLAG ...]   the node at PATH is there, with each FLAG: checked, unchecked,
 //                            focused, disabled, enabled, selected, open, pressed
 //   value PATH NUMBER        the node's value is NUMBER, to a thousandth
+//   await PATH TEXT          run frames until the node at PATH has TEXT somewhere in its text value, for
+//                            what another task or program is still to bring: between two frames the
+//                            host rests, up to 20 s in all; past that the line fails
 //   text PATH TEXT           the node's text value (a text field's text, `ui::describe_text`) is TEXT
 //   wake LEAST MOST          the last frame asked to be woken (`Requests.wake`) from LEAST to MOST
 //                            seconds on, and not to animate
@@ -56,8 +60,12 @@ namespace ui_test {
     // for `seconds` and answer whether it drew from `least` to `most` frames (`idle`), or answer
     // the folder picker a window asked for with `path`, null for Cancel (`answer_folder`). The hook
     // answers false when it could not: the window closed, the backend failed, the file could not be
-    // written, the host has no such loop, no folder was asked for. A failed step stops the script.
-    union ScriptAction { step, shoot{ path: []u8 }, resize{ width: i32, height: i32 }, idle{ seconds: f32, least: i32, most: i32 }, answer_folder{ path: ?[]u8 } }
+    // written, the host has no such loop, no folder was asked for. `rest`: let other tasks go on, for some ten
+    // milliseconds or until something wakes the host. A failed step stops the script.
+    union ScriptAction { step, shoot{ path: []u8 }, resize{ width: i32, height: i32 }, idle{ seconds: f32, least: i32, most: i32 }, answer_folder{ path: ?[]u8 }, rest }
+
+    // How often `await` looks, ten milliseconds apart.
+    const AWAIT_TURNS: u32 = 2000
 
     // What a script came to: lines read, lines that failed, frames run, and whether the host stopped
     // it before its end.
@@ -104,10 +112,12 @@ namespace ui_test {
             _ = move_pointer{ &ui, x, y }
             return true
         }
-        if (is_word{ a = verb, b = "down" } or is_word{ a = verb, b = "up" }) and words.len <= 2 {
-            let button = if words.len == 2 { parse_int{ s = words[1] } ifnull { return false } } else { 0 }
+        if (is_word{ a = verb, b = "down" } or is_word{ a = verb, b = "up" }) and words.len <= 3 {
+            let button = if words.len >= 2 { parse_int{ s = words[1] } ifnull { return false } } else { 0 }
             if button < 0 or button > 4 { return false }
-            _ = push_button{ &ui, button = @as(u8, button), down = is_word{ a = verb, b = "down" }, clicks = 1 }
+            let clicks = if words.len == 3 { parse_int{ s = words[2] } ifnull { return false } } else { 1 }
+            if clicks < 1 or clicks > 9 { return false }
+            _ = push_button{ &ui, button = @as(u8, button), down = is_word{ a = verb, b = "down" }, clicks = @as(u8, clicks) }
             return true
         }
         if is_word{ a = verb, b = "click" } and words.len == 2 {
@@ -183,6 +193,16 @@ namespace ui_test {
             let want = parse_decimal{ s = words[2] } ifnull { return false }
             let off = node.value - want
             return off > -0.001 and off < 0.001
+        }
+        if is_word{ a = verb, b = "await" } and words.len == 3 {
+            for _ in 0..AWAIT_TURNS {
+                if not step_script{ &ui, &run, host, count = 1 } { return false }
+                if let node = ui::find_node{ ui, path = words[1] } { if has_part{ text = node.text, part = words[2] } { return true } }
+                if not host{ &ui, action = ScriptAction::rest } { return false }
+            }
+            let shown: []u8 = if let node = ui::find_node{ ui, path = words[1] } { node.text } else { "no such node" }
+            io::print_fmt{ &io, text = @fmt("script: \"{}\" never had \"{}\", but:\n{}\n", words[1], words[2], shown) }
+            return false
         }
         if is_word{ a = verb, b = "text" } and words.len == 3 {
             let node = ui::find_node{ ui, path = words[1] } ifnull { return false }
@@ -296,6 +316,12 @@ namespace ui_test {
             if is_word{ a = name, b = n } { return KEYS[i] }
         }
         return null
+    }
+
+    fn has_part { text: []u8, part: []u8 } -> bool {
+        if part.len > text.len { return false }
+        for i in 0..text.len - part.len + 1 { if slice::eq_bytes{ a = text[i..i + part.len], b = part } { return true } }
+        return false
     }
 
     fn is_word { a: []u8, b: []u8 } -> bool {

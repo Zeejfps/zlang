@@ -1,0 +1,269 @@
+// The terminals: each an opened tab (tabs.ctx) with a shell in it, over ../term. Its look is
+// terminal_view.ctx over ../termview, what is asked about it terminal_dialogs.ctx.
+//
+//   new_terminal         opens one in a folder of a repo
+//   follow_terminals     the host's, each turn: starts what is to start, takes what they tell, and lets go
+//                        of those whose tab is closed
+//   name_terminal        its label
+//   ask_close, ask_quit  closes a tab, or the app, once that is agreed to (terminal_dialogs.ctx)
+//
+// A terminal's shell is started once its tab was drawn, as only then its size is known, and ends with its tab. A
+// tab isn't kept for the next run (write_tabs).
+
+use std::{Clock, Fs, Proc, Threads, heap, list, task}
+
+namespace zultree3 {
+    // What new terminals run: the user's shell, unless the program was told otherwise (main.ctx's --shell and
+    // --replay).
+    // A replay is as large as ../vt/tests/recordings were, whatever the tab is.
+    const REPLAY_COLUMNS: u16 = 120
+    const REPLAY_ROWS: u16 = 34
+    struct ShellChoice { argv: [][]u8 = [], replay: ?[]u8 = null }
+
+    struct Terminal {
+        tab: u64, repo: u64, number: u64,           // `number`: the first opened is 1
+        folder: git::Text,
+        session: ?*mut term::Session = null,
+        state: term::State,
+        view: termview::View = termview::View{ .. },
+        again: bool = false,                        // a new shell is to take the ended one's place
+        closing: bool = false,                      // asked about (terminal_dialogs.ctx)
+        dark: bool = true,                          // the theme it was drawn in last
+    }
+
+    struct Terminals {
+        heap: *mut heap::Heap,
+        crew: term::Terminals,
+        all: list::List(*mut Terminal, heap::Heap),
+        next: u64 = 1,
+        choice: ShellChoice = ShellChoice{ .. },
+        fonts: ?ui::CellFonts = null,               // the same in every window
+        front: bool = false,                        // the window being drawn has the keyboard
+        told: bool = false,                         // their screens are told as text, for a script to read
+        clip: git::Text, clipped: bool = false,     // for the clipboard
+        ending: Ending = Ending{ .. },
+        leaving: u64 = 0,                           // the tab whose own command to close was given in this frame
+    }
+
+    fn make_terminals { heap: *mut heap::Heap } -> !Terminals {
+        return Terminals{ heap, crew = try term::make{ heap }, all = list::new(*mut Terminal){ realloc = heap::alloc, heap }, clip = git::make_text{ heap }, .. }
+    }
+
+    fn find_terminal { app: App, tab: u64 } -> ?*mut Terminal {
+        for t in list::items{ list = app.terminals.all } { if t.tab == tab { return t } }
+        return null
+    }
+
+    // Whether there is a program in it, or one on its way: what is lost by closing it.
+    fn is_live { terminal: Terminal } -> bool { return terminal.state is starting | running }
+
+    fn has_live { app: App, repo: u64 } -> bool {
+        for t in list::items{ list = app.terminals.all } {
+            if not is_live{ terminal = t.* } { continue }
+            if t.repo == repo { return true }
+            if let r = store::find_repo{ store = app.store, repo = t.repo } { if r.under == repo { return true } }
+        }
+        return false
+    }
+
+    // ---- opening and closing
+
+    // Opens a terminal in `folder` of `repo`, or in the repo's own for an empty one, with the other opened
+    // tabs, or in the group `group` of the dock.
+    fn new_terminal { mut app: App, repo: u64, folder: []u8, group: ?u8 } {
+        let found = store::find_repo{ store = app.store, repo } ifnull { return }
+        let tab = (add_opened{ tabs = &app.tabs, repo, shown = Shown::terminal, group } iferr err{ error } {
+            note_trouble{ &app, error }
+            return
+        }) ifnull { return }
+        let mut own = make_text_of{ heap = app.heap, text = if folder.len > 0 { folder } else { found.path } }
+        if app.windows { for &c in list::items{ list = own } { if c == '/' { c = '\\' } } }
+        let made = std::alloc::new(Terminal, heap::Heap){ realloc = heap::alloc, heap = app.heap, value = Terminal{ tab, repo, state = term::State::starting, number = app.terminals.next, folder = own, .. } } iferr { return }
+        list::push{ list = &app.terminals.all, item = made } iferr { return }
+        app.terminals.next = app.terminals.next + 1
+        note_change{ &app }
+    }
+
+    // One in the folder that is in `wish_text`.
+    fn open_terminal_in { mut app: App, repo: u64 } {
+        let mut folder = make_text_of{ heap = app.heap, text = list::items{ list = app.wish_text } }
+        defer list::free{ list = &folder }
+        new_terminal{ &app, repo, folder = list::items{ list = folder }, group = null }
+    }
+
+    // Its shell ends in its own time.
+    fn let_go { mut app: App, at: usize } {
+        let t = list::items{ list = app.terminals.all }[at]
+        store::drop_at(*mut Terminal){ list = &app.terminals.all, at }
+        if let s = t.session { term::close{ terminals = &app.terminals.crew, session = s } }
+        list::free{ list = &t.folder }
+        std::alloc::free(Terminal, heap::Heap){ realloc = heap::alloc, heap = app.heap, p = t }
+    }
+
+    // ---- each turn
+
+    // Between frames, as a session's frame and texts are gone with it. Whether anything that is shown changed
+    // but a terminal's screen, which is told by `redraw` with its tab.
+    fn follow_terminals {
+        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut library: vt::Library, mut group: task::Group,
+        mut app: App, redraw: &fn{ root: u8 },
+    } -> bool {
+        let mut changed = false
+        let mut i: usize = 0
+        while i < app.terminals.all.len {
+            let t = list::items{ list = app.terminals.all }[i]
+            if find_opened{ tabs = app.tabs, tab = t.tab } == null {
+                let_go{ &app, at = i }
+                continue
+            }
+            i = i + 1
+            if t.again {
+                t.again = false
+                if let s = t.session { term::close{ terminals = &app.terminals.crew, session = s } }
+                t.session = null
+                t.state = term::State::starting
+                let focused = t.view.take_focus
+                termview::start_anew{ view = &t.view }
+                t.view.take_focus = focused
+                changed = true
+            }
+            if t.session == null and t.state is starting {
+                if let size = t.view.size {
+                    start_session{ &proc, &fs, &threads, &clock, &library, &group, &app, t, size }
+                    changed = true
+                }
+            }
+            let s = t.session ifnull { continue }
+            if take_told{ &app, t, s } { changed = true }
+            // One that isn't in front costs a wake at its first change, and no more until it is.
+            let root = find_shown_root{ app, tab = t.tab } ifnull {
+                termview::leave{ view = &t.view, session = s }
+                continue
+            }
+            if term::take_frame{ session = s } != null {
+                termview::note_frame{ view = &t.view }
+                redraw{ root }
+            }
+        }
+        return changed
+    }
+
+    // The root of the window that shows the tab; null while another tab is in front of it.
+    fn find_shown_root { app: App, tab: u64 } -> ?u8 {
+        let group = ui::find_dock_group{ layout = app.tabs.layout, tab } ifnull { return null }
+        if app.tabs.layout.nodes[group].shown != tab { return null }
+        return ui::find_dock_root{ layout = app.tabs.layout, node = group }
+    }
+
+    fn start_session {
+        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut library: vt::Library, mut group: task::Group, mut app: App, t: *mut Terminal, size: vt::Size,
+    } {
+        let choice = app.terminals.choice
+        let run = if let bytes = choice.replay { term::Run::recording{ bytes, ends = null } } else if choice.argv.len > 0 { term::Run::program{ argv = choice.argv } } else { term::Run::shell }
+        let mut own = size
+        if choice.replay != null {
+            own.columns = REPLAY_COLUMNS
+            own.rows = REPLAY_ROWS
+        }
+        t.session = term::open{ &proc, &fs, &threads, &clock, &library, terminals = &app.terminals.crew, &group, options = term::Options{ run, folder = list::items{ list = t.folder }, version = "3", size = own, theme = make_terminal_theme{ dark = t.dark }, .. } } iferr err{ error } {
+            t.state = term::State::failed{ why = error }
+            return
+        }
+    }
+
+    // What it told since the last time.
+    fn take_told { mut app: App, t: *mut Terminal, s: *mut term::Session } -> bool {
+        let news = term::take_news{ session = s }
+        if news.state { t.state = term::get_state{ session = s } }
+        for text in [news.clipboard, news.copied] {
+            // A program that empties the clipboard is let be: it is the user's.
+            let own = text ifnull { continue }
+            if own.len == 0 { continue }
+            set_text{ into = &app.terminals.clip, text = own }
+            app.terminals.clipped = true
+        }
+        if let ask = news.ask { if not open_paste{ &app, t, lines = ask.lines, first = ask.first } { term::answer_paste{ session = s, answer = term::Answer::nothing } } }
+        return news.state or news.title or news.ask != null
+    }
+
+    // ---- its name
+
+    // What the program calls itself, else its name, else what every one is called.
+    fn get_own_name { app: App, t: *Terminal } -> []u8 {
+        let s = t.session ifnull { return tr::terminal_name{ lang = app.lang } }
+        let title = trim_title{ title = term::get_title{ session = s } }
+        if title.len > 0 { return title }
+        let name = term::get_name{ session = s }
+        return if name.len > 0 { name } else { tr::terminal_name{ lang = app.lang } }
+    }
+
+    // What a title is shown as: the name of the program where it is only that program's path, as Windows'
+    // console has it until the program gives one.
+    fn trim_title { title: []u8 } -> []u8 {
+        let at = find_last_separator{ path = title } ifnull { return title }
+        let name = title[at + 1..]
+        if name.len < 5 or not store::is_same_word{ a = name[name.len - 4..], b = ".exe" } { return title }
+        // A path begins with its drive or its root; a command line has more after the program.
+        if not (title[0] == '/' or (title.len > 2 and title[1] == ':')) { return title }
+        return name[..name.len - 4]
+    }
+
+    // Which it is of the repo's terminals of the same name, from 1; 0 for the only one.
+    fn count_alike { app: App, t: *Terminal } -> u32 {
+        let name = get_own_name{ app, t }
+        let mut count: u32 = 0
+        let mut own: u32 = 0
+        for other in list::items{ list = app.terminals.all } {
+            if other.repo != t.repo or get_own_name{ app, t = other } != name { continue }
+            count = count + 1
+            if other.tab == t.tab { own = count }
+        }
+        return if count > 1 { own } else { 0 }
+    }
+
+    // The label: its name, which it is of those alike, and its repo where that isn't the active one.
+    fn name_terminal { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
+        let t = find_terminal{ app, tab } ifnull { return "" }
+        let name = get_own_name{ app, t }
+        let which = count_alike{ app, t }
+        ui::write_fmt{ &ui, text = @fmt("{}", name) }
+        let mut label = ui::take_text{ &ui }
+        if which > 0 {
+            ui::write_fmt{ &ui, text = @fmt("{} ({})", label, which) }
+            label = ui::take_text{ &ui }
+        }
+        if t.repo != app.store.active {
+            ui::write_fmt{ &ui, text = @fmt("{} ({})", label, get_repo_name{ app, repo = t.repo }) }
+            label = ui::take_text{ &ui }
+        }
+        return label
+    }
+
+    // The label whole, and the folder the shell is in, as far as it tells, else where it was started.
+    fn write_terminal_tip { mut ui: ui::Ui, app: App, tab: u64 } -> []u8 {
+        let t = find_terminal{ app, tab } ifnull { return "" }
+        let mut folder: []u8 = list::items{ list = t.folder }
+        if let s = t.session {
+            let told = term::get_folder{ session = s }
+            if told.path.len > 0 and told.host.len == 0 { folder = told.path }
+        }
+        ui::write_fmt{ &ui, text = @fmt("{}\n{}\n{}", get_own_name{ app, t }, folder, get_repo_name{ app, repo = t.repo }) }
+        return ui::take_text{ &ui }
+    }
+
+    // ---- its colours
+
+    // GitBench's, for each of its themes: the sixteen programs name, on the app's own surface.
+    const TERMINAL_DARK: [16]u32 = [0x2A2C30, 0xE06C75, 0x98C379, 0xE5C07B, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xABB2BF, 0x6B717D, 0xFF7B86, 0xB5E890, 0xF2D48A, 0x7FC4FF, 0xDD97EE, 0x6FD3DF, 0xFFFFFF]
+    const TERMINAL_LIGHT: [16]u32 = [0x24292F, 0xCF222E, 0x116329, 0x7D4E00, 0x0550AE, 0x8250DF, 0x1B7C83, 0x6E7781, 0x57606A, 0xA40E26, 0x0A5027, 0x633C01, 0x033D8B, 0x6639BA, 0x136061, 0x8C959F]
+
+    fn make_terminal_theme { dark: bool } -> vt::Theme {
+        let own = make_theme{ dark }
+        let mut palette: [16]vt::Rgb
+        let inks = if dark { TERMINAL_DARK } else { TERMINAL_LIGHT }
+        for hex at i in inks { palette[i] = to_vt_rgb{ color = paint{ hex } } }
+        return vt::Theme{ foreground = to_vt_rgb{ color = own.text }, background = to_vt_rgb{ color = own.surface }, cursor = to_vt_rgb{ color = own.accent }, palette, dark }
+    }
+
+    fn to_vt_rgb { color: ui::Color } -> vt::Rgb { return vt::Rgb{ r = color.r, g = color.g, b = color.b } }
+}

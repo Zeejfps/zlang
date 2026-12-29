@@ -1,0 +1,17 @@
+# What a program once wrote, as large as the window: the panels are put away for it.
+frames 4
+key digit_1 alt
+frames 2
+key digit_2 alt
+frames 2
+key digit_3 alt
+key digit_5 alt
+frames 2
+key digit_6 alt
+frames 2
+key digit_4 alt
+frames 3
+key t ctrl shift
+await "terminal 1" "{says}"
+frames 3
+shot {shot}.png

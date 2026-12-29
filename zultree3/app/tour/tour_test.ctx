@@ -1,14 +1,17 @@
 // The app, run offscreen on scripts (*.txt beside this file) over demonstration repositories made
 // for the run. Its git reads none of the user's settings, and no remote is but a folder.
 //
-// In a script `{root}` is the demonstration's folder and `{shot}` the start of a picture's path.
+// In a script `{root}` is the demonstration's folder, `{shot}` the start of a picture's path, and `{says}` the tour's own.
+//
+// A script waits for a terminal by `await "terminal 1" TEXT`: frames are drawn until TEXT is on the screen of the first
+// one opened, for up to 20 s. TEXT has to be new there. Its shell is the fake one (terminal_test.ctx), as the user's is theirs.
 
 use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, test}
 
 namespace tour_tests {
     // `data` is the app-data folder it starts from, a copy of its own; `repo` is given as --repo.
     // `name` is its script's, and its pictures' too.
-    struct Tour { name: []u8, data: []u8 = "app", repo: []u8 = "", script: []u8, more: [][]u8 = [] }
+    struct Tour { name: []u8, data: []u8 = "app", repo: []u8 = "", script: []u8, more: [][]u8 = [], says: []u8 = "" }
 
     struct Running { tour: Tour, child: proc::Child, log: []u8 }
 
@@ -102,7 +105,7 @@ namespace tour_tests {
         if tour.data == "broken" { try store::write_file{ &fs, heap, dir = data, name = store::STORE_FILE, bytes = "{\"version\":" } }
         let source = try fs::read_all{ &fs, heap, realloc = heap::alloc, path = try store::join_texts{ heap, texts = [test::dir{ &t }, "/", tour.script] } }
         let shot = try store::join_texts{ heap, texts = [test::dir{ &t }, "/../../../ui/out/zultree3-", tour.name] }
-        let text = try replace{ heap, text = try replace{ heap, text = source, name = "{root}", by = d.root }, name = "{shot}", by = shot }
+        let text = try replace{ heap, text = try replace{ heap, text = try replace{ heap, text = source, name = "{root}", by = d.root }, name = "{shot}", by = shot }, name = "{says}", by = tour.says }
         let script = try store::join_texts{ heap, texts = [data, "/", tour.script] }
         _ = try fs::write_all{ &fs, path = script, bytes = text }
         let log = try store::join_texts{ heap, texts = [data, "/log.txt"] }

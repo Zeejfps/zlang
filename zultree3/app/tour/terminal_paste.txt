@@ -1,0 +1,39 @@
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+type "say=say=a\nsay=b\ndone\x2e\n"
+key enter
+await "terminal 1" "done."
+hold
+move 1020 516
+frames 1
+down
+frames 1
+move 1070 532
+frames 2
+up
+frames 2
+key c ctrl shift
+await "copied" "say=b"
+frames 1
+key v ctrl shift
+await "paste lines" ""
+frames 3
+shot {shot}.png
+key escape
+frames 4
+expect "terminal 1" focused
+key v ctrl shift
+await "paste lines" ""
+frames 3
+click "paste lines/go"
+frames 5
+await "terminal 1" "say=a say="
+key enter
+frames 4
+hold
+key v ctrl shift
+await "paste lines" ""
+frames 3
+click "paste lines/also"
+await "terminal 1" "afake> say=b"

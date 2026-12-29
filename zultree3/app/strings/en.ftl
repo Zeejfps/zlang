@@ -32,7 +32,8 @@ sync-push = { $count ->
 }
 command-refresh = Refresh
 command-reveal = Open folder
-command-terminal = Open terminal
+command-new-terminal = New Terminal
+command-terminal = Open System Terminal
 command-web = Open in browser
 command-copy-path = Copy Path
 command-rename = Rename repo
@@ -341,6 +342,7 @@ remove-title = Remove from the list
 # @arg name: []u8
 remove-body = Take “{ $name }” off the list?
 remove-note = Its files stay on disk.
+remove-terminal = A shell is still running here. Removing the repository ends it.
 init-title = Not a repository
 init-body = This folder is no Git repository. Make one here?
 init-note = The files in it stay as they are.
@@ -1106,3 +1108,55 @@ store-left-out = Some entries were wrong and are left out. The file as it was is
 store-newer = They are from a later version of zultree. They are left as they are, and nothing you change now is kept.
 store-unreadable = The file can't be read. It is left as it is, and nothing you change now is kept.
 failed-keep = Your list and settings can't be written
+
+## Terminals.
+# A terminal's tab before its program says its name.
+terminal-name = Terminal
+terminal-starting = Starting shell…
+terminal-ended = The shell exited.
+# @arg code: i64
+terminal-ended-code = The shell exited with code { $code }.
+terminal-no-folder = The folder isn't there anymore.
+# @arg why: []u8
+terminal-failed = The shell couldn't be started: { $why }
+terminal-no-font = No monospace font was found
+terminal-restart = Start New Session
+terminal-copy = Copy
+terminal-paste = Paste
+terminal-select-all = Select All
+terminal-page-up = Scroll up a page
+terminal-page-down = Scroll down a page
+terminal-line-up = Scroll up a line
+terminal-line-down = Scroll down a line
+terminal-top = Scroll to the top
+terminal-bottom = Scroll to the bottom
+terminal-close = Close terminal
+terminal-leave = Leave the terminal
+# Asked before shells that run are ended: by closing their tabs, or the app.
+# @arg count: i64
+terminal-end-title = { $count ->
+    [one] Terminate the running session?
+   *[other] Terminate { $count } running sessions?
+}
+# @arg count: i64
+terminal-end-close = { $count ->
+    [one] A shell is still running in this terminal. Closing the tab ends it, along with whatever it is in the middle of.
+   *[other] Shells are still running in these terminals. Closing the tabs ends them, along with whatever they are in the middle of.
+}
+# @arg count: i64
+terminal-end-quit = { $count ->
+    [one] A shell is still running. Closing now ends it, along with whatever it is in the middle of.
+   *[other] Shells are still running. Closing now ends them, along with whatever they are in the middle of.
+}
+terminal-end-go = Close and Terminate
+terminal-end-stay = Keep Working
+# @arg count: i64
+paste-title = { $count ->
+    [one] Paste one line?
+   *[other] Paste { $count } lines?
+}
+paste-body = This shell has not asked for bracketed paste, so it will run every line as a command the moment it arrives.
+# @arg line: []u8
+paste-first = First line: { $line }
+paste-run = Run Every Line
+paste-flatten = Paste as One Line

@@ -78,7 +78,7 @@ namespace term {
 
     fn start_in { mut proc: Proc, mut fs: Fs, s: *mut Session } -> !pty::Pty {
         let folder = s.start.folder
-        if folder.len > 0 and not is_folder{ &fs, path = folder } { return no_folder }
+        if folder.len > 0 and not is_folder{ &fs, path = folder } { return no_folder{ path = folder } }
         let mut h = s.heap.*
         let mut name = make_text{ heap = s.heap }
         defer list::free{ list = &name }

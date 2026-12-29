@@ -32,13 +32,15 @@
 //   icon_dialog.ctx   a repo's own icon, over color.ctx and repo_icons.ctx
 //   detached.ctx      HEAD on no branch, over the branches        leftovers.ctx  what a crash left
 //   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
+//   terminals.ctx     the terminals: opening, following and closing them; terminal_view.ctx a terminal's tab,
+//                     over ../termview; terminal_dialogs.ctx what is asked of them
 //   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 
 use std::{Fs, fs, heap, list}
 
 namespace zultree3 {
     // What the host is to do after the frame. The path or the URL is in App.wish_text.
-    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, pick_worktree, pick_key, pick_icon, reveal, terminal, web, copy, edit }
+    enum WishKind: u8 { none, pick_open, pick_new, pick_clone, pick_worktree, pick_key, pick_icon, reveal, terminal, web, link, copy, edit }
 
     struct Wish { kind: WishKind = WishKind::none }
 
@@ -60,6 +62,7 @@ namespace zultree3 {
         icons: Icons, icon: IconDraft = IconDraft{ .. },
         sweep: Sweep,
         views: Views,
+        terminals: Terminals,
         keys: [COMMAND_COUNT]ui::Shortcut,
         wish: Wish = Wish{ .. },
         wish_text: git::Text,
@@ -73,9 +76,9 @@ namespace zultree3 {
         quit: bool = false,
     }
 
-    fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, windows: bool, lang: l10n::Lang } -> App {
+    fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, terminals: Terminals, windows: bool, lang: l10n::Lang } -> App {
         let mut app = App{
-            heap, store, work, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
+            heap, store, work, terminals, tabs = make_tabs{ heap }, repos = make_repos_panel{ heap }, notices = make_notices{ heap }, dialog = make_dialog{ heap }, under = make_dialog{ heap }, leaving = git::make_text{ heap }, details = make_details{ heap }, views = make_views{ heap }, icons = make_icons{ heap }, sweep = make_sweep{ heap },
             keys = [ui::Shortcut{ .. }; COMMAND_COUNT], wish_text = git::make_text{ heap }, dropped = git::make_text{ heap }, windows, lang, ..
         }
         read_shortcuts{ store = app.store, into = app.keys[..] }
@@ -365,7 +368,7 @@ namespace zultree3 {
             show_dialog{ &ui, &fs, &app }
             drop_draft{ &ui, &app }
         }
-        // A folder let go anywhere is opened.
+        // A folder let go anywhere is opened, but for a terminal, which took it.
         if let drop = ui::take_file_drop{ &ui } {
             for i in 0..drop.count {
                 _ = git::add_text{ text = &app.dropped, bytes = ui::get_drop_path{ drop, index = i } } iferr {}
@@ -381,6 +384,12 @@ namespace zultree3 {
             show_note{ &ui, icon = ui::lucide::panels_top_left, title = tr::dock_empty{ lang }, hint = tr::dock_empty_hint{ lang } }
             return
         }
+        // As it was, for the terminals that are to be asked about before they close.
+        let before = app.tabs.layout
+        let has_opened = has_opened_groups{ tabs = app.tabs }
+        let new = can_use{ app, command = Command::new_terminal, repo = 0 }
+        let words = get_words{ &ui, command = Command::new_terminal }
+        let new_tip = write_tip{ &ui, words, keys = get_keys{ app, command = Command::new_terminal } }
         let mut dock = ui::begin_dock{ &ui, id = "dock", layout = &app.tabs.layout, root, opts = ui::DockOpts{ windows, box = ui::Box{ padding = ui::inset{ by = 4.0 }, .. }, least = ui::DockLeast{ w = 160.0, h = 100.0, share = 0.37 }, .. } }
         if app.tabs.want != 0 {
             if ui::focus_dock_tab{ &ui, &dock, tab = app.tabs.want } { app.tabs.want = 0 }
@@ -397,6 +406,8 @@ namespace zultree3 {
                         let tip = write_opened_tip{ &ui, app, tab = id }
                         ui::set_dock_tab_tip{ &ui, &dock, tip }
                     }
+                    // In the strips opened tabs are in, where one more goes.
+                    if new and has_opened[dock.group] { ui::set_dock_strip_button{ &ui, &dock, icon = ui::lucide::square_terminal, tip = new_tip, key = 0 } }
                 }
                 panel{ id } => {
                     if id == TAB_REPOS {
@@ -412,7 +423,7 @@ namespace zultree3 {
                     } else if id == TAB_DIFF {
                         show_diff{ &ui, &app }
                     } else {
-                        show_opened{ &ui, &app, tab = id }
+                        show_opened{ &ui, &app, tab = id, seat = Seat{ strip = ui::make_dock_id{ dock, part = "strip", node = dock.group }, keyed = dock.focused == dock.group } }
                     }
                 }
                 empty | none => {}
@@ -420,9 +431,15 @@ namespace zultree3 {
         }
         ui::end{ &ui, scope = dock.scope }
         if dock.changed {
-            drop_closed{ tabs = &app.tabs }
+            settle_closed{ &app, before }
             note_change{ &app }
         }
+        if app.terminals.leaving != 0 {
+            let tab = app.terminals.leaving
+            app.terminals.leaving = 0
+            ask_close{ &app, tabs = [tab] }
+        }
+        if dock.strip_clicked != ui::DOCK_NONE { new_terminal{ &app, repo = app.store.active, folder = "", group = dock.strip_clicked } }
         note_focused{ tabs = &app.tabs, group = if dock.pressed != ui::DOCK_NONE { dock.pressed } else if active { dock.keyed } else { ui::DOCK_NONE } }
         follow_tabs{ &app }
     }

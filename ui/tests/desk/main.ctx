@@ -199,3 +199,18 @@ fn sets_a_clipboard_longer_than_the_hosts_buffer { mut t: Test, mut mem: Mem, mu
     // every byte reached the OS's clipboard
     @expect(&t, whole == @as(u64, n))
 }
+
+// A host with a clipboard of its own gives back what was copied there and doesn't touch the system's.
+#test
+fn keeps_a_clipboard_of_its_own { mut t: Test, mut mem: Mem, mut sdl: ui_sdl::Sdl } -> ! {
+    let mut heap = ui_check::make_heap{ &mem }
+    let mut desk = open_desk{ &t, &sdl, &heap } ifnull { return }
+    defer ui_desk::close{ &desk, &sdl }
+    ui_sdl::keep_clipboard_apart{ host = &desk.host }
+    ui_sdl::read_clipboard{ &sdl, host = &desk.host }
+    @expect(&t, desk.host.has_paste and desk.host.paste_len == 0)
+    ui_sdl::set_clipboard{ &sdl, host = &desk.host, text = "one two" }
+    ui_sdl::read_clipboard{ &sdl, host = &desk.host }
+    let got: []u8 = desk.host.paste[..desk.host.paste_len]
+    @expect(&t, got == "one two" and not ui_sdl::read_clipboard_image{ &sdl, host = &desk.host })
+}

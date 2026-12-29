@@ -1,0 +1,52 @@
+# The keyboard is the program's from the moment a terminal is there. `await` waits for its screen: what it names
+# must not be on it yet, or it waits for nothing.
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+expect "terminal 1" focused
+type "echo"
+key enter
+await "terminal 1" "echoing"
+type "a"
+key tab
+key tab shift
+key escape
+key b alt
+key alt
+key w ctrl
+key q ctrl
+key f5
+key f10
+key delete
+key digit_1 alt
+key up
+key left ctrl
+key home
+key space ctrl
+key c ctrl
+key v ctrl
+type "é@"
+await "terminal 1" "a\x09\e[Z\e\eb\x17\x11\e[15~\e[21~\e[3~"
+await "terminal 1" "\e1\e[A\e[1;5D\e[H\x00\x03\x16é@"
+# None of them did what it does elsewhere.
+expect "terminal 1" focused
+expect "repos/#2"
+key d ctrl
+frames 3
+key grave ctrl
+frames 3
+key tab
+key tab
+frames 2
+expect "terminal 1" focused
+# Another, and back by the dock's own keys, each with the keyboard.
+key t ctrl shift
+await "terminal 2" "fake>"
+expect "terminal 2" focused
+shot {shot}.png
+key tab ctrl shift
+frames 4
+expect "terminal 1" focused
+key tab ctrl
+frames 4
+expect "terminal 2" focused

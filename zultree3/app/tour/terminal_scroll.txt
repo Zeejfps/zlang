@@ -1,0 +1,42 @@
+frames 4
+key t ctrl shift
+await "terminal 1" "fake>"
+type "lines=200"
+key enter
+await "terminal 1" "line 000199"
+frames 3
+key page_up shift
+await "terminal 1" "line 000160"
+frames 2
+shot {shot}-page.png
+key home ctrl shift
+await "terminal 1" "lines=200"
+key down ctrl shift
+frames 3
+key end ctrl shift
+await "terminal 1" "line 000199"
+hold
+move 1200 700
+wheel 2
+await "terminal 1" "line 000175"
+hold shift
+wheel 2
+await "terminal 1" "line 000170"
+hold
+type "x"
+await "terminal 1" "fake> x"
+frames 2
+# the thumb of the bar, all the way up
+move 1430 840
+frames 2
+down
+frames 2
+move 1430 700
+frames 2
+move 1430 480
+await "terminal 1" "lines=200"
+up
+frames 3
+shot {shot}-top.png
+key backspace
+frames 1

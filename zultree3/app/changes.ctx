@@ -263,7 +263,9 @@ namespace zultree3 {
                 if ui::add_menu_item{ &ui, label = tr::files_copy_name{ lang }, opts = ui::Opts{ id = "copy name", icon = ui::lucide::copy, .. } } { copy_chosen{ &app, view, what = Copied::name } }
                 ui::add_menu_separator{ &ui }
                 if ui::add_menu_item{ &ui, label = tr::files_open_folder{ lang }, opts = ui::Opts{ id = "open folder", icon = ui::lucide::folder_open, .. } } { wish_for_folder{ &app, view, kind = WishKind::reveal } }
-                if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, .. } } { wish_for_folder{ &app, view, kind = WishKind::terminal } }
+                if ui::add_menu_item{ &ui, label = tr::files_open_terminal{ lang }, opts = ui::Opts{ id = "open terminal", icon = ui::lucide::square_terminal, .. } } {
+                    if write_menu_folder{ &app, view } { open_terminal_in{ &app, repo = view.repo } }
+                }
                 ui::add_menu_separator{ &ui }
             }
             let any = count_all_movable{ lists = pane.lists, side } > 0
@@ -325,13 +327,16 @@ namespace zultree3 {
     }
 
     // The folder that has what the menu was opened on.
-    fn wish_for_folder { mut app: App, view: *mut View, kind: WishKind } {
-        let repo = store::find_repo{ store = app.store, repo = view.repo } ifnull { return }
+    fn wish_for_folder { mut app: App, view: *mut View, kind: WishKind } { if write_menu_folder{ &app, view } { app.wish = Wish{ kind } } }
+
+    // Into `wish_text`: false for a repo that is gone.
+    fn write_menu_folder { mut app: App, view: *mut View } -> bool {
+        let repo = store::find_repo{ store = app.store, repo = view.repo } ifnull { return false }
         let path: []u8 = list::items{ list = view.changes.menu_path }
         let cut = diffview::find_name_start{ path }
         list::clear{ list = &app.wish_text }
-        git::push_fmt{ into = &app.wish_text, text = @fmt("{}{}{}", git::trim_separators{ path = repo.path }, if cut > 0 { "/" } else { "" }, path[..if cut > 0 { cut - 1 } else { 0 }]) } iferr { return }
+        git::push_fmt{ into = &app.wish_text, text = @fmt("{}{}{}", git::trim_separators{ path = repo.path }, if cut > 0 { "/" } else { "" }, path[..if cut > 0 { cut - 1 } else { 0 }]) } iferr { return false }
         if app.windows { for &c in list::items{ list = app.wish_text } { if c == '/' { c = '\\' } } }
-        app.wish = Wish{ kind }
+        return true
     }
 }
