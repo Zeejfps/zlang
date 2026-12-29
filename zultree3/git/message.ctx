@@ -33,7 +33,7 @@ namespace git {
         defer list::free{ list = &out }
         // It ends a merge, and brings back what was put aside for that.
         begin_notes{ &said }
-        try note_merge{ &fs, &said, dir }
+        try note_merge{ &proc, &fs, &said, dir }
         let code = try act{ &proc, &fs, &said, dir, call = Call{ args = list::items{ list = args }, stdin = message, literal = false, .. }, &out }
         try undo_noted{ &proc, &fs, &said }
         if code == 0 {

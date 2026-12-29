@@ -53,7 +53,7 @@ namespace git_half_tests {
         let mut operation = try git::read_operation{ &proc, &fs, said = &s.said, dir = s.dir, git_dir }
         @expect(&t, operation.aside is left or operation.aside is kept)
         @expect(&t, operation.doing is nothing and (operation.aside is kept or not quiet))
-        if operation.aside is left { @expect(&t, try git::keep_aside{ &proc, &fs, said = &s.said, dir = s.dir }) }
+        if operation.aside is left { @expect(&t, try git::keep_aside{ &proc, &fs, said = &s.said, dir = s.dir } is kept) }
         git::free_operation{ &operation }
         @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "stash@{0}"] } == hash)
         operation = try git::read_operation{ &proc, &fs, said = &s.said, dir = s.dir, git_dir }

@@ -4,7 +4,8 @@
 //   init    an empty one
 //
 // A clone that fails or is stopped leaves the disk as it was: what it made goes, and nothing that was
-// there before, or that another program has put there since.
+// there before, or that another program has put there since. A folder that the user has saved a file in
+// meanwhile stays, and Said.left_over names it.
 
 use std::{Fs, Proc, Threads, fs, list}
 
@@ -31,29 +32,26 @@ namespace git {
         try check_full_path{ path }
         if options.branch.len > 0 { try check_branch_name{ name = options.branch } }
         begin_notes{ &said }
-        let result = clone_into{ &proc, &fs, &said, url, folder = trim_separators{ path }, options, tell }
-        if result is ok{ value } {
-            if value is done {
-                forget_undos{ &said }
-                return value
-            }
-        }
+        let result = clone_into{ &proc, &fs, &said, url, path = trim_separators{ path }, options, tell }
+        if result is ok{ value } { if value is done { keep_made{ &proc, &fs, &said } } }
         settle{ &proc, &fs, &threads, &said }
         return try result
     }
 
-    fn clone_into { mut proc: Proc, mut fs: Fs, mut said: Said, url: []u8, folder: []u8, options: CloneOptions, tell: &fn{ progress: Progress } } -> !Cloned {
+    fn clone_into { mut proc: Proc, mut fs: Fs, mut said: Said, url: []u8, path: []u8, options: CloneOptions, tell: &fn{ progress: Progress } } -> !Cloned {
+        let mut real = make_text{ heap = said.heap }
+        defer list::free{ list = &real }
+        if not try find_place{ &fs, heap = said.heap, folder = path, into = &real } { return Cloned::not_empty }
+        let folder = list::items{ list = real }
         let mut token = make_text{ heap = said.heap }
         defer list::free{ list = &token }
-        try make_token{ &proc, &fs, said, into = &token }
         // Made beside its place, in a folder of this call's own, and without its files: git deletes what is in
         // the folder when it fails, whosever it is.
         let mut place = make_text{ heap = said.heap }
         defer list::free{ list = &place }
-        if not try prepare_beside{ &fs, &said, folder, token = list::items{ list = token }, beside = &place } { return Cloned::not_empty }
+        if not try prepare_beside{ &proc, &fs, &said, folder, &token, beside = &place } { return Cloned::not_empty }
         let beside = list::items{ list = place }
         try fs::make_dir{ &fs, path = beside }
-        try note_undo{ &said, undo = Undo::own, dir = "", path = beside, token = "" }
         let mut args = make_args{ heap = said.heap }
         defer list::free{ list = &args }
         try add_args{ &args, more = ["clone", "--progress", "--no-checkout"] }
@@ -69,11 +67,12 @@ namespace git {
         let mut out = make_text{ heap = said.heap }
         defer list::free{ list = &out }
         if try act_online{ &proc, &fs, &said, dir = beside, call = Call{ args = list::items{ list = args }, literal = false, .. }, &out, tell } != 0 { return git_failed{ step = "clone" } }
+        let at = try ask_commit{ &proc, &fs, said, dir = beside, name = "HEAD" }
         put_in_place{ &proc, &fs, said, from = beside, to = folder } iferr err{ error } {
             if error is in_place { return Cloned::not_empty }
             return error
         }
-        try note_undo{ &said, undo = Undo::own, dir = "", path = folder, token = "" }
+        try note_undo{ &said, undo = Undo::checkout{ at }, dir = "", path = folder, token = "" }
         let warned = not try fill_checkout{ &proc, &fs, &said, dir = folder }
         if not options.submodules { return Cloned::done{ warned = warned } }
         let mut words = make_text{ heap = said.heap }
@@ -100,8 +99,7 @@ namespace git {
         let result = init_in{ &proc, &fs, &said, folder, branch }
         if result is ok{ value } {
             if value {
-                fs::remove_dir{ &fs, path = view{ text = said.undos.text, span = list::items{ list = said.undos.all }[said.undos.all.len - 1].path } } iferr {}
-                forget_undos{ &said }
+                keep_made{ &proc, &fs, &said }
                 return true
             }
         }
@@ -117,16 +115,10 @@ namespace git {
         if try has_note{ &fs, heap, git_dir = folder, name = ".git" } { return false }
         let mut token = make_text{ heap }
         defer list::free{ list = &token }
-        try make_token{ &proc, &fs, said, into = &token }
-        let mut name = make_text{ heap }
-        defer list::free{ list = &name }
-        try push_fmt{ into = &name, text = @fmt(".{}", list::items{ list = token }) }
         let mut place = make_text{ heap }
         defer list::free{ list = &place }
-        try join_path{ dir = folder, path = list::items{ list = name }, into = &place }
+        try make_own_folder{ &proc, &fs, &said, parent = folder, &token, into = &place }
         let own = list::items{ list = place }
-        try fs::make_dir{ &fs, path = own }
-        try note_undo{ &said, undo = Undo::own, dir = "", path = own, token = "" }
         if branch.len > 0 {
             try act_well{ &proc, &fs, &said, dir = own, doing = "make the repository", call = Call{ args = ["init", "--quiet", "--initial-branch", branch], .. } }
         } else {

@@ -149,7 +149,7 @@ namespace work {
             continue_operation => { return Outcome::merged{ how = try git::continue_operation{ &proc, &fs, &said, dir } } }
             skip_operation => { return Outcome::merged{ how = try git::skip_operation{ &proc, &fs, &said, dir } } }
             abort_operation => { return Outcome::aborted{ how = try git::abort_operation{ &proc, &fs, &said, dir } } }
-            keep_aside => { return say_done{ yes = try git::keep_aside{ &proc, &fs, &said, dir } } }
+            keep_aside => { return Outcome::aside_kept{ how = try git::keep_aside{ &proc, &fs, &said, dir } } }
             clear_operation => { return say_done{ yes = try git::clear_operation{ &proc, &fs, &said, dir } } }
             take_side{ path, side } => { return Outcome::resolved{ how = try git::take_side{ &proc, &fs, &said, dir, path, side } } }
             take_both{ path } => { return Outcome::resolved{ how = try git::take_both{ &proc, &fs, &said, dir, path } } }
@@ -166,6 +166,7 @@ namespace work {
             prune_worktrees => { try git::prune_worktrees{ &proc, &fs, &said, dir } }
             lock_worktree{ path, reason } => { try git::lock_worktree{ &proc, &fs, &said, dir, path, reason } }
             unlock_worktree{ path } => { try git::unlock_worktree{ &proc, &fs, &said, dir, path } }
+            clear_leftover{ path } => { return say_done{ yes = try git::clear_leftover{ &proc, &fs, &said, dir, path } } }
             add_submodule{ url, path, branch, force } => { return say_done{ yes = try git::add_submodule{ &proc, &fs, &said, dir, url, path, branch, force, tell } } }
             init_submodules{ paths } => { try git::init_submodules{ &proc, &fs, &said, dir, paths } }
             update_submodules{ paths, options } => { return Outcome::merged{ how = try git::update_submodules{ &proc, &fs, &said, dir, paths, options, tell } } }

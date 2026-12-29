@@ -46,7 +46,7 @@ namespace work {
         skip_operation,
         abort_operation,
         clear_operation,
-        keep_aside,                                     // changes that Operation.aside says are `left`
+        keep_aside,                                     // changes that Operation.aside says are `left`, or `bad`
         take_side{ path: []u8, side: git::Side },
         take_both{ path: []u8 },
         resolve{ path: []u8, bytes: []u8 },
@@ -66,6 +66,7 @@ namespace work {
         prune_worktrees,
         lock_worktree{ path: []u8, reason: []u8 },
         unlock_worktree{ path: []u8 },
+        clear_leftover{ path: []u8 },                   // of Ask::leftovers
         add_submodule{ url: []u8, path: []u8, branch: []u8, force: bool },
         init_submodules{ paths: [][]u8 },
         update_submodules{ paths: [][]u8, options: git::UpdateOptions },
@@ -106,6 +107,7 @@ namespace work {
         pushed{ how: git::Pushed },
         remote_edited{ how: git::RemoteEdited },
         aborted{ how: git::Aborted },
+        aside_kept{ how: git::AsideKept },
         resolved{ how: git::Resolved },
         stashed{ how: git::Stashed },
         stash_applied{ how: git::StashApplied },
@@ -189,6 +191,7 @@ namespace work {
             prune_worktrees => Action::prune_worktrees,
             lock_worktree{ path, reason } => Action::lock_worktree{ path = try keep_text{ keep, text = path }, reason = try keep_text{ keep, text = reason } },
             unlock_worktree{ path } => Action::unlock_worktree{ path = try keep_text{ keep, text = path } },
+            clear_leftover{ path } => Action::clear_leftover{ path = try keep_text{ keep, text = path } },
             add_submodule{ url, path, branch, force } => Action::add_submodule{ url = try keep_text{ keep, text = url }, path = try keep_text{ keep, text = path }, branch = try keep_text{ keep, text = branch }, force },
             init_submodules{ paths } => Action::init_submodules{ paths = try keep_texts{ keep, texts = paths } },
             update_submodules{ paths, options } => Action::update_submodules{ paths = try keep_texts{ keep, texts = paths }, options },
@@ -304,7 +307,7 @@ namespace work {
                 e.named = e.online
                 note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::worktrees], at = now }
             }
-            remove_worktree | prune_worktrees | lock_worktree | unlock_worktree => { note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::worktrees], at = now } }
+            remove_worktree | prune_worktrees | lock_worktree | unlock_worktree | clear_leftover => { note_each{ changes = &e.stale, sorts = [Sort::refs, Sort::worktrees], at = now } }
             add_submodule | update_submodules => {
                 e.online = true
                 e.named = true

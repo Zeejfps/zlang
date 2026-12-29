@@ -1,0 +1,63 @@
+// What a crash has left behind is asked for, and done away with by an action.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, sync, task}
+
+namespace work_tests {
+    fn count_leftovers { mut work: work::Work, ask: work::Ask } -> ?usize {
+        let ready{ data } = work::ask{ &work, seat = 5, repo = 1, ask } else { return null }
+        let leftovers{ leftovers } = data.* else { return null }
+        return leftovers.all.len
+    }
+
+    #test
+    fn leftovers_are_found_and_cleared { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-leftover" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "first" }
+        let mut token = git::make_text{ heap = &h }
+        let mut beside = git::make_text{ heap = &h }
+        @require(&t, try git::prepare_beside{ &proc, &fs, said = &s.said, folder = try scene::join{ heap = &h, a = s.root, b = "copy" }, &token, &beside })
+        let folder = git::get_parent{ path = list::items{ list = beside } }
+        // The program that made it is over.
+        for one in list::items{ list = s.said.undos.all } { if one.undo is own{ lock } { if let file = lock { try fs::close{ &fs, file } } } }
+        git::forget_undos{ said = &s.said }
+
+        let mut work = try work::make{ &proc, heap = &h, options = work::Options{ env = s.said.env, .. } }
+        let mut bell = sync::make(u64){ &threads, value = 0 }
+        let mut woken = sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        try work::start{ &proc, &fs, &threads, &clock, work, &bell, group = &crew, wake = work::ring{ bell = &woken, _ } }
+        try work::list_repo{ &work, repo = 1, path = s.dir, under = 0 }
+        work::activate{ &work, repo = 1 }
+        // The folder the repository is in, and one that is named.
+        for ask in [work::Ask::leftovers{ folder = "" }, work::Ask::leftovers{ folder = s.root }] {
+            @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 5, repo = 1, ask })
+            @expect(&t, count_leftovers{ &work, ask } == 1)
+        }
+        // Done, and then there is none.
+        for cleared in [true, false] {
+            _ = try act{ &work, repo = 1, action = work::Action::clear_leftover{ path = folder } }
+            @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+            let mut report = work::take_report{ &work } ifnull { return }
+            @expect(&t, if cleared { report.outcome is done } else { report.outcome is not_done })
+            work::free_report{ &report }
+        }
+        // Asked for anew, it is looked for anew.
+        work::leave{ &work, seat = 5 }
+        let ask = work::Ask::leftovers{ folder = "" }
+        @require(&t, try wait_answer{ &threads, &clock, &work, &bell, &woken, seat = 5, repo = 1, ask })
+        @expect(&t, count_leftovers{ &work, ask } == 0)
+
+        // A broken note of git's, put away.
+        try scene::write{ &fs, &s, path = ".git/MERGE_AUTOSTASH", bytes = "" }
+        _ = try act{ &work, repo = 1, action = work::Action::keep_aside }
+        @require(&t, try wait_until{ &threads, &clock, &work, &bell, &woken, check = has_reports{ count = 1, _ } })
+        let mut report = work::take_report{ &work } ifnull { return }
+        @expect(&t, report.outcome is aside_kept{ how == git::AsideKept::unusable })
+        @expect(&t, git::ends_with{ text = list::items{ list = report.words }, suffix = "MERGE_AUTOSTASH.bad" })
+        work::free_report{ &report }
+        work::quit{ &work, &bell, &threads, &clock, group = &crew }
+        work::free{ &work }
+    }
+}

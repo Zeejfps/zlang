@@ -612,8 +612,8 @@ namespace work {
         work.unsettled = true
         for a in list::items{ list = work.asked } {
             if a.repo != repo or a.ask != ask { continue }
-            // Nothing tells of a change in ignored files: they are looked at each time.
-            if ask is ignored and a.seats == 0 { continue }
+            // Nothing tells of a change in ignored files, or of a leftover: they are looked at each time.
+            if (ask is ignored or ask is leftovers) and a.seats == 0 { continue }
             a.seats = a.seats + 1
             a.used = work.uses
             try list::push{ list = &work.seats, item = Seat{ seat, asked = a } }

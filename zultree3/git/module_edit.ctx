@@ -27,7 +27,7 @@ namespace git {
         }
         try add_args{ &args, more = ["--", url, name] }
         begin_notes{ &said }
-        let result = add_in{ &proc, &fs, &said, dir, name, args = list::items{ list = args }, tell }
+        let result = add_in{ &proc, &fs, &said, dir, name, branch, args = list::items{ list = args }, tell }
         if result is ok{ value } {
             if value {
                 forget_undos{ &said }
@@ -38,7 +38,7 @@ namespace git {
         return try result
     }
 
-    fn add_in { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, args: [][]u8, tell: &fn{ progress: Progress } } -> !bool {
+    fn add_in { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, name: []u8, branch: []u8, args: [][]u8, tell: &fn{ progress: Progress } } -> !bool {
         let heap = said.heap
         let mut full = make_text{ heap }
         defer list::free{ list = &full }
@@ -56,7 +56,7 @@ namespace git {
         // git says so once it has found nothing in the way, and makes the first folder then.
         let began = says{ said, parts = ["Cloning into '"] } and not says{ said, parts = ["already exists and is not an empty directory"] }
         if not (result is ok{ value == true }) {
-            if fresh and began { try note_undo{ &said, undo = Undo::module, dir, path = name, token = "" } } else if result is std::task::cancelled | std::task::deadline_passed { try leave{ &said, name } }
+            if fresh and began { try note_undo{ &said, undo = Undo::module, dir, path = name, token = branch } } else if result is std::task::cancelled | std::task::deadline_passed { try leave{ &said, name } }
         }
         return try result
     }
