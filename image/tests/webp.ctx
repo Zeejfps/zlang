@@ -20,7 +20,7 @@
 //
 // Every reference is matched exactly, lossy ones too: the decoder does what libwebp does, to the
 // bit (vp8.ctx's top comment).
-use std::{Clock, Fs, Mem, Test, alloc, clock, fixed, heap, list, slice, utf8}
+use std::{Clock, Fs, Mem, Test, alloc, clock, counting, fixed, heap, list, slice, utf8}
 
 namespace image_tests {
     // samples/NAME.webp decoded equals samples/NAME.ref.png, and its pixels sum to `sum`.
@@ -347,27 +347,27 @@ namespace image_tests {
     }
 
     // Decodes under small limits and frees a picture: true for a picture, false for an error.
-    fn try_decode_webp { heap: *mut heap::Heap, bytes: []u8 } -> bool {
+    fn try_decode_webp { mut counted: counting::Counting(heap::Heap), bytes: []u8 } -> bool {
         let limits = image::Limits{ max_side = 4096, max_pixels = 1 << 20 }
-        let mut p = image::decode(heap::Heap){ realloc = heap::alloc, heap, bytes, kind = image::Kind::webp, limits } iferr { return false }
-        image::free_pixels(heap::Heap){ realloc = heap::alloc, heap, pixels = &p }
+        let mut p = image::decode{ realloc = counting::alloc(heap::Heap), heap = &counted, bytes, kind = image::Kind::webp, limits } iferr { return false }
+        image::free_pixels{ realloc = counting::alloc(heap::Heap), heap = &counted, pixels = &p }
         return true
     }
 
     // samples/NAME cut at every length to 64 and at 300 more (never a picture: the RIFF size is
     // past the end), then changed at 1 to 4 random bytes `runs` times (an error or a picture);
     // every decode gives back all it took.
-    fn check_mangled_webp { mut t: Test, mut fs: Fs, mem: Mem, heap: *mut heap::Heap, name: []u8, runs: u32 } -> ! {
+    fn check_mangled_webp { mut t: Test, mut fs: Fs, heap: *mut heap::Heap, name: []u8, runs: u32 } -> ! {
         let bytes = try read_sample{ &t, &fs, heap, name }
         let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = bytes.len }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = copy, count = 0 }
-        let live = heap::count_live{ mem }
-        @require(&t, try_decode_webp{ heap, bytes })
+        let mut counted = counting::new{ realloc = heap::alloc, heap }
+        @require(&t, try_decode_webp{ &counted, bytes })
         let step = @max(bytes.len / 300, 1)
         let mut cut_ok: u32 = 0
         let mut n: usize = 0
         while n < bytes.len {
-            if try_decode_webp{ heap, bytes = bytes[..n] } { cut_ok = cut_ok + 1 }
+            if try_decode_webp{ &counted, bytes = bytes[..n] } { cut_ok = cut_ok + 1 }
             n = n + (if n < 64 { 1 } else { step })
         }
         @expect(&t, cut_ok == 0)
@@ -381,38 +381,38 @@ namespace image_tests {
                 let at = if step_webp_lcg{ &state } % 8 == 0 { @as(usize, step_webp_lcg{ &state }) % @min(bytes.len, 64) } else { @as(usize, step_webp_lcg{ &state }) % bytes.len }
                 copy[at] = @trunc(u8, step_webp_lcg{ &state })
             }
-            if try_decode_webp{ heap, bytes = copy } { decoded = decoded + 1 }
+            if try_decode_webp{ &counted, bytes = copy } { decoded = decoded + 1 }
         }
         @expect(&t, decoded <= runs)
-        @expect(&t, heap::count_live{ mem }.bytes == live.bytes)
+        @expect(&t, counted.bytes == 0 and counted.blocks == 0 and counted.peak > 0)
     }
 
     #test
     fn webp_lossy_samples_cut_and_changed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let names: [6][]u8 = ["webp_lossy.webp", "webp_lossy_odd.webp", "webp_lossy_parts.webp", "webp_lossy_simple.webp", "webp_lossy_strong.webp", "webp_lossy_nofilter.webp"]
-        for name in names { try check_mangled_webp{ &t, &fs, mem, heap = &h, name, runs = 300 } }
+        for name in names { try check_mangled_webp{ &t, &fs, heap = &h, name, runs = 300 } }
     }
 
     #test
     fn webp_alpha_samples_cut_and_changed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let names: [5][]u8 = ["webp_lossy_alpha.webp", "webp_lossy_alpha_raw.webp", "webp_lossy_alpha_none.webp", "webp_lossy_alpha_best.webp", "webp_lossy_alpha_horizontal.webp"]
-        for name in names { try check_mangled_webp{ &t, &fs, mem, heap = &h, name, runs = 300 } }
+        for name in names { try check_mangled_webp{ &t, &fs, heap = &h, name, runs = 300 } }
     }
 
     #test
     fn webp_lossless_samples_cut_and_changed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let names: [8][]u8 = ["webp_lossless_z0.webp", "webp_lossless_z5.webp", "webp_lossless_z9.webp", "webp_lossless_modes.webp", "webp_lossless_pal2.webp", "webp_lossless_pal3.webp", "webp_lossless_pal11.webp", "webp_lossless_pal40.webp"]
-        for name in names { try check_mangled_webp{ &t, &fs, mem, heap = &h, name, runs = 300 } }
+        for name in names { try check_mangled_webp{ &t, &fs, heap = &h, name, runs = 300 } }
     }
 
     #test
     fn webp_animation_samples_cut_and_changed { mut t: Test, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let names: [3][]u8 = ["webp_anim.webp", "webp_anim_lossless.webp", "webp_anim_offset.webp"]
-        for name in names { try check_mangled_webp{ &t, &fs, mem, heap = &h, name, runs = 300 } }
+        for name in names { try check_mangled_webp{ &t, &fs, heap = &h, name, runs = 300 } }
     }
 
     // Speed in the test build: 1600 x 1200 lossy and lossless pictures (a smooth gradient, made by
