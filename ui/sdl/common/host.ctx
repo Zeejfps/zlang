@@ -974,8 +974,21 @@ namespace ui_sdl {
 
     // Text longer than the host's buffer (a Ui's copy can be as long as its Capacity.copy, which
     // the host does not know) goes through a buffer of its own from SDL, freed once it is set; only
-    // when SDL has no memory for it is it cut to the host's buffer.
+    // when SDL has no memory for it is it cut to the host's buffer. What the system takes no more of
+    // (get_most_copy) is cut too. Either is counted.
     fn set_clipboard { mut sdl: Sdl, mut host: Host, text: []u8 } {
+        let most = fit_utf8{ text, room = get_most_copy{ &sdl } }
+        host.cut = host.cut + @as(u64, text.len - most)
+        set_whole_clipboard{ &sdl, &host, text = text[..most] }
+    }
+
+    // The most bytes of text the system's clipboard takes from SDL. It hands X the text in one request, and a
+    // longer one than X takes (16 MiB with its head) ends the program.
+    fn get_most_copy { mut sdl: Sdl } -> usize {
+        return if target::OS == Os::linux and not is_wayland{ &sdl } { 0x1000000 - 1024 } else { 0x7FFFFFFF }
+    }
+
+    fn set_whole_clipboard { mut sdl: Sdl, mut host: Host, text: []u8 } {
         if host.own_clip != null {
             let n = fit_utf8{ text, room = host.copy.len - 1 }
             slice::copy(u8){ dst = host.copy[..n], src = text[..n] }

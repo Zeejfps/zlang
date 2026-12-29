@@ -26,7 +26,7 @@ namespace vt_build {
         let mut found = true
         _ = fs::size{ &fs, path } iferr { found = false; 0 }
         if not found and system == target::OS {
-            io::eprint_fmt{ io = &b, text = @fmt("vt: the terminal's library, {}, isn't here yet.\nvt: run zultree3/vt/get_library.sh once (in Git Bash on Windows): it fetches and checks it.\n", path) }
+            io::eprint_fmt{ io = &b, text = @fmt("vt: the terminal's library, {}, isn't here yet.\nvt: run `bash zultree3/vt/get_library.sh` once (in Git Bash on Windows): it fetches and checks it.\n", path) }
             return false
         }
         build::add_sources{ &b, exe, dir = join{ buf = file[..], a = dir, b = "core" } }

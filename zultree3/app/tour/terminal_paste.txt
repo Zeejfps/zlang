@@ -36,4 +36,9 @@ key v ctrl shift
 await "paste lines" ""
 frames 3
 click "paste lines/also"
-await "terminal 1" "afake> say=b"
+# The first line is run and the second waits, with what is typed after it. Whether it is shown before or after what
+# the first wrote is the system's terminal's own way.
+await "terminal 1" "afake>"
+type ",c"
+key enter
+await "terminal 1" "b,cfake>"

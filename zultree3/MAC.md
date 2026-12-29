@@ -1,0 +1,83 @@
+# zultree3 on a Mac
+
+Nothing of zultree3 has ever run on a Mac: not the app, its window, its tests nor its terminal. It was
+checked from Windows only (`ctxc check --os macos`, no errors). The compiler and std's own test suite have run on one, but
+whether std's `pty` and `watch` were part of that isn't recorded. Of `ui/`, the folder picker, notifications, the clipboard's
+pictures, owned windows and following the system's dark or light have never run there either.
+
+## Get what it needs
+
+```
+xcode-select --install
+brew install sdl2 freetype harfbuzz
+```
+
+The first gives the C compiler and git. Then, from the repository's root:
+
+```
+bash zultree3/vt/get_library.sh
+```
+
+This gets the terminal's library, checks its checksum and puts it in `zultree3/vt/library/macos`. Once is enough.
+
+## Run the tests
+
+From the repository's root. The first command also builds the compiler.
+
+```
+bash kotor/tools/ctxc test ctxlang/std/tests pty watch
+bash kotor/tools/ctxc test zultree3/git
+bash kotor/tools/ctxc test zultree3/store
+bash kotor/tools/ctxc test zultree3/work
+bash kotor/tools/ctxc test zultree3/diffview
+bash kotor/tools/ctxc test zultree3/vt
+bash kotor/tools/ctxc test zultree3/term
+bash kotor/tools/ctxc test zultree3/termview
+bash kotor/tools/ctxc test ui/tests/cells
+bash kotor/tools/ctxc test ui/tests/input
+bash kotor/tools/ctxc test ui/tests/sdl
+bash kotor/tools/ctxc test ui/tests/desk
+bash kotor/tools/ctxc test ui/tests/shots
+bash kotor/tools/ctxc test zultree3/app
+```
+
+Look at the line `tests: ... 0 failed`. A line `0 run: the program has no #test fn` comes from a helper program: that is
+fine, though the command then ends with exit code 1.
+
+The tests make their own repositories in the temporary folder. They don't use your repositories, git settings or accounts.
+The pictures they take are in `ui/out/`.
+
+## Start the app
+
+On demonstration repositories, with data of its own:
+
+```
+bash kotor/tools/ctxc run zultree3/demo -- ui/out/zultree3-demo
+bash kotor/tools/ctxc run zultree3/app -- --app-data ui/out/zultree3-demo/app
+```
+
+As a program, on your own repositories (it keeps its data in `~/.local/share/zultree3`):
+
+```
+bash kotor/tools/ctxc exe zultree3/app -o ui/out/zultree3-mac
+ui/out/zultree3-mac
+```
+
+Start it from the repository's root: the icons' font is read from `ui/icons`.
+
+## Look at by hand
+
+- The window opens, is sharp on a Retina screen, resizes, and follows the system's dark and light.
+- Drag a tab out of the window: it gets a window of its own. Close that one: the tab comes back.
+- Ctrl+Shift+T opens a terminal. Type accents and use an input method. The shortcuts are Ctrl, not Command.
+- In the terminal: `vim`, `less`, `git log -p`, `git add -p`, `top`. Resize while they run. Ctrl+C, Ctrl+Z and `fg`.
+- Copy and paste, inside the app and with another app. Paste several lines.
+- Close a terminal, and the app, while a shell runs: it asks. Then look with `ps` that nothing is left.
+- `exit` in a shell: the tab says that it ended, with the last words still there.
+- Change a file in another program: the app shows it within a second or so.
+- Discard an untracked file: macOS asks once whether the app may control Finder, and the file is in the Trash. Say no
+  once as well: the file must stay.
+- Open from Folder: the folder picker comes as a sheet, and both choosing and Cancel work.
+- Ctrl+click a link in a terminal, Open in Terminal, and opening a file and a folder.
+
+If something fails, keep the whole output of the command, and the versions from `sw_vers` and `uname -m`.

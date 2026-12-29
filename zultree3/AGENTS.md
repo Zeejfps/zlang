@@ -44,6 +44,22 @@ kotor/tools/ctxc test zultree3/git lanes       # the tests whose names contain a
 - Run independent slow commands side by side. Any one test should finish in seconds.
 - Test what you changed. Do not run other packages' suites unless your change can break them.
 
+## On Linux
+
+The Mac's page is [MAC.md](MAC.md). On Ubuntu, from the repository's root:
+
+```
+sudo apt install gcc git curl xz-utils libsdl2-2.0-0 libfreetype-dev libharfbuzz-dev xdg-utils
+bash zultree3/vt/get_library.sh                # the terminal's library, built from its source: some minutes, once
+bash kotor/tools/ctxc test zultree3/git        # the tests, as above
+bash kotor/tools/ctxc run zultree3/app         # the app
+```
+
+- Links open through `xdg-open`, and the folder picker through the desktop's portal or `zenity`.
+- Chinese, Japanese and Korean need a font that has them (`fonts-noto-cjk`): without one they are boxes.
+- In WSL, work in a copy in Linux's own file system: `/mnt` is slow. `GALLIUM_DRIVER=d3d12` draws on the graphics card,
+  and the app's tests need that: drawn by the processor, many windows at once run out of time.
+
 ## Tests
 
 - Tests that need a repository make a small one in a temporary folder, with its own name, email and

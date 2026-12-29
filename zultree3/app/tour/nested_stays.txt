@@ -1,5 +1,6 @@
 # Nothing is waited for but what the test holds it at.
-wait 60
+await "status branch" main
+wait 5
 click "repos/#1"
 frames 2
 key menu

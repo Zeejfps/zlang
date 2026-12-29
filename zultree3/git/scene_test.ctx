@@ -7,7 +7,7 @@
 //   defer scene::end{ &fs, &s }
 //   try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
 
-use std::{Clock, Fs, Proc, Test, Threads, clock, fs, heap, list, proc, test}
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, test}
 
 namespace scene {
     // `root` holds `dir`, the repository, and whatever else the test makes beside it. `said` is the
@@ -201,8 +201,9 @@ namespace scene {
         s.said.accept = try list::take{ list = &all }
     }
 
-    // A junction at `link` to the folder `target`, both in full: Windows' alone.
+    // A junction at `link` to the folder `target`, both in full; a symbolic link anywhere but on Windows.
     fn link { mut proc: Proc, heap: *mut heap::Heap, link: []u8, target: []u8 } -> !bool {
+        if not git::is_windows{ &proc } { return try proc::run{ &proc, argv = ["ln", "-s", target, link], env = [] } == 0 }
         let a = try join{ heap, a = link, b = "" }
         let b = try join{ heap, a = target, b = "" }
         for &c in a { if c == '/' { c = '\\' } }
@@ -245,9 +246,25 @@ namespace scene {
     }
 
     // A hook of the repository, a shell's script.
-    fn write_hook { mut fs: Fs, mut s: Scene, name: []u8, body: []u8 } -> ! {
-        let path = try concat{ heap = s.heap, a = ".git/hooks/", b = name }
+    fn write_hook { mut proc: Proc, mut fs: Fs, mut s: Scene, name: []u8, body: []u8 } -> ! {
+        try write_script{ &proc, &fs, &s, path = try concat{ heap = s.heap, a = ".git/hooks/", b = name }, body }
+    }
+
+    // A shell's script in the repository, which can be run.
+    fn write_script { mut proc: Proc, mut fs: Fs, mut s: Scene, path: []u8, body: []u8 } -> ! {
         try write{ &fs, &s, path, bytes = try concat{ heap = s.heap, a = "#!/bin/sh\n", b = body } }
+        if git::is_windows{ &proc } { return }
+        if try proc::run{ &proc, argv = ["chmod", "+x", try join{ heap = s.heap, a = s.dir, b = path }], env = [] } != 0 { @panic("chmod failed") }
+    }
+
+    // Takes and gives back blocks of every small size. glibc keeps some that were freed at hand for their
+    // thread and counts them as in use (heap::count_live), so it has as many of each as it will before
+    // what is live is counted.
+    fn fill_spares { mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut blocks: [16][65][]mut u8
+        for &row in blocks { for &block at i in row { block = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 8 + 16 * i } } }
+        for row in blocks { for block in row { _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = block, count = 0 } } }
     }
 
     // Waits until there is a file at `path`, in full: false if it never comes.
@@ -272,6 +289,7 @@ namespace scene {
         defer fs::free_entries{ heap, realloc = heap::alloc, entries }
         for e in entries {
             let path = join{ heap, a = dir, b = e.name } iferr { return }
+            defer _ = heap::alloc{ heap, mem = path, new = 0, align = 1 }
             match e.kind {
                 directory => { remove_tree{ &fs, heap, dir = path } }
                 link => { _ = git::delete_link{ &fs, path } iferr {} }

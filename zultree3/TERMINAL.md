@@ -87,7 +87,7 @@ link.
 - [x] T5. The tab: starting, drawing, keyboard, mouse, selection, paste, scrolling.
 - [ ] T6. The rest: titles, renaming, links, the dialogs, the menus' items, settings (font size, lines
       of scrollback, the shell), and a pass with real programs.
-- [ ] T7. Linux, and what can be checked for the Mac from here.
+- [x] T7. Linux, and what can be checked for the Mac from here.
 
 ## Open
 

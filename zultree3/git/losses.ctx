@@ -777,20 +777,22 @@ namespace git {
                 try join_path{ dir = search.dir, path = folder, into = &full }
                 let entries = try fs::list_entries{ &fs, heap = search.heap, realloc = heap::alloc, path = if folder.len == 0 { search.dir } else { list::items{ list = full } } }
                 defer fs::free_entries{ heap = search.heap, realloc = heap::alloc, entries }
-                for e in entries { try map::put{ m = &disk.kinds, key = hash_place{ folder, name = e.name }, value = e.kind } }
+                for e in entries { for folds in [true, false] { try map::put{ m = &disk.kinds, key = hash_place{ folder, name = e.name, folds }, value = e.kind } } }
             }
-            // What is no plain file is looked at by its own path.
+            // What is no plain file, or has the name only in other letters, is looked at by its own path: only
+            // the disk can say whether those are one file.
             let name = path[if folder.len == 0 { 0 } else { folder.len + 1 }..]
-            let kind = map::get{ m = disk.kinds, key = hash_place{ folder, name } } ifnull { return null }
-            if kind == fs::Kind::file { return kind }
+            if map::get{ m = disk.kinds, key = hash_place{ folder, name, folds = false } } == fs::Kind::file { return fs::Kind::file }
+            if not map::has{ m = disk.kinds, key = hash_place{ folder, name, folds = true } } { return null }
         }
         try join_path{ dir = search.dir, path, into = &full }
         return try look_at{ &fs, path = list::items{ list = full } }
     }
 
-    fn hash_place { folder: []u8, name: []u8 } -> u64 {
-        let mut h: u64 = 0xCBF29CE484222325
-        for part in [folder, "/", name] { for c in part { h = (h ^ @as(u64, ascii::to_lower{ c })) *% 0x100000001B3 } }
+    // `folds`: the same for names that differ only in their letters' case.
+    fn hash_place { folder: []u8, name: []u8, folds: bool } -> u64 {
+        let mut h: u64 = if folds { 0xCBF29CE484222325 } else { 0x84222325CBF29CE4 }
+        for part in [folder, "/", name] { for c in part { h = (h ^ @as(u64, if folds { ascii::to_lower{ c } } else { c })) *% 0x100000001B3 } }
         return h
     }
 
