@@ -54,7 +54,7 @@ namespace zultree3 {
                 let words = ui::take_text{ &ui }
                 add_cut_text{ &ui, name = "module missing", text = words, style = ui::TextStyle{ color = t.text, .. }, box = ui::Box{ width = ui::GROW, .. } }
                 let this = if let own = working { own.len == 0 or own == path } else { false }
-                if this { add_spinner{ &ui, size = t.font_size, color = t.text_muted } } else if add_flat_button{ &ui, name = "initialise", icon = ui::lucide::arrow_down_to_line, tip = tr::module_initialise{ lang }, enabled = working == null } {
+                if this { ui::add_spinner{ &ui, size = t.font_size, color = t.text_muted } } else if add_flat_button{ &ui, name = "initialise", icon = ui::lucide::arrow_down_to_line, tip = tr::module_initialise{ lang }, enabled = working == null } {
                     act{ &app, repo, action = work::Action::update_submodules{ paths = [path], options = git::UpdateOptions{ recursive = false, .. } } }
                 }
                 ui::end{ &ui, scope = el.scope }

@@ -132,6 +132,8 @@ namespace zultree3 {
             pane.at = of.version
             drop_gone_bodies{ &ui, &app, pane, files = of.files } iferr {}
         }
+        // One that is to be written is, wherever the view has been scrolled to since.
+        for b in list::items{ list = pane.bodies } { if b.conflict.checking > 0 { follow_conflict_file{ &ui, &app, pane, body = b, repo = of.repo } } }
         for w in diffview::list_wanted{ stack = pane.stack } {
             let i = @as(usize, w.file)
             if i >= of.files.len { continue }
@@ -210,7 +212,7 @@ namespace zultree3 {
             diffview::DiffAction{ id = @as(u32, PartAct::discard), label = tr::diff_discard_lines{ lang }, danger = true, of = diffview::ActionOf::off, .. },
         ]
         let opts = diffview::StackOpts{
-            shape = get_diff_shape{ settings = app.store.settings }, can_open = true, folded = with.folded, fold_checked = changes, hunk_actions = if changes { on_hunk[..] } else { [] }, line_actions = if changes { on_lines[..] } else { [] },
+            shape = get_diff_shape{ settings = app.store.settings }, can_open = true, folded = with.folded, fold_checked = changes, check_label = tr::files_staged{ lang }, hunk_actions = if changes { on_hunk[..] } else { [] }, line_actions = if changes { on_lines[..] } else { [] },
             menu, look = with.look, room = with.width, keep = DIFFS_KEPT, ..
         }
         let mut frame = diffview::begin_file_stack{ &ui, id = "files", stack = &pane.stack, version = of.version, files = of.files, opts, head = measure_files_head{ of, _ } }
@@ -359,12 +361,12 @@ namespace zultree3 {
     }
 
     // A row clicked, or gone to by the keys, has its file gone to. The answer is what is left to do.
-    fn show_files_tree { mut ui: ui::Ui, pane: *mut FilesPane, tree: *mut diffview::ChangeTree, from: diffview::RowsFrom, files: []diffview::ChangeFile, checks: bool, fresh: bool } -> diffview::FilesAsk {
+    fn show_files_tree { mut ui: ui::Ui, pane: *mut FilesPane, tree: *mut diffview::ChangeTree, from: diffview::RowsFrom, files: []diffview::ChangeFile, marks: bool, slow: bool, fresh: bool } -> diffview::FilesAsk {
         let t = ui.theme
         let region = ui::make_id{ ui, name = "tree files" }
         // Another repo's tree is where that one's was left.
         if fresh { ui::set_scroll{ &ui, id = region, x = 0, y = pane.tree_y } }
-        let ask = diffview::show_change_files{ &ui, id = "tree files", tree, from, files, opts = diffview::FilesOpts{ checks, current = diffview::get_marked{ stack = pane.stack }, row_height = t.row_height, box = get_list_box{ theme = t }, .. } }
+        let ask = diffview::show_change_files{ &ui, id = "tree files", tree, from, files, opts = diffview::FilesOpts{ marks, slow, current = diffview::get_marked{ stack = pane.stack }, row_height = t.row_height, box = get_list_box{ theme = t }, .. } }
         if let v = ui::get_scroll_now{ ui, id = region } { pane.tree_y = v.y }
         match ask {
             picked{ file } | opened{ file } => {

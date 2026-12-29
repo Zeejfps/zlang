@@ -195,9 +195,10 @@ namespace tour_tests {
         clear_bench{ &fs, b }
     }
 
-    // Waits for the picture at which the app holds, does nothing more: the caller deletes it to go on.
+    // Waits for the picture at which the app holds, does nothing more: the caller deletes it to go on. For up to 40 s:
+    // with all tours at once on a slow machine an app may take 20 to come to it.
     fn wait_for_hold { mut fs: Fs, mut threads: Threads, hold: []u8 } {
-        for _ in 0..1500 {
+        for _ in 0..4000 {
             if fs::get_kind{ &fs, path = hold } is ok { return }
             thread::sleep{ &threads, nanoseconds = 10000000 }
         }

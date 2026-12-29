@@ -156,7 +156,7 @@ namespace zultree3 {
         let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size } }.height) / ui::get_scale{ ui }
         let id = ui::make_id{ ui, name = "account note" }
         let room = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = @max(2.0 * line, t.control_height) }, gap = 6.0, align_y = ui::Align::center, clip = true, .. } }
-        if busy { add_spinner{ &ui, size = t.font_size + 1.0, color = ink } }
+        if busy { ui::add_spinner{ &ui, size = t.font_size + 1.0, color = ink } }
         if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size + 1.0, color = ink } }
         ui::add_text{ &ui, text, style = ui::TextStyle{ color = ink, size, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         if words.len > 0 { if ui::add_button{ &ui, label = tr::notice_details{ lang }, opts = ui::Opts{ id = "account details", .. } } { open_details{ &app, title = tr::profile_account{ lang }, words } } }

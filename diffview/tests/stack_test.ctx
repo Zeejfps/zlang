@@ -74,7 +74,7 @@ namespace diffview_tests {
         let row = ui::begin_row{ &ui, opts = ui::Opts{ box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, .. }, .. } }
         if s.with_tree {
             let ask = diffview::show_change_files{ &ui, id = "files", tree = &s.tree, from = diffview::RowsFrom{ version = s.version, files = files.len, count = @as(u64, files.len), tree = not s.flat }, files,
-                opts = diffview::FilesOpts{ checks = not s.plain, current = diffview::get_marked{ stack = s.stack }, box = ui::Box{ width = ui::fix{ size = 200.0 }, .. }, .. } }
+                opts = diffview::FilesOpts{ marks = not s.plain, current = diffview::get_marked{ stack = s.stack }, box = ui::Box{ width = ui::fix{ size = 200.0 }, .. }, .. } }
             if ask is none {} else { s.tree_ask = ask }
         }
         let mut frame = diffview::begin_file_stack{ &ui, id = "stack", stack = &s.stack, version = s.version, files, opts = s.opts, head = measure_head{ height = s.head, _ } }
@@ -171,7 +171,7 @@ namespace diffview_tests {
             // The header, at its middle.
             @expect(&t, click_stack{ &rig, &s, path = "a00.rs/header" } and get_entry{ s, file = 0 }.folded)
             @expect(&t, click_stack{ &rig, &s, path = "a00.rs/header" } and not get_entry{ s, file = 0 }.folded)
-            // The box, and the program's button: neither folds.
+            // The sign, and the program's button: neither folds.
             @expect(&t, click_stack{ &rig, &s, path = "a00.rs/check" } and s.ask is check{ file == 0, on == true } and not get_entry{ s, file = 0 }.folded)
             list::items{ list = s.files }[0].check = diffview::Check::on
             s.version = s.version + 1
@@ -192,53 +192,34 @@ namespace diffview_tests {
             step_stack{ &rig, &s, count = 1 }
             @expect(&t, s.ask is file_menu{ file == 0 } and not get_entry{ s, file = 0 }.folded)
 
-            // A file without a box keeps its room, there and in the tree.
-            let mut drawn: [2][]u8 = ["", ""]
-            for k in 0..2 {
-                let mut sink = ui_rec::make_sink{ bytes = (try make_dump{ heap = &arena }).out }
-                try write_frame{ &sink, ui = rig.ui, name = "frame" }
-                drawn[k] = try keep_lines_with{ heap = &h, text = ui_rec::get_text{ sink }, part = "\"a01.rs\"" }
-                list::items{ list = s.files }[1].check = diffview::Check::none
+            // In the tree a file's mark has its room, whatever it is: no name moves for it, nor for a spinner.
+            let mut place: []u8 = ""
+            for k in 0..4 {
+                let f = &list::items{ list = s.files }[1]
+                f.check = if k == 0 { diffview::Check::none } else if k == 1 { diffview::Check::on } else { diffview::Check::off }
+                f.moving = k == 3
                 s.version = s.version + 1
                 step_stack{ &rig, &s, count = 2 }
+                let mut sink = ui_rec::make_sink{ bytes = (try make_dump{ heap = &arena }).out }
+                try write_frame{ &sink, ui = rig.ui, name = "frame" }
+                let line = try keep_lines_with{ heap = &h, text = ui_rec::get_text{ sink }, part = "\"a01.rs\"" }
+                // Where it is comes before its font.
+                let mut to: usize = 0
+                while to < line.len and not diffview::starts_with{ s = line[to..], with = " font" } { to = to + 1 }
+                if k == 0 { place = line[..to] }
+                @expect(&t, to > 0 and line[..to] == place)
             }
-            @expect(&t, drawn[0].len > 0 and drawn[0] == drawn[1] and not has_node{ ui = rig.ui, path = "a01.rs/check" })
             list::items{ list = s.files }[1].check = diffview::Check::off
+            list::items{ list = s.files }[1].moving = false
             s.version = s.version + 1
             step_stack{ &rig, &s, count = 2 }
-
-            // The tree's boxes: a folder's is of all in it, part where they differ, and none selects.
-            let rows = list::items{ list = s.tree.rows }
-            @require(&t, rows.len == 8 and rows[0].kind == diffview::ChangeRowKind::folder)
-            @expect(&t, rows[0].check == diffview::Check::part and rows[1].check == diffview::Check::on and rows[4].check == diffview::Check::off)
             let mut path = utf8::builder{ realloc = heap::alloc, heap = &h }
-            for click in [0, 1] {
-                utf8::clear{ b = &path }
-                try utf8::push_fmt{ b = &path, text = @fmt("files/#{}/check", click) }
-                @expect(&t, click_stack{ &rig, &s, path = utf8::view{ b = path }.bytes })
-                if s.tree_ask is check{ file, folder, on } {
-                    @expect(&t, file == 0 and (folder != null) == (click == 0) and on == (click == 0))
-                    if let to = folder {
-                        let mut all = list::new(u32){ realloc = heap::alloc, heap = &h }
-                        try diffview::list_folder_files{ files = list::items{ list = s.files }, file, folder = to, into = &all }
-                        @expect(&t, all.len == 3 and list::items{ list = all }[2] == 4)
-                        list::free{ list = &all }
-                    }
-                } else { @expect(&t, false) }
-                @expect(&t, ui::count_selected_rows{ select = s.tree.select } == 0)
-            }
-            // Folded it is still of all in it, and it is marked for the file being read.
-            utf8::clear{ b = &path }
+            // Folded, a folder is marked for the file being read.
             try utf8::push_fmt{ b = &path, text = @fmt("files/#0/fold") }
             @expect(&t, click_stack{ &rig, &s, path = utf8::view{ b = path }.bytes })
             let folded = list::items{ list = s.tree.rows }
-            @expect(&t, folded.len == 5 and folded[0].check == diffview::Check::part)
+            @expect(&t, folded.len == 5)
             @expect(&t, diffview::is_row_of{ row = folded[0], files = list::items{ list = s.files }, file = 2 } and not diffview::is_row_of{ row = folded[0], files = list::items{ list = s.files }, file = 1 })
-            // Space is of all that is selected.
-            ui::select_all_rows{ select = &s.tree.select, keys = list::items{ list = s.tree.keys } }
-            ui::set_focus{ ui = &rig.ui, id = (ui::find_node{ ui = rig.ui, path = "files" } ifnull ui::Node{ .. }).id }
-            tap_stack{ &rig, &s, key = ui::Key::space, mods = 0 }
-            @expect(&t, s.tree_ask is check_chosen{ on == true })
             @expect(&t, rig.d.unclean == 0)
             free_stack_scene{ &s }
         }

@@ -24,10 +24,29 @@ namespace zultree3 {
         let view = find_view{ &app, repo } ifnull { return }
         if not follow_changes{ &app, view } { return }
         if not open_form{ &app, kind = DialogKind::stash{ repo }, title = tr::stash_title{ lang = app.lang } } { return }
-        fill_discard{ into = &app.dialog.files, files = list::items{ list = view.changes.lists.files }, which = get_chosen{ pane = &view.changes }, conflicted = false } iferr err{ error } {
+        list_stashable{ &app, view } iferr err{ error } {
             close_dialog{ &app }
             note_trouble{ &app, error }
         }
+    }
+
+    // Without what the commit that is being amended has alone.
+    fn list_stashable { mut app: App, view: *mut View } -> ! {
+        let lists = &view.changes.lists
+        let mut files = list::new(diffview::ChangeFile){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &files }
+        let mut which = list::new(u32){ realloc = heap::alloc, heap = app.heap }
+        defer list::free{ list = &which }
+        let chosen = get_chosen{ pane = &view.changes }
+        let mut next: usize = 0
+        for f at i in list::items{ list = lists.files } {
+            // The places come in order.
+            while next < chosen.len and chosen[next] < i { next = next + 1 }
+            if not is_changed{ file = list::items{ list = lists.whole }[i] } { continue }
+            if next < chosen.len and chosen[next] == i { try list::push{ list = &which, item = @as(u32, files.len) } }
+            try list::push{ list = &files, item = f }
+        }
+        try fill_discard{ into = &app.dialog.files, files = list::items{ list = files }, which = list::items{ list = which }, conflicted = false }
     }
 
     fn show_stash { mut ui: ui::Ui, mut app: App, repo: u64 } {
@@ -77,7 +96,7 @@ namespace zultree3 {
         defer list::free{ list = &paths }
         let mut untracked = false
         for i in get_chosen{ pane } {
-            if files[i].status == diffview::FileStatus::conflicted { continue }
+            if files[i].status == diffview::FileStatus::conflicted or not is_changed{ file = list::items{ list = pane.lists.whole }[i] } { continue }
             add_stash_paths{ file = files[i], into = &paths, &untracked } iferr { return }
         }
         if paths.len == 0 { return }

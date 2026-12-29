@@ -644,6 +644,7 @@ ui/
     plot.ctx    add_plot
     color.ctx   add_color_edit (its channel letters are messages, in a column as wide as the widest)
     nine.ctx    NineLooks, begin_nine_panel, add_nine_button: widgets framed by a 9-slice, a frame a state
+    spinner.ctx add_spinner: something goes on
     split.ctx   SplitSize (keep units or share), SplitOpts (least in units, or least_pixels; `rule`: a bar's rule at rest; `share_least`: the room the
                 shared parts keep at least, raise_share_least), MAX_SPLIT_SIZE, Split, begin_split, next_split_part (a loop over two to
                 eight parts; the bars recorded after the parts, over their content); share_split, spread_pixels

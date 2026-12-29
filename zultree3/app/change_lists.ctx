@@ -1,5 +1,5 @@
-// The files Changes lists, each once, compared with the last commit and with a box for what is staged of it:
-// git's status, and over it what the user has asked for since (FileMove), so that a box is as it was pressed in
+// The files Changes lists, each once, compared with the last commit and what is staged of it:
+// git's status, and over it what the user has asked for since (FileMove), so that a mark is as it was pressed in
 // the next frame. No window: change_lists_test.ctx tests it without one.
 //
 //   ChangeLists, follow_lists     the files, made again when the status or the moves are others
@@ -8,7 +8,7 @@
 // A move is put over whatever status is known until its action has ended, and then until a status read
 // after that is there. One whose action failed goes at once, and the files are back as they were.
 //
-// While the last commit is amended the boxes say what the commit made again would have: its own files are in the
+// While the last commit is amended the marks say what the commit made again would have: its own files are in the
 // list too, and are compared with what they were before it.
 
 use std::{heap, list, map}
@@ -17,15 +17,16 @@ namespace zultree3 {
     // `status` is what became of it since the last commit, and `source` which diff it has. `loose`: what became
     // of the part that isn't staged, null where all is; `loose_from`: its path before, renamed by that. `base`:
     // what taking it back out of the index puts there. `made`: the last commit hasn't it.
+    // `moving`: it is being staged, or taken back.
     struct ListedFile {
         path: []u8, from: ?[]u8 = null, status: diffview::FileStatus, source: git::Source = git::Source::uncommitted, check: diffview::Check = diffview::Check::off,
         loose: ?diffview::FileStatus = null, loose_from: ?[]u8 = null, kept: git::Kept = git::Kept::there, base: git::Base = git::Base::head, made: bool = false,
-        submodule: bool = false, mode_only: bool = false, binary: bool = false, added: u64 = 0, removed: u64 = 0,
+        submodule: bool = false, mode_only: bool = false, binary: bool = false, added: u64 = 0, removed: u64 = 0, moving: bool = false,
     }
 
     // What became of the files.
     //
-    //   stage, unstage               their boxes are on, or off
+    //   stage, unstage               all of them is staged, or nothing
     //   stage_part, unstage_part     some of their lines are staged
     //   discard                      what wasn't staged of them is gone
     //   resolve                      those in conflict aren't any more: they are staged as they are
@@ -140,7 +141,7 @@ namespace zultree3 {
         try list::reserve{ list = &lists.whole, extra = lists.known.len }
         for f in list::items{ list = lists.known } { try list::push{ list = &lists.whole, item = f } }
         if lists.moves.len > 0 {
-            for m in list::items{ list = lists.moves } { try apply_move{ files = &lists.whole, kind = m.kind, paths = m.paths } }
+            for m in list::items{ list = lists.moves } { try apply_move{ files = &lists.whole, kind = m.kind, paths = m.paths, moving = not m.ended } }
             try sort_listed{ heap = lists.heap, files = &lists.whole, tree }
         }
         lists.conflicts = 0
@@ -151,7 +152,7 @@ namespace zultree3 {
             if f.status == diffview::FileStatus::conflicted { lists.conflicts = lists.conflicts + 1 }
             if f.check == diffview::Check::on { lists.done = lists.done + 1 }
             if f.check == diffview::Check::on or f.check == diffview::Check::part { lists.staged = lists.staged + 1 }
-            try list::push{ list = &lists.files, item = diffview::ChangeFile{ path = f.path, from = f.from ifnull "", submodule = f.submodule, status = f.status, mode_only = f.mode_only, binary = f.binary, added = f.added, removed = f.removed, check = f.check } }
+            try list::push{ list = &lists.files, item = diffview::ChangeFile{ path = f.path, from = f.from ifnull "", submodule = f.submodule, status = f.status, mode_only = f.mode_only, binary = f.binary, added = f.added, removed = f.removed, check = f.check, moving = f.moving } }
         }
         return true
     }
@@ -190,7 +191,7 @@ namespace zultree3 {
         }
     }
 
-    // The boxes for a commit that is made again as `amend`, of files compared with the one before it: what the
+    // The marks for a commit that is made again as `amend`, of files compared with the one before it: what the
     // commit alone has is in the list too, as the commit made it; so is what was taken out of it.
     fn add_amended { mut lists: ChangeLists, amend: git::Amend, head: ?git::Oid } -> ! {
         let oid = head ifnull { return }
@@ -222,7 +223,7 @@ namespace zultree3 {
     // ---- a move, over the list
 
     // Pure but for memory.
-    fn apply_move { mut files: list::List(ListedFile, heap::Heap), kind: MoveKind, paths: [][]u8 } -> ! {
+    fn apply_move { mut files: list::List(ListedFile, heap::Heap), kind: MoveKind, paths: [][]u8, moving: bool } -> ! {
         let heap = files.heap
         let mut moved = map::make([]u8, bool){ realloc = heap::alloc, heap }
         defer map::free{ m = &moved }
@@ -235,6 +236,11 @@ namespace zultree3 {
             let mut own: ?ListedFile = f
             if kind == MoveKind::commit { own = leave_committed{ file = f } } else if map::has{ m = moved, key = f.path } {
                 own = move_file{ file = f, kind }
+                if moving and (kind == MoveKind::stage or kind == MoveKind::unstage or kind == MoveKind::resolve) { if let o = own {
+                    let mut now = o
+                    now.moving = true
+                    own = now
+                } }
                 // A renamed file is two again.
                 if kind == MoveKind::unstage and f.status == diffview::FileStatus::renamed { if let from = f.from { try list::push{ list = &more, item = ListedFile{ path = from, status = diffview::FileStatus::deleted, loose = diffview::FileStatus::deleted, .. } } } }
             }
@@ -365,5 +371,7 @@ namespace zultree3 {
     // What is done to a file: which of those have something to do.
     fn can_stage { file: ListedFile } -> bool { return file.check != diffview::Check::on }
     fn can_unstage { file: ListedFile } -> bool { return file.check == diffview::Check::on or file.check == diffview::Check::part }
+    // Whether it isn't as the last commit has it: what is only listed for that commit's sake, while it is amended, is.
+    fn is_changed { file: ListedFile } -> bool { return not (file.source is commit) or file.base == git::Base::head }
     fn can_discard { file: ListedFile } -> bool { return file.loose != null or file.status == diffview::FileStatus::conflicted }
 }

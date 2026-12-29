@@ -47,7 +47,7 @@ namespace zultree3 {
             let words = if let name = to { name } else if f.detached { tr::branch_detached{ lang } } else { f.branch }
             let small = if to != null { tr::branch_switching{ lang } } else if f.detached { tr::branch_at{ lang } } else { tr::branch_on{ lang } }
             let style = ui::TextStyle{ font = ui::get_style_font{ theme = t, style = ui::FontStyle::bold }, size = t.font_size + 1.0, color = if f.detached and to == null { t.warning } else { t.text }, .. }
-            if moving { add_spinner{ &ui, size = t.font_size + 2.0, color = t.text_muted } } else { ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size + 2.0, color = if f.detached { t.warning } else { t.success } } }
+            if moving { ui::add_spinner{ &ui, size = t.font_size + 2.0, color = t.text_muted } } else { ui::add_icon{ &ui, icon = ui::lucide::git_branch, size = t.font_size + 2.0, color = if f.detached { t.warning } else { t.success } } }
             let need = ui::to_pixels{ ui, length = t.font_size + 2.0 + 12.0 } + ui::measure_text{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size }, text = small } + ui::measure_text{ &ui, font = style.font ifnull t.font, size = ui::to_font_size{ ui, size = t.font_size + 1.0 }, text = words }
             if need <= room { ui::add_text{ &ui, text = small, style = ui::TextStyle{ color = t.text_muted, .. }, box = ui::Box{ .. } } }
             add_cut_text{ &ui, name = "branch on", text = words, style, box = ui::Box{ width = ui::GROW, .. } }
@@ -210,7 +210,7 @@ namespace zultree3 {
             let forward = if let r = f.running { r.action is fast_forward{ name = own } and own == name } else { false }
             let moving = if let to = get_moving_head{ facts = f } { to == name } else { false }
             if forward or moving or current and (is_doing{ facts = f, command = Command::pull } or is_doing{ facts = f, command = Command::push }) {
-                add_spinner{ &ui, size = t.font_size, color = t.text_muted }
+                ui::add_spinner{ &ui, size = t.font_size, color = t.text_muted }
                 return
             }
         }

@@ -10,7 +10,7 @@ click "names.ctx/#1/Stage"
 frames 3
 expect "names.ctx/check" checked
 shot ui/out/change-staged.png
-# Its box unstages the whole of it and unfolds it again.
+# Its sign unstages the whole of it and unfolds it again.
 click "names.ctx/check"
 frames 3
 expect "names.ctx/check" unchecked

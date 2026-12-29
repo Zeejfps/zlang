@@ -19,6 +19,7 @@ namespace zultree3 {
         chosen: list::List(u32, heap::Heap), chosen_of: ChosenOf = ChosenOf{ .. },
         menu_on: bool = false,              // the menu is of files, and not of the room below them
         menu_path: git::Text,               // the file or the folder it was opened on
+        menu_old: bool = false,             // what it was opened on is gone, and other files are selected
         words: CommitWords,
         wants_amend: bool = false,          // the last commit's message is still being read
         asked: bool = false,                // Commit was pressed, and files are still on their way
@@ -126,8 +127,9 @@ namespace zultree3 {
         let lists = &view.changes.lists
         let had = ui::count_selected_rows{ select = lists.tree.select } > 0
         _ = diffview::make_change_rows{ tree = &lists.tree, from = get_change_rows_from{ lists = lists.* }, files = list::items{ list = lists.files } } iferr { false }
-        if had and ui::count_selected_rows{ select = lists.tree.select } == 0 and lists.tree.keys.len > 0 {
-            if let c = lists.tree.select.cursor { ui::select_row{ select = &lists.tree.select, keys = list::items{ list = lists.tree.keys }, at = @as(u32, @min(@as(usize, c.at), lists.tree.keys.len - 1)) } }
+        if had and ui::count_selected_rows{ select = lists.tree.select } == 0 {
+            view.changes.menu_old = true
+            if lists.tree.keys.len > 0 { if let c = lists.tree.select.cursor { ui::select_row{ select = &lists.tree.select, keys = list::items{ list = lists.tree.keys }, at = @as(u32, @min(@as(usize, c.at), lists.tree.keys.len - 1)) } } }
         }
         note_change{ &app }
     }
@@ -187,12 +189,23 @@ namespace zultree3 {
         }
     }
 
-    // As the boxes ask for it: none in conflict, whose markers may still be in it.
+    // As the marks and Space ask for it: none in conflict, whose markers may still be in it.
     fn move_checked { mut app: App, view: *mut View, which: []u32, on: bool } {
         let mut own = list::new(u32){ realloc = heap::alloc, heap = app.heap }
         defer list::free{ list = &own }
         for i in which { if list::items{ list = view.changes.lists.whole }[i].check != diffview::Check::none { list::push{ list = &own, item = i } iferr { return } } }
         move_files{ &app, view, which = list::items{ list = own }, on }
+    }
+
+    // What is selected staged, unless all of it is.
+    fn move_chosen { mut app: App, view: *mut View } {
+        let which = get_chosen{ pane = &view.changes }
+        let mut on = false
+        for i in which {
+            let check = list::items{ list = view.changes.lists.whole }[i].check
+            if check == diffview::Check::off or check == diffview::Check::part { on = true }
+        }
+        move_checked{ &app, view, which, on }
     }
 
     fn move_files { mut app: App, view: *mut View, which: []u32, on: bool } {

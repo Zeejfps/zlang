@@ -40,6 +40,11 @@ namespace zultree3 {
             try list::push{ list = &files, item = diffview::ChangeFile{ path = f.path, from = f.loose_from ifnull "", status = f.loose ifnull f.status, submodule = f.submodule, .. } }
         }
         try fill_discard{ into = &app.dialog.files, files = list::items{ list = files }, which = list::items{ list = ticked }, conflicted = true }
+        // Of those asked for nothing is left to discard: that isn't all of the others.
+        if which.len > 0 and ticked.len == 0 {
+            for &on in list::items{ list = app.dialog.files.ticked } { on = false }
+            count_ticked{ files = &app.dialog.files }
+        }
     }
 
     // `conflicted`: files in conflict too, which are ticked only where they are picked.

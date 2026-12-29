@@ -401,7 +401,7 @@ namespace zultree3 {
         let mut hex: [git::HEX_MOST]u8
         let commit = git::format_oid{ oid = goal.oid, into = hex[..] }[..7]
         if goal.gave_up { ui::write_fmt{ &ui, text = tr::goal_missing{ lang, commit, _ } } } else {
-            add_spinner{ &ui, size = t.font_size, color = t.text_muted }
+            ui::add_spinner{ &ui, size = t.font_size, color = t.text_muted }
             ui::write_fmt{ &ui, text = tr::goal_looking{ lang, commit, count = @as(i64, history.count), _ } }
         }
         ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = t.text, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }

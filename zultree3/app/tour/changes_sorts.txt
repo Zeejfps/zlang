@@ -18,7 +18,6 @@ frames 1
 value "tides.csv/check" 0.5
 frames 6
 value "tides.csv/check" 0.5
-value "tree files/#4/check" 0.5
 # All of one: that is the file's own discarding, by the trash.
 click "tree files/#11"
 frames 5
@@ -100,5 +99,4 @@ click "tree files/#2"
 frames 2
 key enter
 frames 6
-value "tree files/#2/check" 1
 text "staged" "5 of 8 files staged"

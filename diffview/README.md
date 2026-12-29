@@ -30,7 +30,9 @@ The files of a change (`stack.ctx`, whose top has the loop):
 - What the program draws over all files, and over one file's lines, scrolls with them (`StackOpts.head`, `FileLook.lead`).
 - `set_file_look` also says whether parts of a file can be acted on, and why not, which is shown where the buttons would be.
 - Give the files in the order of the tree beside it, if there is one.
-- `set_diff_marks` says which hunks and lines are on (staged); actions go by it (`DiffAction.of`).
+- `set_diff_marks` says which hunks and lines are on (staged); actions go by it (`DiffAction.of`). `ChangeFile.check` says it
+  of a file: a sign at its header's right end with the program's word (`StackOpts.check_label`), and with `FilesOpts.marks` a
+  check at the end of its row in the list.
 
 ## Tests
 

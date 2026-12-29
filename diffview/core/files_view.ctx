@@ -9,8 +9,8 @@
 //  - Enter or a double click on a file is `opened`, a right press `menu`, about what is selected.
 //  - `actions` are buttons at the end of the row under the pointer. One pressed on a row that is
 //    selected is of all that is selected, else of that row, which it selects.
-//  - With `checks` a row has a box, a folder's by all that is under it. Pressed it is of that row alone,
-//    whatever is selected, and selects nothing; Space is of all that is selected.
+//  - With `marks` a file that is checked whole (ChangeFile.check) is dimmed, with a check at the end of its row, whose
+//    room every row has: no name moves for it. One on its way there (`moving`) is dimmed too.
 //
 // `list_chosen_files` says which files are selected, those in a selected folder that is folded too.
 
@@ -20,12 +20,11 @@ namespace diffview {
     // What the user asked. `picked`: the row the keys or a click came to is now this file's (show its
     // diff); `opened`: open it; `menu`: a context menu for the files selected, at the pointer
     // (`target`: the row's element) or, asked for by the Menu key (`keyed`), at that row; `action`: do it to the files selected.
-    // `check`: the file is to be on or off, or all files of the folder whose path is the first `folder`
-    // bytes of this one's (list_folder_files); `check_chosen`: the files selected are.
-    union FilesAsk { none, picked{ file: u32 }, opened{ file: u32 }, menu{ target: ui::Id, keyed: bool }, action{ id: u32 }, check{ file: u32, folder: ?u32, on: bool }, check_chosen{ on: bool } }
+    union FilesAsk { none, picked{ file: u32 }, opened{ file: u32 }, menu{ target: ui::Id, keyed: bool }, action{ id: u32 } }
 
-    // `current`: the marked file of the view beside the list, which is marked here too, or the folded folder it is in.
-    struct FilesOpts { checks: bool = false, current: ?u32 = null, actions: []DiffAction = [], row_height: f32 = 24.0, box: ui::Box = ui::Box{ .. }, enabled: bool = true }
+    // `current`: the marked file of the view beside the list, which is marked here too, or the folded folder it is in. `slow`: what is
+    // `moving` takes long, and has a spinner in place of its check.
+    struct FilesOpts { marks: bool = false, slow: bool = false, current: ?u32 = null, actions: []DiffAction = [], row_height: f32 = 24.0, box: ui::Box = ui::Box{ .. }, enabled: bool = true }
 
     // The room of a folder's arrow, and what is between it and the icon.
     const ARROW: f32 = 16.0
@@ -42,22 +41,19 @@ namespace diffview {
         }
         let keys = list::items{ list = tree.keys }
         let list_id = ui::make_id{ ui, name = id }
-        if opts.enabled and ui::is_focused{ ui, id = list_id } {
-            take_fold_keys{ &ui, &tree }
-            if opts.checks and ui::count_selected_rows{ select = tree.select } > 0 and ui::take_key{ &ui, key = ui::Key::space, mods = 0 } { ask = FilesAsk::check_chosen{ on = not is_chosen_checked{ tree } } }
-        }
+        if opts.enabled and ui::is_focused{ ui, id = list_id } { take_fold_keys{ &ui, &tree } }
         let shown = ui::begin_select_list{ &ui, id, keys, select = &tree.select, row_height = opts.row_height, opts = ui::Opts{ box = opts.box, enabled = opts.enabled, .. } }
         let mut fold: ?u64 = null
         let mut spread: ?u64 = null
         for i in shown.first..shown.last {
             let r = list::items{ list = tree.rows }[i]
             let row = ui::begin_select_list_row{ &ui, list = shown, index = i, keys, select = &tree.select }
-            // At the row's own edge, clear of what is in it: the arrow, the box or the icon.
+            // At the row's own edge, clear of what is in it: the arrow or the icon.
             if let c = opts.current { if is_row_of{ row = r, files, file = c } { ui::paint_rect{ &ui, rect = ui::Rect{ x = 0, y = 0, w = ui::to_pixels{ ui, length = 3.0 }, h = ui::to_pixels{ ui, length = opts.row_height } }, style = ui::RectStyle{ fill = t.accent, .. } } } }
             let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, align_y = ui::Align::center, .. } }
             // In a tree what isn't a folder begins below the folders' icons, not below their arrows.
-            // In a list an icon begins where an arrow does, and a box has room of its own around it.
-            let more = if from.tree and r.kind != ChangeRowKind::folder { ARROW + ARROW_GAP } else if from.tree or opts.checks { 0.0 } else { 2.0 }
+            // In a list an icon begins where an arrow does.
+            let more = if from.tree and r.kind != ChangeRowKind::folder { ARROW + ARROW_GAP } else if from.tree { 0.0 } else { 2.0 }
             ui::add_tree_guides{ &ui, depth = r.depth, continues = r.continues, last = r.last, guides = ui::TreeGuides{ step = 16.0, at = 7.0, more, .. } }
             if r.depth == 0 and more > 0.0 {
                 let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = more }, .. } }
@@ -65,14 +61,11 @@ namespace diffview {
             }
             match r.kind {
                 file => {
-                    if opts.checks and r.check == Check::none { add_check_room{ &ui } } else if opts.checks { if add_check_box{ &ui, name = "check", check = r.check } { ask = FilesAsk::check{ file = r.file, folder = null, on = r.check != Check::on } } }
-                    show_file{ &ui, f = files[r.file], r, tree = from.tree }
-                    if ask is check {} else if row.activated { ask = FilesAsk::opened{ file = r.file } } else if row.clicked { ask = FilesAsk::picked{ file = r.file } }
+                    show_file{ &ui, f = files[r.file], r, tree = from.tree, opts }
+                    if row.activated { ask = FilesAsk::opened{ file = r.file } } else if row.clicked { ask = FilesAsk::picked{ file = r.file } }
                 }
                 folder => {
-                    let done = show_folder{ &ui, path = files[r.file].path, r, checks = opts.checks }
-                    if done.checked { ask = FilesAsk::check{ file = r.file, folder = r.to, on = r.check != Check::on } }
-                    if done.folded or row.activated {
+                    if show_folder{ &ui, path = files[r.file].path, r } or row.activated {
                         fold = r.key
                     } else if row.clicked and not r.folded and (ui::get_mods{ ui } & ui::MOD_SHIFT) == 0 {
                         spread = r.key
@@ -114,19 +107,6 @@ namespace diffview {
     }
 
     fn is_in_folder { path: []u8, folder: []u8 } -> bool { return path.len > folder.len and path[folder.len] == '/' and path[..folder.len] == folder }
-
-    // The files under the folder that is the first `folder` bytes of the path of `file`. `into` is emptied
-    // first.
-    fn list_folder_files { files: []ChangeFile, file: u32, folder: u32, mut into: list::List(u32, heap::Heap) } -> ! {
-        list::clear{ list = &into }
-        for f at i in files { if is_in_folder{ path = f.path, folder = files[file].path[..folder] } { try list::push{ list = &into, item = @as(u32, i) } } }
-    }
-
-    // Whether every row selected that has a box is on.
-    fn is_chosen_checked { tree: ChangeTree } -> bool {
-        for r in list::items{ list = tree.rows } { if r.check != Check::none and r.check != Check::on and ui::is_row_selected{ select = tree.select, key = r.key } { return false } }
-        return true
-    }
 
     // Folds or unfolds a folder; what shows once it is unfolded is selected if it was.
     fn toggle_fold { mut tree: ChangeTree, key: u64 } {
@@ -189,32 +169,50 @@ namespace diffview {
         }
     }
 
-    // A file: its status's icon, its name (a renamed one's before it), in the list its folder, its lines added and removed (a
-    // binary file's icon instead).
-    fn show_file { mut ui: ui::Ui, f: ChangeFile, r: ChangeRow, tree: bool } {
+    // A file: its status's icon, its name (a renamed one's before it), in the list its folder, and its mark.
+    fn show_file { mut ui: ui::Ui, f: ChangeFile, r: ChangeRow, tree: bool, opts: FilesOpts } {
         let t = ui.theme
         let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 6.0, align_y = ui::Align::center, padding = ui::Insets{ right = 4.0, .. }, .. } }
+        let done = opts.marks and (f.moving or f.check == Check::on)
         let look = get_status_look{ theme = t, file = f }
         ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
         let cut = if tree { @as(usize, r.from) } else { find_name_start{ path = f.path } }
-        let ink = if f.status == FileStatus::deleted { t.text_muted } else { t.text }
         if f.from.len > 0 {
             ui::write_fmt{ &ui, text = @fmt("{} →", f.from[find_name_start{ path = f.from }..]) }
             let before = ui::take_text{ &ui }
-            ui::add_text{ &ui, text = before, style = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            // Only where its name now has room too, beside the icon and the mark.
+            let size = ui::to_font_size{ ui, size = t.font_size }
+            let need = ui::measure_text{ &ui, font = t.font, size, text = before } + ui::measure_text{ &ui, font = t.font, size, text = f.path[cut..] } + ui::to_pixels{ ui, length = 80.0 + @as(f32, r.depth) * 16.0 }
+            if need <= (ui::get_width_around{ ui } ifnull need) { ui::add_text{ &ui, text = before, style = ui::TextStyle{ color = dim_ink{ color = t.text_muted, on = done }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } } }
         }
-        ui::add_text{ &ui, text = f.path[cut..], style = ui::TextStyle{ color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::add_text{ &ui, text = f.path[cut..], style = ui::TextStyle{ color = dim_ink{ color = t.text, on = done }, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
         let folder = if cut > 0 and not tree { f.path[..cut - 1] } else { "" }
-        ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = t.text_muted, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
-        if f.binary { ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.9, color = t.text_muted } } else { add_line_counts{ &ui, file = f, size = t.font_size * 0.85 } }
+        ui::add_text{ &ui, text = folder, style = ui::TextStyle{ color = dim_ink{ color = t.text_muted, on = done }, size = t.font_size * 0.85, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
+        if opts.marks {
+            let mark = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = MARK_ROOM }, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
+            if f.moving and opts.slow { ui::add_spinner{ &ui, size = t.font_size, color = t.text_muted } } else if f.check == Check::on { ui::add_icon{ &ui, icon = ui::lucide::check, size = t.font_size, color = t.success } }
+            ui::end{ &ui, scope = mark }
+            describe_mark{ &ui, id = ui::make_id{ ui, name = "check" }, check = f.check }
+        }
         ui::end{ &ui, scope = line }
     }
 
-    struct FolderAsk { folded: bool = false, checked: bool = false }
+    // The room of a row's mark.
+    const MARK_ROOM: f32 = 16.0
 
-    // A folder: its chevron, its box, its name (with the folders it alone holds). Whether the chevron, or
-    // the box, was clicked.
-    fn show_folder { mut ui: ui::Ui, path: []u8, r: ChangeRow, checks: bool } -> FolderAsk {
+    // The ink of what is done with: half of it.
+    fn dim_ink { color: ui::Color, on: bool } -> ui::Color {
+        let mut out = color
+        if on { out.a = color.a / 2 }
+        return out
+    }
+
+    fn describe_mark { mut ui: ui::Ui, id: ui::Id, check: Check } {
+        ui::describe{ &ui, id, role = ui::Role::checkbox, label = "check", value = match check { on => 1.0, part => 0.5, off | none => 0.0 }, flags = if check == Check::on { ui::NODE_CHECKED } else { 0 } }
+    }
+
+    // A folder: its chevron, its icon, its name (with the folders it alone holds). Whether the chevron was clicked.
+    fn show_folder { mut ui: ui::Ui, path: []u8, r: ChangeRow } -> bool {
         let t = ui.theme
         let line = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = ARROW_GAP, align_y = ui::Align::center, .. } }
         let id = ui::make_id{ ui, name = "fold" }
@@ -223,10 +221,9 @@ namespace diffview {
         ui::add_icon{ &ui, icon = if r.folded { ui::lucide::chevron_right } else { ui::lucide::chevron_down }, size = t.font_size * 0.9, color = if it.hovered { t.text } else { t.text_muted } }
         ui::end{ &ui, scope = mark }
         ui::describe{ &ui, id, role = ui::Role::button, label = "fold", value = @as(f32, @as(i32, not r.folded)), flags = 0 }
-        let checked = checks and r.check != Check::none and add_check_box{ &ui, name = "check", check = r.check }
         ui::add_icon{ &ui, icon = if r.folded { ui::lucide::folder } else { ui::lucide::folder_open }, size = t.font_size, color = t.text_muted }
         ui::add_text{ &ui, text = path[r.from..r.to], style = ui::TextStyle{ overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::end{ &ui, scope = line }
-        return FolderAsk{ folded = it.clicked, checked }
+        return it.clicked
     }
 }

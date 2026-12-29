@@ -46,5 +46,5 @@ frames 6
 value "operation" 0
 click "continue"
 frames 8
-text "staged" "0 of 1 files staged"
+text "staged" "0 of one file staged"
 expect "amend"

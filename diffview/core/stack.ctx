@@ -38,11 +38,11 @@
 // Long lines scroll sideways for all files together, by one bar at the bottom.
 //
 // The pointer and the keys, besides those of a diff (view.ctx):
-//  - A click on a header, or its arrow, folds or unfolds the file; on its box asks for it to be checked or
-//    not. A right press on the header asks for the program's menu.
+//  - A click on a header, or its arrow, folds or unfolds the file; on the sign at its right end asks for it to be
+//    checked or not. A right press on the header asks for the program's menu.
 //  - A press anywhere on a file marks it.
 //  - With the focus: J and K go to the file after the marked one and the one before, or, with that far out of view,
-//    from the one at the top; Enter folds or unfolds it, Space is its box, Alt+Down and Alt+Up go from change to change through all files, Ctrl+F finds
+//    from the one at the top; Enter folds or unfolds it, Space checks it or takes that back, Alt+Down and Alt+Up go from change to change through all files, Ctrl+F finds
 //    in all of them: for that every file's diff is wanted.
 
 use std::{heap, list, map}
@@ -65,12 +65,13 @@ namespace diffview {
     const LOADING_AFTER: f32 = 0.4
 
     // `folded`: how a file is that comes to the list. `fold_checked`: a file that becomes checked is
-    // folded, and one that no longer is unfolded; one that is checked when it comes is folded. `room`: how
+    // folded, and one that no longer is unfolded; one that is checked when it comes is folded. `check_label`:
+    // the word beside a file's sign that says whether it is checked. `room`: how
     // wide the view is, in pixels, for its first frame, where the program knows. `keep`: how many bytes of
     // diffs out of view are kept; past that they are wanted again when they come near. The others are
     // DiffOpts', for every file.
     struct StackOpts {
-        shape: DiffShape = DiffShape{ .. }, can_open: bool = false, folded: bool = false, fold_checked: bool = false,
+        shape: DiffShape = DiffShape{ .. }, can_open: bool = false, folded: bool = false, fold_checked: bool = false, check_label: []u8 = "",
         hunk_actions: []DiffAction = [], line_actions: []DiffAction = [], menu: []DiffMenuItem = [],
         look: StackLook = StackLook{ .. }, box: ui::Box = ui::Box{ .. }, room: ?i32 = null, keep: usize = 0x10000000,
     }
@@ -85,7 +86,7 @@ namespace diffview {
 
     // `file` is a place among the files given.
     //
-    //   check          its box was pressed: it is to be on, or off
+    //   check          its sign was pressed, or Space: it is to be on, or off
     //   action, menu   as DiffAsk's, in that file
     //   file_menu      a right press on its header, whose element is `target`
     union StackAsk { none, check{ file: u32, on: bool }, action{ file: u32, id: u32, pick: DiffPick }, menu{ file: u32, id: u32 }, file_menu{ file: u32, target: ui::Id } }
@@ -99,7 +100,7 @@ namespace diffview {
     struct WantedFile { file: u32, has: bool, text: bool }
 
     // What the view keeps of a file. `other`: it isn't lines, and is so high, in logical units. `high`:
-    // how high it was when last laid out, in pixels, -1 for never. `check`: its box, in the last frame.
+    // how high it was when last laid out, in pixels, -1 for never. `check`: as in the last frame.
     // `asked_at`: since when its diff is wanted, 0 for not yet. `found`: in how many places what is looked
     // for is, for the text `found_for`.
     struct StackFile {
@@ -123,7 +124,7 @@ namespace diffview {
     struct FileStack {
         heap: *mut heap::Heap, files: list::List(StackFile, heap::Heap), places: map::Map(u64, u32, heap::Heap),
         tops: list::List(i32, heap::Heap), ends: list::List(i32, heap::Heap), wanted: list::List(WantedFile, heap::Heap),
-        version: u64 = 0, listed: bool = false, boxes: bool = false,
+        version: u64 = 0, listed: bool = false,
         place: StackPlace = StackPlace{ .. }, y: i32 = 0, view_h: i32 = 0, width: i32 = 0, total: i32 = 0, end: i32 = 0, head: i32 = 0,
         marked: ?u64 = null, used: ?u64 = null, go: StackGo = StackGo::nowhere, moved: bool = false, at_change: ?StackChange = null,
         measures: StackMeasures = StackMeasures{ .. },
@@ -389,8 +390,6 @@ namespace diffview {
         places = were
         stack.version = version
         stack.listed = true
-        stack.boxes = false
-        for f in files { if f.check != Check::none { stack.boxes = true } }
         stack.moved = true
         follow_checks{ &stack, files, opts }
     }
@@ -754,6 +753,14 @@ namespace diffview {
                     return StackSlot::buttons{ file = @as(u32, frame.at) }
                 }
                 else => {
+                    // The last at the header's right end.
+                    let of = frame.files[frame.at]
+                    if of.check != Check::none {
+                        if add_check{ &ui, check = of.check, label = if frame.card >= ui::to_pixels{ ui, length = NARROW_CARD } { frame.opts.check_label } else { "" } } {
+                            frame.ask = StackAsk::check{ file = @as(u32, frame.at), on = of.check != Check::on }
+                            stack.marked = list::items{ list = stack.files }[frame.at].key
+                        }
+                    }
                     ui::end{ &ui, scope = frame.header }
                     ui::end{ &ui, scope = frame.file }
                     frame.part = 0
@@ -928,19 +935,9 @@ namespace diffview {
         ui::end{ &ui, scope = mark }
         ui::describe{ &ui, id = fold_id, role = ui::Role::button, label = "fold", value = @as(f32, @as(i32, not f.folded)), flags = 0 }
         ui::add_tooltip{ &ui, anchor = fold_id, text = tr::stack_fold_tip{ lang = ui.lang } }
-        if of.check != Check::none {
-            if add_check_box{ &ui, name = "check", check = of.check } {
-                frame.ask = StackAsk::check{ file = @as(u32, i), on = of.check != Check::on }
-                stack.marked = f.key
-            }
-        } else if stack.boxes {
-            add_check_room{ &ui }
-        }
         let look = get_status_look{ theme = t, file = of }
         ui::add_icon{ &ui, icon = look.icon, size = t.font_size, color = look.color }
-        add_stack_path{ &ui, of }
-        if of.binary { ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.9, color = t.text_muted } } else { add_line_counts{ &ui, file = of, size = t.font_size * 0.85 } }
-        ui::add_spacer{ &ui }
+        add_stack_path{ &ui, of, header = id, card = frame.card }
         ui::describe_text{ &ui, id, role = ui::Role::button, label = "header", value = @as(f32, @as(i32, not f.folded)), flags = if current { ui::NODE_SELECTED } else { 0 }, text = of.path }
         if it.clicked or arrow.clicked {
             f.folded = not f.folded
@@ -951,44 +948,55 @@ namespace diffview {
         if ui::is_pressed{ ui, button = 1 } and ui::is_pointer_over{ ui, id } { frame.ask = StackAsk::file_menu{ file = @as(u32, i), target = id } }
     }
 
-    // The path before, the folder, the name. What is too long loses its folder's end first.
-    fn add_stack_path { mut ui: ui::Ui, of: ChangeFile } {
+    // The path before, the folder, the name, and the lines added and removed, in the room there is. What is too long
+    // loses its folder's end first, and then the folder: its name says which file it is. `card`: how wide the header is, in pixels. The row has
+    // no id, which would take the presses meant for the header.
+    fn add_stack_path { mut ui: ui::Ui, of: ChangeFile, header: ui::Id, card: i32 } {
         let t = ui.theme
-        let muted = ui::TextStyle{ color = t.text_muted, overflow = ui::Overflow::ellipsis, .. }
-        if of.from.len > 0 {
-            ui::write_fmt{ &ui, text = @fmt("{} →", of.from) }
+        let size = ui::to_font_size{ ui, size = t.font_size }
+        // One that is checked is done with.
+        let done = of.check == Check::on
+        let muted = ui::TextStyle{ color = dim_ink{ color = t.text_muted, on = done }, overflow = ui::Overflow::ellipsis, .. }
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 0.0, align_y = ui::Align::center, .. } }
+        // Beside the arrow, the counts, some buttons and the sign.
+        let narrow = card < ui::to_pixels{ ui, length = NARROW_CARD }
+        let room = card - ui::to_pixels{ ui, length = if narrow { 110.0 } else { 215.0 } }
+        let cut = find_name_start{ path = of.path }
+        let mut need = ui::measure_text{ &ui, font = t.font, size, text = of.path }
+        let name = of.path[cut..]
+        let long = ui::measure_text{ &ui, font = t.font, size, text = name } > room
+        if of.from.len > 0 and not long {
+            ui::write_fmt{ &ui, text = @fmt("{} →  ", of.from) }
             let before = ui::take_text{ &ui }
+            need = need + ui::measure_text{ &ui, font = t.font, size, text = before }
             ui::add_text{ &ui, text = before, style = muted, box = ui::Box{ .. } }
         }
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 0.0, align_y = ui::Align::center, .. } }
-        let cut = find_name_start{ path = of.path }
-        if cut > 0 { ui::add_text{ &ui, text = of.path[..cut], style = muted, box = ui::Box{ .. } } }
-        ui::add_text{ &ui, text = of.path[cut..], style = ui::TextStyle{ color = if of.status == FileStatus::deleted { t.text_muted } else { t.text }, .. }, box = ui::Box{ .. } }
+        if cut > 0 and not long { ui::add_text{ &ui, text = of.path[..cut], style = muted, box = ui::Box{ .. } } }
+        ui::add_text{ &ui, text = name, style = ui::TextStyle{ color = dim_ink{ color = t.text, on = done }, overflow = if long { ui::Overflow::ellipsis } else { ui::Overflow::clip }, .. }, box = ui::Box{ .. } }
+        if not narrow {
+            let counts = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, padding = ui::Insets{ left = 6.0, .. }, align_y = ui::Align::center, .. } }
+            if of.binary { ui::add_icon{ &ui, icon = ui::lucide::binary, size = t.font_size * 0.9, color = t.text_muted } } else { add_line_counts{ &ui, file = of, size = t.font_size * 0.85 } }
+            ui::end{ &ui, scope = counts }
+        }
         ui::end{ &ui, scope = row }
+        if need > room { ui::add_tooltip{ &ui, anchor = header, text = of.path } }
     }
 
-    // The room of a box, in a row that has none among others that do.
-    fn add_check_room { mut ui: ui::Ui } {
-        let room = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = ui::get_mark_size{ theme = ui.theme } + 6.0 }, .. } }
-        ui::end{ &ui, scope = room }
-    }
+    // In a card narrower than this its header has its name in place of the lines' counts and the sign's word.
+    const NARROW_CARD: f32 = 250.0
 
-    // A box of a row: whether it was pressed.
-    fn add_check_box { mut ui: ui::Ui, name: []u8, check: Check } -> bool {
+    // Whether a file is checked, by a small sign and the program's word for it: whether it was pressed.
+    fn add_check { mut ui: ui::Ui, check: Check, label: []u8 } -> bool {
         let t = ui.theme
-        let id = ui::make_id{ ui, name }
+        let id = ui::make_id{ ui, name = "check" }
         let it = ui::press{ &ui, id, opts = ui::PressOpts{ focusable = false, .. } }
-        let on = check == Check::on or check == Check::part
-        let look = ui::get_mark_look{ theme = t, on, enabled = true, it }
-        let side = ui::get_mark_size{ theme = t }
-        // As high as the row, and wider than the mark: easier to hit.
-        let hit = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = side + 6.0 }, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
-        let mark = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = side }, height = ui::fix{ size = side }, align_x = ui::Align::center, align_y = ui::Align::center, fill = look.fill,
-            border = ui::color_sides{ color = look.border }, border_width = ui::inset{ by = look.border_width }, radius = ui::round{ radius = t.radius * 0.5 }, .. } }
-        if on { ui::add_icon{ &ui, icon = if check == Check::on { ui::lucide::check } else { ui::lucide::minus }, size = side * 0.9, color = look.ink } }
-        ui::end{ &ui, scope = mark }
+        let ink = match check { on => t.success, part => t.warning, off | none => if it.hovered { t.text } else { t.text_muted } }
+        // As high as the header: easier to hit.
+        let hit = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, gap = 4.0, padding = ui::Insets{ left = 6.0, right = 2.0, .. }, align_y = ui::Align::center, .. } }
+        ui::add_icon{ &ui, icon = match check { on => ui::lucide::square_check, part => ui::lucide::square_minus, off | none => ui::lucide::square }, size = t.font_size, color = ink }
+        if label.len > 0 { ui::add_text{ &ui, text = label, style = ui::TextStyle{ size = t.font_size * 0.85, color = ink, .. }, box = ui::Box{ .. } } }
         ui::end{ &ui, scope = hit }
-        ui::describe{ &ui, id, role = ui::Role::checkbox, label = name, value = match check { on => 1.0, part => 0.5, off | none => 0.0 }, flags = if check == Check::on { ui::NODE_CHECKED } else { 0 } }
+        describe_mark{ &ui, id, check }
         return it.clicked
     }
 

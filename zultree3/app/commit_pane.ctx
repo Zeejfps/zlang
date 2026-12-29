@@ -117,7 +117,7 @@ namespace zultree3 {
                     add_tree_toggle{ &ui, &app }
                     ui::end{ &ui, scope = head }
                     let from = diffview::RowsFrom{ version = pane.made, files = files.len, count = @as(u64, files.len), tree = app.store.settings.tree }
-                    _ = show_files_tree{ &ui, pane = &pane.view, tree = &pane.tree, from, files, checks = false, fresh = false }
+                    _ = show_files_tree{ &ui, pane = &pane.view, tree = &pane.tree, from, files, marks = false, slow = false, fresh = false }
                 } else {
                     show_commit_files{ &ui, &app, pane, of, room = split.pixels[1] }
                 }

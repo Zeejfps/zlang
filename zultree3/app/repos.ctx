@@ -368,7 +368,7 @@ namespace zultree3 {
         match mark {
             none => {}
             failed => { add_dot{ &ui, size = 8.0, color = t.danger } }
-            busy => { if slow { add_spinner{ &ui, size = 12.0, color = t.text_muted } } }
+            busy => { if slow { ui::add_spinner{ &ui, size = 12.0, color = t.text_muted } } }
             changed => { add_dot{ &ui, size = 8.0, color = get_dot_color{ theme = t } } }
         }
         ui::end{ &ui, scope = slot }

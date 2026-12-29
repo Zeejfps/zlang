@@ -853,6 +853,8 @@ commit-gone = The commit isn't there
 # @arg count: i64
 commit-files = Changes ({ $count })
 files-toggle = Toggle list / tree view
+# Beside the sign of a file, whether it is or not.
+files-staged = Staged
 files-fold = Fold all files
 files-unfold = Unfold all files
 # Before the commit's whole hash.
@@ -922,7 +924,10 @@ files-open-terminal = Open in Terminal
 ## The commit box.
 # @arg count: i64
 # @arg total: i64
-staged-some = { $count } of { $total } files staged
+staged-some = { $total ->
+    [one] { $count } of one file staged
+   *[other] { $count } of { $total } files staged
+}
 staged-all = All files staged
 commit-title-hint = Commit title
 commit-body-hint = Commit description

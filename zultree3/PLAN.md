@@ -38,17 +38,19 @@ Each panel exists once, hides when closed, and comes back from the View menu or 
 ### The files of a change
 
 Changes and a commit are made of the same view (`app/files_pane.ctx`): every file under the other in one scroll, each
-a header (arrow, status, path, lines added and removed) over its diff. The header of the file being read stays at the
+a header (arrow, status, path, lines added and removed; in Changes whether it is staged) over its diff. The header of the file being read stays at the
 top. A diff is read when it comes near, off the window's thread, and only what is seen is drawn. A file without lines
 (a picture, a binary file, a submodule) draws what it is in its place. Over the view are small buttons: fold or unfold
 all, and the whole of each file; the rest of how diffs are shown is in the code's menu, the settings and the keys.
 
-- **Changes**: the tree is at the left, its width kept, with GitBench's buttons; in a narrow tab it isn't there. A file is
-  compared with the last commit, whatever is staged; its box is what is staged of it: nothing, part or all, and one that is
-  staged whole folds. "N of M files staged" is by the commit box. Hunks and picked lines are staged, unstaged and
+- **Changes**: the tree is at the left, its width kept, with GitBench's buttons, which stage what is
+  selected, as Enter, Space and the menus do; a file that is staged whole is dimmed there, with a small check at the end
+  of its row. In a narrow tab it isn't there. A file is compared with the last commit, whatever is staged; the sign
+  "Staged" at the right end of its header says whether nothing, part or all of it is, and a click there stages it or
+  takes it back. One that is staged whole folds. "N of M files staged" is by the commit box. Hunks and picked lines are staged, unstaged and
   discarded by small buttons over them; where no part of a file can be moved that is said in their place. A file in
-  conflict has its two sides and its conflicts there, and no box. While the last commit is amended its own files are in
-  the list too, and the boxes are what the commit will have.
+  conflict has its two sides and its conflicts there, and no such sign. While the last commit is amended its own files are in
+  the list too, and the signs are what the commit will have.
 - **A commit**: its message, author, date, hash (copied by a button) and parents (gone to by a click) are over its files and
   scroll away with them. Its files are folded at first, so that they are the list of files. The commits above and below
   the one picked are read ahead, so that the arrow keys don't wait.

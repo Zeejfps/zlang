@@ -33,4 +33,4 @@ key menu
 frames 3
 click "files menu/stash"
 frames 6
-text "staged" "0 of 1 files staged"
+text "staged" "0 of one file staged"

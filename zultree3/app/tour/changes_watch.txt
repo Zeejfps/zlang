@@ -1,7 +1,7 @@
 frames 4
 key digit_4 alt
 frames 4
-text "staged" "0 of 1 files staged"
+text "staged" "0 of one file staged"
 click "tree files/#0"
 frames 4
 # Another program writes b.txt while it holds here.

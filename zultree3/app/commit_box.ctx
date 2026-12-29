@@ -127,7 +127,7 @@ namespace zultree3 {
         let merging = pane.words.mode is merge
         let busy = pane.asked or pane.committing != 0
         let label = get_commit_label{ lang, merging, busy }
-        if is_slow{ &ui, name = "committing", waiting = busy } { add_spinner{ &ui, size = t.font_size + 1.0, color = t.text_muted } }
+        if is_slow{ &ui, name = "committing", waiting = busy } { ui::add_spinner{ &ui, size = t.font_size + 1.0, color = t.text_muted } }
         let wide = measure_commit_button{ &ui, view }
         let hindered = match why {
             none | busy => "",

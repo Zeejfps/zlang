@@ -32,7 +32,7 @@ namespace zultree3_tests {
         return status
     }
 
-    // The files, each with its box: `[x]`, `[-]`, `[ ]`, or none for one in conflict.
+    // The files, each with its mark: `[x]`, `[-]`, `[ ]`, or none for one in conflict.
     fn write_files { heap: *mut heap::Heap, lists: zultree3::ChangeLists } -> ![]u8 {
         let mut out = git::make_text{ heap }
         for f at i in list::items{ list = lists.whole } {
@@ -131,7 +131,7 @@ namespace zultree3_tests {
         git::free_status{ &status }
     }
 
-    // The boxes say what the commit would have, made again.
+    // The marks say what the commit would have, made again.
     #test
     fn an_amended_commits_files_are_listed { mut t: Test, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
@@ -149,6 +149,8 @@ namespace zultree3_tests {
         for f in list::items{ list = lists.whole } {
             @expect(&t, (f.source == own) == (f.path == "own" or f.path == "out"))
             // What is staged on top goes first, then what the commit has.
+            // A stash has nothing of what the commit alone has.
+            @expect(&t, zultree3::is_changed{ file = f } == (f.path != "own"))
             @expect(&t, (f.base == git::Base::parent) == (f.path == "own" or f.path == "both" or f.path == "loose"))
         }
         zultree3::free_change_lists{ &lists }

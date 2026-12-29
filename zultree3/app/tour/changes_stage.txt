@@ -4,7 +4,7 @@ key digit_4 alt
 frames 5
 text "staged" "1 of 6 files staged"
 value "tree files/#6/check" 1
-# A hunk of a.txt, which a click in the tree goes to: its box is half on, and the diff stays as it is.
+# A hunk of a.txt, which a click in the tree goes to: it is staged in part, and the diff stays as it is.
 click "tree files/#3"
 frames 4
 move 1200 153
@@ -32,16 +32,17 @@ frames 5
 value "a.txt/check" 0.5
 value "tree files/#3/check" 0.5
 expect "a.txt/#0/Stage"
-# A folder by its box, whose files fold, and one of them back by its own.
-click "tree files/#0/check"
+# A folder by the button, whose files fold, and one of them back.
+click "tree files/#0"
+click "stage selected"
 frames 1
 value "new/one.txt/check" 1
 value "new/one.txt/header" 0
 text "staged" "3 of 6 files staged"
 frames 5
-click "tree files/#2/check"
+click "tree files/#2"
+click "unstage selected"
 frames 5
-value "tree files/#0/check" 0.5
 value "tree files/#2/check" 0
 # By the keys: Enter, and Space there and back.
 click "tree files/#4"

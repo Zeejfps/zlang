@@ -6,14 +6,14 @@
 //   add_flat_button     an icon, without a frame until the pointer is on it; add_flat_toggle    one
 //                       that is on or off
 //   add_look_button     a button that is green, or only a frame, or a red one
-//   add_spinner, add_dot, add_count
+//   add_dot, add_count
 //   add_filter          a field to search in
 //   add_cut_text        a line that ends in dots where it doesn't fit, whole in its tooltip
 //   begin_lines         a plain list of `count` rows, for a panel
 //   write_tip           words and their keys, `Fetch (Ctrl+Shift+F)`
 //   write_hindered_tip  the same, and why it can't be used under them
 
-use std::{list, math as libm}
+use std::list
 
 namespace zultree3 {
     // How long nothing is said of a wait, in seconds.
@@ -69,28 +69,8 @@ namespace zultree3 {
     // The empty room of what is still being read; a spinner once that has taken long.
     fn show_wait { mut ui: ui::Ui, slow: bool } {
         let col = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, align_x = ui::Align::center, align_y = ui::Align::center, .. } }
-        if slow { add_spinner{ &ui, size = 18.0, color = ui.theme.text_muted } }
+        if slow { ui::add_spinner{ &ui, size = 18.0, color = ui.theme.text_muted } }
         ui::end{ &ui, scope = col }
-    }
-
-    // Twelve steps a turn, and a turn a second: as smooth as it need be, and a frame for each step.
-    fn add_spinner { mut ui: ui::Ui, size: f32, color: ui::Color } {
-        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size }, height = ui::fix{ size }, .. } }
-        let side = @as(f32, ui::to_pixels{ ui, length = size })
-        let step = @as(i32, ui::get_time{ ui } * 12.0) % 12
-        let middle = side * 0.5
-        for k in 0..12 {
-            let turn = @as(f32, k) * 0.5235988
-            let x = libm::cosf{ x = turn }
-            let y = libm::sinf{ x = turn }
-            // The one it is at is the strongest, those behind it fade.
-            let behind = @as(f32, (step - k + 12) % 12) / 12.0
-            let mut ink = color
-            ink.a = @round_saturate(u8, @as(f32, color.a) * (1.0 - 0.88 * behind))
-            ui::paint_line{ &ui, x0 = middle + x * side * 0.24, y0 = middle + y * side * 0.24, x1 = middle + x * side * 0.44, y1 = middle + y * side * 0.44, width = @max(side * 0.085, 1.0), color = ink, cap = ui::Cap::round }
-        }
-        ui::end{ &ui, scope = el }
-        ui::ask_wake{ &ui, after = 1.0 / 12.0 }
     }
 
     fn add_dot { mut ui: ui::Ui, size: f32, color: ui::Color } {

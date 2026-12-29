@@ -64,7 +64,7 @@ frames 6
 key digit_4 alt
 frames 3
 # The file git doesn't have stays.
-text "staged" "0 of 1 files staged"
+text "staged" "0 of one file staged"
 key digit_3 alt
 frames 3
 # Forward, with nothing to lose: at once.

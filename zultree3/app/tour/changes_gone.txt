@@ -1,0 +1,28 @@
+# The tree is 0 a.txt 1 b.txt 2 c.txt. A menu is of a.txt, which another program puts back meanwhile.
+frames 4
+key digit_4 alt
+frames 4
+click "tree files/#0"
+key menu
+frames 4
+expect "files menu/stage"
+move 530 130
+frames 1
+shot {shot}-menu.png
+shot {root}/hold.png
+await "staged" "of 2"
+expect "tree files/#0" selected
+shot {shot}.png
+# A press where its item was does nothing to the file that is selected now.
+down
+up
+frames 6
+text "staged" "0 of 2 files staged"
+# Both keys in one frame: the second is of the files as the first left them, with nothing to discard.
+click "tree files/#0"
+frames 2
+key space
+key delete
+frames 4
+expect "commit title"
+text "staged" "1 of 2 files staged"

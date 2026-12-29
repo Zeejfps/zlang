@@ -28,12 +28,13 @@ namespace zultree3 {
 
     // `of`: which file. `made`: the answer and the choices its lines were made from. `whole`: the cards
     // that are ticked, ours and theirs. `current`: the conflict one is at. `checking`: the button was
-    // pressed, and the file is being read again: which reading that is, and `way` what is to be done then.
+    // pressed, and the file is being read again: which reading that is, `way` what is to be done then, and
+    // `check_of` the hash of what was shown.
     // `ticket`: it is being written. `words`: those of the hunks' titles, one after another; the titles and their
     // actions are of the frame.
     struct ConflictPane {
         kind: ConflictKind = ConflictKind::wait, of: u64 = 0, made: ConflictMade = ConflictMade{ .. }, text: ConflictText,
-        whole: [2]bool = [false, false], current: usize = 0, checking: usize = 0, turn: usize = 0, ticket: u64 = 0, way: ConflictWay = ConflictWay::none,
+        whole: [2]bool = [false, false], current: usize = 0, checking: usize = 0, turn: usize = 0, ticket: u64 = 0, way: ConflictWay = ConflictWay::none, check_of: u64 = 0,
         pictures_of: [2]u64 = [0, 0],
         words: git::Text, titles: list::List(diffview::HunkTitle, heap::Heap), take: [3]diffview::DiffAction = [diffview::DiffAction{ id = 0, label = "", .. }; 3], undo: [1]diffview::DiffAction = [diffview::DiffAction{ id = 0, label = "", .. }],
     }
@@ -539,7 +540,7 @@ namespace zultree3 {
         let beside = width >= 300.0
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = if beside { ui::Axis::row } else { ui::Axis::column }, box = ui::Box{ width = ui::GROW, padding = ui::Insets{ left = 10.0, right = 8.0, bottom = 8.0, .. }, gap = if beside { 10.0 } else { 4.0 }, align_y = if beside { ui::Align::center } else { ui::Align::start }, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
         let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::center, .. } }
-        if is_slow{ &ui, name = "resolving", waiting = busy } { add_spinner{ &ui, size = t.font_size + 1.0, color = t.text_muted } }
+        if is_slow{ &ui, name = "resolving", waiting = busy } { ui::add_spinner{ &ui, size = t.font_size + 1.0, color = t.text_muted } }
         let style = ui::TextStyle{ size = get_small{ theme = t }, color = t.text_muted, .. }
         add_cut_text{ &ui, name = "conflict note", text = if busy { tr::conflict_busy{ lang } } else { note }, style, box = ui::Box{ width = ui::GROW, .. } }
         ui::end{ &ui, scope = slot }
@@ -547,12 +548,15 @@ namespace zultree3 {
             c.way = way
             c.turn = c.turn % 1000 + 1
             c.checking = c.turn
+            if let v = get_conflict_versions{ app, body } { c.check_of = hash_versions{ versions = v } }
             // A submodule's files aren't touched, so there is nothing to look at first.
             if kind == ConflictKind::module { write_conflict{ &app, body, repo, text = "" } }
             note_change{ &app }
         }
         ui::end{ &ui, scope = row }
     }
+
+    fn hash_versions { versions: work::Conflicted } -> u64 { return @hash(list::items{ list = versions.text }) ^ (@hash(versions.disk) *% 1099511628211) }
 
     // The file as it is by now, read anew: another `most` is another question. Written if it is what is shown.
     fn finish_check { mut app: App, body: *mut FileBody, repo: u64, versions: work::Conflicted } {
@@ -562,7 +566,7 @@ namespace zultree3 {
         if seen is never or is_again{ seen } { return }
         c.checking = 0
         let mut same = false
-        if seen is ready{ data } { if data.* is conflict{ versions = now } { same = work::is_same_text{ a = now.text, b = versions.text } and now.versions == versions.versions and now.disk == versions.disk } }
+        if seen is ready{ data } { if data.* is conflict{ versions = now } { same = c.check_of == hash_versions{ versions } and work::is_same_text{ a = now.text, b = versions.text } and now.versions == versions.versions and now.disk == versions.disk } }
         if same { write_conflict{ &app, body, repo, text = get_disk_text{ versions } } } else {
             // What is shown is read again too.
             work::refresh{ work = &app.work, repo }

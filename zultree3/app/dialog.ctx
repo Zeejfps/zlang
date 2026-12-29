@@ -155,7 +155,7 @@ namespace zultree3 {
         }
         let id = ui::make_id{ ui, name = "status" }
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = get_status_height{ theme = t } }, padding = ui::Insets{ left = if fill.a == 0 { 0.0 } else { 10.0 }, right = 6.0, top = 6.0, bottom = 6.0 }, gap = 8.0, align_y = ui::Align::center, fill, radius = ui::round{ radius = t.radius }, clip = true, .. } }
-        if spins { add_spinner{ &ui, size = t.font_size + 1.0, color = ink } }
+        if spins { ui::add_spinner{ &ui, size = t.font_size + 1.0, color = ink } }
         if let i = icon { ui::add_icon{ &ui, icon = i, size = t.font_size + 1.0, color = ink } }
         // Two whole lines of a longer one.
         let line = @as(f32, ui::measure_line{ &ui, font = t.font, size = ui::to_font_size{ ui, size = t.font_size } }.height) / ui::get_scale{ ui }

@@ -63,7 +63,7 @@ namespace zultree3 {
         if not is_slow{ &ui, name = "running", waiting = found != null } { return }
         let running = found ifnull { return }
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ gap = 6.0, align_y = ui::Align::center, .. } }
-        add_spinner{ &ui, size = t.font_size, color = t.text_muted }
+        ui::add_spinner{ &ui, size = t.font_size, color = t.text_muted }
         let doing = if running.stopping { tr::dialog_stopping{ lang } } else { get_doing_words{ lang, action = running.action } }
         let name = if running.repo != app.store.active { get_repo_name{ app, repo = running.repo } } else { "" }
         if name.len > 0 { ui::write_fmt{ &ui, text = @fmt("{}: {}", name, doing) } } else { ui::write_fmt{ &ui, text = @fmt("{}", doing) } }

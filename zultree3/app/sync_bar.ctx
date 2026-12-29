@@ -36,7 +36,7 @@ namespace zultree3 {
         let size = t.font_size + 1.0
         let el = ui::begin_element{ &ui, id, axis = ui::Axis::row, box = ui::Box{ width = side, height = side, align_x = ui::Align::center, align_y = ui::Align::center, fill = get_flat_fill{ theme = t, it, enabled }, radius = ui::round{ radius = t.radius }, .. } }
         // While it runs its icon turns where it is.
-        if why == Hindrance::running { add_spinner{ &ui, size, color = t.text } } else { ui::add_icon{ &ui, icon = info.icon, size, color = if not enabled { t.text_disabled } else if it.hovered { t.text } else { t.text_muted } } }
+        if why == Hindrance::running { ui::add_spinner{ &ui, size, color = t.text } } else { ui::add_icon{ &ui, icon = info.icon, size, color = if not enabled { t.text_disabled } else if it.hovered { t.text } else { t.text_muted } } }
         if it.focused { ui::add_focus_ring{ &ui, radius = t.radius } }
         ui::end{ &ui, scope = el }
         ui::describe{ &ui, id, role = ui::Role::button, label = info.name, value = @as(f32, count), flags = if enabled { 0 } else { ui::NODE_DISABLED } }

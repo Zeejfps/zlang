@@ -161,7 +161,7 @@ namespace zultree3 {
         let col = ui::begin_element{ &ui, id, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, gap = 4.0, padding = ui::Insets{ top = 4.0, .. }, clip = true, .. } }
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, gap = 8.0, align_y = ui::Align::start, .. } }
         let ink = match tint { quiet => t.text_muted, good => t.success, warns => t.warning }
-        if preview == null and not (seen is failed) { add_spinner{ &ui, size = t.font_size + 1.0, color = ink } } else { ui::add_icon{ &ui, icon = match tint { quiet => ui::lucide::info, good => ui::lucide::circle_check, warns => ui::lucide::triangle_alert }, size = t.font_size + 2.0, color = ink } }
+        if preview == null and not (seen is failed) { ui::add_spinner{ &ui, size = t.font_size + 1.0, color = ink } } else { ui::add_icon{ &ui, icon = match tint { quiet => ui::lucide::info, good => ui::lucide::circle_check, warns => ui::lucide::triangle_alert }, size = t.font_size + 2.0, color = ink } }
         ui::add_text{ &ui, text = words, style = ui::TextStyle{ color = ink, wrap = true, .. }, box = ui::Box{ width = ui::GROW, .. } }
         ui::end{ &ui, scope = row }
         ui::describe_text{ &ui, id, role = ui::Role::label, label = "preview", value = @as(f32, files), flags = 0, text = words }

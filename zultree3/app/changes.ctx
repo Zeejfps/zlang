@@ -1,12 +1,12 @@
 // The Changes tab: the files that aren't as the last commit has them, in their tree and beside it one under the
-// other with their diffs (files_pane.ctx); each with a box for what is staged of it. Under them the commit box
+// other with their diffs (files_pane.ctx); each says whether it is staged. Under them the commit box
 // (commit_box.ctx), or in its place the operation in progress (operation.ctx). In a narrow tab the tree isn't there.
 //
 // Keys, while the tree has them: Space and Enter stage what is selected, or take it back, Delete asks to discard
 // it; the rest is the list's (ui's row_selection.ctx) and its tree's (diffview's files_view.ctx). The files' own
 // are diffview's stack.ctx's.
 
-use std::{heap, list}
+use std::list
 
 namespace zultree3 {
     const FILES_MENU: []u8 = "files menu"
@@ -72,14 +72,12 @@ namespace zultree3 {
     // `room`: how wide the tab is, in pixels.
     fn show_changed_files { mut ui: ui::Ui, mut app: App, view: *mut View, room: i32 } {
         let pane = &view.changes
-        let files = list::items{ list = pane.lists.files }
-        let of = FilesOf{ repo = view.repo, source = git::Source::uncommitted, files, version = pane.lists.version, listed = list::items{ list = pane.lists.whole }, head = pane.amended, .. }
-        follow_files{ &ui, &app, pane = &pane.files, of }
+        follow_files{ &ui, &app, pane = &pane.files, of = get_files_of{ view } }
         let fresh = app.views.changes_of != view.repo
         app.views.changes_of = view.repo
         let mut menu = MenuAsk{ .. }
         let area = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
-        if files.len == 0 {
+        if pane.lists.files.len == 0 {
             clear_files_pane{ &ui, work = &app.work, pane = &pane.files }
             show_stack_head{ &ui, &app, view, narrow = false }
             show_note{ &ui, icon = ui::lucide::circle_check, title = tr::changes_none{ lang = ui.lang }, hint = tr::changes_none_hint{ lang = ui.lang } }
@@ -89,27 +87,35 @@ namespace zultree3 {
             while ui::next_split_part{ &ui, split = &split } {
                 let asked = if split.part == 0 { show_change_tree{ &ui, &app, view, fresh } } else {
                     show_stack_head{ &ui, &app, view, narrow = false }
-                    show_change_stack{ &ui, &app, view, of, room = split.pixels[1] }
+                    show_change_stack{ &ui, &app, view, room = split.pixels[1], narrow = false }
                 }
                 if asked.target != ui::NO_ID { menu = asked }
             }
             end_files_split{ &ui, &app, split, sizes = sizes[..] }
         } else {
             show_stack_head{ &ui, &app, view, narrow = true }
-            menu = show_change_stack{ &ui, &app, view, of, room }
+            menu = show_change_stack{ &ui, &app, view, room, narrow = true }
         }
         ui::end{ &ui, scope = area }
         if menu.keyed { ui::open_popup_on{ &ui, id = FILES_MENU, anchor = menu.target, side = ui::PopupSide::below } }
-        show_files_menu{ &ui, &app, view, target = if menu.keyed { ui::NO_ID } else { menu.target } }
+        show_files_menu{ &ui, &app, view, folders = app.store.settings.tree and room >= ui::to_pixels{ ui, length = FILES_BESIDE }, target = if menu.keyed { ui::NO_ID } else { menu.target } }
     }
 
-    fn show_change_stack { mut ui: ui::Ui, mut app: App, view: *mut View, of: FilesOf, room: i32 } -> MenuAsk {
+    fn get_files_of { view: *mut View } -> FilesOf {
+        let lists = &view.changes.lists
+        return FilesOf{ repo = view.repo, source = git::Source::uncommitted, files = list::items{ list = lists.files }, version = lists.version, listed = list::items{ list = lists.whole }, head = view.changes.amended, .. }
+    }
+
+    // `narrow`: there is no tree.
+    fn show_change_stack { mut ui: ui::Ui, mut app: App, view: *mut View, room: i32, narrow: bool } -> MenuAsk {
+        // As they are by now: a key or a button before this may have had the lists made again.
+        let of = get_files_of{ view }
         let ask = show_files_stack{ &ui, &app, pane = &view.changes.files, of, with = StackLooks{ look = diffview::StackLook{ .. }, folded = false, width = room } }
         match ask {
             check{ file, on } => { move_checked{ &app, view, which = [file], on } }
             action{ file, id, pick } => { act_on_part{ &app, view, file = @as(usize, file), act = @as(PartAct, id), pick } iferr err{ error } { note_trouble{ &app, error } } }
             file_menu{ file, target } => {
-                choose_file{ pane = &view.changes, file }
+                choose_file{ pane = &view.changes, file, alone = narrow }
                 view.changes.menu_on = true
                 set_text{ into = &view.changes.menu_path, text = of.files[file].path }
                 return MenuAsk{ target, .. }
@@ -120,9 +126,10 @@ namespace zultree3 {
         return MenuAsk{ .. }
     }
 
-    // What the menu of a file is of: what is selected, if the file is among it, else that file alone.
-    fn choose_file { pane: *mut ChangesPane, file: u32 } {
-        for i in get_chosen{ pane } { if i == file { return } }
+    // What the menu of a file is of: what is selected, if the file is among it, else that file alone; and `alone`
+    // where what is selected isn't seen.
+    fn choose_file { pane: *mut ChangesPane, file: u32, alone: bool } {
+        if not alone { for i in get_chosen{ pane } { if i == file { return } } }
         let lists = &pane.lists
         diffview::unfold_to_file{ tree = &lists.tree, path = list::items{ list = lists.files }[file].path }
         _ = diffview::make_change_rows{ tree = &lists.tree, from = get_change_rows_from{ lists = lists.* }, files = list::items{ list = lists.files } } iferr { false }
@@ -136,16 +143,10 @@ namespace zultree3 {
         show_tree_head{ &ui, &app, view }
         let region = ui::make_id{ ui, name = "tree files" }
         // Before the list, which would take them itself.
+        if ui::is_focused{ ui, id = region } and ui::count_selected_rows{ select = lists.tree.select } > 0 and ui::take_key{ &ui, key = ui::Key::space, mods = 0 } { move_chosen{ &app, view } }
         if ui::is_focused{ ui, id = region } { for command in [Command::move_files, Command::discard_files] { if take_command_key{ &ui, app, command } { run_command{ &app, command, repo = 0 } } } }
         let files = list::items{ list = lists.files }
-        match show_files_tree{ &ui, pane = &pane.files, tree = &lists.tree, from = get_change_rows_from{ lists = lists.* }, files, checks = true, fresh } {
-            check{ file, folder, on } => {
-                let mut which = list::new(u32){ realloc = heap::alloc, heap = app.heap }
-                defer list::free{ list = &which }
-                if let to = folder { diffview::list_folder_files{ files, file, folder = to, into = &which } iferr {} } else { list::push{ list = &which, item = file } iferr {} }
-                move_checked{ &app, view, which = list::items{ list = which }, on }
-            }
-            check_chosen{ on } => { move_checked{ &app, view, which = get_chosen{ pane }, on } }
+        match show_files_tree{ &ui, pane = &pane.files, tree = &lists.tree, from = get_change_rows_from{ lists = lists.* }, files, marks = true, slow = is_slow{ &ui, name = "staging", waiting = has_open_moves{ lists = lists.* } }, fresh } {
             menu{ target, keyed } => {
                 out = MenuAsk{ target, keyed }
                 pane.menu_on = true
@@ -174,12 +175,15 @@ namespace zultree3 {
 
     // ---- the heads
 
-    // GitBench's buttons: what is done to the files selected, and to all.
+    // How many files there are, and GitBench's buttons: what is done to the files selected, and to all.
     fn show_tree_head { mut ui: ui::Ui, mut app: App, view: *mut View } {
         let lang = ui.lang
         let pane = &view.changes
         let chosen = count_chosen{ pane }
-        let head = begin_part_head{ &ui, left = HEAD_OVER_TREE }
+        let head = begin_part_head{ &ui, left = HEAD_TITLED }
+        ui::write_fmt{ &ui, text = tr::commit_files{ lang, count = @as(i64, pane.lists.files.len), _ } }
+        ui::add_text{ &ui, text = ui::take_text{ &ui }, style = ui::TextStyle{ color = ui.theme.text_muted, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        ui::add_spacer{ &ui }
         add_tree_toggle{ &ui, &app }
         let tip = write_tip{ &ui, words = tr::changes_discard_selected{ lang }, keys = get_keys{ app, command = Command::discard_files } }
         if add_flat_button{ &ui, name = "discard selected", icon = ui::lucide::trash, tip, enabled = chosen.discard > 0 } { run_command{ &app, command = Command::discard_files, repo = 0 } }
@@ -213,9 +217,13 @@ namespace zultree3 {
 
     // ---- the menu
 
-    fn show_files_menu { mut ui: ui::Ui, mut app: App, view: *mut View, target: ui::Id } {
+    // `folders`: there is a tree with some.
+    fn show_files_menu { mut ui: ui::Ui, mut app: App, view: *mut View, folders: bool, target: ui::Id } {
         let lang = ui.lang
         let pane = &view.changes
+        // Its items would be done to files that nobody asked for.
+        if pane.menu_old and target == ui::NO_ID and ui::is_popup_open{ ui, id = FILES_MENU } { ui::close_popups{ &ui } }
+        pane.menu_old = false
         let menu = ui::begin_context_menu{ &ui, id = FILES_MENU, target, opts = ui::Opts{ .. } }
         if menu.open {
             if pane.menu_on {
@@ -269,7 +277,7 @@ namespace zultree3 {
             if ui::add_menu_item{ &ui, label = tr::changes_stage_all{ lang }, opts = ui::Opts{ id = "all", icon = ui::lucide::chevrons_right, enabled = count_stageable{ lists = pane.lists } > 0, .. } } { move_all{ &app, view, on = true } }
             if ui::add_menu_item{ &ui, label = tr::changes_unstage_all{ lang }, opts = ui::Opts{ id = "none", icon = ui::lucide::chevrons_left, enabled = pane.lists.staged > 0, .. } } { move_all{ &app, view, on = false } }
             if ui::add_menu_item{ &ui, label = tr::changes_discard_all{ lang }, opts = ui::Opts{ id = "discard all", icon = ui::lucide::trash, enabled = can_use{ app, command = Command::discard_all, repo = 0 }, .. } } { run_command{ &app, command = Command::discard_all, repo = 0 } }
-            if app.store.settings.tree {
+            if folders {
                 ui::add_menu_separator{ &ui }
                 if ui::add_menu_item{ &ui, label = tr::expand_all{ lang }, opts = ui::Opts{ id = "expand all", icon = ui::lucide::chevron_down, .. } } { fold_folders{ pane, folded = false } }
                 if ui::add_menu_item{ &ui, label = tr::collapse_all{ lang }, opts = ui::Opts{ id = "collapse all", icon = ui::lucide::chevron_right, .. } } { fold_folders{ pane, folded = true } }

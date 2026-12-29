@@ -1,0 +1,25 @@
+// ui: a mark that something goes on.
+
+use std::math as libm
+
+namespace ui {
+    // Twelve steps a turn, and a turn a second: as smooth as it need be, and a frame for each step.
+    fn add_spinner { mut ui: Ui, size: f32, color: Color } {
+        let el = begin_element{ &ui, id = NO_ID, axis = Axis::row, box = Box{ width = fix{ size }, height = fix{ size }, .. } }
+        let side = @as(f32, to_pixels{ ui, length = size })
+        let step = @as(i32, get_time{ ui } * 12.0) % 12
+        let middle = side * 0.5
+        for k in 0..12 {
+            let turn = @as(f32, k) * 0.5235988
+            let x = libm::cosf{ x = turn }
+            let y = libm::sinf{ x = turn }
+            // The one it is at is the strongest, those behind it fade.
+            let behind = @as(f32, (step - k + 12) % 12) / 12.0
+            let mut ink = color
+            ink.a = @round_saturate(u8, @as(f32, color.a) * (1.0 - 0.88 * behind))
+            paint_line{ &ui, x0 = middle + x * side * 0.24, y0 = middle + y * side * 0.24, x1 = middle + x * side * 0.44, y1 = middle + y * side * 0.44, width = @max(side * 0.085, 1.0), color = ink, cap = Cap::round }
+        }
+        end{ &ui, scope = el }
+        ask_wake{ &ui, after = 1.0 / 12.0 }
+    }
+}

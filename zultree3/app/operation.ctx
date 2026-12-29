@@ -82,7 +82,7 @@ namespace zultree3 {
         if not beside { show_operation_place{ &ui, operation = o, subject } }
         let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::Size{ kind = ui::SizeKind::fit, min = t.control_height, .. }, gap = 10.0, align_y = ui::Align::center, .. } }
         if beside { show_operation_place{ &ui, operation = o, subject } } else { ui::add_spacer{ &ui } }
-        if busy { add_spinner{ &ui, size = t.font_size + 4.0, color = t.text_muted } } else { show_operation_buttons{ &ui, &app, view, kind, conflicts = o.conflicts } }
+        if busy { ui::add_spinner{ &ui, size = t.font_size + 4.0, color = t.text_muted } } else { show_operation_buttons{ &ui, &app, view, kind, conflicts = o.conflicts } }
         ui::end{ &ui, scope = row }
         ui::end{ &ui, scope = panel }
     }
