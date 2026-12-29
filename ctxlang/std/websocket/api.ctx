@@ -57,7 +57,7 @@ namespace std {
         fn write_frame_head { into: []mut u8, fin: bool, opcode: Opcode, length: u64, mask: ?[4]u8 } -> usize
         fn apply_mask { bytes: []mut u8, mask: [4]u8, offset: u64 }
         fn compute_accept { key: []u8 } -> [28]u8
-        fn parse_close { payload: []u8 } -> error(protocol, invalid_text)!Close from payload
+        fn parse_close { payload: []u8 } -> error(protocol, invalid_text)!Close
         fn write_close { into: []mut u8, code: u16, reason: []u8 } -> usize
         fn is_valid_code { code: u16 } -> bool
 
@@ -73,41 +73,22 @@ namespace std {
             close{ code: u16, reason: []u8 },           // the peer's code (NO_STATUS if it gave none), and its reason, copied to `into` as far as it fits
         }
 
-        // One WebSocket connection, a client's or a server's, built in place by connect or accept
-        // (`let mut socket = try websocket::connect{ ... }`): its receiving side, which one task at
-        // a time holds, and its sending side, which tasks share. It owns neither its stream nor
-        // its buffer: the program closes the one and owns the other.
+        // One WebSocket connection, a client's or a server's, made by connect or accept: its
+        // receiving side and its sending side, each a handle that any task may be given. It owns
+        // neither its stream nor its buffer: the program closes the one and owns the other. `free`
+        // ends both sides, once no task uses them.
         struct Socket {
             receiver: Receiver,
             sender: Sender,
         }
 
-        // A socket's receiving side: receive's, given `&socket.receiver` by the one task that
-        // receives. The stream it reads is the sender's. It is ordinary but uncopyable: it holds a
-        // ReceiverMark, so a socket's one receiver is its place, `socket.receiver`, which one task
-        // at a time holds. Its fields may be read; `protocol` is the one a program needs.
-        struct Receiver {
-            client: bool,                   // a client's: it refuses masked frames
-            protocol: ?usize,               // a client's: the index in connect's `protocols` of the one the server chose
-            buffer: []mut u8,               // received bytes not yet consumed are buffer[start..end]
-            start: usize,
-            end: usize,
-            ended: bool,                    // the closing handshake is over, or receive failed: nothing more is read
-            mark: ReceiverMark,             // the module's: makes a Receiver uncopyable, and only accept and connect make one
-        }
-
-        // What makes a Receiver uncopyable and ties it to its socket: a shared type, opaque, which
-        // only accept and connect make, holding the socket's identity, which receive checks
-        // against the sender's (another socket's panics, having read nothing). A Receiver isn't
-        // shared itself (spec §15, Tasks, rule 12), but holding one, it is never copied,
-        // assigned, compared or built outside this module (rule 14), and a `mut` field of it is
-        // exclusive over all of it (rule 16).
+        // A socket's receiving side, which one task at a time receives from: a second one that
+        // does meanwhile panics.
         #shared
-        type ReceiverMark
+        type Receiver
 
-        // A socket's sending side, which any tasks share (`&socket.sender`): the sends take it,
-        // and receive, for the pongs and the Close it sends. Each frame is written whole, one at
-        // a time.
+        // A socket's sending side, which any tasks share: the sends take it, and receive, for the
+        // pongs and the Close it sends. Each frame is written whole, one at a time.
         #shared
         type Sender
 
@@ -116,13 +97,18 @@ namespace std {
         const CLOSE_WAIT_NS: u64 = 2000000000
 
         fn is_handshake { request: http::Incoming } -> bool
-        fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> error(tls::Error, http::malformed, http::head_too_large, handshake_refused)!Socket from exchange
-        fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> error(tls::Error, http::malformed, http::head_too_large, http::too_many_headers, http::unsupported_version, http::unsupported_coding, http::ended_early, handshake_refused, bad_handshake)!Socket from buffer and stream
-        fn receive { mut net: Net, mut threads: Threads, mut receiver: Receiver, mut sender: Sender &into sender, into: []mut u8 } -> error(tls::Error, http::ended_early, protocol, invalid_text, message_too_large, closed)!Message from into
-        fn send_text { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, text: utf8::String } -> error(tls::Error, closed)!
-        fn send_binary { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(tls::Error, closed)!
-        fn send_fragment { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, kind: Kind, bytes: []u8, last: bool } -> error(tls::Error, closed)!
-        fn send_ping { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, bytes: []u8 } -> error(tls::Error, closed)!
-        fn close { mut net: Net, mut threads: Threads, mut sender: Sender &into sender, code: u16, reason: utf8::String } -> error(tls::Error, closed)!
+        fn accept { mut net: Net, mut threads: Threads, exchange: http::Exchange, protocol: []u8 } -> error(alloc::out_of_memory, tls::Error, http::malformed, http::head_too_large, handshake_refused)!Socket
+        fn connect { mut net: Net, mut threads: Threads, mut random: Random, stream: http::Stream, buffer: []mut u8, host: []u8, target: []u8, protocols: [][]u8, headers: []http::Header } -> error(alloc::out_of_memory, tls::Error, http::malformed, http::head_too_large, http::too_many_headers, http::unsupported_version, http::unsupported_coding, http::ended_early, handshake_refused, bad_handshake)!Socket
+        fn free { socket: Socket }
+
+        // A client's: the index in connect's `protocols` of the one the server chose.
+        fn get_protocol { receiver: Receiver } -> ?usize
+
+        fn receive { mut net: Net, mut threads: Threads, receiver: Receiver, sender: Sender, into: []mut u8 } -> error(tls::Error, http::ended_early, protocol, invalid_text, message_too_large, closed)!Message
+        fn send_text { mut net: Net, mut threads: Threads, sender: Sender, text: utf8::String } -> error(tls::Error, closed)!
+        fn send_binary { mut net: Net, mut threads: Threads, sender: Sender, bytes: []u8 } -> error(tls::Error, closed)!
+        fn send_fragment { mut net: Net, mut threads: Threads, sender: Sender, kind: Kind, bytes: []u8, last: bool } -> error(tls::Error, closed)!
+        fn send_ping { mut net: Net, mut threads: Threads, sender: Sender, bytes: []u8 } -> error(tls::Error, closed)!
+        fn close { mut net: Net, mut threads: Threads, sender: Sender, code: u16, reason: utf8::String } -> error(tls::Error, closed)!
     }
 }

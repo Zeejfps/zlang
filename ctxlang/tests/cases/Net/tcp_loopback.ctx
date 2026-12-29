@@ -27,11 +27,10 @@ struct Seen { local: net::Address, peer: net::Address }
 
 // Accepts one connection and sends back what it receives until the peer has finished sending,
 // then finishes sending itself.
-fn echo_one { mut net: Net, listener: net::Listener, seen: *mut Seen } -> ! {
+fn echo_one { mut net: Net, listener: net::Listener } -> !Seen {
     let socket = try net::accept{ &net, listener }
     defer net::close{ &net, socket }
-    seen.local = try net::local_address{ &net, socket }
-    seen.peer = try net::peer_address{ &net, socket }
+    let seen = Seen{ local = try net::local_address{ &net, socket }, peer = try net::peer_address{ &net, socket } }
     let mut buf: [65536]u8
     while true {
         let n = try net::receive{ &net, socket, into = buf[..] }
@@ -39,6 +38,7 @@ fn echo_one { mut net: Net, listener: net::Listener, seen: *mut Seen } -> ! {
         _ = try net::send{ &net, socket, bytes = buf[..n] }
     }
     try net::shutdown{ &net, socket, how = net::Shutdown::send }
+    return seen
 }
 
 // Sends all of `bytes`, then finishes sending.
@@ -64,9 +64,8 @@ fn echo_both_ways { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { return 1 }
     show_ip{ &io, what = "listening on", ip = at.ip }
-    let mut seen = Seen{ local = at, peer = at }
-    let mut server: task::Task(!)
-    task::start_concurrent{ &threads, task = &server, run = echo_one{ &net, listener, seen = &seen, _ } } iferr { return 2 }
+    let mut server: task::Task(!Seen)
+    task::start_concurrent{ &threads, task = &server, run = echo_one{ &net, listener, _ } } iferr { return 2 }
     let client = net::connect{ &net, address = at } iferr { return 3 }
     defer net::close{ &net, socket = client }
     // Asked while connected: once both sides have shut down, Linux and macOS no longer know the
@@ -96,7 +95,7 @@ fn echo_both_ways { mut io: Io, mut net: Net, mut mem: Mem, mut threads: Threads
         }
     }
     task::wait{ &threads, task = &sender } iferr { return 7 }
-    task::wait{ &threads, task = &server } iferr { return 7 }
+    let seen = task::wait{ &threads, task = &server } iferr { return 7 }
     if got != SIZE or not slice::eq_bytes{ a = out, b = back } { return 8 }
     io::print_fmt{ &io, text = @fmt("echoed {} bytes both ways at once\n", got) }
 
@@ -142,15 +141,14 @@ fn over_v6 { mut io: Io, mut net: Net, mut threads: Threads } -> i32 {
     }
     defer net::close_listener{ &net, listener }
     let at = net::listener_address{ &net, listener } iferr { return 9 }
-    let mut seen = Seen{ local = at, peer = at }
-    let mut server: task::Task(!)
-    task::start_concurrent{ &threads, task = &server, run = echo_one{ &net, listener, seen = &seen, _ } } iferr { return 9 }
+    let mut server: task::Task(!Seen)
+    task::start_concurrent{ &threads, task = &server, run = echo_one{ &net, listener, _ } } iferr { return 9 }
     let client = net::connect{ &net, address = at } iferr { return 9 }
     defer net::close{ &net, socket = client }
     send_all{ &net, socket = client, bytes = "six" } iferr { return 9 }
     let mut buf: [8]u8
     let n = net::receive{ &net, socket = client, into = buf[..] } iferr { return 9 }
-    task::wait{ &threads, task = &server } iferr { return 9 }
+    let seen = task::wait{ &threads, task = &server } iferr { return 9 }
     if n != 3 or not slice::eq_bytes{ a = buf[..n], b = "six" } or not (seen.peer.ip is v6) or not net::is_loopback{ ip = seen.peer.ip } { return 9 }
     io::println{ &io, s = utf8::from_literal{ "v6: echoed" } }
     return 0

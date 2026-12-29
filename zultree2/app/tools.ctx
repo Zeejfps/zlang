@@ -66,24 +66,24 @@ namespace zultree2 {
 
     // Answers the calls waiting in `tools` (the MCP server's hub), on the window's thread, at most
     // TOOL_CALLS_MOST. How many.
-    fn answer_tool_calls { mut fs: Fs, mut proc: Proc, mut app: App, mut tools: sync::Guarded(mcp::Hub), mut mem: Mem } -> usize {
+    fn answer_tool_calls { mut fs: Fs, mut proc: Proc, mut app: App, tools: sync::Guarded(mcp::Hub), mut mem: Mem } -> usize {
         let mut h = heap::new{ &mem }
         let mut n: usize = 0
         while n < TOOL_CALLS_MOST {
-            let took = sync::with{ guarded = &tools, run = mcp::take_call{ heap = &h, _ } } iferr { break }
-            let call = took ifnull { break }
+            let took = sync::with{ guarded = tools, run = mcp::take_call{ heap = &h, _ } } iferr { break }
+            let call = sync::take{ owned = took ifnull { break } }
             let mut text = utf8::builder{ realloc = heap::alloc, heap = &h }
             let failed = handle_tool{ &fs, &proc, &app, caller = call.caller, tool = call.tool, arguments = call.arguments, &text } iferr err{ error } {
                 utf8::clear{ b = &text }
                 utf8::push_fmt{ b = &text, text = @fmt("the tool couldn't run: {}", error) } iferr {}
                 true
             }
-            _ = sync::with{ guarded = &tools, run = mcp::answer{ id = call.id, text = utf8::view{ b = text }.bytes, failed, _ } }
+            _ = sync::with{ guarded = tools, run = mcp::answer{ id = call.id, text = utf8::view{ b = text }.bytes, failed, _ } }
             utf8::free{ b = &text }
             mcp::free_call{ &mem, call }
             n = n + 1
         }
-        if n == TOOL_CALLS_MOST and sync::with{ guarded = &tools, run = mcp::has_call{ _ } } { app.changes = app.changes + 1 }
+        if n == TOOL_CALLS_MOST and sync::with{ guarded = tools, run = mcp::has_call{ _ } } { app.changes = app.changes + 1 }
         return n
     }
 

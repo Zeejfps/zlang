@@ -11,7 +11,7 @@
 // A line that failed after its response began ends in `failed: ERROR`.
 //
 // Each line is built whole in a buffer of the task's, then appended to the Journal, a buffer
-// that every task shares under a mutex, which one task, the writer, writes out: everything
+// that every task shares under a lock, which one task, the writer, writes out: everything
 // appended since its last write, in one write, as soon as there is something. So lines are
 // whole and in the order their answers ended; one waiting line is written at once, and under
 // load each write takes many. A task can't simply write its line to standard output itself:
@@ -22,75 +22,84 @@
 // server's requests per second to a sixth). When the buffer is full, a task waits for room:
 // the server goes at the pace its log is written.
 
-use std::{Io, Threads, arena, clock, condition, io, list, mutex, net, rt, slice, task, utf8}
+use std::{Io, Threads, arena, clock, io, list, net, rt, slice, sync, utf8}
 
 namespace access {
-    // The shared buffer of lines, and the writer's state.
-    struct Journal {
-        lock: mutex::Mutex,
-        ready: condition::Condition,    // signalled when lines are appended, or closing is set
-        room: condition::Condition,     // broadcast when the writer has taken the lines
+    // The shared buffer of lines.
+    struct Lines {
         pending: []mut u8,              // lines appended and not yet taken: pending[..len]
         len: usize,
         closing: bool,                  // the writer writes what is left and ends
     }
 
-    // How long a wait for a condition lasts before it looks again whether its task is asked
-    // to stop: std's condition::wait can't be cancelled.
-    const WAKE_NS: u64 = 100000000
+    type Journal = sync::Guarded(Lines)
 
-    // A journal over `buffer`, which holds the lines not yet written.
-    fn make_journal { buffer: []mut u8 } -> Journal {
-        return Journal{ lock = mutex::make{}, ready = condition::make{}, room = condition::make{}, pending = buffer, len = 0, closing = false }
+    // A journal over `buffer`, which holds the lines not yet written, and is the journal's from now on.
+    fn make_journal { mut threads: Threads, buffer: []mut u8 } -> !Journal {
+        return sync::make(Lines){ &threads, value = Lines{ pending = buffer, len = 0, closing = false } }
     }
 
     // Appends `bytes`, whole lines, waiting for room while the buffer is too full for them. The
-    // writer takes every line before it ends, so the wait ends.
-    fn append { journal: *mut Journal, bytes: []u8 } {
-        if bytes.len > journal.pending.len { rt::fail{ msg = "access::append: a line longer than the journal" } }
-        mutex::lock{ mutex = &journal.lock }
-        while journal.len + bytes.len > journal.pending.len {
-            condition::wait{ condition = &journal.room, mutex = &journal.lock }
-        }
-        slice::copy(u8){ dst = journal.pending[journal.len..journal.len + bytes.len], src = bytes }
-        journal.len = journal.len + bytes.len
-        condition::signal{ condition = &journal.ready }
-        mutex::unlock{ mutex = &journal.lock }
+    // writer takes every line before it ends, so the wait ends; a task asked to stop while it
+    // waits drops them.
+    fn append { mut threads: Threads, journal: Journal, bytes: []u8 } {
+        if sync::with{ guarded = journal, run = put_lines{ bytes, _ } } { return }
+        _ = sync::when{ &threads, guarded = journal, ready = has_room{ size = bytes.len, _ }, run = put_waited{ bytes, _ } } iferr { false }
     }
 
+    fn has_room { value: Lines, size: usize } -> bool { return value.len + size <= value.pending.len }
+
+    // Whether there was room for them.
+    fn put_lines { mut value: Lines, bytes: []u8 } -> bool {
+        if bytes.len > value.pending.len { rt::fail{ msg = "access::append: a line longer than the journal" } }
+        if not has_room{ value, size = bytes.len } { return false }
+        slice::copy(u8){ dst = value.pending[value.len..value.len + bytes.len], src = bytes }
+        value.len = value.len + bytes.len
+        return true
+    }
+
+    fn put_waited { mut value: Lines, bytes: []u8 } -> !bool { return put_lines{ &value, bytes } }
+
     // Asks the writer to write what is left and end.
-    fn close_journal { journal: *mut Journal } {
-        mutex::lock{ mutex = &journal.lock }
-        journal.closing = true
-        condition::signal{ condition = &journal.ready }
-        mutex::unlock{ mutex = &journal.lock }
+    fn close_journal { journal: Journal } {
+        sync::with{ guarded = journal, run = set_closing{ _ } }
+    }
+
+    fn set_closing { mut value: Lines } { value.closing = true }
+
+    fn has_lines { value: Lines } -> bool { return value.len > 0 or value.closing }
+
+    struct Taken { count: usize, last: bool }
+
+    fn take_lines { mut value: Lines, into: []mut u8 } -> !Taken {
+        let n = value.len
+        slice::copy(u8){ dst = into[..n], src = value.pending[..n] }
+        value.len = 0
+        return Taken{ count = n, last = value.closing }
+    }
+
+    fn take_left { mut value: Lines, into: []mut u8 } -> usize {
+        let taken = take_lines{ &value, into } iferr { return 0 }
+        return taken.count
     }
 
     // The writer, a task: takes what was appended into `batch`, its own buffer as large as the
     // journal's, and writes it to standard output, until the journal is closing and empty, or
     // the task is asked to stop, when it writes what is left first.
-    fn run_writer { mut io: Io, mut threads: Threads, journal: *mut Journal, batch: []mut u8 } -> ! {
+    fn run_writer { mut io: Io, mut threads: Threads, journal: Journal, batch: sync::Owned([]mut u8) } -> ! {
+        let into = sync::take{ owned = batch }
         while true {
-            mutex::lock{ mutex = &journal.lock }
-            let mut stopping = false
-            while journal.len == 0 and not journal.closing and not stopping {
-                if not condition::wait_for{ &threads, condition = &journal.ready, mutex = &journal.lock, nanoseconds = WAKE_NS } {
-                    stopping = task::check_cancelled{ &threads } is err
-                }
+            let taken = sync::when{ &threads, guarded = journal, ready = has_lines{ _ }, run = take_lines{ into, _ } } iferr {
+                Taken{ count = sync::with{ guarded = journal, run = take_left{ into, _ } }, last = true }
             }
-            let n = journal.len
-            let last = journal.closing or stopping
-            slice::copy(u8){ dst = batch[..n], src = journal.pending[..n] }
-            journal.len = 0
-            condition::broadcast{ condition = &journal.room }
-            mutex::unlock{ mutex = &journal.lock }
-            if n > 0 {
-                io::write{ &io, to = io::Stream::out, bytes = batch[..n] }
+            if taken.count > 0 {
+                io::write{ &io, to = io::Stream::out, bytes = into[..taken.count] }
                 io::flush{ &io }
             }
-            if last and n == 0 { return }
+            if taken.last and taken.count == 0 { return }
         }
     }
+
     // What a line says of its answer.
     struct Line {
         unix_ns: i64,               // when it was answered, on the wall clock
@@ -114,7 +123,7 @@ namespace access {
     const METHOD_MOST: usize = 64
 
     // Appends `line`'s text and a line break to the journal.
-    fn write_line { journal: *mut Journal, line: Line } {
+    fn write_line { mut threads: Threads, journal: Journal, line: Line } {
         let mut buf: [2 * LINE_MOST]u8
         let mut heap = arena::new{ buf = buf[..] }
         let mut b = utf8::builder(arena::Arena){ realloc = arena::alloc, &heap }
@@ -124,7 +133,7 @@ namespace access {
         try! list::reserve(u8, arena::Arena){ list = &b.bytes, extra = LINE_MOST }
         push_line{ &b, line } iferr {}
         utf8::push{ &b, s = utf8::from_literal{ "\n" } } iferr {}
-        append{ journal, bytes = utf8::view{ b }.bytes }
+        append{ &threads, journal, bytes = utf8::view{ b }.bytes }
     }
 
     fn push_line(S) { mut b: utf8::Builder(S), line: Line } -> ! {

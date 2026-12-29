@@ -112,20 +112,21 @@ namespace client {
         let tcp = try net::connect{ &net, address }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        let socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        defer websocket::free{ socket }
         let mut wb: [4096]u8
         let mut wf = fixed::new{ buf = wb[..] }
         let mut writer = json::new_writer{ realloc = fixed::alloc, heap = &wf }
         try proto::write_to_server{ &writer, value = proto::ToServer::hello{ version = proto::VERSION, token } }
-        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
+        try websocket::send_text{ &net, &threads, sender = socket.sender, text = utf8::of{ chars = json::view{ writer } } }
         let mut into: [4096]u8
-        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        let first = try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = into[..] }
         let text{ text } = first else { return false }
         let mut rb: [4096]u8
         let mut rf = fixed::new{ buf = rb[..] }
         let mut reader = json::Reader{ input = text.bytes, .. }
         let answer = try proto::read_to_client{ &reader, heap = &rf, realloc = fixed::alloc }
-        _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
+        _ = websocket::close{ &net, &threads, sender = socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } } iferr {}
         return answer is welcome
     }
 

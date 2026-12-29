@@ -22,9 +22,9 @@ namespace pairing_e2e_tests {
     fn is_paired { value: client::Mailbox, link: u32 } -> bool { return client::get_link{ value, link }.pairing.done }
 
     // The pairing's end, waited for (at most 30 s).
-    fn wait_pairing { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32 } -> !client::Pairing {
-        try task::run_within{ cancel = &threads, nanoseconds = 30000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
-        return client::get_pairing{ &mailbox, link }
+    fn wait_pairing { mut threads: Threads, mailbox: sync::Guarded(client::Mailbox), link: u32 } -> !client::Pairing {
+        try task::run_within{ cancel = &threads, nanoseconds = 30000000000, run = sync::when{ &threads, guarded = mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
+        return client::get_pairing{ mailbox, link }
     }
 
     // A pairing job for `address` (`host`) with `code`, as the dialog makes it.
@@ -114,19 +114,20 @@ namespace pairing_e2e_tests {
         // As the Add a server dialog reads it: a fingerprint's text, the certificate's.
         @expect(&t, link.pin == pin[..] and proto::is_fingerprint{ text = link.pin })
 
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut slot: task::Task(!)
-        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 1, data = "", exe = "", wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = 1, data = "", exe = "", wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &slot }
 
         // A wrong code is turned down.
-        _ = client::give_job{ &mailbox, link = 1, job = make_pair_job{ address = at, host = link.address, code = "ABCDE-ABCDE" } }
-        let wrong = try wait_pairing{ &threads, &mailbox, link = 1 }
+        _ = client::give_job{ mailbox, link = 1, job = make_pair_job{ address = at, host = link.address, code = "ABCDE-ABCDE" } }
+        let wrong = try wait_pairing{ &threads, mailbox, link = 1 }
         @expect(&t, wrong.failure == client::PairFailure::turned_down)
 
         // The code `pair` showed: this device's token, its number, and the server's machine.
-        _ = client::give_job{ &mailbox, link = 1, job = make_pair_job{ address = at, host = link.address, code = link.code } }
-        let p = try wait_pairing{ &threads, &mailbox, link = 1 }
+        _ = client::give_job{ mailbox, link = 1, job = make_pair_job{ address = at, host = link.address, code = link.code } }
+        let p = try wait_pairing{ &threads, mailbox, link = 1 }
         @require(&t, p.failure == client::PairFailure::none and p.token_len == 64 and p.device == 1)
         let mut mb: [128]u8
         let machine = client::read_machine_name{ &proc, &fs, into = mb[..] }
@@ -138,14 +139,14 @@ namespace pairing_e2e_tests {
         remote.host_len = link.address.len
         for c at i in p.token[..p.token_len] { remote.token[i] = c }
         remote.token_len = p.token_len
-        _ = client::give_job{ &mailbox, link = 1, job = remote }
+        _ = client::give_job{ mailbox, link = 1, job = remote }
         let mut c = client::new_client{ heap = &h }
         c.link = 1
-        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = is_connected })
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, mailbox, done = is_connected })
         let named: []u8 = list::items{ list = c.machine }
         @expect(&t, c.device == 1 and named == machine)
-        try client::ask_devices{ client = &c, &mailbox, &mem }
-        @expect(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_listed_device })
+        try client::ask_devices{ client = &c, mailbox, &mem }
+        @expect(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_listed_device })
     }
 
     fn is_connected { c: client::Client } -> bool { return c.state == client::State::connected }

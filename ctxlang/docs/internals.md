@@ -98,7 +98,7 @@ program asks for one (spec §19).
 | capability static (`static name: T`) | `s_` and its qualified name, a zeroed C global | emit_c.ctx: `static` in a program of one unit; with several, main's unit defines every one and the others declare those they use `extern`. A use is `(*(&s_NAME))`: IR `(deref (saddr N))`, so it is a place through a pointer, as the checker treats it (`Access::stat`). A `#thread_local` one is `_Thread_local` too, in a threaded program only (spec §15, Entry point, rule 8; IR `(threaded)`, whose C defines `CTX_THREADS`). |
 | `@atomic_load` and the rest, `@fence` | GCC's `__atomic_*_n`, `__atomic_fetch_add` and `_sub`, `__atomic_thread_fence` | IR `(atomic T OP ORDER [ARGS])`; operands in temporaries, in order. A compare and exchange gives the value found, and lowering makes it `null` or `some` (lower.ctx, `atomic`). |
 | `@fmt` (spec §13, Formatting) | calls of the put, one per piece, each until one fails | `@fmt(put, ...)` evaluates the put and the holes once, in order, then writes each piece through the put: the format's text as static bytes, a number's digits from std's `fmt` functions, called by path, into a buffer on the stack, a writer piece by calling it with the same put. A put that is a bind of a named fn, `write_out{ &io, _ }`, is called directly. An `@fmt` without a put is a writer: a bind of its holes to a hidden fn of the declaration it is in, which does the same with the put it is called with (lower.ctx, `fmt`). An `@fmt` given straight to a fn's writer field, `io::print_fmt{ &io, text = @fmt(...) }`, calls an instance of that fn for the `@fmt`, with the holes in the writer's place: in it, a call of the writer is the pieces through the put, and the writer passed on to another fn's writer field is that fn's instance for the same `@fmt` (`special_call`), so a sink fn costs what writing the pieces costs, as `@fmt(put, ...)` does. |
-| a start's `run` (spec §15, Tasks) | a bind's record with its size and the name of the fn it calls after the code, `ctx_task_rec` | IR `(tbind ...)` (lower.ctx, `task_record`); `@record_size` reads the size, `@record_copy` copies the record (`ctx_rec_copy`) and gives an entry thunk per result type (lower.ctx, `entering`), and `rt::task_name` names the task for a panic's report. |
+| `&thread fn` (spec §5; §15, Tasks) | a bind's record, and what its type says of it, `ctx_fn_kind`: its size, how to copy what it reads, its fn's name and where it was bound | IR `(sent ...)` (lower.ctx), over the bind. `@record_size` is the size of the record and all it reads, `@record_copy` copies both (`ctx_rec_copy`) and gives an entry thunk per result type (lower.ctx, `entering`), and `rt::task_name` names the task for a panic's report. What a type reads is copied by a fn per type (lower.ctx, `carry_*`; emit_c.ctx, `carry_record`; ctxrt.c, `ctx_carry_*`): slices' bytes and what they hold, C strings, and the records of the `&thread fn`s in it. |
 | stack overflow | check in each function prologue | `CTX_STACK_CHECK()`, before the function's frame of the call path, so that the panic's path is its caller's, without a `#stack_limit` static none: compares the frame address to the `#stack_limit` static, whose storage is the runtime's (`CTX_STACK_LIMIT`: a global, or in a threaded program the calling thread's TLS slot), which std's start sets (16 MB below its frame, or `CTX_STACK`) and `ctx_on_panic` sets to 0 before the panic fn runs; 0 checks nothing. Linked with a 256 MB stack on Windows and macOS; on Linux, std raises `RLIMIT_STACK` to 256 MB and runs itself again (std/os/linux). No sibling calls, so every call takes a frame. |
 
 ## Testing
@@ -310,7 +310,8 @@ What `task::State` holds and does, all of it std over the platform layer's threa
   against a handle that names a reused slot.
 - **The record.** A start copies the bind's record into memory the slot owns (spec §15, Tasks, rule 5),
   from free lists by size under the table's mutex, and frees it when the task ends. The bind's own
-  record, in the starter's frame, is dead once the start returns, so a loop that starts a task per
+  record, in the starter's frame, is dead once the start returns, and so is what it read, which the
+  copy has too (spec §15, Tasks, rule 7), so a loop that starts a task per
   iteration (a server) keeps no record per task in its frame.
 - **Workers.** Threads that run one task at a time. `start` takes an idle worker, or starts one while
   fewer than the limit are busy; otherwise, or when the operating system refuses a thread or the
@@ -370,19 +371,21 @@ group whose tasks fail alone, as a server's connections do:
 - **A stop group's** held failures are none: `wait_failure` and `wait_all_failures` panic on one,
   and `count_dropped` is 0.
 - **Errors are values.** A held failure is a copy of the task's error, as a stop group's `error`
-  and a `Task`'s result are: its payload's pointers point where the task's did. The checker treats
-  them the same way: `wait_failure` and `wait_all_failures` say `from group`, as `wait` and
-  `wait_all` say `from task` and `from group`, so what they give may point into what the group's
-  tasks read, and can't outlive it (spec §14, Escape check, rule 9); keeping several adds no
-  case of its own.
+  and a `Task`'s result are. The text in it, a `[]u8` or a `cstr`, is copied when the task ends, and
+  kept until the program does (spec §15, Tasks, rule 8; ctxrt.c, `ctx_carry_kept`): once for each
+  different text, in a table, so that a task that fails the same way a million times keeps one.
 
 ### Waiting on a guarded value
 
-`sync::Guarded(T)` (spec §17, `sync`) is `{ monitor: Monitor, value: T }`, and its `Monitor`, a
-shared type of the module that the api doesn't export, is `{ lock, first, generation, changed,
-waking }`: the lock, the head of a wait list, a condition, and the `task::Waking` that
-`sync::make` was given, kept so that `with` and `swap` take no capability.
+`sync::Guarded(T)` (spec §17, `sync`) is a pointer to a block of std's and the block's generation. A
+block holds a lock, its generation, a `Monitor` and the value; a `Monitor` is the head of a wait list,
+a condition for waiters outside a task, and the `task::Waking` that `sync::make` was given, kept so
+that `with`, `swap` and `free` take no capability.
 
+- **Blocks are never unmapped.** They come from free lists by size in the backend's table and go back
+  there, so a handle whose value was freed still points at a block. Each use takes the block's lock and
+  compares generations, which `free` raises: a stale handle panics, whatever the block holds by then.
+  `sync::Atomic(T)` is the same without a lock, in blocks of its own that hold nothing but atomics.
 - **One wait for a wake and a stop.** A task in `when` waits on its cancel object, which a stop
   already signals (Cancellation), so a wake signals it too: the task sleeps in one wait that
   either ends. A thread outside a task has no cancel object and waits on `changed`, with the
@@ -409,9 +412,9 @@ waking }`: the lock, the head of a wait list, a condition, and the `task::Waking
   so a wait that ended for the deadline, or for nothing, fails there or looks again.
 - **`wake_all`**, under the lock, signals each listed slot's cancel object and broadcasts
   `changed`, and keeps no slot past the lock.
-- **No destruction.** The lock and condition are `mutex::make`'s and `condition::make`'s static
-  initial values, valid to move until first used; nothing destroys them (spec §15, Tasks, rule
-  18), and on std's platforms nothing needs to.
+- **The lock and the condition** are `mutex::make`'s and `condition::make`'s static initial values.
+  Nothing destroys them, and on std's platforms nothing needs to: a block keeps them from one value
+  to the next.
 
 std's tests (std/tests/sync.ctx) race bursts of wakes against stops and deadlines hundreds of
 times: a lost stop hangs a round, and a wake of a reused slot panics.
@@ -434,35 +437,38 @@ still hold a task.
 
 ### Decisions
 
-1. **A task's inputs are a bind's.** The bind is ctxlang's deferred call: it copies read-only
-   arguments and holds `mut` places when it runs (spec §4), and the escape check already knows what it
-   points into. A task gets its data, capabilities included, as any call does, checked the same way.
-   Considered and rejected: a `*mut T` (unchecked); a work queue as a capability (a capability is
+1. **A task's inputs are a bind's, copied.** The bind is ctxlang's deferred call, so a task gets its
+   data, capabilities included, as any call does. What it may hold is a rule about types (spec §15,
+   Tasks, rule 3; check_sent.ctx), checked at the bind from the called fn's signature alone. It was
+   a bind that borrowed its starter's locals, checked by following what every function keeps of its
+   arguments and what every running task holds, and memory reached through a pointer still raced
+   unseen.
+   Considered and rejected: a work queue as a capability (a capability is
    permission, not data; it holds no state of its own; it goes one way, and a one-shot task becomes a
    queue of one); a generated id per `#task` fn with an argument literal typed by it (the fn's name is
    already its static id and the bind already its typed arguments; it would need a type that depends
-   on a value).
+   on a value); moving memory to a task, as Rust's `Send` types are, which needs a checker that knows who owns what:
+   `sync::own` says it instead, unchecked, where a copy costs too much.
 2. **Granular capabilities**, not one `Io` for everything as Zig has: `Threads` is permission to run
    concurrently, and `Fs`, `Io`, `Proc` and `Net` stay permissions for what they touch. They share the
    backend's state by including `task::Cancel`, which costs no space and changes no public signature.
 3. **No keywords, no colour.** `start` and `wait` are std functions taking `Threads`; a function that
    blocks is the same function in a task or not.
-4. **Structured, with no detach.** Every task ends within its handle's scope, which is what lets it
-   borrow its starter's locals; leaving a scope without waiting cancels, as Swift's `async let` does,
+4. **Structured, with no detach.** Every task ends within its handle's scope, which is what lets
+   `task::each` lend its caller's memory uncopied; leaving a scope without waiting cancels, as Swift's `async let` does,
    so the only implicit thing is cleanup and a scope that wants a result says `wait`. Considered and
    rejected: linear handles that must be waited on exactly once, which fight early returns and need
    the same implicit end anyway, and add a kind of type generics, arrays and control flow must learn.
 5. **The handle holds the result**, in the starter's frame, so the backend's table needs no room for
    results of every type. It is never copied, so it doesn't move while the task writes into it.
 6. **Capabilities are shared, data is exclusive.** Tasks may share capabilities, which are permission;
-   std makes what they reach safe from many threads. Places follow exclusivity over the task's life.
-   What a library can't do from another thread is the capability's to declare (`#thread_bound`).
+   std makes what they reach safe from many threads. Everything else a task has is its own copy, or a
+   handle to what std or a module guards. What a library can't do from another thread is the capability's to declare (`#thread_bound`).
 7. **The type marks what may run elsewhere, not the fn.** A task is a bind written into a
    `&thread fn` (spec §5), checked there for thread-bound capabilities, so any fn can be a task's
    entry and a library fn needs no task fn of the program's around it. The entries are still a closed
    set, each start's bind names its fn, so stack bounds per task stay possible. This was `#task` on
-   the fn, and `#starts_task` on std's starts, until loans and lent function values were general
-   (spec §15, Tasks).
+   the fn, and `#starts_task` on std's starts, before the rule was one about types.
 8. **`start` returns no error**, and runs the task at once when it can't run it concurrently; only
    `start_concurrent` and `start_blocking` promise concurrency, and may fail. So most code runs on any
    backend and in the interpreter, and code that needs concurrency says so.
@@ -506,24 +512,14 @@ What the Threaded backend's build settled, where this document left room:
    changes (spec §15, rule 8), so `os::pipe_read{ &proc, cancel = &proc, ... }` passes one twice.
 3. **The namespace that declares a handle type implements it**: std's `task` keeps pointers to
    groups and copies results, so the handle rules (spec §15, Tasks, rule 4) don't apply inside it.
-4. **A handle that is an array's element ends its loan only with its scope**: which element a wait
-   names isn't known to the compiler. Waiting on `loads[i]` doesn't free what that task borrowed;
-   the array's scope does.
-5. **A wait or cancel on a handle zero on every path, and a start into one that holds a task on
-   every path, are compile errors**; on some paths only, they panic at run time. A loop forgets
-   what it knows of a handle declared before it.
-6. **A defer's body is checked against the loans live where it is written**: it may run at an early
-   exit while they still are.
-7. **A bind written as a start's `run` has its size and the name of the fn it calls in its record**, after
-   its code: `@record_size` reads the size, and a worker names the task in a panic's report
-   (`panic in task NAME:`) from the copy (`rt::task_name`).
-8. **The interpreter refuses `start_concurrent`** through the platform layer: `os::CONCURRENT` is
+4. **A `&thread fn`'s record has what describes it beside its code**: its size, what to copy, and the
+   name of the fn it calls, by which a worker names the task in a panic's report
+   (`panic in task NAME:`, `rt::task_name`).
+5. **The interpreter refuses `start_concurrent`** through the platform layer: `os::CONCURRENT` is
    false there, and `os::concurrency_unsupported` stops the run.
-9. **On Linux a child started with `die_with_parent` from a task ends with the worker's thread**
+6. **On Linux a child started with `die_with_parent` from a task ends with the worker's thread**
    (`PR_SET_PDEATHSIG`), which may end 10 seconds after the task, when the worker has waited for
    another in vain.
-10. **KOTOR's mixer shares its device through a pointer** (spec §3.1, rule 6), as the thread did: the game
-   reads `pumping` and `underruns` while it runs, so the device can't be the task's alone.
 
 ## Asked to stop: std's stop
 
@@ -820,21 +816,18 @@ and why they are as they are.
   name in any table: uses name the definition, so a fn has one identity at every level and
   lowering never sees a half.
 - **Checking the contract** waits for the bodies' inferred error sets (`check_apis`, after
-  `infer_sets` and the replay of the bodies' escape checks): a half is resolved with its definition's generic parameters, so their
+  `infer_sets`): a half is resolved with its definition's generic parameters, so their
   types are the same ids, and compared field by field (`compare_half`); a fn's `!T` gets the
   error that writes its set (`result_set`); and the names in each api declaration's types are
   looked up in the side table of uses for any that is hidden where the declaration is visible
   (`leaks`). Opaque types are checked where code looks inside one (`opaque_here`): a field, a
-  literal, a variant, a match or `is`, `@as` on an enum. What a fn keeps (spec §14, Escape
-  check) is its half's `from` and `into`, which `resolve_sig` gives the definition as its
-  contract before the bodies are checked, and `check_contracts` compares with the summary once
-  it is inferred.
+  literal, a variant, a match or `is`, `@as` on an enum.
 - **After the checker** nothing changes: the IR names functions by declaration, and C names are
   made unique already (emit_c.ctx, `unique`), so two hidden `gff::put_row` are two functions.
 - **Tooling.** `ctxc where` lists a name's declarations with their modules and scopes
   (modules.ctx, `where`). `ctxc api` takes what files outside the folder name of it, from the
   side table of uses, and what those declarations' types name in turn, then writes fns'
-  signatures with their inferred sets and contracts (`kept_of`) and moves what is complete without a body out of its file
+  signatures with their inferred sets and moves what is complete without a body out of its file
   (`first_api`), since such a declaration is the api's alone.
 
 ### Decisions
@@ -1015,58 +1008,15 @@ The language's side is spec §18, Comptime fns, and §11, Literals. This is how 
   static (emit_c.ctx, `share`): ctxc runs within 1.5% of one file, for 16 to 46% more C. A limit
   of 48 gained nothing; gcc's `-flto` was as fast at run time but made every link of KOTOR take
   54 s, and `-flto=auto` runs its jobs one after another on Windows.
-- **Direct borrowing summaries.** A checked-AST pass infers whole-parameter success/error
-  origins plus pointer-store effects, then the bodies' escape checks run with them. A body is
-  checked once: what its check does that a summary changes (`Late`: what each local is derived
-  from, the escape checks, a call's keeps and its parts' order, and the flow errors, which are
-  reported only in a body without other errors since its start) is recorded in order as it
-  is checked, and done again in that order once the summaries are made (`replay_bodies`), with
-  the body's derived sets made again and its errors counted from its start. Checking every body
-  a second time did the same, and was a fifth of checking KOTOR. Each store
-  says which fields' places, or what they point to, it goes into, and a call keeps what its
-  callee's stores say (`check_keeps`): the `into` of a contract. An origin is a field as it
-  is, or what its pointees hold (`PRIME`), so a value read through `&doc` holds what `doc`
-  holds, not `doc`; a local's origins put there by a call that stores through `&local` are
-  marked `DEEP`, what its pointees hold, so that they don't say where a store through it goes.
-  A call whose callee's summary or contract says its result is fresh memory (spec §14, Escape
-  check, rule 5) gives the result a site (`fresh_site`), a local of the body summarized,
-  numbered down from `LOCAL_MOST` past the program's locals: the result is its address, a store
-  through it goes into it, and what leaves the body holds where its memory is (`site_region`)
-  and what it holds (`expand_locals`), not what that memory held. A body whose success values
-  are sites' addresses alone is fresh itself (`fresh_sites`). In a body's escape check a local
-  given fresh memory points only where that memory is (`fresh_points`), which is where a
-  call's store through it goes (`move_parts`), not into the locals what it holds reaches.
-  Locals that hold copies of one value share its pointees: a store where one points goes where
-  the others do (`spread_deep` over `BorrowBody.copies` in a summary, a field's pointees
-  among them; `add_local_deep` over `copy_links` in a body's check). What a call maps of a
-  summary's parts is found once for each version of the summary (`summary_subs`), and a
-  local's part once for each change of its sets (`local_part`, `BorrowBody.vers`).
-  What the tasks in a handle return (spec §14, Escape check, rule 9) is kept apart from what
-  they borrow, which the task walk follows. In a summary, origin `k | TASK_OK` is what the
-  tasks in `mut` handle field k return when they succeed and `k | TASK_ERR` what they fail
-  with; a call maps them, as it maps a field's, to what the starts into the handle it passes
-  there found (`borrow_map_args`), and a summary's `results` say what the tasks a fn starts into
-  its handle fields return, which its caller adds to its own handle's (`put_results` in the
-  summary, `check_keeps` in the body). A start adds what a direct call of the bind it lends
-  would return (`borrow_lent`, `lend_results`, the `lend` Late), and a fn written `-> R from
-  task` returns them, success and error apart when R is the tasks' result type
-  (`returns_tasks_result`). In a body, each handle has two derived sets, its tasks' success and
-  error; each local's derived set has a plain twin, what it holds by any other way, so that an
-  escape that only a task's result makes says so (`describe_task_escape`). A body that starts
-  a task is replayed twice, the first time quietly (`replay_bodies`), so that a wait at a loop's
-  top sees the task the loop's last time round started.
-  Cycles of calls are found as the summaries are made, Tarjan's way (`borrow_fn`): a call
-  into a cycle still being made sees what it has, empty at first, and when the walk is back at
-  the cycle's first fn the fns that saw too little are made again, and those calling one that
-  grew, from where their locals' origins ended, until none grows (`borrow_settle`). Then no fn
-  outside the cycle has seen it yet. Checking ctxc's ~2,700 fns makes about 3,400 summaries;
-  the inference takes about three times what it did before contracts (about 400 ms of 2.8 s),
-  most of it the cycles of the parser and checker and the `mut` fields' origins. Calls through function values go by their
-  types' contracts, which `check_fn_values` holds each fn made a value to. Effects carry
-  stored types through generic substitution so byte-copy helpers stay precise. Outputs
-  conservatively include possible stored origins; this does not model memory aliases,
-  allocation lifetimes or struct fields apart: a list that holds a pointer to a local arena is
-  derived from it whole.
+- **What a function keeps isn't worked out.** It was, for every function of a program, and written
+  in signatures (`from`, `into`) where the compiler couldn't see a body: an escape check over whole
+  programs, 10,000 lines of the checker's. Without it, and without what checked tasks by it, `ctxc check` of
+  KOTOR takes 0.87 s instead of 2.3, of engine/slice 0.89 instead of 2.0, and of ctxc's own source, those
+  10,000 lines shorter, 0.39 instead of 3.3 (Windows, best of 4). What is left is within one function (`points_at`, check_statements.ctx), and `--check-memory` finds the rest
+  where it runs: ctxc/rt/ctxcheck.c, linked only into a program built with it, which std's heap and
+  arena ask through std/checked.ctx (its other half, std/os/checked/on.ctx, takes its place). In such
+  a program each function has a frame, a use through a pointer notes its position, and a local whose
+  address is taken is `(*lNp)`, in memory of its own that ends with the function (emit_c.ctx, `checked`).
 - **Not planned: generating declarations inside the running compile** (Zig's `inline for` over
   fields with types as values, or Jai's `#insert`). It needs lazy analysis or a fixed-point loop
   in the checker, and generics would become compile-time values. Generated code is written out

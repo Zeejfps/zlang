@@ -1,0 +1,34 @@
+// A `&parallel fn`'s bind may read the caller's memory, and hold no way to write it (spec §15, Tasks).
+
+use std::{Mem, heap}
+
+struct Chunk { from: usize, sum: u64 }
+struct Holder { out: []mut u8 }
+struct Node { next: ?*Node, n: u32 }
+
+fn give { run: &parallel fn{ mut item: Chunk } } {
+    let mut c = Chunk{ from = 0, sum = 0 }
+    run{ item = &c }
+}
+
+fn read_all { mut item: Chunk, numbers: []u32, limit: *u32, tree: Node } { item.sum = numbers[item.from] + limit.* + tree.n }
+fn write_all { mut item: Chunk, out: []mut u8 } { out[item.from] = 0 }
+fn write_in { mut item: Chunk, holder: Holder } { holder.out[item.from] = 0 }
+fn count { mut item: Chunk, mut total: u64 } { total = total + item.sum }
+fn allocate { mut item: Chunk, mut heap: heap::Heap } { item.sum = 1 }
+fn tell { mut item: Chunk, done: &fn{} } { done{} }
+fn note {} {}
+
+fn main { mut mem: Mem } {
+    let numbers: [2]u32 = [1, 2]
+    let limit: u32 = 3
+    let mut out: [2]u8
+    let mut total: u64 = 0
+    let mut heap = heap::new{ &mem }
+    give{ run = read_all{ numbers = numbers[..], limit = &limit, tree = Node{ next = null, n = 1 }, _ } }
+    give{ run = allocate{ &heap, _ } }
+    give{ run = write_all{ out = out[..], _ } }  //~ error at 26: this bind runs on several threads at once, and its `out` is a []mut u8, which they could all write through: give each its own in the item, or share it through a `sync::Guarded`
+    give{ run = write_in{ holder = Holder{ out = out[..] }, _ } }  //~ error at 25: this bind runs on several threads at once, and its `holder`, a Holder, holds a []mut u8, which they could all write through: give each its own in the item, or share it through a `sync::Guarded`
+    give{ run = count{ &total, _ } }  //~ error at 22: this bind runs on several threads at once, and its `total` is a place they would all write: give each its own in the item, or share it through a `sync::Guarded`
+    give{ run = tell{ done = note{ _ }, _ } }  //~ error at 21: this bind runs on several threads at once, and its `done` is a &fn{}, which was made to be called on one: take it as a `&parallel fn`
+}

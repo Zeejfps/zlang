@@ -209,18 +209,18 @@ namespace client {
 
     // Runs link `link` until the task is cancelled, waking the window with `wake` when the
     // mailbox has something for it.
-    fn run_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, wake: &thread fn{} } -> ! {
+    fn run_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, server: Server, wake: &thread fn{} } -> ! {
         if not is_secure{ address = server.address, encrypt_loopback = server.encrypt_loopback } {
-            return try_link{ &net, &threads, &random, &mem, &mailbox, link, server, config = null, wake }
+            return try_link{ &net, &threads, &random, &mem, mailbox, link, server, config = null, wake }
         }
         // Over TLS, only the certificate pinned; with no pin, not at all.
         let pin = proto::read_fingerprint{ text = server.pin } ifnull {
-            tell_state{ &mailbox, link, state = State::unpinned, why = SAID_UNPINNED, wake }
+            tell_state{ mailbox, link, state = State::unpinned, why = SAID_UNPINNED, wake }
             return
         }
-        let config = try make_config{ &net, &threads, &mailbox, link, pin, fails = server.config_fails, wake }
+        let config = try make_config{ &net, &threads, mailbox, link, pin, fails = server.config_fails, wake }
         defer tls::free_client_config{ &net, config }
-        return try_link{ &net, &threads, &random, &mem, &mailbox, link, server, config, wake }
+        return try_link{ &net, &threads, &random, &mem, mailbox, link, server, config, wake }
     }
 
     // A config that couldn't be made (make_config's `fails`, tests).
@@ -230,11 +230,11 @@ namespace client {
     // as a connection's is: told (`down`, why), and made again after the link's waits, from
     // RETRY_FIRST_MS doubling, or at once where the window asks. `fails`: for tests, the first
     // this many tries fail. Fails only with task::cancelled.
-    fn make_config { mut net: Net, mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), link: u32, pin: [32]u8, fails: u32, wake: &fn{} } -> error(task::cancelled)!tls::ClientConfig {
+    fn make_config { mut net: Net, mut threads: Threads, mailbox: sync::Guarded(Mailbox), link: u32, pin: [32]u8, fails: u32, wake: &fn{} } -> error(task::cancelled)!tls::ClientConfig {
         let mut wait = RETRY_FIRST_MS
         let mut tried: u32 = 0
         while true {
-            tell_state{ &mailbox, link, state = State::connecting, why = "", wake }
+            tell_state{ mailbox, link, state = State::connecting, why = "", wake }
             let made = if tried < fails { fail_config{} } else { tls::make_client_config{ &net, options = tls::ClientOptions{ trust = tls::Trust::pinned{ fingerprint = pin }, .. } } }
             tried = tried + 1
             let error = match made {
@@ -245,29 +245,29 @@ namespace client {
             let mut f = fixed::new{ buf = buf[..] }
             let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
             utf8::push_fmt{ &b, text = @fmt("can't set up the encrypted connection: {}", error) } iferr {}
-            tell_state{ &mailbox, link, state = State::down, why = utf8::view{ b }.bytes, wake }
-            try wait_retry{ &threads, &mailbox, link, ms = wait, wake }
+            tell_state{ mailbox, link, state = State::down, why = utf8::view{ b }.bytes, wake }
+            try wait_retry{ &threads, mailbox, link, ms = wait, wake }
             wait = @min(wait * 2, RETRY_MOST_MS)
         }
     }
 
     // run_link's tries, over TLS with `config` where it is given.
-    fn try_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, wake: &thread fn{} } -> ! {
+    fn try_link { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, wake: &thread fn{} } -> ! {
         let mut h = heap::new{ &mem }
         let into = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = MESSAGE_MOST }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = into, count = 0 }
         let mut wait = RETRY_FIRST_MS
         while true {
-            tell_state{ &mailbox, link, state = State::connecting, why = "", wake }
-            let before = sync::with{ guarded = &mailbox, run = count_connections{ link, _ } }
-            let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, link, server, config, into, wake }
+            tell_state{ mailbox, link, state = State::connecting, why = "", wake }
+            let before = sync::with{ guarded = mailbox, run = count_connections{ link, _ } }
+            let ended = try connect_once{ &net, &threads, &random, &mem, mailbox, link, server, config, into, wake }
             if ended == State::refused or ended == State::changed { return }
             // Nothing answers yet: tried again, as after any other failure.
-            if ended == State::absent { tell_state{ &mailbox, link, state = State::down, why = "nothing answers on the server's address", wake } }
+            if ended == State::absent { tell_state{ mailbox, link, state = State::down, why = "nothing answers on the server's address", wake } }
             // Welcomed meanwhile: the waits start again from the first.
-            if sync::with{ guarded = &mailbox, run = count_connections{ link, _ } } != before { wait = RETRY_FIRST_MS }
+            if sync::with{ guarded = mailbox, run = count_connections{ link, _ } } != before { wait = RETRY_FIRST_MS }
             // Cancelled, it returns at once.
-            try wait_retry{ &threads, &mailbox, link, ms = wait, wake }
+            try wait_retry{ &threads, mailbox, link, ms = wait, wake }
             wait = @min(wait * 2, RETRY_MOST_MS)
         }
     }
@@ -276,9 +276,9 @@ namespace client {
 
     // The wait before link `link`'s next try, `ms` long, told to the window, or until the window
     // asks for a try at once (ask_retry) or a start (ask_start). Fails only with task::cancelled.
-    fn wait_retry { mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), link: u32, ms: u64, wake: &fn{} } -> error(task::cancelled)! {
-        if sync::with{ guarded = &mailbox, run = set_retry{ link, ms, _ } } { wake{} }
-        let waited = task::run_within{ cancel = &threads, nanoseconds = ms * 1000000, run = sync::when{ &threads, guarded = &mailbox, ready = has_retry{ link, _ }, run = take_retry{ link, _ }, _ } }
+    fn wait_retry { mut threads: Threads, mailbox: sync::Guarded(Mailbox), link: u32, ms: u64, wake: &fn{} } -> error(task::cancelled)! {
+        if sync::with{ guarded = mailbox, run = set_retry{ link, ms, _ } } { wake{} }
+        let waited = task::run_within{ cancel = &threads, nanoseconds = ms * 1000000, run = sync::when{ &threads, guarded = mailbox, ready = has_retry{ link, _ }, run = take_retry{ link, _ }, _ } }
         if waited is err{ error } { if error is task::cancelled { return task::cancelled } }
     }
 
@@ -301,8 +301,8 @@ namespace client {
     }
 
     // Asks link `link` to try again at once, if it waits to.
-    fn ask_retry { mut mailbox: sync::Guarded(Mailbox), link: u32 } {
-        sync::with{ guarded = &mailbox, run = set_retry_now{ link, _ } }
+    fn ask_retry { mailbox: sync::Guarded(Mailbox), link: u32 } {
+        sync::with{ guarded = mailbox, run = set_retry_now{ link, _ } }
     }
 
     fn set_retry_now { mut value: Mailbox, link: u32 } { find_link{ &value, link }.retry_now = true }
@@ -312,11 +312,11 @@ namespace client {
     // `changed` where the server's certificate isn't the one pinned, `absent` where nothing
     // answers on the server's address (told only where `absent` is). Fails only with
     // task::cancelled.
-    fn connect_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, into: []mut u8, wake: &fn{} } -> error(task::cancelled)!State {
-        let r = talk{ &net, &threads, &random, &mem, &mailbox, link, server, config, into, wake }
+    fn connect_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, into: []mut u8, wake: &fn{} } -> error(task::cancelled)!State {
+        let r = talk{ &net, &threads, &random, &mem, mailbox, link, server, config, into, wake }
         let error = match r {
             ok => {
-                tell_state{ &mailbox, link, state = State::down, why = "the server closed the connection", wake }
+                tell_state{ mailbox, link, state = State::down, why = "the server closed the connection", wake }
                 return State::down
             }
             err{ error } => error,
@@ -335,17 +335,17 @@ namespace client {
                 wrong_version => write_versions{ version, into = vb[..] },
                 else => why,
             }
-            if sync::with{ guarded = &mailbox, run = set_refused{ link, reason, version, why = said, _ } } { wake{} }
+            if sync::with{ guarded = mailbox, run = set_refused{ link, reason, version, why = said, _ } } { wake{} }
             return State::refused
         }
         if error is net::refused { return State::absent }
         // Another certificate than the pinned one: the handshake refused it before anything
         // was sent.
         if error is tls::untrusted {
-            tell_state{ &mailbox, link, state = State::changed, why = SAID_CHANGED, wake }
+            tell_state{ mailbox, link, state = State::changed, why = SAID_CHANGED, wake }
             return State::changed
         }
-        tell_state{ &mailbox, link, state = State::down, why, wake }
+        tell_state{ mailbox, link, state = State::down, why, wake }
         return State::down
     }
 
@@ -370,12 +370,12 @@ namespace client {
     // starts one (launch.ctx's start_server, bound) as the window asks, installing its service
     // where `service`.
     fn run_local {
-        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut mailbox: sync::Guarded(Mailbox), link: u32,
+        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mailbox: sync::Guarded(Mailbox), link: u32,
         address: net::Address, host: []u8, data: []u8, start: &thread fn{ service: bool, mut why: Why } -> !, wake: &thread fn{},
     } -> ! {
         // The local token goes to loopback alone: anywhere else is encrypted, and refuses it.
         if not net::is_loopback{ ip = address.ip } {
-            tell_state{ &mailbox, link, state = State::refused, why = SAID_NOT_LOOPBACK, wake }
+            tell_state{ mailbox, link, state = State::refused, why = SAID_NOT_LOOPBACK, wake }
             return
         }
         let mut h = heap::new{ &mem }
@@ -386,39 +386,39 @@ namespace client {
         let mut quiet = false
         let mut wait = RETRY_FIRST_MS
         while true {
-            if let service = sync::with{ guarded = &mailbox, run = take_start{ link, _ } } {
-                tell_state{ &mailbox, link, state = State::starting, why = "", wake }
+            if let service = sync::with{ guarded = mailbox, run = take_start{ link, _ } } {
+                tell_state{ mailbox, link, state = State::starting, why = "", wake }
                 let mut why: Why
                 let started = start{ service, &why }
                 if started is err{ error } {
                     if error is task::cancelled { return error }
                     let mut wb: [240]u8
-                    tell_state{ &mailbox, link, state = State::start_failed, why = write_start_failure{ error, why, into = wb[..] }, wake }
+                    tell_state{ mailbox, link, state = State::start_failed, why = write_start_failure{ error, why, into = wb[..] }, wake }
                     // Not tried again until the window asks.
-                    try sync::when{ &threads, guarded = &mailbox, ready = has_start{ link, _ }, run = notice{ _ } }
+                    try sync::when{ &threads, guarded = mailbox, ready = has_start{ link, _ }, run = notice{ _ } }
                     continue
                 }
                 quiet = false
                 wait = RETRY_FIRST_MS
             }
             if read_local_token{ &fs, data, into = &token } is err {
-                if not quiet { tell_state{ &mailbox, link, state = State::absent, why = "", wake } }
+                if not quiet { tell_state{ mailbox, link, state = State::absent, why = "", wake } }
                 quiet = true
             } else {
-                if not quiet { tell_state{ &mailbox, link, state = State::connecting, why = "", wake } }
-                let before = sync::with{ guarded = &mailbox, run = count_connections{ link, _ } }
-                let ended = try connect_once{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address, host, token = token[..], .. }, config = null, into, wake }
+                if not quiet { tell_state{ mailbox, link, state = State::connecting, why = "", wake } }
+                let before = sync::with{ guarded = mailbox, run = count_connections{ link, _ } }
+                let ended = try connect_once{ &net, &threads, &random, &mem, mailbox, link, server = Server{ address, host, token = token[..], .. }, config = null, into, wake }
                 if ended == State::refused { return }
                 if ended == State::absent {
-                    if not quiet { tell_state{ &mailbox, link, state = State::absent, why = "", wake } }
+                    if not quiet { tell_state{ mailbox, link, state = State::absent, why = "", wake } }
                     quiet = true
                 } else {
                     quiet = false
                 }
-                if sync::with{ guarded = &mailbox, run = count_connections{ link, _ } } != before { wait = RETRY_FIRST_MS }
+                if sync::with{ guarded = mailbox, run = count_connections{ link, _ } } != before { wait = RETRY_FIRST_MS }
             }
             // The wait, or less if the window asks for a try or a start meanwhile.
-            try wait_retry{ &threads, &mailbox, link, ms = wait, wake }
+            try wait_retry{ &threads, mailbox, link, ms = wait, wake }
             wait = @min(wait * 2, RETRY_MOST_MS)
         }
     }
@@ -440,8 +440,8 @@ namespace client {
 
     // Asks link `link`'s run_local to start a server on this machine, installing its service where
     // `service`.
-    fn ask_start { mut mailbox: sync::Guarded(Mailbox), link: u32, service: bool } {
-        sync::with{ guarded = &mailbox, run = set_start{ link, service, _ } }
+    fn ask_start { mailbox: sync::Guarded(Mailbox), link: u32, service: bool } {
+        sync::with{ guarded = mailbox, run = set_start{ link, service, _ } }
     }
 
     fn set_start { mut value: Mailbox, link: u32, service: bool } {
@@ -464,8 +464,8 @@ namespace client {
     fn notice { mut value: Mailbox } -> ! {}
 
     // Link `link`'s state, told to the window: woken if nothing else waited for it.
-    fn tell_state { mut mailbox: sync::Guarded(Mailbox), link: u32, state: State, why: []u8, wake: &fn{} } {
-        if sync::with{ guarded = &mailbox, run = set_state{ link, state, why, _ } } { wake{} }
+    fn tell_state { mailbox: sync::Guarded(Mailbox), link: u32, state: State, why: []u8, wake: &fn{} } {
+        if sync::with{ guarded = mailbox, run = set_state{ link, state, why, _ } } { wake{} }
     }
 
     // Whether the window is to be woken.
@@ -481,8 +481,8 @@ namespace client {
 
     // A message received on link `link`, into its inbox: the window woken if nothing else waited
     // for it.
-    fn deliver { mut mailbox: sync::Guarded(Mailbox), link: u32, bytes: []mut u8, wake: &fn{} } -> ! {
-        if try sync::with{ guarded = &mailbox, run = post{ link, bytes, _ } } { wake{} }
+    fn deliver { mailbox: sync::Guarded(Mailbox), link: u32, bytes: []mut u8, wake: &fn{} } -> ! {
+        if try sync::with{ guarded = mailbox, run = post{ link, bytes, _ } } { wake{} }
     }
 
     // Marks that the mailbox has something the window has not taken: whether it had nothing, so
@@ -495,25 +495,26 @@ namespace client {
 
     // One connection, from connecting to its end: over TLS with `config` (its handshake within
     // HANDSHAKE_NS, the server named by its address), else plain.
-    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, into: []mut u8, wake: &fn{} } -> ! {
+    fn talk { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, server: Server, config: ?tls::ClientConfig, into: []mut u8, wake: &fn{} } -> ! {
         let tcp = try net::connect{ &net, address = server.address }
         defer net::close{ &net, socket = tcp }
-        let c = config ifnull { return talk_over{ &net, &threads, &random, &mem, &mailbox, link, server, stream = http::Stream::plain{ socket = tcp }, into, wake } }
+        let c = config ifnull { return talk_over{ &net, &threads, &random, &mem, mailbox, link, server, stream = http::Stream::plain{ socket = tcp }, into, wake } }
         let mut ib: [64]u8
         let mut tb: [tls::BUFFER]u8
         let mut session: tls::Stream
         try task::run_within{ cancel = &net, nanoseconds = HANDSHAKE_NS, run = tls::begin_client{ &net, stream = &session, socket = tcp, config = c, host = ib[..write_ip{ ip = server.address.ip, into = ib[..] }], buffer = tb[..], _ } }
         let shared: *mut tls::Stream = &session
         defer tls::free{ &net, stream = shared }
-        return talk_over{ &net, &threads, &random, &mem, &mailbox, link, server, stream = http::Stream::secure{ tls = shared }, into, wake }
+        return talk_over{ &net, &threads, &random, &mem, mailbox, link, server, stream = http::Stream::secure{ tls = shared }, into, wake }
     }
 
     // talk's WebSocket over `stream`: the hello, the welcome, then run_welcomed.
-    fn talk_over { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, server: Server, stream: http::Stream, into: []mut u8, wake: &fn{} } -> ! {
+    fn talk_over { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, server: Server, stream: http::Stream, into: []mut u8, wake: &fn{} } -> ! {
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream, buffer = buffer[..], host = server.host, target = "/", protocols = [], headers = [] }
-        try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::hello{ version = proto::VERSION, token = server.token } }
-        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
+        let socket = try websocket::connect{ &net, &threads, &random, stream, buffer = buffer[..], host = server.host, target = "/", protocols = [], headers = [] }
+        defer websocket::free{ socket }
+        try send_message{ &net, &threads, &mem, sender = socket.sender, message = proto::ToServer::hello{ version = proto::VERSION, token = server.token } }
+        let first = try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into }
         let text{ text } = first else { return not_welcomed }
         let mut wb: [4096]u8
         let mut wf = fixed::new{ buf = wb[..] }
@@ -521,20 +522,16 @@ namespace client {
         let answer = proto::read_to_client{ &reader, heap = &wf, realloc = fixed::alloc } iferr { return not_welcomed }
         if answer is refused{ reason, version } { return refused{ reason, version } }
         let welcome{ device, machine } = answer else { return not_welcomed }
-        if try sync::with{ guarded = &mailbox, run = welcome{ link, device, machine = machine ifnull "", _ } } { wake{} }
-        return run_welcomed{ &net, &threads, &mem, &mailbox, link, receiver = &socket.receiver, sender = &socket.sender, into, wake }
+        if try sync::with{ guarded = mailbox, run = welcome{ link, device, machine = machine ifnull "", _ } } { wake{} }
+        return run_welcomed{ &net, &threads, &mem, mailbox, link, receiver = socket.receiver, sender = socket.sender, into, wake }
     }
 
-    // A welcomed connection: a task sends the outbox while this one receives. The receiver and
-    // the sender come as places of their own: a task sharing a socket's sender while its owner
-    // receives on the same socket local is refused by the task check, which takes the sender's
-    // place, kept in itself by every send (`&into sender`), as a read of the whole local once a
-    // Sender can hold a pointer (a TLS stream's).
-    fn run_welcomed { mut net: Net, mut threads: Threads, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8, wake: &fn{} } -> ! {
+    // A welcomed connection: a task sends the outbox while this one receives.
+    fn run_welcomed { mut net: Net, mut threads: Threads, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, receiver: websocket::Receiver, sender: websocket::Sender, into: []mut u8, wake: &fn{} } -> ! {
         let mut sending: task::Task(!)
-        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &mailbox, link, &sender, _ } }
+        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, mailbox, link, sender, _ } }
         let mut h = heap::new{ &mem }
-        let received = receive_all{ &net, &threads, &mailbox, &h, link, &receiver, &sender, into, wake }
+        let received = receive_all{ &net, &threads, mailbox, &h, link, receiver, sender, into, wake }
         _ = task::cancel{ &threads, task = &sending }
         return received
     }
@@ -576,9 +573,9 @@ namespace client {
     }
 
     // Every message, into the inbox, until the connection ends.
-    fn receive_all { mut net: Net, mut threads: Threads, mut mailbox: sync::Guarded(Mailbox), mut h: heap::Heap, link: u32, mut receiver: websocket::Receiver, mut sender: websocket::Sender, into: []mut u8, wake: &fn{} } -> ! {
+    fn receive_all { mut net: Net, mut threads: Threads, mailbox: sync::Guarded(Mailbox), mut h: heap::Heap, link: u32, receiver: websocket::Receiver, sender: websocket::Sender, into: []mut u8, wake: &fn{} } -> ! {
         while true {
-            let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
+            let message = try websocket::receive{ &net, &threads, receiver, sender, into }
             match message {
                 text{ text } => {
                     let mut rb: [64]u8
@@ -586,13 +583,13 @@ namespace client {
                     if let reason = proto::find_refusal{ text = text.bytes, heap = &rf, realloc = fixed::alloc } { return refused{ reason, version = proto::VERSION } }
                     let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.bytes.len }
                     slice::copy(u8){ dst = copy, src = text.bytes }
-                    try deliver{ &mailbox, link, bytes = copy, wake }
+                    try deliver{ mailbox, link, bytes = copy, wake }
                 }
                 binary{ bytes } => {
                     let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = bytes.len + 1 }
                     copy[0] = BINARY
                     slice::copy(u8){ dst = copy[1..], src = bytes }
-                    try deliver{ &mailbox, link, bytes = copy, wake }
+                    try deliver{ mailbox, link, bytes = copy, wake }
                 }
                 close => { return }
             }
@@ -606,12 +603,12 @@ namespace client {
     }
 
     // Sends link `link`'s outbox's messages as they come, until it is cancelled or a send fails.
-    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, mut sender: websocket::Sender } -> ! {
+    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, sender: websocket::Sender } -> ! {
         let mut h = heap::new{ &mem }
         while true {
-            let bytes = try sync::when{ &threads, guarded = &mailbox, ready = has_outgoing{ link, _ }, run = take_outgoing{ &mem, link, _ } }
+            let bytes = sync::take{ owned = try sync::when{ &threads, guarded = mailbox, ready = has_outgoing{ link, _ }, run = take_outgoing{ &mem, link, _ } } }
             let binary = bytes.len > 0 and bytes[0] == BINARY
-            let sent = if binary { websocket::send_binary{ &net, &threads, &sender, bytes = bytes[1..] } } else { websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = bytes } } }
+            let sent = if binary { websocket::send_binary{ &net, &threads, sender, bytes = bytes[1..] } } else { websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = bytes } } }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = bytes, count = 0 }
             if sent is err{ error } { return error }
         }
@@ -621,7 +618,7 @@ namespace client {
 
     // The oldest message to send, out of the outbox, copied into memory from std's heap that the
     // caller frees.
-    fn take_outgoing { mut value: Mailbox, mut mem: Mem, link: u32 } -> ![]mut u8 {
+    fn take_outgoing { mut value: Mailbox, mut mem: Mem, link: u32 } -> !sync::Owned([]mut u8) {
         let heap = value.heap
         let l = find_link{ &value, link }
         let items = list::items{ list = l.outbox }
@@ -632,16 +629,16 @@ namespace client {
         for i in 1..items.len { items[i - 1] = items[i] }
         _ = list::pop{ list = &l.outbox }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap, mem = first, count = 0 }
-        return copy
+        return sync::own{ value = copy }
     }
 
     // A message written as JSON and sent at once.
-    fn send_message { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, message: proto::ToServer } -> ! {
+    fn send_message { mut net: Net, mut threads: Threads, mut mem: Mem, sender: websocket::Sender, message: proto::ToServer } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
         try proto::write_to_server{ &writer, value = message }
-        try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } }
+        try websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = json::view{ writer } } }
     }
 
     // ---- jobs
@@ -649,8 +646,8 @@ namespace client {
     // Gives link `link`'s task (run_slot) a job, which cancels the one it runs: what it was told
     // of the old one stays until the new one tells otherwise, but a pairing's starts afresh. The
     // job's version.
-    fn give_job { mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job } -> u32 {
-        return sync::with{ guarded = &mailbox, run = set_job{ link, job, _ } }
+    fn give_job { mailbox: sync::Guarded(Mailbox), link: u32, job: Job } -> u32 {
+        return sync::with{ guarded = mailbox, run = set_job{ link, job, _ } }
     }
 
     fn set_job { mut value: Mailbox, link: u32, job: Job } -> u32 {
@@ -671,30 +668,30 @@ namespace client {
     // Link `link`'s task: each job the window gives it (give_job), run until the next comes, until
     // it is cancelled. A local job starts a server with `exe` on the data folder `data` (launch.ctx).
     fn run_slot {
-        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut mailbox: sync::Guarded(Mailbox),
+        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut proc: Proc, mailbox: sync::Guarded(Mailbox),
         link: u32, data: []u8, exe: []u8, wake: &thread fn{},
     } -> ! {
         let mut seen: u32 = 0
         while true {
-            let job = try sync::when{ &threads, guarded = &mailbox, ready = has_new_job{ link, seen, _ }, run = take_job{ link, _ } }
+            let job = try sync::when{ &threads, guarded = mailbox, ready = has_new_job{ link, seen, _ }, run = take_job{ link, _ } }
             seen = job.version
             if job.kind == JobKind::none { continue }
             let mut running: task::Task(!)
-            try task::start_concurrent{ &threads, task = &running, run = run_job{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link, job, data, exe, wake, _ } }
-            try sync::when{ &threads, guarded = &mailbox, ready = has_new_job{ link, seen, _ }, run = notice{ _ } }
+            try task::start_concurrent{ &threads, task = &running, run = run_job{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link, job, data, exe, wake, _ } }
+            try sync::when{ &threads, guarded = mailbox, ready = has_new_job{ link, seen, _ }, run = notice{ _ } }
             _ = task::cancel{ &threads, task = &running }
         }
     }
 
     fn run_job {
-        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut mailbox: sync::Guarded(Mailbox),
+        mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut fs: Fs, mut proc: Proc, mailbox: sync::Guarded(Mailbox),
         link: u32, job: Job, data: []u8, exe: []u8, wake: &thread fn{},
     } -> ! {
         let host = job.host[..job.host_len]
         match job.kind {
-            remote => { return try run_link{ &net, &threads, &random, &mem, &mailbox, link, server = Server{ address = job.address, host, token = job.token[..job.token_len], pin = job.pin[..job.pin_len], encrypt_loopback = job.encrypt_loopback, config_fails = job.config_fails }, wake } }
-            local => { return try run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link, address = job.address, host, data, start = launch_server{ &proc, &fs, exe, data, address = job.address, more = [], _ }, wake } }
-            pair => { return try run_pair{ &net, &threads, &random, &mem, &mailbox, link, job, wake } }
+            remote => { return try run_link{ &net, &threads, &random, &mem, mailbox, link, server = Server{ address = job.address, host, token = job.token[..job.token_len], pin = job.pin[..job.pin_len], encrypt_loopback = job.encrypt_loopback, config_fails = job.config_fails }, wake } }
+            local => { return try run_local{ &net, &threads, &random, &mem, &fs, mailbox, link, address = job.address, host, data, start = launch_server{ &proc, &fs, exe, data, address = job.address, more = [], _ }, wake } }
+            pair => { return try run_pair{ &net, &threads, &random, &mem, mailbox, link, job, wake } }
             none => {}
         }
     }
@@ -713,9 +710,9 @@ namespace client {
     // is checked: a machine in the middle shows a certificate of its own, which the server's
     // proof doesn't name. The connection is closed once the token came; the link's next job uses
     // it. A code that isn't ten letters and digits is turned down here, without connecting.
-    fn run_pair { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &thread fn{} } -> ! {
-        tell_pairing{ &mailbox, link, job = job.version, step = 1, wake }
-        let r = task::run_within{ cancel = &threads, nanoseconds = job.within_ns, run = pair_once{ &net, &threads, &random, &mem, &mailbox, link, job, wake, _ } }
+    fn run_pair { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &thread fn{} } -> ! {
+        tell_pairing{ mailbox, link, job = job.version, step = 1, wake }
+        let r = task::run_within{ cancel = &threads, nanoseconds = job.within_ns, run = pair_once{ &net, &threads, &random, &mem, mailbox, link, job, wake, _ } }
         let error = match r {
             ok => { return }
             err{ error } => error,
@@ -742,10 +739,10 @@ namespace client {
             PairFailure::no_answer
         } else { PairFailure::other }
         let version = if error is refused{ version } { version } else { 0 }
-        if sync::with{ guarded = &mailbox, run = fail_pairing{ link, job = job.version, failure, version, why, _ } } { wake{} }
+        if sync::with{ guarded = mailbox, run = fail_pairing{ link, job = job.version, failure, version, why, _ } } { wake{} }
     }
 
-    fn pair_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &fn{} } -> ! {
+    fn pair_once { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, job: Job, wake: &fn{} } -> ! {
         let mut cb: [10]u8
         let code = proto::read_pair_code{ text = job.code[..job.code_len], into = &cb } ifnull { return refused{ reason = proto::Refusal::wrong_code, version = proto::VERSION } }
         // The code's key (about 230 ms), before connecting.
@@ -761,7 +758,7 @@ namespace client {
         defer net::close{ &net, socket = tcp }
         // Plain: the proofs over no fingerprint.
         if not secure {
-            return pair_over{ &net, &threads, &random, &mem, &mailbox, link, job, key, stream = http::Stream::plain{ socket = tcp }, fingerprint = "", wake }
+            return pair_over{ &net, &threads, &random, &mem, mailbox, link, job, key, stream = http::Stream::plain{ socket = tcp }, fingerprint = "", wake }
         }
         let config = try tls::make_client_config{ &net, options = tls::ClientOptions{ trust, .. } }
         defer tls::free_client_config{ &net, config }
@@ -775,24 +772,25 @@ namespace client {
         let shared: *mut tls::Stream = &session
         defer tls::free{ &net, stream = shared }
         let seen = proto::write_fingerprint{ fingerprint = tls::compute_fingerprint{ der = tls::get_peer_certificate{ stream = session } } }
-        return pair_over{ &net, &threads, &random, &mem, &mailbox, link, job, key, stream = http::Stream::secure{ tls = shared }, fingerprint = seen[..], wake }
+        return pair_over{ &net, &threads, &random, &mem, mailbox, link, job, key, stream = http::Stream::secure{ tls = shared }, fingerprint = seen[..], wake }
     }
 
     // pair_once's WebSocket over `stream`: the proofs made over `fingerprint` (the text of the
     // certificate's the device sees; empty over a plain connection), which is the pin kept.
-    fn pair_over { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mut mailbox: sync::Guarded(Mailbox), link: u32, job: Job, key: [32]u8, stream: http::Stream, fingerprint: []u8, wake: &fn{} } -> ! {
+    fn pair_over { mut net: Net, mut threads: Threads, mut random: Random, mut mem: Mem, mailbox: sync::Guarded(Mailbox), link: u32, job: Job, key: [32]u8, stream: http::Stream, fingerprint: []u8, wake: &fn{} } -> ! {
         // A nonce of this pairing's own, which both proofs cover (protocol 21).
         let mut bytes: [16]u8
         std::random::fill{ &random, into = bytes[..] }
         let nonce = proto::write_nonce{ bytes }
         let proof = proto::make_device_proof{ key, fingerprint, nonce = nonce[..] }
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream, buffer = buffer[..], host = job.host[..job.host_len], target = "/", protocols = [], headers = [] }
-        tell_pairing{ &mailbox, link, job = job.version, step = 2, wake }
-        try send_message{ &net, &threads, &mem, sender = &socket.sender, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce = nonce[..], name = job.name[..job.name_len] } }
+        let socket = try websocket::connect{ &net, &threads, &random, stream, buffer = buffer[..], host = job.host[..job.host_len], target = "/", protocols = [], headers = [] }
+        defer websocket::free{ socket }
+        tell_pairing{ mailbox, link, job = job.version, step = 2, wake }
+        try send_message{ &net, &threads, &mem, sender = socket.sender, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce = nonce[..], name = job.name[..job.name_len] } }
         let mut into: [16384]u8
-        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
-        tell_pairing{ &mailbox, link, job = job.version, step = 3, wake }
+        let first = try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = into[..] }
+        tell_pairing{ mailbox, link, job = job.version, step = 3, wake }
         let text{ text } = first else { return not_welcomed }
         let mut rb: [16384]u8
         let mut rf = fixed::new{ buf = rb[..] }
@@ -802,12 +800,12 @@ namespace client {
         let paired{ device, token, machine, proof = proven } = answer else { return not_welcomed }
         // The server knows the code too: else nothing is kept.
         if not proto::is_proof{ proof = proven, made = proto::make_server_proof{ key, fingerprint, nonce = nonce[..] } } { return unproven }
-        _ = websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "paired" } } iferr {}
-        if sync::with{ guarded = &mailbox, run = end_pairing{ link, job = job.version, device, token, machine = machine ifnull "", pin = fingerprint, _ } } { wake{} }
+        _ = websocket::close{ &net, &threads, sender = socket.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "paired" } } iferr {}
+        if sync::with{ guarded = mailbox, run = end_pairing{ link, job = job.version, device, token, machine = machine ifnull "", pin = fingerprint, _ } } { wake{} }
     }
 
-    fn tell_pairing { mut mailbox: sync::Guarded(Mailbox), link: u32, job: u32, step: u8, wake: &fn{} } {
-        if sync::with{ guarded = &mailbox, run = set_pair_step{ link, job, step, _ } } { wake{} }
+    fn tell_pairing { mailbox: sync::Guarded(Mailbox), link: u32, job: u32, step: u8, wake: &fn{} } {
+        if sync::with{ guarded = mailbox, run = set_pair_step{ link, job, step, _ } } { wake{} }
     }
 
     // A pairing's step, its end and its failure are told for the job they are of (`job`, its
@@ -850,8 +848,8 @@ namespace client {
     }
 
     // Link `link`'s pairing as it stands.
-    fn get_pairing { mut mailbox: sync::Guarded(Mailbox), link: u32 } -> Pairing {
-        return sync::with{ guarded = &mailbox, run = read_pairing{ link, _ } }
+    fn get_pairing { mailbox: sync::Guarded(Mailbox), link: u32 } -> Pairing {
+        return sync::with{ guarded = mailbox, run = read_pairing{ link, _ } }
     }
 
     fn read_pairing { value: Mailbox, link: u32 } -> Pairing { return list::items{ list = value.links }[link].pairing }

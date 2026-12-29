@@ -3,5 +3,5 @@
 //# exit: 1
 //# stdout:
 //| ./t.ctx:15: fail: tasks_check: n < 3: 5 < 3
-//|   started from tasks_check (./t.ctx:23:16)
+//|   started from tasks_check (./t.ctx:23:49)
 //| tests: 2 run, 1 passed, 1 failed, 0 skipped, 0 not selected, 5 checks

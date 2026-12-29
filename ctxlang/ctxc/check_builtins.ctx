@@ -376,8 +376,6 @@ namespace check {
                 if t == types::ERROR { _ = expr{ &c, e = args[i], exp = types::NO_TYPE } } else { expect{ &c, e = args[i], t } }
                 i = i + 1
             }
-            // What is stored through p can't hold a local's address (§14, Escape check).
-            if k > 1 and not arith and t != types::ERROR { check_store{ &c, root = NONE, through = true, rhs = args[k - 1], at = expr_at{ e = args[k - 1] }, part = NONE } }
         }
         if k == 0 or slice::eq_bytes{ a = op, b = "atomic_store" } { return types::VOID }
         if t == types::ERROR { return types::ERROR }
@@ -647,64 +645,6 @@ namespace check {
         return slice::eq_bytes{ a = name.text, b = "fmt" } and args.len > 0 and args[0].k is str
     }
 
-    // Whether e is a writer that holds no places, so that calling it stores nothing anywhere
-    // but through the put it is given (a held store's, borrow_call): an @fmt without a put whose
-    // holes are values, which the language writes, quiet writers, or binds whose arguments hold
-    // no place they could store into.
-    fn quiet_writer { mut c: Checker, e: syntax::Expr } -> bool {
-        if not is_writer_fmt{ e } or held_of{ c, e }.len > 0 { return false }
-        let builtin{ args } = e.k else { return false }
-        for h in args[1..] {
-            if is_writer_fmt{ e = h } {
-                if not quiet_writer{ &c, e = h } { return false }
-                continue
-            }
-            let t = types::prune{ s = c.ty, t = type_of_expr{ c, e = h } }
-            if not (types::get{ s = c.ty, id = t } is func) { continue }
-            let braced{ items, bind } = h.k else { return false }
-            if not bind { return false }
-            for it in items {
-                if it.spread or holds_mut_ptr{ &c, t = type_of_expr{ c, e = it.value }, seen = no_vars{} } { return false }
-            }
-        }
-        return true
-    }
-
-    // Whether a value of type t can hold a pointer to memory it may change: a `*mut`, a
-    // `[]mut`, a bound function, or a type parameter's value, which may be one.
-    fn holds_mut_ptr { mut c: Checker, t: Id, seen: []u32 } -> bool {
-        if t == types::NO_TYPE { return false }
-        let x = types::prune{ s = c.ty, t }
-        match types::get{ s = c.ty, id = x } {
-            ptr{ mutable } | slice{ mutable } => { return mutable }
-            param => { return true }
-            func{ bound } => { return bound }
-            opt{ elem } | array{ elem } => { return holds_mut_ptr{ &c, t = elem, seen } }
-            distinct{ base } => { return holds_mut_ptr{ &c, t = base, seen } }
-            record{ decl } => {
-                if has_id{ xs = seen, n = decl } { return false }
-                let inner = set_add{ c, xs = seen, n = decl }
-                for f in struct_fields{ &c, t = x } {
-                    if holds_mut_ptr{ &c, t = f.ty, seen = inner } { return true }
-                }
-                return false
-            }
-            sum{ decl } => {
-                if has_id{ xs = seen, n = decl } { return false }
-                let inner = set_add{ c, xs = seen, n = decl }
-                for v in variants_of{ &c, t = x } {
-                    let fs = v.fields ifnull { continue }
-                    for f in fs {
-                        if holds_mut_ptr{ &c, t = f.ty, seen = inner } { return true }
-                    }
-                }
-                return false
-            }
-            strlit | intlit | floatlit => { return false }
-            else => { return holds_ptr{ &c, t, seen, unknown = true } }
-        }
-    }
-
     // B, for an old sink of type t, `*B` or `*mut B` (sink_rewrite); NO_TYPE for anything else.
     fn sink_of { c: Checker, t: Id } -> Id {
         if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is ptr{ elem } { return types::prune{ s = c.ty, t = elem } }
@@ -752,16 +692,8 @@ namespace check {
     // converts to (rule 6).
     fn writer_of_put { mut c: Checker, p: Id } -> Id {
         let mut fs = list::new(types::Field){ realloc = arena::alloc, heap = c.heap }
-        push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = p, .. } }
-        return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = result_of{ c, t = p }, bound = true, external = false, keeps = from_put{ c }, thread = false }
-    }
-
-    // A writer's contract, `from put`: it passes its put's errors up, which may hold what the
-    // put does (§14, Escape check, rule 7).
-    fn from_put { c: Checker } -> []types::Keep {
-        let mut ks = list::new(types::Keep){ realloc = arena::alloc, heap = c.heap }
-        try! list::push{ list = &ks, item = types::Keep{ arg = "put", into = "", place = false, .. } }
-        return list::items{ list = ks }
+        push{ xs = &fs, n = types::Field{ name = "put", mutable = false, ty = p } }
+        return types::func{ s = &c.ty, fields = list::items{ list = fs }, ret = result_of{ c, t = p }, bound = true, external = false, thread = syntax::Crossing::none }
     }
 
     // `@fmt("format", args...)` where a writer is expected, `fmt::Writer(E)` (value), or
@@ -942,10 +874,7 @@ namespace check {
             let mut set = types::ERROR
             if types::get{ s = c.ty, id = result_of{ c, t = put } } is res{ errs } { set = errs }
             errorf{ &c, at, msg = @fmt("a function in a hole is a writer, which @fmt calls with its put: a `fmt::Writer(E)` with E = {}, and this is {}", tstr{ c, t = set }.bytes, tstr{ c, t }.bytes) }
-            return
         }
-        // It is called as w, whose contract says what it keeps (check_fn_values).
-        try! map::put{ m = &c.pieces_as, key = expr_key{ e }, value = w }
     }
 
     // A hole of type t that the language doesn't write and no writer piece names (rule 7): an

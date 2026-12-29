@@ -213,7 +213,7 @@ namespace mcp {
     // Answers a request to PATH, as the header says.
     // `socket`: the connection's, counted as one without a token shown (conn.ctx) until a request
     // names its caller.
-    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: conn::Server, mut net: Net, exchange: http::Exchange, socket: net::Socket } -> ! {
+    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(hub::Hub), server: conn::Server, mut net: Net, exchange: http::Exchange, socket: net::Socket } -> ! {
         let request = exchange.request
         // A Host this server isn't (DNS rebinding's), refused.
         let host = http::find_header{ headers = request.headers, name = "host" } ifnull ""
@@ -224,16 +224,16 @@ namespace mcp {
         let auth = http::find_header{ headers = request.headers, name = "authorization" } ifnull ""
         let prefix: []u8 = "Bearer "
         let token: []u8 = if auth.len > prefix.len and is_bearer{ auth } { auth[prefix.len..] } else { "" }
-        let found = sync::with{ guarded = &hub, run = find_caller{ token, local = server.token, _ } }
+        let found = sync::with{ guarded = hub, run = find_caller{ token, local = server.token, _ } }
         let caller = found ifnull {
             thread::sleep{ &threads, nanoseconds = conn::WRONG_TOKEN_NS }
             return refuse_error{ &net, exchange, status = 401, code = INVALID_REQUEST, message = "a token of zultree's is needed: Authorization: Bearer TOKEN" }
         }
-        sync::with{ guarded = &hub, run = conn::forget_unproven{ socket = socket.id, _ } }
+        sync::with{ guarded = hub, run = conn::forget_unproven{ socket = socket.id, _ } }
         let session = http::find_header{ headers = request.headers, name = "mcp-session-id" }
         if request.method == "DELETE" {
             let id = session ifnull { return respond_error{ &net, exchange, status = 400, id = null, code = NO_SESSION, message = "no Mcp-Session-Id" } }
-            if not sync::with{ guarded = &hub, run = end_session{ id, caller, _ } } { return respond_error{ &net, exchange, status = 404, id = null, code = NO_SESSION, message = "no such session" } }
+            if not sync::with{ guarded = hub, run = end_session{ id, caller, _ } } { return respond_error{ &net, exchange, status = 404, id = null, code = NO_SESSION, message = "no such session" } }
             return http::respond{ &net, exchange, status = 200, headers = [], body = "" }
         }
         if request.method != "POST" {
@@ -241,10 +241,10 @@ namespace mcp {
             return http::respond{ &net, exchange, status = 405, headers = allow[..], body = "" }
         }
         // At most CALLS_MOST of a caller's requests at once.
-        if not sync::with{ guarded = &hub, run = begin_call{ caller, _ } } {
+        if not sync::with{ guarded = hub, run = begin_call{ caller, _ } } {
             return respond_error{ &net, exchange, status = 429, id = null, code = INVALID_REQUEST, message = "too many requests of yours at once" }
         }
-        defer sync::with{ guarded = &hub, run = end_call{ caller, _ } }
+        defer sync::with{ guarded = hub, run = end_call{ caller, _ } }
         // The body, as long as it says it is (at most BODY_MOST), read within BODY_NS.
         if request.framing is length{ n } {
             if n > BODY_MOST { return respond_error{ &net, exchange, status = 413, id = null, code = INVALID_REQUEST, message = "the request is too long" } }
@@ -257,7 +257,7 @@ namespace mcp {
         }
         if not read { return respond_error{ &net, exchange, status = 413, id = null, code = INVALID_REQUEST, message = "the request is too long" } }
         let version = http::find_header{ headers = request.headers, name = "mcp-protocol-version" }
-        return try post{ &threads, &proc, &fs, &mem, &clock, &hub, server, &net, exchange, caller, token, session, version, text = list::items{ list = body } }
+        return try post{ &threads, &proc, &fs, &mem, &clock, hub, server, &net, exchange, caller, token, session, version, text = list::items{ list = body } }
     }
 
     // A request's body into `body`: whether it was at most BODY_MOST bytes (else it stops there).
@@ -369,7 +369,7 @@ namespace mcp {
     }
 
     // A POST's JSON-RPC message, `text`, from `caller`, as the header says.
-    fn post { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), server: conn::Server, mut net: Net, exchange: http::Exchange, caller: proto::By, token: []u8, session: ?[]u8, version: ?[]u8, text: []u8 } -> ! {
+    fn post { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(hub::Hub), server: conn::Server, mut net: Net, exchange: http::Exchange, caller: proto::By, token: []u8, session: ?[]u8, version: ?[]u8, text: []u8 } -> ! {
         let pages = mem::reserve{ &mem, size = BODY_MOST * 4 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -400,12 +400,12 @@ namespace mcp {
         }
         if not is_good_id{ id } { return respond_error{ &net, exchange, status = 400, id = null, code = INVALID_REQUEST, message = "an id is a string or an integer" } }
         if method == "initialize" {
-            return try initialize{ &hub, &net, exchange, caller, id, params = message.params, &scratch }
+            return try initialize{ hub, &net, exchange, caller, id, params = message.params, &scratch }
         }
         let known = method == "ping" or method == "tools/list" or method == "tools/call"
         if not known { return respond_error{ &net, exchange, status = 200, id, code = NO_METHOD, message = "no such method" } }
         let given = session ifnull { return respond_error{ &net, exchange, status = 400, id, code = NO_SESSION, message = "no Mcp-Session-Id: initialize first" } }
-        let s = sync::with{ guarded = &hub, run = find_session{ id = given, caller, _ } } ifnull {
+        let s = sync::with{ guarded = hub, run = find_session{ id = given, caller, _ } } ifnull {
             return respond_error{ &net, exchange, status = 404, id, code = NO_SESSION, message = "no such session: initialize again" }
         }
         if let v = version {
@@ -431,7 +431,7 @@ namespace mcp {
             let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
             defer utf8::free{ &b }
             let calling = hub::Calling{ by = caller, token, local = server.token }
-            let failed = tools::call{ &threads, &proc, &fs, &mem, &clock, &hub, data = server.data, caller, calling, name = params.name, arguments, &b } iferr err{ error } {
+            let failed = tools::call{ &threads, &proc, &fs, &mem, &clock, hub, data = server.data, caller, calling, name = params.name, arguments, &b } iferr err{ error } {
                 if error is tools::unknown_tool { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "no such tool" } }
                 return respond_error{ &net, exchange, status = 200, id, code = INTERNAL_ERROR, message = "the tool couldn't run" }
             }
@@ -457,7 +457,7 @@ namespace mcp {
 
     // `initialize`: a new session, at the client's protocol version where the server speaks it,
     // else its newest.
-    fn initialize { mut hub: sync::Guarded(hub::Hub), mut net: Net, exchange: http::Exchange, caller: proto::By, id: json::Raw, params: ?json::Raw, mut scratch: arena::Arena } -> ! {
+    fn initialize { hub: sync::Guarded(hub::Hub), mut net: Net, exchange: http::Exchange, caller: proto::By, id: json::Raw, params: ?json::Raw, mut scratch: arena::Arena } -> ! {
         // Its params name the client's protocol version, or it is refused.
         let raw = params ifnull { return respond_error{ &net, exchange, status = 200, id, code = INVALID_PARAMS, message = "initialize takes params with a protocolVersion" } }
         let mut pr = json::Reader{ input = raw.text, .. }
@@ -467,7 +467,7 @@ namespace mcp {
         let asked = read.protocolVersion
         let mut version: []u8 = VERSIONS[0]
         for v in VERSIONS { if v == asked { version = v } }
-        let made = try sync::with{ guarded = &hub, run = add_session{ caller, version, _ } }
+        let made = try sync::with{ guarded = hub, run = add_session{ caller, version, _ } }
         let session = made ifnull { return respond_error{ &net, exchange, status = 500, id, code = INTERNAL_ERROR, message = "the server has no keys to make a session with" } }
         let mut b: [4096]u8
         let mut f = fixed::new{ buf = b[..] }

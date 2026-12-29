@@ -11,7 +11,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, mut threads: 
     let opts = options::parse{ &io, args } ifnull { return 2 }
     // What the world keeps the address of, the heap, the arenas and the resource manager, lives in
     // blocks of its own rather than in main's locals: the world is allocated from the heap, and a
-    // local's address can't be kept there (spec §14, Escape check, rule 4).
+    // local's address can't be kept there (spec §14, Addresses of locals).
     let mut boot = heap::new{ &mem }
     let h = alloc::new(heap::Heap, heap::Heap){ realloc = heap::alloc, heap = &boot, value = heap::new{ &mem } } iferr { return oom{ &io } }
     let module_pages = mem::pages{ &mem, size = 268435456 } ifnull { return oom{ &io } }
@@ -57,7 +57,7 @@ fn run {
         if opts.run_script.len > 0 { _ = scripts::run{ w, &vm, name = resref::truncate{ name = opts.run_script }, self = w.area } }
     }
     // HOOK(minigames): a minigame area gets its run (game/minigame.ctx); the scene does the same in play.ctx.
-    // In a heap block: the world keeps its address (spec §14, Escape check, rule 4).
+    // In a heap block: the world keeps its address (spec §14, Addresses of locals).
     let mg_models = try alloc::new(mdl_cache::Cache, heap::Heap){ realloc = heap::alloc, heap = &h, value = mdl_cache::new{ rm = w.rm.*, keep = &module_arena } }
     if opts.engine_only and w.module != obj::INVALID { _ = try mg_game::enter{ w, models = mg_models } }
 

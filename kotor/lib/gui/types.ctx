@@ -294,7 +294,7 @@ namespace gui {
         rm: res::Manager,
         cache: *mut material::Cache,
         tlk: ?*tlk::Table = null,
-        mixer: ?*mut mix::Mixer = null,
+        mixer: ?mix::Shared = null,
         fonts: list::List(FontSlot, heap::Heap),
         panels: list::List(*mut Panel, heap::Heap),
         tokens: list::List(Token, heap::Heap),

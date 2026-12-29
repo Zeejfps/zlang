@@ -29,7 +29,7 @@ namespace codex_models_tests {
         \\{"t": 0, "dir": "meta", "line": "{\"pause\": 1}"}
         \\
 
-    fn read_models { mut value: hub::Hub, mut mem: Mem } -> ![]mut u8 { return agent_tests::read_models{ &value, &mem } }
+    fn read_models { mut value: hub::Hub, mut mem: Mem } -> ![]u8 { return agent_tests::read_models{ &value, &mem } }
 
     fn get_models_version { value: hub::Hub } -> u64 { return value.models_version }
 
@@ -51,13 +51,14 @@ namespace codex_models_tests {
         let mut h = heap::new{ &mem }
         let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let recording = try agent_tests::fixture{ &t, b = &rb, name = "codex_main.jsonl" }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let command: [2][]u8 = [program, recording]
-        try codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, wait_ns = 30 * SECOND }
-        let models: []u8 = try sync::with{ guarded = &hub, run = read_models{ &mem, _ } }
+        try codex::fetch_models{ &threads, &proc, &fs, &mem, hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, wait_ns = 30 * SECOND }
+        let models: []u8 = try sync::with{ guarded = hub, run = read_models{ &mem, _ } }
         @expect(&t, agent_tests::contains{ text = models, part = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\"" })
         @expect(&t, agent_tests::contains{ text = models, part = "],\"default\":\"gpt-6.2-sol\"}" })
-        @expect(&t, sync::with{ guarded = &hub, run = get_models_version{ _ } } == 1)
+        @expect(&t, sync::with{ guarded = hub, run = get_models_version{ _ } } == 1)
     }
 
     // A program that can't start, a model/list that fails, and a Codex that never answers (ended
@@ -69,25 +70,26 @@ namespace codex_models_tests {
             return
         }
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         // No such program.
         let missing: [1][]u8 = ["zultree-no-such-codex-program"]
-        try codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs = agent::Programs{ claude = missing[..], codex = missing[..], .. }, wait_ns = 30 * SECOND }
-        @expect(&t, sync::with{ guarded = &hub, run = get_models_version{ _ } } == 0)
+        try codex::fetch_models{ &threads, &proc, &fs, &mem, hub, programs = agent::Programs{ claude = missing[..], codex = missing[..], .. }, wait_ns = 30 * SECOND }
+        @expect(&t, sync::with{ guarded = hub, run = get_models_version{ _ } } == 0)
         // model/list answered with an error.
         let mut eb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let failing = try write_recording{ &t, &fs, b = &eb, name = "codex_models_error.jsonl", text = ERROR_RECORDING }
         defer _ = fs::remove{ &fs, path = failing } iferr {}
         let a: [2][]u8 = [program, failing]
-        try codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs = agent::Programs{ claude = a[..], codex = a[..], .. }, wait_ns = 30 * SECOND }
-        @expect(&t, sync::with{ guarded = &hub, run = get_models_version{ _ } } == 0)
+        try codex::fetch_models{ &threads, &proc, &fs, &mem, hub, programs = agent::Programs{ claude = a[..], codex = a[..], .. }, wait_ns = 30 * SECOND }
+        @expect(&t, sync::with{ guarded = hub, run = get_models_version{ _ } } == 0)
         // A Codex that never answers: ended after the wait, long before the test's.
         let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let silent = try write_recording{ &t, &fs, b = &sb, name = "codex_models_silent.jsonl", text = SILENT_RECORDING }
         defer _ = fs::remove{ &fs, path = silent } iferr {}
         let b: [2][]u8 = [program, silent]
-        try codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs = agent::Programs{ claude = b[..], codex = b[..], .. }, wait_ns = SECOND / 2 }
-        @expect(&t, sync::with{ guarded = &hub, run = get_models_version{ _ } } == 0)
+        try codex::fetch_models{ &threads, &proc, &fs, &mem, hub, programs = agent::Programs{ claude = b[..], codex = b[..], .. }, wait_ns = SECOND / 2 }
+        @expect(&t, sync::with{ guarded = hub, run = get_models_version{ _ } } == 0)
     }
 
     // A Codex process's list that came first stays: the fetch puts its own only where none did.
@@ -100,12 +102,13 @@ namespace codex_models_tests {
         let mut h = heap::new{ &mem }
         let mut rb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let recording = try agent_tests::fixture{ &t, b = &rb, name = "codex_main.jsonl" }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let earlier: []u8 = "{\"type\":\"models\",\"agent\":\"codex\",\"models\":[],\"default\":\"\"}"
-        try sync::with{ guarded = &hub, run = hub::set_codex_models{ bytes = earlier, _ } }
+        try sync::with{ guarded = hub, run = hub::set_codex_models{ bytes = earlier, _ } }
         let command: [2][]u8 = [program, recording]
-        try codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, wait_ns = 30 * SECOND }
-        let models: []u8 = try sync::with{ guarded = &hub, run = read_models{ &mem, _ } }
+        try codex::fetch_models{ &threads, &proc, &fs, &mem, hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, wait_ns = 30 * SECOND }
+        let models: []u8 = try sync::with{ guarded = hub, run = read_models{ &mem, _ } }
         @expect(&t, models == earlier)
     }
 
@@ -118,16 +121,17 @@ namespace codex_models_tests {
             return
         }
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut lb = utf8::builder{ realloc = heap::alloc, heap = &h }
         let late = try write_recording{ &t, &fs, b = &lb, name = "codex_models_late.jsonl", text = LATE_RECORDING }
         defer _ = fs::remove{ &fs, path = late } iferr {}
         let command: [2][]u8 = [program, late]
-        try codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, wait_ns = SECOND / 2 }
-        @expect(&t, sync::with{ guarded = &hub, run = get_models_version{ _ } } == 0)
+        try codex::fetch_models{ &threads, &proc, &fs, &mem, hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, wait_ns = SECOND / 2 }
+        @expect(&t, sync::with{ guarded = hub, run = get_models_version{ _ } } == 0)
         // within a wait long enough, the same list comes
-        try codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, wait_ns = 30 * SECOND }
-        let models: []u8 = try sync::with{ guarded = &hub, run = read_models{ &mem, _ } }
+        try codex::fetch_models{ &threads, &proc, &fs, &mem, hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, wait_ns = 30 * SECOND }
+        let models: []u8 = try sync::with{ guarded = hub, run = read_models{ &mem, _ } }
         @expect(&t, agent_tests::contains{ text = models, part = "\"default\":\"gpt-late\"" })
     }
 }

@@ -389,6 +389,7 @@ namespace std {
         fn thread_detach { mut threads: Threads, handle: u64 } {}
         fn thread_join { mut threads: Threads, handle: u64 } {}
         fn thread_sleep { mut threads: Threads, nanoseconds: u64 } {}
+        fn thread_processors { mut threads: Threads } -> u32 { return 1 }
         fn thread_yield { mut threads: Threads } {}
         fn thread_id { mut threads: Threads } -> u64 { return host_thread_id{ &threads } }
         fn thread_name { mut threads: Threads, name: []u8 } {}

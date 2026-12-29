@@ -66,10 +66,10 @@ namespace desk {
     const LOCAL_ROW: u64 = 1 << 40
 
     // Opens the Devices dialog on `server`, its list asked for.
-    fn open_devices { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32 } {
+    fn open_devices { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32 } {
         if not is_server_live{ app, server } { return }
         app.devices = DevicesDialog{ open = true, server, .. }
-        client::ask_devices{ client = find_client{ &app, server }, &mailbox, &mem } iferr {}
+        client::ask_devices{ client = find_client{ &app, server }, mailbox, &mem } iferr {}
     }
 
     // Whether the app may show a code to pair with for `server`: it is This machine's, with the
@@ -80,7 +80,7 @@ namespace desk {
     }
 
     // A code asked for `server`; the dialog shows it once it comes.
-    fn ask_device_code { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn ask_device_code { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let server = app.devices.server
         if not can_pair_device{ app, server } { return }
         let c = get_client{ app, server }
@@ -88,7 +88,7 @@ namespace desk {
         if not c.devices.have { return }
         let mut known: u32 = 0
         for d in list::items{ list = c.devices.list } { known = @max(known, d.id) }
-        let request = client::ask_pair_code{ client = find_client{ &app, server }, &mailbox, &mem } iferr { 0 }
+        let request = client::ask_pair_code{ client = find_client{ &app, server }, mailbox, &mem } iferr { 0 }
         if request == 0 { return }
         app.devices.view = DevicesView::pair
         app.devices.code_request = request
@@ -137,7 +137,7 @@ namespace desk {
     }
 
     // The Devices dialog (above).
-    fn show_devices_dialog { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_devices_dialog { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.devices.open { return }
         let lang = ui.lang
         let server = app.devices.server
@@ -148,7 +148,7 @@ namespace desk {
         follow_devices{ &app }
         let c = get_client{ app, server }
         // A revoke changed them: asked again (a server before protocol 19 sends them only asked).
-        if c.devices.stale and has_link{ app, server } { client::ask_devices{ client = find_client{ &app, server }, &mailbox, &mem } iferr {} }
+        if c.devices.stale and has_link{ app, server } { client::ask_devices{ client = find_client{ &app, server }, mailbox, &mem } iferr {} }
         let name = get_server_name{ app, server, lang }
         let pairing = app.devices.view == DevicesView::pair
         if pairing {
@@ -161,14 +161,14 @@ namespace desk {
         let d = ui::begin_dialog{ &ui, title, open = &open, opts = ui::Opts{ id = "devices", box = get_dialog_box{ width = DEVICES_WIDTH }, .. } }
         if not open { app.devices.open = false }
         if d.open and app.devices.open {
-            if pairing { show_device_code{ &ui, &app, &mailbox, &mem } } else { show_device_list{ &ui, &app, &mailbox, &mem } }
+            if pairing { show_device_code{ &ui, &app, mailbox, &mem } } else { show_device_list{ &ui, &app, mailbox, &mem } }
         }
         ui::end{ &ui, scope = d }
     }
 
     // ---- the list
 
-    fn show_device_list { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_device_list { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let t = ui.theme
         let lang = ui.lang
         let server = app.devices.server
@@ -292,12 +292,12 @@ namespace desk {
             if ui::add_button{ &ui, label = close_labels[0], opts = ui::Opts{ id = "close", box = ui::Box{ width = ui::fix{ size = close_width }, .. }, .. } } { app.devices.open = false }
         }
         ui::end{ &ui, scope = buttons }
-        if pair { ask_device_code{ &app, &mailbox, &mem } }
+        if pair { ask_device_code{ &app, mailbox, &mem } }
         if go {
             if let dev = confirming {
                 // The app's own device: the yes is given here, so it goes sure.
                 let before = client::get_answer{ client = c, asked = client::Asked::revoke }.request
-                client::ask_revoke{ client = find_client{ &app, server }, &mailbox, &mem, device = dev.id, sure = dev.you } iferr {}
+                client::ask_revoke{ client = find_client{ &app, server }, mailbox, &mem, device = dev.id, sure = dev.you } iferr {}
                 let after = get_client{ app, server }
                 let request = client::get_answer{ client = after, asked = client::Asked::revoke }.request
                 if request != before {
@@ -388,7 +388,7 @@ namespace desk {
 
     // ---- the code
 
-    fn show_device_code { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_device_code { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let t = ui.theme
         let lang = ui.lang
         let server = app.devices.server
@@ -479,7 +479,7 @@ namespace desk {
         ui::add_spacer{ &ui }
         let back = ui::add_button{ &ui, label = back_labels[0], opts = ui::Opts{ id = "back", box = ui::Box{ width = ui::fix{ size = back_width }, .. }, .. } }
         ui::end{ &ui, scope = buttons }
-        if again { ask_device_code{ &app, &mailbox, &mem } }
+        if again { ask_device_code{ &app, mailbox, &mem } }
         if back {
             app.devices.view = DevicesView::list
             app.devices.code_request = 0

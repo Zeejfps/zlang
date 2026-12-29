@@ -130,7 +130,7 @@ namespace parser {
             let name_at = p.i
             let name = ident{ &p }
             let paren_fields = fields_in_parens_at{ p }
-            let tps = if paren_fields { TParams{ names = slice::empty(syntax::Name){}, sets = slice::empty(bool){} } } else { fn_tparams{ &p } }
+            let tps = if paren_fields { TParams{ names = slice::empty(syntax::Name){}, kinds = slice::empty(syntax::ParamKind){} } } else { fn_tparams{ &p } }
             if not paren_fields and body_as_context{ p } {
                 let at = p.toks[p.i].span.start
                 fix{ &p, start = at, end = at, text = "{} ", safe = true, msg = utf8::from_literal{ "give the function its empty context" } }
@@ -148,7 +148,7 @@ namespace parser {
                 params = ctx_fields{ &p, decl = true }
             }
             let ret: ?syntax::TypeExpr = if accept{ &p, k = tok::Kind::arrow } { type_expr{ &p } } else { null }
-            let from = from_contract{ &p, after = ret != null }
+            gone_contract{ &p, result = true }
             let has_body = next_is{ p, k = tok::Kind::lbrace } and not nl{ p }
             if p.api and not p.bad and has_body {
                 // A fn of an api.ctx is its signature: the module's files define it.
@@ -164,9 +164,9 @@ namespace parser {
             if (p.api and not has_body) or bodiless {
                 let at = prev_end{ p }
                 let body = syntax::Block{ id = new_id{ &p }, span = source::Span{ file = p.file, start = at, end = at }, stmts = slice::empty(syntax::Stmt){} }
-                d = syntax::DeclKind::func{ name, tparams = tps.names, tsets = tps.sets, params, ret, from, body, external = false, declared = true }
+                d = syntax::DeclKind::func{ name, tparams = tps.names, tkinds = tps.kinds, params, ret, body, external = false, declared = true }
             } else {
-                d = syntax::DeclKind::func{ name, tparams = tps.names, tsets = tps.sets, params, ret, from, body = block{ &p }, external = false, declared = false }
+                d = syntax::DeclKind::func{ name, tparams = tps.names, tkinds = tps.kinds, params, ret, body = block{ &p }, external = false, declared = false }
             }
         } else if k == tok::Kind::kw_extern and kind{ p, ahead = 1 } == tok::Kind::kw_union {
             skip{ &p }
@@ -181,11 +181,11 @@ namespace parser {
             if next_is{ p, k = tok::Kind::lparen } { fail{ &p, msg = utf8::from_literal{ "an extern fn cannot have generic parameters" } } }
             let params = ctx_fields{ &p, decl = true }
             let ret: ?syntax::TypeExpr = if accept{ &p, k = tok::Kind::arrow } { type_expr{ &p } } else { null }
-            let from = from_contract{ &p, after = ret != null }
+            gone_contract{ &p, result = true }
             if next_is{ p, k = tok::Kind::lbrace } and not nl{ p } { fail{ &p, msg = utf8::from_literal{ "an extern fn has no body: C provides it" } } }
             let at = prev_end{ p }
             let body = syntax::Block{ id = new_id{ &p }, span = source::Span{ file = p.file, start = at, end = at }, stmts = slice::empty(syntax::Stmt){} }
-            d = syntax::DeclKind::func{ name, tparams = slice::empty(syntax::Name){}, tsets = slice::empty(bool){}, params, ret, from, body, external = true, declared = false }
+            d = syntax::DeclKind::func{ name, tparams = slice::empty(syntax::Name){}, tkinds = slice::empty(syntax::ParamKind){}, params, ret, body, external = true, declared = false }
         } else if k == tok::Kind::kw_struct {
             skip{ &p }
             let name = ident{ &p }
@@ -225,7 +225,7 @@ namespace parser {
                 expect{ &p, k = tok::Kind::assign }
                 let distinct = at_distinct{ p }
                 if distinct { skip{ &p } }
-                d = syntax::DeclKind::alias{ name, tparams, tsets = tps.sets, ty = type_expr{ &p }, distinct }
+                d = syntax::DeclKind::alias{ name, tparams, tkinds = tps.kinds, ty = type_expr{ &p }, distinct }
             }
         } else if k == tok::Kind::kw_const {
             skip{ &p }
@@ -483,30 +483,32 @@ namespace parser {
         return list::items{ list = xs }
     }
 
-    struct TParams { names: []syntax::Name, sets: []bool }
+    struct TParams { names: []syntax::Name, kinds: []syntax::ParamKind }
 
-    // A function's `(T, E: error, ...)`: its generic parameters, and which are error sets (§9).
+    // A function's `(T, E: error, ...)`: its generic parameters, and the kind of each (§9).
     fn fn_tparams { mut p: Parser } -> TParams {
         let mut xs = list::new(syntax::Name){ realloc = arena::alloc, heap = p.heap }
-        let mut sets = list::new(bool){ realloc = arena::alloc, heap = p.heap }
+        let mut kinds = list::new(syntax::ParamKind){ realloc = arena::alloc, heap = p.heap }
         if accept{ &p, k = tok::Kind::lparen } {
             while true {
                 try! list::push{ list = &xs, item = ident{ &p } }
-                let mut set = false
+                let mut takes = syntax::ParamKind::any
                 if accept{ &p, k = tok::Kind::colon } {
                     let kind = ident{ &p }
                     if slice::eq_bytes{ a = kind.text, b = "error" } {
-                        set = true
+                        takes = syntax::ParamKind::error
+                    } else if slice::eq_bytes{ a = kind.text, b = "sent" } {
+                        takes = syntax::ParamKind::sent
                     } else if kind.text.len > 0 {
-                        fail{ &p, msg = utf8::from_literal{ "a generic parameter's kind is `error`, an error set: `E: error`" } }
+                        fail{ &p, msg = utf8::from_literal{ "a generic parameter's kind is `error`, an error set (`E: error`), or `sent`, a type a task may be given (`R: sent`)" } }
                     }
                 }
-                try! list::push{ list = &sets, item = set }
+                try! list::push{ list = &kinds, item = takes }
                 if not accept{ &p, k = tok::Kind::comma } { break }
             }
             expect{ &p, k = tok::Kind::rparen }
         }
-        return TParams{ names = list::items{ list = xs }, sets = list::items{ list = sets } }
+        return TParams{ names = list::items{ list = xs }, kinds = list::items{ list = kinds } }
     }
 
     // At `fn f(` before fields in parentheses, as other languages write a function's
@@ -549,132 +551,46 @@ namespace parser {
         return fields
     }
 
-    // `from a and b` after a function's result, or `into a and b` after a context field's type,
-    // on the same line: the fields it names (§14, Escape check). `from` and `into` are names
-    // everywhere else, as `utf8::from` is. Empty if the word isn't there; after: whether what
-    // comes before may take it (`from` needs a result).
-    fn contract { mut p: Parser, word: []u8, after: bool } -> []syntax::Name {
-        let none = slice::empty(syntax::Name){}
-        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = word } { return none }
-        if not after {
-            failf{ &p, msg = @fmt("`{}` names the fields a function's result may point into, so it follows the result: `-> T {} a`", word, word) }
-            return none
-        }
-        skip{ &p }
-        let mut xs = list::new(syntax::Name){ realloc = arena::alloc, heap = p.heap }
-        try! list::push{ list = &xs, item = ident{ &p } }
-        while accept{ &p, k = tok::Kind::kw_and } { try! list::push{ list = &xs, item = ident{ &p } } }
-        // `-> T from a, b {`: a list as other languages write one.
-        if next_is{ p, k = tok::Kind::comma } and kind{ p, ahead = 1 } == tok::Kind::ident and kind{ p, ahead = 2 } == tok::Kind::lbrace and slice::eq_bytes{ a = word, b = "from" } {
-            let t = p.toks[p.i]
-            fix{ &p, start = t.span.start, end = t.span.end, text = " and", safe = true, msg = utf8::from_literal{ "join the names with `and`" } }
-            slipf{ &p, span = t.span, msg = @fmt("the fields after `{}` are joined with `and`: `{} a and b`", word, word) }
+    // What said which memory a function keeps, after a context field's type (`into a`, `&into a`,
+    // `ends`, `alone`) or a function's result (`from a and &b`, `fresh`, `captures into a`), on
+    // the same line: one error, whose fix removes all of it. The words are names everywhere else.
+    fn gone_contract { mut p: Parser, result: bool } {
+        if p.bad { return }
+        let first = p.i
+        while contract_next{ p } or (not result and word_next{ p, word = "alone" }) {
+            // A list follows all of them but `fresh`, `ends` and `alone`.
+            let list = not word_next{ p, word = "fresh" } and not word_next{ p, word = "ends" } and not word_next{ p, word = "alone" }
+            if next_is{ p, k = tok::Kind::amp } or word_next{ p, word = "captures" } { skip{ &p } }
             skip{ &p }
-            try! list::push{ list = &xs, item = ident{ &p } }
-            while accept{ &p, k = tok::Kind::kw_and } { try! list::push{ list = &xs, item = ident{ &p } } }
-        }
-        return list::items{ list = xs }
-    }
-
-    // `from a and &b` after a function's result (§14, Escape check): `a`, what a field's argument
-    // holds, or `&b`, the place given for a `mut` field. Empty if `from` isn't there.
-    // `fresh` before it, or alone, says the result is fresh memory: a From whose fresh is set,
-    // first in the list. `fresh` is a name everywhere else, as `from` is.
-    fn from_contract { mut p: Parser, after: bool } -> []syntax::From {
-        let none = slice::empty(syntax::From){}
-        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } { return none }
-        let mut xs = list::new(syntax::From){ realloc = arena::alloc, heap = p.heap }
-        if slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "fresh" } {
-            if not after {
-                failf{ &p, msg = @fmt("`fresh` says a function's result is fresh memory, so it follows the result: `-> T fresh from a`") }
-                return none
+            if not list { continue }
+            _ = accept{ &p, k = tok::Kind::amp }
+            _ = ident{ &p }
+            while accept{ &p, k = tok::Kind::kw_and } {
+                _ = accept{ &p, k = tok::Kind::amp }
+                _ = ident{ &p }
             }
-            try! list::push{ list = &xs, item = syntax::From{ name = ident{ &p }, place = false, fresh = true } }
-            if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "from" } { return list::items{ list = xs } }
+            if p.bad { return }
         }
-        if not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "from" } { return none }
-        if not after {
-            failf{ &p, msg = @fmt("`from` names the fields a function's result may point into, so it follows the result: `-> T from a`") }
-            return none
-        }
-        skip{ &p }
-        try! list::push{ list = &xs, item = from_name{ &p } }
-        while accept{ &p, k = tok::Kind::kw_and } { try! list::push{ list = &xs, item = from_name{ &p } } }
-        // `-> T from a, b {`: a list as other languages write one.
-        let more = kind{ p, ahead = 1 } == tok::Kind::ident or kind{ p, ahead = 1 } == tok::Kind::amp
-        let brace = kind{ p, ahead = 2 } == tok::Kind::lbrace or (kind{ p, ahead = 1 } == tok::Kind::amp and kind{ p, ahead = 3 } == tok::Kind::lbrace)
-        if next_is{ p, k = tok::Kind::comma } and more and brace {
-            let t = p.toks[p.i]
-            fix{ &p, start = t.span.start, end = t.span.end, text = " and", safe = true, msg = utf8::from_literal{ "join the names with `and`" } }
-            slipf{ &p, span = t.span, msg = @fmt("the fields after `from` are joined with `and`: `from a and b`") }
-            skip{ &p }
-            try! list::push{ list = &xs, item = from_name{ &p } }
-            while accept{ &p, k = tok::Kind::kw_and } { try! list::push{ list = &xs, item = from_name{ &p } } }
-        }
-        return list::items{ list = xs }
+        if p.i == first { return }
+        let start = p.toks[first - 1].span.end
+        let end = p.toks[p.i - 1].span.end
+        fix{ &p, start, end, text = "", safe = true, msg = utf8::from_literal{ "remove it" } }
+        let at = p.toks[first].span
+        let what = if result { utf8::from_literal{ "a function's result" } } else { utf8::from_literal{ "a field's type" } }
+        slipf{ &p, span = source::Span{ file = at.file, start = at.start, end }, msg = @fmt("nothing follows {}: a signature doesn't say what memory a function keeps", what.bytes) }
     }
 
-    fn from_name { mut p: Parser } -> syntax::From {
-        let place = accept{ &p, k = tok::Kind::amp }
-        return syntax::From{ name = ident{ &p }, place, .. }
-    }
-
-    // Whether the next token is `fresh`, `from`, `into`, `ends` or `captures`, or `&into`, which
-    // follow a type as a contract.
+    // Whether what gone_contract removes comes next, on the same line, after a type.
     fn contract_next { p: Parser } -> bool {
-        if place_into_next{ p } { return true }
-        if not next_is{ p, k = tok::Kind::ident } { return false }
-        let w = text_of{ p, t = p.toks[p.i] }
-        if slice::eq_bytes{ a = w, b = "captures" } {
-            // `captures into`, not `captures` alone, which is a name: `-> !captures`.
-            return kind{ p, ahead = 1 } == tok::Kind::ident and slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + 1] }, b = "into" }
-        }
-        return slice::eq_bytes{ a = w, b = "fresh" } or slice::eq_bytes{ a = w, b = "from" } or slice::eq_bytes{ a = w, b = "into" } or slice::eq_bytes{ a = w, b = "ends" }
+        if p.bad or nl{ p } { return false }
+        if next_is{ p, k = tok::Kind::amp } { return kind{ p, ahead = 1 } == tok::Kind::ident and slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + 1] }, b = "into" } }
+        // `captures into`, not `captures` alone, which is a name: `-> !captures`.
+        if word_next{ p, word = "captures" } { return kind{ p, ahead = 1 } == tok::Kind::ident and slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + 1] }, b = "into" } }
+        return word_next{ p, word = "fresh" } or word_next{ p, word = "from" } or word_next{ p, word = "into" } or word_next{ p, word = "ends" }
     }
 
-    // Whether `&into` comes next, on the same line.
-    fn place_into_next { p: Parser } -> bool {
-        if p.bad or not next_is{ p, k = tok::Kind::amp } or nl{ p } { return false }
-        if kind{ p, ahead = 1 } != tok::Kind::ident { return false }
-        return slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + 1] }, b = "into" }
-    }
-
-    // `&into a and b` after a context field's type, on the same line: the fields in whose places,
-    // or where they point, the function may keep the place given for a `mut` field (§14, Escape
-    // check, rule 5). Empty if it isn't there.
-    fn place_contract { mut p: Parser } -> []syntax::Name {
-        if not place_into_next{ p } { return slice::empty(syntax::Name){} }
-        skip{ &p }
-        return contract{ &p, word = "into", after = true }
-    }
-
-    // `captures into a and b` after a function type's result, or its fields where it has none:
-    // the fields where a value of the type may keep what it captures (§5). `captures` is a name
-    // everywhere else, as `into` is.
-    fn captures_contract { mut p: Parser } -> []syntax::Name {
-        let none = slice::empty(syntax::Name){}
-        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "captures" } { return none }
-        if kind{ p, ahead = 1 } != tok::Kind::ident or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + 1] }, b = "into" } { return none }
-        skip{ &p }
-        return contract{ &p, word = "into", after = true }
-    }
-
-    // `alone` after a context field's type, on the same line (§15, Tasks): an exclusive access
-    // to a shared type's place, where it is, or null. `alone` is a name everywhere else.
-    fn alone_word { mut p: Parser } -> ?source::Span {
-        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "alone" } { return null }
-        let t = p.toks[p.i]
-        skip{ &p }
-        return t.span
-    }
-
-    // `ends` after a context field's type, on the same line (§15, Tasks): where it is, or null.
-    // `ends` is a name everywhere else, as `into` is.
-    fn ends_word { mut p: Parser } -> ?source::Span {
-        if p.bad or not next_is{ p, k = tok::Kind::ident } or nl{ p } or not slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "ends" } { return null }
-        let t = p.toks[p.i]
-        skip{ &p }
-        return t.span
+    fn word_next { p: Parser, word: []u8 } -> bool {
+        return next_is{ p, k = tok::Kind::ident } and slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = word }
     }
 
     // `enum K {` without its integer type: an error with the two ways on, and the parse goes on
@@ -712,12 +628,8 @@ namespace parser {
             let name = ident{ &p }
             expect{ &p, k = tok::Kind::colon }
             let ty = type_expr{ &p }
-            let alone = alone_word{ &p }
-            let ends = ends_word{ &p }
-            let mut into = contract{ &p, word = "into", after = true }
-            let place_into = place_contract{ &p }
-            if into.len == 0 { into = contract{ &p, word = "into", after = true } }
-            try! list::push{ list = &xs, item = syntax::Param{ span = span_from{ p, start }, attrs, mutable, name, ty, into, ends, place_into, alone } }
+            gone_contract{ &p, result = false }
+            try! list::push{ list = &xs, item = syntax::Param{ span = span_from{ p, start }, attrs, mutable, name, ty } }
             if not accept{ &p, k = tok::Kind::comma } and not lacks_comma{ &p } { break }
         }
         expect{ &p, k = close }
@@ -856,16 +768,18 @@ namespace parser {
         } else if k == tok::Kind::kw_fn or (k == tok::Kind::amp and kind{ p, ahead = 1 } == tok::Kind::kw_fn)
                   or (k == tok::Kind::kw_extern and kind{ p, ahead = 1 } == tok::Kind::kw_fn) or thread_fn_at{ p, ahead = 0 } {
             let bound = accept{ &p, k = tok::Kind::amp }
-            // `&thread fn`: `thread` is a name anywhere else, as `into` is.
-            let thread = bound and next_is{ p, k = tok::Kind::ident } and kind{ p, ahead = 1 } == tok::Kind::kw_fn
-            if thread { skip{ &p } }
+            // `&thread fn`, `&parallel fn`: the word is a name anywhere else, as `into` is.
+            let mut thread = syntax::Crossing::none
+            if bound and next_is{ p, k = tok::Kind::ident } and kind{ p, ahead = 1 } == tok::Kind::kw_fn {
+                thread = if slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i] }, b = "parallel" } { syntax::Crossing::parallel } else { syntax::Crossing::thread }
+                skip{ &p }
+            }
             let external = accept{ &p, k = tok::Kind::kw_extern }
             skip{ &p }
             let params = ctx_fields{ &p, decl = false }
             let ret: ?*syntax::TypeExpr = if accept{ &p, k = tok::Kind::arrow } { box{ &p, value = type_expr{ &p } } } else { null }
-            let from = from_contract{ &p, after = ret != null }
-            let captures = captures_contract{ &p }
-            t = syntax::TypeKind::func{ bound, params, ret, from, external, thread, captures }
+            gone_contract{ &p, result = true }
+            t = syntax::TypeKind::func{ bound, params, ret, external, thread }
         } else if k == tok::Kind::ident {
             let mut segs = list::new(syntax::Seg){ realloc = arena::alloc, heap = p.heap }
             try! list::push{ list = &segs, item = type_seg{ &p } }
@@ -889,10 +803,11 @@ namespace parser {
         return syntax::TypeExpr{ id, span = span_from{ p, start }, k = t }
     }
 
-    // Whether `&thread fn` begins at the token `ahead` of the current one.
+    // Whether `&thread fn` or `&parallel fn` begins at the token `ahead` of the current one.
     fn thread_fn_at { p: Parser, ahead: usize } -> bool {
         if kind{ p, ahead } != tok::Kind::amp or kind{ p, ahead = ahead + 1 } != tok::Kind::ident or kind{ p, ahead = ahead + 2 } != tok::Kind::kw_fn { return false }
-        return slice::eq_bytes{ a = text_of{ p, t = p.toks[p.i + ahead + 1] }, b = "thread" }
+        let word = text_of{ p, t = p.toks[p.i + ahead + 1] }
+        return slice::eq_bytes{ a = word, b = "thread" } or slice::eq_bytes{ a = word, b = "parallel" }
     }
 
     // Whether a type begins at the current token.

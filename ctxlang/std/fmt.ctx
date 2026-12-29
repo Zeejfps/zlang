@@ -21,7 +21,7 @@ namespace std {
 
         // Text that an @fmt makes, waiting for a put: called with one, it writes each piece
         // through it and stops at the first failure.
-        type Writer(E: error) = &fn{ put: Put(E) } -> E! from put
+        type Writer(E: error) = &fn{ put: Put(E) } -> E!
 
         // Where padding goes: `natural` is a number's right and a text's left.
         enum Align: u8 { natural, left, right, center }

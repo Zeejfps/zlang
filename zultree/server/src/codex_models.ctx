@@ -5,7 +5,7 @@
 // that starts later lists them again (agent.ctx). Nothing comes of a program that can't start,
 // that ends or answers with an error, or that doesn't answer in time: the list stays as it was.
 
-use std::{Fs, Mem, Proc, Threads, alloc, arena, heap, json, list, mem, proc, sync, task}
+use std::{Fs, Mem, Proc, Threads, alloc, arena, heap, json, list, mem, proc, slice, sync, task}
 
 namespace codex {
     // How long the server waits for model/list's answer as it starts.
@@ -13,7 +13,7 @@ namespace codex {
 
     // Asks the server's Codex (`programs.codex`) for its models, waiting at most `wait_ns` for
     // them (the header).
-    fn fetch_models { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), programs: agent::Programs, wait_ns: u64 } -> ! {
+    fn fetch_models { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), programs: agent::Programs, wait_ns: u64 } -> ! {
         if programs.codex.len == 0 { return }
         let mut h = heap::new{ &mem }
         let mut argv = list::new([]u8){ realloc = heap::alloc, heap = &h }
@@ -39,16 +39,14 @@ namespace codex {
         defer proc::close{ &proc, pipe = &output }
         let stdin = input ifnull { @panic("codex::fetch_models: no pipe to Codex's input") }
         let stdout = output ifnull { @panic("codex::fetch_models: no pipe from Codex's output") }
-        // The `models` message the reader made of the answer: published only where the reader
+        // The `models` message the reader makes of the answer: published only where the reader
         // ended within the wait, never one that came after it.
-        let mut found = list::new(u8){ realloc = heap::alloc, heap = &h }
-        defer list::free{ list = &found }
         let mut in_time = false
-        let mut reader: task::Task(!)
+        let mut reader: task::Task(![]mut u8)
         // A reader that can't start: the process ends all the same (the defer).
         let mut ended = false
         defer if not ended { reaped = slot::end_child{ &proc, &child } }
-        try task::start_concurrent{ &threads, task = &reader, run = read_models_answer{ &proc, &mem, stdout, &found, _ } }
+        try task::start_concurrent{ &threads, task = &reader, run = read_models_answer{ &proc, &mem, stdout, _ } }
         {
             let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
             defer json::free{ &writer }
@@ -60,8 +58,9 @@ namespace codex {
         // Answered or not, the process ends, and its output with it.
         reaped = slot::end_child{ &proc, &child }
         ended = true
-        let read = not (task::cancel{ &threads, task = &reader } is err)
-        if in_time and read and found.len > 0 { try sync::with{ guarded = &hub, run = put_first_models{ bytes = list::items{ list = found }, _ } } }
+        let found = task::cancel{ &threads, task = &reader } iferr { return }
+        defer hub::free_bytes{ heap = &h, bytes = found }
+        if in_time and found.len > 0 { try sync::with{ guarded = hub, run = put_first_models{ bytes = found, _ } } }
     }
 
     // What the server writes to a Codex started for its models: initialize, initialized and
@@ -75,27 +74,31 @@ namespace codex {
     }
 
     // Reads Codex's output a line at a time until model/list is answered, or the output ends: its
-    // list, the `models` message clients are sent, into `found` (empty: none).
-    fn read_models_answer { mut proc: Proc, mut mem: Mem, stdout: proc::Pipe, mut found: list::List(u8, heap::Heap) } -> ! {
+    // list, the `models` message clients are sent, from std's heap, which the caller frees
+    // (empty: none).
+    fn read_models_answer { mut proc: Proc, mut mem: Mem, stdout: proc::Pipe } -> ![]mut u8 {
         let mut h = heap::new{ &mem }
+        let mut found = list::new(u8){ realloc = heap::alloc, heap = &h }
+        defer list::free{ list = &found }
         let mut pending = list::new(u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &pending }
         let mut chunk: [4096]u8
         while true {
             let got = try proc::read{ &proc, pipe = stdout, into = chunk[..] }
-            if got == 0 { return }
+            if got == 0 { break }
             let mut from: usize = 0
             for c at i in chunk[..got] {
                 if c != '\n' { continue }
                 for b in chunk[from..i] { try list::push{ list = &pending, item = b } }
-                if try take_models_line{ &mem, line = list::items{ list = pending }, &found } { return }
+                if try take_models_line{ &mem, line = list::items{ list = pending }, &found } { return try list::take{ list = &found } }
                 list::clear{ list = &pending }
                 from = i + 1
             }
             for b in chunk[from..got] { try list::push{ list = &pending, item = b } }
             // A line past the longest an answer is taken to be: not one worth reading.
-            if pending.len > MODELS_LINE_MOST { return }
+            if pending.len > MODELS_LINE_MOST { break }
         }
+        return slice::empty(u8){}
     }
 
     // The longest line read for the models.

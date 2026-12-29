@@ -1,0 +1,13 @@
+use std::{Io, io}
+struct Keep { at: ?*u64 }
+fn put { mut keep: Keep } {
+    let n: u64 = 65
+    keep.at = &n
+}
+fn main { mut io: Io } {
+    let mut keep = Keep{ at = null }
+    put{ &keep }
+    let at = keep.at ifnull { return }
+    // All of its bytes were filled when `put` returned: 0xDD.
+    io::println_fmt{ &io, text = @fmt("{:x}", at.*) }
+}

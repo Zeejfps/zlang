@@ -25,11 +25,11 @@ namespace links_tls_tests {
     // A server over TLS of `config`, as links_tests::serve_pairing is plain: it pairs a device
     // whose `pair` carries `device`, answering with `server` as its proof, and welcomes a hello
     // with GIVEN.
-    fn serve_tls { mut net: Net, mut threads: Threads, mut counts: sync::Guarded(Counts), listener: net::Listener, config: tls::ServerConfig, proving: links_tests::Proving } -> ! {
+    fn serve_tls { mut net: Net, mut threads: Threads, counts: sync::Guarded(Counts), listener: net::Listener, config: tls::ServerConfig, proving: links_tests::Proving } -> ! {
         while true {
             let socket = try net::accept{ &net, listener }
             defer net::close{ &net, socket }
-            sync::with{ guarded = &counts, run = count_accepted{ _ } }
+            sync::with{ guarded = counts, run = count_accepted{ _ } }
             let mut tb: [tls::BUFFER]u8
             let mut session: tls::Stream
             if tls::begin_server{ &net, stream = &session, socket, config, buffer = tb[..] } is err { continue }
@@ -38,13 +38,13 @@ namespace links_tls_tests {
             let mut fields: [100]http::Header
             let mut headers = fields[..]
             let mut conn = http::open{ stream = http::Stream::secure{ tls = shared }, buffer = buffer[..] }
-            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_counted{ &threads, &counts, proving, _ } } iferr {}
+            _ = http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer_counted{ &threads, counts, proving, _ } } iferr {}
             tls::free{ &net, stream = shared }
         }
     }
 
-    fn answer_counted { mut threads: Threads, mut counts: sync::Guarded(Counts), proving: links_tests::Proving, mut net: Net, exchange: http::Exchange } -> ! {
-        sync::with{ guarded = &counts, run = count_request{ _ } }
+    fn answer_counted { mut threads: Threads, counts: sync::Guarded(Counts), proving: links_tests::Proving, mut net: Net, exchange: http::Exchange } -> ! {
+        sync::with{ guarded = counts, run = count_request{ _ } }
         return links_tests::answer_pairing{ &threads, version = proto::VERSION, proving, &net, exchange }
     }
 
@@ -85,13 +85,13 @@ namespace links_tls_tests {
     fn take_nothing { mut value: client::Mailbox } -> ! {}
 
     // Link `link` in `state`, waited for (at most 20 s).
-    fn wait_state { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32, state: client::State } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_state{ link, state, _ }, run = take_nothing{ _ }, _ } }
+    fn wait_state { mut threads: Threads, mailbox: sync::Guarded(client::Mailbox), link: u32, state: client::State } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = mailbox, ready = is_state{ link, state, _ }, run = take_nothing{ _ }, _ } }
     }
 
-    fn has_why { mut mailbox: sync::Guarded(client::Mailbox), link: u32, why: []u8 } -> bool {
-        let w = sync::with{ guarded = &mailbox, run = get_why{ link, _ } }
-        let n = sync::with{ guarded = &mailbox, run = get_why_len{ link, _ } }
+    fn has_why { mailbox: sync::Guarded(client::Mailbox), link: u32, why: []u8 } -> bool {
+        let w = sync::with{ guarded = mailbox, run = get_why{ link, _ } }
+        let n = sync::with{ guarded = mailbox, run = get_why_len{ link, _ } }
         return w[..n] == why
     }
 
@@ -109,42 +109,44 @@ namespace links_tls_tests {
         let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener }
         let address = try net::listener_address{ &net, listener }
-        let mut counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let counts = try sync::make(Counts){ &threads, value = Counts{ .. } }
+        defer sync::free{ guarded = counts }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, &counts, listener, config = a.config, proving = links_tests::Proving{ key, seen = a.pin[..], over = a.pin[..] }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, counts, listener, config = a.config, proving = links_tests::Proving{ key, seen = a.pin[..], over = a.pin[..] }, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut slot: task::Task(!)
-        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 1, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = 1, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &slot }
 
         // Pinned: connected, welcomed as the device its token is.
-        _ = client::give_job{ &mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = a.pin[..], code = "" } }
-        try wait_state{ &threads, &mailbox, link = 1, state = client::State::connected }
+        _ = client::give_job{ mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = a.pin[..], code = "" } }
+        try wait_state{ &threads, mailbox, link = 1, state = client::State::connected }
         let mut c = client::new_client{ heap = &h }
         c.link = 1
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         let machine: []u8 = std::list::items{ list = c.machine }
         @expect(&t, c.device == 4 and machine == "fakebox")
 
         // Another pin: refused before anything was sent, said so, not tried again.
-        let before = sync::with{ guarded = &counts, run = read_counts{ _ } }
-        _ = client::give_job{ &mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = b.pin[..], code = "" } }
-        try wait_state{ &threads, &mailbox, link = 1, state = client::State::changed }
-        @expect(&t, has_why{ &mailbox, link = 1, why = "the server's certificate changed: pair again" })
+        let before = sync::with{ guarded = counts, run = read_counts{ _ } }
+        _ = client::give_job{ mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = b.pin[..], code = "" } }
+        try wait_state{ &threads, mailbox, link = 1, state = client::State::changed }
+        @expect(&t, has_why{ mailbox, link = 1, why = "the server's certificate changed: pair again" })
         thread::sleep{ &threads, nanoseconds = 2 * SECOND }
-        let after = sync::with{ guarded = &counts, run = read_counts{ _ } }
+        let after = sync::with{ guarded = counts, run = read_counts{ _ } }
         @expect(&t, after.accepted == before.accepted + 1 and after.requests == before.requests)
-        @expect(&t, sync::with{ guarded = &mailbox, run = get_state{ link = 1, _ } } == client::State::changed)
+        @expect(&t, sync::with{ guarded = mailbox, run = get_state{ link = 1, _ } } == client::State::changed)
         // Given its job again: one more try, refused the same.
-        _ = client::give_job{ &mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = b.pin[..], code = "" } }
-        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_accepted{ &threads, &counts, n = before.accepted + 2, _ } }
-        try wait_state{ &threads, &mailbox, link = 1, state = client::State::changed }
-        @expect(&t, sync::with{ guarded = &counts, run = read_counts{ _ } }.requests == before.requests)
+        _ = client::give_job{ mailbox, link = 1, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = b.pin[..], code = "" } }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_accepted{ &threads, counts, n = before.accepted + 2, _ } }
+        try wait_state{ &threads, mailbox, link = 1, state = client::State::changed }
+        @expect(&t, sync::with{ guarded = counts, run = read_counts{ _ } }.requests == before.requests)
     }
 
-    fn wait_accepted { mut threads: Threads, mut counts: sync::Guarded(Counts), n: u32 } -> ! {
-        while sync::with{ guarded = &counts, run = read_counts{ _ } }.accepted < n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
+    fn wait_accepted { mut threads: Threads, counts: sync::Guarded(Counts), n: u32 } -> ! {
+        while sync::with{ guarded = counts, run = read_counts{ _ } }.accepted < n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
     }
 
     // A server with no pin kept, where connections are encrypted, isn't connected to: on loopback
@@ -158,41 +160,43 @@ namespace links_tls_tests {
         let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener }
         let address = try net::listener_address{ &net, listener }
-        let mut counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let counts = try sync::make(Counts){ &threads, value = Counts{ .. } }
+        defer sync::free{ guarded = counts }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, &counts, listener, config = a.config, proving = links_tests::Proving{ key = [0; 32], seen = "", over = "" }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, counts, listener, config = a.config, proving = links_tests::Proving{ key = [0; 32], seen = "", over = "" }, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut slot: task::Task(!)
-        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 0, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = 0, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &slot }
 
-        _ = client::give_job{ &mailbox, link = 0, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = "", code = "" } }
-        try wait_state{ &threads, &mailbox, link = 0, state = client::State::unpinned }
-        @expect(&t, has_why{ &mailbox, link = 0, why = "this server now encrypts its connections: pair again" })
-        client::tell_state{ &mailbox, link = 0, state = client::State::down, why = "", wake = links_tests::ignore_wake }
-        _ = client::give_job{ &mailbox, link = 0, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = "not a pin", code = "" } }
-        try wait_state{ &threads, &mailbox, link = 0, state = client::State::unpinned }
+        _ = client::give_job{ mailbox, link = 0, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = "", code = "" } }
+        try wait_state{ &threads, mailbox, link = 0, state = client::State::unpinned }
+        @expect(&t, has_why{ mailbox, link = 0, why = "this server now encrypts its connections: pair again" })
+        client::tell_state{ mailbox, link = 0, state = client::State::down, why = "", wake = links_tests::ignore_wake }
+        _ = client::give_job{ mailbox, link = 0, job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = "not a pin", code = "" } }
+        try wait_state{ &threads, mailbox, link = 0, state = client::State::unpinned }
         thread::sleep{ &threads, nanoseconds = SECOND / 2 }
-        @expect(&t, sync::with{ guarded = &counts, run = read_counts{ _ } }.accepted == 0)
+        @expect(&t, sync::with{ guarded = counts, run = read_counts{ _ } }.accepted == 0)
 
         // At an address that isn't loopback, as every stored server paired before M9 is.
         let far = try net::parse_address{ text = "192.0.2.1:7421" }
         let mut job = make_job{ kind = client::JobKind::remote, address = far, token = links_tests::GIVEN, pin = "", code = "" }
         job.encrypt_loopback = false
-        client::tell_state{ &mailbox, link = 0, state = client::State::down, why = "", wake = links_tests::ignore_wake }
-        _ = client::give_job{ &mailbox, link = 0, job }
-        try wait_state{ &threads, &mailbox, link = 0, state = client::State::unpinned }
-        @expect(&t, client::is_secure{ address = far, encrypt_loopback = false } and not client::is_secure{ address = address, encrypt_loopback = false })
+        client::tell_state{ mailbox, link = 0, state = client::State::down, why = "", wake = links_tests::ignore_wake }
+        _ = client::give_job{ mailbox, link = 0, job }
+        try wait_state{ &threads, mailbox, link = 0, state = client::State::unpinned }
+        @expect(&t, client::is_secure{ address = far, encrypt_loopback = false } and not client::is_secure{ address, encrypt_loopback = false })
     }
 
     fn is_paired { value: client::Mailbox, link: u32 } -> bool { return client::get_link{ value, link }.pairing.done }
 
     // Link `link`'s pairing given `job`, and its end (at most 20 s).
-    fn pair { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32, job: client::Job } -> !client::Pairing {
-        let version = client::give_job{ &mailbox, link, job }
-        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = &mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
-        let p = client::get_pairing{ &mailbox, link }
+    fn pair { mut threads: Threads, mailbox: sync::Guarded(client::Mailbox), link: u32, job: client::Job } -> !client::Pairing {
+        let version = client::give_job{ mailbox, link, job }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = sync::when{ &threads, guarded = mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
+        let p = client::get_pairing{ mailbox, link }
         if p.job != version { return task::deadline_passed }
         return p
     }
@@ -213,49 +217,52 @@ namespace links_tls_tests {
         let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener }
         let address = try net::listener_address{ &net, listener }
-        let mut counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let counts = try sync::make(Counts){ &threads, value = Counts{ .. } }
+        defer sync::free{ guarded = counts }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, &counts, listener, config = a.config, proving = links_tests::Proving{ key, seen = a.pin[..], over = a.pin[..] }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, counts, listener, config = a.config, proving = links_tests::Proving{ key, seen = a.pin[..], over = a.pin[..] }, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
         // The middle: the device's proof over the middle's certificate is what it sees come, and
         // what it answers with is the server's proof, over the server's.
         let middle_listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener = middle_listener }
         let middle_at = try net::listener_address{ &net, listener = middle_listener }
-        let mut middle_counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let middle_counts = try sync::make(Counts){ &threads, value = Counts{ .. } }
+        defer sync::free{ guarded = middle_counts }
         let mut middling: task::Task(!)
-        try task::start_concurrent{ &threads, task = &middling, run = serve_tls{ &net, &threads, counts = &middle_counts, listener = middle_listener, config = m.config, proving = links_tests::Proving{ key, seen = m.pin[..], over = a.pin[..] }, _ } }
+        try task::start_concurrent{ &threads, task = &middling, run = serve_tls{ &net, &threads, counts = middle_counts, listener = middle_listener, config = m.config, proving = links_tests::Proving{ key, seen = m.pin[..], over = a.pin[..] }, _ } }
         defer _ = task::cancel{ &threads, task = &middling }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut slot: task::Task(!)
-        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 2, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = 2, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &slot }
 
         // A link with the server's pin: paired, the pin kept.
-        let linked = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = a.pin[..], code = links_tests::CODE } }
+        let linked = try pair{ &threads, mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = a.pin[..], code = links_tests::CODE } }
         @expect(&t, linked.failure == client::PairFailure::none and linked.token[..linked.token_len] == links_tests::GIVEN)
         @expect(&t, linked.pin[..linked.pin_len] == a.pin[..])
         // A link with another pin: stopped at the handshake, nothing sent.
-        let before = sync::with{ guarded = &counts, run = read_counts{ _ } }
-        let wrong = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = m.pin[..], code = links_tests::CODE } }
+        let before = sync::with{ guarded = counts, run = read_counts{ _ } }
+        let wrong = try pair{ &threads, mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = m.pin[..], code = links_tests::CODE } }
         @expect(&t, wrong.failure == client::PairFailure::pin_mismatch and wrong.token_len == 0 and wrong.pin_len == 0)
         @expect(&t, wrong.why[..wrong.why_len] == "the server's certificate isn't the one the link names: nothing was sent")
-        @expect(&t, sync::with{ guarded = &counts, run = read_counts{ _ } }.requests == before.requests)
+        @expect(&t, sync::with{ guarded = counts, run = read_counts{ _ } }.requests == before.requests)
         // A link whose pin isn't a fingerprint's text: the same, without connecting.
-        let unbad = sync::with{ guarded = &counts, run = read_counts{ _ } }
-        let bad = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = "short", code = links_tests::CODE } }
+        let unbad = sync::with{ guarded = counts, run = read_counts{ _ } }
+        let bad = try pair{ &threads, mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = "short", code = links_tests::CODE } }
         @expect(&t, bad.failure == client::PairFailure::pin_mismatch and bad.token_len == 0)
         thread::sleep{ &threads, nanoseconds = SECOND / 4 }
-        @expect(&t, sync::with{ guarded = &counts, run = read_counts{ _ } }.accepted == unbad.accepted)
+        @expect(&t, sync::with{ guarded = counts, run = read_counts{ _ } }.accepted == unbad.accepted)
         // A code typed: the certificate shown, pinned once the proofs pass.
-        let typed = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = "", code = links_tests::CODE } }
+        let typed = try pair{ &threads, mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address, token = "", pin = "", code = links_tests::CODE } }
         @expect(&t, typed.failure == client::PairFailure::none and typed.token[..typed.token_len] == links_tests::GIVEN)
         @expect(&t, typed.pin[..typed.pin_len] == a.pin[..])
         // A code typed, through the middle: it took the device's proof and answered with the
         // server's, which doesn't check over the middle's certificate: nothing kept.
-        let middled = try pair{ &threads, &mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address = middle_at, token = "", pin = "", code = links_tests::CODE } }
+        let middled = try pair{ &threads, mailbox, link = 2, job = make_job{ kind = client::JobKind::pair, address = middle_at, token = "", pin = "", code = links_tests::CODE } }
         @expect(&t, middled.failure == client::PairFailure::unproven and middled.token_len == 0 and middled.pin_len == 0 and middled.device == 0)
-        @expect(&t, sync::with{ guarded = &middle_counts, run = read_counts{ _ } }.requests == 1)
+        @expect(&t, sync::with{ guarded = middle_counts, run = read_counts{ _ } }.requests == 1)
         // Over a plain connection (loopback, not made to encrypt) no pin: the plain fake server.
         let plain_listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener = plain_listener }
@@ -265,7 +272,7 @@ namespace links_tls_tests {
         defer _ = task::cancel{ &threads, task = &plain }
         let mut job = make_job{ kind = client::JobKind::pair, address = plain_at, token = "", pin = a.pin[..], code = links_tests::CODE }
         job.encrypt_loopback = false
-        let loopback = try pair{ &threads, &mailbox, link = 2, job }
+        let loopback = try pair{ &threads, mailbox, link = 2, job }
         @expect(&t, loopback.failure == client::PairFailure::none and loopback.pin_len == 0)
     }
 
@@ -274,14 +281,15 @@ namespace links_tls_tests {
     #test
     fn the_local_token_goes_to_loopback_only { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: Random } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut slot: task::Task(!)
-        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 0, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = 0, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &slot }
         let far = try net::parse_address{ text = "192.0.2.1:7421" }
-        _ = client::give_job{ &mailbox, link = 0, job = client::Job{ kind = client::JobKind::local, address = far, .. } }
-        try wait_state{ &threads, &mailbox, link = 0, state = client::State::refused }
-        @expect(&t, has_why{ &mailbox, link = 0, why = "This machine is reached on a loopback address only: the local token goes nowhere else" })
+        _ = client::give_job{ mailbox, link = 0, job = client::Job{ kind = client::JobKind::local, address = far, .. } }
+        try wait_state{ &threads, mailbox, link = 0, state = client::State::refused }
+        @expect(&t, has_why{ mailbox, link = 0, why = "This machine is reached on a loopback address only: the local token goes nowhere else" })
         @expect(&t, not client::greet{ &net, &threads, &random, address = far, token = "local" })
         @expect(&t, client::is_local_address{ address = try net::parse_address{ text = "127.0.0.1:7421" } } and not client::is_local_address{ address = far })
     }
@@ -296,30 +304,32 @@ namespace links_tls_tests {
         let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener }
         let address = try net::listener_address{ &net, listener }
-        let mut counts = sync::make(Counts){ &threads, value = Counts{ .. } }
+        let counts = try sync::make(Counts){ &threads, value = Counts{ .. } }
+        defer sync::free{ guarded = counts }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, &counts, listener, config = a.config, proving = links_tests::Proving{ key = [0; 32], seen = "", over = "" }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = serve_tls{ &net, &threads, counts, listener, config = a.config, proving = links_tests::Proving{ key = [0; 32], seen = "", over = "" }, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut slot: task::Task(!)
-        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 4, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = 4, data = "", exe = "", wake = links_tests::ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &slot }
         let mut job = make_job{ kind = client::JobKind::remote, address, token = links_tests::GIVEN, pin = a.pin[..], code = "" }
         job.config_fails = 2
-        _ = client::give_job{ &mailbox, link = 4, job }
-        try wait_state{ &threads, &mailbox, link = 4, state = client::State::down }
-        @expect(&t, has_why{ &mailbox, link = 4, why = "can't set up the encrypted connection: std::tls::other{ code = 0 }" })
+        _ = client::give_job{ mailbox, link = 4, job }
+        try wait_state{ &threads, mailbox, link = 4, state = client::State::down }
+        @expect(&t, has_why{ mailbox, link = 4, why = "can't set up the encrypted connection: std::tls::other{ code = 0 }" })
         // The try is counted as the link goes down, not necessarily before "down" is seen: waited for.
-        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_tries{ &threads, &mailbox, link = 4, n = 1, _ } }
-        client::ask_retry{ &mailbox, link = 4 }
-        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_tries{ &threads, &mailbox, link = 4, n = 2, _ } }
-        client::ask_retry{ &mailbox, link = 4 }
-        try wait_state{ &threads, &mailbox, link = 4, state = client::State::connected }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_tries{ &threads, mailbox, link = 4, n = 1, _ } }
+        client::ask_retry{ mailbox, link = 4 }
+        try task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = wait_tries{ &threads, mailbox, link = 4, n = 2, _ } }
+        client::ask_retry{ mailbox, link = 4 }
+        try wait_state{ &threads, mailbox, link = 4, state = client::State::connected }
     }
 
     fn get_tries { value: client::Mailbox, link: u32 } -> u64 { return client::get_link{ value, link }.tries }
 
-    fn wait_tries { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32, n: u64 } -> ! {
-        while sync::with{ guarded = &mailbox, run = get_tries{ link, _ } } < n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
+    fn wait_tries { mut threads: Threads, mailbox: sync::Guarded(client::Mailbox), link: u32, n: u64 } -> ! {
+        while sync::with{ guarded = mailbox, run = get_tries{ link, _ } } < n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
     }
 }

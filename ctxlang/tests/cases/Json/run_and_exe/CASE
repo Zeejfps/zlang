@@ -5,7 +5,7 @@
 //# exit: 1
 //# stderr:
 //| {"type":"diagnostic","severity":"error","file":"{dir}/bad.ctx","line":4,"column":17,"end_line":4,"end_column":20,"message":"literal 300 does not fit in u8","notes":[],"fixes":[]}
-//| {"type":"summary","errors":1,"more":false,"waiting":["order","tasks","consts"]}
+//| {"type":"summary","errors":1,"more":false,"waiting":["order","consts"]}
 //# $ ctxc run --json {dir}/good.ctx
 //# exit: 3
 //# stdout:

@@ -39,7 +39,7 @@ namespace dlgview {
 
     struct View {
         heap: *mut heap::Heap,
-        m: *mut mix::Mixer,
+        m: mix::Shared,
         up: bool = false,           // a conversation is being presented
         holding: bool = false,      // it has ended, and its picture stays up for HOLD_SECONDS in case another follows
         hold_left: f32 = 0.0,
@@ -93,7 +93,7 @@ namespace dlgview {
         panels: dlgpanel::Panels = dlgpanel::make{},
     }
 
-    fn make { heap: *mut heap::Heap, m: *mut mix::Mixer } -> View {
+    fn make { heap: *mut heap::Heap, m: mix::Shared } -> View {
         let mut stops = [true; 64]
         stops[30] = false
         let none = mix::Handle{ slot = 0, id = 0 }

@@ -98,9 +98,11 @@ struct Stats {
     alpha_tight: u32,               // within 0.005
 }
 
-// One task's share of the check: every WORKERS-th texture from `first`, with memory of its own,
+// One task's share of the check: every WORKERS-th texture from `from`, with memory of its own,
 // its own tallies, and what it prints, in order, for `check` to print once every task is done.
 struct Part {
+    from: usize,                    // its first texture
+    sheet: []mut u8,                // the contact sheet, all of it: each texture draws only its own cell
     work: arena::Arena,             // one texture at a time, reset before each
     log: arena::Arena,              // its lines, kept to the end
     stats: Stats,
@@ -147,8 +149,7 @@ fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut work:
         i = i + 1
     }
 
-    // The tasks: each part's memory, then each part's share. The sheet is shared: each texture
-    // draws only its own cell.
+    // Each part's memory, then each part's share.
     let mut parts: [WORKERS]Part
     let mut w: usize = 0
     while w < WORKERS {
@@ -160,24 +161,20 @@ fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut work:
             io::eprintln{ &io, s = utf8::from_literal{ "texcheck: out of memory" } }
             return 1
         }
+        parts[w].from = w
+        parts[w].sheet = sheet
         parts[w].work = arena::new{ buf = work_buf }
         parts[w].log = arena::new{ buf = log_buf }
         w = w + 1
     }
-    let mut tasks: [WORKERS]task::Task(!)
-    w = 0
-    while w < WORKERS {
-        task::start{ &threads, task = &tasks[w], run = check_part{ &fs, part = &parts[w], first = w, opts, names, textures, sheet, sheet_w, _ } }
-        w = w + 1
+    let mut ok = true
+    task::each{ &threads, items = parts[..], run = check_part{ &fs, opts, names, textures, sheet_w, _ } } iferr err{ error } {
+        io::print_fmt{ &io, text = @fmt("texcheck: {}\n", error) }
+        ok = false
     }
     let mut stats: Stats
-    let mut ok = true
     w = 0
     while w < WORKERS {
-        task::wait{ &threads, task = &tasks[w] } iferr err{ error } {
-            io::print_fmt{ &io, text = @fmt("texcheck: {}\n", error) }
-            ok = false
-        }
         add_stats{ into = &stats, s = parts[w].stats }
         w = w + 1
     }
@@ -213,28 +210,28 @@ fn check { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut work:
 }
 
 // 1 for a .tpc, 2 for a .tga, 0 for anything else.
-// Part `part`'s share of the textures: every WORKERS-th from `first`. It reaches its part
-// through a pointer, which `check` reads once every task is done.
-fn check_part { mut fs: Fs, part: *mut Part, first: usize, opts: Options, names: [][]u8, textures: []usize, sheet: []mut u8, sheet_w: usize } -> ! {
-    let mut k = first
+// A part's share of the textures: every WORKERS-th from its first.
+fn check_part { mut item: Part, mut fs: Fs, opts: Options, names: [][]u8, textures: []usize, sheet_w: usize } -> ! {
+    let sheet = item.sheet
+    let mut k = item.from
     while k < textures.len {
-        arena::reset{ heap = &part.work }
+        arena::reset{ heap = &item.work }
         let name = names[textures[k]]
         let cell: ?usize = if k % opts.every == 0 { k / opts.every } else { null }
-        let path = try join{ realloc = arena::alloc, heap = &part.work, dir = opts.dir, name }
-        let mut notes = utf8::builder(arena::Arena){ realloc = arena::alloc, heap = &part.log }
-        check_file{ &fs, work = &part.work, stats = &part.stats, &notes, path, name, is_tpc = texture_kind{ name } == 1, cell, sheet, sheet_w } iferr err{ error } {
-            part.stats.failures = part.stats.failures + 1
+        let path = try join{ realloc = arena::alloc, heap = &item.work, dir = opts.dir, name }
+        let mut notes = utf8::builder(arena::Arena){ realloc = arena::alloc, heap = &item.log }
+        check_file{ &fs, work = &item.work, stats = &item.stats, &notes, path, name, is_tpc = texture_kind{ name } == 1, cell, sheet, sheet_w } iferr err{ error } {
+            item.stats.failures = item.stats.failures + 1
             try utf8::push_fmt{ b = &notes, text = @fmt("FAIL {}: {}\n", name, error) }
         }
         let text = utf8::view(arena::Arena){ b = notes }.bytes
         if text.len > 0 {
-            let l = try alloc::new(Line, arena::Arena){ realloc = arena::alloc, heap = &part.log, value = Line{ at = k, text, next = null } }
-            match part.last {
+            let l = try alloc::new(Line, arena::Arena){ realloc = arena::alloc, heap = &item.log, value = Line{ at = k, text, next = null } }
+            match item.last {
                 some{ value } => { value.next = l }
-                null => { part.first = l }
+                null => { item.first = l }
             }
-            part.last = l
+            item.last = l
         }
         k = k + WORKERS
     }

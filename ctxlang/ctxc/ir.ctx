@@ -206,6 +206,11 @@ namespace ir {
 
     struct Expr { ty: TypeId, k: ExprKind }
 
+    const NO_FN: u32 = 0xFFFFFFFF
+    // kept and kept_text: a []u8 and a C string in an error that a task fails with, kept for good.
+    enum Carried: u8 { slice, text, func, kept, kept_text }
+    const CARRIED: [_][]u8 = ["slice", "text", "func", "kept", "kept_text"]
+
     union ExprKind {
         int{ negative: bool, value: u64 },                     // value is the magnitude
         float{ value: f64 },                                    // an f32's value, if ty is f32
@@ -246,12 +251,15 @@ namespace ir {
         bind{ callee: u32, args: []Arg },
         dcall{ callee: *Expr, args: []Arg, pos: Pos },
         dbind{ callee: *Expr, args: []Arg },
-        // A task's record (§15, Tasks): a bind whose record also holds its size and its task
-        // fn's name, after the code, so that the backend can copy it (rsize, rcopy) and name it,
-        // and where the start is, for a panic's call path.
-        tbind{ callee: u32, args: []Arg, name: Bytes, pos: Pos },
-        rsize{ e: *Expr },                          // (rsize T E): the size of tbind E's record
+        rsize{ e: *Expr },                          // (rsize T E): the bytes a copy of `&thread fn` E takes
         rcopy{ e: *Expr, into: *Expr },             // (rcopy T E INTO): copies it into slice INTO
+        // (sent T E FN [N...] NAME POS): bind E, which may run on another thread, whose copy carries
+        // what its args N read (ctxrt.h, ctx_carrier): FN is given the address of each, then the
+        // carrier. FN is NO_FN if there are none. NAME is its fn's, and POS where it is.
+        sent{ e: *Expr, carry: u32, which: []u32, name: Bytes, pos: Pos },
+        // (carry T WHAT K P SIZE ALIGN): in such an FN, carries what pointer P points to with
+        // carrier K, and gives where its elements are now.
+        carry{ what: Carried, k: *Expr, p: *Expr, size: u64, align: u64 },
         fnref{ callee: u32 },                       // of a cfn type: an extern fn, or a C function calling a callback
         record{ items: []Arg },                     // (struct T [ARG...])
         variant{ index: u32, items: []Arg },

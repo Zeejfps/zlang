@@ -1,0 +1,24 @@
+// A generic fn's `!T` whose T is a result itself: the value goes in as it is, and each `try` takes
+// one off, the inner one's error included.
+use std::{Io, io}
+
+error bad{ p: *i32 }
+fn wrap(T) { x: T } -> !T { return x }
+fn relay { p: *i32 } -> ! {
+    let r: !*i32 = bad{ p }
+    _ = try try wrap{ x = r }
+}
+fn pass { p: *i32 } -> !i32 {
+    let r: !*i32 = p
+    return (try try wrap{ x = r }).*
+}
+fn main { mut io: Io } {
+    let x: i32 = 7
+    relay{ p = &x } iferr err{ error } {
+        if error is bad{ p } { io::println_fmt{ &io, text = @fmt("bad {}", p.*) } }
+    }
+    io::println_fmt{ &io, text = @fmt("{}", pass{ p = &x } iferr { 0 }) }
+}
+//# stdout:
+//| bad 7
+//| 7

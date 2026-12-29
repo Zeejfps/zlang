@@ -9,8 +9,8 @@
 use std::{alloc, arena, ascii, heap, list, map, slice, io}
 
 namespace scene {
-    // A model that didn't upload (its meshes or textures failed on the device); the payload-free
-    // error keeps callers that name models from local buffers free of the escape check.
+    // A model that didn't upload (its meshes or textures failed on the device). It has no payload:
+    // callers name models from buffers of their own, which the error would outlive.
     error upload_failed
 
     // Visuals.by_id's value for an object that shows nothing.

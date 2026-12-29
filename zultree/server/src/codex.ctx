@@ -538,7 +538,7 @@ namespace codex {
             or method == "account/updated" or method == "remoteControl/status/changed" or method == "item/reasoning/summaryPartAdded"
     }
 
-    type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T from heap and reader
+    type Read(T) = fn{ mut reader: json::Reader, mut heap: arena::Arena, realloc: alloc::Fn(arena::Arena) } -> !T
 
     // A message whose params or result aren't what its method gives.
     error bad_message

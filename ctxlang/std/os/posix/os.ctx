@@ -217,8 +217,8 @@ namespace std {
         #c_symbol{ name = "rename" }
         extern fn c_rename { mut fs: Fs, from: *u8, to: *u8 } -> i32
         extern fn getcwd { mut fs: Fs, buf: *mut u8, size: usize } -> ?*u8
-        // A DIR * is opaque, so it is a number here, 0 for null: as a pointer, the escape check
-        // would take it to hold the path opendir was given.
+        // A DIR * is opaque, so it is a number here, 0 for null: nothing in this file reads what
+        // it points to.
         extern fn opendir { mut fs: Fs, path: *u8 } -> u64
         extern fn readdir { mut fs: Fs, dir: u64 } -> ?*u8
         extern fn closedir { mut fs: Fs, dir: u64 } -> i32
@@ -557,7 +557,7 @@ namespace std {
         #c_symbol{ name = "calloc" }
         extern fn c_calloc { mut mem: Mem, count: usize, size: usize } -> ?*mut u8
         #c_symbol{ name = "realloc" }
-        extern fn c_realloc { mut mem: Mem, p: *mut u8, size: usize } -> ?*mut u8 from p
+        extern fn c_realloc { mut mem: Mem, p: *mut u8, size: usize } -> ?*mut u8
         #c_symbol{ name = "free" }
         extern fn c_free_block { mut mem: Mem, p: *mut u8 }
 
@@ -589,6 +589,8 @@ namespace std {
 
         extern fn waitpid { mut proc: Proc, pid: i32, mut status: i32, options: i32 } -> i32
         extern fn sysconf { mut proc: Proc, name: i32 } -> i64
+        #c_symbol{ name = "sysconf" }
+        extern fn thread_sysconf { mut threads: Threads, name: i32 } -> i64
         extern fn getpid { mut proc: Proc } -> i32
         #c_symbol{ name = "kill" }
         extern fn c_kill { mut proc: Proc, pid: i32, signal: i32 } -> i32
@@ -2033,6 +2035,12 @@ namespace std {
         fn thread_sleep { mut threads: Threads, nanoseconds: u64 } {
             let t = Timespec{ sec = @as(i64, nanoseconds / 1000000000), nsec = @as(i64, nanoseconds % 1000000000) }
             _ = nanosleep{ &threads, request = &t, remaining = null }
+        }
+
+        // How many processors tasks may run on at once: at least 1.
+        fn thread_processors { mut threads: Threads } -> u32 {
+            let n = thread_sysconf{ &threads, name = sys::SC_NPROCESSORS_ONLN }
+            return if n > 0 and n < 4294967296 { @as(u32, n) } else { 1 }
         }
 
         fn thread_yield { mut threads: Threads } {

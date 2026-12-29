@@ -6,12 +6,12 @@ use std::{Mem, Test, Threads, alloc, heap, list, sync}
 namespace head_tests {
     // Thread 4 of Claude 1 (idle, its process closed) and Codex 2 (working), in slot 1 of project
     // 1's pool, `/z-pool/1`.
-    fn add_two_agents { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
-        try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z-pool/1\",\"state\":\"busy\",\"thread\":4}]}]}" }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\",\"process\":false},{\"number\":2,\"agent\":\"codex\",\"model\":\"gpt-5\",\"mode\":\"auto_edit\",\"status\":\"running\",\"process\":true}]}]}" }
-        try client::follow{ client = desk::find_client{ app = &app, server = 0 }, &mailbox, &mem, thread = 4 }
-        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+    fn add_two_agents { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+        try sync::with{ guarded = mailbox, run = client_tests::reconnect{ _ } }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z-pool/1\",\"state\":\"busy\",\"thread\":4}]}]}" }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\",\"process\":false},{\"number\":2,\"agent\":\"codex\",\"model\":\"gpt-5\",\"mode\":\"auto_edit\",\"status\":\"running\",\"process\":true}]}]}" }
+        try client::follow{ client = desk::find_client{ app = &app, server = 0 }, mailbox, &mem, thread = 4 }
+        _ = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
     }
 
     // The header: the title, the branch and slot, a chip for each agent with its model and mode,
@@ -20,18 +20,19 @@ namespace head_tests {
     fn shows_the_branch_the_agents_and_stop { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try add_two_agents{ &app, &mailbox, &mem }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try add_two_agents{ &app, mailbox, &mem }
         let mut p = try approval_cards::make_pane{ heap = &h }
-        approval_cards::step{ &p, &app, &mailbox, &mem, count = 4 }
+        approval_cards::step{ &p, &app, mailbox, &mem, count = 4 }
         // head: the branch and the slot's last two folders
         @expect(&t, has_shape{ ui = p.ui, text = "agent/4 · z-pool/1" })
         // head: a chip each, its words who, its model and its mode; Add agent
         @expect(&t, has_shape{ ui = p.ui, text = "Claude 1 · Ask" } and has_shape{ ui = p.ui, text = "Codex 2 · gpt-5 · Auto-edit" })
         @expect(&t, has_shape{ ui = p.ui, text = "Add agent" })
         // head: Stop, which stops the agent working
-        @require(&t, approval_cards::click{ &p, &app, &mailbox, &mem, label = "stop all" })
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @require(&t, approval_cards::click{ &p, &app, mailbox, &mem, label = "stop all" })
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"stop\",\"request\":1,\"thread\":4,\"agent\":2}\n")
         // head: the chips' tooltips say how each stands
         let agents = list::items{ list = desk::get_client{ app, server = 0 }.agents }
@@ -48,20 +49,21 @@ namespace head_tests {
     fn a_chip_picks_its_agent_in_the_composer { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try add_two_agents{ &app, &mailbox, &mem }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try add_two_agents{ &app, mailbox, &mem }
         let mut p = try approval_cards::make_pane{ heap = &h }
-        approval_cards::step{ &p, &app, &mailbox, &mem, count = 4 }
+        approval_cards::step{ &p, &app, mailbox, &mem, count = 4 }
         // pick: before, the composer writes to the thread's first agent
         @expect(&t, has_shape{ ui = p.ui, text = "Message Claude 1" })
         let at = ui::find_node{ ui = p.ui, path = "#2/agent chip" }
         @require(&t, at != null)
         _ = ui_test::move_pointer{ ui = &p.ui, x = at.rect.x + 4, y = at.rect.y + at.rect.h / 2 }
-        approval_cards::step{ &p, &app, &mailbox, &mem, count = 1 }
+        approval_cards::step{ &p, &app, mailbox, &mem, count = 1 }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = true, clicks = 1 }
-        approval_cards::step{ &p, &app, &mailbox, &mem, count = 1 }
+        approval_cards::step{ &p, &app, mailbox, &mem, count = 1 }
         _ = ui_test::push_button{ ui = &p.ui, button = 0, down = false, clicks = 1 }
-        approval_cards::step{ &p, &app, &mailbox, &mem, count = 3 }
+        approval_cards::step{ &p, &app, mailbox, &mem, count = 3 }
         let d = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 4, .. } }
         @require(&t, d != null)
         // pick: the draft's agent is Codex 2, the composer says so, the chip is the picked one
@@ -86,8 +88,9 @@ namespace head_tests {
     fn the_status_bar_is_a_strip_of_the_chrome { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try add_two_agents{ &app, &mailbox, &mem }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try add_two_agents{ &app, mailbox, &mem }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 60, scale = 1.0, dt = 0.125, clipboard = 16 }
         for _ in 0..3 { ui_test::step_frame{ &d, &ui, show = desk::show_status{ &app, _ } } }
@@ -115,11 +118,12 @@ namespace head_review_tests {
     fn a_strips_plus_opens_its_threads_project_in_its_group { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try servers_tests::make_two{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        desk::show_thread{ &app, &mailbox, &mem, thread = servers_tests::here{ id = 1 } }
-        desk::show_thread{ &app, &mailbox, &mem, thread = servers_tests::there{ id = 1 } }
-        _ = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
-        _ = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        desk::show_thread{ &app, mailbox, &mem, thread = servers_tests::here{ id = 1 } }
+        desk::show_thread{ &app, mailbox, &mem, thread = servers_tests::there{ id = 1 } }
+        _ = try sync::with{ guarded = mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
+        _ = try sync::with{ guarded = mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
         let g = desk::find_thread_group{ layout = app.layouts.layout }
         let a = desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::here{ id = 1 } } ifnull { return alloc::out_of_memory }
         let b = desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::there{ id = 1 } } ifnull { return alloc::out_of_memory }
@@ -133,9 +137,9 @@ namespace head_review_tests {
         @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab } == g and app.want == tab)
         let draft = desk::find_tab_draft{ &app, tab } ifnull { return alloc::out_of_memory }
         try ui::set_edit_text{ edit = &draft.edit, text = "hi" }
-        desk::send_new_thread{ &app, &mailbox, &mem, tab }
-        let on_here: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
-        let on_there: []u8 = try sync::with{ guarded = &mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
+        desk::send_new_thread{ &app, mailbox, &mem, tab }
+        let on_here: []u8 = try sync::with{ guarded = mailbox, run = servers_tests::take_sent_on{ &mem, link = 0, _ } }
+        let on_there: []u8 = try sync::with{ guarded = mailbox, run = servers_tests::take_sent_on{ &mem, link = 1, _ } }
         let want: []u8 = "{\"type\":\"new_thread\""
         // plus: asked on the build box alone
         @expect(&t, on_here.len == 0 and on_there.len > want.len and on_there[..want.len] == want)
@@ -145,7 +149,7 @@ namespace head_review_tests {
         @require(&t, other != g and other != ui::DOCK_NONE)
         let request = list::items{ list = app.new_tabs }[0].request
         try client::add_result{ client = desk::find_client{ &app, server = 1 }, request, asked = client::Asked::new_thread, ok = true, why = "", made = 5 }
-        desk::follow_new_tabs{ &app, &mailbox, &mem }
+        desk::follow_new_tabs{ &app, mailbox, &mem }
         // made: the thread's tab is that tab, where it is now
         @expect(&t, desk::find_thread_tab{ tabs = app.tabs, thread = servers_tests::there{ id = 5 } } == tab)
         @expect(&t, ui::find_dock_group{ layout = app.layouts.layout, tab } == other and app.new_tabs.len == 0)
@@ -157,15 +161,16 @@ namespace head_review_tests {
     fn stop_stops_the_first_agent_of_a_thread_listed_without_agents { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10}]}" }
-        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try sync::with{ guarded = mailbox, run = client_tests::reconnect{ _ } }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"running\",\"last_event\":3,\"last_time\":10}]}" }
+        _ = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
         let mut p = try approval_cards::make_pane{ heap = &h }
-        approval_cards::step{ &p, &app, &mailbox, &mem, count = 4 }
-        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
-        @require(&t, approval_cards::click{ &p, &app, &mailbox, &mem, label = "stop all" })
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        approval_cards::step{ &p, &app, mailbox, &mem, count = 4 }
+        _ = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        @require(&t, approval_cards::click{ &p, &app, mailbox, &mem, label = "stop all" })
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
         // stop: one request, for agent 1
         @expect(&t, has_line{ text = sent, line = "\"type\":\"stop\"" } and has_line{ text = sent, line = "\"agent\":1" })
     }
@@ -176,29 +181,30 @@ namespace head_review_tests {
     fn take_out_waits_until_the_agent_is_idle { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try head_tests::add_two_agents{ &app, &mailbox, &mem }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try head_tests::add_two_agents{ &app, mailbox, &mem }
         let codex = desk::find_agent{ agents = list::items{ list = desk::get_client{ app, server = 0 }.agents }, thread = 4, number = 2 }
         @require(&t, codex != null)
         desk::open_agent_edit{ &app, thread = desk::ThreadRef{ id = 4, .. }, a = codex, renaming = false }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
-        let show = desk::show_remove_agent{ &app, &mailbox, &mem, _ }
+        let show = desk::show_remove_agent{ &app, mailbox, &mem, _ }
         ui_test::step_frames{ &d, &ui, show, count = 3 }
         // working: Take out off, Stop its turn there
         @expect(&t, not approval_cards::is_enabled{ ui, label = "remove" } and find_labeled{ ui, label = "stop agent" } != null)
         @require(&t, ui_test::click{ &d, &ui, path = "stop agent", show })
-        let stopped: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        let stopped: []u8 = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
         @expect(&t, stopped == "{\"type\":\"stop\",\"request\":1,\"thread\":4,\"agent\":2}\n")
         _ = ui_test::click{ &d, &ui, path = "remove", show }
-        let none: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        let none: []u8 = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
         // working: no remove_agent sent while it works
         @expect(&t, none.len == 0)
         list::items{ list = desk::find_client{ &app, server = 0 }.agents }[1].running = false
         ui_test::step_frames{ &d, &ui, show, count = 2 }
         @expect(&t, approval_cards::is_enabled{ ui, label = "remove" })
         @require(&t, ui_test::click{ &d, &ui, path = "remove", show })
-        let removed: []u8 = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        let removed: []u8 = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
         // idle: taken out
         @expect(&t, removed == "{\"type\":\"remove_agent\",\"request\":2,\"thread\":4,\"agent\":2}\n")
         @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
@@ -211,8 +217,9 @@ namespace head_review_tests {
     fn take_outs_words_stay_clear_of_its_buttons { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try head_tests::add_two_agents{ &app, &mailbox, &mem }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try head_tests::add_two_agents{ &app, mailbox, &mem }
         let agents = list::items{ list = desk::find_client{ &app, server = 0 }.agents }
         try client::add_text{ text = &agents[1].name, bytes = "Reviewer of every connection and every reply in the server's hub" }
         desk::open_agent_edit{ &app, thread = desk::ThreadRef{ id = 4, .. }, a = agents[1], renaming = false }
@@ -220,7 +227,7 @@ namespace head_review_tests {
         ui.lang = l10n::pick_tag{ tag = "en-XA" }
         ui.theme.font_size = 44.0
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 900, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
-        ui_test::step_frames{ &d, &ui, show = desk::show_remove_agent{ &app, &mailbox, &mem, _ }, count = 3 }
+        ui_test::step_frames{ &d, &ui, show = desk::show_remove_agent{ &app, mailbox, &mem, _ }, count = 3 }
         let cancel = ui::find_node{ ui, path = "cancel" } ifnull ui::Node{ .. }
         @require(&t, cancel.rect.h > 0)
         // clip: no line of the words (any text left of the buttons) shows at or below the
@@ -244,13 +251,14 @@ namespace head_review_tests {
     fn a_narrow_header_puts_the_agents_that_dont_fit_in_a_menu { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":3,\"last_time\":10,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"name\":\"The first agent with a long name\",\"mode\":\"ask\",\"status\":\"idle\"},{\"number\":2,\"agent\":\"codex\",\"name\":\"The second agent with a long name\",\"mode\":\"ask\",\"status\":\"idle\"},{\"number\":3,\"agent\":\"claude\",\"name\":\"The third agent with a long name\",\"mode\":\"ask\",\"status\":\"idle\"},{\"number\":4,\"agent\":\"codex\",\"name\":\"The fourth agent with a long name\",\"mode\":\"ask\",\"status\":\"idle\"}]}]}" }
-        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try sync::with{ guarded = mailbox, run = client_tests::reconnect{ _ } }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":3,\"last_time\":10,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"name\":\"The first agent with a long name\",\"mode\":\"ask\",\"status\":\"idle\"},{\"number\":2,\"agent\":\"codex\",\"name\":\"The second agent with a long name\",\"mode\":\"ask\",\"status\":\"idle\"},{\"number\":3,\"agent\":\"claude\",\"name\":\"The third agent with a long name\",\"mode\":\"ask\",\"status\":\"idle\"},{\"number\":4,\"agent\":\"codex\",\"name\":\"The fourth agent with a long name\",\"mode\":\"ask\",\"status\":\"idle\"}]}]}" }
+        _ = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 350, height = 600, scale = 1.0, dt = 0.125, clipboard = 16 }
-        ui_test::step_frames{ &d, &ui, show = desk::show_thread_panel{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 4, .. }, _ }, count = 6 }
+        ui_test::step_frames{ &d, &ui, show = desk::show_thread_panel{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 4, .. }, _ }, count = 6 }
         let head = ui::find_node{ ui, path = "thread head" } ifnull ui::Node{ .. }
         let right = head.rect.x + head.rect.w - 16
         let add = ui::find_node{ ui, path = "add agent chip" } ifnull ui::Node{ .. }
@@ -277,12 +285,13 @@ namespace head_review_tests {
     fn an_archived_thread_takes_no_agent { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try sync::with{ guarded = &mailbox, run = client_tests::reconnect{ _ } }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":3,\"last_time\":10,\"archived\":true,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\"}]}]}" }
-        _ = try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try sync::with{ guarded = mailbox, run = client_tests::reconnect{ _ } }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"threads\",\"threads\":[{\"id\":4,\"project\":1,\"title\":\"hi\",\"status\":\"idle\",\"last_event\":3,\"last_time\":10,\"archived\":true,\"agents\":[{\"number\":1,\"agent\":\"claude\",\"mode\":\"ask\",\"status\":\"idle\"}]}]}" }
+        _ = try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
         let mut p = try approval_cards::make_pane{ heap = &h }
-        approval_cards::step{ &p, &app, &mailbox, &mem, count = 4 }
+        approval_cards::step{ &p, &app, mailbox, &mem, count = 4 }
         @expect(&t, find_labeled{ ui = p.ui, label = "add agent chip" } != null and not approval_cards::is_enabled{ ui = p.ui, label = "add agent chip" })
     }
 
@@ -303,14 +312,15 @@ namespace composer_row_tests {
     fn check_row { mut t: Test, mut mem: Mem, mut threads: Threads, width: i32, xa: bool, collapsed: bool } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        try head_tests::add_two_agents{ &app, &mailbox, &mem }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        try head_tests::add_two_agents{ &app, mailbox, &mem }
         let d0 = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 4, .. } } ifnull { return }
         d0.agent = 2
         let mut ui = try make_transcript_ui{ heap = &h }
         if xa { ui.lang = l10n::pick_tag{ tag = "en-XA" } }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width, height = 600, scale = 1.0, dt = 0.125, clipboard = 16 }
-        ui_test::step_frames{ &d, &ui, show = desk::show_thread_panel{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 4, .. }, _ }, count = 6 }
+        ui_test::step_frames{ &d, &ui, show = desk::show_thread_panel{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 4, .. }, _ }, count = 6 }
         // The row's parts, left to right; the row inside the composer's frame (the tab less the
         // foot's padding, 16 a side, and the frame's, 10 and a border).
         let right = width - 16 - 10

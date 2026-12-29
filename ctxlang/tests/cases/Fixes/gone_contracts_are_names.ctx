@@ -1,0 +1,20 @@
+// The words that said what a function keeps are names everywhere (spec §14).
+use std::{Io, io}
+
+type fresh = u32
+type alone = u32
+
+struct Range { from: u32, into: u32, ends: u32 }
+
+fn captures { from: u32, into: fresh, ends: alone } -> alone { return from + into * ends }
+fn fails { fresh: u32 } -> !u32 { return fresh }
+
+fn main { mut io: Io } -> ! {
+    let from = Range{ from = 1, into = 2, ends = 3 }
+    let alone = try fails{ fresh = from.ends }
+    let into = captures{ from = from.from, into = from.into, ends = alone }
+    io::println_fmt{ &io, text = @fmt("{}", into) }
+}
+
+//# stdout:
+//| 7

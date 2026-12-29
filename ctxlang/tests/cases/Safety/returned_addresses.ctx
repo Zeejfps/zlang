@@ -1,0 +1,58 @@
+// A `return` can't give the address of a local, where it is written out in the function (spec
+// §14): `&x`, a slice of a local array, an array literal's view, a literal that holds one, an
+// `if` or a `match` with such a branch, or a local that was last given one. The function alone
+// is read: what a call keeps or gives back isn't known here.
+
+struct Held { at: *u32, n: u32 }
+
+fn slice {} -> []u32 {
+    let xs: [2]u32 = [1, 2]
+    return xs[1..]  //~ error at 5: returned value holds the address of local `xs` //~ note at -1:5: `xs` is declared here
+}
+fn in_literal { n: u32 } -> Held { return Held{ at = &n, n } }  //~ error at 36: returned value holds the address of local `n` //~ note at 17: `n` is a context field, declared here
+fn in_branch { b: bool, given: *u32 } -> *u32 {
+    let n: u32 = 1
+    return if b { given } else { &n }  //~ error at 5: returned value holds the address of local `n` //~ note at -1:5: `n` is declared here
+}
+fn in_match { k: u32, given: *u32 } -> ?*u32 {
+    let n: u32 = 1
+    return match k {  //~ error at 5: returned value holds the address of local `n` //~ note at -1:5: `n` is declared here
+        0 => given
+        1 => { &n }
+        else => null
+    }
+}
+fn by_local {} -> *u32 {
+    let n: u32 = 1
+    let p = &n
+    let q = p
+    return q  //~ error at 5: returned value holds the address of local `n` //~ note at -3:5: `n` is declared here
+}
+fn element {} -> *u32 {
+    let xs: [2]u32 = [1, 2]
+    for &x in xs { if x == 2 { return &x } }  //~ error at 32: returned value holds the address of local `xs` //~ note at -1:5: `xs` is declared here
+    return &xs[0]  //~ error at 5: returned value holds the address of local `xs` //~ note at -2:5: `xs` is declared here
+}
+
+// Not a local's address, or not surely one.
+fn given_again { p: *u32 } -> *u32 {
+    let n: u32 = 1
+    let mut q = &n
+    q = p
+    return q
+}
+fn through { mut h: Held } -> *u32 { return &h.n }
+fn of_slice { xs: []u32 } -> *u32 { return &xs[0] }
+fn value { p: *u32 } -> u32 {
+    let n: u32 = 1
+    let q = if p.* > 1 { p } else { &n }
+    return q.*
+}
+fn either { p: *u32, own: bool } -> *u32 {
+    let n: u32 = 1
+    let q = if own { &n } else { p }
+    if own { return p }
+    return q
+}
+
+fn main {} {}

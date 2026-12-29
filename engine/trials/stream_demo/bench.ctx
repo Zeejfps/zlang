@@ -72,7 +72,7 @@ namespace bench {
 
     // 64 reads of 1 MiB, then 32 lone reads of 256 KiB, through a reader with `workers`.
     fn measure_reader { mut fs: Fs, mut threads: Threads, mut clock: Clock, heap: *mut heap::Heap, path: []u8, data: []u8, out: []mut u8, backend: stream::Backend, workers: u32, cold: bool } -> !IoNumbers {
-        let mut reader = try stream::open_reader{ &fs, heap, config = stream::ReaderConfig{ backend, depth = 64, .. } }
+        let mut reader = try stream::open_reader{ &fs, &threads, heap, config = stream::ReaderConfig{ backend, depth = 64, .. } }
         let mut w0: task::Task(!)
         let mut w1: task::Task(!)
         if workers > 0 { try stream::start_worker{ &fs, &threads, &reader, task = &w0 } }
@@ -174,7 +174,7 @@ namespace bench {
     // update, nothing to read. Churn: a budget of 2 MiB, 5 assets let go and 5 new held each
     // update (reads, evictions, and the victims' order over all 5000 rebuilt).
     fn measure_update { mut fs: Fs, mut threads: Threads, mut clock: Clock, heap: *mut heap::Heap, path: []u8 } -> !UpdateNumbers {
-        let mut reader = try stream::open_reader{ &fs, heap, config = stream::ReaderConfig{ backend = stream::Backend::worker, .. } }
+        let mut reader = try stream::open_reader{ &fs, &threads, heap, config = stream::ReaderConfig{ backend = stream::Backend::worker, .. } }
         let mut w0: task::Task(!)
         try stream::start_worker{ &fs, &threads, &reader, task = &w0 }
         let file = try stream::open_file{ &reader, path }

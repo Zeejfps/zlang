@@ -55,7 +55,7 @@ namespace demo {
         return s == stream::State::loaded or s == stream::State::resident
     }
 
-    fn run_refs { mut fs: Fs, mut mem: Mem, dir: []u8, leak: bool } -> !RefsResult {
+    fn run_refs { mut threads: Threads, mut fs: Fs, mut mem: Mem, dir: []u8, leak: bool } -> !RefsResult {
         let mut heap = heap::new{ &mem }
         let mut b = utf8::builder(heap::Heap){ realloc = heap::alloc, &heap }
         defer utf8::free(heap::Heap){ &b }
@@ -64,7 +64,7 @@ namespace demo {
         let size: usize = 1048576
         try write_test_file{ &fs, &heap, path, count = 24, size, kind = KIND_TEST }
         let scratch = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, &heap, count = size }
-        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
+        let mut reader = try stream::open_reader{ &fs, &threads, &heap, config = stream::ReaderConfig{ backend = stream::Backend::sync, .. } }
         let file = try stream::open_file{ &reader, path }
         let mut m = stream::new_manager{ &heap, config = stream::ManagerConfig{ budget = 8 * size, .. } }
         let mut ids: [24]stream::AssetId
@@ -131,7 +131,7 @@ namespace demo {
         try write_test_file{ &fs, &heap, path, count = 1, size, kind = KIND_TEST + 1 }
         // The synchronous truth: the whole file, read the plain way.
         let truth = try fs::read_all(heap::Heap){ &fs, &heap, realloc = heap::alloc, path }
-        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend, seed = 7, most_delay = 9, depth = 64, .. } }
+        let mut reader = try stream::open_reader{ &fs, &threads, &heap, config = stream::ReaderConfig{ backend, seed = 7, most_delay = 9, depth = 64, .. } }
         let mut w0: task::Task(!)
         let mut w1: task::Task(!)
         if backend == stream::Backend::worker {

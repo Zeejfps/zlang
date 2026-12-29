@@ -228,13 +228,13 @@ namespace zultree2 {
     // ---- the keeper
 
     // Starts a task for each unit wanted (the header), until it is cancelled, which cancels them.
-    fn run_agents { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(AgentHub), wake: &thread fn{} } -> ! {
+    fn run_agents { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(AgentHub), wake: &thread fn{} } -> ! {
         let mut hosts = task::Group{ failures = task::Failures::keep, .. }
         defer task::cancel_all{ &threads, group = &hosts }
         while true {
-            let unit = try sync::when{ &threads, guarded = &hub, ready = has_wanted{ _ }, run = take_wanted{ _ } }
-            task::start_concurrent_in{ &threads, group = &hosts, run = host_agent{ &threads, &proc, &fs, &mem, &clock, &hub, unit, wake, _ } } iferr {
-                sync::with{ guarded = &hub, run = fail_box{ unit, why = "no thread for the agent's task", _ } }
+            let unit = try sync::when{ &threads, guarded = hub, ready = has_wanted{ _ }, run = take_wanted{ _ } }
+            task::start_concurrent_in{ &threads, group = &hosts, run = host_agent{ &threads, &proc, &fs, &mem, &clock, hub, unit, wake, _ } } iferr {
+                sync::with{ guarded = hub, run = fail_box{ unit, why = "no thread for the agent's task", _ } }
                 wake{}
             }
         }
@@ -261,8 +261,8 @@ namespace zultree2 {
     // ---- an agent's task
 
     // The run of `unit`'s agent woke its task.
-    fn poke { mut hub: sync::Guarded(AgentHub), unit: u64 } {
-        sync::with{ guarded = &hub, run = mark_pending{ unit, _ } }
+    fn poke { hub: sync::Guarded(AgentHub), unit: u64 } {
+        sync::with{ guarded = hub, run = mark_pending{ unit, _ } }
     }
 
     fn mark_pending { mut value: AgentHub, unit: u64 } {
@@ -294,32 +294,33 @@ namespace zultree2 {
     struct LinkSeen { status: agents::Status, ended: bool, models_version: u64 }
 
     // `unit`'s agent's task (the header).
-    fn host_agent { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut hub: sync::Guarded(AgentHub), unit: u64, wake: &thread fn{} } -> ! {
+    fn host_agent { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, hub: sync::Guarded(AgentHub), unit: u64, wake: &thread fn{} } -> ! {
         let mut h = heap::new{ &mem }
         defer {
-            sync::with{ guarded = &hub, run = end_box{ unit, _ } }
+            sync::with{ guarded = hub, run = end_box{ unit, _ } }
             wake{}
         }
         let sb = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = SPEC_MOST }
         defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = sb, count = 0 } iferr {}
-        let made = make_spec_link{ heap = &h, buf = sb, view = sync::with{ guarded = &hub, run = copy_spec{ unit, into = sb, _ } } } iferr err{ error } {
+        let made = make_spec_link{ heap = &h, buf = sb, view = sync::with{ guarded = hub, run = copy_spec{ unit, into = sb, _ } } } iferr err{ error } {
             let mut wb: [512]u8
             let why = write_text{ into = wb[..], text = @fmt("{}", error) }
-            sync::with{ guarded = &hub, run = fail_box{ unit, why, _ } }
+            sync::with{ guarded = hub, run = fail_box{ unit, why, _ } }
             return
         }
-        let mut shared = sync::make(agents::Link){ &threads, value = made }
+        let shared = try sync::make(agents::Link){ &threads, value = made }
+        defer sync::free{ guarded = shared }
         let mut lb: [4096]u8
-        let log_len = sync::with{ guarded = &hub, run = copy_log_path{ unit, into = lb[..], _ } }
+        let log_len = sync::with{ guarded = hub, run = copy_log_path{ unit, into = lb[..], _ } }
         let log = lb[..log_len]
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         // The log replayed: its numbers, session, mode and rules. None there is no history; one
         // that can't be read stops the agent, never taken as none.
         let text = fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = log } iferr err{ error } {
             if not (error is fs::not_found) {
                 let mut wb: [4096 + 200]u8
                 let why = write_text{ into = wb[..], text = @fmt("can't read the agent's log {}: {}", log, error) }
-                sync::with{ guarded = &hub, run = fail_box{ unit, why, _ } }
+                sync::with{ guarded = hub, run = fail_box{ unit, why, _ } }
                 return
             }
             alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 0 } iferr { return alloc::out_of_memory }
@@ -328,14 +329,14 @@ namespace zultree2 {
         // A last line cut short is ended with a line break before anything is appended.
         if text.len > 0 and text[text.len - 1] != '\n' {
             if not append_log{ &fs, path = log, bytes = "\n" } {
-                sync::with{ guarded = &hub, run = fail_box{ unit, why = "can't write the agent's log", _ } }
+                sync::with{ guarded = hub, run = fail_box{ unit, why = "can't write the agent's log", _ } }
                 return
             }
         }
-        try sync::with{ guarded = &shared, run = replay_log{ &mem, log = text, _ } }
+        try sync::with{ guarded = shared, run = replay_log{ &mem, log = text, _ } }
         // The mode chosen for it (agent.json's), over the log's.
-        let mode = sync::with{ guarded = &hub, run = get_spec_mode{ unit, _ } }
-        sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode, time = agents::read_time{ &clock }, _ } } iferr {}
+        let mode = sync::with{ guarded = hub, run = get_spec_mode{ unit, _ } }
+        sync::with{ guarded = shared, run = agents::set_mode{ &fs, &mem, mode, time = agents::read_time{ &clock }, _ } } iferr {}
         let mut orders = list::new(Order){ realloc = heap::alloc, heap = &h }
         defer {
             for o in list::items{ list = orders } { free_order{ heap = &h, order = o } }
@@ -356,16 +357,16 @@ namespace zultree2 {
         let mut unwritten = list::new(u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &unwritten }
         let mut runner: task::Task(!)
-        try task::start_concurrent{ &threads, task = &runner, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = poke{ &hub, unit, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &runner, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = poke{ hub, unit, _ }, _ } }
         let mut waited = false
         defer if not waited { _ = task::cancel{ &threads, task = &runner } iferr {} }
-        sync::with{ guarded = &hub, run = mark_started{ unit, _ } }
+        sync::with{ guarded = hub, run = mark_started{ unit, _ } }
         let mut models_version: u64 = 0
         while true {
-            try sync::when{ &threads, guarded = &hub, ready = has_host_work{ unit, _ }, run = take_orders{ unit, into = &orders, _ } }
+            try sync::when{ &threads, guarded = hub, ready = has_host_work{ unit, _ }, run = take_orders{ unit, into = &orders, _ } }
             let time = agents::read_time{ &clock }
             for o in list::items{ list = orders } {
-                let gave = sync::with{ guarded = &shared, run = give_order{ &fs, &mem, order = o, time, _ } }
+                let gave = sync::with{ guarded = shared, run = give_order{ &fs, &mem, order = o, time, _ } }
                 // A message a closed link refused: its text is `bounced`'s from then on.
                 if gave is err{ error } {
                     if error is agents::agent_closed and o.kind == OrderKind::send {
@@ -376,10 +377,10 @@ namespace zultree2 {
                 free_order{ heap = &h, order = o }
             }
             list::clear{ list = &orders }
-            let seen = try sync::with{ guarded = &shared, run = take_link{ models_version, &events, &models, &default_model, _ } }
+            let seen = try sync::with{ guarded = shared, run = take_link{ models_version, &events, &models, &default_model, _ } }
             models_version = seen.models_version
             let failed = not write_events{ &fs, path = log, events = list::items{ list = events }, &unwritten }
-            try sync::with{ guarded = &hub, run = put_link{ unit, seen, events = list::items{ list = events }, models = list::items{ list = models }, default_model = list::items{ list = default_model }, bounced = &bounced, failed, _ } }
+            try sync::with{ guarded = hub, run = put_link{ unit, seen, events = list::items{ list = events }, models = list::items{ list = models }, default_model = list::items{ list = default_model }, bounced = &bounced, failed, _ } }
             list::clear{ list = &events }
             wake{}
             if seen.ended { break }
@@ -387,9 +388,9 @@ namespace zultree2 {
         waited = true
         task::wait{ &threads, task = &runner } iferr {}
         // What the run recorded as it ended.
-        let last = try sync::with{ guarded = &shared, run = take_link{ models_version, &events, &models, &default_model, _ } }
+        let last = try sync::with{ guarded = shared, run = take_link{ models_version, &events, &models, &default_model, _ } }
         let failed = not write_events{ &fs, path = log, events = list::items{ list = events }, &unwritten }
-        try sync::with{ guarded = &hub, run = put_link{ unit, seen = last, events = list::items{ list = events }, models = list::items{ list = models }, default_model = list::items{ list = default_model }, bounced = &bounced, failed, _ } }
+        try sync::with{ guarded = hub, run = put_link{ unit, seen = last, events = list::items{ list = events }, models = list::items{ list = models }, default_model = list::items{ list = default_model }, bounced = &bounced, failed, _ } }
     }
 
     fn copy_log_path { value: AgentHub, unit: u64, into: []mut u8 } -> usize {
@@ -569,32 +570,32 @@ namespace zultree2 {
     // made.
     // Each start's agent gets a token of the zultree tools' (`tools`, the MCP server's hub), its
     // unit its caller, where the server runs (app.mcp_url).
-    fn give_agent_work { mut app: App, mut hub: sync::Guarded(AgentHub), mut tools: sync::Guarded(mcp::Hub) } {
+    fn give_agent_work { mut app: App, hub: sync::Guarded(AgentHub), tools: sync::Guarded(mcp::Hub) } {
         if not has_agent_work{ app } { return }
         for unit in list::items{ list = app.agents.starts } {
             let mut token: [mcp::TOKEN_LEN]u8 = [0; mcp::TOKEN_LEN]
             let mut has_token = false
             if app.mcp_url_len > 0 {
-                if let made = sync::with{ guarded = &tools, run = mcp::add_token{ caller = unit, _ } } iferr null {
+                if let made = sync::with{ guarded = tools, run = mcp::add_token{ caller = unit, _ } } iferr null {
                     token = made
                     has_token = true
                 }
             }
             let spec = make_agent_spec{ app = &app, unit, mcp_token = if has_token { token[..] } else { "" } } ifnull {
-                if has_token { sync::with{ guarded = &tools, run = mcp::remove_token{ caller = unit, _ } } }
+                if has_token { sync::with{ guarded = tools, run = mcp::remove_token{ caller = unit, _ } } }
                 continue
             }
-            _ = sync::with{ guarded = &hub, run = add_box{ unit, spec, _ } }
+            _ = sync::with{ guarded = hub, run = add_box{ unit, spec, _ } }
         }
         list::clear{ list = &app.agents.starts }
         for ask in list::items{ list = app.agents.asks } {
-            _ = sync::with{ guarded = &hub, run = add_order{ unit = ask.unit, order = ask.order, _ } }
+            _ = sync::with{ guarded = hub, run = add_order{ unit = ask.unit, order = ask.order, _ } }
         }
         list::clear{ list = &app.agents.asks }
     }
 
     // Each running agent's events and state taken from the hub. Whether anything changed.
-    fn take_agent_results { mut app: App, mut hub: sync::Guarded(AgentHub), mut tools: sync::Guarded(mcp::Hub) } -> bool {
+    fn take_agent_results { mut app: App, hub: sync::Guarded(AgentHub), tools: sync::Guarded(mcp::Hub) } -> bool {
         let before = app.changes
         let mut k: usize = 0
         while k < app.agents.all.len {
@@ -606,10 +607,10 @@ namespace zultree2 {
             let mut asked = false
             for s in list::items{ list = app.agents.starts } { if s == unit { asked = true } }
             if asked { continue }
-            let got = sync::with{ guarded = &hub, run = take_box{ unit, models_version = a.models_version, events = &app.agents.taken, models = &a.models, default_model = &a.default_model, failure = &app.agents.failure, bounced = &app.agents.bounced, _ } }
+            let got = sync::with{ guarded = hub, run = take_box{ unit, models_version = a.models_version, events = &app.agents.taken, models = &a.models, default_model = &a.default_model, failure = &app.agents.failure, bounced = &app.agents.bounced, _ } }
             take_agent_box{ &app, unit, got }
             // Its task ended: its token works no more.
-            if got.ended or not got.had { sync::with{ guarded = &tools, run = mcp::remove_token{ caller = unit, _ } } }
+            if got.ended or not got.had { sync::with{ guarded = tools, run = mcp::remove_token{ caller = unit, _ } } }
         }
         return app.changes != before
     }

@@ -1,4 +1,4 @@
-use std::{Args, Fs, Io, Net, Proc, Threads, arena, fs, io, net, proc, task, tls, utf8}
+use std::{Args, Fs, Io, Net, Proc, Threads, arena, fs, io, net, proc, sync, task, tls, utf8}
 
 // What a scenario runs with: the peer's script and the test certificates' directory.
 struct Run { peer: []u8, data: []u8 }
@@ -120,7 +120,8 @@ fn client_of_python { mut io: Io, mut fs: Fs, mut net: Net, mut proc: Proc, mut 
 
 // Accepts one connection, reads a line, answers "ctxlang got: LINE", and sends close_notify. The
 // client's certificate's fingerprint, where it showed one, into `client`.
-fn serve_line { mut net: Net, listener: net::Listener, config: tls::ServerConfig, mut client: [32]u8 } -> ! {
+fn serve_line { mut net: Net, listener: net::Listener, config: tls::ServerConfig, client: sync::Owned(*mut [32]u8) } -> ! {
+    let client = sync::take{ owned = client }
     let socket = try net::accept{ &net, listener }
     defer net::close{ &net, socket }
     let mut buffer: [36864]u8
@@ -130,7 +131,7 @@ fn serve_line { mut net: Net, listener: net::Listener, config: tls::ServerConfig
         return error
     }
     let der = tls::get_peer_certificate{ stream }
-    if der.len > 0 { client = tls::compute_fingerprint{ der } }
+    if der.len > 0 { client.* = tls::compute_fingerprint{ der } }
     let mut line: [256]u8
     let mut n: usize = 0
     while n < line.len {
@@ -169,7 +170,7 @@ fn client_of_ctxlang { mut io: Io, mut net: Net, mut threads: Threads, what: []u
     let at = net::listener_address{ &net, listener } iferr { return 30 }
     let mut seen: [32]u8 = [0; 32]
     let mut server_task: task::Task(!)
-    task::start_concurrent{ &threads, task = &server_task, run = serve_line{ &net, listener, config = server, client = &seen, _ } } iferr { return 31 }
+    task::start_concurrent{ &threads, task = &server_task, run = serve_line{ &net, listener, config = server, client = sync::own{ value = &seen }, _ } } iferr { return 31 }
     let socket = net::connect{ &net, address = at } iferr { return 32 }
     talk_deferred{ &io, &net, what, socket, config = client, served, message = "ping\n" }
     net::close{ &net, socket }
@@ -246,7 +247,7 @@ fn server_of { mut io: Io, mut net: Net, mut threads: Threads, what: []u8, liste
     let at = net::listener_address{ &net, listener } iferr { return 40 }
     let mut seen: [32]u8 = [0; 32]
     let mut server_task: task::Task(!)
-    task::start_concurrent{ &threads, task = &server_task, run = serve_line{ &net, listener, config = server, client = &seen, _ } } iferr { return 41 }
+    task::start_concurrent{ &threads, task = &server_task, run = serve_line{ &net, listener, config = server, client = sync::own{ value = &seen }, _ } } iferr { return 41 }
     let mut got: [64]u8
     let n = shake{ &io, &net, what, at, client, into = got[..] }
     let ended = task::wait{ &threads, task = &server_task }

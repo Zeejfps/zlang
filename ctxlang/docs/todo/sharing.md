@@ -1,8 +1,9 @@
 # Sharing between tasks: design
 
-Status: **built**, all four steps of Order of work, from the design agreed 2026-12-04 after six
-rounds of review with Codex; built in that order, one step at a time. It resolves friction 77,
-and is std's first module boundary (friction 55).
+Status: **replaced** by [task-rule.md](task-rule.md), and kept for its reasons. What it built was
+places shared in the caller's frame, checked by following what every task borrows: `alone`, shared loans,
+contracts on `mut` fields. Tasks are given copies and handles now, and none of that is in the language
+(spec §15, Tasks). Its section numbers are the old spec's.
 
 ## Why
 

@@ -13,7 +13,7 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
 
 }
 
-//# panic: std/arena.ctx:73:33: panic: arena::restore: the arena was reset or restored past this mark
+//# panic: std/arena.ctx:83:33: panic: arena::restore: the arena was reset or restored past this mark
 //# path:
-//|   at std::arena::restore (std/arena.ctx:73:33)
+//|   at std::arena::restore (std/arena.ctx:83:33)
 //|   at main (arena_restore_past_the_mark.ctx:11:19)

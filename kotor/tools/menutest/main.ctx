@@ -15,13 +15,13 @@
 // After each command that makes the front end say something other than "running", the outcome
 // is printed (new game, load game, quit).
 
-use std::{Args, Fs, Io, Mem, alloc, arena, fs, heap, io, mem, slice}
+use std::{Args, Fs, Io, Mem, Threads, alloc, arena, fs, heap, io, mem, slice}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
 struct Options { game: []u8, out: []u8, movies: bool, audio: bool, first: usize }
 
-fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
+fn main { mut threads: Threads, mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } -> i32 {
     let mut o = Options{ game = DEFAULT_GAME, out = "kotor/out/gui", movies = false, audio = false, first = args.len }
     let mut i: usize = 0
     while i < args.len {
@@ -45,7 +45,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
     let scratch = mem::pages{ &mem, size = 134217728 } ifnull { return 1 }
     let mut heap = arena::new{ buf = pages }
     let mut h = heap::new{ &mem }
-    run{ &io, &fs, &sdl, &heap, &h, scratch, o, args } iferr err{ error } {
+    run{ &threads, &io, &fs, &sdl, &heap, &h, scratch, o, args } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("menutest: failed: {}\n", error) }
         match error {
             gpu::shader_failed{ log } => { io::print_fmt{ &io, text = @fmt("{}\n", log) } }
@@ -60,7 +60,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut sdl: sdl::Sdl, args: Args } 
 }
 
 fn run {
-    mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, scratch: alloc::Bytes,
+    mut threads: Threads, mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut heap: arena::Arena, mut h: heap::Heap, scratch: alloc::Bytes,
     o: Options, args: Args,
 } -> ! {
     try sdl::init{ &sdl, flags = sdl::INIT_VIDEO | sdl::INIT_EVENTS }
@@ -92,9 +92,9 @@ fn run {
     fe.settings.disable_movies = not o.movies
     // With --audio there is a mixer (no device): the GUI's sounds and the menu's music play into
     // it and it is rendered each frame, so a failing sound shows in its error count.
-    let mut mixer: ?*mut mix::Mixer = null
+    let mut mixer: ?mix::Shared = null
     if o.audio {
-        let m = try mix::make(heap::Heap){ realloc = heap::alloc, heap = &h, rate = 44100, voices_2d = 24, voices_3d = 16 }
+        let m = try mix::make(heap::Heap){ &threads, realloc = heap::alloc, heap = &h, rate = 44100, voices_2d = 24, voices_3d = 16 }
         mixer = m
         gui::set_mixer{ &g, mixer = m }
     }
@@ -212,7 +212,7 @@ fn run {
     }
     io::print_fmt{ &io, text = @fmt("settings: {}x{} music {} gamma {} difficulty {}\n", fe.settings.width, fe.settings.height, fe.settings.music, fe.settings.gamma, fe.settings.difficulty) }
     let mx2 = mixer
-    if mx2 != null { io::print_fmt{ &io, text = @fmt("mixer errors: {}\n", mx2.errors) } }
+    if mx2 != null { io::print_fmt{ &io, text = @fmt("mixer errors: {}\n", mix::count_errors{ m = mx2 }) } }
 }
 
 fn number { s: []u8 } -> i32 {
@@ -228,7 +228,7 @@ fn number { s: []u8 } -> i32 {
 // step, draw, submit; prints an outcome that isn't "running".
 fn one_frame {
     mut io: Io, mut fs: Fs, mut sdl: sdl::Sdl, mut dev: gpu::Device, mut frame: render::Frame, mut g: gui::Gui, mut fe: frontend::Front,
-    mixer: ?*mut mix::Mixer,
+    mixer: ?mix::Shared,
 } -> ! {
     gui::update{ &g, dt = 1.0 / 30.0 }
     let mx = mixer

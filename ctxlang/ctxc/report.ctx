@@ -308,10 +308,10 @@ namespace report {
 
     // The record that ends a command's diagnostics as JSON, on standard error: how many
     // errors it reported, whether there were others (`more`), and which checks waited for
-    // a program without errors, by name (`waiting`: `order`, `tasks`, `consts`). After it,
+    // a program without errors, by name (`waiting`: `order`, `consts`). After it,
     // under `ctxc run`, standard error is the program's.
     //
-    //   {"type":"summary","errors":2,"more":false,"waiting":["order","tasks","consts"]}
+    //   {"type":"summary","errors":2,"more":false,"waiting":["order","consts"]}
     fn summary { mut io: Io, mut heap: Heap, errors: usize, more: bool, waiting: u8 } {
         let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
         try! write_summary{ &writer, errors, more, waiting }
@@ -326,7 +326,7 @@ namespace report {
         try json::write_key{ &writer, key = "more" };   try json::write_bool{ &writer, value = more }
         try json::write_key{ &writer, key = "waiting" }
         try json::begin_array{ &writer }
-        let names: [3][]u8 = ["order", "tasks", "consts"]
+        let names: [2][]u8 = ["order", "consts"]
         for name at k in names {
             if waiting & (@as(u8, 1) << @as(u8, k)) != 0 { try json::write_string{ &writer, s = name } }
         }

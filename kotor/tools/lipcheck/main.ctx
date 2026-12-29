@@ -151,7 +151,7 @@ fn run {
     if wants{ opts, what = "sheet" } { print_keys{ &io, track = &track } }
     if wants{ opts, what = "survey" } { try survey{ &io, &fs, heap = &h, &cache, rm } }
     if wants{ opts, what = "mapping" } or wants{ opts, what = "sheet" } {
-        // Not `try`: the error could hold addresses of locals here (track), which the escape check refuses.
+        // Not `try`: the error could hold addresses of locals here (track).
         render_all{ &io, &fs, &sdl, &heap, &h, tex_scratch, rm, opts, hs, track = &track } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("lipcheck: drawing failed: {}\n", error) }
             match error {

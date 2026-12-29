@@ -31,5 +31,5 @@ namespace qr {
     // The code for a terminal, with a margin of 4 light modules: two rows of modules a line,
     // in half blocks, dark on light whatever the terminal's colours are (ANSI colours), each
     // line ended with "\n".
-    fn write_terminal(E: error) { put: fmt::Put(E), code: Code } -> E! from put
+    fn write_terminal(E: error) { put: fmt::Put(E), code: Code } -> E!
 }

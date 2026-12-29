@@ -124,7 +124,7 @@ namespace agent_tests {
 
     // ---- waiting on the link
 
-    fn read_events { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+    fn read_events { value: agents::Link, mut mem: Mem } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let text = list::items{ list = value.events }
         let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
@@ -134,22 +134,22 @@ namespace agent_tests {
 
     fn turns_ended { value: agents::Link, n: usize } -> bool { return count{ text = list::items{ list = value.events }, part = "\"type\":\"turn_ended\"" } >= n }
 
-    fn wait_turns { mut threads: Threads, mut shared: sync::Guarded(agents::Link), n: usize } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns_now{ &threads, &shared, n, _ } }
+    fn wait_turns { mut threads: Threads, shared: sync::Guarded(agents::Link), n: usize } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_turns_now{ &threads, shared, n, _ } }
     }
 
-    fn wait_turns_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link), n: usize } -> ! {
-        try sync::when{ &threads, guarded = &shared, ready = turns_ended{ n, _ }, run = nothing{ _ } }
+    fn wait_turns_now { mut threads: Threads, shared: sync::Guarded(agents::Link), n: usize } -> ! {
+        try sync::when{ &threads, guarded = shared, ready = turns_ended{ n, _ }, run = nothing{ _ } }
     }
 
     fn is_running { value: agents::Link, turn: u32 } -> bool { return value.busy and value.turn == turn }
 
-    fn wait_running { mut threads: Threads, mut shared: sync::Guarded(agents::Link), turn: u32 } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_running_now{ &threads, &shared, turn, _ } }
+    fn wait_running { mut threads: Threads, shared: sync::Guarded(agents::Link), turn: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_running_now{ &threads, shared, turn, _ } }
     }
 
-    fn wait_running_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link), turn: u32 } -> ! {
-        try sync::when{ &threads, guarded = &shared, ready = is_running{ turn, _ }, run = nothing{ _ } }
+    fn wait_running_now { mut threads: Threads, shared: sync::Guarded(agents::Link), turn: u32 } -> ! {
+        try sync::when{ &threads, guarded = shared, ready = is_running{ turn, _ }, run = nothing{ _ } }
     }
 
     fn is_waiting { value: agents::Link, number: u32 } -> bool {
@@ -157,48 +157,48 @@ namespace agent_tests {
         return false
     }
 
-    fn wait_asked { mut threads: Threads, mut shared: sync::Guarded(agents::Link), number: u32 } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_asked_now{ &threads, &shared, number, _ } }
+    fn wait_asked { mut threads: Threads, shared: sync::Guarded(agents::Link), number: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_asked_now{ &threads, shared, number, _ } }
     }
 
-    fn wait_asked_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link), number: u32 } -> ! {
-        try sync::when{ &threads, guarded = &shared, ready = is_waiting{ number, _ }, run = nothing{ _ } }
+    fn wait_asked_now { mut threads: Threads, shared: sync::Guarded(agents::Link), number: u32 } -> ! {
+        try sync::when{ &threads, guarded = shared, ready = is_waiting{ number, _ }, run = nothing{ _ } }
     }
 
     // Settled: no process, and nothing waits for one.
     fn is_settled { value: agents::Link } -> bool { return not value.process and value.inbox.len == 0 and value.events.len > 0 }
 
-    fn wait_settled { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_settled_now{ &threads, &shared, _ } }
+    fn wait_settled { mut threads: Threads, shared: sync::Guarded(agents::Link) } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_settled_now{ &threads, shared, _ } }
     }
 
-    fn wait_settled_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
-        try sync::when{ &threads, guarded = &shared, ready = is_settled{ _ }, run = nothing{ _ } }
+    fn wait_settled_now { mut threads: Threads, shared: sync::Guarded(agents::Link) } -> ! {
+        try sync::when{ &threads, guarded = shared, ready = is_settled{ _ }, run = nothing{ _ } }
     }
 
     fn is_taken { value: agents::Link } -> bool { return value.inbox.len == 0 }
 
-    fn wait_taken { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_taken_now{ &threads, &shared, _ } }
+    fn wait_taken { mut threads: Threads, shared: sync::Guarded(agents::Link) } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_taken_now{ &threads, shared, _ } }
     }
 
-    fn wait_taken_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
-        try sync::when{ &threads, guarded = &shared, ready = is_taken{ _ }, run = nothing{ _ } }
+    fn wait_taken_now { mut threads: Threads, shared: sync::Guarded(agents::Link) } -> ! {
+        try sync::when{ &threads, guarded = shared, ready = is_taken{ _ }, run = nothing{ _ } }
     }
 
-    fn send { mut shared: sync::Guarded(agents::Link), text: []u8 } -> ! {
-        try sync::with{ guarded = &shared, run = agents::send{ text, time = 0, _ } }
+    fn send { shared: sync::Guarded(agents::Link), text: []u8 } -> ! {
+        try sync::with{ guarded = shared, run = agents::send{ text, time = 0, _ } }
     }
 
     // Waits until approval `number` waits, then answers it.
-    fn answer_when { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, number: u32, answer: agents::Answer, message: ?[]u8, mode: ?agents::Mode } -> ! {
-        try wait_asked{ &threads, &shared, number }
-        try sync::with{ guarded = &shared, run = agents::answer{ &fs, &mem, approval = number, answer, message, mode, time = 0, _ } }
+    fn answer_when { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, number: u32, answer: agents::Answer, message: ?[]u8, mode: ?agents::Mode } -> ! {
+        try wait_asked{ &threads, shared, number }
+        try sync::with{ guarded = shared, run = agents::answer{ &fs, &mem, approval = number, answer, message, mode, time = 0, _ } }
     }
 
     // Closes the agent and waits for its run to end (cancelled after 30 seconds).
-    fn finish { mut threads: Threads, mut shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, mut run: task::Task(!) } {
-        sync::with{ guarded = &shared, run = agents::close{ &fs, &mem, time = 0, _ } } iferr {}
+    fn finish { mut threads: Threads, shared: sync::Guarded(agents::Link), mut fs: Fs, mut mem: Mem, mut run: task::Task(!) } {
+        sync::with{ guarded = shared, run = agents::close{ &fs, &mem, time = 0, _ } } iferr {}
         _ = task::wait_for{ &threads, task = &run, nanoseconds = 30 * SECOND }
         _ = task::cancel{ &threads, task = &run }
     }
@@ -232,17 +232,18 @@ namespace agent_tests {
         let fake = try make_fake{ &t, &fs, &mem, &db, &fb, name = "fake_turn", recording = "", fixture = "claude_resume.jsonl", echo = false }
         defer end_fake{ &fs, &mem, fake }
         let command: [2][]u8 = [program, fake.file]
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full } } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full } } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        @expect(&t, sync::with{ guarded = &shared, run = get_status{ _ } } == agents::Status::idle)
-        try send{ &shared, text = "What is the name of the file you created?" }
-        try wait_turns{ &threads, &shared, n = 1 }
-        finish{ &threads, &shared, &fs, &mem, &run }
-        @expect(&t, sync::with{ guarded = &shared, run = get_status{ _ } } == agents::Status::ended)
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        @expect(&t, sync::with{ guarded = shared, run = get_status{ _ } } == agents::Status::idle)
+        try send{ shared, text = "What is the name of the file you created?" }
+        try wait_turns{ &threads, shared, n = 1 }
+        finish{ &threads, shared, &fs, &mem, &run }
+        @expect(&t, sync::with{ guarded = shared, run = get_status{ _ } } == agents::Status::ended)
 
-        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         @expect(&t, contains{ text, part = "{\"time\":0,\"event\":{\"type\":\"user_text\",\"text\":\"What is the name of the file you created?\"}}\n" })
         @expect(&t, contains{ text, part = "\"type\":\"session\",\"id\":\"4cd6e47a-351e-406f-b796-ff2b67e59c7c\"" })
         @expect(&t, contains{ text, part = "\"type\":\"text_delta\",\"item\":1,\"text\":\"notes.txt\"" })
@@ -252,9 +253,9 @@ namespace agent_tests {
         // Each line is a Record, and taking them empties the link.
         let mut taken = list::new(u8){ realloc = heap::alloc, heap = &h }
         defer list::free{ list = &taken }
-        try sync::with{ guarded = &shared, run = agents::take_events{ into = &taken, _ } }
+        try sync::with{ guarded = shared, run = agents::take_events{ into = &taken, _ } }
         @expect(&t, list::items{ list = taken } == text)
-        @expect(&t, (try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }).len == 0)
+        @expect(&t, (try sync::with{ guarded = shared, run = read_events{ &mem, _ } }).len == 0)
         let mut start: usize = 0
         let all = list::items{ list = taken }
         for c at i in all {
@@ -272,7 +273,7 @@ namespace agent_tests {
         @expect(&t, contains{ text = raw, part = "{\"type\":\"system\",\"subtype\":\"init\"" })
     }
 
-    fn read_default { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+    fn read_default { value: agents::Link, mut mem: Mem } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let text = list::items{ list = value.default_model }
         let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
@@ -292,14 +293,15 @@ namespace agent_tests {
         let command: [2][]u8 = [program, fake.file]
         let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
         start.args = more
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        try send{ &shared, text = "What is the name of the file you created?" }
-        try wait_turns{ &threads, &shared, n = 1 }
-        finish{ &threads, &shared, &fs, &mem, &run }
-        let learned: []u8 = try sync::with{ guarded = &shared, run = read_default{ &mem, _ } }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        try send{ shared, text = "What is the name of the file you created?" }
+        try wait_turns{ &threads, shared, n = 1 }
+        finish{ &threads, shared, &fs, &mem, &run }
+        let learned: []u8 = try sync::with{ guarded = shared, run = read_default{ &mem, _ } }
         let mut out = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &out, text = @fmt("{}", learned) }
         return utf8::view{ b = out }.bytes
@@ -322,7 +324,7 @@ namespace agent_tests {
 
     // ---- Codex
 
-    fn read_models { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+    fn read_models { value: agents::Link, mut mem: Mem } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let text = list::items{ list = value.models }
         let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
@@ -347,21 +349,22 @@ namespace agent_tests {
         defer end_fake{ &fs, &mem, fake }
         let command: [2][]u8 = [program, fake.file]
         // In Ask, as it was recorded (Full would ask nothing).
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::codex, command = command[..], dir = fake.dir, mode = agents::Mode::ask } } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::codex, command = command[..], dir = fake.dir, mode = agents::Mode::ask } } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
         let messages: [_][]u8 = ["What is your codename?", "Create a file c.txt.", "Run git add c.txt.", "Count to 400.", "Reply ok"]
-        for m in messages { try send{ &shared, text = m } }
-        try answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
-        try answer_when{ &threads, &shared, &fs, &mem, number = 2, answer = agents::Answer::once, message = null, mode = null }
-        try answer_when{ &threads, &shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = null, mode = null }
-        try wait_running{ &threads, &shared, turn = 4 }
-        try sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
-        try wait_turns{ &threads, &shared, n = 5 }
-        finish{ &threads, &shared, &fs, &mem, &run }
+        for m in messages { try send{ shared, text = m } }
+        try answer_when{ &threads, shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
+        try answer_when{ &threads, shared, &fs, &mem, number = 2, answer = agents::Answer::once, message = null, mode = null }
+        try answer_when{ &threads, shared, &fs, &mem, number = 3, answer = agents::Answer::deny, message = null, mode = null }
+        try wait_running{ &threads, shared, turn = 4 }
+        try sync::with{ guarded = shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
+        try wait_turns{ &threads, shared, n = 5 }
+        finish{ &threads, shared, &fs, &mem, &run }
 
-        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         @expect(&t, contains{ text, part = "\"type\":\"session\",\"id\":\"01a23267-e943-7302-b547-10a819b8f229\"" })
         @expect(&t, contains{ text, part = "\"type\":\"text\",\"item\":3,\"text\":\"My codename is **OSPREY**." })
         @expect(&t, contains{ text, part = "\"type\":\"tool_started\",\"item\":5,\"id\":\"exec-92e184ed-d1f9-48fb-96c1-c140a3c68678\",\"name\":\"fileChange\",\"kind\":\"file_edit\"" })
@@ -370,12 +373,12 @@ namespace agent_tests {
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":4,\"end\":\"interrupted\"" })
         @expect(&t, contains{ text, part = "\"type\":\"error\",\"text\":\"The 'no-such-model-xyz' model is not supported" })
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":5,\"end\":\"failed\"" })
-        let models: []u8 = try sync::with{ guarded = &shared, run = read_models{ &mem, _ } }
+        let models: []u8 = try sync::with{ guarded = shared, run = read_models{ &mem, _ } }
         @expect(&t, contains{ text = models, part = "{\"kind\":\"codex\",\"models\":[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\"" })
         @expect(&t, contains{ text = models, part = "],\"default\":\"gpt-6.2-sol\"}" })
     }
 
-    fn read_session { value: agents::Link, mut mem: Mem } -> ![]mut u8 {
+    fn read_session { value: agents::Link, mut mem: Mem } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let text = list::items{ list = value.session }
         let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
@@ -420,31 +423,33 @@ namespace agent_tests {
         let mut session: []u8 = ""
         {
             let command: [2][]u8 = [program, fake.file]
-            let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::codex, command = command[..], dir = fake.dir, mode = agents::Mode::ask } } }
-            defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+            let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::codex, command = command[..], dir = fake.dir, mode = agents::Mode::ask } } }
+            defer sync::free{ guarded = shared }
+            defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
             let mut run: task::Task(!)
-            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-            try send{ &shared, text = "What is your codename?" }
-            try answer_when{ &threads, &shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
-            try wait_turns{ &threads, &shared, n = 1 }
-            finish{ &threads, &shared, &fs, &mem, &run }
-            first = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
-            session = try sync::with{ guarded = &shared, run = read_session{ &mem, _ } }
+            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+            try send{ shared, text = "What is your codename?" }
+            try answer_when{ &threads, shared, &fs, &mem, number = 1, answer = agents::Answer::once, message = null, mode = null }
+            try wait_turns{ &threads, shared, n = 1 }
+            finish{ &threads, shared, &fs, &mem, &run }
+            first = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
+            session = try sync::with{ guarded = shared, run = read_session{ &mem, _ } }
         }
         @expect(&t, session == "01a23267-e943-7302-b547-10a819b8f229")
         let command: [2][]u8 = [program, resume]
         let mut start = make_start{ kind = agents::Kind::codex, command = command[..], dir = fake.dir, mode = agents::Mode::ask }
         start.session = session
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
-        try sync::with{ guarded = &shared, run = replay_log{ &mem, log = first, _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
+        try sync::with{ guarded = shared, run = replay_log{ &mem, log = first, _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        try send{ &shared, text = "What file did you create?" }
-        try wait_turns{ &threads, &shared, n = 1 }
-        finish{ &threads, &shared, &fs, &mem, &run }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        try send{ shared, text = "What file did you create?" }
+        try wait_turns{ &threads, shared, n = 1 }
+        finish{ &threads, shared, &fs, &mem, &run }
 
-        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         @expect(&t, contains{ text = first, part = "\"type\":\"text\",\"item\":3,\"text\":\"My codename is **OSPREY**." })
         @expect(&t, contains{ text, part = "\"type\":\"turn_started\",\"turn\":2" })
         @expect(&t, contains{ text, part = "\"type\":\"text\",\"item\":4,\"text\":\"I created `c.txt`, my codename is OSPREY" })
@@ -505,7 +510,7 @@ namespace agent_tests {
 
     // How a stopped run went: its events (once settled, if asked), how long the turn took to end
     // after the stop, and the turn running `after_ns` after that (0: none).
-    struct Stopped { log: []mut u8, ns: u64, running: u32 }
+    struct Stopped { log: []u8, ns: u64, running: u32 }
 
     fn get_running { value: agents::Link } -> u32 { return if value.busy { value.turn } else { 0 } }
 
@@ -524,31 +529,32 @@ namespace agent_tests {
         let command: [2][]u8 = [program, fake.file]
         let mut start = make_start{ kind, command = command[..], dir = fake.dir, mode = agents::Mode::full }
         start.stop_ns = stop_ns
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        try send{ &shared, text = "Count to 400." }
-        try wait_running{ &threads, &shared, turn = 1 }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        try send{ shared, text = "Count to 400." }
+        try wait_running{ &threads, shared, turn = 1 }
         // The second message is written to the agent before the stop is asked: the recording has
         // them in that order.
         if then.len > 0 {
-            try send{ &shared, text = then }
-            try wait_taken{ &threads, &shared }
+            try send{ shared, text = then }
+            try wait_taken{ &threads, shared }
         }
         let asked = clock::read_monotonic{ &clock }
-        try sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
-        try wait_turns{ &threads, &shared, n = 1 }
+        try sync::with{ guarded = shared, run = agents::stop{ &fs, &mem, time = 0, _ } }
+        try wait_turns{ &threads, shared, n = 1 }
         let ns = clock::read_monotonic{ &clock } - asked
         if after_ns > 0 { thread::sleep{ &threads, nanoseconds = after_ns } }
-        if settle { try wait_settled{ &threads, &shared } }
-        let running = sync::with{ guarded = &shared, run = get_running{ _ } }
+        if settle { try wait_settled{ &threads, shared } }
+        let running = sync::with{ guarded = shared, run = get_running{ _ } }
         if running == 0 {
             // An agent whose turn has ended has nothing to stop.
-            @expect(&t, sync::with{ guarded = &shared, run = agents::stop{ &fs, &mem, time = 0, _ } } is agents::not_running)
+            @expect(&t, sync::with{ guarded = shared, run = agents::stop{ &fs, &mem, time = 0, _ } } is agents::not_running)
         }
         _ = task::cancel{ &threads, task = &run }
-        let log = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        let log = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         return Stopped{ log, ns, running }
     }
 
@@ -643,7 +649,7 @@ namespace agent_tests {
 
     // One message to an agent of `kind`, `program` the command (fakeagent's recording `recording`
     // after it where that isn't empty), until it settles: its events.
-    fn run_settled { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, name: []u8, kind: agents::Kind, program: []u8, recording: []u8 } -> ![]mut u8 {
+    fn run_settled { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, name: []u8, kind: agents::Kind, program: []u8, recording: []u8 } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
@@ -652,14 +658,15 @@ namespace agent_tests {
         let command: [2][]u8 = [program, fake.file]
         let mut start = make_start{ kind, command = command[..if recording.len > 0 { 2 } else { 1 }], dir = fake.dir, mode = agents::Mode::full }
         start.stop_ns = SECOND / 4
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        try send{ &shared, text = "hi" }
-        try wait_settled{ &threads, &shared }
-        finish{ &threads, &shared, &fs, &mem, &run }
-        return try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        try send{ shared, text = "hi" }
+        try wait_settled{ &threads, shared }
+        finish{ &threads, shared, &fs, &mem, &run }
+        return try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
     }
 
     // A Codex that ends before its thread opens, and a program that isn't there: each is started
@@ -717,14 +724,15 @@ namespace agent_tests {
         let command: [2][]u8 = [program, fake.file]
         let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
         start.session = "s-old"
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        try send{ &shared, text = "hello" }
-        try wait_turns{ &threads, &shared, n = 1 }
-        finish{ &threads, &shared, &fs, &mem, &run }
-        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        try send{ shared, text = "hello" }
+        try wait_turns{ &threads, shared, n = 1 }
+        finish{ &threads, shared, &fs, &mem, &run }
+        let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         let lost = find{ text, part = "\"type\":\"session_lost\",\"session\":\"s-old\",\"why\":\"No conversation found with session ID: s-old\"" }
         let fresh = find{ text, part = "\"type\":\"session\",\"id\":\"s-new\"" }
         @expect(&t, lost < fresh and fresh < text.len)
@@ -745,14 +753,14 @@ namespace agent_tests {
 
     fn has_process { value: agents::Link } -> bool { return value.process }
 
-    fn wait_no_process { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_no_process_now{ &threads, &shared, _ } }
+    fn wait_no_process { mut threads: Threads, shared: sync::Guarded(agents::Link) } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_no_process_now{ &threads, shared, _ } }
     }
 
     fn is_closed { value: agents::Link } -> bool { return not value.process and value.turn >= 1 }
 
-    fn wait_no_process_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
-        try sync::when{ &threads, guarded = &shared, ready = is_closed{ _ }, run = nothing{ _ } }
+    fn wait_no_process_now { mut threads: Threads, shared: sync::Guarded(agents::Link) } -> ! {
+        try sync::when{ &threads, guarded = shared, ready = is_closed{ _ }, run = nothing{ _ } }
     }
 
     // A process with nothing to do is closed after `idle_ns` (its input closed, so it ends with
@@ -771,19 +779,20 @@ namespace agent_tests {
         let command: [2][]u8 = [program, fake.file]
         let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
         start.idle_ns = SECOND / 4
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        try send{ &shared, text = "one" }
-        try wait_turns{ &threads, &shared, n = 1 }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        try send{ shared, text = "one" }
+        try wait_turns{ &threads, shared, n = 1 }
         let ended = clock::read_monotonic{ &clock }
-        try wait_no_process{ &threads, &shared }
+        try wait_no_process{ &threads, shared }
         @expect(&t, clock::read_monotonic{ &clock } - ended >= SECOND / 4)
-        try send{ &shared, text = "two" }
-        try wait_turns{ &threads, &shared, n = 2 }
-        finish{ &threads, &shared, &fs, &mem, &run }
-        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        try send{ shared, text = "two" }
+        try wait_turns{ &threads, shared, n = 2 }
+        finish{ &threads, shared, &fs, &mem, &run }
+        let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
         @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
         let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
@@ -808,26 +817,27 @@ namespace agent_tests {
             let command: [2][]u8 = [program, fake.file]
             let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
             start.stop_ns = SECOND / 4
-            let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-            defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+            let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+            defer sync::free{ guarded = shared }
+            defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
             let mut run: task::Task(!)
-            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-            try send{ &shared, text = "go" }
-            try wait_running{ &threads, &shared, turn = 1 }
-            try send{ &shared, text = "never" }
-            try wait_taken{ &threads, &shared }
+            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+            try send{ shared, text = "go" }
+            try wait_running{ &threads, shared, turn = 1 }
+            try send{ shared, text = "never" }
+            try wait_taken{ &threads, shared }
             let asked = clock::read_monotonic{ &clock }
             if killed {
-                sync::with{ guarded = &shared, run = agents::kill{ _ } }
+                sync::with{ guarded = shared, run = agents::kill{ _ } }
             } else {
-                try sync::with{ guarded = &shared, run = agents::close{ &fs, &mem, time = 0, _ } }
+                try sync::with{ guarded = shared, run = agents::close{ &fs, &mem, time = 0, _ } }
             }
             @expect(&t, task::wait_for{ &threads, task = &run, nanoseconds = 30 * SECOND })
             let ns = clock::read_monotonic{ &clock } - asked
             _ = task::cancel{ &threads, task = &run }
             if not killed { @expect(&t, ns >= SECOND / 4) }
-            @expect(&t, sync::with{ guarded = &shared, run = get_status{ _ } } == agents::Status::ended)
-            let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+            @expect(&t, sync::with{ guarded = shared, run = get_status{ _ } } == agents::Status::ended)
+            let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
             @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
             @expect(&t, contains{ text, part = "1 of your messages didn't run: the agent's process ended" })
         }
@@ -884,13 +894,14 @@ namespace agent_tests {
             start.mcp = agents::Mcp{ url = "http://127.0.0.1:7421/mcp", token = "secret-token" }
             start.env = env[..]
             start.args = more[..]
-            let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-            defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+            let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+            defer sync::free{ guarded = shared }
+            defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
             let mut run: task::Task(!)
-            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-            try send{ &shared, text = "go" }
-            try wait_turns{ &threads, &shared, n = 1 }
-            finish{ &threads, &shared, &fs, &mem, &run }
+            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+            try send{ shared, text = "go" }
+            try wait_turns{ &threads, shared, n = 1 }
+            finish{ &threads, shared, &fs, &mem, &run }
             let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
             if claude {
                 @expect(&t, contains{ text = written, part = " --permission-mode acceptEdits --mcp-config {\"mcpServers\":{\"zultree\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:7421/mcp\",\"headers\":{\"Authorization\":\"Bearer ${ZULTREE_TOOLS_TOKEN}\"}}}} --allowedTools mcp__zultree --model m-1 --effort high --append-system-prompt-file " })
@@ -904,7 +915,7 @@ namespace agent_tests {
                 @expect(&t, contains{ text = written, part = "\"model\":\"m-1\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\",\"developerInstructions\":\"Done means merged.\\n100% \\\"sure\\\"\",\"config\":{\"mcp_servers\":{\"zultree\":{\"url\":\"http://127.0.0.1:7421/mcp\",\"http_headers\":{\"Authorization\":\"Bearer secret-token\"},\"default_tools_approval_mode\":\"approve\",\"tool_timeout_sec\":3660}}}}}" })
                 @expect(&t, contains{ text = written, part = "\"approvalPolicy\":\"on-request\",\"sandboxPolicy\":{\"type\":\"workspaceWrite\"},\"model\":\"m-1\",\"effort\":\"high\"}}" })
             }
-            let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+            let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
             @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
         }
     }
@@ -919,12 +930,12 @@ namespace agent_tests {
 
     fn is_asked { value: agents::Link } -> bool { return value.asked }
 
-    fn wait_asked_message { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_asked_message_now{ &threads, &shared, _ } }
+    fn wait_asked_message { mut threads: Threads, shared: sync::Guarded(agents::Link) } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_asked_message_now{ &threads, shared, _ } }
     }
 
-    fn wait_asked_message_now { mut threads: Threads, mut shared: sync::Guarded(agents::Link) } -> ! {
-        try sync::when{ &threads, guarded = &shared, ready = is_asked{ _ }, run = nothing{ _ } }
+    fn wait_asked_message_now { mut threads: Threads, shared: sync::Guarded(agents::Link) } -> ! {
+        try sync::when{ &threads, guarded = shared, ready = is_asked{ _ }, run = nothing{ _ } }
     }
 
     // Closed after your message was written but before its turn started: no turn runs to stop,
@@ -944,20 +955,21 @@ namespace agent_tests {
         let command: [2][]u8 = [program, fake.file]
         let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
         start.stop_ns = SECOND / 4
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        try send{ &shared, text = "go" }
-        try wait_asked_message{ &threads, &shared }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        try send{ shared, text = "go" }
+        try wait_asked_message{ &threads, shared }
         let asked = clock::read_monotonic{ &clock }
-        try sync::with{ guarded = &shared, run = agents::close{ &fs, &mem, time = 0, _ } }
+        try sync::with{ guarded = shared, run = agents::close{ &fs, &mem, time = 0, _ } }
         @expect(&t, task::wait_for{ &threads, task = &run, nanoseconds = 10 * SECOND })
         let ns = clock::read_monotonic{ &clock } - asked
         _ = task::cancel{ &threads, task = &run }
         @expect(&t, ns >= SECOND / 4)
-        @expect(&t, sync::with{ guarded = &shared, run = get_status{ _ } } == agents::Status::ended)
-        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        @expect(&t, sync::with{ guarded = shared, run = get_status{ _ } } == agents::Status::ended)
+        let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         @expect(&t, contains{ text, part = "1 of your messages didn't run: the agent's process ended" })
     }
 
@@ -968,21 +980,22 @@ namespace agent_tests {
         let mut h = heap::new{ &mem }
         let command: [1][]u8 = ["zultree-no-such-program"]
         for killed in [false, true] {
-            let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = "", mode = agents::Mode::full } } }
-            defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+            let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = "", mode = agents::Mode::full } } }
+            defer sync::free{ guarded = shared }
+            defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
             if killed {
-                sync::with{ guarded = &shared, run = agents::kill{ _ } }
+                sync::with{ guarded = shared, run = agents::kill{ _ } }
             } else {
-                try sync::with{ guarded = &shared, run = agents::close{ &fs, &mem, time = 0, _ } }
+                try sync::with{ guarded = shared, run = agents::close{ &fs, &mem, time = 0, _ } }
             }
-            @expect(&t, sync::with{ guarded = &shared, run = agents::send{ text = "hi", time = 0, _ } } is agents::agent_closed)
+            @expect(&t, sync::with{ guarded = shared, run = agents::send{ text = "hi", time = 0, _ } } is agents::agent_closed)
             let mut run: task::Task(!)
-            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
+            task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
             @expect(&t, task::wait_for{ &threads, task = &run, nanoseconds = 10 * SECOND })
             _ = task::cancel{ &threads, task = &run }
-            @expect(&t, sync::with{ guarded = &shared, run = get_status{ _ } } == agents::Status::ended)
-            @expect(&t, sync::with{ guarded = &shared, run = agents::send{ text = "hi", time = 0, _ } } is agents::agent_closed)
-            let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+            @expect(&t, sync::with{ guarded = shared, run = get_status{ _ } } == agents::Status::ended)
+            @expect(&t, sync::with{ guarded = shared, run = agents::send{ text = "hi", time = 0, _ } } is agents::agent_closed)
+            let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
             @expect(&t, not contains{ text, part = "user_text" })
             @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
         }
@@ -990,7 +1003,7 @@ namespace agent_tests {
 
     fn add_one { mut value: u32 } { value = value + 1 }
 
-    fn bump { mut woken: sync::Guarded(u32) } { sync::with{ guarded = &woken, run = add_one{ _ } } }
+    fn bump { woken: sync::Guarded(u32) } { sync::with{ guarded = woken, run = add_one{ _ } } }
 
     fn is_past { value: u32, than: u32 } -> bool { return value > than }
 
@@ -998,12 +1011,12 @@ namespace agent_tests {
 
     fn nothing_count { mut value: u32 } -> ! {}
 
-    fn wait_woken { mut threads: Threads, mut woken: sync::Guarded(u32), than: u32 } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_woken_now{ &threads, &woken, than, _ } }
+    fn wait_woken { mut threads: Threads, woken: sync::Guarded(u32), than: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_woken_now{ &threads, woken, than, _ } }
     }
 
-    fn wait_woken_now { mut threads: Threads, mut woken: sync::Guarded(u32), than: u32 } -> ! {
-        try sync::when{ &threads, guarded = &woken, ready = is_past{ than, _ }, run = nothing_count{ _ } }
+    fn wait_woken_now { mut threads: Threads, woken: sync::Guarded(u32), than: u32 } -> ! {
+        try sync::when{ &threads, guarded = woken, ready = is_past{ than, _ }, run = nothing_count{ _ } }
     }
 
     // An idle agent (no process) whose mode you change: its `mode` event wakes the app.
@@ -1011,18 +1024,20 @@ namespace agent_tests {
     fn a_mode_change_of_an_idle_agent_wakes { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
         let command: [1][]u8 = ["zultree-no-such-program"]
-        let mut woken = sync::make(u32){ &threads, value = 0 }
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = "", mode = agents::Mode::full } } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let woken = try sync::make(u32){ &threads, value = 0 }
+        defer sync::free{ guarded = woken }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = "", mode = agents::Mode::full } } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = bump{ &woken, _ }, _ } }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = bump{ woken, _ }, _ } }
         // The run's first wake, as it starts.
-        try wait_woken{ &threads, &woken, than = 0 }
-        let before = sync::with{ guarded = &woken, run = read_count{ _ } }
-        try sync::with{ guarded = &shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::ask, time = 0, _ } }
-        try wait_woken{ &threads, &woken, than = before }
-        finish{ &threads, &shared, &fs, &mem, &run }
-        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        try wait_woken{ &threads, woken, than = 0 }
+        let before = sync::with{ guarded = woken, run = read_count{ _ } }
+        try sync::with{ guarded = shared, run = agents::set_mode{ &fs, &mem, mode = agents::Mode::ask, time = 0, _ } }
+        try wait_woken{ &threads, woken, than = before }
+        finish{ &threads, shared, &fs, &mem, &run }
+        let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         @expect(&t, contains{ text, part = "\"type\":\"mode\",\"mode\":\"ask\"" })
     }
 
@@ -1032,12 +1047,13 @@ namespace agent_tests {
     fn a_replayed_lost_session_is_noted_until_a_turn { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let command: [1][]u8 = ["zultree-no-such-program"]
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = "", mode = agents::Mode::full } } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
-        try sync::with{ guarded = &shared, run = agents::replay{ event = agents::Event::session_lost{ session = "s-old", why = "gone" }, _ } }
-        @expect(&t, sync::with{ guarded = &shared, run = get_lost_note{ _ } })
-        try sync::with{ guarded = &shared, run = agents::replay{ event = agents::Event::turn_started{ turn = 1 }, _ } }
-        @expect(&t, not sync::with{ guarded = &shared, run = get_lost_note{ _ } })
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = make_start{ kind = agents::Kind::claude, command = command[..], dir = "", mode = agents::Mode::full } } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
+        try sync::with{ guarded = shared, run = agents::replay{ event = agents::Event::session_lost{ session = "s-old", why = "gone" }, _ } }
+        @expect(&t, sync::with{ guarded = shared, run = get_lost_note{ _ } })
+        try sync::with{ guarded = shared, run = agents::replay{ event = agents::Event::turn_started{ turn = 1 }, _ } }
+        @expect(&t, not sync::with{ guarded = shared, run = get_lost_note{ _ } })
     }
 
     fn get_lost_note { value: agents::Link } -> bool { return value.lost_note }
@@ -1067,14 +1083,15 @@ namespace agent_tests {
         let mut start = make_start{ kind = agents::Kind::claude, command = command[..], dir = fake.dir, mode = agents::Mode::full }
         start.id = "mine"
         start.group_dir = group_dir
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
         let mut run: task::Task(!)
-        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, &shared, wake = no_wake{ _ }, _ } }
-        try send{ &shared, text = "go" }
-        try wait_turns{ &threads, &shared, n = 1 }
-        finish{ &threads, &shared, &fs, &mem, &run }
-        let text: []u8 = try sync::with{ guarded = &shared, run = read_events{ &mem, _ } }
+        task::start{ &threads, task = &run, run = agents::run{ &threads, &proc, &fs, &mem, &clock, shared, wake = no_wake{ _ }, _ } }
+        try send{ shared, text = "go" }
+        try wait_turns{ &threads, shared, n = 1 }
+        finish{ &threads, shared, &fs, &mem, &run }
+        let text: []u8 = try sync::with{ guarded = shared, run = read_events{ &mem, _ } }
         @expect(&t, contains{ text, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
         @expect(&t, not contains{ text, part = "\"type\":\"error\"" })
     }

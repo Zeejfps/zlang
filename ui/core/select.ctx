@@ -386,7 +386,7 @@ namespace ui {
     // number of rows needs no more of it than one. The copy is made in the Ui's copy buffer
     // (`Capacity.copy` bytes, grown as far as it needs on the heap the program gave, give_heap):
     // what does not fit is cut at a character and counted as dropped.
-    fn copy_selection { mut ui: Ui, mut select: TextSelection, rows: ?[]u64, text_of: &fn{ mut ui: Ui, key: u64, part: u32 } -> ?[]u8 from ui } {
+    fn copy_selection { mut ui: Ui, mut select: TextSelection, rows: ?[]u64, text_of: &fn{ mut ui: Ui, key: u64, part: u32 } -> ?[]u8 } {
         if not has_selection{ select } { return }
         let a = select::place_spot{ rows, spot = select.anchor, hint = select.rows[0] } ifnull { return }
         let c = select::place_spot{ rows, spot = select.caret, hint = select.rows[1] } ifnull { return }

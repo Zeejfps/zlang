@@ -1,0 +1,6 @@
+use std::{Mem, alloc, heap}
+fn load { mut h: heap::Heap } -> ! { _ = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4 } }
+fn main { mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    for _ in 0..3 { try load{ &h } }
+}

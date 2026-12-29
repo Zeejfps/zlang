@@ -28,7 +28,7 @@
 //| {dir}/a.ctx:15:23: error: an integer literal is an integer, an intlit or a floatlit, not a big::Big: write the `#comptime` call that makes one, `big::from_literal{ ... }`
 //|   and at 1 more place: {dir}/a.ctx:16:24
 //| {dir}/a.ctx:17:31: error: a float literal is a float or a floatlit, not a decimal::Decimal: write the `#comptime` call that makes one, `decimal::from_literal{ ... }`
-//| check: 2 errors in 3 places; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
+//| check: 2 errors in 3 places; not checked until the program has no other error: the order of a call's fields, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
 //# $ ctxc check --fix {dir}/a.ctx
 //# stderr:
 //| {dir}/a.ctx:15:23: fixed: write the call of `big::from_literal`

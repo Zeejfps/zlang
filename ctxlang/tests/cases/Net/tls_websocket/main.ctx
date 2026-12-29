@@ -28,12 +28,13 @@ fn answer { mut threads: Threads, mut net: Net, exchange: http::Exchange } -> ! 
         let kept = exchange.request.target == "/kept"
         return http::send_response{ &net, conn = exchange.conn, status = 200, headers = [], body = http::Body::bytes{ bytes = "hello over TLS\n" }, close = not kept }
     }
-    let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+    let socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+    defer websocket::free{ socket }
     let mut into: [262144]u8
     while true {
-        match try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] } {
-            text{ text } => { try websocket::send_text{ &net, &threads, sender = &socket.sender, text } }
-            binary{ bytes } => { try websocket::send_binary{ &net, &threads, sender = &socket.sender, bytes } }
+        match try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = into[..] } {
+            text{ text } => { try websocket::send_text{ &net, &threads, sender = socket.sender, text } }
+            binary{ bytes } => { try websocket::send_binary{ &net, &threads, sender = socket.sender, bytes } }
             close => { return }
         }
     }
@@ -50,18 +51,19 @@ fn talk { mut io: Io, mut net: Net, mut threads: Threads, mut random: Random, at
     let shared: *mut tls::Stream = &stream
     defer tls::free{ &net, stream = shared }
     let mut buffer: [16384]u8
-    let mut ws = try websocket::connect{ &net, &threads, &random, stream = http::Stream::secure{ tls = shared }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
-    try websocket::send_text{ &net, &threads, sender = &ws.sender, text = utf8::from_literal{ "ping" } }
+    let ws = try websocket::connect{ &net, &threads, &random, stream = http::Stream::secure{ tls = shared }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+    defer websocket::free{ socket = ws }
+    try websocket::send_text{ &net, &threads, sender = ws.sender, text = utf8::from_literal{ "ping" } }
     let mut into: [262144]u8
-    let first = try websocket::receive{ &net, &threads, receiver = &ws.receiver, sender = &ws.sender, into = into[..] }
+    let first = try websocket::receive{ &net, &threads, receiver = ws.receiver, sender = ws.sender, into = into[..] }
     if first is text{ text } { io::print_fmt{ &io, text = @fmt("wss: echoed {}\n", text.bytes) } }
     let mut big: [204800]u8
     for &b at i in big { b = @trunc(u8, i * 7) }
-    try websocket::send_binary{ &net, &threads, sender = &ws.sender, bytes = big[..] }
-    let second = try websocket::receive{ &net, &threads, receiver = &ws.receiver, sender = &ws.sender, into = into[..] }
+    try websocket::send_binary{ &net, &threads, sender = ws.sender, bytes = big[..] }
+    let second = try websocket::receive{ &net, &threads, receiver = ws.receiver, sender = ws.sender, into = into[..] }
     if second is binary{ bytes } { io::print_fmt{ &io, text = @fmt("wss: {} bytes echoed whole: {}\n", bytes.len, slice::eq_bytes{ a = bytes, b = big[..] }) } }
-    try websocket::close{ &net, &threads, sender = &ws.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } }
-    let last = try websocket::receive{ &net, &threads, receiver = &ws.receiver, sender = &ws.sender, into = into[..] }
+    try websocket::close{ &net, &threads, sender = ws.sender, code = websocket::NORMAL, reason = utf8::from_literal{ "bye" } }
+    let last = try websocket::receive{ &net, &threads, receiver = ws.receiver, sender = ws.sender, into = into[..] }
     if last is close{ code } { io::print_fmt{ &io, text = @fmt("wss: closed, {}\n", code) } }
 }
 
@@ -120,7 +122,8 @@ fn plain_client { mut io: Io, mut net: Net, mut threads: Threads, mut random: Ra
     let socket = try net::connect{ &net, address = at }
     defer net::close{ &net, socket }
     let mut buffer: [16384]u8
-    let mut ws = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+    let ws = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+    defer websocket::free{ socket = ws }
 }
 
 // Runs `client` against one serve_one, and says how each ended.

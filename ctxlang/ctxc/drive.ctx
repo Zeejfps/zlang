@@ -76,6 +76,14 @@ namespace drive {
     const CFLAGS: [_][]u8 = ["-std=gnu11", "-O1", "-w", "-fwrapv", "-fno-optimize-sibling-calls", "-fno-strict-aliasing"]
     const LEVELS: [_][]u8 = ["-O0", "-O1", "-O2", "-O3"]
     const NO_PATH: []u8 = "-DCTX_NO_PATH"
+
+    // `--check-memory` (spec §14, Checked memory): the program is compiled with std's
+    // CHECKED_ON in place of std/checked.ctx, its C is written for it (emit_c.ctx) and
+    // compiled with CHECK, and rt/ctxcheck.c is linked in.
+    const CHECK_FLAG: []u8 = "--check-memory"
+    const CHECK: []u8 = "-DCTX_CHECK"
+    const CHECKED_OFF: []u8 = "std/checked.ctx"
+    const CHECKED_ON: []u8 = "std/os/checked/on.ctx"
     const TRACE_UNSAID: u8 = 0
     const TRACE_ON: u8 = 1
     const TRACE_OFF: u8 = 2
@@ -104,7 +112,7 @@ namespace drive {
     // compiler and the build program are of; target the one the program is for, whose layer std
     // has. They differ only for `check --os` (`for_target`), which builds nothing for target:
     // host_std is std with os's layer then, which the build program is compiled with.
-    struct Driver { home: []u8, runs: []u8, work: []u8, program: []u8, std: [][]u8, host_std: [][]u8, extras: [][]u8, os: Os, target: Os, cc: [][]u8, cc_env: [][]u8, rt: u64, unit: usize, copy: usize, jobs: u32, json: bool }
+    struct Driver { home: []u8, runs: []u8, work: []u8, program: []u8, std: [][]u8, host_std: [][]u8, extras: [][]u8, os: Os, target: Os, cc: [][]u8, cc_env: [][]u8, rt: u64, unit: usize, copy: usize, jobs: u32, json: bool, checked: bool }
 
     // A C compiler compiling a unit, into o_tmp, from its C in c_tmp, to be renamed to o and c.
     struct Job { child: proc::Child, c_tmp: []u8, o_tmp: []u8, c: []u8, o: []u8 }
@@ -146,17 +154,19 @@ namespace drive {
         // program describes; without it, the first. Only that one is built: the others may be
         // programs to test, with no `main` (spec §20, rule 6), and `ctxc check` reports every
         // executable's errors.
-        let picked = exe_flag{ &io, &heap, args = without_flag{ &heap, args, flag = "--json" } } ifnull { return 2 }
+        let checked = has_flag{ args = args[1..], flag = CHECK_FLAG }
+        let picked = exe_flag{ &io, &heap, args = without_flag{ &heap, args = without_flag{ &heap, args, flag = CHECK_FLAG }, flag = "--json" } } ifnull { return 2 }
         let given = picked.args
         let ok = if run { given.len == 2 or (given.len >= 3 and slice::eq_bytes{ a = given[2], b = "--" }) } else {
             given.len == 4 and slice::eq_bytes{ a = given[2], b = "-o" }
         }
         if not ok {
-            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run [--json] [--exe NAME] PATH [-- ARGS...] | ctxc exe [--json] [--exe NAME] PATH -o OUT" } }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc run [--json] [--check-memory] [--exe NAME] PATH [-- ARGS...] | ctxc exe [--json] [--check-memory] [--exe NAME] PATH -o OUT" } }
             return 2
         }
         let path = trim_slash{ path = given[1] }
-        let d = setup{ &io, &fs, &proc, &heap, path, builds = true, json } ifnull { return 1 }
+        let mut d = setup{ &io, &fs, &proc, &heap, path, builds = true, json } ifnull { return 1 }
+        if checked { check_memory{ &heap, &d } }
         let mut targets = list::new(Target){ realloc = arena::alloc, &heap }
         let mut why = Why::failed
         let code = describe{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &why }
@@ -282,7 +292,7 @@ namespace drive {
             let n = report::count_different{ &heap, es }
             try! utf8::push_fmt{ b = &line, text = @fmt("check: {} {}", n, if n == 1 { "error" } else { "errors" }) }
             if n < es.len { try! utf8::push_fmt{ b = &line, text = @fmt(" in {} places", es.len) } }
-            let names: [3]utf8::String = [utf8::from_literal{ "the order of a call's fields" }, utf8::from_literal{ "what tasks borrow" }, utf8::from_literal{ "consts computed by running code" }]
+            let names: [2]utf8::String = [utf8::from_literal{ "the order of a call's fields" }, utf8::from_literal{ "consts computed by running code" }]
             let mut said: usize = 0
             for name at k in names {
                 if found.waiting & (@as(u8, 1) << @as(u8, k)) == 0 { continue }
@@ -696,9 +706,19 @@ namespace drive {
     // them, each once, and its runner is given each as `--program NAME=PATH`, before the
     // runner's other options (std/test.ctx, test::program).
     fn test { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
+        let checked = has_flag{ args = args[1..], flag = CHECK_FLAG }
+        if checked {
+            let pages = mem::pages{ &mem, size = 1048576 } ifnull { return 1 }
+            let mut heap = arena::new{ buf = pages }
+            return test_as{ &io, &fs, &mem, &proc, &threads, args = without_flag{ &heap, args, flag = CHECK_FLAG }, checked }
+        }
+        return test_as{ &io, &fs, &mem, &proc, &threads, args, checked }
+    }
+
+    fn test_as { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args, checked: bool } -> i32 {
         let first: usize = if args.len >= 2 and slice::eq_bytes{ a = args[1], b = "--json" } { 2 } else { 1 }
         if args.len <= first {
-            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc test [--json] PATH [--exe NAME] [--list] [-v] [--json] [--no-skips] [--jobs N] [--timeout SECONDS] [FILTER...] [-- ARG...]" } }
+            io::eprintln{ &io, s = utf8::from_literal{ "usage: ctxc test [--json] PATH [--exe NAME] [--check-memory] [--list] [-v] [--json] [--no-skips] [--jobs N] [--timeout SECONDS] [FILTER...] [-- ARG...]" } }
             return 2
         }
         let path = trim_slash{ path = args[first] }
@@ -709,7 +729,8 @@ namespace drive {
         let mut heap = arena::new{ buf = pages }
         let picked = exe_flag{ &io, &heap, args = args[first + 1..] } ifnull { return 2 }
         let json = first == 2 or has_flag{ args = picked.args, flag = "--json" }
-        let d = setup{ &io, &fs, &proc, &heap, path, builds = true, json } ifnull { return 1 }
+        let mut d = setup{ &io, &fs, &proc, &heap, path, builds = true, json } ifnull { return 1 }
+        if checked { check_memory{ &heap, &d } }
         let mut targets = list::new(Target){ realloc = arena::alloc, &heap }
         let mut why = Why::failed
         let code = describe{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &why }
@@ -719,8 +740,6 @@ namespace drive {
             return 1
         }
         let ts = chosen{ &io, &heap, path, targets, name = picked.name } ifnull { return 1 }
-        // A list, not a slice stored through: what `compile` returns may hold `heap`'s address, by
-        // what the targets hold of it (spec §14, Escape check, rule 4), which a local may hold.
         let mut built = list::new([]u8){ realloc = arena::alloc, &heap }
         // `--program NAME=PATH` for each executable a tested one's tests need, built normally.
         let mut programs = list::new(Strs){ realloc = arena::alloc, &heap }
@@ -977,7 +996,7 @@ namespace drive {
         if not builds {
             return Driver{
                 home, runs, work, program, std, host_std = std, extras, os, target = os, cc = slice::empty([]u8){}, cc_env = slice::empty([]u8){}, rt = 0,
-                unit = 0, copy = 0, jobs = 0, json,
+                unit = 0, copy = 0, jobs = 0, json, checked = false,
             }
         }
         if not made{ &io, &fs, path = build_dir } or not made{ &io, &fs, path = runs } or not made{ &io, &fs, path = work } { return null }
@@ -985,7 +1004,7 @@ namespace drive {
         let cc = compiler{ &fs, &proc, &heap, os }
         return Driver{
             home, runs, work, program, std, host_std = std, extras, os, target = os, cc, cc_env = cc_env{ &proc, &heap, cc = cc[0], os }, rt,
-            unit = unit_size{ &proc }, copy = copy_size{ &proc }, jobs = proc::processors{ &proc }, json,
+            unit = unit_size{ &proc }, copy = copy_size{ &proc }, jobs = proc::processors{ &proc }, json, checked = false,
         }
     }
 
@@ -1584,6 +1603,14 @@ namespace drive {
         return out
     }
 
+    // d for a program built with `--check-memory`: std with its checking half.
+    fn check_memory { mut heap: Heap, mut d: Driver } {
+        d.checked = true
+        let own = try! alloc::make([]u8, Heap){ realloc = arena::alloc, &heap, count = d.std.len }
+        for p at i in d.std { own[i] = if ends_with{ s = p, suffix = CHECKED_OFF } { join{ &heap, a = d.home, b = CHECKED_ON } } else { p } }
+        d.std = own
+    }
+
     // Whether `flag` is among args, before any `--`: what follows that is the program's.
     fn has_flag { args: [][]u8, flag: []u8 } -> bool {
         for a in args {
@@ -2139,7 +2166,7 @@ namespace drive {
     // and setting why to errors if the program has errors.
     // root: the executable's root, where its generated files are for modules (program_paths).
     fn compile { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: Heap, d: Driver, dir: []u8, name: []u8, files: [][]u8, gens: []Gen, denied: []bool, deny: bool, root: []u8, level: u8, trace: bool, flags: [][]u8, out: []u8, testing: bool, origin: Origin, mut why: Why } -> ?[]u8 {
-        let base = join{ &heap, a = dir, b = name }
+        let base = join{ &heap, a = dir, b = if d.checked { cat{ &heap, a = name, b = ".checked" } } else { name } }
         let all = program_paths{ &heap, d, files, gens, denied, deny, root }
         let mut units: [][]u8 = slice::empty([]u8){}
         let mut links: []ir::Link = slice::empty(ir::Link){}
@@ -2154,7 +2181,7 @@ namespace drive {
 
         // A unit's HASH is of its C, the runtime, the compiler, the flags and the program's name;
         // the executable's, of its units' and the link flags.
-        let cflags = c_flags{ &heap, level, trace }
+        let cflags = c_flags{ &heap, level, trace = trace or d.checked, checked = d.checked }
         let libs = library_flags{ &io, &fs, &proc, &heap, cc = d.cc, cc_env = d.cc_env, os = d.os, target = d.os, links } ifnull { return null }
         let ldflags = link_flags{ &heap, os = d.os, libs, flags }
         let mut h = mix_u64{ h = FNV_BASIS, n = d.rt }
@@ -2245,6 +2272,8 @@ namespace drive {
         if uses_threads{ units } {
             thread_obj = runtime_object{ &io, &fs, &proc, &heap, d, rt, cflags, name = "ctxthread" } ifnull { return null }
         }
+        let mut check_obj = ""
+        if d.checked { check_obj = runtime_object{ &io, &fs, &proc, &heap, d, rt, cflags = with_threads{ &heap, cflags, on = thread_obj.len > 0 }, name = "ctxcheck" } ifnull { return null } }
 
         let mut into = out
         if out.len == 0 {
@@ -2270,6 +2299,7 @@ namespace drive {
         try! list::push{ list = &argv, item = rt_obj }
         if float_obj.len > 0 { try! list::push{ list = &argv, item = float_obj } }
         if thread_obj.len > 0 { try! list::push{ list = &argv, item = thread_obj } }
+        if check_obj.len > 0 { try! list::push{ list = &argv, item = check_obj } }
         add_all{ xs = &argv, ys = ldflags }
         // glibc before 2.34 keeps threads in a library of their own
         if thread_obj.len > 0 and d.os == Os::linux { try! list::push{ list = &argv, item = "-lpthread" } }
@@ -2379,6 +2409,14 @@ namespace drive {
         return obj
     }
 
+    // The flags ctxcheck.c is compiled with: a threaded program's is the threads' (ctxrt.h).
+    fn with_threads { mut heap: Heap, cflags: [][]u8, on: bool } -> [][]u8 {
+        let mut xs = list::new([]u8){ realloc = arena::alloc, &heap }
+        add_all{ xs = &xs, ys = cflags }
+        if on { try! list::push{ list = &xs, item = "-DCTX_THREADS" } }
+        return list::items{ list = xs }
+    }
+
     // Whether an executable keeps its call paths (spec §15, Call paths, rule 7): as its build
     // program said; unsaid, at optimization levels 0 and 1, and at any level in a test build,
     // whose failures say which calls led to them.
@@ -2389,13 +2427,14 @@ namespace drive {
     }
 
     // CFLAGS at optimization level `level`, without call paths unless `trace`.
-    fn c_flags { mut heap: Heap, level: u8, trace: bool } -> [][]u8 {
+    fn c_flags { mut heap: Heap, level: u8, trace: bool, checked: bool } -> [][]u8 {
         let mut xs = list::new([]u8){ realloc = arena::alloc, &heap }
         for i in 0..CFLAGS.len {
             let flag = if slice::eq_bytes{ a = CFLAGS[i], b = "-O1" } { LEVELS[level] } else { CFLAGS[i] }
             try! list::push{ list = &xs, item = flag }
         }
         if not trace { try! list::push{ list = &xs, item = NO_PATH } }
+        if checked { try! list::push{ list = &xs, item = CHECK } }
         return list::items{ list = xs }
     }
 
@@ -2629,7 +2668,7 @@ namespace drive {
     // A hash of the runtime's sources, which every executable is compiled with.
     fn runtime_hash { mut io: Io, mut fs: Fs, mut heap: Heap, home: []u8 } -> ?u64 {
         let mut h = FNV_BASIS
-        let names = ["ctxc/rt/ctxrt.c", "ctxc/rt/ctxrt.h", "ctxc/rt/ctxfloat.c", "ctxc/rt/ctxthread.c"]
+        let names = ["ctxc/rt/ctxrt.c", "ctxc/rt/ctxrt.h", "ctxc/rt/ctxfloat.c", "ctxc/rt/ctxthread.c", "ctxc/rt/ctxcheck.c"]
         for i in 0..names.len {
             let p = join{ &heap, a = home, b = names[i] }
             h = hash_file{ &fs, h, path = p } ifnull {

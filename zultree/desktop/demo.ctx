@@ -211,9 +211,9 @@ namespace desk {
     // PROOF-PROOF a server that doesn't prove it knows the code, PAIRS-PAIRS is paired with a
     // machine "workstation", its certificate pinned; any other stays at its second step, sending
     // the code.
-    fn answer_demo_pairing { app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
+    fn answer_demo_pairing { app: App, mailbox: sync::Guarded(client::Mailbox) } {
         let code = client::read_pair_link{ text = app.pair.code[..app.pair.code_len] }.code
-        sync::with{ guarded = &mailbox, run = put_demo_pairing{ link = app.pair.link, code, _ } }
+        sync::with{ guarded = mailbox, run = put_demo_pairing{ link = app.pair.link, code, _ } }
     }
 
     fn put_demo_pairing { mut value: client::Mailbox, link: u32, code: []u8 } {
@@ -253,8 +253,8 @@ namespace desk {
 
     // The demo's links as its servers' clients have them: nothing comes into them, so each frame's
     // take_inbox reads what the demo set.
-    fn put_demo_links { app: App, mut mailbox: sync::Guarded(client::Mailbox) } {
-        for s in list::items{ list = app.servers } { sync::with{ guarded = &mailbox, run = put_demo_link{ c = s.client, _ } } }
+    fn put_demo_links { app: App, mailbox: sync::Guarded(client::Mailbox) } {
+        for s in list::items{ list = app.servers } { sync::with{ guarded = mailbox, run = put_demo_link{ c = s.client, _ } } }
     }
 
     fn put_demo_link { mut value: client::Mailbox, c: client::Client } {
@@ -730,7 +730,7 @@ namespace desk {
 
     // Answers what the client asked that a demo answers: changes, a file's diff (page by page), a
     // stop, a revert (a step at a time).
-    fn answer_demo_asks { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+    fn answer_demo_asks { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
         let mut guard: u32 = 0
         while guard < 64 {
             guard = guard + 1
@@ -744,7 +744,7 @@ namespace desk {
                 changes => { try answer_demo_changes{ &app, p } }
                 file_diff => {
                     try answer_demo_page{ &app, p }
-                    try client::ask_diff_pages{ client = find_client{ &app, server = 0 }, &mailbox, &mem }
+                    try client::ask_diff_pages{ client = find_client{ &app, server = 0 }, mailbox, &mem }
                 }
                 else => { try answer_demo_stop{ &app, p } }
             }

@@ -29,9 +29,6 @@ namespace check {
             begin_body{ &c, sc = own_scope{ &c, d }, ret = x.ret }
             c.fn_decl = d
             try! map::put{ m = &c.first_var, key = d, value = @as(u32, c.vars.len) }
-            let from = c.lates.len
-            let sets = c.derived.len
-            c.recording = true
             c.live_from = body.span.start
             let mut i: usize = 0
             while i < x.fields.len and i < params.len {
@@ -48,114 +45,6 @@ namespace check {
                 errorf{ &c, at = x.syn.span, msg = @fmt("`{}` must end every path in `return` or `@panic()`", x.name.text) }
             }
             finish{ &c, end = body.span.end }
-            c.recording = false
-            try! list::push{ list = &c.replays, item = Replay{ d, from, to = c.lates.len, sets, sets_to = c.derived.len } }
-        }
-    }
-
-    // Records a part of the check of a fn's body that waits for the summaries (Late).
-    fn late { mut c: Checker, x: Late } {
-        if c.recording { try! list::push{ list = &c.lates, item = x } }
-    }
-
-    // A copy of xs, which a list's items are not once it is cleared.
-    fn copied(T) { c: Checker, xs: []T } -> []T {
-        let out = try! alloc::make(T, Heap){ realloc = arena::alloc, heap = c.heap, count = xs.len }
-        slice::copy{ dst = out, src = xs }
-        return out
-    }
-
-    // Each body's Lates, done again once the summaries are known, as a second check of every
-    // body would do them: in the order the check met them, with the body's derived sets made
-    // again from where each was made, and its flow errors counted from the start of the body as
-    // begin_body counts them.
-    //
-    // A body that starts a task is done twice, the first time quietly, for what its starts find:
-    // what a handle's tasks return is known at a wait before a start that a loop brings round
-    // again (§14, Escape check, rule 9). The second time starts from the handles' sets as the
-    // first left them, and every other set made again.
-    fn replay_bodies { mut c: Checker } {
-        let lates = list::items{ list = c.lates }
-        for r in list::items{ list = c.replays } {
-            c.fn_decl = r.d
-            c.body_errors = c.diags.errors
-            c.flow_errors = 0
-            let mut starts = false
-            let mut i = r.from
-            while i < r.to and not starts {
-                starts = lates[i] is lend
-                i = i + 1
-            }
-            clear_sets{ &c, from = r.sets, to = r.sets_to, keep = false }
-            if starts {
-                c.quiet = true
-                i = r.from
-                while i < r.to {
-                    replay{ &c, x = lates[i] }
-                    i = i + 1
-                }
-                c.quiet = false
-                clear_sets{ &c, from = r.sets, to = r.sets_to, keep = true }
-                c.body_errors = c.diags.errors
-                c.flow_errors = 0
-            }
-            i = r.from
-            while i < r.to {
-                replay{ &c, x = lates[i] }
-                i = i + 1
-            }
-        }
-        c.fn_decl = NONE
-        c.depth = 0
-    }
-
-    // Empties the derived sets from..to, but with keep those of what handles' tasks return.
-    fn clear_sets { mut c: Checker, from: usize, to: usize, keep: bool } {
-        let sets = list::items{ list = c.derived }
-        let plain = list::items{ list = c.plain }
-        let deep = list::items{ list = c.deep }
-        let deep_plain = list::items{ list = c.deep_plain }
-        let mut i = from
-        while i < to {
-            if not (keep and map::has{ m = c.task_sets, key = @as(u32, i) }) { sets[i] = no_vars{} }
-            plain[i] = no_vars{}
-            deep[i] = no_vars{}
-            deep_plain[i] = no_vars{}
-            _ = map::remove{ m = &c.fresh_top, key = @as(u32, i) }
-            i = i + 1
-        }
-    }
-
-    fn replay { mut c: Checker, x: Late } {
-        match x {
-            derive{ d, e } => { derive_set{ &c, d, e, contents_of = false } }
-            copy{ v, e } => { link_copies{ &c, v, e } }
-            derive_part{ d, e, error } => { derive_part_set{ &c, d, e, error } }
-            parts{ v, e } => { derive_parts{ &c, v, e } }
-            each{ d, iter, by_ref } => { derive_set{ &c, d, e = iter, contents_of = not by_ref } }
-            give{ value, at } => { give_escape{ &c, value, at } }
-            branch{ v, depth } => {
-                c.depth = depth
-                branch_escape{ &c, v }
-            }
-            store{ root, through, rhs, at, part } => { check_store{ &c, root, through, rhs, at, part } }
-            trying{ e, x = tried, errs } => { try_escape{ &c, e, x = tried, errs } }
-            keeps{ e, callee, items, fields, name, bind } => { check_keeps{ &c, e, callee, items, fields, name, bind } }
-            lend{ e, d, items } => { lend_results{ &c, e, d, items } }
-            order{ e, callee, items } => {
-                if c.quiet { return }
-                check_order{ &c, e, callee, items }
-            }
-            flow{ at, msg, notes, fixes } => {
-                if c.quiet { return }
-                for n in notes { diag::note{ diags = c.diags, span = n.span, msg = n.msg } }
-                for f in fixes { diag::fix{ diags = c.diags, safe = f.safe, msg = f.msg, edits = f.edits } }
-                flow_error{ &c, at, msg }
-            }
-            held_use{ v, forb, via, at, scrut } => {
-                if c.quiet { return }
-                held_use{ &c, sc = Scan{ forb, via, at = scrut }, v, at }
-            }
         }
     }
 
@@ -185,6 +74,7 @@ namespace check {
         c.body_errors = c.diags.errors
         c.flow_errors = 0
         c.label_ids = 0
+        list::clear{ list = &c.held_uses }
     }
 
     // Settles the body's literals: those whose type nothing fixed get the defaults, i32 and
@@ -194,6 +84,7 @@ namespace check {
     fn finish { mut c: Checker, end: u32 } {
         let k = list::pop{ list = &c.live_marks }
         if k != null { end_lives{ &c, from = k, end } }
+        held_again{ &c }
         let fs = list::items{ list = c.fmts }
         let lits = list::items{ list = c.lits }
         for i in 0..lits.len {
@@ -306,8 +197,8 @@ namespace check {
 
     // Whether generic parameter index of decl d is an error set, `E: error` (§9).
     fn set_param { c: Checker, d: u32, index: usize } -> bool {
-        let ts = get_decl{ c, d }.tsets
-        return index < ts.len and ts[index]
+        let ks = get_decl{ c, d }.tkinds
+        return index < ks.len and ks[index] == syntax::ParamKind::error
     }
 
     // Whether t is an error set: a set, an error alone, any error, or a generic parameter that

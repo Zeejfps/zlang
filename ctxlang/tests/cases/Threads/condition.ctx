@@ -1,11 +1,12 @@
 // A consumer waits on a condition for what a producer task adds. The interpreter can't
 // run a task that waits for another.
 
-use std::{Io, Threads, condition, io, mutex, task, thread}
+use std::{Io, Threads, condition, io, mutex, sync, task, thread}
 
 struct Queue { lock: mutex::Mutex, ready: condition::Condition, items: [16]u32, count: u32, done: bool }
 
-fn produce { mut threads: Threads, data: *mut Queue } -> ! {
+fn produce { mut threads: Threads, queue: sync::Owned(*mut Queue) } -> ! {
+    let data = sync::take{ owned = queue }
     let mut i: u32 = 1
     while i <= 10 {
         mutex::lock{ mutex = &data.lock }
@@ -23,12 +24,12 @@ fn produce { mut threads: Threads, data: *mut Queue } -> ! {
 }
 
 fn main { mut io: Io, mut threads: Threads } -> i32 {
-    // The queue is shared through a pointer, as threads share memory: the task's borrow of `q`
-    // is only of the pointer's origin, and a write through `qp` isn't a write of `q` (§15, Tasks, rule 9).
+    // The queue is shared by hand, through a pointer: `sync::own` says that the program keeps
+    // the two threads apart (§15, Tasks).
     let mut q = Queue{ lock = mutex::make{}, ready = condition::make{}, items = [0; 16], count = 0, done = false }
     let qp = &q
     let mut t: task::Task(!)
-    task::start_concurrent{ &threads, task = &t, run = produce{ &threads, data = qp, _ } } iferr { return 1 }
+    task::start_concurrent{ &threads, task = &t, run = produce{ &threads, queue = sync::own{ value = qp }, _ } } iferr { return 1 }
     let mut total: u32 = 0
     mutex::lock{ mutex = &qp.lock }
     while true {

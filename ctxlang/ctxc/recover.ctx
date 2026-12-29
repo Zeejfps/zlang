@@ -38,8 +38,7 @@ namespace recover {
     struct Program { files: []mut check::File, modules: []check::Module, std_files: usize, own_from: usize, at: usize, stack: u64, every: u32 }
 
     // Returns the number of copies that fail. program is `mut`: the checker run on a copy keeps
-    // `heap`'s place in what program's files reach, which its caller's own program then holds
-    // (spec §14, Escape check, rule 4), where a read-only one's pointees would outlive `heap`.
+    // `heap`'s place in what program's files reach.
     fn run { mut io: Io, mut heap: arena::Arena, path: []u8, text: []u8, from: usize, to: usize, verbose: bool, mut program: Program } -> u32 {
         let lines = source::line_starts{ text, &heap }
         let mut diags = diag::new{ &heap }

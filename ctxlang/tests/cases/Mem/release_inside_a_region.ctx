@@ -12,7 +12,7 @@ fn main { mut io: Io, mut mem: Mem } -> i32 {
 }
 
 //# interp: off: the interpreter gives nothing back, so it refuses nothing
-//# panic: std/mem.ctx:74:17: panic: mem::release: the system refused: the memory isn't a region from mem::pages or mem::reserve
+//# panic: std/mem.ctx:75:17: panic: mem::release: the system refused: the memory isn't a region from mem::pages or mem::reserve
 //# path:
-//|   at std::mem::release (std/mem.ctx:74:17)
+//|   at std::mem::release (std/mem.ctx:75:17)
 //|   at main (release_inside_a_region.ctx:10:17)

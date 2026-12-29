@@ -19,7 +19,7 @@
 //# stderr:
 //| {dir}/a.ctx:8:10: error: @fmt takes a put first, not a sink: an @fmt makes text, which a sink fn takes, so write `utf8::push_fmt{ &b, text = @fmt(...) }`
 //| {dir}/a.ctx:9:9: error: @fmt takes a put first, not a sink: an @fmt makes text, which a sink fn takes, so write `io::print_fmt{ &io, text = @fmt(...) }`
-//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
+//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, consts computed by running code; 2 of them have a fix that `ctxc check --fix` applies
 //# $ ctxc check --fix {dir}/a.ctx
 //# stderr:
 //| {dir}/a.ctx:8:10: fixed: write `utf8::push_fmt{ &b, text = @fmt(...) }`

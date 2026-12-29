@@ -7,6 +7,7 @@
 //# exit: 0
 // Linux's and macOS's share std/os/posix; the interpreter's is std/os/interp.
 //# list {home}/std/os:
+//| checked
 //| interp
 //| linux
 //| macos

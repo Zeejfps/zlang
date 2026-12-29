@@ -63,12 +63,16 @@ namespace navtool {
     // A tile built by a worker: cell index k's, and how long it took (ms).
     struct Done { k: u32, tile: nav::Tile, ms: f64 }
 
-    // Workers building stale tiles at once (each a task with its own heap).
+    // Workers building stale tiles at once, each with a heap of its own.
     const WORKERS: usize = 8
 
-    // One worker's share of the stale cells (cells[worker], cells[worker + WORKERS], ...): their
-    // tiles into out[0], out[1], ..., built in `heap`.
-    fn build_share { inp: navin::Inputs, cells: []u32, worker: usize, out: []mut Done, mut heap: heap::Heap, mut clock: Clock } -> ! {
+    // One worker's share of the stale cells: cells[worker], cells[worker + WORKERS], ..., their
+    // tiles into out[0], out[1], ...
+    struct Share { worker: usize, out: []mut Done }
+
+    fn build_share { mut item: Share, inputs: std::sync::Owned(navin::Inputs), cells: []u32, mut mem: Mem, mut clock: Clock } -> ! {
+        let inp = std::sync::take{ owned = inputs }
+        let mut heap = heap::new{ &mem }
         let mut obstacles = list::new(nav::Obstacle){ realloc = heap::alloc, heap = &heap }
         defer list::free{ list = &obstacles }
         let mut bytes = list::new(u8){ realloc = heap::alloc, heap = &heap }
@@ -76,7 +80,7 @@ namespace navtool {
         let mut fields: [9]world::Heightfield = [world::Heightfield{ cx = 0, cy = 0, min_z = 0.0, max_z = 1.0, heights = std::slice::empty(u16){}, materials = std::slice::empty(u8){} }; 9]
         let width = inp.max_cx - inp.min_cx + 1
         let mut q: usize = 0
-        let mut i = worker
+        let mut i = item.worker
         while i < cells.len {
             let k = cells[i]
             let cx = inp.min_cx + @as(i32, k) % width
@@ -85,7 +89,7 @@ namespace navtool {
             let key = make_key{ bytes = list::items{ list = bytes } }
             let t0 = clock::read_monotonic{ &clock }
             let t = try nav::build_tile{ input, key, heap = &heap }
-            out[q] = Done{ k, tile = t, ms = read_ms{ &clock, since = t0 } }
+            item.out[q] = Done{ k, tile = t, ms = read_ms{ &clock, since = t0 } }
             q = q + 1
             i = i + WORKERS
         }
@@ -133,51 +137,11 @@ namespace navtool {
             let mut outs: [WORKERS][]mut Done = [std::slice::empty(Done){}; WORKERS]
             for o in 0..WORKERS { outs[o] = try alloc::make(Done, heap::Heap){ realloc = heap::alloc, heap, count = share } }
             defer for o in 0..WORKERS { _ = alloc::resize(Done, heap::Heap){ realloc = heap::alloc, heap, mem = outs[o], count = 0 } }
-            // A heap and a clock per worker (a loop's index lends the whole array: the checker
-            // can't tell ts[o]'s heaps[o] from ts[o + 1]'s), so eight of each, named.
-            let mut h0 = heap::new{ &mem }
-            let mut h1 = heap::new{ &mem }
-            let mut h2 = heap::new{ &mem }
-            let mut h3 = heap::new{ &mem }
-            let mut h4 = heap::new{ &mem }
-            let mut h5 = heap::new{ &mem }
-            let mut h6 = heap::new{ &mem }
-            let mut h7 = heap::new{ &mem }
-            let mut c0 = clock
-            let mut c1 = clock
-            let mut c2 = clock
-            let mut c3 = clock
-            let mut c4 = clock
-            let mut c5 = clock
-            let mut c6 = clock
-            let mut c7 = clock
+            let mut shares: [WORKERS]Share = [Share{ worker = 0, out = std::slice::empty(Done){} }; WORKERS]
+            for o in 0..WORKERS { shares[o] = Share{ worker = o, out = outs[o] } }
             let t0 = clock::read_monotonic{ &clock }
-            {
-                let mut t0: task::Task(!)
-                let mut t1: task::Task(!)
-                let mut t2: task::Task(!)
-                let mut t3: task::Task(!)
-                let mut t4: task::Task(!)
-                let mut t5: task::Task(!)
-                let mut t6: task::Task(!)
-                let mut t7: task::Task(!)
-                task::start{ &threads, task = &t0, run = build_share{ inp = w.inp, cells, worker = 0, out = outs[0], heap = &h0, clock = &c0, _ } }
-                task::start{ &threads, task = &t1, run = build_share{ inp = w.inp, cells, worker = 1, out = outs[1], heap = &h1, clock = &c1, _ } }
-                task::start{ &threads, task = &t2, run = build_share{ inp = w.inp, cells, worker = 2, out = outs[2], heap = &h2, clock = &c2, _ } }
-                task::start{ &threads, task = &t3, run = build_share{ inp = w.inp, cells, worker = 3, out = outs[3], heap = &h3, clock = &c3, _ } }
-                task::start{ &threads, task = &t4, run = build_share{ inp = w.inp, cells, worker = 4, out = outs[4], heap = &h4, clock = &c4, _ } }
-                task::start{ &threads, task = &t5, run = build_share{ inp = w.inp, cells, worker = 5, out = outs[5], heap = &h5, clock = &c5, _ } }
-                task::start{ &threads, task = &t6, run = build_share{ inp = w.inp, cells, worker = 6, out = outs[6], heap = &h6, clock = &c6, _ } }
-                task::start{ &threads, task = &t7, run = build_share{ inp = w.inp, cells, worker = 7, out = outs[7], heap = &h7, clock = &c7, _ } }
-                try task::wait{ &threads, task = &t0 }
-                try task::wait{ &threads, task = &t1 }
-                try task::wait{ &threads, task = &t2 }
-                try task::wait{ &threads, task = &t3 }
-                try task::wait{ &threads, task = &t4 }
-                try task::wait{ &threads, task = &t5 }
-                try task::wait{ &threads, task = &t6 }
-                try task::wait{ &threads, task = &t7 }
-            }
+            // They read the inputs, and nothing writes them meanwhile.
+            try task::each{ &threads, items = shares[..], run = build_share{ inputs = std::sync::own{ value = w.inp }, cells, &mem, &clock, _ } }
             st.wall_ms = read_ms{ &clock, since = t0 }
             for o in 0..WORKERS {
                 let mut q: usize = 0

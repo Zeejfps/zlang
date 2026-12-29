@@ -57,21 +57,22 @@ namespace pool_tests {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
         try desk::add_demo_data{ &app, servers = 1, down = false }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let frame_ui = try make_transcript_ui{ heap = &h }
         let mut f = Frame{ ui = frame_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
-        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
+        desk::open_project_settings{ &app, mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
         let mut b = std::utf8::builder{ realloc = heap::alloc, heap = &h }
         try std::utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{{\"pool\":\"D:/") }
         for _ in 0..5000 { try std::utf8::push_fmt{ &b, text = @fmt("p") } }
         try std::utf8::push_fmt{ &b, text = @fmt("\"}}}}") }
-        try apply{ &app, &mailbox, &mem, text = std::utf8::view{ b }.bytes }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        try apply{ &app, mailbox, &mem, text = std::utf8::view{ b }.bytes }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         @expect(&t, app.fields.loaded and app.fields.too_long and app.fields.pool.len == 0)
         @expect(&t, count_text_with{ ui = f.ui, part = "A setting is longer" } == 1)
-        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        _ = click_dialog_label{ &f, &app, &mailbox, &mem, label = "save" }
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        _ = try sync::with{ guarded = mailbox, run = take_sent{ &mem, _ } }
+        _ = click_dialog_label{ &f, &app, mailbox, &mem, label = "save" }
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = take_sent{ &mem, _ } }
         @expect(&t, sent == "")
     }
 
@@ -82,18 +83,19 @@ namespace pool_tests {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
         try desk::add_demo_data{ &app, servers = 1, down = false }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        desk::ask_unarchive{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 2, .. } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        desk::ask_unarchive{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 2, .. } }
         @expect(&t, desk::is_unarchiving{ app, thread = desk::ThreadRef{ id = 2, .. } })
-        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"no\"}" }
+        try apply{ &app, mailbox, &mem, text = "{\"type\":\"reply\",\"request\":1,\"error\":\"no\"}" }
         desk::follow_unarchives{ &app }
         @expect(&t, not desk::is_unarchiving{ app, thread = desk::ThreadRef{ id = 2, .. } })
         let frame_ui = try make_transcript_ui{ heap = &h }
         let mut f = Frame{ ui = frame_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
-        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
-        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":2,\"project\":1,\"settings\":{}}" }
-        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z-pool/1\",\"state\":\"busy\",\"thread\":18446744073709551615}]}]}" }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        desk::open_project_settings{ &app, mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
+        try apply{ &app, mailbox, &mem, text = "{\"type\":\"settings\",\"request\":2,\"project\":1,\"settings\":{}}" }
+        try apply{ &app, mailbox, &mem, text = "{\"type\":\"projects\",\"projects\":[{\"id\":1,\"path\":\"/z\",\"slots\":[{\"n\":1,\"path\":\"/z-pool/1\",\"state\":\"busy\",\"thread\":18446744073709551615}]}]}" }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         // Its row is laid out (its branch named by the thread's id, cut where it is too long),
         // without a panic; a slot in use has no Remove.
         @expect(&t, has_shape{ ui = f.ui, text = "in use" })
@@ -105,17 +107,17 @@ namespace pool_tests {
     struct Frame { ui: ui::Ui, d: ui_test::Driver }
 
     // `count` frames of the main window's dialogs.
-    fn step { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
-        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show_dialogs{ &app, &mailbox, &mem, _ } } }
+    fn step { mut f: Frame, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show_dialogs{ &app, mailbox, &mem, _ } } }
     }
 
-    fn show_dialogs { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
-        desk::show_archive_dialog{ &ui, &app, &mailbox, &mem }
-        desk::show_project_settings{ &ui, &app, &mailbox, &mem }
-        desk::show_question{ &ui, &app, &mailbox, &mem }
+    fn show_dialogs { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
+        desk::show_archive_dialog{ &ui, &app, mailbox, &mem }
+        desk::show_project_settings{ &ui, &app, mailbox, &mem }
+        desk::show_question{ &ui, &app, mailbox, &mem }
     }
 
-    fn take_sent { mut value: client::Mailbox, mut mem: Mem } -> ![]mut u8 {
+    fn take_sent { mut value: client::Mailbox, mut mem: Mem } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
         for m in list::items{ list = client::find_link{ &value, link = 0 }.outbox } {
@@ -132,10 +134,10 @@ namespace pool_tests {
 
     // A reply, as the server sends it, applied; the client connected (as a server that sends it
     // is: the test's mailbox has no link's task to say so).
-    fn apply { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } -> ! {
+    fn apply { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } -> ! {
         defer desk::find_client{ app = &app, server = 0 }.state = client::State::connected
-        try client_tests::post{ &mailbox, &mem, text }
-        _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, &mailbox }
+        try client_tests::post{ mailbox, &mem, text }
+        _ = try client::take_inbox{ client = desk::find_client{ app = &app, server = 0 }, &mem, mailbox }
     }
 
     #test
@@ -144,16 +146,17 @@ namespace pool_tests {
         let mut app = try make_test_app{ heap = &h }
         app.now = 10 * desk::DAY_MS
         try desk::add_demo_data{ &app, servers = 1, down = false }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let frame_ui = try make_transcript_ui{ heap = &h }
         let mut f = Frame{ ui = frame_ui, d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 1000, height = 800, scale = 1.0, dt = 0.125, clipboard = 4096 } }
 
         // Project settings: asked, then shown with the pool's slots once they come.
-        desk::open_project_settings{ &app, &mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        desk::open_project_settings{ &app, mailbox, &mem, project = desk::ProjectRef{ id = 1, .. } }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Reading the settings…" })
-        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"env\":[\"A=1\"],\"mode\":\"ask\"}}" }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        try apply{ &app, mailbox, &mem, text = "{\"type\":\"settings\",\"request\":1,\"project\":1,\"settings\":{\"ready\":2,\"most\":6,\"setup\":\"echo hi\",\"env\":[\"A=1\"],\"mode\":\"ask\"}}" }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         @expect(&t, app.fields.loaded and app.fields.ready.len == 1 and app.fields.ready.text[0] == '2')
         @expect(&t, has_shape{ ui = f.ui, text = "Settings of zlang" })
         // New threads' mode, as the settings say.
@@ -170,53 +173,53 @@ namespace pool_tests {
         @expect(&t, has_node_flag{ ui = f.ui, path = "save", flag = ui::NODE_DISABLED })
         @expect(&t, count_text_with{ ui = f.ui, part = "No changes" } == 1)
         _ = desk::set_field{ field = &app.fields.ready, text = "3" }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, count_text_with{ ui = f.ui, part = "1 unsaved change" } == 1)
-        @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "save" })
+        @require(&t, click_dialog_label{ &f, &app, mailbox, &mem, label = "save" })
         @require(&t, app.fields.saving)
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"get_settings\",\"request\":1,\"project\":1}\n{\"type\":\"set_settings\",\"request\":2,\"project\":1,\"settings\":{\"pool\":\"\",\"ready\":3,\"most\":6,\"setup\":\"echo hi\",\"teardown\":\"\",\"handout\":\"\",\"env\":[\"A=1\"],\"claude\":\"\",\"codex\":\"\",\"branch\":\"\",\"mode\":\"ask\",\"catch_up\":16000}}\n")
-        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"project\":1}" }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try apply{ &app, mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"project\":1}" }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, not app.configuring_project)
 
         // Archive: the dialog names the slot; Archive sends it; Archiving… until the reply.
         desk::open_archive{ &app, thread = desk::ThreadRef{ id = 3, .. } }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Archive ui: multi-line editor?" })
-        @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "go" })
-        @expect(&t, app.archive_asked and not client::get_answer{ client = desk::get_client{ app = app, server = 0 }, asked = client::Asked::archive }.done)
-        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"error\":\"can't reset the slot: locked\"}" }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        @require(&t, click_dialog_label{ &f, &app, mailbox, &mem, label = "go" })
+        @expect(&t, app.archive_asked and not client::get_answer{ client = desk::get_client{ app, server = 0 }, asked = client::Asked::archive }.done)
+        try apply{ &app, mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"error\":\"can't reset the slot: locked\"}" }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, app.archiving and has_shape{ ui = f.ui, text = "can't reset the slot: locked" })
         // A running thread: Stop turn instead.
         desk::open_archive{ &app, thread = desk::ThreadRef{ id = 12, .. } }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Stop turn" })
         app.archiving = false
 
         // A question: Make a slot sends the request again with more.
-        client::ask_unarchive{ client = desk::find_client{ app = &app, server = 0 }, &mailbox, &mem, thread = 2 } iferr {}
-        try apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        client::ask_unarchive{ client = desk::find_client{ app = &app, server = 0 }, mailbox, &mem, thread = 2 } iferr {}
+        try apply{ &app, mailbox, &mem, text = "{\"type\":\"reply\",\"request\":4,\"error\":\"full\",\"question\":{\"type\":\"pool_full\",\"slots\":4,\"most\":4}}" }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Every slot busy" })
-        _ = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
-        @require(&t, click_dialog_label{ &f, &app, &mailbox, &mem, label = "yes" })
-        let again: []u8 = try sync::with{ guarded = &mailbox, run = take_sent{ &mem, _ } }
+        _ = try sync::with{ guarded = mailbox, run = take_sent{ &mem, _ } }
+        @require(&t, click_dialog_label{ &f, &app, mailbox, &mem, label = "yes" })
+        let again: []u8 = try sync::with{ guarded = mailbox, run = take_sent{ &mem, _ } }
         @expect(&t, again == "{\"type\":\"unarchive\",\"request\":5,\"thread\":2,\"more\":true}\n")
-        @expect(&t, client::get_question{ client = desk::get_client{ app = app, server = 0 } }.ask == client::Ask::none)
+        @expect(&t, client::get_question{ client = desk::get_client{ app, server = 0 } }.ask == client::Ask::none)
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
     }
 
     // A click on the node labelled `label` in the dialogs' frames.
-    fn click_dialog_label { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
+    fn click_dialog_label { mut f: Frame, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
         let n = find_labeled{ ui = f.ui, label } ifnull { return false }
         _ = ui_test::move_pointer{ ui = &f.ui, x = n.rect.x + 4, y = n.rect.y + n.rect.h / 2 }
-        step{ &f, &app, &mailbox, &mem, count = 1 }
+        step{ &f, &app, mailbox, &mem, count = 1 }
         _ = ui_test::push_button{ ui = &f.ui, button = 0, down = true, clicks = 1 }
-        step{ &f, &app, &mailbox, &mem, count = 1 }
+        step{ &f, &app, mailbox, &mem, count = 1 }
         _ = ui_test::push_button{ ui = &f.ui, button = 0, down = false, clicks = 1 }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         return true
     }
 }

@@ -11,9 +11,9 @@ namespace groups {
     // on 2026-12-13, by the agent `agents` gives.
     fn add_timed { mut app: desk::App, events: []proto::Event, agents: []u32 } -> ! {
         try make_two{ &app, running = false, events = [], agents = [] }
-        let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
+        let tr = client::find_transcript{ client = desk::get_client{ app, server = 0 }, thread = 9 } ifnull { return }
         for e at i in events {
-            try client::apply_event{ client = desk::get_client{ app = app, server = 0 }, entries = &tr.entries, n = @as(u64, i) + 1, agent = agents[i], time = TEN + @as(u64, i) * 60000, event = e }
+            try client::apply_event{ client = desk::get_client{ app, server = 0 }, entries = &tr.entries, n = @as(u64, i) + 1, agent = agents[i], time = TEN + @as(u64, i) * 60000, event = e }
         }
         tr.received = @as(u64, events.len)
     }
@@ -121,7 +121,8 @@ namespace groups {
         ]
         let agents: [_]u32 = [2, 2, 2, 2, 2, 2, 2, 2]
         try add_groups{ &app, events = events[..], agents = agents[..] }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
         settle{ &d, &ui, &app }
@@ -133,14 +134,14 @@ namespace groups {
         @require(&t, ui_test::click{ &d, &ui, path = "continue", show = show_pane{ &app, _ } })
         let act = app.entry_act ifnull { return }
         app.entry_act = null
-        desk::take_entry_act{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act, lang = ui.lang }
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        desk::take_entry_act{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act, lang = ui.lang }
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = take_lines{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"send\",\"request\":1,\"thread\":9,\"agent\":2,\"text\":\"Continue where you stopped.\"}\n")
         // Reuse the message: "again please" in thread 9's composer, Codex 2 picked
         @require(&t, ui_test::click{ &d, &ui, path = "reuse", show = show_pane{ &app, _ } })
         let reuse = app.entry_act ifnull { return }
         app.entry_act = null
-        desk::take_entry_act{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act = reuse, lang = ui.lang }
+        desk::take_entry_act{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act = reuse, lang = ui.lang }
         let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         @expect(&t, ui::get_edit_text{ edit = draft.edit } == "again please" and draft.agent == 2 and app.composer_focus == desk::ThreadRef{ id = 9, .. })
         // Pick a model: the model menu at the composer's next frame
@@ -148,7 +149,7 @@ namespace groups {
         @require(&t, ui_test::click{ &d, &ui, path = "pick model", show = show_pane{ &app, _ } })
         let pick = app.entry_act ifnull { return }
         app.entry_act = null
-        desk::take_entry_act{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act = pick, lang = ui.lang }
+        desk::take_entry_act{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act = pick, lang = ui.lang }
         @expect(&t, draft.agent == 2 and app.model_menu == desk::ThreadRef{ id = 9, .. })
         @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
     }
@@ -194,10 +195,10 @@ namespace groups {
 
     // One more event of thread 9, by agent `agent`.
     fn add_later_by { mut app: desk::App, agent: u32, event: proto::Event } -> ! {
-        let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
+        let tr = client::find_transcript{ client = desk::get_client{ app, server = 0 }, thread = 9 } ifnull { return }
         tr.received = tr.received + 1
         tr.changes = tr.changes + 1
-        try client::apply_event{ client = desk::get_client{ app = app, server = 0 }, entries = &tr.entries, n = tr.received, agent, time = 0, event }
+        try client::apply_event{ client = desk::get_client{ app, server = 0 }, entries = &tr.entries, n = tr.received, agent, time = 0, event }
     }
 
     // How many rectangles of the last frame are filled with `color` (a dot).
@@ -220,39 +221,40 @@ namespace groups {
         let agents: [2]u32 = [2, 2]
         try make_two{ &app, running = true, events = events[..], agents = agents[..] }
         desk::find_client{ app = &app, server = 0 }.state = client::State::connected
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut r = try make_rig{ heap = &h }
         let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         draft.agent = 2
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 3 }
         let before = find_rect{ ui = r.ui, path = "message" }
         @expect(&t, count_text_with{ ui = r.ui, part = "running turn 1" } == 1)
         @expect(&t, count_text_with{ ui = r.ui, part = "Enter queues for the next turn" } == 1)
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "stop" })
-        let stopped: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "stop" })
+        let stopped: []u8 = try sync::with{ guarded = mailbox, run = take_lines{ &mem, _ } }
         @expect(&t, stopped == "{\"type\":\"stop\",\"request\":1,\"thread\":9,\"agent\":2}\n")
         // A model picked while the turn runs: applies next turn.
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "own model" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "model" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "own model" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        _ = try sync::with{ guarded = mailbox, run = take_lines{ &mem, _ } }
         @expect(&t, ui::find_node{ ui = r.ui, path = "applies" } == null)
-        let listed = list::items{ list = desk::get_client{ app = app, server = 0 }.agents }
+        let listed = list::items{ list = desk::get_client{ app, server = 0 }.agents }
         try client::add_text{ text = &listed[1].model, bytes = "gpt-5" }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "own model" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "model" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "own model" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         @expect(&t, ui::find_node{ ui = r.ui, path = "applies" } != null and count_text_with{ ui = r.ui, part = "applies next turn" } == 1)
         // The turn ends: it applies no more.
-        list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[1].running = false
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        list::items{ list = desk::get_client{ app, server = 0 }.agents }[1].running = false
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         @expect(&t, ui::find_node{ ui = r.ui, path = "applies" } == null and count_text_with{ ui = r.ui, part = "running turn" } == 0)
         // The connection lost: its trouble first in the status row; the editor where it was.
         desk::find_client{ app = &app, server = 0 }.state = client::State::down
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         @expect(&t, count_text_with{ ui = r.ui, part = "Connection lost" } == 1)
         @expect(&t, find_rect{ ui = r.ui, path = "message" } == before)
         @expect(&t, is_clean{ r })
@@ -296,23 +298,24 @@ namespace groups {
         let agents: [_]u32 = [2, 2, 2, 2, 2]
         try make_two{ &app, running = true, events = events[..], agents = agents[..] }
         desk::find_client{ app = &app, server = 0 }.state = client::State::connected
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut r = try make_rig{ heap = &h }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 3 }
         @expect(&t, count_text_with{ ui = r.ui, part = "3 queued" } == 1)
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "queued" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "queued" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         @require(&t, ui::is_popup_open{ ui = r.ui, id = "queued 0 9" })
         _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
         _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 1 }
         // A's turn starts: the menu closes; Enter after takes nothing out
         try add_later_by{ &app, agent = 2, event = proto::Event::turn_started{ turn = 2 } }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         @expect(&t, not ui::is_popup_open{ ui = r.ui, id = "queued 0 9" })
         _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = take_lines{ &mem, _ } }
         @expect(&t, not has_part{ text = sent, part = "remove_message" })
         @expect(&t, count_text_with{ ui = r.ui, part = "2 queued" } == 1)
         @expect(&t, is_clean{ r })
@@ -333,11 +336,12 @@ namespace groups {
         ]
         let agents: [_]u32 = [2, 2, 2]
         try make_two{ &app, running = true, events = events[..], agents = agents[..] }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut r = try make_rig{ heap = &h }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "queued" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 3 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "queued" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         let mut longest: usize = 0
         for c in r.ui.draw.cmds[..r.ui.draw.count] {
             let text{ text } = c else { continue }
@@ -365,8 +369,9 @@ namespace groups {
         ]
         let agents: [_]u32 = [2, 2, 2, 2, 2, 2, 2]
         try add_groups{ &app, events = events[..], agents = agents[..] }
-        list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[1].removed = true
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        list::items{ list = desk::get_client{ app, server = 0 }.agents }[1].removed = true
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut ui = try make_transcript_ui{ heap = &h }
         let mut d = try ui_test::make_driver{ realloc = heap::alloc, heap = &h, width = 700, height = 700, scale = 1.0, dt = 0.125, clipboard = 16 }
         settle{ &d, &ui, &app }
@@ -374,11 +379,11 @@ namespace groups {
         @require(&t, ui_test::click{ &d, &ui, path = "reuse", show = show_pane{ &app, _ } })
         let act = app.entry_act ifnull { return }
         app.entry_act = null
-        desk::take_entry_act{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act, lang = ui.lang }
+        desk::take_entry_act{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act, lang = ui.lang }
         let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         @expect(&t, ui::get_edit_text{ edit = draft.edit } == "again please" and draft.agent == 0)
         // Pick a model asked for an agent taken out does nothing
-        desk::take_entry_act{ &app, &mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act = desk::EntryAct::pick_model{ agent = 2 }, lang = ui.lang }
+        desk::take_entry_act{ &app, mailbox, &mem, thread = desk::ThreadRef{ id = 9, .. }, act = desk::EntryAct::pick_model{ agent = 2 }, lang = ui.lang }
         @expect(&t, draft.agent == 0 and app.model_menu == desk::ThreadRef{ id = 0, .. })
     }
 
@@ -421,9 +426,9 @@ namespace groups {
         let agents: [_]u32 = [2, 2, 2, 2]
         try add_groups{ &app, events = events[..], agents = agents[..] }
         let mut ui = try make_transcript_ui{ heap = &h }
-        let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
+        let tr = client::find_transcript{ client = desk::get_client{ app, server = 0 }, thread = 9 } ifnull { return }
         let entries = list::items{ list = tr.entries }
-        let all = list::items{ list = desk::get_client{ app = app, server = 0 }.agents }
+        let all = list::items{ list = desk::get_client{ app, server = 0 }.agents }
         // the two calls one foldout, open
         let open: [3]u8 = [desk::SHOWN_STEPS, 0, 0]
         let ix = try steps::index_entries{ heap = &h, entries, open = true }
@@ -449,7 +454,7 @@ namespace groups {
             try list::push{ list = &agents, item = 2 }
         }
         try add_groups{ &app, events = list::items{ list = events }, agents = list::items{ list = agents } }
-        let tr = client::find_transcript{ client = desk::get_client{ app = app, server = 0 }, thread = 9 } ifnull { return }
+        let tr = client::find_transcript{ client = desk::get_client{ app, server = 0 }, thread = 9 } ifnull { return }
         let entries = list::items{ list = tr.entries }
         @expect(&t, desk::find_lead{ entries, at = 21, first = 21 } is group)
         @expect(&t, desk::find_lead{ entries, at = 21, first = 0 } is none)
@@ -516,19 +521,20 @@ namespace groups {
         let events: [2]proto::Event = [proto::Event::user_text{ text = "start", by = null, pictures = null }, proto::Event::turn_started{ turn = 1 }]
         let agents: [2]u32 = [2, 2]
         try make_two{ &app, running = true, events = events[..], agents = agents[..] }
-        list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[2].running = true
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        list::items{ list = desk::get_client{ app, server = 0 }.agents }[2].running = true
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut r = try make_rig{ heap = &h }
         let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
         draft.agent = 2
         // Other model…: applies next turn
         desk::open_model_dialog{ &app, thread = desk::ThreadRef{ id = 9, .. }, agent = 2, model = "" }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "model name" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "model name" })
         _ = ui_test::type_text{ ui = &r.ui, text = "gpt-5" }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 1 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Set" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 1 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "Set" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } != null)
         // another thread's change: thread 9's stays
         desk::note_change{ &app, thread = desk::ThreadRef{ id = 10, .. }, agent = 1, running = true }
@@ -536,7 +542,7 @@ namespace groups {
         // its turn 1 ends and turn 2 starts at once: Codex 2 still works, but the change is in use
         try add_later_by{ &app, agent = 2, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 1, output_tokens = 1, cost_usd = null } } }
         try add_later_by{ &app, agent = 2, event = proto::Event::turn_started{ turn = 2 } }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } == null and ui::find_node{ ui = r.ui, path = "applies" } == null)
         @expect(&t, is_clean{ r })
     }
@@ -552,50 +558,51 @@ namespace groups {
         let agents: [3]u32 = [2, 2, 1]
         try make_two{ &app, running = true, events = events[..], agents = agents[..] }
         desk::find_client{ app = &app, server = 0 }.state = client::State::connected
-        list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[0].running = true
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        list::items{ list = desk::get_client{ app, server = 0 }.agents }[0].running = true
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut r = try make_rig{ heap = &h }
         let draft = desk::find_draft{ &app, thread = desk::ThreadRef{ id = 9, .. } } ifnull { return }
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
         // Claude 1, working, made Ask.
         draft.agent = 1
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "mode" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Ask" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        let asked: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 3 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "mode" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "Ask" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        let asked: []u8 = try sync::with{ guarded = mailbox, run = take_lines{ &mem, _ } }
         @expect(&t, asked == "{\"type\":\"set_mode\",\"request\":1,\"thread\":9,\"agent\":1,\"mode\":\"ask\"}\n")
         @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } == null and ui::find_node{ ui = r.ui, path = "applies" } == null)
         // Codex 2, working, made Full: at once too.
         draft.agent = 2
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 3 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "mode" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Full" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 3 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "mode" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "Full" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        _ = try sync::with{ guarded = mailbox, run = take_lines{ &mem, _ } }
         @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } == null)
         // The server lists it Full; then made Ask: from its next turn.
-        list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[1].mode = proto::Mode::full
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "mode" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "Ask" })
-        step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-        let stricter: []u8 = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+        list::items{ list = desk::get_client{ app, server = 0 }.agents }[1].mode = proto::Mode::full
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "mode" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "Ask" })
+        step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+        let stricter: []u8 = try sync::with{ guarded = mailbox, run = take_lines{ &mem, _ } }
         @expect(&t, has_part{ text = stricter, part = "\"agent\":2,\"mode\":\"ask\"" })
         @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } != null and count_text_with{ ui = r.ui, part = "applies next turn" } == 1)
         // Back to Full, then to Auto-edit, the mode the turn runs in: neither is stricter than it,
         // so nothing applies next turn.
         for back in [proto::Mode::full, proto::Mode::auto_edit] {
-            list::items{ list = desk::get_client{ app = app, server = 0 }.agents }[1].mode = if back == proto::Mode::full { proto::Mode::ask } else { proto::Mode::full }
-            step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-            @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = "mode" })
-            step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-            @require(&t, click_on{ &r, &app, &mailbox, &mem, thread = 9, path = if back == proto::Mode::full { "Full" } else { "Auto-edit" } })
-            step{ &r, &app, &mailbox, &mem, thread = 9, count = 2 }
-            _ = try sync::with{ guarded = &mailbox, run = take_lines{ &mem, _ } }
+            list::items{ list = desk::get_client{ app, server = 0 }.agents }[1].mode = if back == proto::Mode::full { proto::Mode::ask } else { proto::Mode::full }
+            step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+            @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = "mode" })
+            step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+            @require(&t, click_on{ &r, &app, mailbox, &mem, thread = 9, path = if back == proto::Mode::full { "Full" } else { "Auto-edit" } })
+            step{ &r, &app, mailbox, &mem, thread = 9, count = 2 }
+            _ = try sync::with{ guarded = mailbox, run = take_lines{ &mem, _ } }
             @expect(&t, desk::find_applies{ app, thread = desk::ThreadRef{ id = 9, .. } } == null and ui::find_node{ ui = r.ui, path = "applies" } == null)
         }
         @expect(&t, is_clean{ r })

@@ -1,0 +1,44 @@
+// What a bind that runs on another thread may hold, and give back (spec §5; §15, Tasks): no place
+// of its starter's, no pointer, no slice that somebody may write, and no function value made for
+// one thread. A slice or a pointer it returns would point into its own copy.
+
+use std::{Threads, task}
+
+error bad{ at: *u8 }
+struct Part { name: []u8, bytes: []mut u8 }
+struct Node { next: ?*Node }
+
+fn count { mut n: u64 } -> ! { n = n + 1 }
+fn point { p: *mut u64 } -> ! { p.* = 1 }
+fn look { p: *u64 } -> u64 { return p.* }
+fn fill { bytes: []mut u8 } -> ! { for &b in bytes { b = 1 } }
+fn fill_part { part: Part } -> ! { for &b in part.bytes { b = 1 } }
+fn walk { node: Node } -> bool { return node.next == null }
+fn call { f: &fn{} } -> ! { f{} }
+fn nothing {} {}
+fn head { text: []u8 } -> []u8 { return text[..1] }
+fn maybe { text: []u8 } -> !?[]u8 { return text }
+fn read { text: []u8 } -> usize { return text.len }
+fn fails { text: []u8 } -> error(bad)! { return bad{ at = &text[0] } }
+
+fn main { mut threads: Threads } -> ! {
+    let mut n: u64 = 0
+    let mut bytes: [4]u8
+    let mut g = task::Group{ .. }
+    let mut number: task::Task(u64)
+    let mut size: task::Task(usize)
+    let mut flag: task::Task(bool)
+    let mut text: task::Task([]u8)
+    let mut perhaps: task::Task(!?[]u8)
+    task::start{ &threads, task = &number, run = look{ p = &n, _ } }  //~ error at 54: this bind runs on another thread, and its `p` is a *u64: give the task the value itself
+    task::start{ &threads, task = &flag, run = walk{ node = Node{ next = null }, _ } }  //~ error at 52: this bind runs on another thread, and its `node`, a Node, holds a *Node: give the task the value itself
+    task::start{ &threads, task = &text, run = head{ text = bytes[..], _ } }  //~ error at 52: this bind runs on another thread, and returns a []u8, which may point into the task's own copy of what it was given: return a `[]mut` that the caller frees, or a value without pointers
+    task::start{ &threads, task = &perhaps, run = maybe{ text = "abc", _ } }  //~ error at 56: this bind runs on another thread, and returns a []u8, which may point into the task's own copy of what it was given: return a `[]mut` that the caller frees, or a value without pointers
+    task::start{ &threads, task = &size, run = read{ text = bytes[..], _ } }
+    task::start_in{ &threads, group = &g, run = count{ &n, _ } }  //~ error at 54: this bind runs on another thread, and its `n` is a place of this one: share it through a `sync::Guarded`, or let the task return it
+    task::start_in{ &threads, group = &g, run = point{ p = &n, _ } }  //~ error at 54: this bind runs on another thread, and its `p` is a *mut u64: share what it points to through a `sync::Guarded`, or hand it over with `sync::own`
+    task::start_in{ &threads, group = &g, run = fill{ bytes = bytes[..], _ } }  //~ error at 53: this bind runs on another thread, and its `bytes` is a []mut u8: share it through a `sync::Guarded`, hand it over with `sync::own`, or split it with `task::each`
+    task::start_in{ &threads, group = &g, run = fill_part{ part = Part{ name = "a", bytes = bytes[..] }, _ } }  //~ error at 58: this bind runs on another thread, and its `part`, a Part, holds a []mut u8: share it through a `sync::Guarded`, hand it over with `sync::own`, or split it with `task::each`
+    task::start_in{ &threads, group = &g, run = call{ f = nothing{ _ }, _ } }  //~ error at 53: this bind runs on another thread, and its `f` is a &fn{}: make it a `&thread fn`
+    task::start_in{ &threads, group = &g, run = fails{ text = "abc", _ } }  //~ error at 54: this bind runs on another thread, and returns a *u8, which may point into the task's own copy of what it was given: return a `[]mut` that the caller frees, or a value without pointers
+}

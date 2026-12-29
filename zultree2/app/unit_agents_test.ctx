@@ -109,10 +109,11 @@ namespace unit_agents_tests {
     fn a_replayed_link_resumes_the_session { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
         let program: [1][]u8 = ["claude"]
-        let mut shared = sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agents::Start{ kind = agents::Kind::claude, id = "unit-1", program = program[..], cwd = ".", mode = agents::Mode::auto_edit, .. } } }
-        defer sync::with{ guarded = &shared, run = agents::free_link{ _ } }
-        try sync::with{ guarded = &shared, run = zultree2::replay_log{ &mem, log = OPEN_LOG, _ } }
-        let seen = sync::with{ guarded = &shared, run = read_session{ _ } }
+        let shared = try sync::make(agents::Link){ &threads, value = try agents::make_link{ heap = &h, start = agents::Start{ kind = agents::Kind::claude, id = "unit-1", program = program[..], cwd = ".", mode = agents::Mode::auto_edit, .. } } }
+        defer sync::free{ guarded = shared }
+        defer sync::with{ guarded = shared, run = agents::free_link{ _ } }
+        try sync::with{ guarded = shared, run = zultree2::replay_log{ &mem, log = OPEN_LOG, _ } }
+        let seen = sync::with{ guarded = shared, run = read_session{ _ } }
         @expect(&t, seen.session)
         @expect(&t, seen.turn == 1 and seen.item == 2)
     }
@@ -267,17 +268,19 @@ namespace unit_agents_tests {
         zultree2::start_unit_agent{ &fs, &app, lang, unit = 1, kind = agents::Kind::claude, model = "", effort = "", mode = agents::Mode::auto_edit }
         @require(&t, zultree2::send_to_agent{ &fs, &app, lang, unit = 1, text = "Run the tests" })
         @expect(&t, zultree2::get_agent_state{ app, unit = 1 } == talk::State::working)
-        let mut hub = sync::make(zultree2::AgentHub){ &threads, value = zultree2::make_agent_hub{ heap = &h } }
-        let mut tools = sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [1; 32] }, tools = zultree2::TOOLS[..], info = mcp::Info{ .. } } }
-        defer sync::with{ guarded = &tools, run = mcp::free{ _ } }
+        let hub = try sync::make(zultree2::AgentHub){ &threads, value = zultree2::make_agent_hub{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        let tools = try sync::make(mcp::Hub){ &threads, value = mcp::new{ heap = &h, keys = random::seed_from{ bytes = [1; 32] }, tools = zultree2::TOOLS[..], info = mcp::Info{ .. } } }
+        defer sync::free{ guarded = tools }
+        defer sync::with{ guarded = tools, run = mcp::free{ _ } }
         let mut keeper = task::Group{ .. }
         defer task::cancel_all{ &threads, group = &keeper }
-        try task::start_concurrent_in{ &threads, group = &keeper, run = zultree2::run_agents{ &threads, &proc, &fs, &mem, &clock, &hub, wake = no_wake{ _ }, _ } }
-        zultree2::give_agent_work{ &app, &hub, &tools }
+        try task::start_concurrent_in{ &threads, group = &keeper, run = zultree2::run_agents{ &threads, &proc, &fs, &mem, &clock, hub, wake = no_wake{ _ }, _ } }
+        zultree2::give_agent_work{ &app, hub, tools }
         // Its events taken as the window's ticks would, until the turn has ended (30 s at most).
         let mut rounds: u32 = 0
         while rounds < 600 {
-            _ = zultree2::take_agent_results{ &app, &hub, &tools }
+            _ = zultree2::take_agent_results{ &app, hub, tools }
             let a = zultree2::find_unit_agent{ app = &app, unit = 1 } ifnull { return no_such }
             if talk::find_running_turn{ entries = a.tr.entries } == 0 and a.tr.entries.len > 3 and zultree2::get_agent_state{ app, unit = 1 } == talk::State::idle { break }
             thread::sleep{ &threads, nanoseconds = SECOND / 20 }
@@ -298,10 +301,10 @@ namespace unit_agents_tests {
         @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"done\"" })
         // Close agent: its task ends, the log stays.
         zultree2::close_agent{ &app, unit = 1 }
-        zultree2::give_agent_work{ &app, &hub, &tools }
+        zultree2::give_agent_work{ &app, hub, tools }
         rounds = 0
         while rounds < 600 and zultree2::is_agent_live{ app, unit = 1 } {
-            _ = zultree2::take_agent_results{ &app, &hub, &tools }
+            _ = zultree2::take_agent_results{ &app, hub, tools }
             thread::sleep{ &threads, nanoseconds = SECOND / 20 }
             rounds = rounds + 1
         }

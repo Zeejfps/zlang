@@ -11,7 +11,7 @@ namespace check {
         let item = Var{
             name, ty, kind, mutable, indirect = false, each = false, tracked = false, zeroed = false, narrow_of = NONE,
             depth = c.depth, loop_depth = c.loop_depth, at,
-            derived = new_derived{ &c, xs = slice::empty(u32){} },
+            points = NONE,
             held = new_held{ &c, xs = slice::empty(Place){} },
         }
         try! list::push{ list = &c.vars, item }
@@ -291,15 +291,6 @@ namespace check {
     // Reports a flow error, unless the body already has another error: what flow checks find
     // after a type error is mostly noise.
     fn flow_error { mut c: Checker, at: source::Span, msg: utf8::String } {
-        if c.quiet {
-            diag::unstage{ diags = c.diags }
-            return
-        }
-        if c.recording {
-            let notes = copied(diag::Note){ c, xs = list::items{ list = c.diags.staged } }
-            let fixes = copied(diag::Fix){ c, xs = list::items{ list = c.diags.fixes } }
-            late{ &c, x = Late::flow{ at, msg, notes, fixes } }
-        }
         if c.diags.errors != c.body_errors + c.flow_errors {
             diag::unstage{ diags = c.diags }
             return
@@ -419,24 +410,17 @@ namespace check {
         // A holder's literal elsewhere in the initializer was reported where it is.
         if not misplaced { handle_local{ &c, t, value = init != null and not literal, at = s.span } }
         let v = new_var{ &c, name = name.text, ty = t, kind = VarKind::local, mutable, at = s.span }
-        if holds_handle{ c, t } { mark_tasky{ &c } }
         let mut held: []Place = slice::empty(Place){}
         if init == null {
             // A local without a value starts as its type's zero, `mut` or not (§11, Initialization);
             // one of a type without a zero value is assigned before it is read.
             if has_zero{ &c, t, depth = 0 } { list::at{ list = c.vars, i = v }.zeroed = true } else { list::at{ list = c.vars, i = v }.tracked = true }
         } else {
-            let ds = derives{ &c, e = init }
             held = held_of{ c, e = init }
-            let d = new_derived{ &c, xs = ds }
-            late{ &c, x = Late::derive{ d, e = init } }
-            late{ &c, x = Late::copy{ v, e = init } }
-            if apart_struct{ c, t } { late{ &c, x = Late::parts{ v, e = init } } }
             let h = new_held{ &c, xs = held }
             let at = list::at{ list = c.vars, i = v }
-            at.derived = d
+            at.points = points_at{ c, e = init, any = false }
             at.held = h
-            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is func { add_bounds{ &c, v, e = init } }
         }
         c.live_from = s.span.end
         declare_var{ &c, v }
@@ -485,14 +469,14 @@ namespace check {
                 c.defs = set_add{ c, xs = c.defs, n = v }
                 c.maybe = set_add{ c, xs = c.maybe, n = v }
             }
-            check_store{ &c, root = v, through = false, rhs = value, at, part = NONE }
-            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.ty } } is func{ bound } {
-                add_bounds{ &c, v, e = value }
-                if bound {
-                    let held = held_of{ c, e = value }
-                    add_held{ &c, v, xs = held }
-                    check_bound_scope{ &c, v, places = held, at }
-                }
+            // Assigned where it is declared, it points where the value does; in a block below, which
+            // may not have run, it no longer surely points at a local.
+            let to = points_at{ c, e = value, any = false }
+            if x.depth == c.depth or to == NONE { list::at{ list = c.vars, i = v }.points = to }
+            if types::get{ s = c.ty, id = types::prune{ s = c.ty, t = x.ty } } is func{ bound } and bound {
+                let held = held_of{ c, e = value }
+                add_held{ &c, v, xs = held }
+                check_bound_scope{ &c, v, places = held, at }
             }
             return
         }
@@ -505,14 +489,6 @@ namespace check {
         c.misplaced = outer_misplaced
         check_cap_assign{ &c, t = lt, once = false, at = expr_at{ e = place } }
         if not misplaced { handle_local{ &c, t = lt, value = true, at = expr_at{ e = place } } }
-        let p = place_path{ c, e = place }
-        // Into a part of a local, `v.a.b`: that part holds it (§14, Escape check, rule 2).
-        let mut part = NONE
-        if let pp = p {
-            let ch = field_chain{ &c, e = place }
-            if ch.v == root_var{ c, v = pp.root } { part = ch.p }
-        }
-        check_store{ &c, root = if p == null { NONE } else { p.root }, through = p == null, rhs = value, at, part }
     }
 
     // A statement of an expression alone: a call or a builtin that returns nothing.
@@ -635,27 +611,112 @@ namespace check {
                 return
             }
             coerce_node{ &c, e = value, at = t, t = c.ret }
-            late{ &c, x = Late::give{ value, at } }
-            give_escape{ &c, value, at }
+            give_address{ &c, value, at }
         }
         c.dead = true
     }
 
-    // `return value` can't hand the caller the address of a local.
-    fn give_escape { mut c: Checker, value: syntax::Expr, at: source::Span } {
-        let found = derives{ &c, e = value }
-        if found.len > 0 {
-            let ds = vars_in_order{ c, xs = found }
-            if comes_from_task{ &c, e = value, v = ds[0] } {
-                if let m = describe_task_escape{ &c, v = ds[0], part = value_part{ c, t = value_ty{ c, k = expr_key{ e = value } } }, what = "the returned value", fix = "use it here, or give the task data that outlives this function" } {
-                    escape_error{ &c, t = value_ty{ c, k = expr_key{ e = value } }, at, msg = m }
-                    return
-                }
+    // `return value` can't hand the caller the address of a local, where it is one written out
+    // (points_at). What only a run can tell, `--check-memory` finds (spec §14, Checked memory).
+    fn give_address { mut c: Checker, value: syntax::Expr, at: source::Span } {
+        let v = points_at{ c, e = value, any = true }
+        if v == NONE { return }
+        note_local{ &c, v }
+        errorf{ &c, at, msg = @fmt("returned value holds the address of {}", describe_local{ c, v }.bytes) }
+    }
+
+    // The local whose address e surely is or holds: `&x`, or `x[..]` of an array, of a local or
+    // a read-only field, or a part of one; an array literal that is a view of the stack; a
+    // literal with such a part; or a local last given one, in this function alone. An `if` or a
+    // `match` does where every branch does, or with any, where one does. NONE if e isn't one of
+    // these.
+    fn points_at { c: Checker, e: syntax::Expr, any: bool } -> u32 {
+        match e.k {
+            path => {
+                let r = nodes::get{ m = c.refs, key = expr_key{ e } } ifnull { return NONE }
+                if r is local{ var } { return get_var{ c, v = root_var{ c, v = var } }.points }
+                return NONE
             }
-            note_local{ &c, v = ds[0] }
-            escape_errorf{ &c, t = value_ty{ c, k = expr_key{ e = value } }, at, msg = @fmt("returned value holds the address of {}", describe_local{ c, v = ds[0] }.bytes) }
+            addr{ e = x } => { return own_place{ c, e = x.* } }
+            range{ base } => { return points_into{ c, e = base.*, any } }
+            braced{ items, bind } => {
+                let lit = map::get{ m = c.literal, key = expr_key{ e } } ifnull { return NONE }
+                if not lit or bind { return NONE }
+                for it in items {
+                    if it.spread { continue }
+                    let v = points_at{ c, e = it.value, any }
+                    if v != NONE { return v }
+                }
+                return NONE
+            }
+            array{ elems } => {
+                if let w = map::get{ m = c.views, key = expr_key{ e } } { return w.local }
+                for x in elems {
+                    let v = points_at{ c, e = x, any }
+                    if v != NONE { return v }
+                }
+                return NONE
+            }
+            repeat => {
+                let w = map::get{ m = c.views, key = expr_key{ e } } ifnull { return NONE }
+                return w.local
+            }
+            ifx{ x } => { return cond_points{ c, x, any } }
+            matchx{ x } => { return match_points{ c, x, any } }
+            else => { return NONE }
         }
     }
+
+    // As points_at, for a view of e: of an array's place, or what a slice points into.
+    fn points_into { c: Checker, e: syntax::Expr, any: bool } -> u32 {
+        let t = nodes::get{ m = c.expr_ty, key = expr_key{ e } } ifnull { return NONE }
+        if types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is array { return own_place{ c, e } }
+        return points_at{ c, e, any }
+    }
+
+    fn cond_points { c: Checker, x: syntax::If, any: bool } -> u32 {
+        let v = block_points{ c, b = x.then, any }
+        if (v != NONE) == any { return v }
+        let els = x.els ifnull { return NONE }
+        let w = block_points{ c, b = els, any }
+        return if any or w == NONE { w } else { v }
+    }
+
+    fn match_points { c: Checker, x: syntax::Match, any: bool } -> u32 {
+        let mut first = NONE
+        for a in x.arms {
+            let v = block_points{ c, b = a.body, any }
+            if (v != NONE) == any { return v }
+            if first == NONE { first = v }
+        }
+        return first
+    }
+
+    // Block b's value, as a branch's.
+    fn block_points { c: Checker, b: syntax::Block, any: bool } -> u32 {
+        if b.stmts.len == 0 { return NONE }
+        match branch_value{ s = b.stmts[b.stmts.len - 1] } {
+            expr{ e } => { return points_at{ c, e, any } }
+            nested{ s } => {
+                if s.k is cond{ x } { return cond_points{ c, x, any } }
+                if s.k is choose{ x } { return match_points{ c, x, any } }
+                return NONE
+            }
+            none => { return NONE }
+        }
+    }
+
+    // The local of the function's own that place e is, or is a part of, or NONE.
+    fn own_place { c: Checker, e: syntax::Expr } -> u32 {
+        let p = place_path{ c, e } ifnull { return NONE }
+        let v = root_var{ c, v = p.root }
+        let x = get_var{ c, v }
+        // `for &x in a`: x is an element's place.
+        if x.each and x.indirect { return x.points }
+        if x.indirect or (x.kind == VarKind::ctx and x.mutable) or x.kind == VarKind::bind { return NONE }
+        return v
+    }
+
 
     // `break` or `continue`, with the loop it leaves.
     fn jump { mut c: Checker, word: utf8::String, label: ?syntax::Name, at: source::Span, k: u64 } {
@@ -750,7 +811,7 @@ namespace check {
                 errorf{ &c, at = expr_at{ e = iter }, msg = @fmt("a `for`'s range counts integers, got {}{}", tstr{ c, t }.bytes, float.bytes) }
                 t = types::ERROR
             }
-            push{ xs = &vars, n = each_var{ &c, name = item, t, by_ref = false, mutable = false, origins = no_vars{} } }
+            push{ xs = &vars, n = each_var{ &c, name = item, t, by_ref = false, mutable = false } }
         } else {
             let mut st = types::ERROR
             if iter.k is array | repeat {
@@ -774,30 +835,23 @@ namespace check {
                 error{ &c, at = item.span, msg = utf8::from_literal{ "a `for` can't go over tasks' handles, which are never copied or renamed: count the indexes, `for i in 0..tasks.len`, and write `tasks[i]`" } }
                 elem = types::ERROR
             }
-            // `&x` points into what is gone over, as `&s[i]` does; an element's copy holds what
-            // the elements hold, the locals what is gone over points to hold (contents), not
-            // their addresses.
-            let mut origins = derives{ &c, e = iter }
-            if not by_ref { origins = contents{ c, xs = origins } }
-            let v = each_var{ &c, name = item, t = elem, by_ref, mutable = by_ref and mutable, origins }
-            late{ &c, x = Late::each{ d = get_var{ c, v }.derived, iter, by_ref } }
+            let v = each_var{ &c, name = item, t = elem, by_ref, mutable = by_ref and mutable }
+            if by_ref { list::at{ list = c.vars, i = v }.points = points_into{ c, e = iter, any = false } }
             push{ xs = &vars, n = v }
-            if let ix = index { push{ xs = &vars, n = each_var{ &c, name = ix, t = types::USIZE, by_ref = false, mutable = false, origins = no_vars{} } } }
+            if let ix = index { push{ xs = &vars, n = each_var{ &c, name = ix, t = types::USIZE, by_ref = false, mutable = false } } }
         }
         loop_body{ &c, name, facts = slice::empty(Fact){}, vars = list::items{ list = vars }, forever = false, body, at = s.span, k = stmt_key{ s } }
     }
 
     // A local that a `for` sets each time round: an element's copy, its index or a range's
     // number, or, by_ref, the element's place.
-    fn each_var { mut c: Checker, name: syntax::Name, t: Id, by_ref: bool, mutable: bool, origins: []u32 } -> u32 {
+    fn each_var { mut c: Checker, name: syntax::Name, t: Id, by_ref: bool, mutable: bool } -> u32 {
         // `_` declares nothing: the local has no name.
         let text = if slice::eq_bytes{ a = name.text, b = "_" } { name.text[..0] } else { name.text }
         let v = new_var{ &c, name = text, ty = t, kind = VarKind::bind, mutable, at = name.span }
-        let d = new_derived{ &c, xs = origins }
         let at = list::at{ list = c.vars, i = v }
         at.indirect = by_ref
         at.each = true
-        at.derived = d
         put_local{ &c, key = name_key{ n = name }, v }
         return v
     }

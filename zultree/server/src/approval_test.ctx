@@ -141,7 +141,7 @@ namespace approval_tests {
 
     // ---- through fakeagent
 
-    fn read_log { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
+    fn read_log { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]u8 {
         return try agent_tests::read_log{ &value, &mem, thread }
     }
 
@@ -163,21 +163,21 @@ namespace approval_tests {
     fn nothing { mut value: hub::Hub } -> ! {}
 
     // Waits until the thread's approval `number` waits, then answers it as a client would.
-    fn answer_when { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, number: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode } -> ! {
-        try wait_asked{ &threads, &hub, thread, number }
-        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time = 0, by = proto::By::you, _ } }
+    fn answer_when { mut threads: Threads, hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, number: u32, answer: proto::Answer, message: ?[]u8, mode: ?proto::Mode } -> ! {
+        try wait_asked{ &threads, hub, thread, number }
+        try sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time = 0, by = proto::By::you, _ } }
     }
 
-    fn wait_asked { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_ask{ &threads, &hub, thread, number, _ } }
+    fn wait_asked { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_ask{ &threads, hub, thread, number, _ } }
     }
 
-    fn wait_for_ask { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
-        try sync::when{ &threads, guarded = &hub, ready = is_waiting{ thread, number, _ }, run = nothing{ _ } }
+    fn wait_for_ask { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
+        try sync::when{ &threads, guarded = hub, ready = is_waiting{ thread, number, _ }, run = nothing{ _ } }
     }
 
-    fn wait_turns { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = agent_tests::wait_turns{ &threads, &hub, thread, n, _ } }
+    fn wait_turns { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, n: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = agent_tests::wait_turns{ &threads, hub, thread, n, _ } }
     }
 
     // A thread of `kind` in a fresh folder `name` beside this test, in mode `mode`, whose agent is
@@ -185,7 +185,7 @@ namespace approval_tests {
     // empty), echo first. What it needs to be run, undone, and read after.
     struct Fake { thread: u64, dir: []u8, file: []u8 }
 
-    fn make_fake { mut t: Test, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut db: utf8::Builder(heap::Heap), mut fb: utf8::Builder(heap::Heap), name: []u8, kind: proto::Agent, mode: proto::Mode, recording: []u8, fixture: []u8 } -> !?Fake {
+    fn make_fake { mut t: Test, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), mut db: utf8::Builder(heap::Heap), mut fb: utf8::Builder(heap::Heap), name: []u8, kind: proto::Agent, mode: proto::Mode, recording: []u8, fixture: []u8 } -> !?Fake {
         let program = test::program{ &t, name = "fakeagent" } ifnull {
             test::skip{ &t, why = "run through ctxc test, which builds fakeagent" }
             return null
@@ -221,8 +221,8 @@ namespace approval_tests {
         try utf8::push_fmt{ b = &fb, text = @fmt("{}/{}.jsonl", test::dir{ &t }, name) }
         let file = utf8::view{ b = fb }.bytes
         _ = try fs::write_all{ &fs, path = file, bytes = utf8::view{ b = text }.bytes }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name, kind }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode, time = 0, _ } }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name, kind }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode, time = 0, _ } }
         return Fake{ thread = id, dir = utf8::view{ b = db }.bytes, file }
     }
 
@@ -240,8 +240,8 @@ namespace approval_tests {
         return try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = utf8::view{ b }.bytes }
     }
 
-    fn end_fake { mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), fake: Fake } {
-        sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+    fn end_fake { mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), fake: Fake } {
+        sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
         _ = fs::remove{ &fs, path = fake.file } iferr {}
         slot_tests::remove_tree{ &fs, &mem, dir = fake.dir }
     }
@@ -251,21 +251,22 @@ namespace approval_tests {
     #test
     fn claude_asks_and_is_allowed_once { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "approve_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = "", fixture = "claude_approve.jsonl" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "approve_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = "", fixture = "claude_approve.jsonl" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Create notes.txt" }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = null }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "Create notes.txt" }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = null }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         // The thread lists it no more as waiting.
-        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
+        @expect(&t, not sync::with{ guarded = hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"mode\",\"mode\":\"ask\"" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"file_edit\",\"tool\":\"Write\",\"summary\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"input\":{\"file_path\":\"C:\\\\work\\\\proj\\\\notes.txt\",\"content\":\"one\\n\"},\"patterns\":[]" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}" })
@@ -276,7 +277,7 @@ namespace approval_tests {
         @expect(&t, not contains{ text = written, part = "setMode" })
     }
 
-    fn get_rules { value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
+    fn get_rules { value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
         let t = hub::find{ value, id = thread } ifnull { return try list::take{ list = &b.bytes } }
@@ -290,30 +291,31 @@ namespace approval_tests {
     #test
     fn claude_is_denied_with_a_message_then_allowed_for_this_agent { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "deny_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = "", fixture = "claude_deny.jsonl" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "deny_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = "", fixture = "claude_deny.jsonl" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Run git add notes.txt" }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::deny, message = "Do not stage files in this test.", mode = null }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "Run git add notes.txt" }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::deny, message = "Do not stage files in this test.", mode = null }
         // Answered once: a second answer, from another client, is refused.
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered{ approval == 1 })
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 9, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::no_approval)
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Make art" }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::always, message = null, mode = null }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered{ approval == 1 })
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 9, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::no_approval)
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "Make art" }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::always, message = null, mode = null }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"command\",\"tool\":\"Bash\",\"summary\":\"git add notes.txt\"" })
         @expect(&t, contains{ text = log, part = "\"patterns\":[\"git add\"]" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\",\"message\":\"Do not stage files in this test.\",\"told\":true,\"by\":{\"type\":\"you\"}}" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"always\",\"told\":true" })
-        let rules: []u8 = try sync::with{ guarded = &hub, run = get_rules{ &mem, thread = fake.thread, _ } }
+        let rules: []u8 = try sync::with{ guarded = hub, run = get_rules{ &mem, thread = fake.thread, _ } }
         @expect(&t, rules == "proto::ApprovalKind::command Bash mkdir art;")
         let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
         @expect(&t, contains{ text = written, part = "\"response\":{\"behavior\":\"deny\",\"message\":\"Do not stage files in this test.\"}" })
@@ -348,23 +350,24 @@ namespace approval_tests {
     #test
     fn the_server_answers_what_an_allow_for_this_agent_allows { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "repeat_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = REPEATS, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "repeat_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = REPEATS, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "go" }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::always, message = null, mode = null }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "go" }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::always, message = null, mode = null }
         // 2 is answered by the server; 3 waits.
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::deny, message = null, mode = null }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 4, answer = proto::Answer::always, message = null, mode = null }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 6, answer = proto::Answer::once, message = null, mode = null }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::deny, message = null, mode = null }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 4, answer = proto::Answer::always, message = null, mode = null }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 6, answer = proto::Answer::once, message = null, mode = null }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"rule\",\"told\":true" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"deny\",\"told\":true" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"rule\",\"told\":true" })
@@ -382,21 +385,22 @@ namespace approval_tests {
     #test
     fn a_plan_approved_goes_on_in_the_mode_picked { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "plan_claude", kind = proto::Agent::claude, mode = proto::Mode::plan, recording = "", fixture = "claude_plan.jsonl" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "plan_claude", kind = proto::Agent::claude, mode = proto::Mode::plan, recording = "", fixture = "claude_plan.jsonl" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "Plan hello.txt" }
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::always, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = proto::Mode::auto_edit }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "Plan hello.txt" }
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 1 }
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::always, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = proto::Mode::auto_edit }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"plan\",\"tool\":\"ExitPlanMode\",\"summary\":\"# Plan: create hello.txt" })
         @expect(&t, contains{ text = log, part = "\"patterns\":[]" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"" })
@@ -415,22 +419,23 @@ namespace approval_tests {
     #test
     fn codex_asks_for_its_tool_file_change_and_command { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "approve_codex", kind = proto::Agent::codex, mode = proto::Mode::ask, recording = "", fixture = "codex_main.jsonl" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "approve_codex", kind = proto::Agent::codex, mode = proto::Mode::ask, recording = "", fixture = "codex_main.jsonl" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
         let messages: [_][]u8 = ["What is your codename?", "Create a file c.txt.", "Run git add c.txt."]
-        for m in messages { try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = m } }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = null }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::always, message = null, mode = null }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::deny, message = "no staging", mode = null }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 3 }
+        for m in messages { try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = m } }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::once, message = null, mode = null }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::always, message = null, mode = null }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::deny, message = "no staging", mode = null }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 3 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":1,\"kind\":\"mcp\",\"tool\":\"mcp__zultree__todo_add\",\"summary\":\"Allow the zultree MCP server to run tool \\\"todo_add\\\"?\",\"input\":{\"text\":\"paint the boat\"},\"patterns\":[\"mcp__zultree__todo_add\"]" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":2,\"kind\":\"file_edit\",\"tool\":\"fileChange\",\"summary\":\"C:\\\\work\\\\proj-pool\\\\1\\\\c.txt\",\"input\":[{\"path\":\"C:\\\\work\\\\proj-pool\\\\1\\\\c.txt\",\"kind\":{\"type\":\"add\"},\"diff\":\"x\\n\"}],\"patterns\":[]" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":3,\"kind\":\"command\",\"tool\":\"commandExecution\",\"summary\":\"\\\"C:" })
@@ -461,21 +466,22 @@ namespace approval_tests {
     #test
     fn a_stop_cancels_a_waiting_approval { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "stopped_ask", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = ASKED_CLAUDE, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "stopped_ask", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = ASKED_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "clean" }
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = fake.thread, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "clean" }
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 1 }
+        try sync::with{ guarded = hub, run = approval::stop{ &fs, &mem, thread = fake.thread, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}" })
         @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" })
         let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
@@ -520,25 +526,27 @@ namespace approval_tests {
         let file = utf8::view{ b = fb }.bytes
         _ = try fs::write_all{ &fs, path = file, bytes = PAUSED_ASK }
         {
-            let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-            defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-            try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+            let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+            defer sync::free{ guarded = hub }
+            defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+            try sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data, _ } }
             let command: [2][]u8 = [program, file]
             let mut agents: task::Task(!)
-            task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, _ } }
-            try agent_tests::send{ &hub, &fs, &mem, thread = 1, text = "make it" }
-            try wait_asked{ &threads, &hub, thread = 1, number = 1 }
+            task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = agent::Programs{ claude = command[..], codex = command[..], .. }, _ } }
+            try agent_tests::send{ hub, &fs, &mem, thread = 1, text = "make it" }
+            try wait_asked{ &threads, hub, thread = 1, number = 1 }
             _ = task::cancel{ &threads, task = &agents }
         }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = count_waiting{ thread = 1, _ } } == 0)
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = 1, _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = count_waiting{ thread = 1, _ } } == 0)
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = 1, _ } }
         let cancelled = find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"server_stopped\"}" }
         let ended = find{ text = log, part = "\"type\":\"turn_ended\",\"turn\":1,\"end\":\"interrupted\"" }
         @expect(&t, cancelled < log.len and ended < log.len and cancelled < ended)
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = 1, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = 1, approval = 1, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
     }
 
     // Claude: two turns, the thread's mode changed between them.
@@ -574,27 +582,28 @@ namespace approval_tests {
     fn a_mode_change_applies_from_the_next_turn { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
         for kind in [proto::Agent::claude, proto::Agent::codex] {
-            let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+            let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+            defer sync::free{ guarded = hub }
             let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
             let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
             let claude = kind == proto::Agent::claude
-            let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = if claude { "mode_claude" } else { "mode_codex" }, kind, mode = proto::Mode::ask,
+            let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = if claude { "mode_claude" } else { "mode_codex" }, kind, mode = proto::Mode::ask,
                 recording = if claude { TWO_TURNS_CLAUDE } else { TWO_TURNS_CODEX }, fixture = "" } ifnull { return }
-            defer end_fake{ &fs, &mem, &hub, fake }
+            defer end_fake{ &fs, &mem, hub, fake }
             let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
             let mut agents: task::Task(!)
-            task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-            try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "one" }
-            try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
-            try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::plan, time = 0, _ } }
-            @expect(&t, sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::unknown, time = 0, _ } } is hub::bad_mode)
+            task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+            try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "one" }
+            try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
+            try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::plan, time = 0, _ } }
+            @expect(&t, sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::unknown, time = 0, _ } } is hub::bad_mode)
             // Claude, idle, takes the mode at once: before any message asks for it.
-            if claude { try wait_link_mode{ &threads, &hub, thread = fake.thread, mode = proto::Mode::plan } }
-            try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "two" }
-            try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
+            if claude { try wait_link_mode{ &threads, hub, thread = fake.thread, mode = proto::Mode::plan } }
+            try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "two" }
+            try wait_turns{ &threads, hub, thread = fake.thread, n = 2 }
             _ = task::cancel{ &threads, task = &agents }
             let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
-            let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+            let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
             @expect(&t, contains{ text = log, part = "\"type\":\"mode\",\"mode\":\"plan\"" })
             @expect(&t, not contains{ text = log, part = "\"type\":\"error\"" })
             if claude {
@@ -881,27 +890,28 @@ namespace approval_tests {
     #test
     fn a_mode_change_answers_its_agents_approvals_as_their_files_are_now { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "mode_answers", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "mode_answers", kind = proto::Agent::claude }
         let slot = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir = slot }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
         let mut ob = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &ob, text = @fmt("{}_outside", slot) }
         let outside = utf8::view{ b = ob }.bytes
         slot_tests::remove_tree{ &fs, &mem, dir = outside }
         try fs::make_dir{ &fs, path = outside }
         defer slot_tests::remove_tree{ &fs, &mem, dir = outside }
-        _ = try agents_tests::add_agent{ &hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
-        for agent in [1, 2] { try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent, mode = proto::Mode::ask, time = 0, _ } } }
+        _ = try agents_tests::add_agent{ hub, &fs, &mem, thread = id, kind = proto::Agent::codex }
+        for agent in [1, 2] { try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = id, agent, mode = proto::Mode::ask, time = 0, _ } } }
         let pages = mem::reserve{ &mem, size = 1 << 24 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
-        try sync::with{ guarded = &hub, run = check_mode_answers{ &t, &proc, &fs, &mem, &scratch, thread = id, slot, outside, _ } }
+        try sync::with{ guarded = hub, run = check_mode_answers{ &t, &proc, &fs, &mem, &scratch, thread = id, slot, outside, _ } }
     }
 
-    fn take_start { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> !agent::Start {
+    fn take_start { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> !sync::Owned(agent::HeldStart) {
         return try agent::read_start{ &value, &mem, thread, agent = 1, url = "" }
     }
 
@@ -915,19 +925,20 @@ namespace approval_tests {
     #test
     fn a_process_runs_in_the_mode_it_starts_in { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "start_mode", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "start_mode", kind = proto::Agent::claude }
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = id, text = "go" }
-        _ = try sync::with{ guarded = &hub, run = agent::claim{ _ } }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
-        let start = try sync::with{ guarded = &hub, run = take_start{ &mem, thread = id, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = id, text = "go" }
+        _ = try sync::with{ guarded = hub, run = agent::claim{ _ } }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
+        let held = sync::take{ owned = try sync::with{ guarded = hub, run = take_start{ &mem, thread = id, _ } } }
         let mut sh = heap::new{ &mem }
-        defer agent::free_start{ heap = &sh, start }
-        @expect(&t, start.mode == proto::Mode::ask)
-        let modes = sync::with{ guarded = &hub, run = get_link_modes{ thread = id, _ } }
+        defer agent::free_start{ heap = &sh, held }
+        @expect(&t, held.start.mode == proto::Mode::ask)
+        let modes = sync::with{ guarded = hub, run = get_link_modes{ thread = id, _ } }
         @expect(&t, modes[0] == proto::Mode::ask and modes[1] == proto::Mode::ask)
     }
 
@@ -936,13 +947,13 @@ namespace approval_tests {
         return a.link.mode == mode and a.link.mode_request.len == 0
     }
 
-    fn wait_for_link_mode { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, mode: proto::Mode } -> ! {
-        try sync::when{ &threads, guarded = &hub, ready = has_link_mode{ thread, mode, _ }, run = nothing{ _ } }
+    fn wait_for_link_mode { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, mode: proto::Mode } -> ! {
+        try sync::when{ &threads, guarded = hub, ready = has_link_mode{ thread, mode, _ }, run = nothing{ _ } }
     }
 
     // Waits until Claude's process says it runs in `mode`: it was asked, and answered.
-    fn wait_link_mode { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, mode: proto::Mode } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_link_mode{ &threads, &hub, thread, mode, _ } }
+    fn wait_link_mode { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, mode: proto::Mode } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_link_mode{ &threads, hub, thread, mode, _ } }
     }
 
     fn is_answered { value: hub::Hub, thread: u64, number: u32 } -> bool {
@@ -950,12 +961,12 @@ namespace approval_tests {
         return t.last_approval >= number and not is_waiting{ value, thread, number }
     }
 
-    fn wait_for_answered { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
-        try sync::when{ &threads, guarded = &hub, ready = is_answered{ thread, number, _ }, run = nothing{ _ } }
+    fn wait_for_answered { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
+        try sync::when{ &threads, guarded = hub, ready = is_answered{ thread, number, _ }, run = nothing{ _ } }
     }
 
-    fn wait_answered { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_answered{ &threads, &hub, thread, number, _ } }
+    fn wait_answered { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64, number: u32 } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_answered{ &threads, hub, thread, number, _ } }
     }
 
     // Claude asks for a command; then, in Full, takes the mode at once in the turn, and asks for
@@ -979,22 +990,23 @@ namespace approval_tests {
     #test
     fn claude_switched_to_full_mid_turn_is_allowed_at_once { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "full_mid_turn_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = FULL_MID_TURN_CLAUDE, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "full_mid_turn_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = FULL_MID_TURN_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "clean and build" }
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::full, time = 0, _ } }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "clean and build" }
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 1 }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::full, time = 0, _ } }
         // Answered under the change's own lock: nothing waits.
-        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        @expect(&t, not sync::with{ guarded = hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         let moded = find{ text = log, part = "\"type\":\"mode\",\"mode\":\"full\"" }
         let first = find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"mode\",\"told\":true,\"mode\":\"full\"}" }
         let second = find{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"mode\",\"told\":true,\"mode\":\"full\"}" }
@@ -1029,28 +1041,29 @@ namespace approval_tests {
     #test
     fn auto_edit_allows_an_edit_not_a_command_and_ask_allows_nothing { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "auto_edit_mid_turn_claude", kind = proto::Agent::claude, mode = proto::Mode::plan, recording = EDIT_AND_COMMAND_CLAUDE, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "auto_edit_mid_turn_claude", kind = proto::Agent::claude, mode = proto::Mode::plan, recording = EDIT_AND_COMMAND_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "write and build" }
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 2 }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
-        try wait_link_mode{ &threads, &hub, thread = fake.thread, mode = proto::Mode::ask }
-        @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
-        @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 2, _ } })
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::auto_edit, time = 0, _ } }
-        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
-        @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 2, _ } })
-        try wait_link_mode{ &threads, &hub, thread = fake.thread, mode = proto::Mode::auto_edit }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::deny, message = null, mode = null }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "write and build" }
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 2 }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
+        try wait_link_mode{ &threads, hub, thread = fake.thread, mode = proto::Mode::ask }
+        @expect(&t, sync::with{ guarded = hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = is_waiting{ thread = fake.thread, number = 2, _ } })
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::auto_edit, time = 0, _ } }
+        @expect(&t, not sync::with{ guarded = hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = is_waiting{ thread = fake.thread, number = 2, _ } })
+        try wait_link_mode{ &threads, hub, thread = fake.thread, mode = proto::Mode::auto_edit }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::deny, message = null, mode = null }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"mode\",\"told\":true,\"mode\":\"auto_edit\"}" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"deny\",\"told\":true,\"by\":{\"type\":\"you\"}}" })
         @expect(&t, not contains{ text = log, part = "\"approval\":2,\"answer\":\"mode\"" })
@@ -1090,22 +1103,23 @@ namespace approval_tests {
     #test
     fn codex_switched_to_full_mid_turn_is_allowed_by_the_server { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "full_mid_turn_codex", kind = proto::Agent::codex, mode = proto::Mode::ask, recording = FULL_MID_TURN_CODEX, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "full_mid_turn_codex", kind = proto::Agent::codex, mode = proto::Mode::ask, recording = FULL_MID_TURN_CODEX, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "one" }
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::full, time = 0, _ } }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "two" }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "one" }
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 1 }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::full, time = 0, _ } }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "two" }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"mode\",\"told\":true,\"mode\":\"full\"}" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval\",\"approval\":2,\"kind\":\"file_edit\"" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"mode\",\"told\":true,\"mode\":\"full\"}" })
@@ -1135,19 +1149,20 @@ namespace approval_tests {
     #test
     fn claude_whose_model_changed_still_takes_a_mode_at_once { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "model_then_mode_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = MODEL_THEN_MODE_CLAUDE, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "model_then_mode_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = MODEL_THEN_MODE_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "build" }
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        try sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread = fake.thread, agent = 1, kind = null, model = "haiku", effort = null, name = null, time = 0, _ } }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::full, time = 0, _ } }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "build" }
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 1 }
+        try sync::with{ guarded = hub, run = hub::change_agent{ &fs, &mem, thread = fake.thread, agent = 1, kind = null, model = "haiku", effort = null, name = null, time = 0, _ } }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::full, time = 0, _ } }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
         let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
         let allowed = find{ text = written, part = "\"request_id\":\"r1\",\"response\":{\"behavior\":\"allow\"" }
@@ -1160,8 +1175,8 @@ namespace approval_tests {
         return a.link.mode_request.len > 0
     }
 
-    fn wait_for_mode_asked { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
-        try sync::when{ &threads, guarded = &hub, ready = has_mode_asked{ thread, _ }, run = nothing{ _ } }
+    fn wait_for_mode_asked { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
+        try sync::when{ &threads, guarded = hub, ready = has_mode_asked{ thread, _ }, run = nothing{ _ } }
     }
 
     // Claude in Plan asks to leave it; is asked for Ask, and hasn't answered when its plan is
@@ -1183,20 +1198,21 @@ namespace approval_tests {
     #test
     fn a_plan_approved_while_a_mode_waits_asks_after_it { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "plan_while_mode_claude", kind = proto::Agent::claude, mode = proto::Mode::plan, recording = PLAN_WHILE_MODE_WAITS_CLAUDE, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "plan_while_mode_claude", kind = proto::Agent::claude, mode = proto::Mode::plan, recording = PLAN_WHILE_MODE_WAITS_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "plan it" }
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 1 }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
-        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_mode_asked{ &threads, &hub, thread = fake.thread, _ } }
-        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = proto::Mode::auto_edit, time = 0, by = proto::By::you, _ } }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "plan it" }
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 1 }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = wait_for_mode_asked{ &threads, hub, thread = fake.thread, _ } }
+        try sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = fake.thread, approval = 1, answer = proto::Answer::once, message = null, mode = proto::Mode::auto_edit, time = 0, by = proto::By::you, _ } }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
         let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }
         let ask = find{ text = written, part = "\"request_id\":\"mode-2\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"manual\"}" }
@@ -1204,7 +1220,7 @@ namespace approval_tests {
         let auto = find{ text = written, part = "\"request_id\":\"mode-3\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"acceptEdits\"}" }
         @expect(&t, ask < allowed and allowed < auto and auto < written.len)
         @expect(&t, not contains{ text = written, part = "mode-a" })
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, not contains{ text = log, part = "\"type\":\"error\"" })
     }
 
@@ -1230,25 +1246,26 @@ namespace approval_tests {
     #test
     fn claude_edits_are_keyed_by_tool_and_its_own_asks_wait { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "edits_keyed_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = EDITS_KEYED_CLAUDE, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "edits_keyed_claude", kind = proto::Agent::claude, mode = proto::Mode::ask, recording = EDITS_KEYED_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "edit" }
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 2 }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::auto_edit, time = 0, _ } }
-        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
-        @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = fake.thread, number = 2, _ } })
-        try wait_asked{ &threads, &hub, thread = fake.thread, number = 3 }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::deny, message = null, mode = null }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::once, message = null, mode = null }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "edit" }
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 2 }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::auto_edit, time = 0, _ } }
+        @expect(&t, not sync::with{ guarded = hub, run = is_waiting{ thread = fake.thread, number = 1, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = is_waiting{ thread = fake.thread, number = 2, _ } })
+        try wait_asked{ &threads, hub, thread = fake.thread, number = 3 }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 2, answer = proto::Answer::deny, message = null, mode = null }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::once, message = null, mode = null }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"approval\":1,\"kind\":\"file_edit\",\"tool\":\"NotebookEdit\",\"summary\":\"" })
         @expect(&t, contains{ text = log, part = "n.ipynb\"" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"mode\",\"told\":true,\"mode\":\"auto_edit\"}" })
@@ -1283,20 +1300,21 @@ namespace approval_tests {
     #test
     fn codex_auto_edit_allows_edits_inside_only { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "auto_edit_codex", kind = proto::Agent::codex, mode = proto::Mode::auto_edit, recording = AUTO_EDIT_CODEX, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "auto_edit_codex", kind = proto::Agent::codex, mode = proto::Mode::auto_edit, recording = AUTO_EDIT_CODEX, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "go" }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::deny, message = null, mode = null }
-        try answer_when{ &threads, &hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::once, message = null, mode = null }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "go" }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 1, answer = proto::Answer::deny, message = null, mode = null }
+        try answer_when{ &threads, hub, &fs, &mem, thread = fake.thread, number = 3, answer = proto::Answer::once, message = null, mode = null }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"deny\"" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"mode\",\"told\":true,\"mode\":\"auto_edit\"}" })
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"once\"" })
@@ -1307,9 +1325,9 @@ namespace approval_tests {
 
     // Two clients follow a thread whose agent waits on an approval; one makes the agent Full:
     // both are sent the approval answered by the mode, named Full.
-    fn sees_mode_answer { mut t: Test, mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut heap: arena::Arena, into: []mut u8 } -> ! {
+    fn sees_mode_answer { mut t: Test, mut net: Net, mut threads: Threads, socket: websocket::Socket, mut heap: arena::Arena, into: []mut u8 } -> ! {
         while true {
-            let m = try conn_tests::next_of{ &net, &threads, &socket, &heap, into, kind = "events" }
+            let m = try conn_tests::next_of{ &net, &threads, socket, &heap, into, kind = "events" }
             let events{ records } = m else { continue }
             for r in records {
                 let approval_answered{ approval, answer, mode } = r.event else { continue }
@@ -1320,10 +1338,10 @@ namespace approval_tests {
         }
     }
 
-    fn follow { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, thread: u64 } -> ! {
-        try conn_tests::say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = conn_tests::TOKEN } }
-        _ = try conn_tests::next_of{ &net, &threads, &socket, &heap, into, kind = "welcome" }
-        try conn_tests::say{ &net, &threads, &socket, &mem, message = proto::ToServer::subscribe{ thread, after = 0 } }
+    fn follow { mut net: Net, mut threads: Threads, socket: websocket::Socket, mut mem: Mem, mut heap: arena::Arena, into: []mut u8, thread: u64 } -> ! {
+        try conn_tests::say{ &net, &threads, socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token = conn_tests::TOKEN } }
+        _ = try conn_tests::next_of{ &net, &threads, socket, &heap, into, kind = "welcome" }
+        try conn_tests::say{ &net, &threads, socket, &mem, message = proto::ToServer::subscribe{ thread, after = 0 } }
     }
 
     fn take_command { mut value: hub::Hub, mut fs: Fs, mut mem: Mem, mut scratch: arena::Arena, thread: u64 } -> ! {
@@ -1333,40 +1351,43 @@ namespace approval_tests {
     #test
     fn every_client_sees_an_approval_the_mode_allowed { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: Random, mut proc: Proc, mut fs: Fs, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "mode_clients", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "mode_clients", kind = proto::Agent::claude }
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
         let mut ab = utf8::builder{ realloc = heap::alloc, heap = &h }
         let data = try slot_tests::path_in{ &t, b = &ab, name = "mode_clients_data" }
         slot_tests::remove_tree{ &fs, &mem, dir = data }
         try fs::make_dir{ &fs, path = data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         let pages = mem::pages{ &mem, size = 16 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages[..4 << 20] }
-        try sync::with{ guarded = &hub, run = take_command{ &fs, &mem, &scratch, thread = id, _ } }
+        try sync::with{ guarded = hub, run = take_command{ &fs, &mem, &scratch, thread = id, _ } }
         let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = conn_tests::TOKEN, .. }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, listener, server = conn::Server{ data, token = conn_tests::TOKEN, .. }, _ } }
         let one_tcp = try net::connect{ &net, address = at }
         defer net::close{ &net, socket = one_tcp }
         let mut one_buffer: [16384]u8
-        let mut one = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = one_tcp }, buffer = one_buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        let one = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = one_tcp }, buffer = one_buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        defer websocket::free{ socket = one }
         let two_tcp = try net::connect{ &net, address = at }
         defer net::close{ &net, socket = two_tcp }
         let mut two_buffer: [16384]u8
-        let mut two = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = two_tcp }, buffer = two_buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        let two = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = two_tcp }, buffer = two_buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        defer websocket::free{ socket = two }
         let mut other = arena::new{ buf = pages[4 << 20..8 << 20] }
-        follow{ &net, &threads, socket = &one, &mem, heap = &scratch, into = pages[8 << 20..12 << 20], thread = id } iferr { return client_failed }
-        follow{ &net, &threads, socket = &two, &mem, heap = &other, into = pages[12 << 20..], thread = id } iferr { return client_failed }
-        conn_tests::say{ &net, &threads, socket = &one, &mem, message = proto::ToServer::set_mode{ request = 1, thread = id, agent = 1, mode = proto::Mode::full } } iferr { return client_failed }
-        task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sees_mode_answer{ &t, &net, &threads, socket = &one, heap = &scratch, into = pages[8 << 20..12 << 20], _ } } iferr { return client_failed }
-        task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sees_mode_answer{ &t, &net, &threads, socket = &two, heap = &other, into = pages[12 << 20..], _ } } iferr { return client_failed }
+        follow{ &net, &threads, socket = one, &mem, heap = &scratch, into = pages[8 << 20..12 << 20], thread = id } iferr { return client_failed }
+        follow{ &net, &threads, socket = two, &mem, heap = &other, into = pages[12 << 20..], thread = id } iferr { return client_failed }
+        conn_tests::say{ &net, &threads, socket = one, &mem, message = proto::ToServer::set_mode{ request = 1, thread = id, agent = 1, mode = proto::Mode::full } } iferr { return client_failed }
+        task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sees_mode_answer{ &t, &net, &threads, socket = one, heap = &scratch, into = pages[8 << 20..12 << 20], _ } } iferr { return client_failed }
+        task::run_within{ cancel = &threads, nanoseconds = 30 * SECOND, run = sees_mode_answer{ &t, &net, &threads, socket = two, heap = &other, into = pages[12 << 20..], _ } } iferr { return client_failed }
         _ = task::cancel{ &threads, task = &serving }
     }
 
@@ -1404,24 +1425,25 @@ namespace approval_tests {
         let dir = utf8::view{ b = db }.bytes
         slot_tests::remove_tree{ &fs, &mem, dir }
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
-        try sync::with{ guarded = &hub, run = hub::add_thread{ &fs, id, project = 0, kind, mode = proto::Mode::full, dir, cwd = repo, _ } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        let id = sync::with{ guarded = hub, run = hub::take_id{ _ } }
+        try sync::with{ guarded = hub, run = hub::add_thread{ &fs, id, project = 0, kind, mode = proto::Mode::full, dir, cwd = repo, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = agent::Programs{ claude = args[..1], codex = args[..1], .. }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = id, text = prompt }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = agent::Programs{ claude = args[..1], codex = args[..1], .. }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = id, text = prompt }
         let mut asked: u32 = 0
         while true {
-            try task::run_within{ cancel = &threads, nanoseconds = 180 * SECOND, run = wait_ask_or_end{ &threads, &hub, thread = id, _ } }
-            let waiting = sync::with{ guarded = &hub, run = get_waiting{ thread = id, _ } }
+            try task::run_within{ cancel = &threads, nanoseconds = 180 * SECOND, run = wait_ask_or_end{ &threads, hub, thread = id, _ } }
+            let waiting = sync::with{ guarded = hub, run = get_waiting{ thread = id, _ } }
             if waiting == 0 { break }
-            try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = waiting, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } }
+            try sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = id, approval = waiting, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } }
             asked = asked + 1
         }
         _ = task::cancel{ &threads, task = &agents }
-        let text: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        let text: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = id, _ } }
         try agent_tests::keep_log{ &t, &fs, text }
         @expect(&t, asked >= 1)
         @expect(&t, contains{ text, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"by\":{\"type\":\"you\"}}" })
@@ -1429,8 +1451,8 @@ namespace approval_tests {
         @expect(&t, contains{ text, part = "live-branch" })
     }
 
-    fn wait_ask_or_end { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
-        try sync::when{ &threads, guarded = &hub, ready = is_asked_or_ended{ thread, _ }, run = nothing{ _ } }
+    fn wait_ask_or_end { mut threads: Threads, hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
+        try sync::when{ &threads, guarded = hub, ready = is_asked_or_ended{ thread, _ }, run = nothing{ _ } }
     }
 
     // `ctxc test zultree/server live_claude_asks -- claude [LOG]`. Claude doesn't ask before a
@@ -1475,23 +1497,24 @@ namespace approval_tests {
     #test
     fn a_stricter_mode_drops_the_rules { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "stricter_rules", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "stricter_rules", kind = proto::Agent::claude }
         defer slot_tests::remove_tree{ &fs, &mem, dir = utf8::view{ b = db }.bytes }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
         let patterns: [1][]u8 = ["git status"]
         let events: [_]proto::Event = [
             proto::Event::mode{ mode = proto::Mode::auto_edit },
             proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null, why = null, sub_agent = null, root = null },
             proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null, by = null, cancel = null },
         ]
-        try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 1)
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::full, time = 0, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 1)
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = count_rules{ thread = id, _ } } == 0)
+        try sync::with{ guarded = hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
+        @expect(&t, sync::with{ guarded = hub, run = count_rules{ thread = id, _ } } == 1)
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::full, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = count_rules{ thread = id, _ } } == 1)
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = id, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = count_rules{ thread = id, _ } } == 0)
     }
 
     fn new_command { request: []u8, command: []u8 } -> approval::Ask {
@@ -1503,7 +1526,7 @@ namespace approval_tests {
     }
 
     // The thread's outbox (lines for its agent), joined, and emptied.
-    fn take_outbox { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]mut u8 {
+    fn take_outbox { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> ![]u8 {
         let mut h = heap::new{ &mem }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
         let t = hub::find_agent{ value, thread, agent = 1 } ifnull { return try list::take{ list = &out } }
@@ -1544,12 +1567,13 @@ namespace approval_tests {
     #test
     fn the_hub_never_allows_what_it_shouldnt { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "hub_safety", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "hub_safety", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
         let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -1559,66 +1583,66 @@ namespace approval_tests {
             proto::Event::approval{ approval = 1, kind = proto::ApprovalKind::command, tool = "Bash", summary = "git status", input = json::Raw{ text = "{}" }, patterns = patterns[..], call = null, why = null, sub_agent = null, root = null },
             proto::Event::approval_answered{ approval = 1, answer = proto::Answer::always, message = null, told = true, mode = null, by = null, cancel = null },
         ]
-        try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
+        try sync::with{ guarded = hub, run = record_events{ &fs, &mem, thread = id, events = events[..], _ } }
 
         // A Stop, then a request a rule allows: refused.
-        sync::with{ guarded = &hub, run = make_running{ thread = id, _ } }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
-        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r1", command = "git status -s" }, _ } }
-        let refused: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
+        sync::with{ guarded = hub, run = make_running{ thread = id, _ } }
+        try sync::with{ guarded = hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::stop, _ } }
+        try sync::with{ guarded = hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r1", command = "git status -s" }, _ } }
+        let refused: []u8 = try sync::with{ guarded = hub, run = take_outbox{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = refused, part = "\"behavior\":\"deny\",\"message\":\"The user stopped the turn.\"" })
         @expect(&t, not contains{ text = refused, part = "\"behavior\":\"allow\"" })
-        let log1: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        let log1: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = log1, part = "\"type\":\"approval_answered\",\"approval\":2,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"stop\"}" })
         // The stopped turn ends.
         let ended: [1]proto::Event = [proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::interrupted, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }]
-        try sync::with{ guarded = &hub, run = record_events{ &fs, &mem, thread = id, events = ended[..], _ } }
+        try sync::with{ guarded = hub, run = record_events{ &fs, &mem, thread = id, events = ended[..], _ } }
 
         // A request id used again, then the agent taking it back.
-        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r2", command = "make" }, _ } }
-        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r2", command = "make all" }, _ } }
-        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 3, _ } })
-        @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 4, _ } })
-        try sync::with{ guarded = &hub, run = approval::withdraw{ &fs, &mem, thread = id, agent = 1, time = 0, request = "r2", _ } }
-        @expect(&t, not sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 4, _ } })
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 4, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
+        try sync::with{ guarded = hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r2", command = "make" }, _ } }
+        try sync::with{ guarded = hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r2", command = "make all" }, _ } }
+        @expect(&t, not sync::with{ guarded = hub, run = is_waiting{ thread = id, number = 3, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = is_waiting{ thread = id, number = 4, _ } })
+        try sync::with{ guarded = hub, run = approval::withdraw{ &fs, &mem, thread = id, agent = 1, time = 0, request = "r2", _ } }
+        @expect(&t, not sync::with{ guarded = hub, run = is_waiting{ thread = id, number = 4, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = id, approval = 4, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::already_answered)
         // Each withdrawn, and its event says so.
-        let withdrawn: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        let withdrawn: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = withdrawn, part = "\"type\":\"approval_answered\",\"approval\":3,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}" })
         @expect(&t, contains{ text = withdrawn, part = "\"type\":\"approval_answered\",\"approval\":4,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"withdrawn\"}" })
-        _ = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
+        _ = try sync::with{ guarded = hub, run = take_outbox{ &mem, thread = id, _ } }
 
         // An answer whose event can't be written: nothing sent, still waiting.
-        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r3", command = "make" }, _ } }
+        try sync::with{ guarded = hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r3", command = "make" }, _ } }
         let mut pb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &pb, text = @fmt("{}/events.jsonl", dir) }
         let blocked = try fs::open{ &fs, path = utf8::view{ b = pb }.bytes, mode = fs::Mode::read }
-        let real = sync::with{ guarded = &hub, run = ckpt_safety_tests::swap_events{ thread = id, file = blocked, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is err)
-        _ = sync::with{ guarded = &hub, run = ckpt_safety_tests::swap_events{ thread = id, file = real, _ } }
+        let real = sync::with{ guarded = hub, run = ckpt_safety_tests::swap_events{ thread = id, file = blocked, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is err)
+        _ = sync::with{ guarded = hub, run = ckpt_safety_tests::swap_events{ thread = id, file = real, _ } }
         _ = fs::close{ &fs, file = blocked } iferr {}
-        let nothing: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
+        let nothing: []u8 = try sync::with{ guarded = hub, run = take_outbox{ &mem, thread = id, _ } }
         @expect(&t, nothing.len == 0)
-        @expect(&t, sync::with{ guarded = &hub, run = is_waiting{ thread = id, number = 5, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = is_waiting{ thread = id, number = 5, _ } })
         // A paired device's answer: its event names the device.
-        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::deny, message = null, mode = null, time = 0, by = proto::By::device{ device = 2 }, _ } }
-        let by_device: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        try sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = id, approval = 5, answer = proto::Answer::deny, message = null, mode = null, time = 0, by = proto::By::device{ device = 2 }, _ } }
+        let by_device: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = by_device, part = "\"type\":\"approval_answered\",\"approval\":5,\"answer\":\"deny\",\"told\":true,\"by\":{\"type\":\"device\",\"device\":2}}" })
 
         // A plan: approved only into Ask, Auto-edit or Full, named.
         let plan = approval::Ask{ kind = proto::ApprovalKind::plan, tool = "ExitPlanMode", summary = "# Plan", input = json::Raw{ text = "{}" }, paths = slice::empty([]u8){}, request = "r4", reply = approval::Reply::claude_plan, rule = false, call = "", .. }
-        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = plan, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
-        @expect(&t, sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::plan, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
-        try sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::full, time = 0, by = proto::By::you, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = get_mode{ thread = id, _ } } == proto::Mode::full)
+        try sync::with{ guarded = hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = plan, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = null, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
+        @expect(&t, sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::plan, time = 0, by = proto::By::you, _ } } is approval::bad_answer)
+        try sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread = id, approval = 6, answer = proto::Answer::once, message = null, mode = proto::Mode::full, time = 0, by = proto::By::you, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = get_mode{ thread = id, _ } } == proto::Mode::full)
 
         // Past the last number.
-        sync::with{ guarded = &hub, run = set_last_approval{ thread = id, n = 4294967295, _ } }
-        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r5", command = "ls" }, _ } }
-        let last: []u8 = try sync::with{ guarded = &hub, run = take_outbox{ &mem, thread = id, _ } }
+        sync::with{ guarded = hub, run = set_last_approval{ thread = id, n = 4294967295, _ } }
+        try sync::with{ guarded = hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r5", command = "ls" }, _ } }
+        let last: []u8 = try sync::with{ guarded = hub, run = take_outbox{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = last, part = "\"request_id\":\"r5\",\"response\":{\"behavior\":\"deny\"" })
-        let log2: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        let log2: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = log2, part = "\"type\":\"error\",\"text\":\"this thread has had 4294967295 approvals" })
     }
 
@@ -1629,20 +1653,21 @@ namespace approval_tests {
     #test
     fn an_approval_as_the_server_stops_is_cancelled_so { mut t: Test, mut threads: Threads, mut fs: Fs, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, &hub, b = &db, name = "late_ask", kind = proto::Agent::claude }
+        let id = try agent_tests::add_fake_thread{ &t, &fs, &mem, hub, b = &db, name = "late_ask", kind = proto::Agent::claude }
         let dir = utf8::view{ b = db }.bytes
         defer slot_tests::remove_tree{ &fs, &mem, dir }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
         let pages = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
-        sync::with{ guarded = &hub, run = make_running{ thread = id, _ } }
-        sync::with{ guarded = &hub, run = set_ending{ _ } }
-        try sync::with{ guarded = &hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::server_stopped, _ } }
-        try sync::with{ guarded = &hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r1", command = "make" }, _ } }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = id, _ } }
+        sync::with{ guarded = hub, run = make_running{ thread = id, _ } }
+        sync::with{ guarded = hub, run = set_ending{ _ } }
+        try sync::with{ guarded = hub, run = approval::stop{ &fs, &mem, thread = id, agent = 1, time = 0, cancel = proto::Cancel::server_stopped, _ } }
+        try sync::with{ guarded = hub, run = take_ask_at{ &fs, &mem, &scratch, thread = id, ask = new_command{ request = "r1", command = "make" }, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = id, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"cancelled\",\"told\":true,\"cancel\":\"server_stopped\"}" })
     }
 
@@ -1665,13 +1690,14 @@ namespace approval_tests {
         let mut eb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &eb, text = @fmt("{}/threads/2/events.jsonl", data) }
         _ = try fs::write_all{ &fs, path = utf8::view{ b = eb }.bytes, bytes = "{\"n\":1,\"time\":0,\"agent\":1,\"event\":{\"type\":\"mode\",\"mode\":\"plan\"}}\n{\"n\":2,\"time\":0,\"agent\":1,\"event\":{\"type\":\"approval\",\"approval\":1,\"kind\":\"plan\",\"tool\":\"ExitPlanMode\",\"summary\":\"p\",\"input\":{},\"patterns\":[]}}\n{\"n\":3,\"time\":0,\"agent\":1,\"event\":{\"type\":\"approval_answered\",\"approval\":1,\"answer\":\"once\",\"told\":true,\"mode\":\"auto_edit\"}}\n" }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = get_mode{ thread = 1, _ } } == proto::Mode::plan)
-        @expect(&t, sync::with{ guarded = &hub, run = get_mode{ thread = 2, _ } } == proto::Mode::auto_edit)
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = get_mode{ thread = 1, _ } } == proto::Mode::plan)
+        @expect(&t, sync::with{ guarded = hub, run = get_mode{ thread = 2, _ } } == proto::Mode::auto_edit)
         // A new thread's mode none of the four is refused before anything is made.
-        @expect(&t, sync::with{ guarded = &hub, run = hub::get_start_mode{ project = 0, mode = proto::Mode::unknown, _ } } is hub::bad_mode)
+        @expect(&t, sync::with{ guarded = hub, run = hub::get_start_mode{ project = 0, mode = proto::Mode::unknown, _ } } is hub::bad_mode)
     }
 
     // Claude refuses the mode the thread is now in (Full to Ask, here as recorded): the message
@@ -1689,21 +1715,22 @@ namespace approval_tests {
     #test
     fn a_refused_mode_holds_the_message { mut t: Test, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
         let mut db = utf8::builder{ realloc = heap::alloc, heap = &h }
         let mut fb = utf8::builder{ realloc = heap::alloc, heap = &h }
-        let fake = try make_fake{ &t, &fs, &mem, &hub, &db, &fb, name = "refusing_claude", kind = proto::Agent::claude, mode = proto::Mode::full, recording = REFUSING_CLAUDE, fixture = "" } ifnull { return }
-        defer end_fake{ &fs, &mem, &hub, fake }
+        let fake = try make_fake{ &t, &fs, &mem, hub, &db, &fb, name = "refusing_claude", kind = proto::Agent::claude, mode = proto::Mode::full, recording = REFUSING_CLAUDE, fixture = "" } ifnull { return }
+        defer end_fake{ &fs, &mem, hub, fake }
         let command: [2][]u8 = [test::program{ &t, name = "fakeagent" } ifnull "", fake.file]
         let mut agents: task::Task(!)
-        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs = make_programs{ command = command[..] }, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "one" }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 1 }
-        try sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
-        try agent_tests::send{ &hub, &fs, &mem, thread = fake.thread, text = "two" }
-        try wait_turns{ &threads, &hub, thread = fake.thread, n = 2 }
+        task::start{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs = make_programs{ command = command[..] }, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "one" }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 1 }
+        try sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread = fake.thread, agent = 1, mode = proto::Mode::ask, time = 0, _ } }
+        try agent_tests::send{ hub, &fs, &mem, thread = fake.thread, text = "two" }
+        try wait_turns{ &threads, hub, thread = fake.thread, n = 2 }
         _ = task::cancel{ &threads, task = &agents }
-        let log: []u8 = try sync::with{ guarded = &hub, run = read_log{ &mem, thread = fake.thread, _ } }
+        let log: []u8 = try sync::with{ guarded = hub, run = read_log{ &mem, thread = fake.thread, _ } }
         @expect(&t, contains{ text = log, part = "\"type\":\"error\",\"text\":\"Claude refused to change its mode (no): it starts again in it\"" })
         @expect(&t, contains{ text = log, part = "\"type\":\"turn_ended\",\"turn\":2,\"end\":\"done\"" })
         let written: []u8 = try read_written{ &fs, &mem, dir = fake.dir }

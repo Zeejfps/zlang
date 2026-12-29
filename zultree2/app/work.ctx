@@ -151,7 +151,7 @@ namespace zultree2 {
     // The git worker, a task of the host's: each job given (a mutating one before a read-only
     // one), run, its result left and the window woken; until it is cancelled. A read-only job's
     // files or text are made in the worker's own lists, then copied into the mailbox's.
-    fn run_git_worker { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut mailbox: sync::Guarded(GitBox), wake: &thread fn{} } -> ! {
+    fn run_git_worker { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mailbox: sync::Guarded(GitBox), wake: &thread fn{} } -> ! {
         let mut h = heap::new{ &mem }
         let mut changes = zgit::make_changes{ heap = &h }
         defer zgit::free_changes{ &changes }
@@ -160,19 +160,19 @@ namespace zultree2 {
         let mut seen: u32 = 0
         let mut seen_read: u32 = 0
         while true {
-            let taken = try sync::when{ &threads, guarded = &mailbox, ready = has_new_work{ seen, seen_read, _ }, run = take_work{ seen, _ } }
+            let taken = try sync::when{ &threads, guarded = mailbox, ready = has_new_work{ seen, seen_read, _ }, run = take_work{ seen, _ } }
             match taken {
                 git{ job } => {
                     seen = job.version
                     let mut result = GitResult{ version = job.version, kind = job.kind, .. }
                     run_git_job{ &proc, &fs, &mem, heap = &h, job, &result }
-                    sync::with{ guarded = &mailbox, run = put_result{ result, _ } }
+                    sync::with{ guarded = mailbox, run = put_result{ result, _ } }
                 }
                 read{ job } => {
                     seen_read = job.version
                     let mut done = ReadDone{ version = job.version, kind = job.kind, unit = job.unit, epoch = job.epoch, stamp = job.stamp, file = job.file, ask = job.ask, .. }
                     run_read_job{ &proc, &fs, job, &changes, &text, &done }
-                    sync::with{ guarded = &mailbox, run = put_read{ done, changes = &changes, text = list::items{ list = text }, _ } }
+                    sync::with{ guarded = mailbox, run = put_read{ done, changes = &changes, text = list::items{ list = text }, _ } }
                 }
             }
             wake{}

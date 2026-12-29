@@ -1,5 +1,4 @@
-// A writer whose holes hold no places stores nothing when a sink fn calls it, so what the
-// sink fn returns holds nothing of what the writer holds (§14, Escape check): `keep` returns
+// A sink fn may return what it held before it was called with a writer: `keep` returns
 // what `note_fmt` returns, while the writer holds the local `buf`.
 
 use std::{Io, fmt, io}

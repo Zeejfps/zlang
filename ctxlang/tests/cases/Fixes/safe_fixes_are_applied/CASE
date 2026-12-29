@@ -37,7 +37,7 @@
 //| {dir}/prog.ctx:51:14: error: a `for` goes over a range `lo..hi`, a slice or an array, not i32: to count up to it, write `0..n`
 //| {dir}/prog.ctx:54:20: error: the value of this `iferr` (i32) is unused: use it, or discard it with `_ = ...`
 //| {dir}/prog.ctx:56:14: error: `is` names a variant alone: write `dot`
-//| check: 23 errors in 25 places; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 21 of them have a fix that `ctxc check --fix` applies
+//| check: 23 errors in 25 places; not checked until the program has no other error: the order of a call's fields, consts computed by running code; 21 of them have a fix that `ctxc check --fix` applies
 
 // `--fix` says each fix as it makes it, with the lines as they were and as they are, checks
 // again, and reports what is left: nothing.

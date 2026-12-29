@@ -546,8 +546,30 @@ namespace ir_print {
             call{ callee, args, pos } => { head{ &o, e, a = "call" }; spaced{ &o, n = callee }; arg_list{ &o, args, depth }; position{ &o, pos } }
             bind{ callee, args }      => { head{ &o, e, a = "bind" }; spaced{ &o, n = callee }; arg_list{ &o, args, depth } }
             dcall{ callee, args, pos } => { head{ &o, e, a = "dcall" }; sub{ &o, e = callee, depth }; arg_list{ &o, args, depth }; position{ &o, pos } }
-            tbind{ callee, args, name, pos } => { head{ &o, e, a = "tbind" }; spaced{ &o, n = callee }; arg_list{ &o, args, depth }; char{ &o, c = ' ' }; quote{ &o, b = name }; position{ &o, pos } }
             rsize{ e = x }            => { unary{ &o, a = "rsize", ty = e.ty, e = x, depth } }
+            sent{ e = a, carry, which, name, pos } => {
+                head{ &o, e, a = "sent" }
+                sub{ &o, e = a, depth }
+                spaced{ &o, n = carry }
+                text{ &o, a = " [" }
+                for n at i in which {
+                    if i > 0 { char{ &o, c = ' ' } }
+                    num{ &o, n }
+                }
+                char{ &o, c = ']' }
+                char{ &o, c = ' ' }
+                quote{ &o, b = name }
+                position{ &o, pos }
+            }
+            carry{ what, k, p, size, align } => {
+                head{ &o, e, a = "carry" }
+                char{ &o, c = ' ' }
+                text{ &o, a = ir::CARRIED[@as(usize, what)] }
+                sub{ &o, e = k, depth }
+                sub{ &o, e = p, depth }
+                spaced{ &o, n = size }
+                spaced{ &o, n = align }
+            }
             rcopy{ e = a, into = b }  => { binary{ &o, tag = "rcopy", ty = e.ty, a, b, depth } }
             dbind{ callee, args }     => { head{ &o, e, a = "dbind" }; sub{ &o, e = callee, depth }; arg_list{ &o, args, depth } }
             fnref{ callee }           => { head{ &o, e, a = "fnref" }; spaced{ &o, n = callee } }

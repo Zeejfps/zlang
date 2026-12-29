@@ -327,17 +327,21 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
     // Where agents' tokens for the zultree tools, and their sessions' ids, come from (mcp.ctx).
     let mut value = hub::new{ heap = &h }
     value.keys = random::seed{ &random }
-    let mut hub = sync::make(hub::Hub){ &threads, value }
-    defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-    sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data = dir, _ } } iferr err{ error } {
+    let hub = sync::make(hub::Hub){ &threads, value } iferr {
+        io::eprint_fmt{ &io, text = @fmt("zultree-server: out of memory\n") }
+        return 1
+    }
+    defer sync::free{ guarded = hub }
+    defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+    sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data = dir, _ } } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read the data folder {}: {}\n", dir, error) }
         return 1
     }
-    let damaged = sync::with{ guarded = &hub, run = todo::count_damaged{ _ } }
+    let damaged = sync::with{ guarded = hub, run = todo::count_damaged{ _ } }
     if damaged > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the todo lists of {} project{} couldn't all be read: each file is kept as todos.json.bad\n", damaged, if damaged == 1 { "" } else { "s" }) } }
-    let migrated = sync::with{ guarded = &hub, run = todo::count_migrated{ _ } }
+    let migrated = sync::with{ guarded = hub, run = todo::count_migrated{ _ } }
     if migrated > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the todo lists of {} project{} were made one list each: each old file is kept as todos.json.v1\n", migrated, if migrated == 1 { "" } else { "s" }) } }
-    let lost = sync::with{ guarded = &hub, run = role::count_damaged{ _ } }
+    let lost = sync::with{ guarded = hub, run = role::count_damaged{ _ } }
     if lost > 0 { io::eprint_fmt{ &io, text = @fmt("zultree-server: the roles of {} project{} couldn't all be read: each file is kept as roles.json.bad\n", lost, if lost == 1 { "" } else { "s" }) } }
     let mut listeners: [9]net::Listener
     let listen = options.binds[..options.binds_len]
@@ -370,7 +374,7 @@ fn serve { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut net: Net, m
     // The machine's name, which a welcome tells clients (a client names a server by it).
     let mut machine_buf: [128]u8
     let machine = client::read_machine_name{ &proc, &fs, into = machine_buf[..] }
-    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listeners = listeners[..n], server = conn::Server{ data = dir, token = token[..], machine, listen, tls = config, fingerprint = fingerprint[..], .. }, programs }
+    let r = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, hub, listeners = listeners[..n], server = conn::Server{ data = dir, token = token[..], machine, listen, tls = config, fingerprint = fingerprint[..], .. }, programs }
     if r is err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree-server: {}\n", error) }
         return 1
@@ -434,39 +438,39 @@ fn push_urls(E: error) { put: std::fmt::Put(E), ips: []net::Ip, port: u16 } -> E
 // stops as the header says: the agents' time starts first, then the connections end and the
 // listeners close (no connection waits on them), the pools' task ends, and the agents are waited
 // for.
-fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut stop: Stop, mut hub: sync::Guarded(hub::Hub), listeners: []net::Listener, server: conn::Server, programs: agent::Programs } -> ! {
+fn run { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut stop: Stop, hub: sync::Guarded(hub::Hub), listeners: []net::Listener, server: conn::Server, programs: agent::Programs } -> ! {
     let mut listening = true
     defer if listening { close_listeners{ &net, listeners } }
     let mut agents: task::Task(!)
-    try task::start_concurrent{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, &hub, programs, _ } }
+    try task::start_concurrent{ &threads, task = &agents, run = agent::run_all{ &threads, &proc, &fs, &mem, &clock, hub, programs, _ } }
     let mut keeping: task::Task(!)
-    try task::start_concurrent{ &threads, task = &keeping, run = pool::keep_ready{ &threads, &proc, &fs, &mem, &hub, data = server.data, _ } }
+    try task::start_concurrent{ &threads, task = &keeping, run = pool::keep_ready{ &threads, &proc, &fs, &mem, hub, data = server.data, _ } }
     // Codex's models, asked for in the background (codex_models.ctx).
     let mut fetching: task::Task(!)
-    try task::start_concurrent{ &threads, task = &fetching, run = codex::fetch_models{ &threads, &proc, &fs, &mem, &hub, programs, wait_ns = codex::MODELS_WAIT_NS, _ } }
+    try task::start_concurrent{ &threads, task = &fetching, run = codex::fetch_models{ &threads, &proc, &fs, &mem, hub, programs, wait_ns = codex::MODELS_WAIT_NS, _ } }
     // A task taking each listener's connections.
     let mut serving = task::Group{ .. }
     for listener in listeners {
-        try task::start_concurrent_in{ &threads, group = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server, _ } }
+        try task::start_concurrent_in{ &threads, group = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, listener, server, _ } }
     }
     let mut watching: task::Task(!)
-    try task::start_concurrent{ &threads, task = &watching, run = watch_stop{ &stop, &hub, _ } }
-    let reason = try sync::when{ &threads, guarded = &hub, ready = is_stop_asked{ _ }, run = take_stop_reason{ _ } }
+    try task::start_concurrent{ &threads, task = &watching, run = watch_stop{ &stop, hub, _ } }
+    let reason = try sync::when{ &threads, guarded = hub, ready = is_stop_asked{ _ }, run = take_stop_reason{ _ } }
     _ = task::cancel{ &threads, task = &watching }
     let wait_ns = if reason is terminate { @min(programs.stop_ns, TERMINATE_NS) } else { programs.stop_ns }
-    let end_at = agent::begin_stopping{ &clock, &fs, &mem, &hub, wait_ns }
+    let end_at = agent::begin_stopping{ &clock, &fs, &mem, hub, wait_ns }
     task::cancel_all{ &threads, group = &serving }
     close_listeners{ &net, listeners }
     listening = false
     _ = task::cancel{ &threads, task = &keeping }
     _ = task::cancel{ &threads, task = &fetching }
-    return try agent::finish_stopping{ &threads, &fs, &mem, &clock, &hub, task = &agents, end_at }
+    return try agent::finish_stopping{ &threads, &fs, &mem, &clock, hub, task = &agents, end_at }
 }
 
 // Waits for the system to ask the server to stop, and says so in the hub.
-fn watch_stop { mut stop: Stop, mut hub: sync::Guarded(hub::Hub) } -> ! {
+fn watch_stop { mut stop: Stop, hub: sync::Guarded(hub::Hub) } -> ! {
     let reason = try stop::wait{ &stop }
-    sync::with{ guarded = &hub, run = set_stop_reason{ reason, _ } }
+    sync::with{ guarded = hub, run = set_stop_reason{ reason, _ } }
 }
 
 fn set_stop_reason { mut value: hub::Hub, reason: stop::Reason } {
@@ -642,7 +646,7 @@ fn with_devices { mut io: Io, mut fs: Fs, mut mem: Mem, mut net: Net, mut thread
         io::eprint_fmt{ &io, text = @fmt("zultree-server: can't read the devices in {}: {}\n", dir, error) }
         return 1
     }
-    let listed = conn::copy_devices{ value, &mem, asking = 0 } iferr { return 1 }
+    let listed = sync::take{ owned = conn::copy_devices{ value, &mem, asking = 0 } iferr { return 1 } }
     defer conn::free_devices{ &mem, listed }
     return if run{ devices = listed.devices, running = false } { 0 } else { 1 }
 }

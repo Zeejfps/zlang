@@ -4,16 +4,17 @@
 // their way, so the test allows for a twentieth.
 //# interp: cannot run
 
-use std::{Io, Mem, Threads, alloc, heap, io, list, thread}
+use std::{Io, Mem, Threads, alloc, heap, io, list, sync, thread}
 
 const COUNT: usize = 20000
 const EACH: usize = 200
 const TAKEN: usize = COUNT * EACH
 
 // Takes 4 MB in blocks of 200 bytes, through a Heap of its own.
-fn take { mut mem: Mem, mut blocks: list::List([]mut u8, heap::Heap) } -> ! {
+fn take { mut mem: Mem, blocks: sync::Owned(*mut list::List([]mut u8, heap::Heap)) } -> ! {
+    let blocks = sync::take{ owned = blocks }
     let mut h = heap::new{ &mem }
-    for _ in 0..COUNT { try list::push{ list = &blocks, item = try alloc::make(u8){ realloc = heap::alloc, heap = &h, count = EACH } } }
+    for _ in 0..COUNT { try list::push{ list = blocks, item = try alloc::make(u8){ realloc = heap::alloc, heap = &h, count = EACH } } }
 }
 
 fn give_back { mut mem: Mem, mut blocks: list::List([]mut u8, heap::Heap) } {
@@ -27,7 +28,7 @@ fn main { mut io: Io, mut threads: Threads } -> ! {
     let mut blocks = list::new([]mut u8){ realloc = heap::alloc, heap = &h }
     try list::reserve{ list = &blocks, extra = COUNT }
     let before = heap::count_live{ mem = threads }
-    try take{ mem = &threads, &blocks }
+    try take{ mem = &threads, blocks = sync::own{ value = &blocks } }
     let full = heap::count_live{ mem = threads }
     give_back{ mem = &threads, &blocks }
     let after = heap::count_live{ mem = threads }
@@ -35,7 +36,7 @@ fn main { mut io: Io, mut threads: Threads } -> ! {
     io::print_fmt{ &io, text = @fmt("fell again: {}\n", after <= before + TAKEN / 20) }
 
     let mut t: thread::Handle(!)
-    try thread::spawn{ &threads, handle = &t, run = take{ mem = &threads, &blocks, _ } }
+    try thread::spawn{ &threads, handle = &t, run = take{ mem = &threads, blocks = sync::own{ value = &blocks }, _ } }
     try thread::join{ &threads, handle = &t }
     let theirs = heap::count_live{ mem = threads }
     give_back{ mem = &threads, &blocks }

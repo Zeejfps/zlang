@@ -38,7 +38,7 @@ namespace jobs {
     }
 
     #scope_end
-    fn finish(R) { mut threads: Threads, mut job: Job(R) ends } { task::end{ &threads, task = &job.t } }
+    fn finish(R) { mut threads: Threads, mut job: Job(R) } { task::end{ &threads, task = &job.t } }
 }
 
 fn main {} {}

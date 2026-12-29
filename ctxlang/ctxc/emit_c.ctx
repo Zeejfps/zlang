@@ -122,8 +122,9 @@ namespace emit {
         aux:      Out,                              // records, placed before the function
         f:        ir::Func,                         // the function being emitted
         temp:     u32 = 0,                          // the next _tK
-        task_name: []u8 = "",                       // the name a task's record is being made with (tbind)
-        task_pos: ir::Pos = ir::Pos{ line = 0, col = 0, file = 0 },    // and where its start is
+        checked:  bool = false,                     // for `--check-memory` (ctxrt.h, CTX_CHECK)
+        taken:    list::List(bool, ir::Heap),       // by local: whether its address is taken (confine), if checked
+        sending: ?Carry = null,                     // what the bind being written carries to a task (sent)
         framed:   bool = false,                     // the function notes a call's position: it has a frame
         located:  bool = false,                     // the function's ctx_where is named
         nodes:    u32 = 0,                          // the statements and expressions written for the function
@@ -164,7 +165,7 @@ namespace emit {
 
     // The whole program as one C file.
     fn program { heap: *mut ir::Heap, p: ir::Program } -> ir::Bytes {
-        let mut e = start{ heap, p }
+        let mut e = start{ heap, p, checked = false }
         return whole{ &e }
     }
 
@@ -181,8 +182,9 @@ namespace emit {
     // each, and a last one with `int main`, each with copies of the functions of fewer than
     // `copy` statements and expressions it calls in others (`share`). A program of less than
     // twice `size` is one unit, as `program` writes it.
-    fn units { mut heap: ir::Heap, p: ir::Program, size: usize, copy: usize } -> [][]u8 {
-        let mut e = start{ heap = &heap, p }
+    // checked: for `--check-memory`.
+    fn units { mut heap: ir::Heap, p: ir::Program, size: usize, copy: usize, checked: bool } -> [][]u8 {
+        let mut e = start{ heap = &heap, p, checked }
         let mut out = list::new([]u8){ realloc = arena::alloc, &heap }
         let mut total: usize = 0
         for i in 0..e.bodies.len {
@@ -222,14 +224,15 @@ namespace emit {
     }
 
     // Emits every function's text, and main's, and names what other units see.
-    fn start { heap: *mut ir::Heap, p: ir::Program } -> E {
+    fn start { heap: *mut ir::Heap, p: ir::Program, checked: bool } -> E {
         let mut e = E{
-            p, heap,
+            p, heap, checked,
             o = ir_print::out{ heap, types = p.types },
             aux = ir_print::out{ heap, types = p.types },
             f = p.fns[p.main],
             slots = list::new(u32){ realloc = arena::alloc, heap },
             confined = list::new(u8){ realloc = arena::alloc, heap },
+            taken = list::new(bool){ realloc = arena::alloc, heap },
             scopes = list::new(Scope){ realloc = arena::alloc, heap },
             names = list::new([]u8){ realloc = arena::alloc, heap },
             files = list::new(u32){ realloc = arena::alloc, heap },
@@ -1366,6 +1369,7 @@ namespace emit {
         signature{ &e, f }
         put{ &e, a = " {" }
         e.depth = 1
+        confine{ &e, f }
         let mut i = f.params.len
         while i < f.locals.len {
             // A local of no value (a generic fn's `let r = run{ ... }` for an R of none) is no
@@ -1374,11 +1378,14 @@ namespace emit {
                 i = i + 1
                 continue
             }
-            nl{ &e }
-            tn{ &e, t = f.locals[i].ty }
-            put{ &e, a = " l" }
-            num{ &e, n = i }
-            ch{ &e, c = ';' }
+            // One whose address is taken lives elsewhere in a checked program (checked_locals).
+            if not (e.checked and list::items{ list = e.taken }[i]) {
+                nl{ &e }
+                tn{ &e, t = f.locals[i].ty }
+                put{ &e, a = " l" }
+                num{ &e, n = i }
+                ch{ &e, c = ';' }
+            }
             i = i + 1
         }
         // The stack check, against the `#stack_limit` static (spec §15, rule 13), if there is one;
@@ -1389,11 +1396,10 @@ namespace emit {
         }
         // The body goes into a buffer first: its records' slots, and whether it borrows any,
         // go before it.
-        confine{ &e, f }
         e.loops = 0
         e.given = Given::other
         e.stacked = false
-        e.framed = false
+        e.framed = e.checked
         e.located = false
         list::clear{ list = &e.slots }
         let head = e.o
@@ -1429,7 +1435,15 @@ namespace emit {
             mark_id{ &e, kind = 'w', id = f.id }
             put{ &e, a = ");" }
         }
+        if e.checked { checked_locals{ &e, f } }
         raw{ &e, b = body }
+        if e.checked {
+            for slot in 0..f.locals.len {
+                if not list::items{ list = e.taken }[slot] { continue }
+                put{ &e, a = "\n#undef l" }
+                num{ &e, n = slot }
+            }
+        }
         if not is_void{ e, t = f.ret } {
             nl{ &e }
             put{ &e, a = "__builtin_unreachable();" }
@@ -1451,6 +1465,55 @@ namespace emit {
             put{ &e, a = " };\n" }
             raw{ &e, b = text }
         }
+    }
+
+    // The locals whose address is taken, in memory of their own (ctxrt.h, CTX_LOCALS):
+    //   CTX_LOCALS(&wK);
+    //   T *lNp = ctx_local(sizeof(T));  [*lNp = lN;]
+    //   #define lN (*lNp)
+    // the value put in it where it is a param.
+    fn checked_locals { mut e: E, f: ir::Func } {
+        let mut any = false
+        for slot in 0..f.locals.len {
+            if not list::items{ list = e.taken }[slot] or is_void{ e, t = f.locals[slot].ty } { continue }
+            if not any {
+                nl{ &e }
+                put{ &e, a = "CTX_LOCALS(&" }
+                mark_id{ &e, kind = 'w', id = f.id }
+                put{ &e, a = ");" }
+                any = true
+            }
+            nl{ &e }
+            tn{ &e, t = f.locals[slot].ty }
+            put{ &e, a = " *l" }
+            num{ &e, n = slot }
+            put{ &e, a = "p = ctx_local(sizeof(*l" }
+            num{ &e, n = slot }
+            put{ &e, a = "p));" }
+            if slot < f.params.len {
+                put{ &e, a = " *l" }
+                num{ &e, n = slot }
+                put{ &e, a = "p = l" }
+                num{ &e, n = slot }
+                ch{ &e, c = ';' }
+            }
+        }
+        for slot in 0..f.locals.len {
+            if not list::items{ list = e.taken }[slot] or is_void{ e, t = f.locals[slot].ty } { continue }
+            put{ &e, a = "\n#define l" }
+            num{ &e, n = slot }
+            put{ &e, a = " (*l" }
+            num{ &e, n = slot }
+            put{ &e, a = "p)" }
+        }
+    }
+
+    // In a checked program, notes that a pointer is used at pos, for a fault there: a comma
+    // expression's start, or nothing.
+    fn note_use { mut e: E, pos: ir::Pos } {
+        if not e.checked or e.static_init or pos.line == 0 or pos.file != e.f.file or pos.line > AT_LINES or pos.col > AT_COLS { return }
+        at_call{ &e, pos }
+        put{ &e, a = ", " }
     }
 
     // How positions name IR file `file`: the hash of its name with the top bit set, or 0 for none.
@@ -2038,15 +2101,26 @@ namespace emit {
                 ch{ &e, c = ')' }
             }
             capref => { put{ &e, a = "({ static char cap[1]; (void *)cap; })" } }
-            deref{ ptr } => {
-                around{ &e, a = "(*", x = ptr.*, b = ")" }
+            deref{ ptr, pos } => {
+                if e.checked {
+                    put{ &e, a = "(*(" }
+                    note_use{ &e, pos }
+                    expr{ &e, x = ptr.* }
+                    put{ &e, a = "))" }
+                } else {
+                    around{ &e, a = "(*", x = ptr.*, b = ")" }
+                }
             }
             field{ base, index } => {
                 around{ &e, a = "(", x = base.*, b = ").m_" }
                 raw{ &e, b = struct_members{ e, t = base.ty }[index].name }
             }
             index{ base, i, pos } => { index{ &e, base = base.*, i = i.*, pos } }
-            sindex{ base, i, pos } => { sindex{ &e, base = base.*, i = i.*, pos } }
+            sindex{ base, i, pos } => {
+                if e.checked { put{ &e, a = "(*(" }; note_use{ &e, pos }; put{ &e, a = "&" } }
+                sindex{ &e, base = base.*, i = i.*, pos }
+                if e.checked { put{ &e, a = "))" } }
+            }
             ssub{ base, lo, hi, pos } => { ssub{ &e, t = x.ty, base = base.*, lo = lo.*, hi, pos } }
             payload{ base, variant, field } => {
                 ch{ &e, c = '(' }
@@ -2162,14 +2236,9 @@ namespace emit {
             fnconv{ e = a } => { fnconv{ &e, to = x.ty, a = a.*, given } }
             call{ callee, args, pos } => { call{ &e, callee, args, pos } }
             dcall{ callee, args, pos } => { dcall{ &e, callee = callee.*, args, pos } }
-            bind{ callee, args } => { bind{ &e, t = x.ty, callee, args, given, sized = false } }
-            tbind{ callee, args, name, pos } => {
-                e.task_name = name
-                e.task_pos = pos
-                bind{ &e, t = x.ty, callee, args, given, sized = true }
-            }
+            bind{ callee, args } => { bind{ &e, t = x.ty, callee, args, given } }
             rsize{ e = a } => {
-                around{ &e, a = "((ctx_task_rec *)(", x = a.*, b = "))->size" }
+                around{ &e, a = "ctx_rec_size(", x = a.*, b = ")" }
             }
             rcopy{ e = a, into } => {
                 around{ &e, a = "({ __auto_type _into = ", x = into.*, b = "; ctx_rec_copy(_into.m_ptr, _into.m_len, " }
@@ -2177,6 +2246,26 @@ namespace emit {
                 put{ &e, a = "); })" }
             }
             dbind{ callee, args } => { dbind{ &e, t = x.ty, callee = callee.*, args, given } }
+            sent{ e = a, carry, which, name, pos } => {
+                e.sending = Carry{ carry, which, name, pos }
+                e.given = given
+                expr{ &e, x = a.* }
+            }
+            carry{ what, k, p, size, align } => {
+                put{ &e, a = "((" }
+                tn{ &e, t = x.ty }
+                put{ &e, a = ")ctx_carry_" }
+                put{ &e, a = if what == ir::Carried::func { "fn" } else { ir::CARRIED[@as(usize, what)] } }
+                around{ &e, a = "((void *)(", x = k.*, b = "), " }
+                around{ &e, a = "(void *)(", x = p.*, b = ")" }
+                if what == ir::Carried::slice {
+                    put{ &e, a = ", " }
+                    num{ &e, n = size }
+                    put{ &e, a = ", " }
+                    num{ &e, n = align }
+                }
+                put{ &e, a = "))" }
+            }
             fnref{ callee } => {
                 if is_cfn{ e, t = x.ty } {
                     if e.p.fns[callee].symbol.len > 0 {
@@ -2895,11 +2984,14 @@ namespace emit {
 
     // A bound function: a record holding the code and the given args (Records). The record's
     // type and code go before the function (aux).
-    fn bind { mut e: E, t: ir::TypeId, callee: u32, args: []ir::Arg, given: Given, sized: bool } {
+    fn bind { mut e: E, t: ir::TypeId, callee: u32, args: []ir::Arg, given: Given } {
         let f = e.p.fns[callee]
         let k = e.sites
         e.sites = e.sites + 1
-        record{ &e, k, inner = false, args, sized }
+        let sending = e.sending
+        e.sending = null
+        record{ &e, k, inner = false, args }
+        if let q = sending { carry_record{ &e, k, inner = false, q } }
         let func{ params, ret } = ty{ e, id = t } else { @panic("emit: bind to a non-function type") }
         to_aux{ &e }
         code_head{ &e, kind = 'b', id = k, ret, params }
@@ -2910,7 +3002,7 @@ namespace emit {
         forward{ &e, target = f.params, ext = f.symbol.len > 0, args, given = params }
         put{ &e, a = ");\n}\n\n" }
         to_aux{ &e }
-        new_record{ &e, k, inner = null, args, t, given, sized }
+        new_record{ &e, k, inner = null, args, t, given, sent = sending != null }
     }
 
     // A bound function value: like bind, calling the callee value through its code.
@@ -2918,7 +3010,10 @@ namespace emit {
         let func{ params = target } = ty{ e, id = callee.ty } else { @panic("emit: bind of a non-function") }
         let k = e.sites
         e.sites = e.sites + 1
-        record{ &e, k, inner = true, args, sized = false }
+        let sending = e.sending
+        e.sending = null
+        record{ &e, k, inner = true, args }
+        if let q = sending { carry_record{ &e, k, inner = true, q } }
         let func{ params, ret } = ty{ e, id = t } else { @panic("emit: bind to a non-function type") }
         to_aux{ &e }
         code_head{ &e, kind = 'b', id = k, ret, params }
@@ -2931,7 +3026,7 @@ namespace emit {
         forward{ &e, target, ext = false, args, given = params }
         put{ &e, a = ");\n}\n\n" }
         to_aux{ &e }
-        new_record{ &e, k, inner = callee, args, t, given, sized = false }
+        new_record{ &e, k, inner = callee, args, t, given, sent = sending != null }
     }
 
     //   struct bK *s = (struct bK *)self;
@@ -2944,13 +3039,12 @@ namespace emit {
     }
 
     // `struct bK { ctx_fn base; [ctx_fn *inner;] T cI; ... };` for the args it captures.
-    fn record { mut e: E, k: u32, inner: bool, args: []ir::Arg, sized: bool } {
+    fn record { mut e: E, k: u32, inner: bool, args: []ir::Arg } {
         to_aux{ &e }
         put{ &e, a = "struct " }
         mark_id{ &e, kind = 'b', id = k }
         put{ &e, a = " { ctx_fn base; " }
         if inner { put{ &e, a = "ctx_fn *inner; " } }
-        if sized { put{ &e, a = "uint64_t size; ctx_slice name; const ctx_where *in; uint32_t line, col; " } }
         for a in args {
             tn{ &e, t = a.value.ty }
             put{ &e, a = " c" }
@@ -2958,6 +3052,65 @@ namespace emit {
             put{ &e, a = "; " }
         }
         put{ &e, a = "};\n" }
+        to_aux{ &e }
+    }
+
+    // How record k is copied for a task (ctxrt.h, ctx_fn_kind):
+    //   static void bK_carry(ctx_fn *r, ctx_carrier *k) { struct bK *s = (struct bK *)r; ...f_FN(&s->cN, ..., k); }
+    //   static const ctx_fn_kind bK_kind = { sizeof(struct bK), bK_carry, "NAME", LEN, &wF, LINE, COL };
+    fn carry_record { mut e: E, k: u32, inner: bool, q: Carry } {
+        to_aux{ &e }
+        let calls = inner or q.carry != ir::NO_FN
+        if calls {
+            put{ &e, a = "static void " }
+            mark_id{ &e, kind = 'b', id = k }
+            put{ &e, a = "_carry(ctx_fn *r, ctx_carrier *k) {\n    struct " }
+            mark_id{ &e, kind = 'b', id = k }
+            put{ &e, a = " *s = (struct " }
+            mark_id{ &e, kind = 'b', id = k }
+            put{ &e, a = " *)r;\n" }
+            if inner { put{ &e, a = "    ctx_carry_fn(k, &s->inner);\n" } }
+            if q.carry != ir::NO_FN {
+                put{ &e, a = "    " }
+                mark_id{ &e, kind = 'f', id = q.carry }
+                put{ &e, a = "(CTX_NONE " }
+                for n in q.which {
+                    put{ &e, a = "(void *)&s->c" }
+                    num{ &e, n }
+                    put{ &e, a = ", " }
+                }
+                put{ &e, a = "(void *)k);\n" }
+            }
+            put{ &e, a = "}\n" }
+        }
+        // The function's ctx_where, which its text defines after this.
+        e.located = true
+        put{ &e, a = "static const ctx_where " }
+        mark_id{ &e, kind = 'w', id = e.f.id }
+        put{ &e, a = ";\n" }
+        put{ &e, a = "static const ctx_fn_kind " }
+        mark_id{ &e, kind = 'b', id = k }
+        put{ &e, a = "_kind = { sizeof(struct " }
+        mark_id{ &e, kind = 'b', id = k }
+        put{ &e, a = "), " }
+        if calls {
+            mark_id{ &e, kind = 'b', id = k }
+            put{ &e, a = "_carry" }
+        } else {
+            put{ &e, a = "0" }
+        }
+        let known = q.pos.line != 0 and q.pos.file == e.f.file
+        put{ &e, a = ", " }
+        cstr{ &e, b = q.name }
+        put{ &e, a = ", " }
+        num{ &e, n = q.name.len }
+        put{ &e, a = ", &" }
+        mark_id{ &e, kind = 'w', id = e.f.id }
+        put{ &e, a = ", " }
+        num{ &e, n = if known { q.pos.line } else { 0 } }
+        put{ &e, a = ", " }
+        num{ &e, n = if known { q.pos.col } else { 0 } }
+        put{ &e, a = " };\n" }
         to_aux{ &e }
     }
 
@@ -2981,6 +3134,10 @@ namespace emit {
     //   - otherwise it is borrowed from the runtime's stack, until the function returns.
     // A slot's record is built in a temporary and copied in once the args are evaluated, so the
     // args may still call the slot's old record.
+
+    // What a task's copy of a bind carries: function carry, given the addresses of args which.
+    // It says too the fn's name and where the bind is, for a panic's report.
+    struct Carry { carry: u32, which: []u32, name: []u8, pos: ir::Pos }
 
     // What takes the value being written: a call, as an argument or the function called; a
     // confined local's `let` (Records); anything else.
@@ -3012,6 +3169,8 @@ namespace emit {
     // and only called or passed to calls (Records).
     fn confine { mut e: E, f: ir::Func } {
         list::clear{ list = &e.confined }
+        list::clear{ list = &e.taken }
+        for _ in f.locals { try! list::push{ list = &e.taken, item = false } }
         let mut i: usize = 0
         while i < f.locals.len {
             let mine = i >= f.params.len and func_bound{ e, t = f.locals[i].ty }
@@ -3113,7 +3272,11 @@ namespace emit {
         match x.k {
             int | float | boolean | str | sbytes | cstr | nil | constref | cvar | saddr | capref | fnref => {}
             local{ slot } => { if not taken { loose{ &e, slot } } }
-            deref{ ptr = a } | field{ base = a } | payload{ base = a } | addr{ place = a } | neg{ e = a }
+            addr{ place = a } => {
+                if root{ x = a.* } is slot{ n } { if not ref_slot{ e, slot = n } { list::items{ list = e.taken }[n] = true } }
+                c_expr{ &e, x = a.*, taken = false }
+            }
+            deref{ ptr = a } | field{ base = a } | payload{ base = a } | neg{ e = a }
             | lnot{ e = a } | isnull{ e = a } | notnull{ e = a } | widen{ e = a } | some{ e = a }
             | fnconv{ e = a } | repeat{ elem = a } | convert{ e = a } | trunc{ e = a } | cast{ e = a }
             | ptraddr{ e = a } | rsize{ e = a } => {
@@ -3151,7 +3314,12 @@ namespace emit {
                 c_expr{ &e, x = callee.*, taken = true }
                 c_args{ &e, args, taken = true }
             }
-            bind{ args } | tbind{ args } => { c_args{ &e, args, taken = false } }
+            bind{ args } => { c_args{ &e, args, taken = false } }
+            sent{ e = a } => { c_expr{ &e, x = a.*, taken = false } }
+            carry{ k, p } => {
+                c_expr{ &e, x = k.*, taken = false }
+                c_expr{ &e, x = p.*, taken = false }
+            }
             rcopy{ e = a, into = b } => {
                 c_expr{ &e, x = a.*, taken = false }
                 c_expr{ &e, x = b.*, taken = false }
@@ -3192,8 +3360,8 @@ namespace emit {
     }
 
     // Record bK, filled in IR order: callee, then args.
-    fn new_record { mut e: E, k: u32, inner: ?ir::Expr, args: []ir::Arg, t: ir::TypeId, given: Given, sized: bool } {
-        let s = store{ &e, t, given, empty = args.len == 0 and inner == null and not sized }
+    fn new_record { mut e: E, k: u32, inner: ?ir::Expr, args: []ir::Arg, t: ir::TypeId, given: Given, sent: bool } {
+        let s = store{ &e, t, given, empty = args.len == 0 and inner == null }
         match s {
             canon => {
                 // A thunk of a `fn` value alone (lower.ctx, widen_fn): an adapter's
@@ -3213,7 +3381,13 @@ namespace emit {
                 mark_id{ &e, kind = 'b', id = k }
                 put{ &e, a = " _r = { { (void (*)(void))" }
                 mark_id{ &e, kind = 'b', id = k }
-                put{ &e, a = "_code } }; (ctx_fn *)&_r; })" }
+                put{ &e, a = "_code" }
+                if sent {
+                    put{ &e, a = ", &" }
+                    mark_id{ &e, kind = 'b', id = k }
+                    put{ &e, a = "_kind" }
+                }
+                put{ &e, a = " } }; (ctx_fn *)&_r; })" }
                 return
             }
             else => {}
@@ -3238,40 +3412,15 @@ namespace emit {
         put{ &e, a = "base.code = (void (*)(void))" }
         mark_id{ &e, kind = 'b', id = k }
         put{ &e, a = "_code; " }
-        if sized {
-            tmp{ &e, k = kr }
-            put{ &e, a = to }
-            put{ &e, a = "size = sizeof(struct " }
+        tmp{ &e, k = kr }
+        put{ &e, a = to }
+        put{ &e, a = "base.kind = " }
+        if sent {
+            put{ &e, a = "&" }
             mark_id{ &e, kind = 'b', id = k }
-            put{ &e, a = "); " }
-            tmp{ &e, k = kr }
-            put{ &e, a = to }
-            put{ &e, a = "name = " }
-            put{ &e, a = "(ctx_slice){ (void *)" }
-            cstr{ &e, b = e.task_name }
-            put{ &e, a = ", " }
-            num{ &e, n = e.task_name.len }
-            put{ &e, a = " }" }
-            put{ &e, a = "; " }
-            // where the task was started: the function, and the start's position in it
-            let at = e.task_pos
-            let known = at.line != 0 and at.file == e.f.file
-            e.located = true
-            tmp{ &e, k = kr }
-            put{ &e, a = to }
-            put{ &e, a = "in = &" }
-            mark_id{ &e, kind = 'w', id = e.f.id }
-            put{ &e, a = "; " }
-            tmp{ &e, k = kr }
-            put{ &e, a = to }
-            put{ &e, a = "line = " }
-            num{ &e, n = if known { at.line } else { 0 } }
-            put{ &e, a = "; " }
-            tmp{ &e, k = kr }
-            put{ &e, a = to }
-            put{ &e, a = "col = " }
-            num{ &e, n = if known { at.col } else { 0 } }
-            put{ &e, a = "; " }
+            put{ &e, a = "_kind; " }
+        } else {
+            put{ &e, a = "0; " }
         }
         let g = inner_given{ s, given }
         match inner {
@@ -3506,7 +3655,7 @@ namespace emit {
             if a.k is fnref {
                 put{ &e, a = "({ static ctx_adapter _r = { { (void (*)(void))" }
                 mark_id{ &e, kind = 'a', id = @as(u32, k) }
-                around{ &e, a = "_code }, ", x = a, b = " }; &_r.base; })" }
+                around{ &e, a = "_code, &ctx_adapter_kind }, ", x = a, b = " }; &_r.base; })" }
                 return
             }
             around{ &e, a = "ctx_adapt(", x = a, b = ", (void (*)(void))" }
@@ -3520,7 +3669,7 @@ namespace emit {
             tmp{ &e, k = kr }
             put{ &e, a = " = { { (void (*)(void))" }
             mark_id{ &e, kind = 'a', id = @as(u32, k) }
-            put{ &e, a = "_code }, " }
+            put{ &e, a = "_code, &ctx_adapter_kind }, " }
             e.given = inner_given{ s, given }
             expr{ &e, x = a }
             let site = e.sites
@@ -3542,6 +3691,8 @@ namespace emit {
         put{ &e, a = "->base.code = (void (*)(void))" }
         mark_id{ &e, kind = 'a', id = @as(u32, k) }
         put{ &e, a = "_code; " }
+        tmp{ &e, k = kr }
+        put{ &e, a = "->base.kind = &ctx_adapter_kind; " }
         tmp{ &e, k = kr }
         around{ &e, a = "->inner = ", x = a, b = "; &" }
         tmp{ &e, k = kr }
@@ -3831,9 +3982,9 @@ namespace emit {
         if not bound { return false }
         return match x.k {
             fnref | nil => { false }
-            bind{ args } | tbind{ args } => { reaches_args{ e, args, slot } }
+            bind{ args } => { reaches_args{ e, args, slot } }
             dbind{ callee, args } => { reaches{ e, x = callee.*, slot } or reaches_args{ e, args, slot } }
-            fnconv{ e = a } => { holds{ e, x = a.*, slot } }
+            fnconv{ e = a } | sent{ e = a } => { holds{ e, x = a.*, slot } }
             local{ slot = n } => { n >= e.f.params.len }
             else => { true }
         }
@@ -3870,7 +4021,7 @@ namespace emit {
             deref{ ptr = a } | field{ base = a } | payload{ base = a } | addr{ place = a }
             | lnot{ e = a } | isnull{ e = a } | notnull{ e = a } | widen{ e = a } | some{ e = a }
             | cast{ e = a } | ptraddr{ e = a } | trunc{ e = a } | fnconv{ e = a } | repeat{ elem = a }
-            | neg{ e = a } | convert{ e = a } => {
+            | neg{ e = a } | convert{ e = a } | sent{ e = a } => {
                 writes{ e, x = a.* }
             }
             seq{ first = a, then = b } | land{ a, b } | lor{ a, b } | cmp{ a, b } | bits{ a, b }
@@ -3882,7 +4033,7 @@ namespace emit {
                 let h = match hi { some{ value } => { writes{ e, x = value.* } } null => { false } }
                 writes{ e, x = base.* } or writes{ e, x = lo.* } or h
             }
-            record{ items } | variant{ items } | bind{ args = items } | tbind{ args = items } => {
+            record{ items } | variant{ items } | bind{ args = items } => {
                 for i in 0..items.len {
                     if writes{ e, x = items[i].value } { return true }
                 }

@@ -150,13 +150,13 @@ namespace conn {
 
     // Shuts the connections that have gone `within_ns` without a token (shut_expired), looking
     // a few times in that time, until cancelled.
-    fn reap_unproven { mut net: Net, mut threads: Threads, mut clock: Clock, mut hub: sync::Guarded(hub::Hub), within_ns: u64 } -> ! {
+    fn reap_unproven { mut net: Net, mut threads: Threads, mut clock: Clock, hub: sync::Guarded(hub::Hub), within_ns: u64 } -> ! {
         let step = @max(@min(within_ns / 4, SECOND), SECOND / 50)
         while true {
             thread::sleep{ &threads, nanoseconds = step }
             try task::check{ cancel = &threads }
             let now = clock::read_monotonic{ &clock }
-            sync::with{ guarded = &hub, run = shut_expired{ &net, now, within_ns, _ } }
+            sync::with{ guarded = hub, run = shut_expired{ &net, now, within_ns, _ } }
         }
     }
 
@@ -188,10 +188,10 @@ namespace conn {
 
     // Accepts connections until cancelled, which cancels them. Connections without a token shown
     // are shut once their time is up (reap_unproven).
-    fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
+    fn serve { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, hub: sync::Guarded(hub::Hub), listener: net::Listener, server: Server } -> ! {
         if server.tls != null and server.fingerprint.len != proto::FINGERPRINT_LEN { return no_fingerprint }
         let mut conns = task::Group{ failures = task::Failures::keep, .. }
-        try task::start_concurrent_in{ &threads, group = &conns, run = reap_unproven{ &net, &threads, &clock, &hub, within_ns = server.unproven_ns, _ } }
+        try task::start_concurrent_in{ &threads, group = &conns, run = reap_unproven{ &net, &threads, &clock, hub, within_ns = server.unproven_ns, _ } }
         while true {
             let socket = net::accept{ &net, listener } iferr err{ error } {
                 if error is net::aborted { continue }
@@ -206,12 +206,12 @@ namespace conn {
                 continue
             }
             let since = clock::read_monotonic{ &clock }
-            if not sync::with{ guarded = &hub, run = admit_unproven{ socket, peer = peer.ip, since, most = server.unproven_most, peer_most = server.peer_unproven_most, loopback_most = server.loopback_unproven_most, _ } } {
+            if not sync::with{ guarded = hub, run = admit_unproven{ socket, peer = peer.ip, since, most = server.unproven_most, peer_most = server.peer_unproven_most, loopback_most = server.loopback_unproven_most, _ } } {
                 net::close{ &net, socket }
                 continue
             }
-            task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, socket, server, _ } } iferr {
-                sync::with{ guarded = &hub, run = forget_unproven{ socket = socket.id, _ } }
+            task::start_concurrent_in{ &threads, group = &conns, run = connection{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, socket, server, _ } } iferr {
+                sync::with{ guarded = hub, run = forget_unproven{ socket = socket.id, _ } }
                 net::close{ &net, socket }
             }
         }
@@ -223,13 +223,13 @@ namespace conn {
         return encrypt_loopback or not net::is_loopback{ ip = local }
     }
 
-    fn connection { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server } -> ! {
+    fn connection { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server } -> ! {
         defer net::close{ &net, socket }
         // Before the socket closes, and its number may be another's.
-        defer sync::with{ guarded = &hub, run = forget_unproven{ socket = socket.id, _ } }
+        defer sync::with{ guarded = hub, run = forget_unproven{ socket = socket.id, _ } }
         let local = try net::local_address{ &net, socket }
         if not is_encrypted{ local = local.ip, encrypt_loopback = server.encrypt_loopback } {
-            return serve_http{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, socket, server, stream = http::Stream::plain{ socket }, encrypted = false }
+            return serve_http{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, socket, server, stream = http::Stream::plain{ socket }, encrypted = false }
         }
         // Encrypted: TLS's handshake first, within its time; without the server's certificate,
         // nothing.
@@ -238,22 +238,22 @@ namespace conn {
         let mut session: tls::Stream
         task::run_within{ cancel = &net, nanoseconds = server.handshake_ns, run = tls::begin_server{ &net, stream = &session, socket, config, buffer = tb[..], _ } } iferr { return }
         let shared: *mut tls::Stream = &session
-        let served = serve_http{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, socket, server, stream = http::Stream::secure{ tls = shared }, encrypted = true }
+        let served = serve_http{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, socket, server, stream = http::Stream::secure{ tls = shared }, encrypted = true }
         // No longer counted before close_notify, which a peer that doesn't read may hold up: it
         // goes within CLOSE_NS where it can, and the session is freed either way.
-        sync::with{ guarded = &hub, run = forget_unproven{ socket = socket.id, _ } }
+        sync::with{ guarded = hub, run = forget_unproven{ socket = socket.id, _ } }
         task::run_within{ cancel = &net, nanoseconds = CLOSE_NS, run = tls::finish{ &net, stream = shared, _ } } iferr {}
         tls::free{ &net, stream = shared }
         return served
     }
 
     // A connection's HTTP over `stream`, its socket's or its TLS session's (`encrypted`).
-    fn serve_http { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server, stream: http::Stream, encrypted: bool } -> ! {
+    fn serve_http { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, hub: sync::Guarded(hub::Hub), socket: net::Socket, server: Server, stream: http::Stream, encrypted: bool } -> ! {
         let mut buffer: [16384]u8
         let mut fields: [100]http::Header
         let mut headers = fields[..]
         let mut conn = http::open{ stream, buffer = buffer[..] }
-        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &random, &hub, server, socket, encrypted, _ } }
+        _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ &threads, &proc, &fs, &mem, &clock, &random, hub, server, socket, encrypted, _ } }
     }
 
     // A request: the zultree tools' (mcp.ctx), on a plain connection only, which agents and
@@ -261,41 +261,42 @@ namespace conn {
     // has shown no token, is answered and the connection closed. On an encrypted connection the
     // proofs of a pairing are made over the server's certificate's fingerprint, and the local
     // token isn't taken (welcome_token).
-    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, socket: net::Socket, encrypted: bool, mut net: Net, exchange: http::Exchange } -> ! {
+    fn answer { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, hub: sync::Guarded(hub::Hub), server: Server, socket: net::Socket, encrypted: bool, mut net: Net, exchange: http::Exchange } -> ! {
         if mcp::is_path{ target = exchange.request.target } {
             if encrypted { return http::send_response{ &net, conn = exchange.conn, status = 404, headers = [], body = http::Body::bytes{ bytes = "zultree-server: the zultree tools are on this machine's loopback address\n" }, close = true } }
-            return try mcp::answer{ &threads, &proc, &fs, &mem, &clock, &hub, server, &net, exchange, socket }
+            return try mcp::answer{ &threads, &proc, &fs, &mem, &clock, hub, server, &net, exchange, socket }
         }
         if not websocket::is_handshake{ request = exchange.request } {
             return http::send_response{ &net, conn = exchange.conn, status = 404, headers = [], body = http::Body::bytes{ bytes = "zultree-server: connect with WebSocket\n" }, close = true }
         }
         let fingerprint: []u8 = if encrypted { server.fingerprint } else { "" }
-        let mut ws = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        let ws = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        defer websocket::free{ socket = ws }
         // A connection that fails ends; what it failed with is its own.
-        talk{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, tcp = socket, fingerprint, local_ok = not encrypted, receiver = &ws.receiver, sender = &ws.sender } iferr {}
+        talk{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, server, tcp = socket, fingerprint, local_ok = not encrypted, receiver = ws.receiver, sender = ws.sender } iferr {}
     }
 
     // A message the server sends, written as JSON into memory from std's heap.
-    fn send { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, message: proto::ToClient } -> ! {
+    fn send { mut net: Net, mut threads: Threads, mut mem: Mem, sender: websocket::Sender, message: proto::ToClient } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
         try proto::write_to_client{ &writer, value = message }
-        try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } }
+        try websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = json::view{ writer } } }
     }
 
     // A connection, from the client's first message.
     // `tcp`: its socket, which a revoke shuts. `fingerprint`: what a pair's proofs are made over.
     // `local_ok`: whether the local token is taken (on a plain connection only).
-    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, tcp: net::Socket, fingerprint: []u8, local_ok: bool, mut receiver: websocket::Receiver, mut sender: websocket::Sender } -> ! {
+    fn talk { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, hub: sync::Guarded(hub::Hub), server: Server, tcp: net::Socket, fingerprint: []u8, local_ok: bool, receiver: websocket::Receiver, sender: websocket::Sender } -> ! {
         // The first message, in buffers of its own: the large ones are made once it is taken.
         let mut first_buf: [FIRST_MOST]u8
         let mut first_scratch: [FIRST_SCRATCH]u8
         let mut little = arena::new{ buf = first_scratch[..] }
-        let first = task::run_within{ cancel = &threads, nanoseconds = HELLO_NS, run = websocket::receive{ &net, &threads, &receiver, &sender, into = first_buf[..], _ } } iferr { return }
+        let first = task::run_within{ cancel = &threads, nanoseconds = HELLO_NS, run = websocket::receive{ &net, &threads, receiver, sender, into = first_buf[..], _ } } iferr { return }
         let text{ text } = first else { return }
         if let reason = proto::check_first{ text = text.bytes, heap = &little, realloc = arena::alloc } {
-            return refuse{ &net, &threads, &mem, &sender, reason }
+            return refuse{ &net, &threads, &mem, sender, reason }
         }
         let mut reader = json::Reader{ input = text.bytes, .. }
         let first_message = try proto::read_to_server{ &reader, heap = &little, realloc = arena::alloc }
@@ -308,55 +309,55 @@ namespace conn {
         match first_message {
             hello{ token } => {
                 let now = agent::read_time{ &clock }
-                let known = try sync::with{ guarded = &hub, run = welcome_token{ &threads, &fs, &mem, data = server.data, token, local = server.token, local_ok, now, _ } }
+                let known = try sync::with{ guarded = hub, run = welcome_token{ &threads, &fs, &mem, data = server.data, token, local = server.token, local_ok, now, _ } }
                 joined = known ifnull {
                     thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
-                    return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_token }
+                    return refuse{ &net, &threads, &mem, sender, reason = proto::Refusal::wrong_token }
                 }
             }
             pair{ proof, nonce, name } => {
                 let now = agent::read_time{ &clock }
                 // A nonce that isn't one is a proof nothing makes: refused as a wrong code.
-                let key = if proto::is_nonce{ text = nonce } { sync::with{ guarded = &hub, run = pair::take_proof{ proof, fingerprint, nonce, now, _ } } } else { null }
+                let key = if proto::is_nonce{ text = nonce } { sync::with{ guarded = hub, run = pair::take_proof{ proof, fingerprint, nonce, now, _ } } } else { null }
                 let k = key ifnull {
                     thread::sleep{ &threads, nanoseconds = WRONG_TOKEN_NS }
-                    return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::wrong_code }
+                    return refuse{ &net, &threads, &mem, sender, reason = proto::Refusal::wrong_code }
                 }
                 proven = proto::make_server_proof{ key = k, fingerprint, nonce }
                 token = pair::make_token{ &random }
-                joined = try sync::with{ guarded = &hub, run = add_device{ &threads, &fs, &mem, data = server.data, name, token, added = now, _ } }
+                joined = try sync::with{ guarded = hub, run = add_device{ &threads, &fs, &mem, data = server.data, name, token, added = now, _ } }
             }
-            else => { return refuse{ &net, &threads, &mem, &sender, reason = proto::Refusal::not_hello } }
+            else => { return refuse{ &net, &threads, &mem, sender, reason = proto::Refusal::not_hello } }
         }
         let id = joined.conn
         let device = joined.device
-        sync::with{ guarded = &hub, run = forget_unproven{ socket = tcp.id, _ } }
+        sync::with{ guarded = hub, run = forget_unproven{ socket = tcp.id, _ } }
         let into = mem::pages{ &mem, size = MESSAGE_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
         // However this ends, the sending task ends with it: its connection is gone from the hub.
-        defer sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
+        defer sync::with{ guarded = hub, run = remove_conn{ conn = id, _ } }
         let answer = if first_message is hello { proto::ToClient::welcome{ version = proto::VERSION, device, machine = get_machine{ server } } } else { proto::ToClient::paired{ version = proto::VERSION, device, token = token[..], machine = get_machine{ server }, proof = proven[..] } }
-        try send{ &net, &threads, &mem, &sender, message = answer }
+        try send{ &net, &threads, &mem, sender, message = answer }
         let mut sending: task::Task(!)
-        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, &hub, &sender, tcp, conn = id, _ } }
+        try task::start_concurrent{ &threads, task = &sending, run = send_all{ &net, &threads, &mem, hub, sender, tcp, conn = id, _ } }
         // The pictures sent for the next `send` (picture.ctx).
         let mut uh = heap::new{ &mem }
         let mut uploads = picture::make_uploads{ heap = &uh }
         defer picture::free_uploads{ &uploads, heap = &uh }
         while true {
             arena::reset{ heap = &scratch }
-            let message = try websocket::receive{ &net, &threads, &receiver, &sender, into }
+            let message = try websocket::receive{ &net, &threads, receiver, sender, into }
             match message {
                 text{ text } => {
                     // A device revoked meanwhile: its connection is out of the hub, and closing.
-                    if not sync::with{ guarded = &hub, run = has_conn{ conn = id, _ } } { break }
+                    if not sync::with{ guarded = hub, run = has_conn{ conn = id, _ } } { break }
                     // Too long to read: its request, if it names one, is refused.
                     if text.bytes.len > TEXT_MOST {
                         picture::clear_uploads{ &uploads, heap = &uh }
-                        if let r = proto::find_request{ text = text.bytes } { try reply{ &net, &threads, &mem, &sender, request = r, error = "the message is longer than the server takes (4 MiB)", project = null, thread = null } }
+                        if let r = proto::find_request{ text = text.bytes } { try reply{ &net, &threads, &mem, sender, request = r, error = "the message is longer than the server takes (4 MiB)", project = null, thread = null } }
                         continue
                     }
                     let mut r = json::Reader{ input = text.bytes, .. }
@@ -364,26 +365,26 @@ namespace conn {
                         picture::clear_uploads{ &uploads, heap = &uh }
                         continue
                     }
-                    let handled = handle{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, server, &sender, conn = id, device, request, uploads }
+                    let handled = handle{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, server, sender, conn = id, device, request, uploads }
                     // Pictures a text message didn't take are let go.
                     picture::clear_uploads{ &uploads, heap = &uh }
                     if handled is err{ error } { return error }
                 }
                 binary{ bytes } => {
-                    if not sync::with{ guarded = &hub, run = has_conn{ conn = id, _ } } { break }
+                    if not sync::with{ guarded = hub, run = has_conn{ conn = id, _ } } { break }
                     picture::keep_upload{ &uploads, heap = &uh, bytes } iferr {}
                 }
                 close => { break }
             }
         }
-        sync::with{ guarded = &hub, run = remove_conn{ conn = id, _ } }
+        sync::with{ guarded = hub, run = remove_conn{ conn = id, _ } }
         try task::wait{ &threads, task = &sending }
     }
 
     // Refuses a first message, says why, and closes.
-    fn refuse { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, reason: proto::Refusal } -> ! {
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::refused{ reason, version = proto::VERSION } }
-        try websocket::close{ &net, &threads, &sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "refused" } }
+    fn refuse { mut net: Net, mut threads: Threads, mut mem: Mem, sender: websocket::Sender, reason: proto::Refusal } -> ! {
+        try send{ &net, &threads, &mem, sender, message = proto::ToClient::refused{ reason, version = proto::VERSION } }
+        try websocket::close{ &net, &threads, sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "refused" } }
     }
 
     // A connection let in: its number in the hub, and the device it is (0: the local token's).
@@ -413,36 +414,36 @@ namespace conn {
     // One of the client's messages, after its hello.
     // `device`: the device the connection is (0: this machine's, the local token).
     // `uploads`: the pictures sent just before it, for a `send`.
-    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, mut hub: sync::Guarded(hub::Hub), server: Server, mut sender: websocket::Sender, conn: u64, device: u32, request: proto::ToServer, uploads: picture::Uploads } -> ! {
+    fn handle { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut random: Random, hub: sync::Guarded(hub::Hub), server: Server, sender: websocket::Sender, conn: u64, device: u32, request: proto::ToServer, uploads: picture::Uploads } -> ! {
         let mut why: [4096]u8
         match request {
             add_project{ request, path } => {
-                let made = add_project{ &threads, &proc, &fs, &mem, &hub, server, path, why = why[..] }
+                let made = add_project{ &threads, &proc, &fs, &mem, hub, server, path, why = why[..] }
                 match made {
-                    ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = value, thread = null } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = cut_at_zero{ text = why[..] } } }
+                    ok{ value } => { try reply{ &net, &threads, &mem, sender, request, error = null, project = value, thread = null } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = cut_at_zero{ text = why[..] } } }
                 }
             }
             new_thread{ request, project, agent, base, more, mode, model, effort, name, role, new_role } => {
                 // The agent's role fills in what the request leaves out (role.ctx).
                 let pick = role::make_pick{ role, new_role } iferr err{ error } {
-                    try reply_failure{ &net, &threads, &mem, &sender, request, error, why = role::write_failure{ error, into = why[..] } }
+                    try reply_failure{ &net, &threads, &mem, sender, request, error, why = role::write_failure{ error, into = why[..] } }
                     return
                 }
-                let filled = sync::with{ guarded = &hub, run = role::fill{ project, pick, kind = agent, mode, model, effort, _ } } iferr err{ error } {
-                    try reply_failure{ &net, &threads, &mem, &sender, request, error, why = role::write_failure{ error, into = why[..] } }
+                let filled = sync::with{ guarded = hub, run = role::fill{ project, pick, kind = agent, mode, model, effort, _ } } iferr err{ error } {
+                    try reply_failure{ &net, &threads, &mem, sender, request, error, why = role::write_failure{ error, into = why[..] } }
                     return
                 }
                 if filled.kind != proto::Agent::claude and filled.kind != proto::Agent::codex {
-                    try reply{ &net, &threads, &mem, &sender, request, error = "this server runs Claude and Codex only", project = null, thread = null }
+                    try reply{ &net, &threads, &mem, sender, request, error = "this server runs Claude and Codex only", project = null, thread = null }
                     return
                 }
                 let mut said: slot::Said
                 let time = agent::read_time{ &clock }
-                let made = pool::start_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, agent = filled.kind, base, more, mode = filled.mode, model = filled.model[..filled.model_len], effort = filled.effort[..filled.effort_len], name = name ifnull "", role = filled.choice, time, parent = 0, first = "", by = null, calling = null, &said }
+                let made = pool::start_thread{ &threads, &proc, &fs, &mem, hub, data = server.data, project, agent = filled.kind, base, more, mode = filled.mode, model = filled.model[..filled.model_len], effort = filled.effort[..filled.effort_len], name = name ifnull "", role = filled.choice, time, parent = 0, first = "", by = null, calling = null, &said }
                 match made {
-                    ok{ value } => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = value } }
-                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                    ok{ value } => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread = value } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, sender, request, error, said } }
                 }
             }
             send{ request, thread, agent = number, text, pictures } => {
@@ -454,49 +455,49 @@ namespace conn {
                 let mut listed: []proto::Picture = []
                 if count > 0 {
                     // A message the hub would refuse keeps no pictures.
-                    sync::with{ guarded = &hub, run = hub::check_send{ thread, agent = number, size = text.len, _ } } iferr err{ error } {
-                        try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } }
+                    sync::with{ guarded = hub, run = hub::check_send{ thread, agent = number, size = text.len, _ } } iferr err{ error } {
+                        try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_agent_failure{ error, into = why[..] } }
                         return
                     }
                     // Its pictures, into the thread's folder first (picture.ctx).
-                    let paths = sync::with{ guarded = &hub, run = copy_thread_paths{ thread, _ } }
+                    let paths = sync::with{ guarded = hub, run = copy_thread_paths{ thread, _ } }
                     if paths.dir_len == 0 {
-                        try reply_failure{ &net, &threads, &mem, &sender, request, error = hub::no_thread{ id = thread }, why = "there is no such thread" }
+                        try reply_failure{ &net, &threads, &mem, sender, request, error = hub::no_thread{ id = thread }, why = "there is no such thread" }
                         return
                     }
                     picture::store_pictures{ &fs, &mem, uploads, request, count, dir = paths.dir[..paths.dir_len], conn, into = stored[..], names } iferr err{ error } {
-                        try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_picture_failure{ error, into = why[..] } }
+                        try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_picture_failure{ error, into = why[..] } }
                         return
                     }
                     listed = stored[..count]
                 }
                 let time = agent::read_time{ &clock }
-                let sent = sync::with{ guarded = &hub, run = hub::send_pictures{ &fs, &mem, thread, agent = number, time, text, pictures = listed, _ } }
+                let sent = sync::with{ guarded = hub, run = hub::send_pictures{ &fs, &mem, thread, agent = number, time, text, pictures = listed, _ } }
                 match sent {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread = null } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             picture{ request, thread, name } => {
-                let paths = sync::with{ guarded = &hub, run = copy_thread_paths{ thread, _ } }
+                let paths = sync::with{ guarded = hub, run = copy_thread_paths{ thread, _ } }
                 if paths.dir_len == 0 {
-                    try reply{ &net, &threads, &mem, &sender, request, error = "there is no such thread", project = null, thread = null }
+                    try reply{ &net, &threads, &mem, sender, request, error = "there is no such thread", project = null, thread = null }
                     return
                 }
                 let mut h = heap::new{ &mem }
                 let read = picture::read_picture{ &fs, heap = &h, dir = paths.dir[..paths.dir_len], name } iferr {
-                    try reply{ &net, &threads, &mem, &sender, request, error = "the thread has no such picture", project = null, thread = null }
+                    try reply{ &net, &threads, &mem, sender, request, error = "the thread has no such picture", project = null, thread = null }
                     return
                 }
                 defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = read.bytes, count = 0 }
                 let message = try picture::write_picture_message{ heap = &h, request, thread, name, read }
                 defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = message, count = 0 }
-                try websocket::send_binary{ &net, &threads, &sender, bytes = message }
+                try websocket::send_binary{ &net, &threads, sender, bytes = message }
             }
             list_files{ request, thread } => {
-                let paths = sync::with{ guarded = &hub, run = copy_thread_paths{ thread, _ } }
+                let paths = sync::with{ guarded = hub, run = copy_thread_paths{ thread, _ } }
                 if paths.dir_len == 0 or paths.archived {
-                    try reply{ &net, &threads, &mem, &sender, request, error = if paths.archived { "the thread is archived: unarchive it first" } else { "there is no such thread" }, project = null, thread = null }
+                    try reply{ &net, &threads, &mem, sender, request, error = if paths.archived { "the thread is archived: unarchive it first" } else { "there is no such thread" }, project = null, thread = null }
                     return
                 }
                 let mut h = heap::new{ &mem }
@@ -505,132 +506,133 @@ namespace conn {
                 let mut listed = list::new([]u8){ realloc = heap::alloc, heap = &h }
                 defer list::free{ list = &listed }
                 let cut = picture::list_files{ &proc, &fs, cwd = paths.cwd[..paths.cwd_len], &text, paths = &listed } iferr err{ error } {
-                    try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] }
+                    try reply_failure{ &net, &threads, &mem, sender, request, error, why = why[..0] }
                     return
                 }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::files{ request, thread, paths = list::items{ list = listed }, cut } }
+                try send{ &net, &threads, &mem, sender, message = proto::ToClient::files{ request, thread, paths = list::items{ list = listed }, cut } }
             }
             add_agent{ request, thread, agent = kind, mode, model, effort, name, role, new_role } => {
                 let time = agent::read_time{ &clock }
                 let pick = role::make_pick{ role, new_role } iferr err{ error } {
-                    try reply_failure{ &net, &threads, &mem, &sender, request, error, why = role::write_failure{ error, into = why[..] } }
+                    try reply_failure{ &net, &threads, &mem, sender, request, error, why = role::write_failure{ error, into = why[..] } }
                     return
                 }
-                match sync::with{ guarded = &hub, run = role::add_agent{ &fs, &mem, thread, kind, mode, model, effort, name = name ifnull "", pick, time, _ } } {
-                    ok{ value } => { try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question = null, agent = value, made = null } } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                match sync::with{ guarded = hub, run = role::add_agent{ &fs, &mem, thread, kind, mode, model, effort, name = name ifnull "", pick, time, _ } } {
+                    ok{ value } => { try send{ &net, &threads, &mem, sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question = null, agent = value, made = null } } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             remove_agent{ request, thread, agent = number } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = hub::remove_agent{ &fs, &mem, thread, agent = number, time, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                match sync::with{ guarded = hub, run = hub::remove_agent{ &fs, &mem, thread, agent = number, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             change_agent{ request, thread, agent = number, kind, model, effort, name } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = hub::change_agent{ &fs, &mem, thread, agent = number, kind, model, effort, name, time, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                match sync::with{ guarded = hub, run = hub::change_agent{ &fs, &mem, thread, agent = number, kind, model, effort, name, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             rename_thread{ request, thread, title } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = hub::rename_thread{ &fs, &mem, thread, title, time, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                match sync::with{ guarded = hub, run = hub::rename_thread{ &fs, &mem, thread, title, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
-            subscribe{ thread, after } => { try sync::with{ guarded = &hub, run = subscribe{ conn, thread, after, _ } } }
+            subscribe{ thread, after } => { try sync::with{ guarded = hub, run = subscribe{ conn, thread, after, _ } } }
             stop{ request, thread, agent = number, turn } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = approval::stop_turn{ &fs, &mem, thread, agent = number, turn, time, cancel = proto::Cancel::stop, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                match sync::with{ guarded = hub, run = approval::stop_turn{ &fs, &mem, thread, agent = number, turn, time, cancel = proto::Cancel::stop, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread = null } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             remove_message{ request, thread, message } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = hub::remove_message{ &fs, &mem, thread, message, time, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = if error is hub::not_waiting { "that message isn't waiting: the agent has it, it ran, or it was removed" } else { why[..0] } } }
+                match sync::with{ guarded = hub, run = hub::remove_message{ &fs, &mem, thread, message, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = if error is hub::not_waiting { "that message isn't waiting: the agent has it, it ran, or it was removed" } else { why[..0] } } }
                 }
             }
             set_mode{ request, thread, agent = number, mode } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = hub::set_mode{ &fs, &mem, thread, agent = number, mode, time, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
+                match sync::with{ guarded = hub, run = hub::set_mode{ &fs, &mem, thread, agent = number, mode, time, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_agent_failure{ error, into = why[..] } } }
                 }
             }
             answer{ request, thread, approval = number, answer, message, mode } => {
                 let time = agent::read_time{ &clock }
-                match sync::with{ guarded = &hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time, by = if device == 0 { proto::By::you } else { proto::By::device{ device } }, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = write_answer_failure{ error, into = why[..] } } }
+                match sync::with{ guarded = hub, run = approval::answer{ &fs, &mem, thread, approval = number, answer, message, mode, time, by = if device == 0 { proto::By::you } else { proto::By::device{ device } }, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = write_answer_failure{ error, into = why[..] } } }
                 }
             }
             archive{ request, thread } => {
                 let time = agent::read_time{ &clock }
                 let mut said: slot::Said
-                match pool::archive_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, thread, time, &said } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                match pool::archive_thread{ &threads, &proc, &fs, &mem, hub, data = server.data, thread, time, &said } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, sender, request, error, said } }
                 }
             }
             unarchive{ request, thread, more } => {
                 let time = agent::read_time{ &clock }
                 let mut said: slot::Said
-                match pool::unarchive_thread{ &threads, &proc, &fs, &mem, &hub, data = server.data, thread, more, time, &said } {
+                match pool::unarchive_thread{ &threads, &proc, &fs, &mem, hub, data = server.data, thread, more, time, &said } {
                     ok{ value } => {
                         // A conflict: the thread is back, without its work, and says why.
                         let error: ?[]u8 = if value == slot::Restore::conflict { pool::write_conflict{ said, thread, into = why[..] } } else { null }
-                        try reply{ &net, &threads, &mem, &sender, request, error, project = null, thread }
+                        try reply{ &net, &threads, &mem, sender, request, error, project = null, thread }
                     }
-                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, sender, request, error, said } }
                 }
             }
             get_settings{ request, project } => {
-                let copied = sync::with{ guarded = &hub, run = pool::copy_settings{ &mem, project, _ } } iferr err{ error } {
-                    try reply_failure{ &net, &threads, &mem, &sender, request, error, why = why[..0] }
+                let copied = sync::with{ guarded = hub, run = pool::copy_settings{ &mem, project, _ } } iferr err{ error } {
+                    try reply_failure{ &net, &threads, &mem, sender, request, error, why = why[..0] }
                     return
                 }
+                let text = sync::take{ owned = copied }
                 let mut h = heap::new{ &mem }
-                defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = copied, count = 0 }
+                defer _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = text, count = 0 }
                 let pages = mem::pages{ &mem, size = MESSAGE_MOST } ifnull { return alloc::out_of_memory }
                 defer mem::release{ &mem, pages }
                 let mut scratch = arena::new{ buf = pages }
-                let settings = try pool::read_settings{ text = copied, &scratch }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::settings{ request, project, settings } }
+                let settings = try pool::read_settings{ text, &scratch }
+                try send{ &net, &threads, &mem, sender, message = proto::ToClient::settings{ request, project, settings } }
             }
             set_settings{ request, project, settings } => {
-                match sync::with{ guarded = &hub, run = pool::change_settings{ &threads, &fs, &mem, data = server.data, project, settings, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project, thread = null } }
+                match sync::with{ guarded = hub, run = pool::change_settings{ &threads, &fs, &mem, data = server.data, project, settings, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project, thread = null } }
                     err{ error } => {
                         let text: []u8 = if error is pool::bad_settings{ why = w } { w } else { "" }
-                        try reply_failure{ &net, &threads, &mem, &sender, request, error, why = text }
+                        try reply_failure{ &net, &threads, &mem, sender, request, error, why = text }
                     }
                 }
             }
             remove_slot{ request, project, slot = n, discard } => {
                 let mut said: slot::Said
-                match pool::remove_slot{ &threads, &proc, &fs, &mem, &hub, data = server.data, project, n, discard, &said } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project, thread = null } }
-                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                match pool::remove_slot{ &threads, &proc, &fs, &mem, hub, data = server.data, project, n, discard, &said } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project, thread = null } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, sender, request, error, said } }
                 }
             }
             new_pair_code{ request } => {
                 // Only this machine's client lets another device in.
                 if device != 0 {
-                    try reply{ &net, &threads, &mem, &sender, request, error = "only the server's own machine makes pairing codes", project = null, thread = null }
+                    try reply{ &net, &threads, &mem, sender, request, error = "only the server's own machine makes pairing codes", project = null, thread = null }
                     return
                 }
                 let code = pair::make_code{ &random }
                 // Its key, made outside the hub's lock (about 230 ms).
                 let key = proto::derive_pair_key{ code }
                 let expires = agent::read_time{ &clock } + pair::CODE_MS
-                try sync::with{ guarded = &hub, run = pair::add_code{ key, expires, _ } }
+                try sync::with{ guarded = hub, run = pair::add_code{ key, expires, _ } }
                 let mut shown: [11]u8
                 pair::show_code{ code, into = &shown }
                 // Where a device reaches the server, as `zultree-server pair`'s link names it.
@@ -640,16 +642,16 @@ namespace conn {
                 let place = bind::find_pair_place{ ips = server.listen }
                 if let x = place.ip { try utf8::push_fmt{ b = &host, text = @fmt("{}", net::push_ip{ ip = x, _ }) } }
                 let named: ?[]u8 = if place.ip != null { utf8::view{ b = host }.bytes } else { null }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::pair_code{ request, code = shown[..], expires, host = named, reach = place.reach, pin = server.fingerprint } }
+                try send{ &net, &threads, &mem, sender, message = proto::ToClient::pair_code{ request, code = shown[..], expires, host = named, reach = place.reach, pin = server.fingerprint } }
             }
             changes{ request, thread, turn, first } => {
                 let mut h = heap::new{ &mem }
                 let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
                 defer json::free{ &writer }
                 let mut said: slot::Said
-                match ckpt::write_changes{ &threads, &proc, &fs, &mem, &hub, request, thread, turn, first, &writer, &said } {
-                    ok => { try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } } }
-                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                match ckpt::write_changes{ &threads, &proc, &fs, &mem, hub, request, thread, turn, first, &writer, &said } {
+                    ok => { try websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = json::view{ writer } } } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, sender, request, error, said } }
                 }
             }
             file_diff{ request, thread, from, to, path, old, at } => {
@@ -657,9 +659,9 @@ namespace conn {
                 let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
                 defer json::free{ &writer }
                 let mut said: slot::Said
-                match ckpt::write_file{ &proc, &fs, &mem, &hub, request, thread, from, to, path, old, at = at ifnull 0, &writer, &said } {
-                    ok => { try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } } }
-                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                match ckpt::write_file{ &proc, &fs, &mem, hub, request, thread, from, to, path, old, at = at ifnull 0, &writer, &said } {
+                    ok => { try websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = json::view{ writer } } } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, sender, request, error, said } }
                 }
             }
             revert{ request, thread, turn, sure, undo } => {
@@ -667,81 +669,81 @@ namespace conn {
                 let mut said: slot::Said
                 if not sure {
                     // Not sure yet: the client asks, and sends it again.
-                    match ckpt::check_revert{ &threads, &proc, &fs, &mem, &hub, thread, turn, undo = undo ifnull 0, &said } {
-                        ok => { try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question = proto::Question::revert{ turn }, agent = null, made = null } } }
-                        err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                    match ckpt::check_revert{ &threads, &proc, &fs, &mem, hub, thread, turn, undo = undo ifnull 0, &said } {
+                        ok => { try send{ &net, &threads, &mem, sender, message = proto::ToClient::reply{ request, error = null, project = null, thread, question = proto::Question::revert{ turn }, agent = null, made = null } } }
+                        err{ error } => { try reply_pool_failure{ &net, &threads, &mem, sender, request, error, said } }
                     }
                     return
                 }
-                match revert_in_steps{ &net, &threads, &proc, &fs, &mem, &hub, &sender, request, thread, turn, undo = undo ifnull 0, time, &said } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread } }
-                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, &sender, request, error, said } }
+                match revert_in_steps{ &net, &threads, &proc, &fs, &mem, hub, sender, request, thread, turn, undo = undo ifnull 0, time, &said } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread } }
+                    err{ error } => { try reply_pool_failure{ &net, &threads, &mem, sender, request, error, said } }
                 }
             }
             devices{ request } => {
-                let listed = try sync::with{ guarded = &hub, run = copy_devices{ &mem, asking = device, _ } }
+                let listed = sync::take{ owned = try sync::with{ guarded = hub, run = copy_devices{ &mem, asking = device, _ } } }
                 defer free_devices{ &mem, listed }
-                try send{ &net, &threads, &mem, &sender, message = proto::ToClient::devices{ request, devices = listed.devices, version = listed.version } }
+                try send{ &net, &threads, &mem, sender, message = proto::ToClient::devices{ request, devices = listed.devices, version = listed.version } }
             }
             revoke{ request, device = gone, sure } => {
                 // A device revoking itself is asked first.
                 if gone == device and not sure {
-                    try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project = null, thread = null, question = proto::Question::revoke_self{ device = gone }, agent = null, made = null } }
+                    try send{ &net, &threads, &mem, sender, message = proto::ToClient::reply{ request, error = null, project = null, thread = null, question = proto::Question::revoke_self{ device = gone }, agent = null, made = null } }
                     return
                 }
-                match sync::with{ guarded = &hub, run = revoke_device{ &threads, &fs, &mem, data = server.data, id = gone, _ } } {
-                    ok => { try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = if error is pair::no_device { "there is no such device" } else { why[..0] } } }
+                match sync::with{ guarded = hub, run = revoke_device{ &threads, &fs, &mem, data = server.data, id = gone, _ } } {
+                    ok => { try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread = null } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = if error is pair::no_device { "there is no such device" } else { why[..0] } } }
                 }
             }
             stop_server{ request } => {
                 if device != 0 {
-                    try reply{ &net, &threads, &mem, &sender, request, error = "only the server's own machine may stop it", project = null, thread = null }
+                    try reply{ &net, &threads, &mem, sender, request, error = "only the server's own machine may stop it", project = null, thread = null }
                     return
                 }
-                try reply{ &net, &threads, &mem, &sender, request, error = null, project = null, thread = null }
-                sync::with{ guarded = &hub, run = ask_stop{ _ } }
+                try reply{ &net, &threads, &mem, sender, request, error = null, project = null, thread = null }
+                sync::with{ guarded = hub, run = ask_stop{ _ } }
             }
-            subscribe_todos{ project, after } => { try sync::with{ guarded = &hub, run = subscribe_todos{ conn, project, after, _ } } }
+            subscribe_todos{ project, after } => { try sync::with{ guarded = hub, run = subscribe_todos{ conn, project, after, _ } } }
             change_todos{ request, project, change } => {
                 let time = agent::read_time{ &clock }
                 let by = if device == 0 { proto::By::you } else { proto::By::device{ device } }
-                match sync::with{ guarded = &hub, run = todo::change{ &threads, &fs, &mem, data = server.data, project, by, time, change, _ } } {
+                match sync::with{ guarded = hub, run = todo::change{ &threads, &fs, &mem, data = server.data, project, by, time, change, _ } } {
                     ok{ value } => {
                         let made: ?u64 = if value == 0 { null } else { value }
-                        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project, thread = null, question = null, agent = null, made } }
+                        try send{ &net, &threads, &mem, sender, message = proto::ToClient::reply{ request, error = null, project, thread = null, question = null, agent = null, made } }
                     }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = todo::write_failure{ error, into = why[..] } } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = todo::write_failure{ error, into = why[..] } } }
                 }
             }
             save_role{ request, project, role, name, brief, agent, model, effort, mode, base } => {
                 let time = agent::read_time{ &clock }
                 let c = role::Content{ name, brief, agent, model = model ifnull "", effort = effort ifnull "", mode }
-                let saved = sync::with{ guarded = &hub, run = role::save_from{ &threads, &fs, &mem, data = server.data, project, role, c, base, by = by_of{ device }, time, _ } }
-                try reply_role{ &net, &threads, &mem, &sender, request, project, saved }
+                let saved = sync::with{ guarded = hub, run = role::save_from{ &threads, &fs, &mem, data = server.data, project, role, c, base, by = by_of{ device }, time, _ } }
+                try reply_role{ &net, &threads, &mem, sender, request, project, saved }
             }
             restore_role{ request, project, role, version } => {
                 let time = agent::read_time{ &clock }
-                let saved = sync::with{ guarded = &hub, run = role::restore{ &threads, &fs, &mem, data = server.data, project, role, version, by = by_of{ device }, time, _ } }
-                try reply_role{ &net, &threads, &mem, &sender, request, project, saved }
+                let saved = sync::with{ guarded = hub, run = role::restore{ &threads, &fs, &mem, data = server.data, project, role, version, by = by_of{ device }, time, _ } }
+                try reply_role{ &net, &threads, &mem, sender, request, project, saved }
             }
             delete_role{ request, project, role } => {
                 let time = agent::read_time{ &clock }
-                let saved = sync::with{ guarded = &hub, run = role::delete{ &threads, &fs, &mem, data = server.data, project, role, by = by_of{ device }, time, _ } }
-                try reply_role{ &net, &threads, &mem, &sender, request, project, saved }
+                let saved = sync::with{ guarded = hub, run = role::delete{ &threads, &fs, &mem, data = server.data, project, role, by = by_of{ device }, time, _ } }
+                try reply_role{ &net, &threads, &mem, sender, request, project, saved }
             }
             copy_role{ request, project, role, version, to, name } => {
                 let time = agent::read_time{ &clock }
-                let saved = sync::with{ guarded = &hub, run = role::copy{ &threads, &fs, &mem, data = server.data, project, role, version, to, name, by = by_of{ device }, time, _ } }
-                try reply_role{ &net, &threads, &mem, &sender, request, project = to, saved }
+                let saved = sync::with{ guarded = hub, run = role::copy{ &threads, &fs, &mem, data = server.data, project, role, version, to, name, by = by_of{ device }, time, _ } }
+                try reply_role{ &net, &threads, &mem, sender, request, project = to, saved }
             }
             read_role{ request, project, role, version } => {
                 let mut h = heap::new{ &mem }
                 let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
                 defer json::free{ &writer }
-                match sync::with{ guarded = &hub, run = role::write_read{ &mem, request, project, role, version, &writer, _ } } {
-                    ok => { try websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = json::view{ writer } } } }
-                    err{ error } => { try reply_failure{ &net, &threads, &mem, &sender, request, error, why = role::write_failure{ error, into = why[..] } } }
+                match sync::with{ guarded = hub, run = role::write_read{ &mem, request, project, role, version, &writer, _ } } {
+                    ok => { try websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = json::view{ writer } } } }
+                    err{ error } => { try reply_failure{ &net, &threads, &mem, sender, request, error, why = role::write_failure{ error, into = why[..] } } }
                 }
             }
             hello => {}
@@ -794,12 +796,12 @@ namespace conn {
 
     // The reply to a change of roles: its `made`, the role it saved (in `project`), or why it
     // was refused.
-    fn reply_role { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, project: u32, saved: !role::Saved } -> ! {
+    fn reply_role { mut net: Net, mut threads: Threads, mut mem: Mem, sender: websocket::Sender, request: u32, project: u32, saved: !role::Saved } -> ! {
         match saved {
-            ok{ value } => { try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = null, project, thread = null, question = null, agent = null, made = value.id } } }
+            ok{ value } => { try send{ &net, &threads, &mem, sender, message = proto::ToClient::reply{ request, error = null, project, thread = null, question = null, agent = null, made = value.id } } }
             err{ error } => {
                 let mut why: [4096]u8
-                try reply_failure{ &net, &threads, &mem, &sender, request, error, why = role::write_failure{ error, into = why[..] } }
+                try reply_failure{ &net, &threads, &mem, sender, request, error, why = role::write_failure{ error, into = why[..] } }
             }
         }
     }
@@ -811,7 +813,7 @@ namespace conn {
 
     // The paired devices as a client is sent them, `asking` the device that asks, in memory from
     // std's heap that free_devices gives back.
-    fn copy_devices { value: hub::Hub, mut mem: Mem, asking: u32 } -> !Listed {
+    fn copy_devices { value: hub::Hub, mut mem: Mem, asking: u32 } -> !sync::Owned(Listed) {
         let mut heap = heap::new{ &mem }
         let devices = list::items{ list = value.devices }
         let mut size: usize = 0
@@ -825,7 +827,7 @@ namespace conn {
             at = at + d.name.len
             out[i] = proto::Device{ id = d.id, name, added = d.added, seen = d.seen, you = d.id == asking }
         }
-        return Listed{ devices = out, names, version = value.devices_version }
+        return sync::own{ value = Listed{ devices = out, names, version = value.devices_version } }
     }
 
     fn free_devices { mut mem: Mem, listed: Listed } {
@@ -849,7 +851,7 @@ namespace conn {
     // or a script said, and the question its request may be sent again with the answer to:
     // pool_full, where every slot is busy and the project has its most; discard, where the slot
     // to remove has changes.
-    fn reply_pool_failure { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: error, said: slot::Said } -> ! {
+    fn reply_pool_failure { mut net: Net, mut threads: Threads, mut mem: Mem, sender: websocket::Sender, request: u32, error: error, said: slot::Said } -> ! {
         let mut why: [4096]u8
         let mut fixed = fixed::new{ buf = why[..] }
         let mut b = utf8::builder{ realloc = fixed::alloc, heap = &fixed }
@@ -886,9 +888,9 @@ namespace conn {
         } else {
             let n = slot::write_why{ error, said, into = why[..] }
             if error is slot::has_changes { question = proto::Question::discard{ why = why[..n], changes = said.hash } }
-            return try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = why[..n], project = null, thread = null, question, agent = null, made = null } }
+            return try send{ &net, &threads, &mem, sender, message = proto::ToClient::reply{ request, error = why[..n], project = null, thread = null, question, agent = null, made = null } }
         }
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error = utf8::view{ b }.bytes, project = null, thread = null, question, agent = null, made = null } }
+        try send{ &net, &threads, &mem, sender, message = proto::ToClient::reply{ request, error = utf8::view{ b }.bytes, project = null, thread = null, question, agent = null, made = null } }
     }
 
     // Why a request about an agent was refused, in words, into `into` (empty: the error's name).
@@ -935,8 +937,8 @@ namespace conn {
         return utf8::view{ b }.bytes
     }
 
-    fn reply { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: ?[]u8, project: ?u32, thread: ?u64 } -> ! {
-        try send{ &net, &threads, &mem, &sender, message = proto::ToClient::reply{ request, error, project, thread, question = null, agent = null, made = null } }
+    fn reply { mut net: Net, mut threads: Threads, mut mem: Mem, sender: websocket::Sender, request: u32, error: ?[]u8, project: ?u32, thread: ?u64 } -> ! {
+        try send{ &net, &threads, &mem, sender, message = proto::ToClient::reply{ request, error, project, thread, question = null, agent = null, made = null } }
     }
 
     // A sure revert (or undo, `undo` not 0) of the thread, the client told of each step as it
@@ -946,7 +948,7 @@ namespace conn {
     // (the client gone) doesn't stop the revert: between the claim and the revert's own steps,
     // which let the slot go when they fail, nothing can fail but the wait for the processes,
     // which lets it go too.
-    fn revert_in_steps { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut sender: websocket::Sender, request: u32, thread: u64, turn: u32, undo: u64, time: u64, mut said: slot::Said } -> ! {
+    fn revert_in_steps { mut net: Net, mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), sender: websocket::Sender, request: u32, thread: u64, turn: u32, undo: u64, time: u64, mut said: slot::Said } -> ! {
         let mut h = heap::new{ &mem }
         let mut closing = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ writer = &closing }
@@ -963,30 +965,30 @@ namespace conn {
         try proto::write_to_client{ writer = &restoring3, value = proto::ToClient::progress{ request, step = 3, steps = 3, doing = proto::RevertStep::restoring } }
         try proto::write_to_client{ writer = &saving2, value = proto::ToClient::progress{ request, step = 1, steps = 2, doing = proto::RevertStep::saving } }
         try proto::write_to_client{ writer = &restoring2, value = proto::ToClient::progress{ request, step = 2, steps = 2, doing = proto::RevertStep::restoring } }
-        let claimed = try ckpt::claim_revert{ &threads, &mem, &hub, thread, turn, undo }
+        let claimed = try ckpt::claim_revert{ &threads, &mem, hub, thread, turn, undo }
         defer ckpt::free_look{ &mem, look = claimed.look }
         if claimed.closing {
-            tell_text{ &net, &threads, &sender, text = json::view{ writer = closing } }
-            try ckpt::wait_closed{ &threads, &hub, thread }
+            tell_text{ &net, &threads, sender, text = json::view{ writer = closing } }
+            try ckpt::wait_closed{ &threads, hub, thread }
         }
         let saving = if claimed.closing { json::view{ writer = saving3 } } else { json::view{ writer = saving2 } }
         let restoring = if claimed.closing { json::view{ writer = restoring3 } } else { json::view{ writer = restoring2 } }
-        let tell = tell_step{ &net, &threads, &sender, saving, restoring, _ }
-        try ckpt::finish_thread_revert{ &proc, &fs, &mem, &hub, claimed, thread, undo, time, tell, &said }
+        let tell = tell_step{ &net, &threads, sender, saving, restoring, _ }
+        try ckpt::finish_thread_revert{ &proc, &fs, &mem, hub, claimed, thread, undo, time, tell, &said }
     }
 
     // A revert's step told to the client: its message, written before.
-    fn tell_step { mut net: Net, mut threads: Threads, mut sender: websocket::Sender, saving: []u8, restoring: []u8, doing: proto::RevertStep } {
-        tell_text{ &net, &threads, &sender, text = if doing == proto::RevertStep::saving { saving } else { restoring } }
+    fn tell_step { mut net: Net, mut threads: Threads, sender: websocket::Sender, saving: []u8, restoring: []u8, doing: proto::RevertStep } {
+        tell_text{ &net, &threads, sender, text = if doing == proto::RevertStep::saving { saving } else { restoring } }
     }
 
     // A message sent, if it can be: a client gone misses it, and the work goes on.
-    fn tell_text { mut net: Net, mut threads: Threads, mut sender: websocket::Sender, text: []u8 } {
-        _ = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = text } } iferr {}
+    fn tell_text { mut net: Net, mut threads: Threads, sender: websocket::Sender, text: []u8 } {
+        _ = websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = text } } iferr {}
     }
 
     // A reply that a request failed: `why` if there is one, otherwise the error's name.
-    fn reply_failure { mut net: Net, mut threads: Threads, mut mem: Mem, mut sender: websocket::Sender, request: u32, error: error, why: []u8 } -> ! {
+    fn reply_failure { mut net: Net, mut threads: Threads, mut mem: Mem, sender: websocket::Sender, request: u32, error: error, why: []u8 } -> ! {
         let mut buf: [1024]u8
         let mut text: []u8 = why
         if text.len == 0 {
@@ -995,7 +997,7 @@ namespace conn {
             utf8::push_fmt{ &b, text = @fmt("{}", error) } iferr {}
             text = utf8::view{ b }.bytes
         }
-        try reply{ &net, &threads, &mem, &sender, request, error = text, project = null, thread = null }
+        try reply{ &net, &threads, &mem, sender, request, error = text, project = null, thread = null }
     }
 
     error not_a_repo
@@ -1009,7 +1011,7 @@ namespace conn {
     // Adds the project of the git repo `path` is in, at the repo's top folder, and saves the
     // projects: its id. On not_a_repo, `why` says what git said (up to a zero byte); a repo that is
     // a project already is refused (hub::already_a_project), `why` saying so.
-    fn add_project { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), server: Server, path: []u8, why: []mut u8 } -> !u32 {
+    fn add_project { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), server: Server, path: []u8, why: []mut u8 } -> !u32 {
         // `why` says nothing (cut_at_zero) unless a reason is written into it.
         if why.len > 0 { why[0] = 0 }
         let mut said: slot::Said
@@ -1028,14 +1030,14 @@ namespace conn {
         // A repo that is a project already is refused (by its top folder, its case aside on
         // Windows), its path and project said.
         let windows = std::proc::os{ &proc } == std::Os::windows
-        let id = sync::with{ guarded = &hub, run = hub::add_new_project{ repo, windows, _ } } iferr err{ error } {
+        let id = sync::with{ guarded = hub, run = hub::add_new_project{ repo, windows, _ } } iferr err{ error } {
             if error is hub::already_a_project{ id = had } {
                 let text = slot::write_fmt{ into = why, text = @fmt("{} is project {} already", repo, had) } iferr { "" }
                 if text.len < why.len { why[text.len] = 0 }
             }
             return error
         }
-        try sync::with{ guarded = &hub, run = store::save_projects{ &threads, &fs, &mem, data = server.data, _ } }
+        try sync::with{ guarded = hub, run = store::save_projects{ &threads, &fs, &mem, data = server.data, _ } }
         return id
     }
 
@@ -1147,7 +1149,7 @@ namespace conn {
 
     // The next message to send the connection; null once the connection is gone. A connection
     // whose device was revoked is taken out of the hub, and told why.
-    fn take_one { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> !?Took {
+    fn take_one { mut value: hub::Hub, mut mem: Mem, conn: u64 } -> !?sync::Owned(Took) {
         let c = find_conn{ value, conn } ifnull { return null }
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
@@ -1155,16 +1157,16 @@ namespace conn {
         if c.revoked {
             remove_conn{ &value, conn }
             try proto::write_to_client{ &writer, value = proto::ToClient::refused{ reason = proto::Refusal::revoked, version = proto::VERSION } }
-            return Took{ bytes = try copy{ &mem, bytes = json::view{ writer } }, ends = try make_ends{ &mem }, last = true }
+            return sync::own{ value = Took{ bytes = try copy{ &mem, bytes = json::view{ writer } }, ends = try make_ends{ &mem }, last = true } }
         }
-        if let pieces = try take_todos{ value, &mem, c } { return Took{ bytes = pieces.bytes, ends = pieces.ends, last = false } }
+        if let pieces = try take_todos{ value, &mem, c } { return sync::own{ value = Took{ bytes = pieces.bytes, ends = pieces.ends, last = false } } }
         // Every project's roles, a message each, after any change.
         if c.seen_threads >= value.threads_version and c.seen_projects >= value.projects_version and c.seen_roles < value.roles_version {
             c.seen_roles = value.roles_version
             let pieces = try role::write_lists{ value, &mem }
-            return Took{ bytes = pieces.bytes, ends = pieces.ends, last = false }
+            return sync::own{ value = Took{ bytes = pieces.bytes, ends = pieces.ends, last = false } }
         }
-        return Took{ bytes = try take_bytes{ value, &mem, &writer, c }, ends = try make_ends{ &mem }, last = false }
+        return sync::own{ value = Took{ bytes = try take_bytes{ value, &mem, &writer, c }, ends = try make_ends{ &mem }, last = false } }
     }
 
     // take_one's message of a project's todo list whole, when one is to be sent them; null for
@@ -1218,7 +1220,7 @@ namespace conn {
         // connection's: a client that connects again has them as they are.
         if c.seen_devices < value.devices_version {
             c.seen_devices = value.devices_version
-            let listed = try copy_devices{ value, &mem, asking = c.device }
+            let listed = sync::take{ owned = try copy_devices{ value, &mem, asking = c.device } }
             defer free_devices{ &mem, listed }
             try proto::write_to_client{ &writer, value = proto::ToClient::devices{ request = 0, devices = listed.devices, version = listed.version } }
             return try copy{ &mem, bytes = json::view{ writer } }
@@ -1341,24 +1343,24 @@ namespace conn {
     // last, after which it closes the connection. A message the client doesn't take within SEND_NS
     // (a revoke's and the close within CLOSE_NS), or a send that fails, ends the connection: as
     // this task ends for any reason it shuts `tcp`, which ends the reading task's wait too.
-    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), mut sender: websocket::Sender, tcp: net::Socket, conn: u64 } -> ! {
+    fn send_all { mut net: Net, mut threads: Threads, mut mem: Mem, hub: sync::Guarded(hub::Hub), sender: websocket::Sender, tcp: net::Socket, conn: u64 } -> ! {
         defer _ = net::shutdown{ &net, socket = tcp, how = net::Shutdown::both } iferr {}
         while true {
-            let took = try sync::when{ &threads, guarded = &hub, ready = has_work{ conn, _ }, run = take_one{ &mem, conn, _ } }
-            let t = took ifnull { return }
+            let took = try sync::when{ &threads, guarded = hub, ready = has_work{ conn, _ }, run = take_one{ &mem, conn, _ } }
+            let t = sync::take{ owned = took ifnull { return } }
             defer free_took{ &mem, took = t }
             let within = if t.last { CLOSE_NS } else { SEND_NS }
             if t.ends.len == 0 {
-                if t.bytes.len > 0 { try task::run_within{ cancel = &threads, nanoseconds = within, run = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = t.bytes }, _ } } }
+                if t.bytes.len > 0 { try task::run_within{ cancel = &threads, nanoseconds = within, run = websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = t.bytes }, _ } } }
             } else {
                 let mut from: usize = 0
                 for end in t.ends {
-                    try task::run_within{ cancel = &threads, nanoseconds = within, run = websocket::send_text{ &net, &threads, &sender, text = utf8::of{ chars = t.bytes[from..end] }, _ } }
+                    try task::run_within{ cancel = &threads, nanoseconds = within, run = websocket::send_text{ &net, &threads, sender, text = utf8::of{ chars = t.bytes[from..end] }, _ } }
                     from = end
                 }
             }
             if t.last {
-                _ = task::run_within{ cancel = &threads, nanoseconds = CLOSE_NS, run = websocket::close{ &net, &threads, &sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "revoked" }, _ } } iferr {}
+                _ = task::run_within{ cancel = &threads, nanoseconds = CLOSE_NS, run = websocket::close{ &net, &threads, sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "revoked" }, _ } } iferr {}
                 return
             }
         }

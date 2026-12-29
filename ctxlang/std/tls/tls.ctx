@@ -70,10 +70,12 @@ namespace std {
 
         // A client's OpenSSL context, and what its sessions share with it (engine::make_shared):
         // its ALPN names and its pin, counted.
+        #shared
         struct ClientConfig { ctx: ?*mut u8, shared: ?*mut u8 }
 
         // A server's OpenSSL context, and its ALPN names, which the context's ALPN selection
         // reads, and the pin of the clients it takes, counted.
+        #shared
         struct ServerConfig { ctx: ?*mut u8, shared: ?*mut u8 }
 
         struct Stream {

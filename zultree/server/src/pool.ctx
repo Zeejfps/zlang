@@ -117,7 +117,7 @@ namespace pool {
 
     // Claims a slot of `project` for thread `thread`: the free slot at `prefer` if there is one,
     // else the free slot with the lowest number, else a new one to make, as the header says.
-    fn claim_for { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, thread: u64, prefer: []u8, more: bool } -> !Claim {
+    fn claim_for { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, project: u32, thread: u64, prefer: []u8, more: bool } -> !sync::Owned(Claim) {
         let p = hub::find_project{ value, id = project } ifnull { return hub::no_project{ id = project } }
         let slots = list::items{ list = p.slots }
         let mut at = NONE
@@ -149,7 +149,7 @@ namespace pool {
             }
             return error
         }
-        return try make_claim{ &mem, p, s = s.*, before, make }
+        return sync::own{ value = try make_claim{ &mem, p, s = s.*, before, make } }
     }
 
     // A new slot of `p`, to be made: the lowest number whose folder no project's slot has and
@@ -220,11 +220,11 @@ namespace pool {
 
     // A slot whose work failed, given back: free if it is clean (slot::release), else broken with
     // `why`, its changes kept.
-    fn give_back { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, claim: Claim, why: []u8 } -> ! {
+    fn give_back { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, claim: Claim, why: []u8 } -> ! {
         let mut said: slot::Said
         let clean = slot::release{ &proc, &fs, repo = claim.repo, slot = claim.slot, &said }
         let state = if clean { proto::SlotState::free } else { proto::SlotState::broken }
-        try sync::with{ guarded = &hub, run = set_slot{ &threads, &fs, &mem, data, project = claim.project, n = claim.n, state, thread = 0, why = if clean { null } else { why }, _ } }
+        try sync::with{ guarded = hub, run = set_slot{ &threads, &fs, &mem, data, project = claim.project, n = claim.n, state, thread = 0, why = if clean { null } else { why }, _ } }
     }
 
     // ---- keeping slots ready
@@ -249,9 +249,9 @@ namespace pool {
     }
 
     // A slot to make for the first project that wants one, claimed.
-    fn claim_ready { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> !Claim {
+    fn claim_ready { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8 } -> !sync::Owned(Claim) {
         for &p in list::items{ list = value.projects } {
-            if not wants_slot{ p = p } { continue }
+            if not wants_slot{ p } { continue }
             let at = try add_slot{ value, &fs, p = &p }
             let n = list::items{ list = p.slots }[at].n
             value.projects_version = value.projects_version + 1
@@ -259,38 +259,39 @@ namespace pool {
                 drop_entry{ heap = value.heap, p = &p, n }
                 return error
             }
-            return try make_claim{ &mem, p = &p, s = list::items{ list = p.slots }[at], before = proto::SlotState::making, make = true }
+            return sync::own{ value = try make_claim{ &mem, p = &p, s = list::items{ list = p.slots }[at], before = proto::SlotState::making, make = true } }
         }
         @panic("pool::claim_ready: no project wants a slot")
     }
 
     // Makes slots ahead of need until it is cancelled, as the header says.
-    fn keep_ready { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8 } -> ! {
+    fn keep_ready { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8 } -> ! {
         while true {
-            let claim = sync::when{ &threads, guarded = &hub, ready = needs_slot{ _ }, run = claim_ready{ &threads, &fs, &mem, data, _ } } iferr err{ error } {
+            let claimed = sync::when{ &threads, guarded = hub, ready = needs_slot{ _ }, run = claim_ready{ &threads, &fs, &mem, data, _ } } iferr err{ error } {
                 if error is task::cancelled { return error }
                 thread::sleep{ &threads, nanoseconds = RETRY_NS }
                 continue
             }
+            let claim = sync::take{ owned = claimed }
             defer free_claim{ &mem, claim }
             let mut said: slot::Said
-            _ = ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim, &said } iferr {}
+            _ = ready_slot{ &threads, &proc, &fs, &mem, hub, data, claim, &said } iferr {}
         }
     }
 
     // The claimed slot made, if it is to be: then free, or busy with the claim's thread; broken
     // with why where it can't be made.
-    fn ready_slot { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, claim: Claim, mut said: slot::Said } -> ! {
+    fn ready_slot { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, claim: Claim, mut said: slot::Said } -> ! {
         if not claim.make { return }
         let made = make_slot{ &proc, &fs, &mem, data, claim, &said }
         if made is err{ error } {
             let mut wb: [4096]u8
             let n = slot::write_why{ error, said, into = wb[..] }
-            try sync::with{ guarded = &hub, run = set_slot{ &threads, &fs, &mem, data, project = claim.project, n = claim.n, state = proto::SlotState::broken, thread = 0, why = wb[..n], _ } }
+            try sync::with{ guarded = hub, run = set_slot{ &threads, &fs, &mem, data, project = claim.project, n = claim.n, state = proto::SlotState::broken, thread = 0, why = wb[..n], _ } }
             return error
         }
         let state = if claim.thread == 0 { proto::SlotState::free } else { proto::SlotState::busy }
-        try sync::with{ guarded = &hub, run = set_slot{ &threads, &fs, &mem, data, project = claim.project, n = claim.n, state, thread = claim.thread, why = "", _ } }
+        try sync::with{ guarded = hub, run = set_slot{ &threads, &fs, &mem, data, project = claim.project, n = claim.n, state, thread = claim.thread, why = "", _ } }
     }
 
     fn make_slot { mut proc: Proc, mut fs: Fs, mut mem: Mem, data: []u8, claim: Claim, mut said: slot::Said } -> ! {
@@ -315,21 +316,21 @@ namespace pool {
     // said, and the slot is given back (give_back; broken where it couldn't be made): the thread
     // is in neither the hub nor the data folder, and its branch and base ref are deleted where
     // they were made (forget_start).
-    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, base: ?[]u8, more: bool, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, mut said: slot::Said } -> !u64 {
+    fn start_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, project: u32, agent: proto::Agent, base: ?[]u8, more: bool, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, mut said: slot::Said } -> !u64 {
         // A mode none of the four, and a model, effort or name the server won't use, are refused
         // before a slot is touched.
         try hub::check_settings{ model, effort, name }
-        let start_mode = try sync::with{ guarded = &hub, run = hub::get_start_mode{ project, mode, _ } }
-        let id = sync::with{ guarded = &hub, run = hub::take_id{ _ } }
-        let claim = try sync::when{ &threads, guarded = &hub, ready = is_claimable{ project, _ }, run = claim_for{ &threads, &fs, &mem, data, project, thread = id, prefer = "", more, _ } }
+        let start_mode = try sync::with{ guarded = hub, run = hub::get_start_mode{ project, mode, _ } }
+        let id = sync::with{ guarded = hub, run = hub::take_id{ _ } }
+        let claim = sync::take{ owned = try sync::when{ &threads, guarded = hub, ready = is_claimable{ project, _ }, run = claim_for{ &threads, &fs, &mem, data, project, thread = id, prefer = "", more, _ } } }
         defer free_claim{ &mem, claim }
-        try ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim, &said }
-        let made = make_thread{ &threads, &proc, &fs, &mem, &hub, data, agent, base, mode = start_mode, model, effort, name, role, time, parent, first, by, calling, claim, &said }
+        try ready_slot{ &threads, &proc, &fs, &mem, hub, data, claim, &said }
+        let made = make_thread{ &threads, &proc, &fs, &mem, hub, data, agent, base, mode = start_mode, model, effort, name, role, time, parent, first, by, calling, claim, &said }
         if made is err{ error } {
             let mut wb: [4096]u8
             let n = slot::write_why{ error, said, into = wb[..] }
             remove_thread_dir{ &fs, data, thread = id }
-            try give_back{ &threads, &proc, &fs, &mem, &hub, data, claim, why = wb[..n] }
+            try give_back{ &threads, &proc, &fs, &mem, hub, data, claim, why = wb[..n] }
             forget_start{ &proc, &fs, slot = claim.slot, thread = id }
             return error
         }
@@ -378,7 +379,7 @@ namespace pool {
         }
     }
 
-    fn make_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, agent: proto::Agent, base: ?[]u8, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, claim: Claim, mut said: slot::Said } -> ! {
+    fn make_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, agent: proto::Agent, base: ?[]u8, mode: proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling, claim: Claim, mut said: slot::Said } -> ! {
         let pages = mem::reserve{ &mem, size = SCRATCH_MOST } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages }
         let mut scratch = arena::new{ buf = pages }
@@ -399,8 +400,8 @@ namespace pool {
         // Its meta.json holds its mode, so a stop before its log says it loses nothing; its first
         // event says it too (DESIGN.md §4.9), as it is added.
         try store::write_meta{ &threads, &fs, &mem, dir = d, id = claim.thread, project = claim.project, agent, cwd = claim.slot, mode, parent, host = 0, branch = began }
-        try sync::with{ guarded = &hub, run = add_started{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, role, dir = d, cwd = claim.slot, time, parent, host = 0, first, by, calling, _ } }
-        try sync::with{ guarded = &hub, run = set_began{ thread = claim.thread, began, _ } }
+        try sync::with{ guarded = hub, run = add_started{ &fs, &mem, id = claim.thread, project = claim.project, kind = agent, mode, model, effort, name, role, dir = d, cwd = claim.slot, time, parent, host = 0, first, by, calling, _ } }
+        try sync::with{ guarded = hub, run = set_began{ thread = claim.thread, began, _ } }
     }
 
     // ---- a new thread in another's slot
@@ -411,8 +412,8 @@ namespace pool {
     // message `first` from `by` (as start_thread's): its id.
     // No slot is claimed, no branch made and no checkpoint taken: the slot is `host`'s. Refused
     // where `host` is archived, or has no slot of a project. A failure leaves nothing of it.
-    fn start_guest { mut threads: Threads, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, host: u64, agent: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> !u64 {
-        return try sync::with{ guarded = &hub, run = add_guest{ &threads, &fs, &mem, data, host, agent, mode, model, effort, name, role, time, parent, first, by, calling, _ } }
+    fn start_guest { mut threads: Threads, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, host: u64, agent: proto::Agent, mode: ?proto::Mode, model: []u8, effort: []u8, name: []u8, role: hub::RoleChoice, time: u64, parent: u64, first: []u8, by: ?proto::By, calling: ?hub::Calling } -> !u64 {
+        return try sync::with{ guarded = hub, run = add_guest{ &threads, &fs, &mem, data, host, agent, mode, model, effort, name, role, time, parent, first, by, calling, _ } }
     }
 
     // start_guest's thread, made in one hold of the lock: the host can't be archived meanwhile.
@@ -466,25 +467,25 @@ namespace pool {
 
     // Archives `thread`, as the header says, once its last turn's checkpoint is in: how many
     // files were saved. `time` is the archive event's (milliseconds since 1970).
-    fn archive_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, thread: u64, time: u64, mut said: slot::Said } -> !u32 {
+    fn archive_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, thread: u64, time: u64, mut said: slot::Said } -> !u32 {
         // The checkpoint of a turn that just ended goes first (ckpt.ctx).
-        try ckpt::wait_saved{ &threads, &hub, thread }
-        let move = try sync::with{ guarded = &hub, run = begin_archive{ &mem, thread, _ } }
+        try ckpt::wait_saved{ &threads, hub, thread }
+        let move = sync::take{ owned = try sync::with{ guarded = hub, run = begin_archive{ &mem, thread, _ } } }
         defer {
             let mut h = heap::new{ &mem }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = move.slot, count = 0 }
             _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = move.repo, count = 0 }
         }
         // Its agent's process, and what it started, gone before the slot is touched.
-        try sync::when{ &threads, guarded = &hub, ready = has_no_agent{ thread, _ }, run = nothing{ _ } }
+        try sync::when{ &threads, guarded = hub, ready = has_no_agent{ thread, _ }, run = nothing{ _ } }
         let mut done = slot::Archived{ files = 0, head = [0; 256], head_len = 0, detached = false }
         if move.holds {
             done = slot::archive{ &proc, &fs, &mem, repo = move.repo, slot = move.slot, thread, &said } iferr err{ error } {
-                sync::with{ guarded = &hub, run = end_move{ thread, archived = false, _ } }
+                sync::with{ guarded = hub, run = end_move{ thread, archived = false, _ } }
                 return error
             }
         }
-        try sync::with{ guarded = &hub, run = finish_archive{ &threads, &fs, &mem, data, thread, time, move, done, _ } }
+        try sync::with{ guarded = hub, run = finish_archive{ &threads, &fs, &mem, data, thread, time, move, done, _ } }
         return done.files
     }
 
@@ -495,7 +496,7 @@ namespace pool {
 
     fn nothing { mut value: hub::Hub } -> ! {}
 
-    fn begin_archive { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> !Move {
+    fn begin_archive { mut value: hub::Hub, mut mem: Mem, thread: u64 } -> !sync::Owned(Move) {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if t.archived { return hub::archived_thread{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
@@ -519,7 +520,7 @@ namespace pool {
                 }
             }
         }
-        return Move{ project = t.project, n, holds, slot = try copy_out{ &mem, bytes = t.cwd }, repo = try copy_out{ &mem, bytes = repo } }
+        return sync::own{ value = Move{ project = t.project, n, holds, slot = try copy_out{ &mem, bytes = t.cwd }, repo = try copy_out{ &mem, bytes = repo } } }
     }
 
     // A thread that works in `host`'s slot and is live, or being archived (its agents may still
@@ -551,22 +552,22 @@ namespace pool {
     // Unarchives `thread`, as the header says: whether its work went back. On a conflict, `said`
     // says which files, the thread is unarchived without its work, and the error event says so.
     // With no slot free and the project's most made, hub::pool_full; `more` makes one past it.
-    fn unarchive_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, thread: u64, more: bool, time: u64, mut said: slot::Said } -> !slot::Restore {
+    fn unarchive_thread { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, thread: u64, more: bool, time: u64, mut said: slot::Said } -> !slot::Restore {
         // A thread in another's slot goes back to that slot, which has its work.
-        if try sync::with{ guarded = &hub, run = rejoin_host{ &threads, &fs, &mem, thread, time, _ } } { return slot::Restore::none }
-        let project = try sync::with{ guarded = &hub, run = find_archived_project{ thread, _ } }
-        let claim = try sync::when{ &threads, guarded = &hub, ready = is_claimable{ project, _ }, run = begin_unarchive{ &threads, &fs, &mem, data, thread, more, _ } }
+        if try sync::with{ guarded = hub, run = rejoin_host{ &threads, &fs, &mem, thread, time, _ } } { return slot::Restore::none }
+        let project = try sync::with{ guarded = hub, run = find_archived_project{ thread, _ } }
+        let claim = sync::take{ owned = try sync::when{ &threads, guarded = hub, ready = is_claimable{ project, _ }, run = begin_unarchive{ &threads, &fs, &mem, data, thread, more, _ } } }
         defer free_claim{ &mem, claim }
         // A slot that can't be made is left broken (ready_slot).
-        ready_slot{ &threads, &proc, &fs, &mem, &hub, data, claim, &said } iferr err{ error } {
-            sync::with{ guarded = &hub, run = end_move{ thread, archived = true, _ } }
+        ready_slot{ &threads, &proc, &fs, &mem, hub, data, claim, &said } iferr err{ error } {
+            sync::with{ guarded = hub, run = end_move{ thread, archived = true, _ } }
             return error
         }
         let restore = put_back{ &proc, &fs, &mem, data, claim, &said } iferr err{ error } {
             let mut wb: [4096]u8
             let n = slot::write_why{ error, said, into = wb[..] }
-            try give_back{ &threads, &proc, &fs, &mem, &hub, data, claim, why = wb[..n] }
-            sync::with{ guarded = &hub, run = end_move{ thread, archived = true, _ } }
+            try give_back{ &threads, &proc, &fs, &mem, hub, data, claim, why = wb[..n] }
+            sync::with{ guarded = hub, run = end_move{ thread, archived = true, _ } }
             return error
         }
         let mut wb: [4096]u8
@@ -575,7 +576,7 @@ namespace pool {
             moved => write_moved{ thread, into = wb[..] },
             else => "",
         }
-        try sync::with{ guarded = &hub, run = finish_unarchive{ &threads, &fs, &mem, thread, time, slot = claim.slot, restored = restore == slot::Restore::restored or restore == slot::Restore::moved, why, _ } }
+        try sync::with{ guarded = hub, run = finish_unarchive{ &threads, &fs, &mem, thread, time, slot = claim.slot, restored = restore == slot::Restore::restored or restore == slot::Restore::moved, why, _ } }
         // Live again: the saved work, back as it was, no longer needed.
         if restore == slot::Restore::restored {
             let mut done: slot::Said
@@ -626,7 +627,7 @@ namespace pool {
         return slot::write_fmt{ into, text = @fmt("the thread's branch moved while it was archived: its work went back unstaged; as it was saved, it stays in refs/agent-stash/{}", thread) } iferr { into[..0] }
     }
 
-    fn begin_unarchive { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, thread: u64, more: bool } -> !Claim {
+    fn begin_unarchive { mut threads: Threads, mut value: hub::Hub, mut fs: Fs, mut mem: Mem, data: []u8, thread: u64, more: bool } -> !sync::Owned(Claim) {
         let t = hub::find{ value, id = thread } ifnull { return hub::no_thread{ id = thread } }
         if not t.archived { return hub::not_archived{ thread } }
         if t.moving { return hub::thread_moving{ thread } }
@@ -634,14 +635,14 @@ namespace pool {
         let mut pb: [4096]u8
         let n = @min(t.cwd.len, pb.len)
         slice::copy(u8){ dst = pb[..n], src = t.cwd[..n] }
-        let mut claim = try claim_for{ &threads, &value, &fs, &mem, data, project, thread, prefer = pb[..n], more }
-        let u = hub::find{ value, id = thread } ifnull { return claim }
+        let mut claim = sync::take{ owned = try claim_for{ &threads, &value, &fs, &mem, data, project, thread, prefer = pb[..n], more } }
+        let u = hub::find{ value, id = thread } ifnull { return sync::own{ value = claim } }
         u.moving = true
         let mut h = heap::new{ &mem }
         _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = claim.head, count = 0 }
         claim.head = try copy_out{ &mem, bytes = list::items{ list = u.head } }
         claim.detached = u.detached
-        return claim
+        return sync::own{ value = claim }
     }
 
     // The thread's folder and `unarchived` event written: it is live, in `slot`.
@@ -661,8 +662,8 @@ namespace pool {
     // Removes slot `n` of `project`, a free or a broken one (slot::remove): slot::has_changes
     // where it has changes whose hash isn't `discard`, which the client is asked about. A slot
     // whose removal fails after its teardown ran is broken, with why.
-    fn remove_slot { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), data: []u8, project: u32, n: u32, discard: u64, mut said: slot::Said } -> ! {
-        let claim = try sync::with{ guarded = &hub, run = begin_remove{ &mem, project, n, _ } }
+    fn remove_slot { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), data: []u8, project: u32, n: u32, discard: u64, mut said: slot::Said } -> ! {
+        let claim = sync::take{ owned = try sync::with{ guarded = hub, run = begin_remove{ &mem, project, n, _ } } }
         defer free_claim{ &mem, claim }
         let mut torn = false
         let r = take_down{ &proc, &fs, &mem, data, claim, discard, &torn, &said }
@@ -670,10 +671,10 @@ namespace pool {
             let mut wb: [4096]u8
             let k = slot::write_why{ error, said, into = wb[..] }
             let state = if torn { proto::SlotState::broken } else { claim.before }
-            try sync::with{ guarded = &hub, run = set_slot{ &threads, &fs, &mem, data, project, n, state, thread = 0, why = if torn { wb[..k] } else { null }, _ } }
+            try sync::with{ guarded = hub, run = set_slot{ &threads, &fs, &mem, data, project, n, state, thread = 0, why = if torn { wb[..k] } else { null }, _ } }
             return error
         }
-        try sync::with{ guarded = &hub, run = drop_slot{ &threads, &fs, &mem, data, project, n, _ } }
+        try sync::with{ guarded = hub, run = drop_slot{ &threads, &fs, &mem, data, project, n, _ } }
     }
 
     fn take_down { mut proc: Proc, mut fs: Fs, mut mem: Mem, data: []u8, claim: Claim, discard: u64, mut torn: bool, mut said: slot::Said } -> ! {
@@ -685,22 +686,22 @@ namespace pool {
         try slot::remove{ &proc, &fs, &mem, slot = claim.slot, run, discard, &torn, &said }
     }
 
-    fn begin_remove { mut value: hub::Hub, mut mem: Mem, project: u32, n: u32 } -> !Claim {
+    fn begin_remove { mut value: hub::Hub, mut mem: Mem, project: u32, n: u32 } -> !sync::Owned(Claim) {
         let p = hub::find_project{ value, id = project } ifnull { return hub::no_project{ id = project } }
         let s = hub::find_slot{ p, n } ifnull { return hub::no_slot{ n } }
         if s.state != proto::SlotState::free and s.state != proto::SlotState::broken { return hub::slot_in_use{ n } }
         let before = s.state
         s.state = proto::SlotState::removing
         value.projects_version = value.projects_version + 1
-        return try make_claim{ &mem, p, s = s.*, before, make = false }
+        return sync::own{ value = try make_claim{ &mem, p, s = s.*, before, make = false } }
     }
 
     // ---- settings
 
     // A project's settings as JSON, copied into memory from std's heap.
-    fn copy_settings { value: hub::Hub, mut mem: Mem, project: u32 } -> ![]mut u8 {
+    fn copy_settings { value: hub::Hub, mut mem: Mem, project: u32 } -> !sync::Owned([]mut u8) {
         let p = hub::find_project{ value, id = project } ifnull { return hub::no_project{ id = project } }
-        return try copy_out{ &mem, bytes = p.settings }
+        return sync::own{ value = try copy_out{ &mem, bytes = p.settings } }
     }
 
     error bad_settings{ why: []u8 }

@@ -1,0 +1,608 @@
+// The checker (check.ctx): what a call's `mut` arguments and the bound functions hold (spec
+// §3.1, §6): the places a value holds, two that overlap in one call, a bound function that
+// outlives what it holds, and what the arms of `match &p` may not touch (§8, Match, rule 7). It
+// needs nothing of any other function but for split borrows (check_safety_order.ctx).
+
+use std::{arena, list, map, slice, utf8}
+
+namespace check {
+    fn new_held { mut c: Checker, xs: []Place } -> u32 {
+        let i = @as(u32, c.held.len)
+        try! list::push{ list = &c.held, item = xs }
+        return i
+    }
+
+    fn held_by { c: Checker, v: u32 } -> []Place {
+        return list::items{ list = c.held }[get_var{ c, v }.held]
+    }
+
+    fn add_held { mut c: Checker, v: u32, xs: []Place } {
+        let i = get_var{ c, v }.held
+        let now = place_union{ c, a = list::items{ list = c.held }[i], b = xs }
+        list::items{ list = c.held }[i] = now
+    }
+
+    // The places of a, then those of b that a doesn't have.
+    fn place_union { c: Checker, a: []Place, b: []Place } -> []Place {
+        let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < a.len + b.len {
+            let p = if i < a.len { a[i] } else { b[i - a.len] }
+            let xs: []Place = list::items{ list = out }
+            let mut have = false
+            for k in 0..xs.len {
+                if xs[k].root == p.root and same_steps{ a = xs[k].steps, b = p.steps } { have = true }
+            }
+            if not have { push{ xs = &out, n = p } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Whether a value of type t can hold a pointer: only such values carry where they point.
+    fn contains_ptr { mut c: Checker, t: Id, seen: []u32 } -> bool {
+        if not c.ptr_settled or seen.len > 0 or t == types::NO_TYPE { return holds_ptr{ &c, t, seen, unknown = true } }
+        let x = types::prune{ s = c.ty, t }
+        if let known = map::get{ m = c.ptr_known, key = x } { return known }
+        let r = holds_ptr{ &c, t = x, seen, unknown = true }
+        try! map::put{ m = &c.ptr_known, key = x, value = r }
+        return r
+    }
+
+    // Whether t can hold a pointer. An error type holds one if an error of its set has a payload
+    // that does (§8, Errors). A function's set is unknown until infer_sets: until then, with
+    // unknown, it counts as holding one if any error of the program does, which keeps what values
+    // are derived from sound, and without, as holding none, which leaves what is certain. A bound
+    // function holds what its bind's read-only arguments were derived from (§6).
+    fn holds_ptr { mut c: Checker, t: Id, seen: []u32, unknown: bool } -> bool {
+        if t == types::NO_TYPE { return false }
+        let x = types::prune{ s = c.ty, t }
+        match types::get{ s = c.ty, id = x } {
+            ptr | slice | strlit | intlit | floatlit | param => { return true }
+            func{ bound } => { return bound }
+            opt{ elem } | array{ elem } => { return holds_ptr{ &c, t = elem, seen, unknown } }
+            distinct{ base } => { return holds_ptr{ &c, t = base, seen, unknown } }
+            record{ decl } => {
+                if has_id{ xs = seen, n = decl } { return false }
+                let inner = set_add{ c, xs = seen, n = decl }
+                let fs = part_fields{ &c, t = x }
+                for i in 0..fs.len {
+                    if holds_ptr{ &c, t = fs[i].ty, seen = inner, unknown } { return true }
+                }
+                return false
+            }
+            sum{ decl } => {
+                if has_id{ xs = seen, n = decl } { return false }
+                let inner = set_add{ c, xs = seen, n = decl }
+                let vs = variants_of{ &c, t = x }
+                for i in 0..vs.len {
+                    let fs = vs[i].fields
+                    if fs != null {
+                        for j in 0..fs.len {
+                            if holds_ptr{ &c, t = fs[j].ty, seen = inner, unknown } { return true }
+                        }
+                    }
+                }
+                return false
+            }
+            res{ ok, errs } => { return holds_ptr{ &c, t = ok, seen, unknown } or holds_ptr{ &c, t = errs, seen, unknown } }
+            errs{ owner, one } => {
+                if one != NONE { return faults_hold_ptr{ &c, ds = one_id{ c, n = one } } }
+                if owner == NONE { return c.ptr_faults }        // any error
+                let set = map::get{ m = c.sets, key = owner }
+                if set != null { return faults_hold_ptr{ &c, ds = set } }
+                return unknown and c.ptr_faults
+            }
+            eset{ errs } => { return faults_hold_ptr{ &c, ds = errs } }
+            // Its sets' errors, a generic one's taken to hold one, and its own.
+            ejoin{ sets, errs } => {
+                for p in sets { if holds_ptr{ &c, t = p, seen, unknown } { return true } }
+                return faults_hold_ptr{ &c, ds = errs }
+            }
+            else => { return false }
+        }
+    }
+
+    // Whether one of errors ds has a payload that can hold a pointer. A payload holds no error
+    // (resolve_fault), so this doesn't come back to one.
+    fn faults_hold_ptr { mut c: Checker, ds: []u32 } -> bool {
+        for i in 0..ds.len {
+            let fs = get_decl{ c, d = ds[i] }.fields
+            for j in 0..fs.len {
+                if contains_ptr{ &c, t = fs[j].ty, seen = no_vars{} } { return true }
+            }
+        }
+        return false
+    }
+
+    fn one_id { c: Checker, n: u32 } -> []u32 {
+        return set_add{ c, xs = no_vars{}, n }
+    }
+
+    // The type e's value has after any conversion.
+    fn value_ty { c: Checker, k: u64 } -> Id {
+        let conv = nodes::get{ m = c.convs, key = k }
+        if conv != null { return conv_target{ conv } }
+        let t = nodes::get{ m = c.expr_ty, key = k }
+        return if t == null { types::NO_TYPE } else { t }
+    }
+
+    fn no_vars {} -> []u32 {
+        return slice::empty(u32){}
+    }
+
+    fn conv_target { conv: ?Conv } -> Id {
+        // `conv != null` first: on a ?Conv, `some` names the optional's own variant.
+        if conv != null and conv is some{ to } | slice{ to } | addr_slice{ to } { return to }
+        return types::NO_TYPE
+    }
+
+    // The places a `&fn` value holds: a `&fn` local's, a bind's, or those of the branches of an
+    // `if` or `match` expression.
+    fn held_of { c: Checker, e: syntax::Expr } -> []Place {
+        let none: []Place = slice::empty(Place){}
+        if nodes::get{ m = c.convs, key = expr_key{ e } } != null { return none }
+        match e.k {
+            path => {
+                if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { return held_by{ c, v = var } }
+            }
+            braced{ bind } => {
+                if bind {
+                    let h = map::get{ m = c.holds, key = expr_key{ e } }
+                    if h != null { return h }
+                }
+            }
+            builtin => {
+                // A writer, an @fmt without a put, holds what its holes hold.
+                let h = map::get{ m = c.holds, key = expr_key{ e } }
+                if h != null { return h }
+            }
+            ifx{ x } => {
+                let mut out = held_block{ c, b = x.then }
+                let els = x.els
+                if els != null { out = place_concat{ c, a = out, b = held_block{ c, b = els } } }
+                return out
+            }
+            matchx{ x } => {
+                let mut out = none
+                for i in 0..x.arms.len {
+                    out = place_concat{ c, a = out, b = held_block{ c, b = x.arms[i].body } }
+                }
+                return out
+            }
+            overflow{ els } => { return held_block{ c, b = els } }
+            else => {}
+        }
+        return none
+    }
+
+    fn held_block { c: Checker, b: syntax::Block } -> []Place {
+        if b.stmts.len == 0 { return slice::empty(Place){} }
+        return held_value{ c, v = branch_value{ s = b.stmts[b.stmts.len - 1] } }
+    }
+
+    fn held_value { c: Checker, v: Value } -> []Place {
+        let none: []Place = slice::empty(Place){}
+        match v {
+            expr{ e } => { return held_of{ c, e } }
+            nested{ s } => {
+                if nodes::get{ m = c.convs, key = stmt_key{ s } } != null { return none }
+                match s.k {
+                    cond{ x } => {
+                        let mut out = held_block{ c, b = x.then }
+                        let els = x.els
+                        if els != null { out = place_concat{ c, a = out, b = held_block{ c, b = els } } }
+                        return out
+                    }
+                    choose{ x } => {
+                        let mut out = none
+                        for i in 0..x.arms.len {
+                            out = place_concat{ c, a = out, b = held_block{ c, b = x.arms[i].body } }
+                        }
+                        return out
+                    }
+                    else => {}
+                }
+            }
+            none => {}
+        }
+        return none
+    }
+
+    fn place_concat { c: Checker, a: []Place, b: []Place } -> []Place {
+        if b.len == 0 { return a }
+        let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < a.len + b.len {
+            push{ xs = &out, n = if i < a.len { a[i] } else { b[i - a.len] } }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Local v as messages name it: "local `x`", or "an array literal" for the
+    // hidden local of an array literal's view (View).
+    fn describe_local { c: Checker, v: u32 } -> utf8::String {
+        let x = get_var{ c, v }
+        if x.kind == VarKind::literal { return utf8::from_literal{ "an array literal" } }
+        return format{ c, msg = @fmt("local `{}`", x.name) }
+    }
+
+    // Locals in the order of their declarations, so that a message about one of several names
+    // the one ctxi names.
+    fn vars_in_order { c: Checker, xs: []u32 } -> []u32 {
+        let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < xs.len {
+            push{ xs = &out, n = xs[i] }
+            let ys = list::items{ list = out }
+            let mut k = ys.len - 1
+            while k > 0 and get_var{ c, v = ys[k] }.at.start < get_var{ c, v = ys[k - 1] }.at.start {
+                let t = ys[k]
+                ys[k] = ys[k - 1]
+                ys[k - 1] = t
+                k = k - 1
+            }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    // Places ordered by their roots' declarations, then by their steps: a field before an index,
+    // fields by name, a prefix first.
+    fn places_in_order { c: Checker, xs: []Place } -> []Place {
+        let mut out = list::new(Place){ realloc = arena::alloc, heap = c.heap }
+        let mut i: usize = 0
+        while i < xs.len {
+            push{ xs = &out, n = xs[i] }
+            let ys = list::items{ list = out }
+            let mut k = ys.len - 1
+            while k > 0 and place_less{ c, a = ys[k], b = ys[k - 1] } {
+                let t = ys[k]
+                ys[k] = ys[k - 1]
+                ys[k - 1] = t
+                k = k - 1
+            }
+            i = i + 1
+        }
+        return list::items{ list = out }
+    }
+
+    fn place_less { c: Checker, a: Place, b: Place } -> bool {
+        let ra = get_var{ c, v = a.root }.at.start
+        let rb = get_var{ c, v = b.root }.at.start
+        if ra != rb { return ra < rb }
+        let mut i: usize = 0
+        while i < a.steps.len and i < b.steps.len {
+            let x = a.steps[i]
+            let y = b.steps[i]
+            let xi = slice::eq_bytes{ a = x, b = "[" }
+            let yi = slice::eq_bytes{ a = y, b = "[" }
+            if xi != yi { return yi }
+            if not xi and not slice::eq_bytes{ a = x, b = y } { return bytes_less{ a = x, b = y } }
+            i = i + 1
+        }
+        return a.steps.len < b.steps.len
+    }
+
+    fn bytes_less { a: []u8, b: []u8 } -> bool {
+        let mut i: usize = 0
+        while i < a.len and i < b.len {
+            if a[i] != b[i] { return a[i] < b[i] }
+            i = i + 1
+        }
+        return a.len < b.len
+    }
+
+    // A bound function stored in local v can't hold a place that ends before v does (§6).
+    fn check_bound_scope { mut c: Checker, v: u32, places: []Place, at: source::Span } {
+        let held = places_in_order{ c, xs = places }
+        let x = get_var{ c, v }
+        for i in 0..held.len {
+            let r = get_var{ c, v = held[i].root }
+            if x.depth < r.depth {
+                note_local{ &c, v = held[i].root }
+                note_local{ &c, v }
+                flow_errorf{ &c, at, msg = @fmt("bound function stored in `{}` holds `{}`, which does not live as long", x.name, r.name) }
+                return
+            }
+        }
+    }
+
+    // A call's mut references, `&p` for a `mut` field (holder empty), and the places held by its
+    // bound-function arguments (holder names the argument), which must not overlap (§3.1) but
+    // where the callee uses them apart. field is the callee's field each is given for.
+    // at is where the call names it: the argument, the `..` that forwards it, or the callee.
+    struct HeldRef { p: Place, holder: []u8, field: []u8, at: source::Span }
+
+    // The note for an error about two of a call's mut references: where the call is given r.
+    fn note_ref { mut c: Checker, r: HeldRef } {
+        if r.holder.len == 0 {
+            if r.field.len == 0 {
+                notef{ &c, at = r.at, msg = @fmt("`{}` is given here", place_str{ c, p = r.p }.bytes) }
+            } else {
+                notef{ &c, at = r.at, msg = @fmt("`{}` is given here, for `{}`", place_str{ c, p = r.p }.bytes, r.field) }
+            }
+        } else if r.field.len == 0 {
+            notef{ &c, at = r.at, msg = @fmt("`{}`, which holds `{}`, is here", r.holder, place_str{ c, p = r.p }.bytes) }
+        } else {
+            notef{ &c, at = r.at, msg = @fmt("`{}`, which holds `{}`, is given here, for `{}`", r.holder, place_str{ c, p = r.p }.bytes, r.field) }
+        }
+    }
+
+    // callee is the fn the call names, or NONE, and name how messages name it.
+    fn check_exclusive { mut c: Checker, e: syntax::Expr, items: []syntax::Item, fields: []types::Field, callee: u32, name: utf8::String } -> []Place {
+        let mut refs = list::new(HeldRef){ realloc = arena::alloc, heap = c.heap }
+        // What a bound function that is called holds, it is given too (no field).
+        if e.k is braced{ callee = ce } {
+            if nodes::get{ m = c.refs, key = expr_key{ e = ce.* } } is local{ var } {
+                held_refs{ xs = &refs, c, places = held_by{ c, v = var }, holder = get_var{ c, v = var }.name, field = "", at = ce.span }
+            }
+        }
+        for it in items {
+            let f = types::find_field{ fields, name = item_name{ c, it } }
+            if f != null {
+                if f.mutable {
+                    if it.value.k is addr{ e = x } {
+                        let p = place_path{ c, e = x.* }
+                        if p != null { push{ xs = &refs, n = HeldRef{ p, holder = "", field = item_name{ c, it }, at = it.value.span } } }
+                    }
+                } else {
+                    let holder = match it.value.k {
+                        path{ segs } => { if nodes::get{ m = c.convs, key = expr_key{ e = it.value } } == null { segs[0].name.text } else { item_name{ c, it } } }
+                        else => { item_name{ c, it } }
+                    }
+                    held_refs{ xs = &refs, c, places = held_of{ c, e = it.value }, holder, field = item_name{ c, it }, at = it.value.span }
+                }
+            }
+        }
+        let fw = map::get{ m = c.forwards, key = expr_key{ e } }
+        if fw != null {
+            for f in fw {
+                if f.mutable {
+                    push{ xs = &refs, n = HeldRef{ p = Place{ root = root_var{ c, v = f.var }, steps = slice::empty([]u8){} }, holder = "", field = f.name, at = expr_at{ e } } }
+                } else if f.conv == null {
+                    held_refs{ xs = &refs, c, places = held_by{ c, v = f.var }, holder = f.name, field = f.name, at = expr_at{ e } }
+                }
+            }
+        }
+        let rs = list::items{ list = refs }
+        overlapping{ &c, e, rs, callee, name }
+        return places_of{ c, rs }
+    }
+
+    // Call e's mut references rs that overlap (§3.1, rules 4 and 8). Where the callee is a fn
+    // with a body, a pair with a `&p` in it is kept for split_post, which knows what the fn does
+    // through each of its fields; the first other pair is an error now. An `@fmt` has no name.
+    fn overlapping { mut c: Checker, e: syntax::Expr, rs: []HeldRef, callee: u32, name: utf8::String } {
+        let known = has_body{ c, d = callee }
+        for i in 0..rs.len {
+            let mut j = i + 1
+            while j < rs.len {
+                let a = rs[i]
+                let b = rs[j]
+                // A capability never changes (§15, rule 8): two references to one don't conflict,
+                // and a task shares those its starter has (§15, Tasks, rule 3).
+                let shared = a.p.steps.len == 0 and types::get{ s = c.ty, id = types::prune{ s = c.ty, t = get_var{ c, v = a.p.root }.ty } } is cap
+                // One bound function's places are held together: its binds were checked.
+                let together = a.holder.len > 0 and slice::eq_bytes{ a = a.holder, b = b.holder }
+                if overlap{ p = a.p, q = b.p } and not shared and not together {
+                    if known and (a.holder.len == 0 or b.holder.len == 0) {
+                        try! list::push{ list = &c.split_cands, item = SplitCand{ e, callee, name, a, b } }
+                    } else {
+                        let mut m = message{ c }
+                        try! split_head{ c, a, b, m = &m }
+                        let called = (a.holder.len > 0 and a.field.len == 0) or (b.holder.len > 0 and b.field.len == 0)
+                        if name.bytes.len > 0 and called {
+                            try! utf8::push{ b = &m, s = utf8::from_literal{ ", the bound function called: it can't be given a place it holds; pass another, or call the function it was bound from" } }
+                        } else if name.bytes.len > 0 and a.holder.len > 0 and b.holder.len > 0 {
+                            try! utf8::push_fmt{ b = &m, text = @fmt(": `{}` may change it too, whenever it is called; pass one of them", a.holder) }
+                        } else if name.bytes.len > 0 {
+                            try! utf8::push{ b = &m, s = SPLIT_UNKNOWN }
+                        }
+                        note_ref{ &c, r = a }
+                        note_ref{ &c, r = b }
+                        flow_error{ &c, at = expr_at{ e }, msg = utf8::view{ b = m } }
+                        return
+                    }
+                }
+                j = j + 1
+            }
+        }
+    }
+
+    // After the start of a message about two places given to a callee with no body to look at.
+    const SPLIT_UNKNOWN: utf8::String = utf8::from_literal{ ": only a call to a named function with a body may be given places that overlap, and only where the function uses them apart; pass one of them" }
+
+    // How a message starts about a and b, which overlap.
+    fn split_head { c: Checker, a: HeldRef, b: HeldRef, mut m: utf8::Builder(Heap) } -> ! {
+        if a.holder.len == 0 and b.holder.len == 0 { return utf8::push_fmt{ b = &m, text = @fmt("two mut references to `{}` in one call", place_str{ c, p = a.p }.bytes) } }
+        let holder = if b.holder.len > 0 { b.holder } else { a.holder }
+        let place = if a.holder.len == 0 { a.p } else { b.p }
+        return utf8::push_fmt{ b = &m, text = @fmt("`{}` overlaps a place held by `{}`", place_str{ c, p = place }.bytes, holder) }
+    }
+
+    // Whether d is a fn declared with a body: one whose summary can say what it does with its
+    // fields.
+    fn has_body { c: Checker, d: u32 } -> bool {
+        if d == NONE { return false }
+        let func{ external } = get_decl{ c, d }.syn.k else { return false }
+        return not external
+    }
+
+    fn held_refs { mut xs: list::List(HeldRef, Heap), c: Checker, places: []Place, holder: []u8, field: []u8, at: source::Span } {
+        let ps = places_in_order{ c, xs = places }
+        for i in 0..ps.len {
+            push{ &xs, n = HeldRef{ p = ps[i], holder, field, at } }
+        }
+    }
+
+    // struct_fields of t, a struct type, made once.
+    fn part_fields { mut c: Checker, t: Id } -> []types::Field {
+        if let fs = map::get{ m = c.part_fields_of, key = t } { return fs }
+        let fs = struct_fields{ &c, t }
+        try! map::put{ m = &c.part_fields_of, key = t, value = fs }
+        return fs
+    }
+
+    // Whether t is a `&fn` type, a value of which captures what its bind gives (§5).
+    fn bound_fn_type { c: Checker, t: Id } -> bool {
+        return types::get{ s = c.ty, id = types::prune{ s = c.ty, t } } is func{ bound } and bound
+    }
+
+    struct Scan { forb: Place, via: utf8::String, at: source::Span }       // at: the scrutinee
+
+    fn scan_stmts { mut c: Checker, sc: Scan, xs: []syntax::Stmt } {
+        for i in 0..xs.len {
+            scan_stmt{ &c, sc, s = xs[i] }
+        }
+    }
+
+    fn scan_stmt { mut c: Checker, sc: Scan, s: syntax::Stmt } {
+        match s.k {
+            local{ init } => { if init != null { scan{ &c, sc, e = init } } }
+            assign{ place, value } => {
+                scan{ &c, sc, e = place }
+                scan{ &c, sc, e = value }
+            }
+            eval{ e } | discard{ e } => { scan{ &c, sc, e } }
+            cond{ x } => { scan_if{ &c, sc, x } }
+            loop{ c = cond, body } => {
+                scan{ &c, sc, e = cond }
+                scan_stmts{ &c, sc, xs = body.stmts }
+            }
+            each{ iter, hi, body } => {
+                scan{ &c, sc, e = iter }
+                if let e = hi { scan{ &c, sc, e } }
+                scan_stmts{ &c, sc, xs = body.stmts }
+            }
+            choose{ x } => { scan_match{ &c, sc, x } }
+            ret{ value } => { if value != null { scan{ &c, sc, e = value } } }
+            deferred{ body } | scope{ body } => { scan_stmts{ &c, sc, xs = body.stmts } }
+            else => {}
+        }
+    }
+
+    fn scan_if { mut c: Checker, sc: Scan, x: syntax::If } {
+        scan{ &c, sc, e = x.c.* }
+        scan_stmts{ &c, sc, xs = x.then.stmts }
+        let els = x.els
+        if els != null { scan_stmts{ &c, sc, xs = els.stmts } }
+    }
+
+    fn scan_match { mut c: Checker, sc: Scan, x: syntax::Match } {
+        scan{ &c, sc, e = x.scrut.* }
+        for i in 0..x.arms.len {
+            scan_stmts{ &c, sc, xs = x.arms[i].body.stmts }
+        }
+    }
+
+    fn scan_list { mut c: Checker, sc: Scan, xs: []syntax::Expr } {
+        for i in 0..xs.len {
+            scan{ &c, sc, e = xs[i] }
+        }
+    }
+
+    fn scan { mut c: Checker, sc: Scan, e: syntax::Expr } {
+        match e.k {
+            path | field | index | deref => {
+                // Through a pointer or a slice, the place of the pointer (reach_path).
+                if let r = reach_path{ c, e } {
+                    if overlap{ p = r.place, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
+                }
+                if e.k is path { scan_held{ &c, sc, e } }
+                let mut n = e
+                while true {
+                    match n.k {
+                        field{ base } | deref{ base } => { n = base.* }
+                        index{ base, i } => {
+                            scan{ &c, sc, e = i.* }
+                            n = base.*
+                        }
+                        else => { break }
+                    }
+                }
+                if not (n.k is path) { scan{ &c, sc, e = n } }
+            }
+            braced{ callee, items } => {
+                let mut scan_callee = true
+                if callee.k is path { scan_callee = nodes::get{ m = c.refs, key = expr_key{ e = callee.* } } is local }
+                if scan_callee { scan{ &c, sc, e = callee.* } }
+                let mut i: usize = 0
+                while i < items.len {
+                    scan{ &c, sc, e = items[i].value }
+                    i = i + 1
+                }
+                // What `..` supplies is a use of each local it names.
+                let fw = map::get{ m = c.forwards, key = expr_key{ e } }
+                if fw != null {
+                    for i in 0..fw.len {
+                        let p = Place{ root = root_var{ c, v = fw[i].var }, steps = slice::empty([]u8){} }
+                        if overlap{ p, q = sc.forb } { forbidden{ &c, sc, at = expr_at{ e } } }
+                        scan_held_var{ &c, sc, v = fw[i].var, at = expr_at{ e } }
+                    }
+                }
+            }
+            neg{ e = x } | lnot{ e = x } | bnot{ e = x } | addr{ e = x } => { scan{ &c, sc, e = x.* } }
+            binary{ a, b } => {
+                scan{ &c, sc, e = a.* }
+                scan{ &c, sc, e = b.* }
+            }
+            array{ elems } => { scan_list{ &c, sc, xs = elems } }
+            repeat{ elem } => { scan{ &c, sc, e = elem.* } }
+            builtin{ name, args } => {
+                if not slice::eq_bytes{ a = name.text, b = "offset_of" } { scan_list{ &c, sc, xs = args } }
+            }
+            range{ base, lo, hi } => {
+                scan{ &c, sc, e = base.* }
+                if lo != null { scan{ &c, sc, e = lo.* } }
+                if hi != null { scan{ &c, sc, e = hi.* } }
+            }
+            ifx{ x } => { scan_if{ &c, sc, x } }
+            matchx{ x } => { scan_match{ &c, sc, x } }
+            overflow{ e = x, els } => {
+                scan{ &c, sc, e = x.* }
+                scan_stmts{ &c, sc, xs = els.stmts }
+            }
+            trye{ e = x } | isx{ e = x } => { scan{ &c, sc, e = x.* } }
+            else => {}
+        }
+    }
+
+    // A function value named in the arm, to call it or pass it on, may change what it holds
+    // (§3.1, rule 3): a place that overlaps p is reached around the arm's bindings, as `g{}` for
+    // a `g` bound to `&p`, which may make p another variant while a binding points into it.
+    fn scan_held { mut c: Checker, sc: Scan, e: syntax::Expr } {
+        if nodes::get{ m = c.refs, key = expr_key{ e } } is local{ var } { scan_held_var{ &c, sc, v = var, at = expr_at{ e } } }
+    }
+
+    fn scan_held_var { mut c: Checker, sc: Scan, v: u32, at: source::Span } {
+        if not bound_fn_type{ c, t = get_var{ c, v }.ty } { return }
+        if not held_use{ &c, sc, v, at } { push{ xs = &c.held_uses, n = HeldUse{ sc, v, at } } }
+    }
+
+    // A use of v in a match's arm, checked again where the body ends: a loop may bind v after it.
+    struct HeldUse { sc: Scan, v: u32, at: source::Span }
+
+    fn held_again { mut c: Checker } {
+        for x in list::items{ list = c.held_uses } { _ = held_use{ &c, sc = x.sc, v = x.v, at = x.at } }
+        list::clear{ list = &c.held_uses }
+    }
+
+    // Whether what v holds so far overlaps p, which it reports.
+    fn held_use { mut c: Checker, sc: Scan, v: u32, at: source::Span } -> bool {
+        for q in held_by{ c, v } {
+            if overlap{ p = q, q = sc.forb } {
+                note{ &c, at = sc.at, msg = utf8::from_literal{ "the match's scrutinee is here" } }
+                flow_errorf{ &c, at, msg = @fmt("`{}` holds `{}`, which overlaps the match scrutinee: calling or passing it may change `{}` around the arm's bindings; access it only through {}", get_var{ c, v }.name, place_str{ c, p = q }.bytes, place_str{ c, p = sc.forb }.bytes, sc.via.bytes) }
+                return true
+            }
+        }
+        return false
+    }
+
+    fn forbidden { mut c: Checker, sc: Scan, at: source::Span } {
+        note{ &c, at = sc.at, msg = utf8::from_literal{ "the match's scrutinee is here" } }
+        flow_errorf{ &c, at, msg = @fmt("{} overlaps the match scrutinee; access it only through {}", place_str{ c, p = sc.forb }.bytes, sc.via.bytes) }
+    }
+}

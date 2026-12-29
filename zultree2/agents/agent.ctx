@@ -525,24 +525,24 @@ namespace agents {
     // Runs the agent until it is closed and no process runs, or the task is cancelled (the
     // header). `wake` is called when events came, the app's own calls' too (send, set_mode, ...):
     // at once while no process runs, else at the watching task's next look.
-    fn run { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{} } -> ! {
+    fn run { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, shared: sync::Guarded(Link), wake: &thread fn{} } -> ! {
         let windows = proc::os{ &proc } == std::Os::windows
-        sync::with{ guarded = &shared, run = set_windows{ windows, _ } }
+        sync::with{ guarded = shared, run = set_windows{ windows, _ } }
         defer {
-            sync::with{ guarded = &shared, run = mark_ended{ _ } }
+            sync::with{ guarded = shared, run = mark_ended{ _ } }
             wake{}
         }
         // Approvals a replayed log left waiting: no process waits for them.
         let begun = read_time{ &clock }
-        try sync::with{ guarded = &shared, run = cancel_replayed{ &fs, &mem, time = begun, _ } }
+        try sync::with{ guarded = shared, run = cancel_replayed{ &fs, &mem, time = begun, _ } }
         wake{}
         while true {
             let time = read_time{ &clock }
-            let claimed = try sync::when{ &threads, guarded = &shared, ready = has_work{ _ }, run = claim{ time, _ } }
+            let claimed = try sync::when{ &threads, guarded = shared, ready = has_work{ _ }, run = claim{ time, _ } }
             wake{}
             if claimed == Claimed::end { return }
             if claimed == Claimed::events { continue }
-            let wait = try run_one{ &threads, &proc, &fs, &mem, &clock, &shared, wake }
+            let wait = try run_one{ &threads, &proc, &fs, &mem, &clock, shared, wake }
             wake{}
             if wait > 0 { thread::sleep{ &threads, nanoseconds = wait } }
         }
@@ -626,11 +626,11 @@ namespace agents {
 
     // One process, until it ends: how long to wait before the next may start (0: no wait). A
     // failure is an `error` event.
-    fn run_one { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{} } -> !u64 {
+    fn run_one { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, shared: sync::Guarded(Link), wake: &thread fn{} } -> !u64 {
         let mut ran = Ran{ .. }
-        let r = run_process{ &threads, &proc, &fs, &mem, &clock, &shared, wake, &ran }
+        let r = run_process{ &threads, &proc, &fs, &mem, &clock, shared, wake, &ran }
         if r is err{ error } and error is task::cancelled {
-            sync::with{ guarded = &shared, run = clear_link{ _ } }
+            sync::with{ guarded = shared, run = clear_link{ _ } }
             return error
         }
         if r is err{ error } {
@@ -638,10 +638,10 @@ namespace agents {
             let mut f = fixed::new{ buf = buf[..] }
             let mut b = utf8::builder{ realloc = fixed::alloc, heap = &f }
             utf8::push_fmt{ &b, text = @fmt("the agent failed: {}", error) } iferr {}
-            try emit_event{ &fs, &mem, &clock, &shared, event = Event::error{ text = utf8::view{ b }.bytes } }
+            try emit_event{ &fs, &mem, &clock, shared, event = Event::error{ text = utf8::view{ b }.bytes } }
         }
         let time = read_time{ &clock }
-        return try sync::with{ guarded = &shared, run = settle{ &fs, &mem, time, ran, failed = r is err, _ } }
+        return try sync::with{ guarded = shared, run = settle{ &fs, &mem, time, ran, failed = r is err, _ } }
     }
 
     // After a process (`ran`; `failed`: it failed to run), as the header says: a turn left open
@@ -721,7 +721,7 @@ namespace agents {
         closing: bool,
     }
 
-    fn read_launch { mut value: Link, mut mem: Mem } -> !Launch {
+    fn read_launch { mut value: Link, mut mem: Mem } -> !sync::Owned(Launch) {
         let mut heap = heap::new{ &mem }
         let id = try copy_bytes{ heap = &heap, bytes = value.id }
         let program = try copy_texts{ &heap, texts = list::items{ list = value.program } }
@@ -744,7 +744,7 @@ namespace agents {
         // one, taken under this lock, whatever changed since its claim.
         value.proc_mode = value.mode
         value.mode_wanted = value.mode
-        return launch
+        return sync::own{ value = launch }
     }
 
     // Copies of `texts`, each and all from `heap`.
@@ -816,9 +816,9 @@ namespace agents {
 
     // Starts the agent's process where it works and runs it, as the header says, until the
     // process has ended and its output has been read. None starts where it is to end first.
-    fn run_process { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{}, mut ran: Ran } -> ! {
+    fn run_process { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, shared: sync::Guarded(Link), wake: &thread fn{}, mut ran: Ran } -> ! {
         let mut h = heap::new{ &mem }
-        let launch = try sync::with{ guarded = &shared, run = read_launch{ &mem, _ } }
+        let launch = sync::take{ owned = try sync::with{ guarded = shared, run = read_launch{ &mem, _ } } }
         defer free_launch{ heap = &h, launch }
         ran.start_turn = launch.begun
         if launch.closing { return }
@@ -901,15 +901,15 @@ namespace agents {
         defer proc::close{ &proc, pipe = &output }
         let stdin = input ifnull { @panic("agents::run_process: no pipe to the agent's input") }
         let stdout = output ifnull { @panic("agents::run_process: no pipe from the agent's output") }
-        sync::with{ guarded = &shared, run = mark_process{ _ } }
+        sync::with{ guarded = shared, run = mark_process{ _ } }
 
         let mut reader: task::Task(!)
         let mut writer: task::Task(!)
         // Claude's model is its own only where nothing on its command line names one.
         let own_model = not claude::names_model{ args = list::items{ list = argv } }
         let opening = get_opening{ launch }
-        let started = task::start_concurrent{ &threads, task = &reader, run = read_output{ &proc, &fs, &mem, &clock, &shared, wake, stdout, raw, kind = launch.kind, opening, item = launch.item, turn = launch.turn, own_model, _ } }
-        let fed = task::start_concurrent{ &threads, task = &writer, run = feed{ &threads, &proc, &mem, &shared, kind = launch.kind, opening, stdin, _ } }
+        let started = task::start_concurrent{ &threads, task = &reader, run = read_output{ &proc, &fs, &mem, &clock, shared, wake, stdout, raw, kind = launch.kind, opening, item = launch.item, turn = launch.turn, own_model, _ } }
+        let fed = task::start_concurrent{ &threads, task = &writer, run = feed{ &threads, &proc, &mem, shared, kind = launch.kind, opening, stdin, _ } }
         let mut watch = Watch{ .. }
         if started is err or fed is err {
             _ = proc::kill{ &proc, child } iferr {}
@@ -925,7 +925,7 @@ namespace agents {
                 reaped = true
                 break
             }
-            sync::with{ guarded = &shared, run = watch_process{ &proc, &clock, child, input_open = input != null, &watch, _ } }
+            sync::with{ guarded = shared, run = watch_process{ &proc, &clock, child, input_open = input != null, &watch, _ } }
             // Events the app's own calls recorded meanwhile.
             if watch.wake {
                 watch.wake = false
@@ -1019,12 +1019,12 @@ namespace agents {
     // is to end. If the input can't be written, the link says so, and the process is ended. Then
     // the link says the input is no longer written (`fed`): a closed process's input can be
     // closed.
-    fn feed { mut threads: Threads, mut proc: Proc, mut mem: Mem, mut shared: sync::Guarded(Link), kind: Kind, opening: codex::Opening, stdin: proc::Pipe } -> ! {
-        let r = write_input{ &threads, &proc, &mem, &shared, kind, opening, stdin }
+    fn feed { mut threads: Threads, mut proc: Proc, mut mem: Mem, shared: sync::Guarded(Link), kind: Kind, opening: codex::Opening, stdin: proc::Pipe } -> ! {
+        let r = write_input{ &threads, &proc, &mem, shared, kind, opening, stdin }
         if r is err{ error } {
             if error is task::cancelled { return error }
         }
-        sync::with{ guarded = &shared, run = mark_fed{ broken = r is err, _ } }
+        sync::with{ guarded = shared, run = mark_fed{ broken = r is err, _ } }
     }
 
     fn mark_fed { mut value: Link, broken: bool } {
@@ -1032,7 +1032,7 @@ namespace agents {
         value.fed = true
     }
 
-    fn write_input { mut threads: Threads, mut proc: Proc, mut mem: Mem, mut shared: sync::Guarded(Link), kind: Kind, opening: codex::Opening, stdin: proc::Pipe } -> ! {
+    fn write_input { mut threads: Threads, mut proc: Proc, mut mem: Mem, shared: sync::Guarded(Link), kind: Kind, opening: codex::Opening, stdin: proc::Pipe } -> ! {
         let mut h = heap::new{ &mem }
         if kind == Kind::codex {
             let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
@@ -1042,11 +1042,11 @@ namespace agents {
         }
         let mut count: u32 = 0
         while true {
-            let taken = try sync::when{ &threads, guarded = &shared, ready = has_next{ _ }, run = take_next{ &mem, &count, _ } }
+            let taken = sync::take{ owned = try sync::when{ &threads, guarded = shared, ready = has_next{ _ }, run = take_next{ &mem, &count, _ } } }
             defer free_bytes{ heap = &h, bytes = taken.line }
             if taken.next == Next::quit { return }
             _ = try proc::write{ &proc, pipe = stdin, bytes = taken.line }
-            sync::with{ guarded = &shared, run = mark_written{ _ } }
+            sync::with{ guarded = shared, run = mark_written{ _ } }
         }
     }
 
@@ -1099,7 +1099,7 @@ namespace agents {
 
     // What next_of says, taken: its line written (it is `writing` until it is), `count` counting
     // the requests to the agent, whose ids wait for their answers.
-    fn take_next { mut value: Link, mut mem: Mem, mut count: u32 } -> !Taken {
+    fn take_next { mut value: Link, mut mem: Mem, mut count: u32 } -> !sync::Owned(Taken) {
         let mut h = heap::new{ &mem }
         let heap = &h
         let next = next_of{ value }
@@ -1116,7 +1116,7 @@ namespace agents {
                 let text = take_first{ list = &value.outbox }
                 let line = try copy_bytes{ heap, bytes = text }
                 free_bytes{ heap = value.heap, bytes = text }
-                return Taken{ next, line }
+                return sync::own{ value = Taken{ next, line } }
             }
             stop => {
                 count = count +% 1
@@ -1165,15 +1165,15 @@ namespace agents {
             }
             else => {}
         }
-        return Taken{ next, line = try copy_bytes{ heap, bytes = json::view{ writer } } }
+        return sync::own{ value = Taken{ next, line = try copy_bytes{ heap, bytes = json::view{ writer } } } }
     }
 
     // ---- reading
 
     // Reads the agent's output until it ends, a line at a time, then tells the other tasks.
-    fn read_output { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{}, stdout: proc::Pipe, raw: ?fs::File, kind: Kind, opening: codex::Opening, item: u32, turn: u32, own_model: bool } -> ! {
-        let r = read_all{ &proc, &fs, &mem, &clock, &shared, wake, stdout, raw, kind, opening, item, turn, own_model }
-        sync::with{ guarded = &shared, run = mark_exited{ _ } }
+    fn read_output { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, shared: sync::Guarded(Link), wake: &thread fn{}, stdout: proc::Pipe, raw: ?fs::File, kind: Kind, opening: codex::Opening, item: u32, turn: u32, own_model: bool } -> ! {
+        let r = read_all{ &proc, &fs, &mem, &clock, shared, wake, stdout, raw, kind, opening, item, turn, own_model }
+        sync::with{ guarded = shared, run = mark_exited{ _ } }
         wake{}
         return r
     }
@@ -1188,7 +1188,7 @@ namespace agents {
     // Reads the agent's output a line at a time until it ends, then ends what is still open.
     // Both conversions' states are made; the one of the agent's program is used. `own_model`:
     // Claude's command line names no model.
-    fn read_all { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), wake: &thread fn{}, stdout: proc::Pipe, raw: ?fs::File, kind: Kind, opening: codex::Opening, item: u32, turn: u32, own_model: bool } -> ! {
+    fn read_all { mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, shared: sync::Guarded(Link), wake: &thread fn{}, stdout: proc::Pipe, raw: ?fs::File, kind: Kind, opening: codex::Opening, item: u32, turn: u32, own_model: bool } -> ! {
         let mut h = heap::new{ &mem }
         let mut claude = claude::new_state{ heap = &h, item, turn }
         claude.own_model = own_model
@@ -1211,24 +1211,24 @@ namespace agents {
             for c at i in chunk[..got] {
                 if c != '\n' { continue }
                 for b in chunk[from..i] { try list::push{ list = &pending, item = b } }
-                try take_line{ &fs, &mem, &clock, &shared, raw, kind, &claude, &codex, &scratch, &telling, line = list::items{ list = pending } }
+                try take_line{ &fs, &mem, &clock, shared, raw, kind, &claude, &codex, &scratch, &telling, line = list::items{ list = pending } }
                 list::clear{ list = &pending }
                 from = i + 1
             }
             for b in chunk[from..got] { try list::push{ list = &pending, item = b } }
             wake{}
         }
-        if pending.len > 0 { try take_line{ &fs, &mem, &clock, &shared, raw, kind, &claude, &codex, &scratch, &telling, line = list::items{ list = pending } } }
+        if pending.len > 0 { try take_line{ &fs, &mem, &clock, shared, raw, kind, &claude, &codex, &scratch, &telling, line = list::items{ list = pending } } }
         // The output has ended, which the writing task learns before the turn still open ends
         // (and a Stop with it): it gives the ended process no message. Then the turn ends.
-        sync::with{ guarded = &shared, run = mark_exited{ _ } }
-        let stopped = sync::with{ guarded = &shared, run = is_stopping{ _ } }
+        sync::with{ guarded = shared, run = mark_exited{ _ } }
+        let stopped = sync::with{ guarded = shared, run = is_stopping{ _ } }
         let end = if stopped { TurnEnd::interrupted } else { TurnEnd::failed }
         let why: ?[]u8 = if stopped { null } else { ENDED_IN_TURN }
         if kind == Kind::codex {
-            try codex::finish{ state = &codex, end, why, emit = emit_event{ &fs, &mem, &clock, &shared, _ } }
+            try codex::finish{ state = &codex, end, why, emit = emit_event{ &fs, &mem, &clock, shared, _ } }
         } else {
-            try claude::finish{ state = &claude, end, why, emit = emit_event{ &fs, &mem, &clock, &shared, _ } }
+            try claude::finish{ state = &claude, end, why, emit = emit_event{ &fs, &mem, &clock, shared, _ } }
         }
     }
 
@@ -1240,7 +1240,7 @@ namespace agents {
     // One line of the agent's output, without its line feed: kept in raw.jsonl, then recorded as
     // the events it stands for. The conversion numbers items and turns on from the agent's last.
     // Codex's conversion is given the ids of the requests whose answers haven't come.
-    fn take_line { mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), raw: ?fs::File, kind: Kind, mut claude: claude::State, mut codex: codex::State, mut scratch: arena::Arena, mut telling: Telling, line: []u8 } -> ! {
+    fn take_line { mut fs: Fs, mut mem: Mem, mut clock: Clock, shared: sync::Guarded(Link), raw: ?fs::File, kind: Kind, mut claude: claude::State, mut codex: codex::State, mut scratch: arena::Arena, mut telling: Telling, line: []u8 } -> ! {
         let mut text = line
         if text.len > 0 and text[text.len - 1] == '\r' { text = text[..text.len - 1] }
         if text.len == 0 { return }
@@ -1251,36 +1251,36 @@ namespace agents {
         arena::reset{ heap = &scratch }
         list::clear{ list = &telling.told }
         list::clear{ list = &telling.text }
-        let numbers = sync::with{ guarded = &shared, run = read_numbers{ _ } }
+        let numbers = sync::with{ guarded = shared, run = read_numbers{ _ } }
         if kind == Kind::codex {
             codex.item = @max(codex.item, numbers.item)
             codex.turn = @max(codex.turn, numbers.turn)
             let mut h = heap::new{ &mem }
-            let joined = try sync::with{ guarded = &shared, run = join_requests{ &mem, _ } }
+            let joined = sync::take{ owned = try sync::with{ guarded = shared, run = join_requests{ &mem, _ } } }
             defer free_bytes{ heap = &h, bytes = joined }
             let requests = try split_lines{ text = joined, &scratch }
-            try codex::convert{ state = &codex, line = text, requests, &scratch, emit = emit_event{ &fs, &mem, &clock, &shared, _ }, tell = keep_said{ &telling, _ } }
+            try codex::convert{ state = &codex, line = text, requests, &scratch, emit = emit_event{ &fs, &mem, &clock, shared, _ }, tell = keep_said{ &telling, _ } }
         } else {
             claude.item = @max(claude.item, numbers.item)
             claude.turn = @max(claude.turn, numbers.turn)
-            try claude::convert{ state = &claude, line = text, &scratch, emit = emit_event{ &fs, &mem, &clock, &shared, _ }, tell = keep_said{ &telling, _ } }
+            try claude::convert{ state = &claude, line = text, &scratch, emit = emit_event{ &fs, &mem, &clock, shared, _ }, tell = keep_said{ &telling, _ } }
         }
         if telling.told.len > 0 {
             let time = read_time{ &clock }
-            try sync::with{ guarded = &shared, run = apply_told{ &fs, &mem, &scratch, time, telling, _ } }
+            try sync::with{ guarded = shared, run = apply_told{ &fs, &mem, &scratch, time, telling, _ } }
         }
     }
 
     // The ids of the agent's requests whose answers haven't come, each ending with a line feed,
     // from `heap`, which the caller frees.
-    fn join_requests { value: Link, mut mem: Mem } -> ![]mut u8 {
+    fn join_requests { value: Link, mut mem: Mem } -> !sync::Owned([]mut u8) {
         let mut h = heap::new{ &mem }
         let mut out = list::new(u8){ realloc = heap::alloc, heap = &h }
         for m in list::items{ list = value.requests } {
             for c in m { try list::push{ list = &out, item = c } }
             try list::push{ list = &out, item = '\n' }
         }
-        return try list::take{ list = &out }
+        return sync::own{ value = try list::take{ list = &out } }
     }
 
     // The lines of `text`, each ending with a line feed, without it.
@@ -1303,9 +1303,9 @@ namespace agents {
     }
 
     // Records an event from the agent, at the time it is recorded.
-    fn emit_event { mut fs: Fs, mut mem: Mem, mut clock: Clock, mut shared: sync::Guarded(Link), event: Event } -> ! {
+    fn emit_event { mut fs: Fs, mut mem: Mem, mut clock: Clock, shared: sync::Guarded(Link), event: Event } -> ! {
         let time = read_time{ &clock }
-        try sync::with{ guarded = &shared, run = record_event{ &fs, &mem, time, event, _ } }
+        try sync::with{ guarded = shared, run = record_event{ &fs, &mem, time, event, _ } }
     }
 
     // A turn that ends cancels the approvals still waiting first: nobody can answer them now. A

@@ -554,7 +554,7 @@ namespace frontend {
     }
 
     // Applies the volumes to the mixer's groups.
-    fn apply_sound { mut fe: Front, mixer: ?*mut mix::Mixer } {
+    fn apply_sound { mut fe: Front, mixer: ?mix::Shared } {
         fe.sound_pending = false
         let m = mixer ifnull { return }
         mix::set_group_volume{ m, group = mix::Group::music, volume = @as(f32, fe.settings.music) / 100.0 }

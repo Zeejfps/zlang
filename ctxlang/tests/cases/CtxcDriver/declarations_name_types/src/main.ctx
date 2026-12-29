@@ -34,8 +34,8 @@ namespace probe {
         alias: Alias,
         many: ?[]mut *Box(u8),
         arr: [LIMIT]Top,
-        f: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a,
-        k: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x,
+        f: &thread fn{ a: T, b: u8, mut m: Top } -> []u8,
+        k: &fn{ mut x: Top, y: []u8 } -> u8,
         ef: extern fn{ x: cstr } -> i32,
         r: bad!Top,
         set: error(bad, ..)!,
@@ -43,7 +43,7 @@ namespace probe {
         t: T,
         g: Generated,
         b: bool,
-        alone: fn{ mut g: gate::Gate alone, mut h: gate::Gate },
+        alone: fn{ mut g: gate::Gate, mut h: gate::Gate },
     }
 }
 

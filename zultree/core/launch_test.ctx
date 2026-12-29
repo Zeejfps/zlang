@@ -120,20 +120,21 @@ namespace launch_tests {
     }
 
     fn welcome_fake { mut threads: Threads, revoke: bool, mut net: Net, exchange: http::Exchange } -> ! {
-        let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        let socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        defer websocket::free{ socket }
         let mut into: [4096]u8
-        _ = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        _ = try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = into[..] }
         let mut wb: [128]u8
         let welcome = try write_text{ into = wb[..], kind = "welcome" }
-        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = welcome } }
+        try websocket::send_text{ &net, &threads, sender = socket.sender, text = utf8::of{ chars = welcome } }
         if revoke {
             let mut rb: [128]u8
             let refused = try write_text{ into = rb[..], kind = "refused" }
-            try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = refused } }
-            try websocket::close{ &net, &threads, sender = &socket.sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "refused" } }
+            try websocket::send_text{ &net, &threads, sender = socket.sender, text = utf8::of{ chars = refused } }
+            try websocket::close{ &net, &threads, sender = socket.sender, code = websocket::POLICY_VIOLATION, reason = utf8::from_literal{ "refused" } }
         }
         while true {
-            let m = websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] } iferr { return }
+            let m = websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = into[..] } iferr { return }
             if m is close { return }
         }
     }
@@ -157,8 +158,8 @@ namespace launch_tests {
     // The fake start: the server's token written into the data folder, as a server makes it; or,
     // where `fail`, a server that stopped as it started. Says whether it was asked to install the
     // service.
-    fn start_fake { mut fs: Fs, data: []u8, fail: bool, mut asked: sync::Atomic(u32), service: bool, mut why: client::Why } -> ! {
-        _ = sync::add(u32){ atomic = &asked, value = if service { 100 } else { 1 } }
+    fn start_fake { mut fs: Fs, data: []u8, fail: bool, asked: sync::Atomic(u32), service: bool, mut why: client::Why } -> ! {
+        _ = sync::add(u32){ atomic = asked, value = if service { 100 } else { 1 } }
         if fail {
             let said: []u8 = "error: 127.0.0.1:7421 is in use"
             for c at i in said { why.text[i] = c }
@@ -177,8 +178,8 @@ namespace launch_tests {
     fn take_nothing { mut value: client::Mailbox } -> ! {}
 
     // Waits, at most 20 seconds, for the link's state to be `state`.
-    fn wait_state { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), state: client::State } -> ! {
-        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_state{ state, _ }, run = take_nothing{ _ }, _ } }
+    fn wait_state { mut threads: Threads, mailbox: sync::Guarded(client::Mailbox), state: client::State } -> ! {
+        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = mailbox, ready = is_state{ state, _ }, run = take_nothing{ _ }, _ } }
     }
 
     fn get_why { value: client::Mailbox } -> [240]u8 { return client::get_link{ value, link = 0 }.why }
@@ -205,31 +206,34 @@ namespace launch_tests {
         defer _ = task::cancel{ &threads, task = &serving }
 
         // A start that fails, then one that works.
-        let mut asked = sync::atomic(u32){ value = 0 }
-        let mut failing = sync::atomic(u32){ value = 1 }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let asked = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = asked }
+        let failing = try sync::atomic(u32){ &threads, value = 1 }
+        defer sync::free_atomic{ atomic = failing }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, failing, asked, _ }, wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         // No token: no server has run here.
-        try wait_state{ &threads, &mailbox, state = client::State::absent }
-        @expect(&t, sync::load(u32){ atomic = &asked } == 0)
-        client::ask_start{ &mailbox, link = 0, service = false }
-        try wait_state{ &threads, &mailbox, state = client::State::start_failed }
-        let why = sync::with{ guarded = &mailbox, run = get_why{ _ } }
+        try wait_state{ &threads, mailbox, state = client::State::absent }
+        @expect(&t, sync::load(u32){ atomic = asked } == 0)
+        client::ask_start{ mailbox, link = 0, service = false }
+        try wait_state{ &threads, mailbox, state = client::State::start_failed }
+        let why = sync::with{ guarded = mailbox, run = get_why{ _ } }
         let said: []u8 = why[..]
         @expect(&t, contains{ text = said, part = "the server stopped as it started (exit code 1): error: 127.0.0.1:7421 is in use" })
         // It waits for the window: no start until it asks again.
-        @expect(&t, sync::load(u32){ atomic = &asked } == 1)
-        sync::store(u32){ atomic = &failing, value = 0 }
-        client::ask_start{ &mailbox, link = 0, service = true }
-        try wait_state{ &threads, &mailbox, state = client::State::connected }
-        @expect(&t, sync::load(u32){ atomic = &asked } == 101)
+        @expect(&t, sync::load(u32){ atomic = asked } == 1)
+        sync::store(u32){ atomic = failing, value = 0 }
+        client::ask_start{ mailbox, link = 0, service = true }
+        try wait_state{ &threads, mailbox, state = client::State::connected }
+        @expect(&t, sync::load(u32){ atomic = asked } == 101)
     }
 
     // The fake start that fails while `failing` is 1.
-    fn start_switching { mut fs: Fs, data: []u8, mut failing: sync::Atomic(u32), mut asked: sync::Atomic(u32), service: bool, mut why: client::Why } -> ! {
-        try start_fake{ &fs, data, fail = sync::load(u32){ atomic = &failing } == 1, &asked, service, &why }
+    fn start_switching { mut fs: Fs, data: []u8, failing: sync::Atomic(u32), asked: sync::Atomic(u32), service: bool, mut why: client::Why } -> ! {
+        try start_fake{ &fs, data, fail = sync::load(u32){ atomic = failing } == 1, asked, service, &why }
     }
 
     fn contains { text: []u8, part: []u8 } -> bool {
@@ -248,13 +252,14 @@ namespace launch_tests {
         let mut serving: task::Task(!)
         try task::start_concurrent{ &threads, task = &serving, run = serve_fake{ &net, &threads, listener, revoke = true, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = TOKEN, .. }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = TOKEN, .. }, wake = ignore_wake, _ } }
         try task::wait{ &threads, task = &link }
-        let state = sync::with{ guarded = &mailbox, run = get_state{ _ } }
+        let state = sync::with{ guarded = mailbox, run = get_state{ _ } }
         @expect(&t, state == client::State::refused)
-        let why = sync::with{ guarded = &mailbox, run = get_why{ _ } }
+        let why = sync::with{ guarded = mailbox, run = get_why{ _ } }
         @expect(&t, contains{ text = why[..], part = "revoked" })
     }
 
@@ -265,13 +270,14 @@ namespace launch_tests {
     #test
     fn devices_are_listed_and_revoked { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        try client::ask_devices{ client = &c, &mailbox, &mem }
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        try client::ask_devices{ client = &c, mailbox, &mem }
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = client_tests::take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"devices\",\"request\":1}\n")
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":10,\"seen\":0},{\"id\":3,\"name\":\"laptop\",\"added\":20,\"seen\":30,\"you\":true}],\"version\":1}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":10,\"seen\":0},{\"id\":3,\"name\":\"laptop\",\"added\":20,\"seen\":30,\"you\":true}],\"version\":1}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         @expect(&t, c.devices.have and not c.devices.stale)
         @require(&t, c.devices.list.len == 2)
         let laptop = list::items{ list = c.devices.list }[1]
@@ -279,18 +285,18 @@ namespace launch_tests {
         @expect(&t, laptop.id == 3 and name == "laptop" and laptop.seen == 30 and laptop.you)
 
         // Its own device: the server asks first, and a yes sends it again, sure.
-        try client::ask_revoke{ client = &c, &mailbox, &mem, device = 3, sure = false }
-        let first: []u8 = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        try client::ask_revoke{ client = &c, mailbox, &mem, device = 3, sure = false }
+        let first: []u8 = try sync::with{ guarded = mailbox, run = client_tests::take_sent{ &mem, _ } }
         @expect(&t, first == "{\"type\":\"revoke\",\"request\":2,\"device\":3,\"sure\":false}\n")
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"question\":{\"type\":\"revoke_self\",\"device\":3}}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"question\":{\"type\":\"revoke_self\",\"device\":3}}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         let q = client::get_question{ client = c }
         @expect(&t, q.ask == client::Ask::revoke_self and q.pending.device == 3)
-        try client::answer_question{ client = &c, &mailbox, &mem, yes = true }
-        let again: []u8 = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        try client::answer_question{ client = &c, mailbox, &mem, yes = true }
+        let again: []u8 = try sync::with{ guarded = mailbox, run = client_tests::take_sent{ &mem, _ } }
         @expect(&t, again == "{\"type\":\"revoke\",\"request\":3,\"device\":3,\"sure\":true}\n")
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         @expect(&t, c.devices.stale)
     }
 
@@ -299,14 +305,15 @@ namespace launch_tests {
     #test
     fn a_sure_revoke_and_devices_sent_unasked { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        try client::ask_revoke{ client = &c, &mailbox, &mem, device = 3, sure = true }
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        try client::ask_revoke{ client = &c, mailbox, &mem, device = 3, sure = true }
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = client_tests::take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"revoke\",\"request\":1,\"device\":3,\"sure\":true}\n")
         let before = c.devices.version
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":4,\"name\":\"tablet\",\"added\":10,\"seen\":20}],\"version\":2}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":4,\"name\":\"tablet\",\"added\":10,\"seen\":20}],\"version\":2}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         @expect(&t, c.devices.have and c.devices.version != before)
         @require(&t, c.devices.list.len == 1)
         let name: []u8 = list::items{ list = list::items{ list = c.devices.list }[0].name }
@@ -321,20 +328,21 @@ namespace launch_tests {
     #test
     fn the_newest_list_of_a_connection_is_kept { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        try client::ask_devices{ client = &c, &mailbox, &mem }
-        _ = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        try client::ask_devices{ client = &c, mailbox, &mem }
+        _ = try sync::with{ guarded = mailbox, run = client_tests::take_sent{ &mem, _ } }
         // The change's list (version 6) comes before the answer made at version 5.
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":10},{\"id\":2,\"name\":\"tablet\",\"added\":20}],\"version\":6}" }
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":10}],\"version\":5}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":10},{\"id\":2,\"name\":\"tablet\",\"added\":20}],\"version\":6}" }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":10}],\"version\":5}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         @expect(&t, c.devices.list.len == 2 and c.devices.from == 6)
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::devices }.done)
         // Connected again (a server started again counts from 1): its list is the list.
-        try sync::with{ guarded = &mailbox, run = connect_again{ _ } }
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone \\u200Bof\\u202Emine\\u0007 with a name far longer than any name shown, longer than sixty-four\",\"added\":10}],\"version\":2}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try sync::with{ guarded = mailbox, run = connect_again{ _ } }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone \\u200Bof\\u202Emine\\u0007 with a name far longer than any name shown, longer than sixty-four\",\"added\":10}],\"version\":2}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         @require(&t, c.devices.list.len == 1 and c.devices.from == 2)
         let name: []u8 = list::items{ list = list::items{ list = c.devices.list }[0].name }
         @expect(&t, name == "phone ofmine with a name far longer than any name shown, longer")
@@ -347,19 +355,20 @@ namespace launch_tests {
     #test
     fn a_pairing_code_is_asked_and_kept { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        let first = try client::ask_pair_code{ client = &c, &mailbox, &mem }
-        let sent: []u8 = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
+        let first = try client::ask_pair_code{ client = &c, mailbox, &mem }
+        let sent: []u8 = try sync::with{ guarded = mailbox, run = client_tests::take_sent{ &mem, _ } }
         @expect(&t, sent == "{\"type\":\"new_pair_code\",\"request\":1}\n" and first == 1)
         // Asked again before it came: the first's answer is no longer the code's.
-        let second = try client::ask_pair_code{ client = &c, &mailbox, &mem }
-        _ = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"pair_code\",\"request\":1,\"code\":\"AAAAA-AAAAA\",\"expires\":5,\"reach\":\"loopback\",\"pin\":\"p\"}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        let second = try client::ask_pair_code{ client = &c, mailbox, &mem }
+        _ = try sync::with{ guarded = mailbox, run = client_tests::take_sent{ &mem, _ } }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"pair_code\",\"request\":1,\"code\":\"AAAAA-AAAAA\",\"expires\":5,\"reach\":\"loopback\",\"pin\":\"p\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         @expect(&t, not c.pair_code.done and c.pair_code.request == second)
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"pair_code\",\"request\":2,\"code\":\"ABCDE-FGHJK\",\"expires\":600000,\"host\":\"100.64.0.7\",\"reach\":\"host\",\"pin\":\"A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI\"}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"pair_code\",\"request\":2,\"code\":\"ABCDE-FGHJK\",\"expires\":600000,\"host\":\"100.64.0.7\",\"reach\":\"host\",\"pin\":\"A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         let code: []u8 = list::items{ list = c.pair_code.code }
         let host: []u8 = list::items{ list = c.pair_code.host }
         let pin: []u8 = list::items{ list = c.pair_code.pin }
@@ -367,10 +376,10 @@ namespace launch_tests {
         @expect(&t, pin == "A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI")
         @expect(&t, client::get_answer{ client = c, asked = client::Asked::pair_code }.done)
         // A paired device's ask is refused: the answer says why.
-        _ = try client::ask_pair_code{ client = &c, &mailbox, &mem }
-        _ = try sync::with{ guarded = &mailbox, run = client_tests::take_sent{ &mem, _ } }
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"error\":\"only the server's own machine makes pairing codes\"}" }
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        _ = try client::ask_pair_code{ client = &c, mailbox, &mem }
+        _ = try sync::with{ guarded = mailbox, run = client_tests::take_sent{ &mem, _ } }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"reply\",\"request\":3,\"error\":\"only the server's own machine makes pairing codes\"}" }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         let answer = client::get_answer{ client = c, asked = client::Asked::pair_code }
         let why: []u8 = list::items{ list = answer.error }
         @expect(&t, answer.done and why == "only the server's own machine makes pairing codes" and not c.pair_code.done)
@@ -384,23 +393,26 @@ namespace launch_tests {
         try utf8::push_fmt{ b = &db, text = @fmt("{}/launch_cancel_data", test::dir{ &t }) }
         let data = utf8::view{ b = db }.bytes
         let address = try find_free_address{ &net }
-        let mut asked = sync::atomic(u32){ value = 0 }
-        let mut failing = sync::atomic(u32){ value = 1 }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let asked = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = asked }
+        let failing = try sync::atomic(u32){ &threads, value = 1 }
+        defer sync::free_atomic{ atomic = failing }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         for _ in 0..20 {
             let mut link: task::Task(!)
-            try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
+            try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, failing, asked, _ }, wake = ignore_wake, _ } }
             _ = task::cancel{ &threads, task = &link }
         }
-        try wait_cancelled{ &t, &net, &threads, &mem, &fs, &random, &mailbox, data, address, &failing, &asked }
+        try wait_cancelled{ &t, &net, &threads, &mem, &fs, &random, mailbox, data, address, failing, asked }
     }
 
-    fn wait_cancelled { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut random: std::Random, mut mailbox: sync::Guarded(client::Mailbox), data: []u8, address: net::Address, mut failing: sync::Atomic(u32), mut asked: sync::Atomic(u32) } -> ! {
+    fn wait_cancelled { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut random: std::Random, mailbox: sync::Guarded(client::Mailbox), data: []u8, address: net::Address, failing: sync::Atomic(u32), asked: sync::Atomic(u32) } -> ! {
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, &mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, &failing, &asked, _ }, wake = ignore_wake, _ } }
-        try wait_state{ &threads, &mailbox, state = client::State::absent }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_local{ &net, &threads, &random, &mem, &fs, mailbox, link = 0, address, host = "127.0.0.1", data, start = start_switching{ &fs, data, failing, asked, _ }, wake = ignore_wake, _ } }
+        try wait_state{ &threads, mailbox, state = client::State::absent }
         _ = task::cancel{ &threads, task = &link }
-        @expect(&t, sync::load(u32){ atomic = &asked } == 0)
+        @expect(&t, sync::load(u32){ atomic = asked } == 0)
     }
 
     // A remote link to a server that isn't there yet keeps trying, and connects once it is.
@@ -408,17 +420,18 @@ namespace launch_tests {
     fn a_link_tries_again_until_the_server_is_there { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: std::Random } -> ! {
         let mut h = heap::new{ &mem }
         let address = try find_free_address{ &net }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = TOKEN, .. }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = TOKEN, .. }, wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &link }
-        try wait_state{ &threads, &mailbox, state = client::State::down }
+        try wait_state{ &threads, mailbox, state = client::State::down }
         let listener = try net::listen{ &net, address, backlog = 0 }
         defer net::close_listener{ &net, listener }
         let mut serving: task::Task(!)
         try task::start_concurrent{ &threads, task = &serving, run = serve_fake{ &net, &threads, listener, revoke = false, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
-        try wait_state{ &threads, &mailbox, state = client::State::connected }
-        @expect(&t, sync::with{ guarded = &mailbox, run = get_state{ _ } } == client::State::connected)
+        try wait_state{ &threads, mailbox, state = client::State::connected }
+        @expect(&t, sync::with{ guarded = mailbox, run = get_state{ _ } } == client::State::connected)
     }
 }

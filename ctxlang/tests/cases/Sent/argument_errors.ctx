@@ -1,0 +1,17 @@
+// A generic parameter `R: sent` takes a type whose values another task may be given (spec §9).
+
+struct Name { text: []u8, id: u32 }
+struct Buffer { bytes: []mut u8 }
+
+fn keep(R: sent) { value: R } -> R { return value }
+fn pass(T: sent) { value: T } -> T { return keep{ value } }
+fn hide(T) { value: T } -> T { return keep{ value } }  //~ error at 39: type parameter `R` of `keep` is `sent`, a type that another task may be given, and a T isn't: write `sent` after the parameter's name
+
+fn main {} {
+    let mut bytes: [4]u8
+    _ = keep{ value = 1 }
+    _ = pass{ value = Name{ text = "a", id = 1 } }
+    _ = keep{ value = bytes[..] }  //~ error at 9: type parameter `R` of `keep` is `sent`, a type that another task may be given, and a []mut u8 isn't: make it a `[]T` if it is only read, or hand it over with `sync::own`
+    _ = keep{ value = Buffer{ bytes = bytes[..] } }  //~ error at 9: type parameter `R` of `keep` is `sent`, a type that another task may be given, and a Buffer holds a []mut u8: make it a `[]T` if it is only read, or hand it over with `sync::own`
+    _ = pass(*u8){ value = &bytes[0] }  //~ error at 9: type parameter `T` of `pass` is `sent`, a type that another task may be given, and a *u8 isn't: give the task the value itself
+}

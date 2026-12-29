@@ -22,7 +22,7 @@
 //# stderr:
 //| {dir}/a.ctx:4:27: error: a string literal is a strlit, a []u8 or a cstr, not a std::utf8::String: write the `#comptime` call that makes one, `utf8::from_literal{ ... }`
 //|   and at 2 more places: {dir}/a.ctx:5:27, 9:9
-//| check: 1 error in 3 places; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 1 of them has a fix that `ctxc check --fix` applies
+//| check: 1 error in 3 places; not checked until the program has no other error: the order of a call's fields, consts computed by running code; 1 of them has a fix that `ctxc check --fix` applies
 //# $ ctxc check --fix {dir}/a.ctx
 //# stderr:
 //| {dir}/a.ctx:1:17: fixed: write the call of `utf8::from_literal`
@@ -85,7 +85,7 @@
 //# exit: 1
 //# stderr:
 //| {"type":"diagnostic","severity":"error","file":"{dir}/b.ctx","line":11,"column":21,"end_line":11,"end_column":24,"message":"a string literal is a strlit, a []u8 or a cstr, not a lib::T: write the `#comptime` call that makes one, `lib::make{ ... }` or `other::make{ ... }`","notes":[],"fixes":[{"safe":false,"message":"write the call of `lib::make`","edits":[{"file":"{dir}/b.ctx","line":11,"column":21,"end_line":11,"end_column":24,"text":"lib::make{ \"x\" }"}]},{"safe":false,"message":"write the call of `other::make`","edits":[{"file":"{dir}/b.ctx","line":11,"column":21,"end_line":11,"end_column":24,"text":"other::make{ \"x\" }"}]}]}
-//| {"type":"summary","errors":1,"more":false,"waiting":["order","tasks","consts"]}
+//| {"type":"summary","errors":1,"more":false,"waiting":["order","consts"]}
 
 // A character that can't be seen is written as its escape, which is the error's fix.
 //# write c.ctx escaped:

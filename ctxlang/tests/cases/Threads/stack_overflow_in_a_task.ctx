@@ -39,7 +39,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
 //|   at down (stack_overflow_in_a_task.ctx:8:16)
 //|   at down (stack_overflow_in_a_task.ctx:8:16)
 //|   at down (stack_overflow_in_a_task.ctx:8:16)
-//|   ... {n} more frames
+//|   ... 398 more frames
 //|   at down (stack_overflow_in_a_task.ctx:8:16)
 //|   at down (stack_overflow_in_a_task.ctx:8:16)
 //|   at down (stack_overflow_in_a_task.ctx:8:16)
@@ -47,4 +47,4 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
 //|   at down (stack_overflow_in_a_task.ctx:8:16)
 //|   at down (stack_overflow_in_a_task.ctx:8:16)
 //|   at deep (stack_overflow_in_a_task.ctx:12:16)
-//|   started at main (stack_overflow_in_a_task.ctx:18:27)
+//|   started at main (stack_overflow_in_a_task.ctx:18:60)

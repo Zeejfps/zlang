@@ -129,7 +129,7 @@ namespace desk {
         diffview::unfold_to_file{ tree = &app.changes.tree, path = list::items{ list = files[file].path } }
     }
 
-    fn show_changes_panel { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
+    fn show_changes_panel { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef } {
         let lang = ui.lang
         // Narrower than STACK_BELOW in the last frame: the files above the diff.
         let stack = is_stacked{ ui, id = ui::make_id{ ui, name = "changes" } }
@@ -151,14 +151,14 @@ namespace desk {
         // A thread the panel hasn't shown: all its changes, asked for once.
         if get_client{ app, server = followed.server }.changes.thread != followed.id and app.changes.asked_for != followed {
             app.changes.asked_for = followed
-            client::ask_changes{ client = find_client{ &app, server = followed.server }, &mailbox, &mem, thread = followed.id, turn = 0 } iferr {}
+            client::ask_changes{ client = find_client{ &app, server = followed.server }, mailbox, &mem, thread = followed.id, turn = 0 } iferr {}
         }
-        if app.demo { answer_demo_asks{ &app, &mailbox, &mem } iferr {} }
-        follow_changes{ &app, &mailbox, &mem }
-        if app.demo { answer_demo_asks{ &app, &mailbox, &mem } iferr {} }
+        if app.demo { answer_demo_asks{ &app, mailbox, &mem } iferr {} }
+        follow_changes{ &app, mailbox, &mem }
+        if app.demo { answer_demo_asks{ &app, mailbox, &mem } iferr {} }
         let c = get_client{ app, server = app.changes.server }.changes
         let mine = c.thread == followed.id and c.request != 0
-        show_changes_pick{ &ui, &app, &mailbox, &mem, followed, mine }
+        show_changes_pick{ &ui, &app, mailbox, &mem, followed, mine }
         let answer = client::get_answer{ client = get_client{ app, server = app.changes.server }, asked = client::Asked::changes }
         if not mine {
             add_changes_note{ &ui, text = if is_cut_off{ app, server = followed.server } { tr::changes_offline{ lang } } else { tr::changes_loading{ lang } }, danger = false }
@@ -186,12 +186,12 @@ namespace desk {
                 } }
             }
             while ui::next_split_part{ &ui, split = &split } {
-                if split.part == 0 { show_change_files{ &ui, &app, &mailbox, &mem } } else { show_file_diff{ &ui, &app } }
+                if split.part == 0 { show_change_files{ &ui, &app, mailbox, &mem } } else { show_file_diff{ &ui, &app } }
             }
             ui::end{ &ui, scope = split.scope }
         }
         ui::end{ &ui, scope = col }
-        if app.demo { answer_demo_asks{ &app, &mailbox, &mem } iferr {} }
+        if app.demo { answer_demo_asks{ &app, mailbox, &mem } iferr {} }
     }
 
     // Whether the panel (its column `id`) was narrower than STACK_BELOW in the last frame: the
@@ -230,7 +230,7 @@ namespace desk {
 
     // The docs and the pick follow the changes: another request's (or other changes) drop the
     // docs and pick the first file; the picked file's diff asked for, and what came of it read.
-    fn follow_changes { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn follow_changes { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let c = get_client{ app, server = app.changes.server }.changes
         if app.changes.request != c.request {
             drop_diff_docs{ &app }
@@ -242,7 +242,7 @@ namespace desk {
         if not c.have or c.files.len == 0 { return }
         if app.changes.picked == NO_FILE or @as(usize, app.changes.picked) >= c.files.len { app.changes.picked = find_first_file{ app } }
         let file = app.changes.picked
-        client::ask_file_diff{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem, file } iferr {}
+        client::ask_file_diff{ client = find_client{ &app, server = app.changes.server }, mailbox, &mem, file } iferr {}
         _ = find_diff_doc{ &app, file }
     }
 
@@ -274,7 +274,7 @@ namespace desk {
     // ---- the pick
 
     // The pick, its stale note, Revert…, and the line under it; the turn menu.
-    fn show_changes_pick { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef, mine: bool } {
+    fn show_changes_pick { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, followed: ThreadRef, mine: bool } {
         let t = ui.theme
         let lang = ui.lang
         let c = get_client{ app, server = app.changes.server }.changes
@@ -337,7 +337,7 @@ namespace desk {
         }
         ui::end{ &ui, scope = bar }
         if let n = ask {
-            client::ask_changes{ client = find_client{ &app, server = followed.server }, &mailbox, &mem, thread = followed.id, turn = n } iferr {}
+            client::ask_changes{ client = find_client{ &app, server = followed.server }, mailbox, &mem, thread = followed.id, turn = n } iferr {}
             app.changes.asked_for = followed
         }
         if revert { open_revert{ &app, thread = followed, turn, undo = 0 } }
@@ -472,7 +472,7 @@ namespace desk {
     // after (a file's picked); Left folds an open folder, else goes to the folder above; Right
     // unfolds a folded one, else goes to its first row; Enter (and Space, a folder's) unfolds or
     // folds a folder, and gives a file's diff the focus; a click on a folder folds or unfolds it.
-    fn show_change_files { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_change_files { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let t = ui.theme
         let lang = ui.lang
         let c = get_client{ app, server = app.changes.server }.changes
@@ -540,7 +540,7 @@ namespace desk {
         }
         ui::end{ &ui, scope = rows.scope }
         // Near the end, the next page of files.
-        if more and @as(usize, rows.last) + 20 >= app.changes.tree.rows.len { client::ask_more_files{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem } iferr {} }
+        if more and @as(usize, rows.last) + 20 >= app.changes.tree.rows.len { client::ask_more_files{ client = find_client{ &app, server = app.changes.server }, mailbox, &mem } iferr {} }
         if let i = clicked {
             let r = list::items{ list = app.changes.tree.rows }[i]
             if r.kind == diffview::ChangeRowKind::folder {
@@ -548,7 +548,7 @@ namespace desk {
                 diffview::fold_change_folder{ tree = &app.changes.tree, key = r.key, folded = not r.folded }
             } else if r.kind == diffview::ChangeRowKind::file {
                 app.changes.cursor = 0
-                pick_file{ &app, &mailbox, &mem, file = r.file, focus = false }
+                pick_file{ &app, mailbox, &mem, file = r.file, focus = false }
             }
         }
         if let i = acted {
@@ -568,7 +568,7 @@ namespace desk {
             let r = list::items{ list = app.changes.tree.rows }[j]
             if r.kind == diffview::ChangeRowKind::file {
                 app.changes.cursor = 0
-                pick_file{ &app, &mailbox, &mem, file = r.file, focus = true }
+                pick_file{ &app, mailbox, &mem, file = r.file, focus = true }
             } else {
                 app.changes.cursor = r.key
                 app.changes.focus_key = r.key
@@ -689,12 +689,12 @@ namespace desk {
 
     // File `file` picked: its diff asked for, its row in view (and given the focus, for a key's
     // move), the diff's view at its top.
-    fn pick_file { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, file: u32, focus: bool } {
+    fn pick_file { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, file: u32, focus: bool } {
         app.changes.picked = file
         app.changes.reveal_file = true
         app.changes.focus_file = focus
         app.changes.jump = 0
-        client::ask_file_diff{ client = find_client{ &app, server = app.changes.server }, &mailbox, &mem, file } iferr {}
+        client::ask_file_diff{ client = find_client{ &app, server = app.changes.server }, mailbox, &mem, file } iferr {}
     }
 
     // ---- the diff

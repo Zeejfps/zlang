@@ -29,16 +29,18 @@ namespace rename_tests {
         _ = try fs::write_all{ &fs, path = utf8::view{ b = lb }.bytes, bytes = log }
 
         {
-            let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-            defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-            try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
-            try sync::with{ guarded = &hub, run = rename{ &t, &fs, &mem, _ } }
+            let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+            defer sync::free{ guarded = hub }
+            defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+            try sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+            try sync::with{ guarded = hub, run = rename{ &t, &fs, &mem, _ } }
         }
         // Loaded again, the last rename titles it.
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &hub, run = store::load{ &threads, &fs, &mem, data, _ } }
-        try sync::with{ guarded = &hub, run = check_title{ &t, title = "Tidy the docs", count = null, _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = hub, run = store::load{ &threads, &fs, &mem, data, _ } }
+        try sync::with{ guarded = hub, run = check_title{ &t, title = "Tidy the docs", count = null, _ } }
     }
 
     fn rename { mut t: Test, mut value: hub::Hub, mut fs: Fs, mut mem: Mem } -> ! {

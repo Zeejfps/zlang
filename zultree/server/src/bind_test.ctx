@@ -313,13 +313,14 @@ namespace bind_tests {
             return error
         }
         @expect(&t, port != 0)
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        sync::with{ guarded = &hub, run = mcp_tests::set_keys{ _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        sync::with{ guarded = hub, run = mcp_tests::set_keys{ _ } }
         let nothing: [1][]u8 = ["zultree-no-such-agent"]
         let programs = agent::Programs{ claude = nothing[..], codex = nothing[..], data, .. }
         let mut server: task::Task(!)
-        try task::start_concurrent{ &threads, task = &server, run = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, &hub, listeners = listeners[..2], server = conn::Server{ data, token = LOCAL, listen = ips[..], .. }, programs, _ } }
+        try task::start_concurrent{ &threads, task = &server, run = run{ &net, &threads, &proc, &fs, &mem, &clock, &random, &stop, hub, listeners = listeners[..2], server = conn::Server{ data, token = LOCAL, listen = ips[..], .. }, programs, _ } }
 
         for ip in ips { @expect(&t, client::find_answering{ &net, &threads, &random, &fs, data, address = net::Address{ ip, port } } == client::Answering::ours) }
         @expect(&t, not client::answers{ &net, address = net::Address{ ip = try net::parse_ip{ text = "127.0.0.3" }, port } })
@@ -467,17 +468,18 @@ namespace bind_tests {
         slot_tests::remove_tree{ &fs, &mem, dir = data }
         try client::make_dirs{ &fs, dir = data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
         let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = LOCAL, loopback_unproven_most = 4, .. }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, listener, server = conn::Server{ data, token = LOCAL, loopback_unproven_most = 4, .. }, _ } }
 
         let mut silent: [4]net::Socket
         for i in 0..4 { silent[i] = try net::connect{ &net, address = at } }
-        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_count{ &threads, &hub, n = 4, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_count{ &threads, hub, n = 4, _ } }
         // Past the cap: closed by the server at once, before anything is sent.
         for _ in 0..12 {
             let extra = try net::connect{ &net, address = at }
@@ -486,23 +488,24 @@ namespace bind_tests {
             net::close{ &net, socket = extra }
             @expect(&t, got is ok{ value == 0 } or got is net::reset or got is net::aborted)
         }
-        @expect(&t, sync::with{ guarded = &hub, run = conn::count_unproven{ _ } } == 4)
+        @expect(&t, sync::with{ guarded = hub, run = conn::count_unproven{ _ } } == 4)
         for s in silent { net::close{ &net, socket = s } }
-        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_count{ &threads, &hub, n = 0, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_count{ &threads, hub, n = 0, _ } }
 
         // A client that says hello with the token: welcomed, and not counted while it stays.
         let tcp = try net::connect{ &net, address = at }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        let socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        defer websocket::free{ socket }
         let mut hb: [256]u8
         let hello = try slot::write_fmt{ into = hb[..], text = @fmt("{{\"type\":\"hello\",\"version\":{},\"token\":\"{}\"}}", proto::VERSION, LOCAL) }
-        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = hello } }
+        try websocket::send_text{ &net, &threads, sender = socket.sender, text = utf8::of{ chars = hello } }
         let mut into: [65536]u8
-        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        let first = try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = into[..] }
         let text{ text } = first else { return closed_early }
         @expect(&t, service_tests::contains{ text = text.bytes, part = "\"welcome\"" })
-        @expect(&t, sync::with{ guarded = &hub, run = conn::count_unproven{ _ } } == 0)
+        @expect(&t, sync::with{ guarded = hub, run = conn::count_unproven{ _ } } == 0)
         _ = task::cancel{ &threads, task = &serving }
     }
 
@@ -543,14 +546,15 @@ namespace bind_tests {
         slot_tests::remove_tree{ &fs, &mem, dir = data }
         try client::make_dirs{ &fs, dir = data }
         defer slot_tests::remove_tree{ &fs, &mem, dir = data }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        sync::with{ guarded = &hub, run = mcp_tests::set_keys{ _ } }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        sync::with{ guarded = hub, run = mcp_tests::set_keys{ _ } }
         let listener = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
         defer net::close_listener{ &net, listener }
         let at = try net::listener_address{ &net, listener }
         let mut serving: task::Task(!)
-        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, &hub, listener, server = conn::Server{ data, token = LOCAL, unproven_ns = SECOND, .. }, _ } }
+        try task::start_concurrent{ &threads, task = &serving, run = conn::serve{ &net, &threads, &proc, &fs, &mem, &clock, &random, hub, listener, server = conn::Server{ data, token = LOCAL, unproven_ns = SECOND, .. }, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
         let into = mem::pages{ &mem, size = 1 << 20 } ifnull { return alloc::out_of_memory }
         defer mem::release{ &mem, pages = into }
@@ -568,10 +572,10 @@ namespace bind_tests {
         defer net::close{ &net, socket = flood }
         let one: []u8 = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         for _ in 0..1000 { _ = net::send{ &net, socket = flood, bytes = one } iferr { break } }
-        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_count{ &threads, &hub, n = 0, _ } }
+        try task::run_within{ cancel = &threads, nanoseconds = 10 * SECOND, run = wait_count{ &threads, hub, n = 0, _ } }
     }
 
-    fn wait_count { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), n: u32 } -> ! {
-        while sync::with{ guarded = &hub, run = conn::count_unproven{ _ } } != n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
+    fn wait_count { mut threads: Threads, hub: sync::Guarded(hub::Hub), n: u32 } -> ! {
+        while sync::with{ guarded = hub, run = conn::count_unproven{ _ } } != n { thread::sleep{ &threads, nanoseconds = SECOND / 50 } }
     }
 }

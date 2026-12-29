@@ -2,14 +2,14 @@
 // of its source file's `use`s: the shortest end of each declaration's full path that spec §10's
 // lookup from that namespace (it, those around it, then the top level) leads to the right
 // declaration, with its generic arguments spelt the same way (`Box(world::Pos)` is
-// `Cell(Pos)` from `world`), and every shape spelt as a type's text is (the `&thread fn` with
-// its contract, failables, error sets, an array's length as written); a compiler's type, a
+// `Cell(Pos)` from `world`), and every shape spelt as a type's text is (the `&thread fn`,
+// failables, error sets, an array's length as written); a compiler's type, a
 // generic parameter and an unknown type as they are. Where lookup can't reach a declaration,
 // null (`-`): ctxlang has no path from the top level, so the top level's `Pos` has no
 // spelling in `game`, which declares its own, nor `world::Pos` there, which has a `world` of
 // its own. name_decl does the same for a declaration, a value by value lookup (`helper`),
 // and find_decl finds one by its full path, of any kind, std's too, but no namespace and no
-// text that isn't a full path. A field's `alone` is spelt (spec §15, Tasks, rule 16), and a
+// text that isn't a full path. A
 // shared type's Decl has `#shared` among its attributes.
 //# remove {work:.}
 //# $ ctxc graph . {dir}/graph-gen {dir}/graph.txt
@@ -68,18 +68,18 @@
 //|   from game::inner: [LIMIT]Top
 //|   from probe: [LIMIT]Top
 //|   from world: [LIMIT]Top
-//| f: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
-//|   from the top: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
-//|   from game: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
-//|   from game::inner: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
-//|   from probe: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
-//|   from world: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a
-//| k: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
-//|   from the top: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
-//|   from game: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
-//|   from game::inner: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
-//|   from probe: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
-//|   from world: &fn{ mut x: Top &into x, y: []u8 into captures } -> u8 captures into x
+//| f: &thread fn{ a: T, b: u8, mut m: Top } -> []u8
+//|   from the top: &thread fn{ a: T, b: u8, mut m: Top } -> []u8
+//|   from game: &thread fn{ a: T, b: u8, mut m: Top } -> []u8
+//|   from game::inner: &thread fn{ a: T, b: u8, mut m: Top } -> []u8
+//|   from probe: &thread fn{ a: T, b: u8, mut m: Top } -> []u8
+//|   from world: &thread fn{ a: T, b: u8, mut m: Top } -> []u8
+//| k: &fn{ mut x: Top, y: []u8 } -> u8
+//|   from the top: &fn{ mut x: Top, y: []u8 } -> u8
+//|   from game: &fn{ mut x: Top, y: []u8 } -> u8
+//|   from game::inner: &fn{ mut x: Top, y: []u8 } -> u8
+//|   from probe: &fn{ mut x: Top, y: []u8 } -> u8
+//|   from world: &fn{ mut x: Top, y: []u8 } -> u8
 //| ef: extern fn{ x: cstr } -> i32
 //|   from the top: extern fn{ x: cstr } -> i32
 //|   from game: extern fn{ x: cstr } -> i32
@@ -122,12 +122,12 @@
 //|   from game::inner: bool
 //|   from probe: bool
 //|   from world: bool
-//| alone: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
-//|   from the top: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
-//|   from game: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
-//|   from game::inner: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
-//|   from probe: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
-//|   from world: fn{ mut g: gate::Gate alone, mut h: gate::Gate }
+//| alone: fn{ mut g: gate::Gate, mut h: gate::Gate }
+//|   from the top: fn{ mut g: gate::Gate, mut h: gate::Gate }
+//|   from game: fn{ mut g: gate::Gate, mut h: gate::Gate }
+//|   from game::inner: fn{ mut g: gate::Gate, mut h: gate::Gate }
+//|   from probe: fn{ mut g: gate::Gate, mut h: gate::Gate }
+//|   from world: fn{ mut g: gate::Gate, mut h: gate::Gate }
 //| helper is ::helper
 //|   from the top: helper
 //|   from game: -
@@ -165,9 +165,7 @@
 //|   from probe: std::utf8::String
 //|   from world: std::utf8::String
 //| gate::Gate in api.ctx: #shared
-//| gate::reset in api.ctx: gate alone: true
 //| gate::Gate: #shared
-//| gate::reset: gate alone: true
 //| game: none
 //| Dir: none
 //| world::Cell(u8): none

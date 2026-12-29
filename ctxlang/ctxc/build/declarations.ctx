@@ -68,12 +68,12 @@ namespace build {
             optional{ elem } => { return Type::optional{ elem = try! reflect::boxed{ realloc, heap = found.index.heap, t = strip_all_aliases{ found, ty = elem.* } } } }
             slice{ mutable, elem } => { return Type::slice{ mutable, elem = try! reflect::boxed{ realloc, heap = found.index.heap, t = strip_all_aliases{ found, ty = elem.* } } } }
             array{ len, elem } => { return Type::array{ len, elem = try! reflect::boxed{ realloc, heap = found.index.heap, t = strip_all_aliases{ found, ty = elem.* } } } }
-            function{ bound, thread, external, params, result, fresh, from, captures } => {
+            function{ bound, thread, parallel, external, params, result } => {
                 let out = try! alloc::make(ContextField, arena::Arena){ realloc, heap = found.index.heap, count = params.len }
-                for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = strip_all_aliases{ found, ty = p.ty }, into = p.into, place_into = p.place_into, alone = p.alone } }
+                for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = strip_all_aliases{ found, ty = p.ty } } }
                 let mut r: ?*Type = null
                 if let x = result { r = try! reflect::boxed{ realloc, heap = found.index.heap, t = strip_all_aliases{ found, ty = x.* } } }
-                return Type::function{ bound, thread, external, params = out, result = r, fresh, from, captures }
+                return Type::function{ bound, thread, parallel, external, params = out, result = r }
             }
             failable{ set, elem } => {
                 let mut s: ?*Type = null
@@ -119,11 +119,11 @@ namespace build {
                 let array{ len = n, elem = e } = y else { return false }
                 return reflect::are_same_lengths{ a = len, b = n } and is_same_type{ found, a = elem.*, b = e.* }
             }
-            function{ bound, thread, external, params, result, fresh, from, captures } => {
-                let function{ bound = b2, thread = t2, external = x2, params = p2, result = r2, fresh = fr2, from = f2, captures = c2 } = y else { return false }
-                if b2 != bound or t2 != thread or x2 != external or fr2 != fresh or p2.len != params.len or not reflect::are_same_names{ a = from, b = f2 } or not reflect::are_same_names{ a = captures, b = c2 } { return false }
+            function{ bound, thread, parallel, external, params, result } => {
+                let function{ bound = b2, thread = t2, parallel = pl2, external = x2, params = p2, result = r2 } = y else { return false }
+                if b2 != bound or t2 != thread or pl2 != parallel or x2 != external or p2.len != params.len { return false }
                 for p at i in params {
-                    if not slice::eq_bytes{ a = p.name, b = p2[i].name } or p.mutable != p2[i].mutable or p.alone != p2[i].alone or not reflect::are_same_names{ a = p.into, b = p2[i].into } or not reflect::are_same_names{ a = p.place_into, b = p2[i].place_into } { return false }
+                    if not slice::eq_bytes{ a = p.name, b = p2[i].name } or p.mutable != p2[i].mutable { return false }
                     if not is_same_type{ found, a = p.ty, b = p2[i].ty } { return false }
                 }
                 return reflect::are_same_boxed{ found, a = result, b = r2 }
@@ -357,11 +357,8 @@ namespace build {
         // is texts', parsing in scratch, which it reuses for each.
         fn parse_all { mut w: Walk, texts: [][]u8, scratch: alloc::Bytes } -> ! {
             let paths = list::items{ list = w.paths }
-            // The arena's state in scratch rather than a local: what the lexer and the parser
-            // return may hold what diags holds, the arena's address among it, since they keep
-            // diagnostics in it (spec §14, Escape check, rule 2: an output that may load holds what
-            // a store into a field's place put there), so a local arena would hold all w gets of
-            // them to this frame.
+            // The arena's state in scratch rather than a local: diags, whose lists keep its
+            // address, outlives this frame.
             let heap = arena_in{ pages = scratch } ifnull { return alloc::out_of_memory }
             let mut i: usize = 0
             while i < paths.len {
@@ -712,31 +709,9 @@ namespace build {
             return source::position{ text = w.text, lines = w.lines, offset = span.start }
         }
 
-        // The fields after `from` as written: `&b` for a `mut` field's place. The word `fresh`
-        // before it is no field's (Type::function's fresh).
-        fn from_names { mut w: Walk, xs: []syntax::From } -> ![][]u8 {
-            let xs = if xs.len > 0 and xs[0].fresh { xs[1..] } else { xs }
-            let out = try alloc::make([]u8, arena::Arena){ realloc = w.realloc, heap = w.heap, count = xs.len }
-            for x at i in xs {
-                if not x.place {
-                    out[i] = x.name.text
-                    continue
-                }
-                let s = try alloc::make(u8, arena::Arena){ realloc = w.realloc, heap = w.heap, count = x.name.text.len + 1 }
-                s[0] = '&'
-                for b at j in x.name.text { s[j + 1] = b }
-                out[i] = s
-            }
-            return out
-        }
-
         fn names { mut w: Walk, xs: []syntax::Name } -> ![][]u8 {
             let out = try alloc::make([]u8, arena::Arena){ realloc = w.realloc, heap = w.heap, count = xs.len }
-            let mut i: usize = 0
-            while i < xs.len {
-                out[i] = xs[i].text
-                i = i + 1
-            }
+            for x at i in xs { out[i] = x.text }
             return out
         }
 
@@ -746,7 +721,7 @@ namespace build {
             let mut i: usize = 0
             while i < xs.len {
                 let at = position{ &w, span = xs[i].name.span }
-                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, resolved_ty = try raw_type{ &w, t = xs[i].ty }, mutable = xs[i].mutable, attrs = try attrs{ &w, xs = xs[i].attrs }, value = "", line = at.line, col = at.col, alone = xs[i].alone != null }
+                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, resolved_ty = try raw_type{ &w, t = xs[i].ty }, mutable = xs[i].mutable, attrs = try attrs{ &w, xs = xs[i].attrs }, value = "", line = at.line, col = at.col }
                 i = i + 1
             }
             return out
@@ -758,7 +733,7 @@ namespace build {
             while i < xs.len {
                 let value: []u8 = if let x = xs[i].default { try squeeze{ &w, span = x.span } } else { "" }
                 let at = position{ &w, span = xs[i].name.span }
-                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, resolved_ty = try raw_type{ &w, t = xs[i].ty }, mutable = false, attrs = try attrs{ &w, xs = xs[i].attrs }, value, line = at.line, col = at.col, alone = false }
+                out[i] = Field{ name = xs[i].name.text, ty = try type_text{ &w, t = xs[i].ty }, resolved_ty = try raw_type{ &w, t = xs[i].ty }, mutable = false, attrs = try attrs{ &w, xs = xs[i].attrs }, value, line = at.line, col = at.col }
                 i = i + 1
             }
             return out
@@ -842,8 +817,8 @@ namespace build {
                     try put{ &out, s = "]" }
                     try put_type{ &w, &out, t = elem.* }
                 }
-                func{ bound, params, ret, from, external, thread, captures } => {
-                    try put{ &out, s = fn_keyword{ bound, thread, external } }
+                func{ bound, params, ret, external, thread } => {
+                    try put{ &out, s = fn_keyword{ bound, thread = thread == syntax::Crossing::thread, parallel = thread == syntax::Crossing::parallel, external } }
                     let mut i: usize = 0
                     while i < params.len {
                         try put{ &out, s = if i == 0 { " " } else { ", " } }
@@ -851,9 +826,6 @@ namespace build {
                         try put{ &out, s = params[i].name.text }
                         try put{ &out, s = ": " }
                         try put_type{ &w, &out, t = params[i].ty }
-                        if params[i].alone != null { try put{ &out, s = " alone" } }
-                        try put_names{ &out, word = " into ", xs = try names{ &w, xs = params[i].into } }
-                        try put_names{ &out, word = " &into ", xs = try names{ &w, xs = params[i].place_into } }
                         i = i + 1
                     }
                     try put{ &out, s = if params.len > 0 { " }" } else { "}" } }
@@ -861,9 +833,6 @@ namespace build {
                         try put{ &out, s = " -> " }
                         try put_type{ &w, &out, t = ret.* }
                     }
-                    if from.len > 0 and from[0].fresh { try put{ &out, s = " fresh" } }
-                    try put_names{ &out, word = " from ", xs = try from_names{ &w, xs = from } }
-                    try put_names{ &out, word = " captures into ", xs = try names{ &w, xs = captures } }
                 }
                 fail{ elem, set } => {
                     if set != null { try put_type{ &w, &out, t = set.* } }
@@ -874,19 +843,12 @@ namespace build {
         }
 
         // How a function type starts: `&thread fn{`, `&fn{`, `extern fn{` or `fn{`.
-        fn fn_keyword { bound: bool, thread: bool, external: bool } -> []u8 {
+        fn fn_keyword { bound: bool, thread: bool, parallel: bool, external: bool } -> []u8 {
             if bound and thread { return "&thread fn{" }
+            if bound and parallel { return "&parallel fn{" }
             if bound { return "&fn{" }
             if external { return "extern fn{" }
             return "fn{"
-        }
-
-        // A contract's names, `word` then `a and b`; nothing without any.
-        fn put_names { mut out: list::List(u8, arena::Arena), word: []u8, xs: [][]u8 } -> ! {
-            for x at i in xs {
-                try put{ &out, s = if i == 0 { word } else { " and " } }
-                try put{ &out, s = x }
-            }
         }
 
         // `a::b(T, S)`, and an open error set's `..` (`error(a, ..)`).
@@ -1038,12 +1000,12 @@ namespace build {
                 opt{ elem } => { return Type::optional{ elem = try raw_boxed{ &w, t = elem.* } } }
                 slice{ mutable, elem } => { return Type::slice{ mutable, elem = try raw_boxed{ &w, t = elem.* } } }
                 array{ n, elem } => { return Type::array{ len = try squeeze{ &w, span = n.span }, elem = try raw_boxed{ &w, t = elem.* } } }
-                func{ bound, params, ret, from, external, thread, captures } => {
+                func{ bound, params, ret, external, thread } => {
                     let out = try alloc::make(ContextField, arena::Arena){ realloc = w.realloc, heap = w.heap, count = params.len }
-                    for p at i in params { out[i] = ContextField{ name = p.name.text, mutable = p.mutable, ty = try raw_type{ &w, t = p.ty }, into = try names{ &w, xs = p.into }, place_into = try names{ &w, xs = p.place_into }, alone = p.alone != null } }
+                    for p at i in params { out[i] = ContextField{ name = p.name.text, mutable = p.mutable, ty = try raw_type{ &w, t = p.ty } } }
                     let mut result: ?*Type = null
                     if let r = ret { result = try raw_boxed{ &w, t = r.* } }
-                    return Type::function{ bound, thread, external, params = out, result, fresh = from.len > 0 and from[0].fresh, from = try from_names{ &w, xs = from }, captures = try names{ &w, xs = captures } }
+                    return Type::function{ bound, thread = thread == syntax::Crossing::thread, parallel = thread == syntax::Crossing::parallel, external, params = out, result }
                 }
                 fail{ elem, set } => {
                     let mut s: ?*Type = null
@@ -1156,12 +1118,12 @@ namespace build {
                 optional{ elem } => { return Type::optional{ elem = try resolved_boxed{ &n, scope, t = elem.* } } }
                 slice{ mutable, elem } => { return Type::slice{ mutable, elem = try resolved_boxed{ &n, scope, t = elem.* } } }
                 array{ len, elem } => { return Type::array{ len, elem = try resolved_boxed{ &n, scope, t = elem.* } } }
-                function{ bound, thread, external, params, result, fresh, from, captures } => {
+                function{ bound, thread, parallel, external, params, result } => {
                     let out = try alloc::make(ContextField, arena::Arena){ realloc = n.realloc, heap = n.heap, count = params.len }
-                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try resolved{ &n, scope, t = p.ty }, into = p.into, place_into = p.place_into, alone = p.alone } }
+                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try resolved{ &n, scope, t = p.ty } } }
                     let mut r: ?*Type = null
                     if let x = result { r = try resolved_boxed{ &n, scope, t = x.* } }
-                    return Type::function{ bound, thread, external, params = out, result = r, fresh, from, captures }
+                    return Type::function{ bound, thread, parallel, external, params = out, result = r }
                 }
                 failable{ set, elem } => {
                     let mut s: ?*Type = null
@@ -1358,26 +1320,20 @@ namespace build {
                     try put{ &out, s = "]" }
                     return try put_spelled{ found, &out, t = elem.*, from }
                 }
-                function{ bound, thread, external, params, result, fresh, from = keeps, captures } => {
-                    try put{ &out, s = fn_keyword{ bound, thread, external } }
+                function{ bound, thread, parallel, external, params, result } => {
+                    try put{ &out, s = fn_keyword{ bound, thread, parallel, external } }
                     for p at i in params {
                         try put{ &out, s = if i == 0 { " " } else { ", " } }
                         if p.mutable { try put{ &out, s = "mut " } }
                         try put{ &out, s = p.name }
                         try put{ &out, s = ": " }
                         if not try put_spelled{ found, &out, t = p.ty, from } { return false }
-                        if p.alone { try put{ &out, s = " alone" } }
-                        try put_names{ &out, word = " into ", xs = p.into }
-                        try put_names{ &out, word = " &into ", xs = p.place_into }
                     }
                     try put{ &out, s = if params.len > 0 { " }" } else { "}" } }
                     if let r = result {
                         try put{ &out, s = " -> " }
                         if not try put_spelled{ found, &out, t = r.*, from } { return false }
                     }
-                    if fresh { try put{ &out, s = " fresh" } }
-                    try put_names{ &out, word = " from ", xs = keeps }
-                    try put_names{ &out, word = " captures into ", xs = captures }
                 }
                 failable{ set, elem } => {
                     if let x = set {
@@ -1473,14 +1429,6 @@ namespace build {
             return is_same_type{ found, a = x.*, b = y.* }
         }
 
-        fn are_same_names { a: [][]u8, b: [][]u8 } -> bool {
-            if a.len != b.len { return false }
-            for x at i in a {
-                if not slice::eq_bytes{ a = x, b = b[i] } { return false }
-            }
-            return true
-        }
-
         // Whether two arrays' lengths, as written, are one: the same text, or integer literals
         // of one value.
         fn are_same_lengths { a: []u8, b: []u8 } -> bool {
@@ -1540,12 +1488,12 @@ namespace build {
                 optional{ elem } => { return Type::optional{ elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
                 slice{ mutable, elem } => { return Type::slice{ mutable, elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
                 array{ len, elem } => { return Type::array{ len, elem = try substituted_boxed{ &heap, realloc, t = elem.*, names, with } } }
-                function{ bound, thread, external, params, result, fresh, from, captures } => {
+                function{ bound, thread, parallel, external, params, result } => {
                     let out = try alloc::make(ContextField, arena::Arena){ realloc, &heap, count = params.len }
-                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try substituted{ &heap, realloc, t = p.ty, names, with }, into = p.into, place_into = p.place_into, alone = p.alone } }
+                    for p at i in params { out[i] = ContextField{ name = p.name, mutable = p.mutable, ty = try substituted{ &heap, realloc, t = p.ty, names, with } } }
                     let mut r: ?*Type = null
                     if let x = result { r = try substituted_boxed{ &heap, realloc, t = x.*, names, with } }
-                    return Type::function{ bound, thread, external, params = out, result = r, fresh, from, captures }
+                    return Type::function{ bound, thread, parallel, external, params = out, result = r }
                 }
                 failable{ set, elem } => {
                     let mut s: ?*Type = null

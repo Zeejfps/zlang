@@ -21,7 +21,7 @@
 //| wait: the task cancelled at the deadline
 //| at once: deadline passed in time
 
-use std::{Io, Threads, io, os, task, thread, utf8}
+use std::{Io, Threads, io, os, sync, task, thread, utf8}
 
 const MS: u64 = 1000000
 const ONE_SECOND: u64 = 1000000000
@@ -75,8 +75,10 @@ fn compute_then_check { mut threads: Threads, until: u64, mut first: !, mut seco
     second = task::check_cancelled{ &threads }
 }
 
-fn late_task { mut threads: Threads, until: u64, mut first: !, mut second: ! } -> ! {
-    return task::run_within{ cancel = &threads, nanoseconds = 100 * MS, run = compute_then_check{ &threads, until, &first, &second, _ } }
+fn late_task { mut threads: Threads, until: u64, first: sync::Owned(*mut !), second: sync::Owned(*mut !) } -> ! {
+    let second = sync::take{ owned = second }
+    let first = sync::take{ owned = first }
+    return task::run_within{ cancel = &threads, nanoseconds = 100 * MS, run = compute_then_check{ &threads, until, first, second, _ } }
 }
 
 // Starts a task that naps for 10 s, and waits for it.
@@ -128,7 +130,7 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
 
     // A task past its deadline and asked to stop: cancelled wins.
     let mut t: task::Task(!)
-    task::start_concurrent{ &threads, task = &t, run = late_task{ &threads, until = os::now{ &threads } + 400 * MS, &first, &second, _ } } iferr { return 5 }
+    task::start_concurrent{ &threads, task = &t, run = late_task{ &threads, until = os::now{ &threads } + 400 * MS, first = sync::own{ value = &first }, second = sync::own{ value = &second }, _ } } iferr { return 5 }
     thread::sleep{ &threads, nanoseconds = 200 * MS }
     _ = task::cancel{ &threads, task = &t }
     io::print_fmt{ &io, text = @fmt("cancelled and past the deadline: {}, {}\n", name{ r = first }, name{ r = second }) }

@@ -1,7 +1,7 @@
 // The mixer: the sounds playing now, each a voice, mixed into 16-bit stereo at the output rate.
 // It knows nothing of SDL; `audio` (audio.ctx) hands what it renders to the device.
 //
-//   let m = try mix::make{ realloc, &heap, rate = 44100, voices_2d = 24, voices_3d = 16 }
+//   let m = try mix::make{ &threads, realloc, &heap, rate = 44100, voices_2d = 24, voices_3d = 16 }
 //   let music = try mix::play{ m, bytes, p = mix::sound_2d{ group = mix::Group::music, volume = 1.0 } }
 //   let door = try mix::play{ m, bytes, p = mix::sound_3d{ group = mix::Group::sfx, volume = 1.0,
 //       position, min_distance = 2.0, max_distance = 20.0 } }
@@ -24,13 +24,14 @@
 // it stops the group's latest sound to start (Interrupt) or isn't played (group_full).
 //
 // The mixer may render on a task of its own (audio::start) while the game plays and stops
-// sounds: every fn here that takes a Mixer locks `m.lock` for its work, and `render` holds it
+// sounds: every fn here that takes a Shared holds its lock for its work, and `render` holds it
 // for one BLOCK at a time, so a call never waits longer than one block's mixing. Hence the
 // memory rule: a sound's bytes may be freed once its voice is over, meaning `stop` with no fade
 // or `release` has returned, or `is_playing` said false; a voice fading out still reads them.
-// Inside this file only the public fns lock; what they call doesn't (the lock isn't recursive).
+// Inside this file only the public fns lock, each by the fn named after it with `_in`; what those
+// call doesn't (the lock isn't recursive).
 
-use std::{alloc, mutex}
+use std::{Threads, alloc, sync}
 
 namespace mix {
     error no_voice              // every voice of the kind is busy with a priority as high or higher
@@ -168,12 +169,15 @@ namespace mix {
         fade_target: f32,
         fade_rate: f32,         // how far fade_level moves a frame
         suspended: bool,        // sound mode 5 (the window inactive): a sound started meanwhile is held at once
-        lock: mutex::Mutex,     // held by every fn below for its work, so the mixer may render on another thread
     }
+
+    // The mixer as its users hold it: a handle, which any task may be given. Every fn below that
+    // takes one holds its lock for its work, so the mixer may render on another thread.
+    type Shared = sync::Guarded(*mut Mixer)
 
     // A mixer for output at `rate` Hz, in memory from `realloc` (it is about 3 MB with its
     // voices), with every group at full volume.
-    fn make(S) { realloc: alloc::Fn(S), mut heap: S, rate: u32, voices_2d: u32, voices_3d: u32 } -> !*mut Mixer {
+    fn make(S) { mut threads: Threads, realloc: alloc::Fn(S), mut heap: S, rate: u32, voices_2d: u32, voices_3d: u32 } -> !Shared {
         let one = try alloc::make(Mixer, S){ realloc, &heap, count = 1 }
         let m = &one[0]
         let n: usize = voices_2d + voices_3d + FEEDS
@@ -200,7 +204,6 @@ namespace mix {
         m.fade_target = 1.0
         m.fade_rate = 0.0
         m.suspended = false
-        m.lock = mutex::make{}
         let mut i: usize = 0
         while i < n {
             m.voices[i].active = false
@@ -212,61 +215,73 @@ namespace mix {
             m.feeds[i].used = false
             i = i + 1
         }
-        return m
+        return sync::make(*mut Mixer){ &threads, value = m } iferr err{ error } {
+            _ = alloc::resize(Voice, S){ realloc, &heap, mem = voices, count = 0 }
+            _ = alloc::resize(Mixer, S){ realloc, &heap, mem = one, count = 0 }
+            return error
+        }
     }
 
     // Gives the mixer's memory back.
-    fn free(S) { realloc: alloc::Fn(S), mut heap: S, m: *mut Mixer } {
-        mutex::free{ mutex = &m.lock }
-        _ = alloc::resize(Voice, S){ realloc, &heap, mem = m.voices, count = 0 }
-        _ = alloc::resize(Mixer, S){ realloc, &heap, mem = @slice(m, 1), count = 0 }
+    fn free(S) { realloc: alloc::Fn(S), mut heap: S, m: Shared } {
+        let mixer = sync::take(*mut Mixer){ owned = sync::with{ guarded = m, run = give_mixer{ _ } } }
+        sync::free{ guarded = m }
+        _ = alloc::resize(Voice, S){ realloc, &heap, mem = mixer.voices, count = 0 }
+        _ = alloc::resize(Mixer, S){ realloc, &heap, mem = @slice(mixer, 1), count = 0 }
+    }
+
+    fn give_mixer { mut value: *mut Mixer } -> sync::Owned(*mut Mixer) {
+        return sync::own{ value }
     }
 
     // ---- starting and stopping
 
     // Plays the sound file `bytes` (any kind wav::probe knows), which must stay in memory until
     // the voice is done. Fails with the file's error if it isn't a sound, or no_voice.
-    fn play { mut m: Mixer, bytes: []u8, p: Params } -> !Handle {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn play { m: Shared, bytes: []u8, p: Params } -> !Handle { return sync::with{ guarded = m, run = play_in{ bytes, p, _ } } }
+
+    fn play_in { mut value: *mut Mixer, bytes: []u8, p: Params } -> !Handle {
+        let m = value
         if p.positional and p.max_distance > 0.0 and math::vec3::distance{ a = p.position, b = m.listener.position } >= p.max_distance { return out_of_range }
-        try admit{ &m, p }
-        let slot = try take_voice{ &m, p }
+        try admit{ m, p }
+        let slot = try take_voice{ m, p }
         let v = &m.voices[slot]
         snd::open{ s = &v.stream, bytes } iferr err{ error } {
             v.active = false
             return error
         }
-        start{ &m, slot, p, rate = v.stream.info.rate, channels = v.stream.info.channels, feed = null }
+        start{ m, slot, p, rate = v.stream.info.rate, channels = v.stream.info.channels, feed = null }
         return Handle{ slot = @trunc(u32, slot), id = v.id }
     }
 
     // A voice the caller feeds with samples (`feed`) as it makes them, at `rate` Hz with
     // `channels` channels (1 or 2): a movie's sound. Fails with no_voice if both feeds are busy.
-    fn play_feed { mut m: Mixer, rate: u32, channels: u32, p: Params } -> !Handle {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn play_feed { m: Shared, rate: u32, channels: u32, p: Params } -> !Handle { return sync::with{ guarded = m, run = play_feed_in{ rate, channels, p, _ } } }
+
+    fn play_feed_in { mut value: *mut Mixer, rate: u32, channels: u32, p: Params } -> !Handle {
+        let m = value
         if channels == 0 or channels > 2 or rate < 1000 or rate > 192000 { return bad_feed }
         let mut k: usize = 0
         while k < FEEDS and m.feeds[k].used { k = k + 1 }
         if k == FEEDS { return no_voice }
-        try admit{ &m, p }
-        let slot = try take_voice{ &m, p }
+        try admit{ m, p }
+        let slot = try take_voice{ m, p }
         let f = &m.feeds[k]
         f.used = true
         f.read = 0
         f.count = 0
         f.ended = false
-        start{ &m, slot, p, rate, channels, feed = k }
+        start{ m, slot, p, rate, channels, feed = k }
         return Handle{ slot = @trunc(u32, slot), id = m.voices[slot].id }
     }
 
     // Appends interleaved samples to a feed voice's ring, as many whole frames as fit. Returns
     // how many frames it took; the caller keeps the rest for later.
-    fn feed { mut m: Mixer, h: Handle, samples: []i16 } -> usize {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return 0 }
+    fn feed { m: Shared, h: Handle, samples: []i16 } -> usize { return sync::with{ guarded = m, run = feed_in{ h, samples, _ } } }
+
+    fn feed_in { mut value: *mut Mixer, h: Handle, samples: []i16 } -> usize {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return 0 }
         let k = v.feed ifnull { return 0 }
         let f = &m.feeds[k]
         let ch = v.channels
@@ -286,19 +301,21 @@ namespace mix {
     }
 
     // Frames a feed voice's ring has room for.
-    fn feed_room { mut m: Mixer, h: Handle } -> usize {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return 0 }
+    fn feed_room { m: Shared, h: Handle } -> usize { return sync::with{ guarded = m, run = feed_room_in{ h, _ } } }
+
+    fn feed_room_in { mut value: *mut Mixer, h: Handle } -> usize {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return 0 }
         let k = v.feed ifnull { return 0 }
         return (FEED_RING - m.feeds[k].count) / v.channels
     }
 
     // No more samples come: the voice ends when it has played what it has.
-    fn end_feed { mut m: Mixer, h: Handle } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return }
+    fn end_feed { m: Shared, h: Handle } { sync::with{ guarded = m, run = end_feed_in{ h, _ } } }
+
+    fn end_feed_in { mut value: *mut Mixer, h: Handle } {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return }
         let k = v.feed ifnull { return }
         m.feeds[k].ended = true
     }
@@ -344,9 +361,10 @@ namespace mix {
 
     // Play group `group` (a prioritygroups.2da row) plays at most `max_playing` sounds at once (255:
     // no limit); with `interrupt` a new one stops the latest of them to start, else it isn't played.
-    fn set_group_limit { mut m: Mixer, group: u8, max_playing: u8, interrupt: bool } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn set_group_limit { m: Shared, group: u8, max_playing: u8, interrupt: bool } { sync::with{ guarded = m, run = set_group_limit_in{ group, max_playing, interrupt, _ } } }
+
+    fn set_group_limit_in { mut value: *mut Mixer, group: u8, max_playing: u8, interrupt: bool } {
+        let m = value
         if group >= LIMITS { return }
         m.limits[group] = Limit{ max_playing, interrupt }
     }
@@ -426,9 +444,10 @@ namespace mix {
     }
 
     // The events since the last call, oldest first (at most EVENTS of them), and how many were lost.
-    fn take_events { mut m: Mixer } -> []Event {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn take_events { m: Shared } -> []Event { return sync::with{ guarded = m, run = take_events_in{ _ } } }
+
+    fn take_events_in { mut value: *mut Mixer } -> []Event {
+        let m = value
         let n = @min(m.event_count, EVENTS)
         m.event_count = 0
         return m.events[..n]
@@ -485,10 +504,11 @@ namespace mix {
 
     // Stops a sound, fading it out over `fade` seconds (0: at once: when it returns, the mixer is
     // done with the sound's bytes).
-    fn stop { mut m: Mixer, h: Handle, fade: f32 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        stop_voice{ &m, h, fade }
+    fn stop { m: Shared, h: Handle, fade: f32 } { sync::with{ guarded = m, run = stop_in{ h, fade, _ } } }
+
+    fn stop_in { mut value: *mut Mixer, h: Handle, fade: f32 } {
+        let m = value
+        stop_voice{ m, h, fade }
     }
 
     fn stop_voice { mut m: Mixer, h: Handle, fade: f32 } {
@@ -504,14 +524,15 @@ namespace mix {
     }
 
     // Stops every sound of a group (all, for null), fading over `fade` seconds.
-    fn stop_all { mut m: Mixer, group: ?Group, fade: f32 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn stop_all { m: Shared, group: ?Group, fade: f32 } { sync::with{ guarded = m, run = stop_all_in{ group, fade, _ } } }
+
+    fn stop_all_in { mut value: *mut Mixer, group: ?Group, fade: f32 } {
+        let m = value
         let mut i: usize = 0
         while i < m.voices.len {
             let v = &m.voices[i]
             if v.active and (group == null or v.p.group == group) {
-                stop_voice{ &m, h = Handle{ slot = @trunc(u32, i), id = v.id }, fade }
+                stop_voice{ m, h = Handle{ slot = @trunc(u32, i), id = v.id }, fade }
             }
             i = i + 1
         }
@@ -519,10 +540,11 @@ namespace mix {
 
     // Stops at once every voice that reads `bytes` (a sound file's, or any part of it), however
     // it was started and whether or not its handle was kept: before the caller frees them.
-    fn release { mut m: Mixer, bytes: []u8 } {
+    fn release { m: Shared, bytes: []u8 } { sync::with{ guarded = m, run = release_in{ bytes, _ } } }
+
+    fn release_in { mut value: *mut Mixer, bytes: []u8 } {
         if bytes.len == 0 { return }
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+        let m = value
         let from = @addr(bytes.ptr)
         let to = from + bytes.len
         let mut i: usize = 0
@@ -532,69 +554,77 @@ namespace mix {
                 let at = @addr(v.stream.bytes.ptr)
                 if at < to and at + v.stream.bytes.len > from {
                     if not m.group_paused[@as(usize, v.p.group)] and audible{ v } { m.stats.cuts = m.stats.cuts + 1 }
-                    end_voice{ &m, slot = i }
+                    end_voice{ m, slot = i }
                 }
             }
             i = i + 1
         }
     }
 
-    fn is_playing { mut m: Mixer, h: Handle } -> bool {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        return voice_of{ m = &m, h } != null
+    fn is_playing { m: Shared, h: Handle } -> bool { return sync::with{ guarded = m, run = is_playing_in{ h, _ } } }
+
+    fn is_playing_in { mut value: *mut Mixer, h: Handle } -> bool {
+        let m = value
+        return voice_of{ m = m, h } != null
     }
 
     // How far into its sound a voice has played, in seconds (counting every loop), as mixed:
     // what is heard lags by what the device has queued (audio::heard).
-    fn played { mut m: Mixer, h: Handle } -> ?f64 {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return null }
+    fn played { m: Shared, h: Handle } -> ?f64 { return sync::with{ guarded = m, run = played_in{ h, _ } } }
+
+    fn played_in { mut value: *mut Mixer, h: Handle } -> ?f64 {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return null }
         return v.played / @as(f64, v.rate)
     }
 
     // ---- changing a playing sound
 
-    fn set_volume { mut m: Mixer, h: Handle, volume: f32 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return }
+    fn set_volume { m: Shared, h: Handle, volume: f32 } { sync::with{ guarded = m, run = set_volume_in{ h, volume, _ } } }
+
+    fn set_volume_in { mut value: *mut Mixer, h: Handle, volume: f32 } {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return }
         v.p.volume = volume
     }
 
-    fn set_pan { mut m: Mixer, h: Handle, pan: f32 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return }
+    fn set_pan { m: Shared, h: Handle, pan: f32 } { sync::with{ guarded = m, run = set_pan_in{ h, pan, _ } } }
+
+    fn set_pan_in { mut value: *mut Mixer, h: Handle, pan: f32 } {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return }
         v.p.pan = if pan < -1.0 { -1.0 } else if pan > 1.0 { 1.0 } else { pan }
     }
 
-    fn set_pitch { mut m: Mixer, h: Handle, pitch: f32 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return }
+    fn set_pitch { m: Shared, h: Handle, pitch: f32 } { sync::with{ guarded = m, run = set_pitch_in{ h, pitch, _ } } }
+
+    fn set_pitch_in { mut value: *mut Mixer, h: Handle, pitch: f32 } {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return }
         if pitch > 0.0 { v.p.pitch = pitch }
     }
 
-    fn set_position { mut m: Mixer, h: Handle, position: math::Vec3 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return }
+    fn set_position { m: Shared, h: Handle, position: math::Vec3 } { sync::with{ guarded = m, run = set_position_in{ h, position, _ } } }
+
+    fn set_position_in { mut value: *mut Mixer, h: Handle, position: math::Vec3 } {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return }
         v.p.position = position
     }
 
-    fn set_looping { mut m: Mixer, h: Handle, looping: bool } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return }
+    fn set_looping { m: Shared, h: Handle, looping: bool } { sync::with{ guarded = m, run = set_looping_in{ h, looping, _ } } }
+
+    fn set_looping_in { mut value: *mut Mixer, h: Handle, looping: bool } {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return }
         v.p.looping = looping
     }
 
-    fn set_paused { mut m: Mixer, h: Handle, paused: bool } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
-        let v = voice_of{ m = &m, h } ifnull { return }
+    fn set_paused { m: Shared, h: Handle, paused: bool } { sync::with{ guarded = m, run = set_paused_in{ h, paused, _ } } }
+
+    fn set_paused_in { mut value: *mut Mixer, h: Handle, paused: bool } {
+        let m = value
+        let v = voice_of{ m = m, h } ifnull { return }
         v.paused = paused
     }
 
@@ -609,9 +639,10 @@ namespace mix {
     // release_world: what entering a pause or a menu screen does to the world's sounds. A sound
     // started meanwhile plays, as the original's do.
     // Returns how many it stopped.
-    fn hold_world { mut m: Mixer, keep: u32 } -> u32 {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn hold_world { m: Shared, keep: u32 } -> u32 { return sync::with{ guarded = m, run = hold_world_in{ keep, _ } } }
+
+    fn hold_world_in { mut value: *mut Mixer, keep: u32 } -> u32 {
+        let m = value
         let mut held: u32 = 0
         let mut i: usize = 0
         while i < m.voices.len {
@@ -619,7 +650,7 @@ namespace mix {
             if v.active and v.feed == null and not in_rows{ rows = keep, group = v.p.play_group } {
                 // One being faded out ends now: held, it would never finish.
                 if v.fading {
-                    end_voice{ &m, slot = i }
+                    end_voice{ m, slot = i }
                 } else {
                     v.held = true
                     held = held + 1
@@ -631,9 +662,10 @@ namespace mix {
     }
 
     // Lets every sound hold_world stopped go on.
-    fn release_world { mut m: Mixer } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn release_world { m: Shared } { sync::with{ guarded = m, run = release_world_in{ _ } } }
+
+    fn release_world_in { mut value: *mut Mixer } {
+        let m = value
         let mut i: usize = 0
         while i < m.voices.len {
             m.voices[i].held = false
@@ -645,26 +677,28 @@ namespace mix {
     // activation, so every sound playing stops (hold_world with nothing kept) and one started meanwhile
     // is held at once (CExoSoundSourceInternal::Play stops it while +0x144 is set); its return lets them
     // all go on (the owner then applies its sound mode again). Returns how many it stopped.
-    fn suspend_world { mut m: Mixer, on: bool } -> u32 {
+    fn suspend_world { m: Shared, on: bool } -> u32 {
         if on {
-            let held = hold_world{ &m, keep = 0 }
-            mutex::lock{ mutex = &m.lock }
-            m.suspended = true
-            mutex::unlock{ mutex = &m.lock }
+            let held = hold_world{ m, keep = 0 }
+            sync::with{ guarded = m, run = set_suspended{ on, _ } }
             return held
         }
-        mutex::lock{ mutex = &m.lock }
-        m.suspended = false
-        mutex::unlock{ mutex = &m.lock }
-        release_world{ &m }
+        sync::with{ guarded = m, run = set_suspended{ on, _ } }
+        release_world{ m }
         return 0
+    }
+
+    fn set_suspended { mut value: *mut Mixer, on: bool } {
+        let m = value
+        m.suspended = on
     }
 
     // Turns the sounds of the play groups in `rows` (bits; the ones playing and any started later)
     // to `level` (0..1) over `seconds` (0: at once).
-    fn fade_rows { mut m: Mixer, rows: u32, level: f32, seconds: f32 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn fade_rows { m: Shared, rows: u32, level: f32, seconds: f32 } { sync::with{ guarded = m, run = fade_rows_in{ rows, level, seconds, _ } } }
+
+    fn fade_rows_in { mut value: *mut Mixer, rows: u32, level: f32, seconds: f32 } {
+        let m = value
         m.fade_rows = rows
         m.fade_target = if level < 0.0 { 0.0 } else if level > 1.0 { 1.0 } else { level }
         if seconds <= 0.0 {
@@ -688,67 +722,85 @@ namespace mix {
     }
 
     // A group's volume (swkotor.ini's 0..100, divided by 100) and whether it is paused.
-    fn set_group_volume { mut m: Mixer, group: Group, volume: f32 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn set_group_volume { m: Shared, group: Group, volume: f32 } { sync::with{ guarded = m, run = set_group_volume_in{ group, volume, _ } } }
+
+    fn set_group_volume_in { mut value: *mut Mixer, group: Group, volume: f32 } {
+        let m = value
         m.group_volume[@as(usize, group)] = if volume < 0.0 { 0.0 } else { volume }
     }
 
-    fn set_group_paused { mut m: Mixer, group: Group, paused: bool } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn set_group_paused { m: Shared, group: Group, paused: bool } { sync::with{ guarded = m, run = set_group_paused_in{ group, paused, _ } } }
+
+    fn set_group_paused_in { mut value: *mut Mixer, group: Group, paused: bool } {
+        let m = value
         m.group_paused[@as(usize, group)] = paused
     }
 
-    fn set_master { mut m: Mixer, volume: f32 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn set_master { m: Shared, volume: f32 } { sync::with{ guarded = m, run = set_master_in{ volume, _ } } }
+
+    fn set_master_in { mut value: *mut Mixer, volume: f32 } {
+        let m = value
         m.master = if volume < 0.0 { 0.0 } else { volume }
     }
 
     // Where the listener is (the camera, in KOTOR), which way it faces, and which way is up.
-    fn set_listener { mut m: Mixer, position: math::Vec3, forward: math::Vec3, up: math::Vec3 } {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    fn set_listener { m: Shared, position: math::Vec3, forward: math::Vec3, up: math::Vec3 } { sync::with{ guarded = m, run = set_listener_in{ position, forward, up, _ } } }
+
+    fn set_listener_in { mut value: *mut Mixer, position: math::Vec3, forward: math::Vec3, up: math::Vec3 } {
+        let m = value
         m.listener = Listener{ position, forward = math::vec3::normalize{ v = forward }, up = math::vec3::normalize{ v = up } }
     }
 
     // The counts so far (Stats).
-    fn stats { mut m: Mixer } -> Stats {
-        mutex::lock{ mutex = &m.lock }
-        defer mutex::unlock{ mutex = &m.lock }
+    // How many sounds broke off on bytes that make no sound.
+    fn count_errors { m: Shared } -> u32 { return sync::with{ guarded = m, run = count_errors_in{ _ } } }
+
+    fn count_errors_in { mut value: *mut Mixer } -> u32 {
+        let m = value
+        return m.errors
+    }
+
+    fn stats { m: Shared } -> Stats { return sync::with{ guarded = m, run = stats_in{ _ } } }
+
+    fn stats_in { mut value: *mut Mixer } -> Stats {
+        let m = value
         return m.stats
     }
 
     // ---- mixing
 
     // Mixes the next into.len / 2 stereo frames into `into`, holding the lock a BLOCK at a time.
-    fn render { mut m: Mixer, into: []mut i16 } {
+    fn render { m: Shared, into: []mut i16 } {
         let mut done: usize = 0
         let total = into.len / 2
         while done < total {
             let n = if total - done < BLOCK { total - done } else { BLOCK }
-            mutex::lock{ mutex = &m.lock }
-            let mut i: usize = 0
-            while i < 2 * n {
-                m.acc[i] = 0.0
-                i = i + 1
-            }
-            let mut k: usize = 0
-            while k < m.voices.len {
-                let v = &m.voices[k]
-                if v.active {
-                    mix_voice{ &m, v, frames = n }
-                    if v.active and v.ended and (v.pos >> 32) >= v.stop_at { end_voice{ &m, slot = k } }
-                    if v.active and v.fading and v.fade <= 0.0 { end_voice{ &m, slot = k } }
-                }
-                k = k + 1
-            }
-            limit{ &m, frames = n, into = into[2 * done..2 * (done + n)] }
-            advance_fade{ &m, frames = n }
-            mutex::unlock{ mutex = &m.lock }
+            sync::with{ guarded = m, run = render_block{ into = into[2 * done..2 * (done + n)], _ } }
             done = done + n
         }
+    }
+
+    // One block, of into.len / 2 frames.
+    fn render_block { mut value: *mut Mixer, into: []mut i16 } {
+        let m = value
+        let n = into.len / 2
+        let mut i: usize = 0
+        while i < 2 * n {
+            m.acc[i] = 0.0
+            i = i + 1
+        }
+        let mut k: usize = 0
+        while k < m.voices.len {
+            let v = &m.voices[k]
+            if v.active {
+                mix_voice{ m, v, frames = n }
+                if v.active and v.ended and (v.pos >> 32) >= v.stop_at { end_voice{ m, slot = k } }
+                if v.active and v.fading and v.fade <= 0.0 { end_voice{ m, slot = k } }
+            }
+            k = k + 1
+        }
+        limit{ m, frames = n, into }
+        advance_fade{ m, frames = n }
     }
 
     // The limiter: when the voices sum past full scale, the whole mix is turned down for a while

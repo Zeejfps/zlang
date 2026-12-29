@@ -1,5 +1,0 @@
-namespace gate {
-    #shared
-    type Gate
-    fn make {} -> Gate
-}

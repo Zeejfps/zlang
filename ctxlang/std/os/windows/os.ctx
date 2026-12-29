@@ -116,7 +116,7 @@ namespace std {
         #c_symbol{ name = "HeapAlloc" }
         extern fn heap_alloc { mut mem: Mem, heap: u64, flags: u32, size: usize } -> ?*mut u8
         #c_symbol{ name = "HeapReAlloc" }
-        extern fn heap_realloc { mut mem: Mem, heap: u64, flags: u32, p: *mut u8, size: usize } -> ?*mut u8 from p
+        extern fn heap_realloc { mut mem: Mem, heap: u64, flags: u32, p: *mut u8, size: usize } -> ?*mut u8
         #c_symbol{ name = "HeapFree" }
         extern fn heap_release { mut mem: Mem, heap: u64, flags: u32, p: *mut u8 } -> i32
 
@@ -923,6 +923,8 @@ namespace std {
         extern fn WaitForSingleObject { mut proc: Proc, handle: u64, ms: u32 } -> u32
         extern fn GetExitCodeProcess { mut proc: Proc, handle: u64, mut code: u32 } -> i32
         extern fn GetActiveProcessorCount { mut proc: Proc, group: u16 } -> u32
+        #c_symbol{ name = "GetActiveProcessorCount" }
+        extern fn thread_processor_count { mut threads: Threads, group: u16 } -> u32
         extern fn GetModuleFileNameW { mut proc: Proc, module: u64, buf: *mut u16, size: u32 } -> u32
         #c_symbol{ name = "GetFullPathNameW" }
         extern fn full_path_name { mut proc: Proc, name: *u16, size: u32, buf: *mut u16, file_part: ?*u8 } -> u32
@@ -3818,6 +3820,11 @@ namespace std {
         // nanoseconds in milliseconds, rounded up.
         fn millis { nanoseconds: u64 } -> u64 {
             return nanoseconds / 1000000 + (if nanoseconds % 1000000 > 0 { 1 } else { 0 })
+        }
+
+        // How many processors tasks may run on at once: at least 1.
+        fn thread_processors { mut threads: Threads } -> u32 {
+            return @max(thread_processor_count{ &threads, group = ALL_PROCESSOR_GROUPS }, 1)
         }
 
         fn thread_yield { mut threads: Threads } {

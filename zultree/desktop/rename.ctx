@@ -24,7 +24,7 @@ namespace desk {
         }
     }
 
-    fn show_rename_thread { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_rename_thread { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.thread_rename.open { return }
         let lang = ui.lang
         let thread = app.thread_rename.thread
@@ -56,7 +56,7 @@ namespace desk {
             let save = add_go_button{ &ui, label = go_labels[0], id = "save", width, enabled = ready }
             ui::end{ &ui, scope = buttons }
             if (save or entered) and ready {
-                client::ask_rename_thread{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, title } iferr {}
+                client::ask_rename_thread{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, title } iferr {}
                 app.thread_rename.open = false
             }
         }

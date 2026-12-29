@@ -1,6 +1,6 @@
 # Memory
 
-Allocators, arenas, what a function may keep of its arguments (contracts), and writing an allocator. Part of the [quick reference](../quickref.md); §
+Allocators, arenas, the address of a local, finding memory used after it is gone, and writing an allocator. Part of the [quick reference](../quickref.md); §
 numbers are sections of [spec.md](../spec.md).
 
 <!-- context:
@@ -37,29 +37,19 @@ let p = try alloc::new(Point, arena::Arena){ realloc = arena::alloc, &heap, valu
 - Lists and maps keep a pointer to their allocator state: the state must outlive them.
 - New memory is zero: every allocator hands out zeros past what a resize keeps, an arena after a
   `reset` or `restore` too.
-- **Escape check** (§14, Escape check): you can't return or store the address of a local (or
-  anything derived from it) where it outlives the local, nor pass it to a function that keeps
-  it there. Put long-lived data in heap memory and keep pointers to it.
-- What a function keeps is its contract: `-> T from a` (its result may point into `a`), and
-  `item: T into list` (it may store `item` in `list`). On a fn with a body it is inferred:
-  don't write it there, since a written one must match the body exactly and only adds edits.
-  Write it only in an api.ctx (`ctxc check --fix` writes it) and in a function type, where
-  unwritten means it keeps nothing: `lookup: &fn{ name: []u8 } -> ?*Model` takes a key in a
-  local buffer. An error at a conversion says which contract the type needs.
-- A `mut` field's keeps are in it too: `mut x: T into y` (what x holds, kept in y) and
-  `mut x: T &into y` (x's place itself, or `&x.f`), `&into x` for x itself, after which the
-  caller's local holds its own address. A store through a pointer x merely starts from
-  (`x.p.q = &x.n`) isn't into x: a caller can't pass a local there. What a fn lends into a
-  `mut` handle field is in it as `&into h` (§15, Tasks).
-- A function type says where a value keeps what it captures: `&fn{ mut v: T } captures into v`.
-  A bind that keeps a field it gives in one it leaves needs it (`let f: &fn{ mut w: World }
-  captures into w = set{ name = buf[..], _ }`); one that keeps a field it leaves in one it gives
-  needs `x into captures` (`engine: &fn{ mut vm: Vm into captures }`), and a call is checked
-  against what the bind captured, at each call; a fn that calls such a value says it in its own
-  contract (`mut vm: Vm into engine`).
-- What an allocator returns is fresh (`-> ?Bytes fresh from heap and mem`): it holds nothing
-  of what the arena's memory held, so a record allocated from an arena that also holds a
-  reader holding `&heap` doesn't hold `&heap`. Every allocator promises it, one of your own too.
+- **A local's address** is good until its block ends (§14, Addresses of locals). `return &x`,
+  `return buf[..]` and the like are errors. Nothing else is checked while compiling: storing a
+  local's address in something that outlives it, or passing it to a function that keeps it, is
+  a bug the compiler doesn't find. Put data that lives longer in heap memory.
+- **What a function keeps** of its arguments, or returns of them, its signature doesn't say. If
+  a caller could get it wrong, say it in the comment above the fn: `// The names are slices of
+  text, which must outlive them.`
+- **`--check-memory`** (§14, Checked memory) finds memory used after it is gone. `ctxc test
+  --check-memory PATH`, and `run` and `exe` too: the program stops where it reads or writes a
+  freed heap block, an arena's memory after a `reset` or a `restore`, or a local's after its
+  function returned, and says where that memory was made and where it was freed. It lists the
+  heap blocks never freed when the program ends. Run a program's tests with it when something
+  reads as garbage or as 0xDD bytes, and after changing what owns what.
 - Arenas (`arena::new{ buf }`) for scratch, with `let m = arena::mark{ heap }` and
   `arena::restore{ &heap, to = m }` around each item; a heap for everything with a lifetime of
   its own. For a big arena's buffer, `mem::reserve{ &mem, size }` commits only what the arena
@@ -171,9 +161,5 @@ namespace tracked {
 }
 ```
 
-- Leave `fresh`, `from` and `into` out of its signature. In an `api.ctx` they are needed: write
-  `-> ?alloc::Bytes fresh from mem`. (`ctxc check --fix` leaves out `fresh`, and then the function is no `alloc::Fn`.)
-- Don't store `mem` or the block given out in its state. A slice kept there is "it keeps `mem` in `heap`", at every use
-  of the allocator, and no contract makes that right. Store the address, `@addr(out.ptr)`, a `usize`.
 - Its result is zeroed past what it keeps of `mem`, as `heap::alloc`'s and `arena::alloc`'s are.
-- An error at every list and map is one error: look at the allocator's own signature and what it stores.
+- An error at every list and map is one error: look at the allocator's own signature.

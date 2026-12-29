@@ -187,32 +187,9 @@ namespace check {
         return Branch{ t, value = v }
     }
 
-    // A branch's value must not hold the address of a local of the branch, or a bound function
-    // holding one (§11, If and match expressions, rule 8).
+    // A branch's value must not be a bound function that holds a local of the branch (§11, If and match expressions, rule 8).
     fn branch_escape { mut c: Checker, v: Value } {
-        late{ &c, x = Late::branch{ v, depth = c.depth } }
-        // Its flow error is the branch's, which the replay reports where it reports this.
-        let recording = c.recording
-        c.recording = false
-        branch_value_escape{ &c, v }
-        c.recording = recording
-    }
-
-    fn branch_value_escape { mut c: Checker, v: Value } {
         let at = match v { expr{ e } => { expr_at{ e } } nested{ s } => { s.span } none => { nowhere{} } }
-        let t = match v { expr{ e } => { value_ty{ c, k = expr_key{ e } } } nested{ s } => { value_ty{ c, k = stmt_key{ s } } } none => { types::NO_TYPE } }
-        let found = derives_value{ &c, v }
-        let ds = vars_in_order{ c, xs = found }
-        let mut i: usize = 0
-        while i < ds.len {
-            let l = get_var{ c, v = ds[i] }
-            if l.depth == c.depth {
-                note_local{ &c, v = ds[i] }
-                escape_errorf{ &c, t, at, msg = @fmt("the value of this branch holds the address of {}, which ends with the branch", describe_local{ c, v = ds[i] }.bytes) }
-                return
-            }
-            i = i + 1
-        }
         let hs = places_in_order{ c, xs = held_value{ c, v } }
         for i in 0..hs.len {
             let r = get_var{ c, v = hs[i].root }
@@ -475,8 +452,6 @@ namespace check {
         let vs: []Variant = if ok { variants_of{ &c, t = ut } } else { slice::empty(Variant){} }
         // With `match &p`, nothing in the arms may reach p but their bindings.
         let forb: ?Place = match scrut.k { addr{ e = inner } => { place_path{ c, e = inner.* } } else => { null } }
-        let scrut_derived = new_derived{ &c, xs = if through { no_vars{} } else { derives{ &c, e = scrut } } }
-        if not through { late{ &c, x = Late::derive{ d = scrut_derived, e = scrut } } }
         let s0 = save{ c }
         let mut seen = list::new(u32){ realloc = arena::alloc, heap = c.heap }
         let mut has_else = false
@@ -511,7 +486,7 @@ namespace check {
                     push{ xs = &seen, n = vi }
                 }
                 let fields: ?[]types::Field = if known { vs[vi].fields } else { null }
-                let bv = pattern_vars{ &c, variant = p.variant.text, known, fields, binders = p.binders, through, ptr_mut, derived = scrut_derived, at = p.span }
+                let bv = pattern_vars{ &c, variant = p.variant.text, known, fields, binders = p.binders, through, ptr_mut, at = p.span }
                 if k == 0 {
                     first = bv
                     first_name = p.variant.text
@@ -709,7 +684,7 @@ namespace check {
     // The locals a pattern for a variant binds. fields are the variant's payload, if it is
     // known. Through a pointer scrutinee, `&f` binds the field as a place, mutable through a
     // `*mut`.
-    fn pattern_vars { mut c: Checker, variant: []u8, known: bool, fields: ?[]types::Field, binders: []syntax::Binder, through: bool, ptr_mut: bool, derived: u32, at: source::Span } -> []u32 {
+    fn pattern_vars { mut c: Checker, variant: []u8, known: bool, fields: ?[]types::Field, binders: []syntax::Binder, through: bool, ptr_mut: bool, at: source::Span } -> []u32 {
         let mut out = list::new(u32){ realloc = arena::alloc, heap = c.heap }
         if known and binders.len > 0 and fields == null {
             errorf{ &c, at, msg = @fmt("variant `{}` has no payload", variant) }
@@ -740,7 +715,6 @@ namespace check {
             let v = new_var{ &c, name, ty = ft, kind = VarKind::bind, mutable = bd.by_ref and ptr_mut, at = bd.span }
             let at_v = list::at{ list = c.vars, i = v }
             at_v.indirect = bd.by_ref
-            at_v.derived = derived
             put_local{ &c, key = name_key{ n = bd.field }, v }
             push{ xs = &out, n = v }
             i = i + 1
@@ -846,8 +820,6 @@ namespace check {
                 if types::get{ s = c.ty, id = u } is sum | enumeration { inner = variants_of{ &c, t = u } }
             }
         }
-        let derived = new_derived{ &c, xs = derives{ &c, e = x } }
-        late{ &c, x = Late::derive{ d = derived, e = x } }
         let mut first: []u32 = slice::empty(u32){}
         for p at i in pats {
             let name = p.variant.text
@@ -874,7 +846,7 @@ namespace check {
                 errorf{ &c, at = p.span, msg = @fmt("variant `{}` is listed twice", name) }
             }
             let fields: ?[]types::Field = if known { from[vi].fields } else { null }
-            let bv = pattern_vars{ &c, variant = name, known, fields, binders = p.binders, through = false, ptr_mut = false, derived, at = p.span }
+            let bv = pattern_vars{ &c, variant = name, known, fields, binders = p.binders, through = false, ptr_mut = false, at = p.span }
             if i == 0 {
                 first = bv
                 try! map::put{ m = &c.is_vars, key = expr_key{ e }, value = bv }
@@ -896,8 +868,6 @@ namespace check {
             vs = variants_of{ &c, t }
             errs = es
         }
-        let derived = new_derived{ &c, xs = derives{ &c, e = x } }
-        late{ &c, x = Late::derive{ d = derived, e = x } }
         let mut listed = list::new(u32){ realloc = arena::alloc, heap = c.heap }
         let mut spans = list::new(source::Span){ realloc = arena::alloc, heap = c.heap }
         let mut kinds: u32 = 0          // 1: `ok` or `err`, 2: errors
@@ -929,7 +899,7 @@ namespace check {
                     try! map::put{ m = &c.pat_errs, key = name_key{ n = p.variant }, value = d }
                 }
             }
-            let bv = pattern_vars{ &c, variant = word, known, fields, binders = p.binders, through = false, ptr_mut = false, derived, at = p.span }
+            let bv = pattern_vars{ &c, variant = word, known, fields, binders = p.binders, through = false, ptr_mut = false, at = p.span }
             if i == 0 {
                 first = bv
                 try! map::put{ m = &c.is_vars, key = expr_key{ e }, value = bv }
@@ -1224,7 +1194,6 @@ namespace check {
                 let nv = new_var{ &c, name, ty = f.ty, kind = VarKind::narrow, mutable = false, at = f.at }
                 let at = list::at{ list = c.vars, i = nv }
                 at.narrow_of = f.var
-                at.derived = get_var{ c, v = f.var }.derived
                 if after_if { bind_name{ &c, name, var = nv } } else { declare_var{ &c, v = nv } }
             }
             i = i + 1

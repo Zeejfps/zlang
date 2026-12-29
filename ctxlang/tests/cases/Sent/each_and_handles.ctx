@@ -1,0 +1,50 @@
+// `task::each` splits work between threads and waits, `sync`'s values are handles that tasks
+// are given, and one used after it was freed panics, though its block is another value's by then.
+
+use std::{Io, Mem, Threads, heap, io, list, sync, task}
+struct Chunk { from: usize, to: usize, sum: u64 }
+error too_big{ at: usize }
+fn add_up { mut item: Chunk, numbers: []u32, seen: sync::Atomic(u32) } -> ! {
+    for n in numbers[item.from..item.to] { item.sum = item.sum + n }
+    _ = sync::add(u32){ atomic = seen, value = 1 }
+}
+fn refuse { mut item: Chunk, limit: usize } -> too_big! { if item.to > limit { return too_big{ at = item.from } } }
+fn add_one { mut value: u64 } -> u64 { value = value + 1; return value }
+fn bump { count: sync::Guarded(u64), times: u32 } -> ! { for _ in 0..times { _ = sync::with{ guarded = count, run = add_one{ _ } } } }
+fn main { mut io: Io, mut mem: Mem, mut threads: Threads } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut numbers = list::new(u32){ realloc = heap::alloc, heap = &h }
+    for i in 0..100000 { try list::push{ list = &numbers, item = @as(u32, i) } }
+    let mut chunks: [100]Chunk
+    for i in 0..100 { chunks[i] = Chunk{ from = i * 1000, to = i * 1000 + 1000, sum = 0 } }
+    let seen = try sync::atomic(u32){ &threads, value = 0 }
+    try task::each{ &threads, items = chunks[..], run = add_up{ numbers = list::items{ list = numbers }, seen, _ } }
+    let mut total: u64 = 0
+    for c in chunks { total = total + c.sum }
+    io::print_fmt{ &io, text = @fmt("{} in {}\n", total, sync::load{ atomic = seen }) }
+    let r = task::each{ &threads, items = chunks[..], run = refuse{ limit = 50000, _ } }
+    match r { ok => { io::print_fmt{ &io, text = @fmt("no\n") } } too_big{ at } => { io::print_fmt{ &io, text = @fmt("refused {}\n", at >= 50000) } } }
+    let none: [0]Chunk
+    let mut empty = none
+    try task::each{ &threads, items = empty[..], run = refuse{ limit = 0, _ } }
+    let count = try sync::make(u64){ &threads, value = 0 }
+    let mut g = task::Group{ .. }
+    for _ in 0..8 { try task::start_concurrent_in{ &threads, group = &g, run = bump{ count, times = 20000, _ } } }
+    try task::wait_all{ &threads, group = &g }
+    io::print_fmt{ &io, text = @fmt("{}\n", sync::get{ guarded = count }) }
+    sync::free{ guarded = count }
+    let again = try sync::make(u64){ &threads, value = 5 }
+    io::print_fmt{ &io, text = @fmt("{}\n", sync::get{ guarded = again }) }
+    io::print_fmt{ &io, text = @fmt("{}\n", sync::get{ guarded = count }) }
+}
+//# stdout:
+//| 4999950000 in 100
+//| refused true
+//| 160000
+//| 5
+//# interp: cannot run
+//# panic: program: panic: sync: a guarded value used after sync::free freed it
+//# path:
+//|   at std::sync::enter(u64) (std/task/sync.ctx:{n}:{n})
+//|   at std::sync::get(u64) (std/task/sync.ctx:{n}:{n})
+//|   at main (each_and_handles.ctx:38:54)

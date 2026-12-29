@@ -77,7 +77,7 @@ namespace ingame {
     // Opens the interface for a window of `width` x `height`. `scratch` is the texture decoder's
     // working memory (the scene's may be shared: loads never overlap).
     fn make {
-        mut w: world::World, mut dev: gpu::Device, mixer: ?*mut mix::Mixer, scratch: alloc::Bytes, width: i32, height: i32,
+        mut w: world::World, mut dev: gpu::Device, mixer: ?mix::Shared, scratch: alloc::Bytes, width: i32, height: i32,
         settings: []u8, gui_scale: f32,
     } -> !*mut Ingame {
         let cache = try alloc::new(material::Cache, heap::Heap){ realloc = heap::alloc, heap = w.heap, value = material::new_cache{ heap = w.heap, scratch } }

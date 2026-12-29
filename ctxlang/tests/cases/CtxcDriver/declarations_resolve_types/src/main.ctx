@@ -48,7 +48,7 @@ namespace game {
             f2: &fn{ mut b: T },
             f3: extern fn{ x: cstr } -> i32,
             f4: &thread fn{},
-            f5: &thread fn{ a: T, b: u8 into m, mut m: Top } -> []u8 from a,
+            f5: &thread fn{ a: T, b: u8, mut m: Top } -> []u8,
             r1: !i32,
             r2: Fails!u8,
             r3: !,

@@ -15,40 +15,40 @@ fn make_dialog_rig { heap: *mut heap::Heap, width: i32, height: i32 } -> !Dialog
 }
 
 // The main window's dialogs, as show_window draws them.
-fn show_dialogs { mut ui: ui::Ui, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
-    desk::show_add_project{ &ui, &app, &mailbox, &mem }
-    desk::show_add_agent{ &ui, &app, &mailbox, &mem }
-    desk::show_question{ &ui, &app, &mailbox, &mem }
+fn show_dialogs { mut ui: ui::Ui, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    desk::show_add_project{ &ui, &app, mailbox, &mem }
+    desk::show_add_agent{ &ui, &app, mailbox, &mem }
+    desk::show_question{ &ui, &app, mailbox, &mem }
 }
 
-fn step_dialogs { mut r: DialogRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
-    for _ in 0..count { ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_dialogs{ &app, &mailbox, &mem, _ } } }
+fn step_dialogs { mut r: DialogRig, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+    for _ in 0..count { ui_test::step_frame{ d = &r.d, ui = &r.ui, show = show_dialogs{ &app, mailbox, &mem, _ } } }
 }
 
-fn click_dialog { mut r: DialogRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, path: []u8 } -> bool {
-    return ui_test::click{ d = &r.d, ui = &r.ui, path, show = show_dialogs{ &app, &mailbox, &mem, _ } }
+fn click_dialog { mut r: DialogRig, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, path: []u8 } -> bool {
+    return ui_test::click{ d = &r.d, ui = &r.ui, path, show = show_dialogs{ &app, mailbox, &mem, _ } }
 }
 
-fn press_dialog_key { mut r: DialogRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, key: ui::Key, mods: u8 } {
+fn press_dialog_key { mut r: DialogRig, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, key: ui::Key, mods: u8 } {
     _ = ui_test::tap_key{ ui = &r.ui, key, mods }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
 }
 
-fn type_dialog { mut r: DialogRig, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } {
+fn type_dialog { mut r: DialogRig, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, text: []u8 } {
     _ = ui_test::type_text{ ui = &r.ui, text }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
 }
 
 // A server's reply, on link `link`, taken into server `server`'s client, which stays as connected
 // as it was (the test's mailbox has no link's task to say so).
-fn answer_on { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32, link: u32, bytes: []u8 } -> ! {
+fn answer_on { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, server: u32, link: u32, bytes: []u8 } -> ! {
     let state = desk::get_client{ app, server }.state
     defer desk::find_client{ &app, server }.state = state
     let mut h = heap::new{ &mem }
     let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = bytes.len }
     slice::copy(u8){ dst = copy, src = bytes }
-    try client::deliver{ &mailbox, link, bytes = copy, wake = no_wake{ _ } }
-    _ = try client::take_inbox{ client = desk::find_client{ &app, server }, &mem, &mailbox }
+    try client::deliver{ mailbox, link, bytes = copy, wake = no_wake{ _ } }
+    _ = try client::take_inbox{ client = desk::find_client{ &app, server }, &mem, mailbox }
 }
 
 // Whether the node at `path` has the focus.
@@ -63,39 +63,40 @@ fn is_node_focused { ui: ui::Ui, path: []u8 } -> bool {
 fn adds_a_project_in_one_size { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    desk::do_command{ &app, mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     let mut sizes: [5]ui::Rect = [ui::Rect{ .. }; 5]
     sizes[0] = find_rect{ ui = r.ui, path = "Add a project" }
     @expect(&t, is_node_focused{ ui = r.ui, path = "project path" } and has_node_flag{ ui = r.ui, path = "add project go", flag = ui::NODE_DISABLED })
-    type_dialog{ &r, &app, &mailbox, &mem, text = "C:/dev/notes/" }
+    type_dialog{ &r, &app, mailbox, &mem, text = "C:/dev/notes/" }
     sizes[1] = find_rect{ ui = r.ui, path = "Add a project" }
     @expect(&t, count_text_with{ ui = r.ui, part = "slots beside" } == 1)
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    _ = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let sent: []u8 = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"C:/dev/notes/\"}")
     sizes[2] = find_rect{ ui = r.ui, path = "Add a project" }
     @expect(&t, app.adding and count_text_with{ ui = r.ui, part = "Asking git on This machine" } == 1)
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"not a git repository\"}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    try answer_on{ &app, mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":1,\"error\":\"not a git repository\"}" }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     sizes[3] = find_rect{ ui = r.ui, path = "Add a project" }
     @expect(&t, app.adding and count_text_with{ ui = r.ui, part = "not a git repository" } == 1 and is_node_focused{ ui = r.ui, path = "project path" })
     // zlang is there already (its path, a slash at its end aside)
     for _ in 0..13 { _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::backspace, mods = 0 } }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "C:/dev/zlang/" }
+    type_dialog{ &r, &app, mailbox, &mem, text = "C:/dev/zlang/" }
     sizes[4] = find_rect{ ui = r.ui, path = "Add a project" }
     @expect(&t, count_text_with{ ui = r.ui, part = "zlang is a project on This machine already" } == 1 and has_node_flag{ ui = r.ui, path = "add project go", flag = ui::NODE_DISABLED })
     @expect(&t, sizes[0].w > 0)
     for s in sizes { @expect(&t, s == sizes[0]) }
     // another path, added: closed
     for _ in 0..13 { _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::backspace, mods = 0 } }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "C:/dev/ok" }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "add project go" })
-    try answer_on{ &app, &mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":2,\"project\":3}" }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    type_dialog{ &r, &app, mailbox, &mem, text = "C:/dev/ok" }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "add project go" })
+    try answer_on{ &app, mailbox, &mem, server = 0, link = 0, bytes = "{\"type\":\"reply\",\"request\":2,\"project\":3}" }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, not app.adding and app.path_len == 0)
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
@@ -108,18 +109,19 @@ fn adds_a_project_in_one_size { mut t: Test, mut mem: Mem, mut threads: Threads 
 fn browses_for_the_path_on_this_machine_only { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try servers_tests::make_two{ heap = &h }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    desk::do_command{ &app, mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     let size = find_rect{ ui = r.ui, path = "Add a project" }
     @expect(&t, is_node_focused{ ui = r.ui, path = "project path" } and ui::find_node{ ui = r.ui, path = "project browse" } != null and not has_node_flag{ ui = r.ui, path = "project browse", flag = ui::NODE_DISABLED })
     // Tab: from the path to Browse…
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::tab, mods = 0 }
     @expect(&t, is_node_focused{ ui = r.ui, path = "project browse" })
     // Browse…: the picker asked of the host, Browse… off while it is out
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "project browse" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, app.browse_wanted and app.browsing and has_node_flag{ ui = r.ui, path = "project browse", flag = ui::NODE_DISABLED })
     // the host asked (main.ctx), and the answer came: the path filled, its line, the keys on it
     app.browse_wanted = false
@@ -127,17 +129,17 @@ fn browses_for_the_path_on_this_machine_only { mut t: Test, mut mem: Mem, mut th
     // another ask's answer (an older ticket) is not Browse…'s
     @expect(&t, not desk::take_browse_answer{ app = &app, ticket = 6, path = "C:/other" } and app.browsing)
     @expect(&t, desk::take_browse_answer{ app = &app, ticket = 7, path = "C:\\dev\\notes" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     let picked: []u8 = app.path[..app.path_len]
     @expect(&t, picked == "C:\\dev\\notes" and not app.browsing and count_text_with{ ui = r.ui, part = "slots beside" } == 1)
     @expect(&t, is_node_focused{ ui = r.ui, path = "project path" } and not has_node_flag{ ui = r.ui, path = "project browse", flag = ui::NODE_DISABLED })
     @expect(&t, find_rect{ ui = r.ui, path = "Add a project" } == size)
     // Browse… again, cancelled: the path as it was; an answer awaited by none changes nothing
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "project browse" })
     app.browse_wanted = false
     desk::note_browse_asked{ app = &app, ticket = 8 }
     @expect(&t, desk::take_browse_answer{ app = &app, ticket = 8, path = null })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     let kept: []u8 = app.path[..app.path_len]
     @expect(&t, kept == "C:\\dev\\notes")
     @expect(&t, not desk::take_browse_answer{ app = &app, ticket = 8, path = "C:/elsewhere" })
@@ -148,13 +150,13 @@ fn browses_for_the_path_on_this_machine_only { mut t: Test, mut mem: Mem, mut th
     @expect(&t, desk::pick_browse_start{ typed = "", is_folder = false, home = "C:/Users/me" } == "C:/Users/me")
     // the build box, a paired server: Browse… off, its tooltip saying why
     app.add_server = 1
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, has_node_flag{ ui = r.ui, path = "project browse", flag = ui::NODE_DISABLED })
     let at = ui_test::find_center{ ui = r.ui, path = "project browse" } ifnull ui::Point{ x = 0, y = 0 }
     _ = ui_test::move_pointer{ ui = &r.ui, x = at.x, y = at.y }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 8 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 8 }
     @expect(&t, count_text_with{ ui = r.ui, part = "other machine" } == 1)
-    @require(&t, not click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" } or not app.browse_wanted)
+    @require(&t, not click_dialog{ &r, &app, mailbox, &mem, path = "project browse" } or not app.browse_wanted)
     @expect(&t, not app.browse_wanted)
     @expect(&t, find_rect{ ui = r.ui, path = "Add a project" } == size)
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
@@ -167,27 +169,28 @@ fn browses_for_the_path_on_this_machine_only { mut t: Test, mut mem: Mem, mut th
 fn keeps_an_answer_to_the_dialog_and_server_that_asked { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try servers_tests::make_two{ heap = &h }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    type_dialog{ &r, &app, &mailbox, &mem, text = "/srv/typed" }
+    desk::do_command{ &app, mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
+    type_dialog{ &r, &app, mailbox, &mem, text = "/srv/typed" }
     // Browse… on This machine, then the build box picked while the picker is out
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "project browse" })
     desk::note_browse_asked{ app = &app, ticket = 3 }
     app.add_server = 1
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, desk::take_browse_answer{ app = &app, ticket = 3, path = "C:/local/folder" })
     let after_switch: []u8 = app.path[..app.path_len]
     @expect(&t, after_switch == "/srv/typed" and not app.browsing)
     // back on This machine: Browse…, then the dialog closed and opened again before the answer
     app.add_server = 0
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "project browse" })
     desk::note_browse_asked{ app = &app, ticket = 4 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
-    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::escape, mods = 0 }
+    desk::do_command{ &app, mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     @expect(&t, desk::take_browse_answer{ app = &app, ticket = 4, path = "C:/local/folder" })
     let after_reopen: []u8 = app.path[..app.path_len]
     @expect(&t, after_reopen == "/srv/typed")
@@ -201,26 +204,27 @@ fn keeps_an_answer_to_the_dialog_and_server_that_asked { mut t: Test, mut mem: M
 fn sends_a_picked_folder_exactly_whatever_its_length { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    desk::do_command{ &app, mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     // 1100 bytes
     let mut long: [1100]u8 = ['a'; 1100]
     long[0] = '/'
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "project browse" })
     desk::note_browse_asked{ app = &app, ticket = 1 }
     @expect(&t, desk::take_browse_answer{ app = &app, ticket = 1, path = long[..] })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, app.path_len == 1100 and app.path_picked)
     // a name ending in a space, sent as it is
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "project browse" })
     desk::note_browse_asked{ app = &app, ticket = 2 }
     @expect(&t, desk::take_browse_answer{ app = &app, ticket = 2, path = "/tmp/repo " })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
+    _ = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let sent: []u8 = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/tmp/repo \"}")
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
@@ -230,21 +234,22 @@ fn sends_a_picked_folder_exactly_whatever_its_length { mut t: Test, mut mem: Mem
 fn takes_an_edited_folder_as_typed { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "project browse" })
+    desk::do_command{ &app, mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "project browse" })
     desk::note_browse_asked{ app = &app, ticket = 1 }
     @expect(&t, desk::take_browse_answer{ app = &app, ticket = 1, path = "/tmp/repo" })
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     @expect(&t, app.path_picked)
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::end, mods = 0 }
-    type_dialog{ &r, &app, &mailbox, &mem, text = " " }
+    type_dialog{ &r, &app, mailbox, &mem, text = " " }
     @expect(&t, not app.path_picked)
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::enter, mods = 0 }
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    _ = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::enter, mods = 0 }
+    let sent: []u8 = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     @expect(&t, sent == "{\"type\":\"add_project\",\"request\":1,\"path\":\"/tmp/repo\"}")
 }
 
@@ -268,23 +273,24 @@ fn starts_only_in_a_folder_its_links_followed { mut t: Test, mut fs: Fs, mut mem
 fn takes_the_keys_in_order { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
     // Add agent on thread 9 (zlang has saved roles): the kind first, a saved role
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     @expect(&t, is_node_focused{ ui = r.ui, path = "saved role" })
     // Tab: the roles' list, whose Down picks the next role
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = 0 }
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::down, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::tab, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::down, mods = 0 }
     @expect(&t, app.adding_agent.fields.role == 1)
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::tab, mods = ui::MOD_SHIFT }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::tab, mods = ui::MOD_SHIFT }
     @expect(&t, is_node_focused{ ui = r.ui, path = "saved role" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::right, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::right, mods = 0 }
     // Right: a new role, the focus with it
     @expect(&t, app.adding_agent.fields.kind == desk::ROLE_NEW and is_node_focused{ ui = r.ui, path = "new role" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::escape, mods = 0 }
     @expect(&t, not app.adding_agent.open)
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
@@ -296,15 +302,16 @@ fn every_dialog_fits_the_least_window { mut t: Test, mut mem: Mem, mut threads: 
     let mut h = heap::new{ &mem }
     let mut app = try servers_tests::make_two{ heap = &h }
     try desk::add_demo_roles{ &app }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 760, height = 480 }
     let window = ui::Rect{ x = 0, y = 0, w = 760, h = 480 }
-    desk::do_command{ &app, &mailbox, &mem, command = desk::Command::add_project }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    desk::do_command{ &app, mailbox, &mem, command = desk::Command::add_project }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     @expect(&t, is_inside{ a = find_rect{ ui = r.ui, path = "Add a project" }, b = window })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::escape, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::escape, mods = 0 }
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 1, .. } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     @expect(&t, is_inside{ a = find_rect{ ui = r.ui, path = "Add an agent" }, b = window })
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }
@@ -322,18 +329,19 @@ fn is_inside { a: ui::Rect, b: ui::Rect } -> bool {
 fn sends_the_role_the_keys_moved_to_with_its_own_settings { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
     // the list has the keys (a click on its first row), on Reviewer (Codex, Plan)
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "roles/#0" })
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "roles/#0" })
     @require(&t, app.adding_agent.fields.kind == desk::ROLE_SAVED and app.adding_agent.fields.program == 1 and app.adding_agent.fields.role == 0)
-    _ = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    _ = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::down, mods = 0 }
     _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 2 }
-    let sent: []u8 = try sync::with{ guarded = &mailbox, run = take_outbox{ &mem, _ } }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 2 }
+    let sent: []u8 = try sync::with{ guarded = mailbox, run = take_outbox{ &mem, _ } }
     // Doc writer's: Claude and sonnet, its id
     @expect(&t, sent == "{\"type\":\"add_agent\",\"request\":1,\"thread\":9,\"agent\":\"claude\",\"model\":\"sonnet\",\"effort\":\"\",\"role\":2}")
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
@@ -361,14 +369,15 @@ fn knows_a_projects_folder_by_any_spelling { mut t: Test, mut mem: Mem } -> ! {
 fn keeps_the_keys_on_the_segments_after_a_click { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
     let mut h = heap::new{ &mem }
     let mut app = try make_demo_app{ heap = &h, servers = 1 }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    defer sync::free{ guarded = mailbox }
     let mut r = try make_dialog_rig{ heap = &h, width = 1000, height = 700 }
     desk::open_add_agent{ &app, thread = desk::ThreadRef{ id = 9, .. } }
-    step_dialogs{ &r, &app, &mailbox, &mem, count = 3 }
-    @require(&t, click_dialog{ &r, &app, &mailbox, &mem, path = "plain" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::left, mods = 0 }
+    step_dialogs{ &r, &app, mailbox, &mem, count = 3 }
+    @require(&t, click_dialog{ &r, &app, mailbox, &mem, path = "plain" })
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::left, mods = 0 }
     @expect(&t, app.adding_agent.fields.kind == desk::ROLE_NEW and is_node_focused{ ui = r.ui, path = "new role" })
-    press_dialog_key{ &r, &app, &mailbox, &mem, key = ui::Key::left, mods = 0 }
+    press_dialog_key{ &r, &app, mailbox, &mem, key = ui::Key::left, mods = 0 }
     @expect(&t, app.adding_agent.fields.kind == desk::ROLE_SAVED and is_node_focused{ ui = r.ui, path = "saved role" })
     @expect(&t, r.d.unclean == 0 and r.ui.stats.problems == 0 and r.ui.stats.dropped == 0)
 }

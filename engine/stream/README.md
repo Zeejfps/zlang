@@ -62,7 +62,7 @@ is_stamp_fresh{ &fs, stamp, output, key }   write_stamp{ &fs, stamp, key }   for
   - Warm (in the system cache): worker submit 4–8 µs on the frame thread; IoRing on a buffered overlapped handle 8.7–10.9 ms inside `SubmitIoRing`, the whole copy, the same as a synchronous read (9.0–9.5 ms). Throughput the same (6.7–7.4 GiB/s).
   - Cold (this machine's G: is a WD10EZEX hard disk): all disk-bound, 68–147 MiB/s over runs; worker submit 10–20 µs, IoRing 0.74–0.94 ms, synchronous 0.7–0.8 s on the caller.
   - So IoRing is asynchronous only for cache misses, or with unbuffered handles: 4 KiB-aligned offsets, lengths and buffers, and no system cache.
-  - The worker is std only: the loans are checked, the same code runs on Linux and macOS. IoRing needs externs looked up with `GetProcAddress`, `@cast`s, and the kernel writing a buffer past the call, which no contract tracks.
+  - The worker is std only: the same code runs on Linux and macOS. IoRing needs externs looked up with `GetProcAddress`, and `@cast`s.
   - Its cost: a task handle can't be a struct's field (spec §15, Tasks, rule 4), so the owner keeps the worker's handle in its loop's scope and passes Threads (friction 2).
   - Why: on warm data IoRing costs the frame what a synchronous read does; the worker costs microseconds either way.
 - **What IoRing would add:** many reads in flight from one thread with no worker threads (an NVMe queue depth a few workers don't reach), and with unbuffered handles DMA into our buffers, no copy through the cache. It needs archives laid out on 4 KiB boundaries (the demo's assets start on them; their lengths would need padding too).

@@ -10,12 +10,12 @@ use std::{Mem, Test, Threads, alloc, heap, list, sync}
 namespace devices_tests {
     struct Frame { ui: ui::Ui, d: ui_test::Driver }
 
-    fn step { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
-        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show{ &app, &mailbox, &mem, _ } } }
+    fn step { mut f: Frame, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, count: u32 } {
+        for _ in 0..count { ui_test::step_frame{ d = &f.d, ui = &f.ui, show = show{ &app, mailbox, &mem, _ } } }
     }
 
-    fn show { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
-        desk::show_devices_dialog{ &ui, &app, &mailbox, &mem }
+    fn show { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut ui: ui::Ui } {
+        desk::show_devices_dialog{ &ui, &app, mailbox, &mem }
     }
 
     fn make_frame { heap: *mut heap::Heap } -> !Frame {
@@ -34,19 +34,19 @@ namespace devices_tests {
         return null
     }
 
-    fn click_nth { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8, nth: u32 } -> bool {
+    fn click_nth { mut f: Frame, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8, nth: u32 } -> bool {
         let n = find_nth{ ui = f.ui, label, nth } ifnull { return false }
         _ = ui_test::move_pointer{ ui = &f.ui, x = n.rect.x + n.rect.w / 2, y = n.rect.y + n.rect.h / 2 }
-        step{ &f, &app, &mailbox, &mem, count = 1 }
+        step{ &f, &app, mailbox, &mem, count = 1 }
         _ = ui_test::push_button{ ui = &f.ui, button = 0, down = true, clicks = 1 }
-        step{ &f, &app, &mailbox, &mem, count = 1 }
+        step{ &f, &app, mailbox, &mem, count = 1 }
         _ = ui_test::push_button{ ui = &f.ui, button = 0, down = false, clicks = 1 }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         return true
     }
 
-    fn click { mut f: Frame, mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
-        return click_nth{ &f, &app, &mailbox, &mem, label, nth = 0 }
+    fn click { mut f: Frame, mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8 } -> bool {
+        return click_nth{ &f, &app, mailbox, &mem, label, nth = 0 }
     }
 
     fn is_enabled { ui: ui::Ui, label: []u8 } -> bool {
@@ -88,16 +88,16 @@ namespace devices_tests {
         return n.value
     }
 
-    fn take { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ![]mut u8 {
-        return try sync::with{ guarded = &mailbox, run = pool_tests::take_sent{ &mem, _ } }
+    fn take { mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ![]u8 {
+        return try sync::with{ guarded = mailbox, run = pool_tests::take_sent{ &mem, _ } }
     }
 
     // This machine (server 0) connected, at day 3; its Devices dialog open, the list asked.
-    fn open_local { mut app: desk::App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
+    fn open_local { mut app: desk::App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } -> ! {
         app.now = 3 * desk::DAY_MS
-        try sync::with{ guarded = &mailbox, run = start_tests::connect{ _ } }
-        _ = try client::take_inbox{ client = desk::find_client{ &app, server = 0 }, &mem, &mailbox }
-        desk::open_devices{ &app, &mailbox, &mem, server = 0 }
+        try sync::with{ guarded = mailbox, run = start_tests::connect{ _ } }
+        _ = try client::take_inbox{ client = desk::find_client{ &app, server = 0 }, &mem, mailbox }
+        desk::open_devices{ &app, mailbox, &mem, server = 0 }
     }
 
     const PHONE_AND_LAPTOP: []u8 = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000,\"seen\":0},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"seen\":259140000,\"you\":true}],\"version\":1}"
@@ -106,15 +106,16 @@ namespace devices_tests {
     fn devices_are_listed_newest_first_and_revoked_once_asked { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try open_local{ &app, mailbox, &mem }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "Asking the server…" })
-        let asked: []u8 = try take{ &mailbox, &mem }
+        let asked: []u8 = try take{ mailbox, &mem }
         @expect(&t, asked == "{\"type\":\"devices\",\"request\":1}\n")
-        try pool_tests::apply{ &app, &mailbox, &mem, text = PHONE_AND_LAPTOP }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = PHONE_AND_LAPTOP }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         // This app first (This machine's own token), then the newest: the laptop, then the phone.
         let keys = list::items{ list = app.devices_rows.keys }
         @require(&t, keys.len == 3)
@@ -126,32 +127,32 @@ namespace devices_tests {
         @expect(&t, get_tone{ ui = f.ui } == 0.0)
 
         // Revoke… on the phone (the second): asked first, nothing sent; Cancel ends the question.
-        @require(&t, click_nth{ &f, &app, &mailbox, &mem, label = "revoke", nth = 1 })
+        @require(&t, click_nth{ &f, &app, mailbox, &mem, label = "revoke", nth = 1 })
         @expect(&t, app.devices.confirm == 1)
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "Revoke phone? Its token stops working" })
         @expect(&t, get_tone{ ui = f.ui } == 2.0 and not is_enabled{ ui = f.ui, label = "pair device" })
-        let none: []u8 = try take{ &mailbox, &mem }
+        let none: []u8 = try take{ mailbox, &mem }
         @expect(&t, none.len == 0)
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "cancel" })
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "cancel" })
         @expect(&t, app.devices.confirm == 0)
         // Again, and Revoke: sent, not sure (another device), Revoking… until its reply.
-        @require(&t, click_nth{ &f, &app, &mailbox, &mem, label = "revoke", nth = 1 })
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "revoke go" })
-        let revoked: []u8 = try take{ &mailbox, &mem }
+        @require(&t, click_nth{ &f, &app, mailbox, &mem, label = "revoke", nth = 1 })
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "revoke go" })
+        let revoked: []u8 = try take{ mailbox, &mem }
         @expect(&t, revoked == "{\"type\":\"revoke\",\"request\":2,\"device\":1,\"sure\":false}\n")
         @expect(&t, has_shape{ ui = f.ui, text = "Revoking phone…" } and get_tone{ ui = f.ui } == 1.0)
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2}" }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2}" }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         // Done: the list asked again (a server before protocol 19 sends none unasked); the line says so.
-        let again: []u8 = try take{ &mailbox, &mem }
+        let again: []u8 = try take{ mailbox, &mem }
         @expect(&t, again == "{\"type\":\"devices\",\"request\":3}\n")
         @expect(&t, has_shape{ ui = f.ui, text = "phone was revoked." })
 
         // The app's own device: asked with words of its own, and sent sure (its yes given here).
-        @require(&t, click_nth{ &f, &app, &mailbox, &mem, label = "revoke", nth = 0 })
+        @require(&t, click_nth{ &f, &app, mailbox, &mem, label = "revoke", nth = 0 })
         @expect(&t, approval_cards::has_shape_starting{ ui = f.ui, text = "Revoke laptop, this device?" })
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "revoke go" })
-        let sure: []u8 = try take{ &mailbox, &mem }
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "revoke go" })
+        let sure: []u8 = try take{ mailbox, &mem }
         @expect(&t, sure == "{\"type\":\"revoke\",\"request\":4,\"device\":3,\"sure\":true}\n")
         @expect(&t, f.ui.stats.problems == 0 and f.ui.stats.dropped == 0)
     }
@@ -162,22 +163,23 @@ namespace devices_tests {
     fn a_revoke_lost_with_its_connection_frees_the_buttons { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = PHONE_AND_LAPTOP }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
-        _ = try take{ &mailbox, &mem }
-        @require(&t, click_nth{ &f, &app, &mailbox, &mem, label = "revoke", nth = 1 })
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "revoke go" })
-        _ = try take{ &mailbox, &mem }
+        try open_local{ &app, mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = PHONE_AND_LAPTOP }
+        step{ &f, &app, mailbox, &mem, count = 3 }
+        _ = try take{ mailbox, &mem }
+        @require(&t, click_nth{ &f, &app, mailbox, &mem, label = "revoke", nth = 1 })
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "revoke go" })
+        _ = try take{ mailbox, &mem }
         @expect(&t, not is_enabled{ ui = f.ui, label = "revoke" })
-        try sync::with{ guarded = &mailbox, run = start_tests::connect{ _ } }
-        _ = try client::take_inbox{ client = desk::find_client{ &app, server = 0 }, &mem, &mailbox }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try sync::with{ guarded = mailbox, run = start_tests::connect{ _ } }
+        _ = try client::take_inbox{ client = desk::find_client{ &app, server = 0 }, &mem, mailbox }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, is_enabled{ ui = f.ui, label = "revoke" } and app.devices.revoke_request == 0)
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2}" }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2}" }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, not has_shape{ ui = f.ui, text = "phone was revoked." })
     }
 
@@ -186,17 +188,18 @@ namespace devices_tests {
     fn a_refused_revoke_says_why { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = PHONE_AND_LAPTOP }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
-        _ = try take{ &mailbox, &mem }
-        @require(&t, click_nth{ &f, &app, &mailbox, &mem, label = "revoke", nth = 1 })
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "revoke go" })
-        _ = try take{ &mailbox, &mem }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"can't save the devices: disk full\"}" }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try open_local{ &app, mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = PHONE_AND_LAPTOP }
+        step{ &f, &app, mailbox, &mem, count = 3 }
+        _ = try take{ mailbox, &mem }
+        @require(&t, click_nth{ &f, &app, mailbox, &mem, label = "revoke", nth = 1 })
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "revoke go" })
+        _ = try take{ mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2,\"error\":\"can't save the devices: disk full\"}" }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "can't save the devices: disk full" } and get_tone{ ui = f.ui } == 3.0)
         @expect(&t, not has_shape{ ui = f.ui, text = "revoking" } and is_enabled{ ui = f.ui, label = "revoke" })
     }
@@ -206,13 +209,14 @@ namespace devices_tests {
     fn devices_sent_unasked_are_shown { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = PHONE_AND_LAPTOP }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000,\"seen\":259000000},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"seen\":259140000,\"you\":true},{\"id\":4,\"name\":\"tablet\",\"added\":259100000,\"seen\":259100000}],\"version\":2}" }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        try open_local{ &app, mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = PHONE_AND_LAPTOP }
+        step{ &f, &app, mailbox, &mem, count = 3 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000,\"seen\":259000000},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"seen\":259140000,\"you\":true},{\"id\":4,\"name\":\"tablet\",\"added\":259100000,\"seen\":259100000}],\"version\":2}" }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         @expect(&t, has_shape{ ui = f.ui, text = "tablet" } and not has_shape{ ui = f.ui, text = "never" })
         let keys = list::items{ list = app.devices_rows.keys }
         @require(&t, keys.len == 4)
@@ -226,15 +230,16 @@ namespace devices_tests {
     fn a_code_to_pair_with_counts_down_until_a_device_pairs { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = PHONE_AND_LAPTOP }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
-        _ = try take{ &mailbox, &mem }
+        try open_local{ &app, mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = PHONE_AND_LAPTOP }
+        step{ &f, &app, mailbox, &mem, count = 3 }
+        _ = try take{ mailbox, &mem }
         let list_rect = get_dialog_rect{ ui = f.ui }
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "pair device" })
-        let asked: []u8 = try take{ &mailbox, &mem }
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "pair device" })
+        let asked: []u8 = try take{ mailbox, &mem }
         @expect(&t, asked == "{\"type\":\"new_pair_code\",\"request\":2}\n")
         @expect(&t, app.devices.view == desk::DevicesView::pair and has_shape{ ui = f.ui, text = "Asking the server for a code…" })
         @expect(&t, get_dialog_rect{ ui = f.ui } == list_rect)
@@ -242,8 +247,8 @@ namespace devices_tests {
         let expires = app.now + 581000
         let mut cb: [256]u8
         let code_text = try write_code_answer{ into = cb[..], request = 2, expires, host = "100.64.0.7", reach = "host" }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = code_text }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = code_text }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "ABCDE-FGHJK" })
         // The link carries the server's certificate's fingerprint (DESIGN.md §5.4).
         @expect(&t, has_joined{ ui = f.ui, text = "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", sep = "" })
@@ -262,29 +267,29 @@ namespace devices_tests {
         // The next second's tick.
         @expect(&t, desk::find_code_change{ app } == 1)
         // Copy link: the link on the clipboard, the button saying so.
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "copy link" })
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "copy link" })
         let copied: []u8 = f.d.clipboard[..f.d.clip_len]
         @expect(&t, copied == "zultree://100.64.0.7:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI" and has_shape{ ui = f.ui, text = "Link copied" })
         // Run out: said so, the code no more shown; New code asks again.
         app.now = expires
         // Its end asks for a frame (the review's #6): 0 until one has shown it so.
         @expect(&t, desk::find_code_change{ app } == 0)
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "The code ran out. New code makes another." } and not has_shape{ ui = f.ui, text = "ABCDE-FGHJK" })
         @expect(&t, desk::find_code_change{ app } == null)
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "new code" })
-        let again: []u8 = try take{ &mailbox, &mem }
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "new code" })
+        let again: []u8 = try take{ mailbox, &mem }
         @expect(&t, again == "{\"type\":\"new_pair_code\",\"request\":3}\n")
         // A server on loopback alone: its loopback link, the line the count down and what the
         // link reaches (the review's #7).
         let loopback = try write_code_answer{ into = cb[..], request = 3, expires = app.now + 581000, host = "127.0.0.1", reach = "loopback" }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = loopback }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = loopback }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_joined{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left. The server listens on this machine only", sep = " " } and get_tone{ ui = f.ui } == 2.0)
         @expect(&t, has_joined{ ui = f.ui, text = "zultree://127.0.0.1:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", sep = "" })
         // A tablet pairs: the list again, the tablet at its top, the line says so.
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000,\"seen\":0},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"seen\":259140000,\"you\":true},{\"id\":4,\"name\":\"tablet\",\"added\":259100000,\"seen\":259100000}],\"version\":3}" }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000,\"seen\":0},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"seen\":259140000,\"you\":true},{\"id\":4,\"name\":\"tablet\",\"added\":259100000,\"seen\":259100000}],\"version\":3}" }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         @expect(&t, app.devices.view == desk::DevicesView::list and app.devices.paired == 4)
         @expect(&t, has_shape{ ui = f.ui, text = "tablet paired: it is at the top of the list." })
         @expect(&t, get_dialog_rect{ ui = f.ui } == list_rect)
@@ -308,10 +313,11 @@ namespace devices_tests {
     fn only_this_machine_shows_a_code { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try servers_tests::make_two{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        desk::open_devices{ &app, &mailbox, &mem, server = 1 }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        desk::open_devices{ &app, mailbox, &mem, server = 1 }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, not desk::can_pair_device{ app, server = 1 } and desk::can_pair_device{ app, server = 0 })
         @expect(&t, not is_enabled{ ui = f.ui, label = "pair device" })
         // No This app row: the app is a paired device there.
@@ -342,24 +348,25 @@ namespace devices_tests {
     fn a_code_says_where_no_link_goes_beside_its_count_down { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = PHONE_AND_LAPTOP }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "pair device" })
+        try open_local{ &app, mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = PHONE_AND_LAPTOP }
+        step{ &f, &app, mailbox, &mem, count = 3 }
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "pair device" })
         let mut cb: [256]u8
         let every = try write_code_answer{ into = cb[..], request = 2, expires = app.now + 581000, host = "", reach = "every" }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = every }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = every }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_joined{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left. No link: the server listens on every address", sep = " " })
         @expect(&t, not is_enabled{ ui = f.ui, label = "copy link" })
         let blank = find_labeled{ ui = f.ui, label = "pairing qr" } ifnull { return alloc::out_of_memory }
         @expect(&t, blank.value == 0.0 and has_shape{ ui = f.ui, text = "ABCDE-FGHJK" })
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "new code" })
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "new code" })
         let lan = try write_code_answer{ into = cb[..], request = 3, expires = app.now + 581000, host = "192.168.1.20", reach = "host" }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = lan }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = lan }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_joined{ ui = f.ui, text = "zultree://192.168.1.20:7421/pair?code=ABCDE-FGHJK&pin=A9Zt0Ig1wco_EozOrNHzGslBYwlrIPRFroQoW8CDLXI", sep = "" })
         // Encrypted there (DESIGN.md §5.4): no warning beside the count down.
         @expect(&t, has_shape{ ui = f.ui, text = "Waiting for a device to use it · works once · 9:41 left" })
@@ -370,23 +377,24 @@ namespace devices_tests {
     fn a_code_waits_for_the_list_from_before_it { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
-        _ = try take{ &mailbox, &mem }
+        try open_local{ &app, mailbox, &mem }
+        step{ &f, &app, mailbox, &mem, count = 2 }
+        _ = try take{ mailbox, &mem }
         // No list yet: off, and asking does nothing.
         @expect(&t, not is_enabled{ ui = f.ui, label = "pair device" })
-        desk::ask_device_code{ &app, &mailbox, &mem }
-        let none: []u8 = try take{ &mailbox, &mem }
+        desk::ask_device_code{ &app, mailbox, &mem }
+        let none: []u8 = try take{ mailbox, &mem }
         @expect(&t, none.len == 0 and app.devices.view == desk::DevicesView::list)
-        try pool_tests::apply{ &app, &mailbox, &mem, text = PHONE_AND_LAPTOP }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "pair device" })
+        try pool_tests::apply{ &app, mailbox, &mem, text = PHONE_AND_LAPTOP }
+        step{ &f, &app, mailbox, &mem, count = 2 }
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "pair device" })
         @expect(&t, app.devices.known == 3)
         // The same devices again: still the code.
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"you\":true}],\"version\":2}" }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000},{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"you\":true}],\"version\":2}" }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, app.devices.view == desk::DevicesView::pair and app.devices.paired == 0)
     }
 
@@ -396,18 +404,19 @@ namespace devices_tests {
     fn a_revoke_names_its_device_once_gone { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = PHONE_AND_LAPTOP }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
-        @require(&t, click_nth{ &f, &app, &mailbox, &mem, label = "revoke", nth = 1 })
-        @require(&t, click{ &f, &app, &mailbox, &mem, label = "revoke go" })
-        _ = try take{ &mailbox, &mem }
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2}" }
-        try client_tests::post{ &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"you\":true}],\"version\":2}" }
-        _ = try client::take_inbox{ client = desk::find_client{ &app, server = 0 }, &mem, &mailbox }
-        step{ &f, &app, &mailbox, &mem, count = 2 }
+        try open_local{ &app, mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = PHONE_AND_LAPTOP }
+        step{ &f, &app, mailbox, &mem, count = 3 }
+        @require(&t, click_nth{ &f, &app, mailbox, &mem, label = "revoke", nth = 1 })
+        @require(&t, click{ &f, &app, mailbox, &mem, label = "revoke go" })
+        _ = try take{ mailbox, &mem }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"reply\",\"request\":2}" }
+        try client_tests::post{ mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":3,\"name\":\"laptop\",\"added\":172800000,\"you\":true}],\"version\":2}" }
+        _ = try client::take_inbox{ client = desk::find_client{ &app, server = 0 }, &mem, mailbox }
+        step{ &f, &app, mailbox, &mem, count = 2 }
         @expect(&t, has_shape{ ui = f.ui, text = "phone was revoked." })
     }
 
@@ -417,16 +426,17 @@ namespace devices_tests {
     fn a_new_connection_brings_the_list_as_it_is { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000},{\"id\":3,\"name\":\"laptop\",\"added\":172800000}],\"version\":9}" }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        try open_local{ &app, mailbox, &mem }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"devices\",\"request\":1,\"devices\":[{\"id\":1,\"name\":\"phone\",\"added\":86400000},{\"id\":3,\"name\":\"laptop\",\"added\":172800000}],\"version\":9}" }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         @expect(&t, has_shape{ ui = f.ui, text = "phone" })
-        try sync::with{ guarded = &mailbox, run = start_tests::connect{ _ } }
-        _ = try client::take_inbox{ client = desk::find_client{ &app, server = 0 }, &mem, &mailbox }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":3,\"name\":\"laptop\",\"added\":172800000}],\"version\":2}" }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        try sync::with{ guarded = mailbox, run = start_tests::connect{ _ } }
+        _ = try client::take_inbox{ client = desk::find_client{ &app, server = 0 }, &mem, mailbox }
+        try pool_tests::apply{ &app, mailbox, &mem, text = "{\"type\":\"devices\",\"request\":0,\"devices\":[{\"id\":3,\"name\":\"laptop\",\"added\":172800000}],\"version\":2}" }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         @expect(&t, not has_shape{ ui = f.ui, text = "phone" } and has_shape{ ui = f.ui, text = "laptop" })
     }
 
@@ -436,9 +446,10 @@ namespace devices_tests {
     fn every_device_has_a_row { mut t: Test, mut mem: Mem, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut app = try make_test_app{ heap = &h }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut f = try make_frame{ heap = &h }
-        try open_local{ &app, &mailbox, &mem }
+        try open_local{ &app, mailbox, &mem }
         let mut b = std::utf8::builder{ realloc = heap::alloc, heap = &h }
         try std::utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"devices\",\"request\":1,\"devices\":[") }
         for i in 0..300 {
@@ -446,8 +457,8 @@ namespace devices_tests {
             try std::utf8::push_fmt{ &b, text = @fmt("{{\"id\":{},\"name\":\"device\\u202E {}\",\"added\":86400000}}", i + 1, i + 1) }
         }
         try std::utf8::push_fmt{ &b, text = @fmt("],\"version\":4}}") }
-        try pool_tests::apply{ &app, &mailbox, &mem, text = std::utf8::view{ b }.bytes }
-        step{ &f, &app, &mailbox, &mem, count = 3 }
+        try pool_tests::apply{ &app, mailbox, &mem, text = std::utf8::view{ b }.bytes }
+        step{ &f, &app, mailbox, &mem, count = 3 }
         let keys = list::items{ list = app.devices_rows.keys }
         @require(&t, keys.len == 301)
         @expect(&t, keys[0] == desk::LOCAL_ROW and keys[1] == 300 and keys[300] == 1)
@@ -463,19 +474,20 @@ namespace devices_tests {
         let mut app = try make_test_app{ heap = &h }
         app.now = 20 * desk::DAY_MS
         try desk::add_demo_data{ &app, servers = 1, down = false }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         desk::find_client{ &app, server = 0 }.state = client::State::connected
-        desk::open_devices{ &app, &mailbox, &mem, server = 0 }
+        desk::open_devices{ &app, mailbox, &mem, server = 0 }
         try desk::answer_demo_devices{ &app }
         @expect(&t, desk::get_client{ app, server = 0 }.devices.list.len == 3)
-        desk::ask_device_code{ &app, &mailbox, &mem }
+        desk::ask_device_code{ &app, mailbox, &mem }
         try desk::answer_demo_devices{ &app }
         let p = desk::get_client{ app, server = 0 }.pair_code
         let host: []u8 = list::items{ list = p.host }
         @expect(&t, p.done and host == "100.64.0.7" and p.expires > app.now)
         for _ in 0..desk::DEMO_PAIR_FRAMES { try desk::answer_demo_devices{ &app } }
         @expect(&t, desk::get_client{ app, server = 0 }.devices.list.len == 4)
-        try client::ask_revoke{ client = desk::find_client{ &app, server = 0 }, &mailbox, &mem, device = 2, sure = false }
+        try client::ask_revoke{ client = desk::find_client{ &app, server = 0 }, mailbox, &mem, device = 2, sure = false }
         for _ in 0..desk::DEMO_REVOKE_FRAMES { try desk::answer_demo_devices{ &app } }
         @expect(&t, desk::get_client{ app, server = 0 }.devices.list.len == 3)
         @expect(&t, client::get_answer{ client = desk::get_client{ app, server = 0 }, asked = client::Asked::revoke }.done)

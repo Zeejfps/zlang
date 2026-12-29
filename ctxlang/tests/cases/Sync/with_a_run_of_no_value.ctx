@@ -108,10 +108,10 @@ fn show_or_fail { mut io: Io, n: u64 } -> ! {
 }
 
 fn main { mut io: Io, mut threads: Threads } -> ! {
-    let mut g = sync::make(Count){ &threads, value = Count{ n = 0 } }
-    sync::with{ guarded = &g, run = bump{ by = 5, _ } }
-    sync::with{ guarded = &g, run = bump{ by = 2, _ } }
-    io::println_fmt{ &io, text = @fmt("count {}", sync::get{ guarded = &g }.n) }
+    let g = try sync::make(Count){ &threads, value = Count{ n = 0 } }
+    sync::with{ guarded = g, run = bump{ by = 5, _ } }
+    sync::with{ guarded = g, run = bump{ by = 2, _ } }
+    io::println_fmt{ &io, text = @fmt("count {}", sync::get{ guarded = g }.n) }
     keep{ run = show{ &io, _ } }
     last{ run = show{ &io, _ } }
     zeroed{ run = show{ &io, _ } }

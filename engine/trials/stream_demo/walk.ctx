@@ -110,7 +110,7 @@ namespace demo {
 
     fn run_walk { mut io: Io, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, opts: WalkOptions } -> !WalkResult {
         let mut heap = heap::new{ &mem }
-        let mut reader = try stream::open_reader{ &fs, &heap, config = stream::ReaderConfig{ backend = opts.backend, seed = opts.seed, most_delay = opts.delay, .. } }
+        let mut reader = try stream::open_reader{ &fs, &threads, &heap, config = stream::ReaderConfig{ backend = opts.backend, seed = opts.seed, most_delay = opts.delay, .. } }
         let mut w0: task::Task(!)
         let mut w1: task::Task(!)
         if opts.backend == stream::Backend::worker {

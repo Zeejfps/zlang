@@ -81,7 +81,7 @@
 // It exits 0 when every frame was well formed and GL and the font library refused nothing; 1
 // otherwise, saying why.
 
-use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, arena, clock, heap, io, json, list, mem, net, proc, random, slice, sync, task, utf8}
+use std::{Args, Clock, Fs, Io, Mem, Net, Proc, Random, Threads, alloc, arena, clock, heap, io, json, list, mem, net, proc, random, slice, sync, task, utf8}
 
 const PROGRAM: []u8 = "zultree"
 // The main window may be made any size (the owner's): no least size (0).
@@ -152,33 +152,36 @@ fn main {
         return 1
     }
     let mut heap = arena::new{ buf }
-    let mut lib = ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } } iferr {
+    let opened = ui_fonts::open{ &fonts, realloc = arena::alloc, &heap, cap = ui_fonts::Capacity{ .. } } iferr {
         io::eprintln{ &io, s = utf8::from_literal{ "zultree: the font library did not start" } }
         return 1
     }
-    defer ui_fonts::close{ &lib }
-    // The library as the frames use it, taken before the connection's task starts: the script
-    // reader's callback may keep a Ui (and so the library's provider) in what it captures, which
-    // holds the mailbox the task shares, so the checker would hold the library lent to the task.
-    // The task never touches it.
-    let fonts_lib: *mut ui_fonts::Library = &lib
-    let font = ui_fonts::add_text_face{ &lib, path = opts.host.font }
+    // The library, and std's heap below, live in the arena, as long as the Uis that keep them.
+    let lib = alloc::new(ui_fonts::Library, arena::Arena){ realloc = arena::alloc, &heap, value = opened } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
+        return 1
+    }
+    defer ui_fonts::close{ lib }
+    let font = ui_fonts::add_text_face{ lib, path = opts.host.font }
     let face = font.face ifnull {
         io::print_fmt{ &io, text = @fmt("zultree: no font it can read at {}. Pass --font PATH to a TrueType or OpenType file.\n", font.path) }
         return 1
     }
-    let icons = ui_desk::add_icons{ &io, &lib, program = PROGRAM, opts = opts.host }
-    let styles = ui_desk::add_styles{ &io, &lib, program = PROGRAM }
+    let icons = ui_desk::add_icons{ &io, lib, program = PROGRAM, opts = opts.host }
+    let styles = ui_desk::add_styles{ &io, lib, program = PROGRAM }
 
     // The client's data, the settings and layouts, and the mailbox the client shares with the
     // connection's task, from std's heap.
-    let mut h = heap::new{ &mem }
-    let loaded = desk::load_settings{ &fs, &mem, heap = &h, dir = folder }
+    let h = alloc::new(heap::Heap, arena::Arena){ realloc = arena::alloc, &heap, value = heap::new{ &mem } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
+        return 1
+    }
+    let loaded = desk::load_settings{ &fs, &mem, heap = h, dir = folder }
     // A later version's settings are left as they are: this run writes none; nor does a demo.
     let frozen = loaded is newer or opts.demo > 0
     if loaded is newer { io::eprint_fmt{ &io, text = @fmt("zultree: the settings in {} are a later version's: they are used as the defaults and not written\n", folder) } }
     let stored: ?desk::Stored = if loaded is read{ stored } { stored } else { null }
-    let layouts = if let s = stored { s.layouts } else { desk::make_layouts{ heap = &h } iferr {
+    let layouts = if let s = stored { s.layouts } else { desk::make_layouts{ heap = h } iferr {
         io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
         return 1
     } }
@@ -188,7 +191,7 @@ fn main {
     let system_lang = ui_sdl::get_preferred_languages{ &sdl }
     let forced: ?l10n::Lang = if let tag = opts.host.lang { l10n::pick_tag{ tag } } else { null }
     let lang = pick_lang{ forced, settings, system_lang }
-    _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
+    _ = ui_fonts::add_fallback_files{ lib, script = l10n::get_script_for{ lang } }
 
     // The name of this run's settings file in writing, from the system's random source (which the
     // connection's task takes next).
@@ -196,21 +199,25 @@ fn main {
     random::fill{ &random, into = seed[..] }
     let mut fresh: [48]u8
     let fresh_len = desk::make_fresh_name{ bytes = seed, into = &fresh }
-    let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+    let mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = h } } iferr {
+        io::eprintln{ &io, s = utf8::from_literal{ "zultree: out of memory" } }
+        return 1
+    }
+    defer sync::free{ guarded = mailbox }
     // The tasks wake the window's wait with SDL's thread-safe calls alone (ui_sdl::Waking).
     let waker = ui_sdl::make_waker{ &sdl }
     let mut links = task::Group{ .. }
     let linked = opts.demo == 0
     if linked {
         for k in 0..client::LINKS_MOST {
-            task::start_concurrent_in{ &threads, group = &links, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = @as(u32, k), data, exe, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
+            task::start_concurrent_in{ &threads, group = &links, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = @as(u32, k), data, exe, wake = ui_sdl::wake{ waking = &sdl, waker, _ }, _ } } iferr {
                 io::eprintln{ &io, s = utf8::from_literal{ "zultree: can't start the connections' tasks" } }
                 task::cancel_all{ &threads, group = &links }
                 return 1
             }
         }
     }
-    let mut app = desk::make_app{ heap = &h, layouts, settings }
+    let mut app = desk::make_app{ heap = h, layouts, settings }
     let mut machine_buf: [128]u8
     let machine = client::read_machine_name{ &proc, &fs, into = machine_buf[..] }
     app.device_name_len = desk::copy_into{ into = app.device_name[..], text = machine }
@@ -237,7 +244,7 @@ fn main {
         }
         // A demo has no connection: its links say what its servers' clients do, and nothing
         // comes into them.
-        desk::put_demo_links{ app, &mailbox }
+        desk::put_demo_links{ app, mailbox }
     } else {
         // This machine, the servers remembered, and --server's. A loopback --server with --token
         // at This machine's own address is that server with that token, for the run, in This
@@ -276,11 +283,11 @@ fn main {
             }
         }
         if desk::find_local_server{ app } != null { app.can_start = client::can_start_at{ address = local_address } }
-        desk::link_servers{ &app, &mailbox }
+        desk::link_servers{ &app, mailbox }
     }
     // The drafts kept on disk (a demo's are its own: none are read).
     if opts.demo == 0 { _ = desk::load_drafts{ &fs, &mem, &app, dir = folder } }
-    if opts.thread != 0 { desk::show_thread{ &app, &mailbox, &mem, thread = desk::ThreadRef{ server = 0, id = opts.thread } } }
+    if opts.thread != 0 { desk::show_thread{ &app, mailbox, &mem, thread = desk::ThreadRef{ server = 0, id = opts.thread } } }
     // What waits before the first turn is no news (notices.ctx).
     desk::start_notices{ &app } iferr {}
     // The home folder, where Add project's Browse… starts with no folder typed.
@@ -289,7 +296,7 @@ fn main {
     let home_len = if home_text.len <= home_buf.len { home_text.len } else { 0 }
     slice::copy(u8){ dst = home_buf[..home_len], src = home_text[..home_len] }
     let mut log: [16384]u8
-    let code = run{ &io, &sdl, lib = fonts_lib, &mem, &clock, &mailbox, face, icons, styles, &heap, clip_heap = &h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, home = home_buf[..home_len], log = log[..] } iferr err{ error } {
+    let code = run{ &io, &sdl, lib, &mem, &clock, mailbox, face, icons, styles, &heap, clip_heap = h, &fs, app, opts, forced, system_lang, folder, fresh = fresh[..fresh_len], frozen, home = home_buf[..home_len], log = log[..] } iferr err{ error } {
         ui_desk::say_failure{ &io, &sdl, program = PROGRAM, error, log = log[..] }
         task::cancel_all{ &threads, group = &links }
         return 1
@@ -421,7 +428,7 @@ struct Shell {
 }
 
 fn run {
-    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut mem: Mem, mut clock: Clock, mut mailbox: sync::Guarded(client::Mailbox),
+    mut io: Io, mut sdl: ui_sdl::Sdl, mut lib: ui_fonts::Library, mut mem: Mem, mut clock: Clock, mailbox: sync::Guarded(client::Mailbox),
     face: ui_fonts::Face, icons: ?ui_fonts::Face, styles: ui_fonts::StyleFaces, mut heap: arena::Arena, clip_heap: *mut heap::Heap, mut fs: Fs, app: desk::App, opts: Options, forced: ?l10n::Lang, system_lang: l10n::Lang,
     folder: []u8, fresh: []u8, frozen: bool, home: []u8, log: []mut u8,
 } -> !i32 {
@@ -456,7 +463,7 @@ fn run {
     }
     shell.saved = hash_settings{ app = shell.app, &mem }
     _ = ui_desk::follow_docks{ docks = &shell.docks, desk = &d, &sdl, layout = &shell.app.layouts.layout, main = uis[0] }
-    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, &mailbox, &mem, &clock, _ } }
+    let script_failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = opts.host, program = take_turn{ &shell, mailbox, &mem, &clock, _ } }
     shell.retry_at = 0
     if desk::note_remembered{ app = &shell.app } { shell.app.dirty = true }
     shell.tokens_retry_at = 0
@@ -483,7 +490,7 @@ fn run {
 // zultree's other palette follows if the theme is system; a floating window closed or moved.
 // The settings file is written at the end of a turn that changed the layout or the settings.
 fn take_turn {
-    mut shell: Shell, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut clock: Clock,
+    mut shell: Shell, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, mut clock: Clock,
     mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn,
 } -> ui_desk::Reply {
     match turn {
@@ -496,11 +503,11 @@ fn take_turn {
             // Each server's mailbox's link taken.
             let mut changed = false
             for k in 0..shell.app.servers.len {
-                if client::take_inbox{ client = desk::find_client{ app = &shell.app, server = @as(u32, k) }, &mem, &mailbox } iferr { true } { changed = true }
+                if client::take_inbox{ client = desk::find_client{ app = &shell.app, server = @as(u32, k) }, &mem, mailbox } iferr { true } { changed = true }
             }
             if desk::follow_links{ app = &shell.app } { changed = true }
             // A pairing's steps and its end, which came with a wake.
-            if desk::follow_pairing{ app = &shell.app, &mailbox, lang = pick_lang{ forced = shell.forced, settings = shell.app.settings, system_lang = shell.system_lang } } { changed = true }
+            if desk::follow_pairing{ app = &shell.app, mailbox, lang = pick_lang{ forced = shell.forced, settings = shell.app.settings, system_lang = shell.system_lang } } { changed = true }
             if follow_retries{ &shell, &desk, &sdl } { changed = true }
             if desk::note_remembered{ app = &shell.app } { shell.app.dirty = true }
             if read_wanted_zones{ app = &shell.app, &sdl } { changed = true }
@@ -535,7 +542,7 @@ fn take_turn {
             let root = ui_desk::find_window_root{ docks = shell.docks, window } ifnull { return ui_desk::Reply{ .. } }
             let before = desk::mark_app{ app = shell.app }
             let active = ui_sdl::get_focused_window{ host = desk.host } == window
-            desk::show_window{ &ui, app = &shell.app, &mailbox, &mem, root, windows = &shell.docks.windows, active }
+            desk::show_window{ &ui, app = &shell.app, mailbox, &mem, root, windows = &shell.docks.windows, active }
             if let r = shell.app.raise {
                 if let w = shell.docks.roots[@as(usize, r) % ui::DOCK_ROOTS] { ui_sdl::bring_window_forward{ &sdl, host = &desk.host, window = w } }
                 shell.app.raise = null
@@ -573,7 +580,7 @@ fn take_turn {
             }
             // A notification clicked: its thread's tab (the desk brought the main window forward).
             if event is notice_clicked{ tag } {
-                if desk::take_notice_click{ app = &shell.app, &mailbox, &mem, tag } { return ui_desk::Reply{ changed = true, .. } }
+                if desk::take_notice_click{ app = &shell.app, mailbox, &mem, tag } { return ui_desk::Reply{ changed = true, .. } }
             }
             if ui_desk::take_docks_event{ docks = &shell.docks, &desk, &sdl, layout = &shell.app.layouts.layout, window, event } {
                 desk::note_layout_moved{ app = &shell.app }

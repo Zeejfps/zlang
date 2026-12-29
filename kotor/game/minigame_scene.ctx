@@ -451,7 +451,7 @@ namespace mg_game {
 
     // Starts the sounds the run raised: its shots, hits and explosions, one-shot waves through the
     // ambience's cache. Fighters' are heard from where they are.
-    fn play_sounds { mut run: mg::Run, mut amb: ambience::Ambience, mut w: world::World, mixer: *mut mix::Mixer } {
+    fn play_sounds { mut run: mg::Run, mut amb: ambience::Ambience, mut w: world::World, mixer: mix::Shared } {
         while true {
             let s = mg::take_sound{ &run } ifnull { break }
             let bytes = ambience::wave{ a = &amb, &w, name = s.name }
@@ -467,7 +467,7 @@ namespace mg_game {
     }
 
     // The area's own music (the ARE's `Music`, a file of streammusic), looping.
-    fn start_music { mut stage: Stage, run: *mg::Run, mut amb: ambience::Ambience, mut w: world::World, mixer: *mut mix::Mixer } {
+    fn start_music { mut stage: Stage, run: *mg::Run, mut amb: ambience::Ambience, mut w: world::World, mixer: mix::Shared } {
         if stage.music_started { return }
         stage.music_started = true
         let mut name = run.area.music
@@ -485,7 +485,7 @@ namespace mg_game {
     // Pauses or resumes: time stands still, the sounds hold, and the `pause` banner shows as the
     // player's pause shows it (PauseMinigame is handled as Pause, `HandleInputAction` 0x00621210
     // case 0xfd). The turret gives the pointer back while paused (the original stops recentring it).
-    fn set_paused { mut stage: Stage, mut sdl: sdl::Sdl, mut w: world::World, mut dev: gpu::Device, mut g: gui::Gui, mixer: *mut mix::Mixer, on: bool } {
+    fn set_paused { mut stage: Stage, mut sdl: sdl::Sdl, mut w: world::World, mut dev: gpu::Device, mut g: gui::Gui, mixer: mix::Shared, on: bool } {
         stage.paused = on
         mix::set_group_paused{ m = mixer, group = mix::Group::sfx, paused = on }
         mix::set_group_paused{ m = mixer, group = mix::Group::music, paused = on }
@@ -509,7 +509,7 @@ namespace mg_game {
     // when a module change is pending: nothing was drawn and the ordinary frame must go on.
     fn frame {
         mut sdl: sdl::Sdl, mut w: world::World, mut vm: nwvm::Vm, mut dev: gpu::Device, mut frame: render::Frame,
-        mut sc: scene::Scene, mut stage: Stage, mut amb: ambience::Ambience, mixer: *mut mix::Mixer, adev: ?*mut audio::Device,
+        mut sc: scene::Scene, mut stage: Stage, mut amb: ambience::Ambience, mixer: mix::Shared, adev: ?*mut audio::Device,
         silent: []mut i16, rate: u32, opts: options::Options, keys: ctl::Keys, mut mouse: Mouse, dt: f32, frame_no: u64, shot_heap: *mut arena::Arena,
         mut dview: dlgview::View, mut g: gui::Gui, mut disp: display::Display,
     } -> !bool {

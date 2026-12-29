@@ -1,5 +1,5 @@
 
-use std::{Args, Io, Proc, Threads, io, proc, task, thread}
+use std::{Args, Io, Proc, Threads, io, proc, sync, task, thread}
 
 fn nap { mut threads: Threads, ns: u64 } -> !u64 {
     thread::sleep{ &threads, nanoseconds = ns }
@@ -40,8 +40,8 @@ fn drain { mut proc: Proc, pipe: proc::Pipe } -> !usize {
     return total
 }
 
-fn wait_child { mut proc: Proc, mut child: proc::Child } -> !i32 {
-    return proc::wait{ &proc, &child }
+fn wait_child { mut proc: Proc, child: sync::Owned(*mut proc::Child) } -> !i32 {
+    return proc::wait{ &proc, child = sync::take{ owned = child } }
 }
 
 fn main { mut io: Io, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
@@ -63,7 +63,7 @@ fn main { mut io: Io, mut proc: Proc, mut threads: Threads, args: Args } -> i32 
     thread::sleep{ &threads, nanoseconds = 100000000 }
     show(usize){ &io, r = task::cancel{ &threads, task = &r }, what = "read" }
     let mut w: task::Task(!i32)
-    task::start_concurrent{ &threads, task = &w, run = wait_child{ &proc, child = &sleeper, _ } } iferr { return 7 }
+    task::start_concurrent{ &threads, task = &w, run = wait_child{ &proc, child = sync::own{ value = &sleeper }, _ } } iferr { return 7 }
     thread::sleep{ &threads, nanoseconds = 100000000 }
     show(i32){ &io, r = task::cancel{ &threads, task = &w }, what = "wait" }
     proc::kill{ &proc, child = sleeper } iferr {}

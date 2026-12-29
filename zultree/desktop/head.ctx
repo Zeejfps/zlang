@@ -47,7 +47,7 @@ namespace desk {
     const CHIP_WORDS_LEAST: f32 = 60.0
     const CHIP_WORDS_MOST: f32 = 320.0
 
-    fn show_thread_head { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+    fn show_thread_head { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
         let t = ui.theme
         let lang = ui.lang
         // The header's width less its padding as the last frame laid it out (0 before), what its
@@ -84,9 +84,9 @@ namespace desk {
                 if add_stop_button{ &ui, name = "stop all", label = tr::head_stop{ lang }, tip = tr::head_stop_tooltip{ lang } } {
                     let c = find_client{ &app, server = thread.server }
                     if working {
-                        client::ask_stop_all{ client = c, &mailbox, &mem, thread = thread.id } iferr {}
+                        client::ask_stop_all{ client = c, mailbox, &mem, thread = thread.id } iferr {}
                     } else {
-                        client::ask_stop{ client = c, &mailbox, &mem, thread = thread.id, agent = client::get_first_agent{ client = c.*, thread = thread.id } } iferr {}
+                        client::ask_stop{ client = c, mailbox, &mem, thread = thread.id, agent = client::get_first_agent{ client = c.*, thread = thread.id } } iferr {}
                     }
                 }
             }
@@ -429,7 +429,7 @@ namespace desk {
 
     // Rename…: the agent's name, empty for none (the transcript then names it by its program and
     // number). Saved by Save or Enter.
-    fn show_rename_agent { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_rename_agent { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.agent_edit.renaming { return }
         let t = ui.theme
         let lang = ui.lang
@@ -453,7 +453,7 @@ namespace desk {
                 let mut clean: [AGENT_NAME_ROOM]u8
                 let kept = client::clean_name{ text = name, into = clean[..] }
                 let thread = app.agent_edit.thread
-                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = null, effort = null, name = kept } iferr {}
+                client::ask_change_agent{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent = a.number, kind = null, model = null, effort = null, name = kept } iferr {}
                 app.agent_edit.renaming = false
             }
         }
@@ -462,7 +462,7 @@ namespace desk {
 
     // Take out…: asks first; the agent's turn stops if it works, and what it did stays in the
     // transcript.
-    fn show_remove_agent { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_remove_agent { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         if not app.agent_edit.removing { return }
         let lang = ui.lang
         let a = find_edited_agent{ app } ifnull {
@@ -491,13 +491,13 @@ namespace desk {
             // While it works: Stop its turn, here (Take out comes on once it is idle).
             if hold == RemovalHold::working {
                 if add_fixed_button{ &ui, label = tr::head_stop{ lang }, id = "stop agent", enabled = has_link{ app, server = thread.server } } {
-                    client::ask_stop{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number } iferr {}
+                    client::ask_stop{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent = a.number } iferr {}
                 }
             }
             let go = add_fixed_button{ &ui, label = tr::remove_agent_go{ lang }, id = "remove", enabled = hold == RemovalHold::none }
             ui::end{ &ui, scope = buttons }
             if go and hold == RemovalHold::none {
-                client::ask_remove_agent{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id, agent = a.number } iferr {}
+                client::ask_remove_agent{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id, agent = a.number } iferr {}
                 app.agent_edit.removing = false
             }
         }

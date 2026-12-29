@@ -1,0 +1,9 @@
+use std::{Io, Mem, heap, io, list}
+fn main { mut io: Io, mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut xs = list::new(u32){ realloc = heap::alloc, heap = &h }
+    try list::push{ list = &xs, item = 1 }
+    let first = &list::items{ list = xs }[0]
+    for i in 0..100 { try list::push{ list = &xs, item = i } }
+    io::println_u64{ &io, n = @as(u64, first.*) }
+}

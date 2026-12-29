@@ -31,7 +31,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
     }
     // What the world keeps the address of, the heap, the arenas and the resource manager, lives in
     // blocks of its own rather than in main's locals: the world is allocated from the heap, and a
-    // local's address can't be kept there (spec §14, Escape check, rule 4).
+    // local's address can't be kept there (spec §14, Addresses of locals).
     let mut boot = heap::new{ &mem }
     let heap = alloc::new(heap::Heap, heap::Heap){ realloc = heap::alloc, heap = &boot, value = heap::new{ &mem } } iferr { return 1 }
     let module_pages = mem::pages{ &mem, size = 67108864 } ifnull { return 1 }

@@ -333,13 +333,13 @@ namespace desk {
     // Brings `thread`'s tab to the front, or opens it (layouts.ctx, open_tab), focused in its
     // window's next frame, that window brought forward with the keyboard; and follows its
     // transcript.
-    fn show_thread { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
-        show_thread_in{ &app, &mailbox, &mem, thread, group = ui::DOCK_NONE }
+    fn show_thread { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef } {
+        show_thread_in{ &app, mailbox, &mem, thread, group = ui::DOCK_NONE }
     }
 
     // As show_thread, a new tab opened in `group` where that is still a group of thread tabs
     // (a strip's "+": the group it was pressed in), else in the one focused last.
-    fn show_thread_in { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, group: u8 } {
+    fn show_thread_in { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, thread: ThreadRef, group: u8 } {
         if not is_server_live{ app, server = thread.server } { return }
         let tab = take_thread_tab{ tabs = &app.tabs, thread } iferr { return }
         let mut focus = app.focus
@@ -348,7 +348,7 @@ namespace desk {
         app.want = tab
         app.raise = ui::find_dock_root{ layout = app.layouts.layout, node = group }
         app.dirty = true
-        client::follow{ client = find_client{ &app, server = thread.server }, &mailbox, &mem, thread = thread.id } iferr {}
+        client::follow{ client = find_client{ &app, server = thread.server }, mailbox, &mem, thread = thread.id } iferr {}
     }
 
     // Shows panel `tab` wherever it is, or where it was when hidden, and focuses it, its window
@@ -518,12 +518,12 @@ namespace desk {
         return ui::Shortcut{ .. }
     }
 
-    fn do_command { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, command: Command } {
+    fn do_command { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, command: Command } {
         match command {
             new_thread => { ask_thread{ &app } }
             add_project => { open_add_project{ &app, server = find_followed_thread{ app }.server } }
             add_server => { open_add_server{ &app } }
-            devices => { open_devices{ &app, &mailbox, &mem, server = find_devices_server{ app } } }
+            devices => { open_devices{ &app, mailbox, &mem, server = find_devices_server{ app } } }
             quit => { ask_quit{ &app } }
             settings => { app.configuring = true }
             threads => { focus_panel{ &app, tab = TAB_THREADS } }
@@ -651,25 +651,25 @@ namespace desk {
     // Window `root`'s interface: the main window's (root 0) menu bar, dock, status bar and
     // dialogs, or a floating window's dock. `windows`: what the docks of the windows share;
     // `active`: the window has the keyboard.
-    fn show_window { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
+    fn show_window { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
         // While no server is connected and one is being connected to or started, the app still
         // works: the arrow says it is busy.
         if is_app_busy{ app } { ui::show_busy{ &ui } }
         // The new-thread tabs' requests followed, and those closed taken away, before any dock
         // draws them.
-        if root == 0 { follow_new_tabs{ &app, &mailbox, &mem } }
+        if root == 0 { follow_new_tabs{ &app, mailbox, &mem } }
         let screen = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, fill = t.background, .. } }
         if root == 0 {
-            show_menu_bar{ &ui, &app, &mailbox, &mem }
+            show_menu_bar{ &ui, &app, mailbox, &mem }
         } else {
-            take_keys{ &ui, &app, &mailbox, &mem }
+            take_keys{ &ui, &app, mailbox, &mem }
         }
-        show_dock{ &ui, &app, &mailbox, &mem, root, windows, active }
+        show_dock{ &ui, &app, mailbox, &mem, root, windows, active }
         if root == 0 { show_status{ &ui, &app } }
         if app.next_asking {
             app.next_asking = false
-            show_next_asking{ &app, &mailbox, &mem }
+            show_next_asking{ &app, mailbox, &mem }
         }
         ui::end{ &ui, scope = screen }
         if root == 0 {
@@ -679,27 +679,27 @@ namespace desk {
                 answer_demo_devices{ &app } iferr {}
             }
             follow_unarchives{ &app }
-            show_add_project{ &ui, &app, &mailbox, &mem }
-            show_add_server{ &ui, &app, &mailbox }
+            show_add_project{ &ui, &app, mailbox, &mem }
+            show_add_server{ &ui, &app, mailbox }
             show_rename_server{ &ui, &app }
-            show_remove_server{ &ui, &app, &mailbox }
+            show_remove_server{ &ui, &app, mailbox }
             show_save_layout{ &ui, &app }
             show_settings{ &ui, &app }
             show_about{ &ui, &app }
-            show_archive_dialog{ &ui, &app, &mailbox, &mem }
-            show_rename_thread{ &ui, &app, &mailbox, &mem }
-            show_revert_dialog{ &ui, &app, &mailbox, &mem }
-            show_project_settings{ &ui, &app, &mailbox, &mem }
-            show_start_dialog{ &ui, &app, &mailbox }
-            show_devices_dialog{ &ui, &app, &mailbox, &mem }
-            show_add_agent{ &ui, &app, &mailbox, &mem }
-            show_rename_agent{ &ui, &app, &mailbox, &mem }
-            show_remove_agent{ &ui, &app, &mailbox, &mem }
-            show_model_dialog{ &ui, &app, &mailbox, &mem }
-            show_todo_dialog{ &ui, &app, &mailbox, &mem }
-            show_role_dialogs{ &ui, &app, &mailbox, &mem }
+            show_archive_dialog{ &ui, &app, mailbox, &mem }
+            show_rename_thread{ &ui, &app, mailbox, &mem }
+            show_revert_dialog{ &ui, &app, mailbox, &mem }
+            show_project_settings{ &ui, &app, mailbox, &mem }
+            show_start_dialog{ &ui, &app, mailbox }
+            show_devices_dialog{ &ui, &app, mailbox, &mem }
+            show_add_agent{ &ui, &app, mailbox, &mem }
+            show_rename_agent{ &ui, &app, mailbox, &mem }
+            show_remove_agent{ &ui, &app, mailbox, &mem }
+            show_model_dialog{ &ui, &app, mailbox, &mem }
+            show_todo_dialog{ &ui, &app, mailbox, &mem }
+            show_role_dialogs{ &ui, &app, mailbox, &mem }
             show_quit_dialog{ &ui, &app }
-            show_question{ &ui, &app, &mailbox, &mem }
+            show_question{ &ui, &app, mailbox, &mem }
         }
     }
 
@@ -709,7 +709,7 @@ namespace desk {
 
     // The dock of `root`: every tab's header, the panels, the empty thread group; the focus
     // noted after it (a press in a group, or the keys in a strip of the window that has them).
-    fn show_dock { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
+    fn show_dock { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, root: u8, windows: *mut ui::DockWindows, active: bool } {
         let t = ui.theme
         let lang = ui.lang
         // The groups that share (the thread group) keep CENTRE_SHARE of a split's room at least:
@@ -749,7 +749,7 @@ namespace desk {
                             if ui::add_menu_item{ &ui, label = tr::tab_show_in_threads{ lang }, opts = ui::Opts{ icon = ui::lucide::list, .. } } { show_in_threads = thread }
                             if let x = th {
                                 add_rename_item{ &ui, &app, server = thread.server, th = x }
-                                add_archive_item{ &ui, &app, &mailbox, &mem, server = thread.server, th = x }
+                                add_archive_item{ &ui, &app, mailbox, &mem, server = thread.server, th = x }
                             }
                         }
                         ui::end{ &ui, scope = menu }
@@ -772,22 +772,22 @@ namespace desk {
                 }
                 panel{ id } => {
                     if let thread = get_tab_thread{ tabs = app.tabs, tab = id } {
-                        show_thread_panel{ &ui, &app, &mailbox, &mem, thread }
+                        show_thread_panel{ &ui, &app, mailbox, &mem, thread }
                     } else if is_new_tab{ tabs = app.tabs, tab = id } {
-                        show_new_tab_panel{ &ui, &app, &mailbox, &mem, tab = id }
+                        show_new_tab_panel{ &ui, &app, mailbox, &mem, tab = id }
                     } else if id == TAB_THREADS {
-                        show_threads_panel{ &ui, &app, &mailbox, &mem, followed }
+                        show_threads_panel{ &ui, &app, mailbox, &mem, followed }
                     } else {
                         if id == TAB_CHANGES {
-                            show_changes_panel{ &ui, &app, &mailbox, &mem, followed }
+                            show_changes_panel{ &ui, &app, mailbox, &mem, followed }
                         } else if id == TAB_ROLES {
-                            show_roles_panel{ &ui, &app, &mailbox, &mem, followed }
+                            show_roles_panel{ &ui, &app, mailbox, &mem, followed }
                         } else {
-                            show_todos_panel{ &ui, &app, &mailbox, &mem, followed }
+                            show_todos_panel{ &ui, &app, mailbox, &mem, followed }
                         }
                     }
                 }
-                empty{ group } => { show_empty_group{ &ui, &app, &mailbox, &mem, group } }
+                empty{ group } => { show_empty_group{ &ui, &app, mailbox, &mem, group } }
                 none => {}
             }
         }
@@ -849,8 +849,8 @@ namespace desk {
     // ---- the menu bar
 
     // A menu item of `command`, with its key and its icon; done when picked.
-    fn add_command_item { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8, command: Command } {
-        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ shortcut = get_command_key{ command }, icon = get_command_icon{ command }, .. } } { do_command{ &app, &mailbox, &mem, command } }
+    fn add_command_item { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, label: []u8, command: Command } {
+        if ui::add_menu_item{ &ui, label, opts = ui::Opts{ shortcut = get_command_key{ command }, icon = get_command_icon{ command }, .. } } { do_command{ &app, mailbox, &mem, command } }
     }
 
     // What a command's menu item shows before its label (Lucide's), if anything: the panels'
@@ -868,40 +868,40 @@ namespace desk {
         }
     }
 
-    fn show_menu_bar { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_menu_bar { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let lang = ui.lang
         let opts = ui::Opts{ .. }
         let bar = ui::begin_menu_bar{ &ui, opts }
         {
             let file = ui::begin_menu{ &ui, label = tr::menu_file{ lang }, opts }
             if file.open {
-                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_new_thread{ lang }, command = Command::new_thread }
-                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_add_project{ lang }, command = Command::add_project }
-                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_add_server{ lang }, command = Command::add_server }
-                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_devices{ lang }, command = Command::devices }
+                add_command_item{ &ui, &app, mailbox, &mem, label = tr::menu_new_thread{ lang }, command = Command::new_thread }
+                add_command_item{ &ui, &app, mailbox, &mem, label = tr::menu_add_project{ lang }, command = Command::add_project }
+                add_command_item{ &ui, &app, mailbox, &mem, label = tr::menu_add_server{ lang }, command = Command::add_server }
+                add_command_item{ &ui, &app, mailbox, &mem, label = tr::menu_devices{ lang }, command = Command::devices }
                 ui::add_menu_separator{ &ui }
-                add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_quit{ lang }, command = Command::quit }
+                add_command_item{ &ui, &app, mailbox, &mem, label = tr::menu_quit{ lang }, command = Command::quit }
             }
             ui::end{ &ui, scope = file }
         }
         {
             let edit = ui::begin_menu{ &ui, label = tr::menu_edit{ lang }, opts }
-            if edit.open { add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_settings{ lang }, command = Command::settings } }
+            if edit.open { add_command_item{ &ui, &app, mailbox, &mem, label = tr::menu_settings{ lang }, command = Command::settings } }
             ui::end{ &ui, scope = edit }
         }
         {
             let view = ui::begin_menu{ &ui, label = tr::menu_view{ lang }, opts }
-            if view.open { show_view_items{ &ui, &app, &mailbox, &mem } }
+            if view.open { show_view_items{ &ui, &app, mailbox, &mem } }
             ui::end{ &ui, scope = view }
         }
         {
             let window = ui::begin_menu{ &ui, label = tr::menu_window{ lang }, opts }
-            if window.open { show_window_items{ &ui, &app, &mailbox, &mem } }
+            if window.open { show_window_items{ &ui, &app, mailbox, &mem } }
             ui::end{ &ui, scope = window }
         }
         {
             let help = ui::begin_menu{ &ui, label = tr::menu_help{ lang }, opts }
-            if help.open { add_command_item{ &ui, &app, &mailbox, &mem, label = tr::menu_about{ lang }, command = Command::about } }
+            if help.open { add_command_item{ &ui, &app, mailbox, &mem, label = tr::menu_about{ lang }, command = Command::about } }
             ui::end{ &ui, scope = help }
         }
         ui::end{ &ui, scope = bar }
@@ -914,13 +914,13 @@ namespace desk {
 
     // The View menu: the four panels (checked when shown; picking one shows and focuses it, as
     // its key does), the layouts.
-    fn show_view_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_view_items { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let lang = ui.lang
         let commands: [4]Command = [Command::threads, Command::changes, Command::todos, Command::roles]
         for tab at k in PANEL_TABS {
             let mut shown = has_panel{ layout = app.layouts.layout, tab }
             let label = get_panel_name{ tab, lang }
-            if ui::add_menu_check{ &ui, label, value = &shown, opts = ui::Opts{ shortcut = get_command_key{ command = commands[k] }, .. } } { do_command{ &app, &mailbox, &mem, command = commands[k] } }
+            if ui::add_menu_check{ &ui, label, value = &shown, opts = ui::Opts{ shortcut = get_command_key{ command = commands[k] }, .. } } { do_command{ &app, mailbox, &mem, command = commands[k] } }
         }
         ui::add_menu_separator{ &ui }
         show_layout_items{ &ui, &app }
@@ -965,7 +965,7 @@ namespace desk {
 
     // The Window menu: every floating window docked back, and the open thread tabs (their titles
     // cut to MENU_TITLE_MOST characters).
-    fn show_window_items { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_window_items { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let lang = ui.lang
         let mut floating = false
         for r in 1..ui::DOCK_ROOTS { if app.layouts.layout.roots[r] != ui::DOCK_NONE { floating = true } }
@@ -983,7 +983,7 @@ namespace desk {
             let title = if let th = find_thread{ app, thread } { get_thread_title{ th, lang } } else { tr::thread_untitled{ lang } }
             let label = cut_title{ &ui, title, most = MENU_TITLE_MOST }
             let key_scope = ui::push_key{ &ui, key = layout.tabs[i] }
-            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "thread", icon = ui::lucide::message_square, .. } } { show_thread{ &app, &mailbox, &mem, thread } }
+            if ui::add_menu_item{ &ui, label, opts = ui::Opts{ id = "thread", icon = ui::lucide::message_square, .. } } { show_thread{ &app, mailbox, &mem, thread } }
             ui::end{ &ui, scope = key_scope }
         }
         if not any { _ = ui::add_menu_item{ &ui, label = tr::menu_no_threads{ lang }, opts = ui::Opts{ enabled = false, .. } } }
@@ -991,12 +991,12 @@ namespace desk {
 
     // A floating window's keys: every command's (COMMAND_KEYS), which the main window's menus take
     // there.
-    fn take_keys { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn take_keys { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let mut keys: [8]ui::Shortcut
         for k at i in COMMAND_KEYS { keys[i] = k.shortcut }
         while true {
             let which = ui::take_first_shortcut{ &ui, shortcuts = keys[..] } ifnull { break }
-            do_command{ &app, &mailbox, &mem, command = COMMAND_KEYS[which].command }
+            do_command{ &app, mailbox, &mem, command = COMMAND_KEYS[which].command }
         }
     }
 
@@ -1079,7 +1079,7 @@ namespace desk {
     // The next thread waiting for an approval after the thread followed (round to the first), in
     // the servers' lists, one server's after another's: its tab shown, and its oldest waiting card
     // brought into view with the keys once its transcript has it (TranscriptView.jump).
-    fn show_next_asking { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_next_asking { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let mut order = list::new(ThreadRef){ realloc = heap::alloc, heap = app.heap }
         defer list::free{ list = &order }
         for s at k in list::items{ list = app.servers } {
@@ -1100,7 +1100,7 @@ namespace desk {
             }
         }
         if next.id == 0 { return }
-        show_thread{ &app, &mailbox, &mem, thread = next }
+        show_thread{ &app, mailbox, &mem, thread = next }
         if let view = find_view{ &app, thread = next } { view.jump = true }
     }
 

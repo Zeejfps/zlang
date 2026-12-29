@@ -153,12 +153,8 @@ namespace http {
 It differs from the design above in these places, with what building it settled:
 
 - **The parsers take `mut headers: []mut Header`**, a slice local of the caller's (`let mut
-  headers = fields[..]`, then `&headers`), not a read-only `[]mut Header`. The fields they store
-  hold slices of `buffer`, and the escape check (spec §14, Escape check, rule 3) can tell where a
-  kept value goes only through a place given to a `mut` field: through a read-only slice it
-  refuses the keep whenever the value comes from a local, so the read-only form could never take
-  a buffer that is a local array, the commonest caller of a sans-IO core. `read_response`,
-  `read_request` and `serve_connection` take `mut headers` too, for the same reason.
+  headers = fields[..]`, then `&headers`). The fields they store hold slices of `buffer`, so they are
+  good as long as it is. `read_response`, `read_request` and `serve_connection` take `mut headers` too.
 - **A head is a struct** with `size`, the bytes the head took (what "how much of the buffer the
   head took" is), so the body or the next message begins at `buffer[size..]`; a parser's result
   is null while the head is incomplete.
@@ -596,11 +592,8 @@ errors sees failures only. A request it refuses was answered, so it is an `Endin
 it as for any response, from the value, which no handler saw.
 
 **The accept loop is the program's**, a task per connection in a `task::Group`, as net.md's server
-is (TCP, A server). `http` has no `serve` that accepts and starts tasks itself: a start's `run` must be
-a bind written in the call (spec §15, Tasks, rule 3), so a `serve` of std's would start its own bind
-around the program's handler, a function value whose borrows the start can't see, and call it from
-many tasks at once with whatever it holds: `&thread fn` keeps a thread-bound capability out of it,
-and nothing checks the places it holds. The loop is twenty lines, and shows what runs concurrently
+is (TCP, A server). `http` has no `serve` that accepts and starts tasks itself: what the handler is given would have to go
+through it, as a `&thread fn` it calls from many tasks. The loop is twenty lines, and shows what runs concurrently
 and what each connection costs.
 
 ### A small server
@@ -610,7 +603,7 @@ and what each connection costs.
 // closed it, a request was refused), is ordinary, and dropped; what fails it (a reset, a head
 // that stalled, a handler's error) is its error, and fails it alone: the group keeps its
 // failures.
-fn connection { mut net: Net, socket: net::Socket, site: *Site } -> ! {
+fn connection { mut net: Net, socket: net::Socket, site: Site } -> ! {
     defer net::close{ &net, socket }
     let mut buffer: [16384]u8
     let mut fields: [100]http::Header
@@ -619,7 +612,7 @@ fn connection { mut net: Net, socket: net::Socket, site: *Site } -> ! {
     _ = try http::serve_connection{ &net, &conn, &headers, limits = http::Limits{ .. }, handle = answer{ site, _ } }
 }
 
-fn answer { site: *Site, mut net: Net, exchange: http::Exchange } -> ! {
+fn answer { site: Site, mut net: Net, exchange: http::Exchange } -> ! {
     let r = exchange.request
     if not slice::eq_bytes{ a = r.method, b = "GET" } {
         return http::respond{ &net, exchange, status = 405, headers = [http::Header{ name = "Allow", value = "GET" }], body = "" }
@@ -644,7 +637,7 @@ fn report_failures { mut io: Io, mut threads: Threads, mut connections: task::Gr
 // Accepts until cancelled. The group is this function's local: however it returns, every
 // connection's task ends first. Only the group's holder reads its failures, so the loop does,
 // after each accept, and once a second when no client connects.
-fn serve { mut io: Io, mut net: Net, mut threads: Threads, listener: net::Listener, site: *Site } -> ! {
+fn serve { mut io: Io, mut net: Net, mut threads: Threads, listener: net::Listener, site: Site } -> ! {
     let mut connections = task::Group{ failures = task::Failures::keep, .. }
     while true {
         report_failures{ &io, &threads, &connections }
@@ -675,8 +668,8 @@ server still reports them. Past the 64 failures a group holds at once (its `kept
 rest are counted, `task::count_dropped`, not held.
 
 Each connection's buffers are its task's locals, on the worker's stack: nothing is allocated per
-connection, and nothing needs returning to a free list. `site` is shared read-only through a pointer
-(spec §3.1, rule 6); a site that changes while served puts its state behind a mutex. This server, and
+connection, and nothing needs returning to a free list. Each connection has a copy of `site`, small
+as it is; one that is large, or changes while it is served, is behind a `sync::Guarded` (spec §17, `sync`). This server, and
 `serve_until` below, are compiled and run as tests/cases/Http/small_server.ctx, with `site_page` of
 its own, which stops `serve_until` with `stop::ask`, as Ctrl-C would.
 
@@ -686,15 +679,26 @@ its own, which stops `serve_until` with `stop::ask`, as Ctrl-C would.
 `serve` returns, and its group's scope cancels every connection, whose blocked reads fail and whose
 `defer`s close their sockets.
 
-**Stopping gracefully** lets requests in progress finish. The program holds the group outside the
-accept loop, so it can stop accepting first and then give the connections a grace period with
+**Stopping gracefully** lets requests in progress finish. A task waits to be asked to stop, and the
+accept loop looks every tenth of a second whether it was; then the connections have a grace period, with
 `task::wait_all_for`, a group's `wait_for` (net.md, Order of work, 1: a change to std/task.ctx):
 
 ```
-fn accept_into { mut io: Io, mut net: Net, mut threads: Threads, listener: net::Listener, site: *Site, mut connections: task::Group } -> ! {
-    while true {
+// Notes that the program is asked to stop: Ctrl-C, or the system asking.
+fn watch_stop { mut stop: Stop, asked: sync::Atomic(bool) } -> ! {
+    _ = try stop::wait{ &stop }
+    sync::store{ atomic = asked, value = true }
+}
+
+fn serve_until { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop, listener: net::Listener, site: Site, grace_ns: u64 } -> ! {
+    let asked = try sync::atomic(bool){ &threads, value = false }
+    defer sync::free_atomic{ atomic = asked }
+    let mut connections = task::Group{ failures = task::Failures::keep, .. }
+    let mut watcher: task::Task(!)
+    try task::start_concurrent{ &threads, task = &watcher, run = watch_stop{ &stop, asked, _ } }
+    while not sync::load{ atomic = asked } {
         report_failures{ &io, &threads, &connections }
-        let socket = task::run_within{ cancel = &threads, nanoseconds = 1000000000, run = net::accept{ &net, listener, _ } } iferr err{ error } {
+        let socket = task::run_within{ cancel = &threads, nanoseconds = 100000000, run = net::accept{ &net, listener, _ } } iferr err{ error } {
             if error is task::deadline_passed { continue }
             return error
         }
@@ -702,25 +706,16 @@ fn accept_into { mut io: Io, mut net: Net, mut threads: Threads, listener: net::
             net::close{ &net, socket }
         }
     }
-}
-
-fn serve_until { mut io: Io, mut net: Net, mut threads: Threads, mut stop: Stop, listener: net::Listener, site: *Site, grace_ns: u64 } -> ! {
-    let mut connections = task::Group{ failures = task::Failures::keep, .. }
-    let mut acceptor: task::Task(!)
-    try task::start_concurrent{ &threads, task = &acceptor, run = accept_into{ &io, &net, &threads, listener, site, &connections, _ } }
-    _ = try stop::wait{ &stop }                             // Ctrl-C, or the system asking
-    _ = task::cancel{ &threads, task = &acceptor }          // no new connections
     let ended = task::wait_all_for{ &threads, group = &connections, nanoseconds = grace_ns }
-    report_failures{ &io, &threads, &connections }          // the acceptor's are the group's holder's now
+    report_failures{ &io, &threads, &connections }
     if not ended {
         task::cancel_all{ &threads, group = &connections }  // the grace period is over
     }
 }
 ```
 
-The connections' failures don't end `serve_until`: the group holds them, and once the acceptor
-is cancelled the group is `serve_until`'s alone, which reports what is left after the grace
-period, before `cancel_all` drops what is unread. What the cancel ends fails with
+The connections' failures don't end `serve_until`: the group holds them, and `serve_until` reports
+what is left after the grace period, before `cancel_all` drops what is unread. What the cancel ends fails with
 `cancelled`, which is the stop's, not a connection's, and is dropped with it.
 
 `stop::wait` (spec §17, `stop`) returns when the console or the system asks the program to stop:
@@ -1012,14 +1007,11 @@ Against the design above:
 - **`send_text`, `send_binary`, `send_fragment`, `send_ping`** in place of `send{ kind }` and
   `ping`: text takes a `utf8::String`, so what it sends is text by its type; a fragment takes bytes
   and `last`, since a character may be split between fragments.
-- **One task receives, any task sends, checked**: a `Socket` is `{ receiver, sender }`, built in
-  place by `accept` or `connect`. The `Receiver` is ordinary: `receive` takes it `mut`, so the
-  task that receives holds `&socket.receiver`, and a second receiver, in another task or the
-  starter, is a compile error (spec §15, Tasks, rule 9). The `Sender` is a shared type of the
-  module (rules 12 to 18), `{ state: sync::Guarded(SendState), stream: http::Stream }`, opaque:
-  the sends take it, and `receive` too, for the frames it must send, and any tasks share
-  `&socket.sender` at once, the receiving task and the starter among them, with no pointer; an
-  `alone` access to it, or a `mut` one to the whole socket, is refused while they do. A frame is
+- **One task receives, any task sends**: a `Socket` is `{ receiver, sender }`, two handles of shared
+  types of the module (spec §15, Tasks, rule 10), opaque, which any task may be given. `receive` takes
+  the receiver, and panics where another task is receiving from it, or where it is given another
+  socket's sender. The sends take the sender, and `receive` too, for the frames it must send. `free`
+  ends both. A frame is
   written whole by one task at a time: a send claims the stream in the guarded state
   (`sync::when{ ready = is_free{ _ }, run = claim{ ... } }`, which draws a client's masking key
   there too), writes without the lock, and gives the stream back (`sync::with{ run =
@@ -1029,21 +1021,9 @@ Against the design above:
   nothing, and the task writing can be cancelled too. `receive` sends its pongs and its answering
   Close the same way, so they never land inside another task's frame, only between frames, which
   may be between a message's fragments (RFC 6455 §5.4). A message's fragments are one task's:
-  `send_text` while a fragmented message is open panics. The module is trusted to keep the claim
-  (spec §15, Tasks, rule 13): only a claimed frame writes to the stream. Sockets take `Threads`
-  as well as `Net`, since `sync::make` and `sync::when` do, and need no `free`: nothing is
-  destroyed (rule 18). Rejected: the stream in the `Receiver` too, which the program could then
-  reach and write to around the claim; it is read through the sender, where it never changes.
-  The `Receiver` is ordinary but uncopyable: it holds a `ReceiverMark`, a shared type of the
-  module, opaque, that only `accept` and `connect` make, so outside the module it is never
-  copied, assigned, compared or built (spec §15, Tasks, rule 14), and a socket's one receiver is
-  its place, which one task holds. Without it, a copy made before the reader started, or one
-  built by hand, would have been a second receiver of the same stream, sharing its buffer through
-  a slice, unchecked. The mark also holds the socket's identity, its stream, which `receive`
-  checks against the sender's before it reads anything: a receiver given with another socket's
-  sender, which would read that socket's stream beside its own receiver, panics, as websocket's
-  other misuses do. A stream is told apart by its handle, which no other open stream has: the
-  program closes a socket's stream only once its tasks are done with it.
+  `send_text` while a fragmented message is open panics. The module is trusted to keep the claim:
+  only a claimed frame writes to the stream. Sockets take `Threads` as well as `Net`, since `sync::make` and
+  `sync::when` do.
 - **Closing**: `close` only sends the Close; the peer's answer comes to `receive`, in whichever
   task reads, as `Message::close`. A Close from the peer is answered with its code. After the
   handshake a server's socket shuts its sending side, and a client's waits up to
@@ -1083,10 +1063,8 @@ order, every pong in order; the client closing while its writers send, and the s
 while they send, each writer stopping at `closed`, every message it was told it sent arriving and
 no byte after the Close; and both ends closing at once, ten times over, one Close leaving the
 client. A receiver given with another socket's sender panics, having read nothing. Cases
-(tests/cases/StdWebsocket): a second receiver refused while a task holds one, an
-`alone` access to the sender and a `mut` one to the socket refused while tasks share it, the
-sender's state and stream unreachable outside the module, and a receiver neither copied nor built
-by hand there. Against websocat when its path is given (`ctxc test ctxlang/std/tests websocat
+(tests/cases/StdWebsocket): the sender's and the receiver's state and stream unreachable outside
+the module, and neither built by hand there. Against websocat when its path is given (`ctxc test ctxlang/std/tests websocat
 -- PATH`): websocat as a client of std's server, and as an echoing server (`mirror:`) for std's
 client. Over TLS (tests/cases/Net/tls_websocket): text and 200 KiB of binary echoed, the closing
 handshake, and a plain client at a TLS server. Not tested: Python
@@ -1273,16 +1251,14 @@ Each package also updates spec §17's table for what it adds.
 11. **A head's writer fails when `into` is short**, with `head_too_large` (The core, Built), unlike
    url's: a head's size comes from input, so a short buffer is a run-time case. Rejected: a panic,
    which would make every server size its buffer for the largest head a client could make it send.
-12. **The parsers take `mut headers`** (The core, Built): the escape check sees where a kept slice
-   goes only through a `mut` field's place. Rejected: a read-only `[]mut Header`, which refuses
-   every buffer that is a local.
+12. **The parsers take `mut headers`** (The core, Built), a place whose slice they fill.
 13. **The parsers check framing; `frame_*` can't fail** (The core, Built). Rejected: refusals in
    `frame_request`, which has no offsets to give.
 14. **A handler is a `&fn`, run on the connection's task** (Serving, Built). Rejected: a `&thread fn`
    handler, which would refuse thread-bound capabilities in a handler that never leaves its thread.
 15. **A head's deadline is `run_within`'s, on the connection's own thread** (Serving, Built), so a
    connection holds one thread, idle or busy, and `serve_connection` takes no `Threads`. Rejected: a
-   task per head, borrowing the connection and cancelled at the deadline, which was built first
+   task per head, given the connection and cancelled at the deadline, which was built first
    and held a second thread for each connection waiting for a head (serve/PLAN.md, Findings 2); a
    task per connection that serves it whole, which would put the handler on another thread; and a
    socket deadline (Decision 6).

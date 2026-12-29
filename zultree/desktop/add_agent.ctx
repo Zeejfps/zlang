@@ -356,7 +356,7 @@ namespace desk {
 
     // ---- the dialog
 
-    fn show_add_agent { mut ui: ui::Ui, mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
+    fn show_add_agent { mut ui: ui::Ui, mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem } {
         let lang = ui.lang
         let server = app.adding_agent.thread.server
         // Its request answered: added, the composer picks it; refused, the line says why.
@@ -383,10 +383,10 @@ namespace desk {
             let f = &a.fields
             let mut roles = list::new(client::Role){ realloc = heap::alloc, heap = app.heap }
             defer list::free{ list = &roles }
-            list_live_roles{ app = app, server, project = a.project, into = &roles }
+            list_live_roles{ app, server, project = a.project, into = &roles }
             let live = list::items{ list = roles }
             let waiting = a.request != 0
-            let keys = show_agent_fields{ &ui, app = app, f, roles = live, look = AgentLook{ server, box = ADD_AGENT_BOX, lines = 5, plain = tr::add_agent_plain_box{ lang }, named = true, enabled = not waiting } }
+            let keys = show_agent_fields{ &ui, app, f, roles = live, look = AgentLook{ server, box = ADD_AGENT_BOX, lines = 5, plain = tr::add_agent_plain_box{ lang }, named = true, enabled = not waiting } }
             // The status line: what is missing or wrong, that it is being added, why it was
             // refused, else the hint for what is picked.
             let problem = find_agent_problem{ f = f.*, lang, roles = live.len }
@@ -420,13 +420,13 @@ namespace desk {
             let label = if waiting { go_labels[2] } else if f.kind == ROLE_NEW { go_labels[1] } else { go_labels[0] }
             let go = add_go_button{ &ui, label, id = "add agent go", width, enabled = can }
             ui::end{ &ui, scope = buttons }
-            if (go or keys.go) and can { send_add_agent{ &app, &mailbox, &mem, live } }
+            if (go or keys.go) and can { send_add_agent{ &app, mailbox, &mem, live } }
         }
         ui::end{ &ui, scope = d }
     }
 
     // The dialog's agent asked of the server.
-    fn send_add_agent { mut app: App, mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, live: []client::Role } {
+    fn send_add_agent { mut app: App, mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, live: []client::Role } {
         let a = &app.adding_agent
         let f = a.fields
         let server = a.thread.server
@@ -434,11 +434,11 @@ namespace desk {
         // from a saved role, which the form no longer shows.
         let model = trim{ text = f.model[..f.model_len] }
         let name = trim{ text = f.name[..f.name_len] }
-        let effort: []u8 = if is_effort_taken{ app = app, server, f } { f.effort[..f.effort_len] } else { "" }
+        let effort: []u8 = if is_effort_taken{ app, server, f } { f.effort[..f.effort_len] } else { "" }
         let role: ?u64 = if f.kind == ROLE_SAVED and live.len > 0 { live[@as(usize, f.role)].id } else { null }
         let sentence = trim{ text = ui::get_edit_text{ edit = f.sentence } }
         let new_role: ?[]u8 = if f.kind == ROLE_NEW { sentence } else { null }
-        client::ask_add_agent{ client = find_client{ &app, server }, &mailbox, &mem, thread = a.thread.id, agent = get_program{ f }, mode = get_picked_mode{ f }, model, effort, name = if name.len > 0 { name } else { null }, role, new_role } iferr { return }
+        client::ask_add_agent{ client = find_client{ &app, server }, mailbox, &mem, thread = a.thread.id, agent = get_program{ f }, mode = get_picked_mode{ f }, model, effort, name = if name.len > 0 { name } else { null }, role, new_role } iferr { return }
         a.request = client::get_answer{ client = get_client{ app, server }, asked = client::Asked::add_agent }.request
         a.refused = 0
     }

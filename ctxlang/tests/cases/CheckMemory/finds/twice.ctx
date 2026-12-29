@@ -1,0 +1,7 @@
+use std::{Mem, alloc, heap}
+fn main { mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let a = try alloc::make(u32, heap::Heap){ realloc = heap::alloc, heap = &h, count = 4 }
+    _ = alloc::resize(u32){ realloc = heap::alloc, heap = &h, mem = a, count = 0 }
+    _ = alloc::resize(u32){ realloc = heap::alloc, heap = &h, mem = a, count = 0 }
+}

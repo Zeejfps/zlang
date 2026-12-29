@@ -129,7 +129,7 @@ namespace summary_tests {
 
     // What converts one of the session's lines into the summary: the agent's lines, and those
     // written to it, which a conversion may need to know of (Codex's requests).
-    type Convert = &fn{ input: bool, line: []u8, mut scratch: arena::Arena, mut lines: arena::Arena, mut summary: Summary } -> ! from lines and &lines and summary and &summary
+    type Convert = &fn{ input: bool, line: []u8, mut scratch: arena::Arena, mut lines: arena::Arena, mut summary: Summary } -> !
 
     // A session's summary: the conversion of every line the agent wrote in fixtures/NAME, with
     // those written to it.

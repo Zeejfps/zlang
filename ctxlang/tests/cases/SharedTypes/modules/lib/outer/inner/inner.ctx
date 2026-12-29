@@ -8,5 +8,5 @@ namespace inner {
     struct Again { n: u32 }
     fn good {} -> Good { return Good{ n = 0 } }
     fn reset { mut good: Good } { good.n = 0 }
-    fn peek { mut good: Good alone } { _ = good.n }
+    fn peek { mut good: Good } { _ = good.n }
 }

@@ -25,7 +25,7 @@
 //| +         name = "x", ..
 //| {dir}/a.ctx:7:7: error: the result of `count` (i32) is unused: use it, or discard it with `_ = ...`
 //| {dir}/a.ctx:8:17: error: struct `Opts` is missing `depth`: `..` at the end takes it from its default
-//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
+//| check: 2 errors; not checked until the program has no other error: the order of a call's fields, consts computed by running code
 //# file a.ctx escaped:
 //| // A file with CRLF line ends, a tab and a line without an end.\r
 //| use std::{Io, io}\r

@@ -4,6 +4,10 @@ Two directions over the same files: a ctxlang program that loads a C library whi
 ctxlang library built as a `.dll`, `.so` or `.dylib` that C (or any language with a C FFI) loads.
 Plugins, ctxlang loaded by ctxlang, are [plugins.md](plugins.md), and use the loader below.
 
+**To settle first:** rule 4 rests on what the escape check followed, which the language no longer has
+([task-rule.md](task-rule.md)): nothing ties what `find` gives to its library, and using it after the library is
+closed is using memory that is gone.
+
 *Done when:* engine/trials/stream_demo/bench.ctx, the one binding that finds symbols itself
 (`GetModuleHandleW` and `GetProcAddress` on kernelbase), uses std's `dylib` instead; a std test
 opens a system library (kernel32.dll, libc.so.6, libSystem.B.dylib), finds a function and calls

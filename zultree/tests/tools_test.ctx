@@ -66,19 +66,19 @@ namespace tools_e2e_tests {
 
     // ---- pairing, over WebSocket
 
-    fn say { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut mem: Mem, message: proto::ToServer } -> ! {
+    fn say { mut net: Net, mut threads: Threads, socket: websocket::Socket, mut mem: Mem, message: proto::ToServer } -> ! {
         let mut h = heap::new{ &mem }
         let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
         defer json::free{ &writer }
         try proto::write_to_server{ &writer, value = message }
-        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = json::view{ writer } } }
+        try websocket::send_text{ &net, &threads, sender = socket.sender, text = utf8::of{ chars = json::view{ writer } } }
     }
 
     // The next message of the server that isn't a list (the devices sent unasked among them), read
     // into `into`.
-    fn hear { mut net: Net, mut threads: Threads, mut socket: websocket::Socket, mut heap: arena::Arena, into: []mut u8 } -> !proto::ToClient {
+    fn hear { mut net: Net, mut threads: Threads, socket: websocket::Socket, mut heap: arena::Arena, into: []mut u8 } -> !proto::ToClient {
         while true {
-            let message = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into }
+            let message = try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into }
             let text{ text } = message else { return closed_early }
             let mut reader = json::Reader{ input = text.bytes, .. }
             let m = try proto::read_to_client{ &reader, &heap, realloc = arena::alloc }
@@ -100,25 +100,27 @@ namespace tools_e2e_tests {
             let tcp = try net::connect{ &net, address = at }
             defer net::close{ &net, socket = tcp }
             let mut buffer: [16384]u8
-            let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
-            try say{ &net, &threads, &socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
-            if not (try hear{ &net, &threads, &socket, &heap, into } is welcome) { return not_paired }
-            try say{ &net, &threads, &socket, &mem, message = proto::ToServer::new_pair_code{ request = 1 } }
-            let pair_code{ code = got } = try hear{ &net, &threads, &socket, &heap, into } else { return not_paired }
+            let socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+            defer websocket::free{ socket }
+            try say{ &net, &threads, socket, &mem, message = proto::ToServer::hello{ version = proto::VERSION, token } }
+            if not (try hear{ &net, &threads, socket, &heap, into } is welcome) { return not_paired }
+            try say{ &net, &threads, socket, &mem, message = proto::ToServer::new_pair_code{ request = 1 } }
+            let pair_code{ code = got } = try hear{ &net, &threads, socket, &heap, into } else { return not_paired }
             if got.len != code.len { return not_paired }
             for c at i in got { code[i] = c }
         }
         let tcp = try net::connect{ &net, address = at }
         defer net::close{ &net, socket = tcp }
         let mut buffer: [16384]u8
-        let mut socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        let socket = try websocket::connect{ &net, &threads, &random, stream = http::Stream::plain{ socket = tcp }, buffer = buffer[..], host = "127.0.0.1", target = "/", protocols = [], headers = [] }
+        defer websocket::free{ socket }
         // Its proof of the code, over no fingerprint: the connection is plain (loopback).
         let mut cb: [10]u8
         let key = proto::derive_pair_key{ code = proto::read_pair_code{ text = code[..], into = &cb } ifnull { return not_paired } }
         let nonce: []u8 = "AAECAwQFBgcICQoLDA0ODw"
         let proof = proto::make_device_proof{ key, fingerprint = "", nonce }
-        try say{ &net, &threads, &socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce, name = "laptop" } }
-        let paired{ token = given } = try hear{ &net, &threads, &socket, &heap, into } else { return not_paired }
+        try say{ &net, &threads, socket, &mem, message = proto::ToServer::pair{ version = proto::VERSION, proof = proof[..], nonce, name = "laptop" } }
+        let paired{ token = given } = try hear{ &net, &threads, socket, &heap, into } else { return not_paired }
         if given.len != into_token.len { return not_paired }
         for c at i in given { into_token[i] = c }
     }
@@ -181,14 +183,16 @@ namespace tools_e2e_tests {
         let address = try e2e_tests::read_address{ &proc, out, into = line[..] }
         let mut local: [64]u8
         try client::read_local_token{ &fs, data, into = &local }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut c = client::new_client{ heap = &h }
-        let mut wakes = sync::atomic(u32){ value = 0 }
+        let wakes = try sync::atomic(u32){ &threads, value = 0 }
+        defer sync::free_atomic{ atomic = wakes }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = local[..], .. }, wake = e2e_tests::count_wake{ &wakes, _ }, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 0, server = client::Server{ address, host = "127.0.0.1", token = local[..], .. }, wake = e2e_tests::count_wake{ wakes, _ }, _ } }
         defer _ = task::cancel{ &threads, task = &link }
-        try client::ask_add_project{ client = &c, &mailbox, &mem, path = repo }
-        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = e2e_tests::has_project })
+        try client::ask_add_project{ client = &c, mailbox, &mem, path = repo }
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, mailbox, done = e2e_tests::has_project })
         let project = list::items{ list = c.projects }[0].id
 
         let mut token: [64]u8
@@ -229,15 +233,15 @@ namespace tools_e2e_tests {
         @expect(&t, contains{ text = roles.body, part = "- \\\"Note checker\\\" (role 1): version 1, saved by device 1; suggests claude; its brief 16 bytes" })
         let brief = try call{ &net, at = address, token = device, session, name = "read_role", arguments = "{\"name\":\"note checker\"}", into }
         @expect(&t, contains{ text = brief.body, part = "version 1, its latest, saved by device 1. It suggests claude.\\n\\nCheck notes.txt." })
-        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_role })
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_role })
         // The client sees the thread, started by no thread, in a slot of its own.
-        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = has_thread })
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, mailbox, done = has_thread })
         let th = list::items{ list = c.threads }[0]
         @expect(&t, th.parent == 0 and th.host == 0)
 
         // Revoked: its token works no more.
-        try client::ask_revoke{ client = &c, &mailbox, &mem, device = 1, sure = false }
-        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, &mailbox, done = revoke_done })
+        try client::ask_revoke{ client = &c, mailbox, &mem, device = 1, sure = false }
+        @require(&t, try e2e_tests::wait_for{ &threads, &mem, &clock, &c, mailbox, done = revoke_done })
         let after = try call{ &net, at = address, token = device, session, name = "list_threads", arguments = "{}", into }
         @expect(&t, after.status == 401)
     }

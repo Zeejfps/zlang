@@ -8,11 +8,11 @@
 use std::{Fs, Mem, Net, Proc, Test, Threads, alloc, heap, http, net, slice, sync, task, utf8, websocket}
 
 namespace links_tests {
-    fn deliver_to { mut mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, link: u32, text: []u8 } -> ! {
+    fn deliver_to { mailbox: sync::Guarded(client::Mailbox), mut mem: Mem, link: u32, text: []u8 } -> ! {
         let mut h = heap::new{ &mem }
         let copy = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = text.len }
         slice::copy(u8){ dst = copy, src = text }
-        try client::deliver{ &mailbox, link, bytes = copy, wake = ignore_wake }
+        try client::deliver{ mailbox, link, bytes = copy, wake = ignore_wake }
     }
 
     fn ignore_wake {} {}
@@ -26,16 +26,17 @@ namespace links_tests {
     #test
     fn each_link_keeps_its_own { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut a = client::new_client{ heap = &h }
         let mut b = client::new_client{ heap = &h }
         b.link = 1
-        try sync::with{ guarded = &mailbox, run = welcome_link{ link = 0, machine = "here", _ } }
-        try sync::with{ guarded = &mailbox, run = welcome_link{ link = 1, machine = "build box", _ } }
-        try deliver_to{ &mailbox, &mem, link = 0, text = "{\"type\":\"threads\",\"threads\":[{\"id\":1,\"project\":1,\"title\":\"on a\",\"status\":\"idle\",\"last_event\":3,\"last_time\":10}]}" }
-        try deliver_to{ &mailbox, &mem, link = 1, text = "{\"type\":\"threads\",\"threads\":[{\"id\":1,\"project\":1,\"title\":\"on b\",\"status\":\"running\",\"last_event\":3,\"last_time\":10}]}" }
-        _ = try client::take_inbox{ client = &a, &mem, &mailbox }
-        _ = try client::take_inbox{ client = &b, &mem, &mailbox }
+        try sync::with{ guarded = mailbox, run = welcome_link{ link = 0, machine = "here", _ } }
+        try sync::with{ guarded = mailbox, run = welcome_link{ link = 1, machine = "build box", _ } }
+        try deliver_to{ mailbox, &mem, link = 0, text = "{\"type\":\"threads\",\"threads\":[{\"id\":1,\"project\":1,\"title\":\"on a\",\"status\":\"idle\",\"last_event\":3,\"last_time\":10}]}" }
+        try deliver_to{ mailbox, &mem, link = 1, text = "{\"type\":\"threads\",\"threads\":[{\"id\":1,\"project\":1,\"title\":\"on b\",\"status\":\"running\",\"last_event\":3,\"last_time\":10}]}" }
+        _ = try client::take_inbox{ client = &a, &mem, mailbox }
+        _ = try client::take_inbox{ client = &b, &mem, mailbox }
         @require(&t, a.threads.len == 1 and b.threads.len == 1)
         let ta: []u8 = std::list::items{ list = std::list::items{ list = a.threads }[0].title }
         let tb: []u8 = std::list::items{ list = std::list::items{ list = b.threads }[0].title }
@@ -45,16 +46,16 @@ namespace links_tests {
         @expect(&t, ma == "here" and mb == "build box" and a.device == 0 and b.device == 1)
         @expect(&t, a.state == client::State::connected and b.state == client::State::connected)
         // A link's state is its own.
-        client::tell_state{ &mailbox, link = 1, state = client::State::down, why = "gone", wake = ignore_wake }
-        _ = try client::take_inbox{ client = &a, &mem, &mailbox }
-        _ = try client::take_inbox{ client = &b, &mem, &mailbox }
+        client::tell_state{ mailbox, link = 1, state = client::State::down, why = "gone", wake = ignore_wake }
+        _ = try client::take_inbox{ client = &a, &mem, mailbox }
+        _ = try client::take_inbox{ client = &b, &mem, mailbox }
         @expect(&t, a.state == client::State::connected and b.state == client::State::down)
         // Requests on each client's own link (the welcome's follows went out too: emptied first).
-        let before_a = sync::with{ guarded = &mailbox, run = count_outbox{ link = 0, _ } }
-        let before_b = sync::with{ guarded = &mailbox, run = count_outbox{ link = 1, _ } }
-        try client::follow{ client = &b, &mailbox, &mem, thread = 1 }
-        @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ link = 0, _ } } == before_a)
-        @expect(&t, sync::with{ guarded = &mailbox, run = count_outbox{ link = 1, _ } } == before_b + 1)
+        let before_a = sync::with{ guarded = mailbox, run = count_outbox{ link = 0, _ } }
+        let before_b = sync::with{ guarded = mailbox, run = count_outbox{ link = 1, _ } }
+        try client::follow{ client = &b, mailbox, &mem, thread = 1 }
+        @expect(&t, sync::with{ guarded = mailbox, run = count_outbox{ link = 0, _ } } == before_a)
+        @expect(&t, sync::with{ guarded = mailbox, run = count_outbox{ link = 1, _ } } == before_b + 1)
     }
 
     fn get_wait { value: client::Mailbox, link: u32 } -> [2]u64 {
@@ -71,18 +72,19 @@ namespace links_tests {
     fn a_links_waits_double_up_to_thirty_seconds { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut random: std::Random } -> ! {
         let mut h = heap::new{ &mem }
         let address = try find_free_address{ &net }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut link: task::Task(!)
-        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, &mailbox, link = 3, server = client::Server{ address, host = "127.0.0.1", token = "t", .. }, wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &link, run = client::run_link{ &net, &threads, &random, &mem, mailbox, link = 3, server = client::Server{ address, host = "127.0.0.1", token = "t", .. }, wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &link }
         let want: [7]u64 = [1000, 2000, 4000, 8000, 16000, 30000, 30000]
         for ms at i in want {
-            try task::run_within{ cancel = &threads, nanoseconds = 10000000000, run = sync::when{ &threads, guarded = &mailbox, ready = has_tries{ link = 3, tries = @as(u64, i) + 1, _ }, run = take_nothing{ _ }, _ } }
-            let w = sync::with{ guarded = &mailbox, run = get_wait{ link = 3, _ } }
+            try task::run_within{ cancel = &threads, nanoseconds = 10000000000, run = sync::when{ &threads, guarded = mailbox, ready = has_tries{ link = 3, tries = @as(u64, i) + 1, _ }, run = take_nothing{ _ }, _ } }
+            let w = sync::with{ guarded = mailbox, run = get_wait{ link = 3, _ } }
             @expect(&t, w[0] == ms)
-            client::ask_retry{ &mailbox, link = 3 }
+            client::ask_retry{ mailbox, link = 3 }
         }
-        @expect(&t, sync::with{ guarded = &mailbox, run = get_state{ link = 3, _ } } != client::State::connected)
+        @expect(&t, sync::with{ guarded = mailbox, run = get_state{ link = 3, _ } } != client::State::connected)
     }
 
     fn get_state { value: client::Mailbox, link: u32 } -> client::State { return client::get_link{ value, link }.state }
@@ -152,9 +154,10 @@ namespace links_tests {
     }
 
     fn answer_pairing { mut threads: Threads, version: u32, proving: Proving, mut net: Net, exchange: http::Exchange } -> ! {
-        let mut socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        let socket = try websocket::accept{ &net, &threads, exchange, protocol = "" }
+        defer websocket::free{ socket }
         let mut into: [4096]u8
-        let first = try websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] }
+        let first = try websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = into[..] }
         let text{ text } = first else { return }
         let said: []u8 = text.bytes
         let mut ob: [512]u8
@@ -182,9 +185,9 @@ namespace links_tests {
         } else {
             try utf8::push_fmt{ &b, text = @fmt("{{\"type\":\"refused\",\"reason\":\"wrong_token\",\"version\":{}}}", version) }
         }
-        try websocket::send_text{ &net, &threads, sender = &socket.sender, text = utf8::of{ chars = utf8::view{ b }.bytes } }
+        try websocket::send_text{ &net, &threads, sender = socket.sender, text = utf8::of{ chars = utf8::view{ b }.bytes } }
         while true {
-            let m = websocket::receive{ &net, &threads, receiver = &socket.receiver, sender = &socket.sender, into = into[..] } iferr { return }
+            let m = websocket::receive{ &net, &threads, receiver = socket.receiver, sender = socket.sender, into = into[..] } iferr { return }
             if m is close { return }
         }
     }
@@ -218,9 +221,9 @@ namespace links_tests {
     fn is_linked { value: client::Mailbox, link: u32 } -> bool { return client::get_link{ value, link }.state == client::State::connected }
 
     // The pairing's end, waited for (at most 20 s).
-    fn wait_pairing { mut threads: Threads, mut mailbox: sync::Guarded(client::Mailbox), link: u32 } -> !client::Pairing {
-        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
-        return client::get_pairing{ &mailbox, link }
+    fn wait_pairing { mut threads: Threads, mailbox: sync::Guarded(client::Mailbox), link: u32 } -> !client::Pairing {
+        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = mailbox, ready = is_paired{ link, _ }, run = take_nothing{ _ }, _ } }
+        return client::get_pairing{ mailbox, link }
     }
 
     // A pairing on link 2 gets this device's token and the server's machine, all three steps
@@ -234,18 +237,19 @@ namespace links_tests {
         let mut serving: task::Task(!)
         try task::start_concurrent{ &threads, task = &serving, run = serve_pairing{ &net, &threads, listener, version = proto::VERSION, mute = false, liar = false, _ } }
         defer _ = task::cancel{ &threads, task = &serving }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut slot: task::Task(!)
-        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 2, data = "", exe = "", wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = 2, data = "", exe = "", wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &slot }
 
         // A wrong code: turned down, after the server's wait.
-        let wrong = client::give_job{ &mailbox, link = 2, job = make_pair_job{ address, code = "XXXXX-XXXXX", within_ns = 10000000000 } }
-        let no = try wait_pairing{ &threads, &mailbox, link = 2 }
+        let wrong = client::give_job{ mailbox, link = 2, job = make_pair_job{ address, code = "XXXXX-XXXXX", within_ns = 10000000000 } }
+        let no = try wait_pairing{ &threads, mailbox, link = 2 }
         @expect(&t, no.job == wrong and no.failure == client::PairFailure::turned_down and no.token_len == 0)
 
-        let job = client::give_job{ &mailbox, link = 2, job = make_pair_job{ address, code = CODE, within_ns = 10000000000 } }
-        let p = try wait_pairing{ &threads, &mailbox, link = 2 }
+        let job = client::give_job{ mailbox, link = 2, job = make_pair_job{ address, code = CODE, within_ns = 10000000000 } }
+        let p = try wait_pairing{ &threads, mailbox, link = 2 }
         @expect(&t, p.job == job and p.failure == client::PairFailure::none and p.step == 3 and p.device == 4)
         @expect(&t, p.token[..p.token_len] == GIVEN and p.machine[..p.machine_len] == "fakebox")
 
@@ -255,11 +259,11 @@ namespace links_tests {
         remote.host_len = 9
         for c at i in p.token[..p.token_len] { remote.token[i] = c }
         remote.token_len = p.token_len
-        _ = client::give_job{ &mailbox, link = 2, job = remote }
-        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = &mailbox, ready = is_linked{ link = 2, _ }, run = take_nothing{ _ }, _ } }
+        _ = client::give_job{ mailbox, link = 2, job = remote }
+        try task::run_within{ cancel = &threads, nanoseconds = 20000000000, run = sync::when{ &threads, guarded = mailbox, ready = is_linked{ link = 2, _ }, run = take_nothing{ _ }, _ } }
         let mut c = client::new_client{ heap = &h }
         c.link = 2
-        _ = try client::take_inbox{ client = &c, &mem, &mailbox }
+        _ = try client::take_inbox{ client = &c, &mem, mailbox }
         let machine: []u8 = std::list::items{ list = c.machine }
         @expect(&t, c.state == client::State::connected and c.device == 4 and machine == "fakebox")
     }
@@ -268,9 +272,10 @@ namespace links_tests {
     #test
     fn a_pairing_says_why_it_failed { mut t: Test, mut net: Net, mut threads: Threads, mut mem: Mem, mut fs: Fs, mut proc: Proc, mut random: std::Random } -> ! {
         let mut h = heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
         let mut slot: task::Task(!)
-        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, &mailbox, link = 0, data = "", exe = "", wake = ignore_wake, _ } }
+        try task::start_concurrent{ &threads, task = &slot, run = client::run_slot{ &net, &threads, &random, &mem, &fs, &proc, mailbox, link = 0, data = "", exe = "", wake = ignore_wake, _ } }
         defer _ = task::cancel{ &threads, task = &slot }
 
         let mute = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
@@ -279,14 +284,14 @@ namespace links_tests {
         let mut silent: task::Task(!)
         try task::start_concurrent{ &threads, task = &silent, run = serve_pairing{ &net, &threads, listener = mute, version = proto::VERSION, mute = true, liar = false, _ } }
         defer _ = task::cancel{ &threads, task = &silent }
-        _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = quiet, code = CODE, within_ns = 500000000 } }
-        let p = try wait_pairing{ &threads, &mailbox, link = 0 }
+        _ = client::give_job{ mailbox, link = 0, job = make_pair_job{ address = quiet, code = CODE, within_ns = 500000000 } }
+        let p = try wait_pairing{ &threads, mailbox, link = 0 }
         @expect(&t, p.failure == client::PairFailure::no_answer)
 
         // Nothing listens: no answer either.
         let nobody = try find_free_address{ &net }
-        _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = nobody, code = CODE, within_ns = 5000000000 } }
-        let q = try wait_pairing{ &threads, &mailbox, link = 0 }
+        _ = client::give_job{ mailbox, link = 0, job = make_pair_job{ address = nobody, code = CODE, within_ns = 5000000000 } }
+        let q = try wait_pairing{ &threads, mailbox, link = 0 }
         @expect(&t, q.failure == client::PairFailure::no_answer)
 
         let old = try net::listen{ &net, address = net::Address{ ip = net::LOOPBACK_V4, port = 0 }, backlog = 0 }
@@ -295,8 +300,8 @@ namespace links_tests {
         let mut aged: task::Task(!)
         try task::start_concurrent{ &threads, task = &aged, run = serve_pairing{ &net, &threads, listener = old, version = proto::VERSION - 1, mute = false, liar = false, _ } }
         defer _ = task::cancel{ &threads, task = &aged }
-        _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = at, code = CODE, within_ns = 5000000000 } }
-        let r = try wait_pairing{ &threads, &mailbox, link = 0 }
+        _ = client::give_job{ mailbox, link = 0, job = make_pair_job{ address = at, code = CODE, within_ns = 5000000000 } }
+        let r = try wait_pairing{ &threads, mailbox, link = 0 }
         @expect(&t, r.failure == client::PairFailure::version and r.version == proto::VERSION - 1)
 
         // A server that doesn't prove it knows the code: its token isn't kept.
@@ -306,8 +311,8 @@ namespace links_tests {
         let mut liar: task::Task(!)
         try task::start_concurrent{ &threads, task = &liar, run = serve_pairing{ &net, &threads, listener = lying, version = proto::VERSION, mute = false, liar = true, _ } }
         defer _ = task::cancel{ &threads, task = &liar }
-        _ = client::give_job{ &mailbox, link = 0, job = make_pair_job{ address = liar_at, code = CODE, within_ns = 10000000000 } }
-        let u = try wait_pairing{ &threads, &mailbox, link = 0 }
+        _ = client::give_job{ mailbox, link = 0, job = make_pair_job{ address = liar_at, code = CODE, within_ns = 10000000000 } }
+        let u = try wait_pairing{ &threads, mailbox, link = 0 }
         @expect(&t, u.failure == client::PairFailure::unproven and u.token_len == 0 and u.device == 0)
         @expect(&t, u.why[..u.why_len] == "the server didn't prove it knows the code: nothing was kept")
     }
@@ -329,16 +334,17 @@ namespace links_review_tests {
     #test
     fn a_late_pairing_result_is_dropped { mut t: Test, mut threads: Threads, mut mem: Mem } -> ! {
         let mut h = std::heap::new{ &mem }
-        let mut mailbox = sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
-        let old = client::give_job{ &mailbox, link = 0, job = client::Job{ kind = client::JobKind::pair, .. } }
-        let new = client::give_job{ &mailbox, link = 0, job = client::Job{ kind = client::JobKind::pair, .. } }
+        let mailbox = try sync::make(client::Mailbox){ &threads, value = client::new_mailbox{ heap = &h } }
+        defer sync::free{ guarded = mailbox }
+        let old = client::give_job{ mailbox, link = 0, job = client::Job{ kind = client::JobKind::pair, .. } }
+        let new = client::give_job{ mailbox, link = 0, job = client::Job{ kind = client::JobKind::pair, .. } }
         @expect(&t, new != old)
-        _ = sync::with{ guarded = &mailbox, run = end_old{ job = old, _ } }
-        let p = sync::with{ guarded = &mailbox, run = read{ _ } }
+        _ = sync::with{ guarded = mailbox, run = end_old{ job = old, _ } }
+        let p = sync::with{ guarded = mailbox, run = read{ _ } }
         @expect(&t, p.job == new and not p.done and p.step == 0 and p.token_len == 0)
         // The newer one's own end is taken, once.
-        _ = sync::with{ guarded = &mailbox, run = end_old{ job = new, _ } }
-        let q = sync::with{ guarded = &mailbox, run = read{ _ } }
+        _ = sync::with{ guarded = mailbox, run = end_old{ job = new, _ } }
+        let q = sync::with{ guarded = mailbox, run = read{ _ } }
         @expect(&t, q.done and q.step == 3 and q.failure == client::PairFailure::none and q.machine[..q.machine_len] == "old")
     }
 

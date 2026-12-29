@@ -6,7 +6,7 @@
 // first; wait_all_failures whose waiter is cancelled stops the group, as wait_all does,
 // and gives what its tasks failed with, in a slice that frees whole.
 
-use std::{Io, Threads, alloc, counting, heap, io, os, task, thread, utf8}
+use std::{Io, Threads, alloc, counting, heap, io, os, sync, task, thread, utf8}
 
 error bad{ n: u64 }
 
@@ -19,10 +19,10 @@ fn fail_after { mut threads: Threads, ms: u64, n: u64 } -> ! {
     return bad{ n }
 }
 
-fn nap { mut threads: Threads, ms: u64, mut ended: bool } -> ! {
+fn nap { mut threads: Threads, ms: u64, ended: ?sync::Atomic(bool) } -> ! {
     thread::sleep{ &threads, nanoseconds = ms * MILLISECOND }
     try task::check_cancelled{ &threads }
-    ended = true
+    if ended != null { sync::store{ atomic = ended, value = true } }
 }
 
 fn name_of { e: error } -> u64 {
@@ -35,12 +35,13 @@ fn name_of { e: error } -> u64 {
 
 // Failures that cancel nothing, waited for one at a time, in the order they happened.
 fn in_order { mut io: Io, mut threads: Threads } -> ! {
-    let mut ended = false
+    let ended = try sync::atomic(bool){ &threads, value = false }
+    defer sync::free_atomic{ atomic = ended }
     {
         let mut g = task::Group{ failures = task::Failures::keep, .. }
         try task::start_concurrent_in{ &threads, group = &g, run = fail_after{ &threads, ms = 300, n = 3, _ } }
         try task::start_concurrent_in{ &threads, group = &g, run = fail_after{ &threads, ms = 20, n = 1, _ } }
-        try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 400, &ended, _ } }
+        try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 400, ended, _ } }
         try task::start_concurrent_in{ &threads, group = &g, run = fail_after{ &threads, ms = 150, n = 2, _ } }
         io::print_fmt{ &io, text = @fmt("in order:") }
         while true {
@@ -49,7 +50,7 @@ fn in_order { mut io: Io, mut threads: Threads } -> ! {
         }
         io::println{ &io, s = utf8::from_literal{ "" } }
     }
-    io::print_fmt{ &io, text = @fmt("the nap ended: {}\n", ended) }
+    io::print_fmt{ &io, text = @fmt("the nap ended: {}\n", sync::load{ atomic = ended }) }
 }
 
 // A task that owns a keep group, and reads its failures between starts: how many it read.
@@ -74,9 +75,8 @@ fn reporter { mut threads: Threads } -> !u64 {
 
 // A reader waiting on a group whose nap runs long: once cancelled, what it fails with.
 fn reader { mut threads: Threads } -> !bool {
-    let mut ended = false
     let mut g = task::Group{ failures = task::Failures::keep, .. }
-    try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 30000, &ended, _ } }
+    try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 30000, ended = null, _ } }
     let got = try task::wait_failure{ &threads, group = &g }
     return got != null
 }
@@ -84,9 +84,8 @@ fn reader { mut threads: Threads } -> !bool {
 // Deadlines on wait_failure: one that passes leaves the group running, and a failure held
 // already is given first.
 fn deadlines { mut io: Io, mut threads: Threads } -> ! {
-    let mut ended = false
     let mut g = task::Group{ failures = task::Failures::keep, .. }
-    try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 30000, &ended, _ } }
+    try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 30000, ended = null, _ } }
     try task::start_concurrent_in{ &threads, group = &g, run = fail_after{ &threads, ms = 0, n = 7, _ } }
     // Failure 7 is held by then: a deadline of 0 gives it, then looks again without waiting.
     thread::sleep{ &threads, nanoseconds = 200 * MILLISECOND }
@@ -114,10 +113,9 @@ fn deadlines { mut io: Io, mut threads: Threads } -> ! {
 
 // wait_all_failures whose waiter is cancelled: it stops the group, waits, and gives its failures.
 fn collector { mut threads: Threads } -> !u64 {
-    let mut ended = false
     let mut g = task::Group{ failures = task::Failures::keep, .. }
     try task::start_concurrent_in{ &threads, group = &g, run = fail_after{ &threads, ms = 0, n = 8, _ } }
-    try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 30000, &ended, _ } }
+    try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 30000, ended = null, _ } }
     let mut h = heap::new{ mem = &threads }
     let mut counted = counting::new{ realloc = heap::alloc, heap = &h }
     let es = try task::wait_all_failures{ &threads, group = &g, realloc = counting::alloc(heap::Heap), heap = &counted }

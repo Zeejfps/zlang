@@ -67,7 +67,7 @@ fn run {
     let mut rm = try res::open{ &fs, heap = &h, game = opts.game }
     defer res::close{ &fs, &rm }
     // In an arena block, as the game's previews have it: the preview's parts keep its address
-    // (spec §14, Escape check, rule 4).
+    // (spec §14, Addresses of locals).
     let models = try alloc::new(mdl_cache::Cache, arena::Arena){ realloc = arena::alloc, &heap, value = mdl_cache::new{ rm, keep = &heap } }
     let appearance_2da = try load_table{ &fs, heap = &h, rm, name = "appearance" }
     let heads_2da = try load_table{ &fs, heap = &h, rm, name = "heads" }

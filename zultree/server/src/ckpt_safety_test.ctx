@@ -168,13 +168,13 @@ namespace ckpt_safety_tests {
         return not x.saving and y.ckpts.len == 1
     }
 
-    fn wait_settled { mut threads: Threads, mut hub: sync::Guarded(hub::Hub), a: u64, b: u64 } -> ! {
-        try sync::when{ &threads, guarded = &hub, ready = is_settled{ a, b, _ }, run = pool::nothing{ _ } }
+    fn wait_settled { mut threads: Threads, hub: sync::Guarded(hub::Hub), a: u64, b: u64 } -> ! {
+        try sync::when{ &threads, guarded = hub, ready = is_settled{ a, b, _ }, run = pool::nothing{ _ } }
     }
 
-    fn end_turn { mut hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, turn: u32 } -> ! {
-        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn }, _ } }
-        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
+    fn end_turn { hub: sync::Guarded(hub::Hub), mut fs: Fs, mut mem: Mem, thread: u64, turn: u32 } -> ! {
+        try sync::with{ guarded = hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn }, _ } }
+        try sync::with{ guarded = hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
     }
 
     // A thread whose checkpoint's event can't be written doesn't stop the task: it is tried a few
@@ -185,22 +185,23 @@ namespace ckpt_safety_tests {
         let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_task" } ifnull { return }
         defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
         let mut hb = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
-        let a = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
-        let b = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let a = slot_tests::start{ &t, &threads, &proc, &fs, &mem, hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
+        let b = slot_tests::start{ &t, &threads, &proc, &fs, &mem, hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
         @require(&t, a != 0 and b != 0)
-        try end_turn{ &hub, &fs, &mem, thread = a, turn = 1 }
-        try end_turn{ &hub, &fs, &mem, thread = b, turn = 1 }
+        try end_turn{ hub, &fs, &mem, thread = a, turn = 1 }
+        try end_turn{ hub, &fs, &mem, thread = b, turn = 1 }
         // A's log takes no more lines: its file is one open to read.
         let blocked = try fs::open{ &fs, path = try join{ heap = &h, a = scene.data, b = "state.json" }, mode = fs::Mode::read }
-        let real = sync::with{ guarded = &hub, run = swap_events{ thread = a, file = blocked, _ } }
+        let real = sync::with{ guarded = hub, run = swap_events{ thread = a, file = blocked, _ } }
         let mut task: task::Task(!)
-        task::start{ &threads, &task, run = ckpt::keep_all{ &threads, &proc, &fs, &mem, &clock, &hub, retry_ns = 20000000, _ } }
-        let settled = task::run_within{ cancel = &threads, nanoseconds = 30000000000, run = wait_settled{ &threads, &hub, a, b, _ } }
+        task::start{ &threads, &task, run = ckpt::keep_all{ &threads, &proc, &fs, &mem, &clock, hub, retry_ns = 20000000, _ } }
+        let settled = task::run_within{ cancel = &threads, nanoseconds = 30000000000, run = wait_settled{ &threads, hub, a, b, _ } }
         _ = task::cancel{ &threads, &task }
-        let back = sync::with{ guarded = &hub, run = swap_events{ thread = a, file = real, _ } }
+        let back = sync::with{ guarded = hub, run = swap_events{ thread = a, file = real, _ } }
         _ = fs::close{ &fs, file = back } iferr {}
         @expect(&t, settled is ok)
     }
@@ -230,9 +231,9 @@ namespace ckpt_safety_tests {
         return a.link.closing
     }
 
-    fn revert_quietly { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
+    fn revert_quietly { mut threads: Threads, mut proc: Proc, mut fs: Fs, mut mem: Mem, hub: sync::Guarded(hub::Hub), thread: u64 } -> ! {
         let mut said: slot::Said
-        _ = try ckpt::revert_thread{ &threads, &proc, &fs, &mem, &hub, thread, turn = 0, sure = true, time = 9, &said }
+        _ = try ckpt::revert_thread{ &threads, &proc, &fs, &mem, hub, thread, turn = 0, sure = true, time = 9, &said }
     }
 
     // All the thread's changes are its own: its slot is claimed while they are read, so no
@@ -244,45 +245,46 @@ namespace ckpt_safety_tests {
         let scene = try slot_tests::set_scene{ &t, &proc, &fs, &mem, heap = &h, name = "safe_hold" } ifnull { return }
         defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
         let mut hb = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
-        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, hub, data = scene.data, project, agent = proto::Agent::claude, more = false }
         @require(&t, thread != 0)
         let slot = try join{ heap = &h, a = scene.pool, b = "1" }
-        let look = try sync::with{ guarded = &hub, run = ckpt::begin_changes{ &mem, thread, turn = 0, _ } }
-        @expect(&t, sync::with{ guarded = &hub, run = is_moving{ thread, _ } })
+        let look = sync::take{ owned = try sync::with{ guarded = hub, run = ckpt::begin_changes{ &mem, thread, turn = 0, _ } } }
+        @expect(&t, sync::with{ guarded = hub, run = is_moving{ thread, _ } })
         let mut said: slot::Said
-        @expect(&t, pool::archive_thread{ &threads, &proc, &fs, &mem, &hub, data = scene.data, thread, time = 1, &said } is hub::thread_moving)
-        sync::with{ guarded = &hub, run = ckpt::release_slot{ thread, _ } }
+        @expect(&t, pool::archive_thread{ &threads, &proc, &fs, &mem, hub, data = scene.data, thread, time = 1, &said } is hub::thread_moving)
+        sync::with{ guarded = hub, run = ckpt::release_slot{ thread, _ } }
         ckpt::free_look{ &mem, look }
 
         let mut w1 = std::json::new_writer{ realloc = heap::alloc, heap = &h }
-        ckpt::write_changes{ &threads, &proc, &fs, &mem, &hub, request = 1, thread, turn = 0, first = 0, writer = &w1, &said } iferr err{ error } {
+        ckpt::write_changes{ &threads, &proc, &fs, &mem, hub, request = 1, thread, turn = 0, first = 0, writer = &w1, &said } iferr err{ error } {
             slot_tests::fail_with{ &t, error }
             return
         }
         try write{ &fs, heap = &h, dir = slot, name = "fresh.txt", bytes = "fresh\n" }
         let mut w2 = std::json::new_writer{ realloc = heap::alloc, heap = &h }
-        ckpt::write_changes{ &threads, &proc, &fs, &mem, &hub, request = 2, thread, turn = 0, first = 0, writer = &w2, &said } iferr err{ error } {
+        ckpt::write_changes{ &threads, &proc, &fs, &mem, hub, request = 2, thread, turn = 0, first = 0, writer = &w2, &said } iferr err{ error } {
             slot_tests::fail_with{ &t, error }
             return
         }
-        @expect(&t, sync::with{ guarded = &hub, run = get_alls{ thread, _ } } == 2)
-        @expect(&t, not sync::with{ guarded = &hub, run = is_moving{ thread, _ } })
-        let first = sync::with{ guarded = &hub, run = get_pair{ thread, at = 0, _ } }
-        let second = sync::with{ guarded = &hub, run = get_pair{ thread, at = 1, _ } }
+        @expect(&t, sync::with{ guarded = hub, run = get_alls{ thread, _ } } == 2)
+        @expect(&t, not sync::with{ guarded = hub, run = is_moving{ thread, _ } })
+        let first = sync::with{ guarded = hub, run = get_pair{ thread, at = 0, _ } }
+        let second = sync::with{ guarded = hub, run = get_pair{ thread, at = 1, _ } }
         let mut w3 = std::json::new_writer{ realloc = heap::alloc, heap = &h }
-        @expect(&t, ckpt::write_file{ &proc, &fs, &mem, &hub, request = 3, thread, from = first.from.hex[..first.from.len], to = second.to.hex[..second.to.len], path = "fresh.txt", old = "", at = 0, writer = &w3, &said } is ok)
+        @expect(&t, ckpt::write_file{ &proc, &fs, &mem, hub, request = 3, thread, from = first.from.hex[..first.from.len], to = second.to.hex[..second.to.len], path = "fresh.txt", old = "", at = 0, writer = &w3, &said } is ok)
 
         // The agent's process runs: the revert ends it, and waits.
-        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Run::running, _ } }
+        sync::with{ guarded = hub, run = set_agent{ thread, agent = hub::Run::running, _ } }
         let mut reverting: task::Task(!)
-        try task::start_concurrent{ &threads, task = &reverting, run = revert_quietly{ &threads, &proc, &fs, &mem, &hub, thread, _ } }
+        try task::start_concurrent{ &threads, task = &reverting, run = revert_quietly{ &threads, &proc, &fs, &mem, hub, thread, _ } }
         thread::sleep{ &threads, nanoseconds = 500000000 }
-        @expect(&t, sync::with{ guarded = &hub, run = is_closing{ thread, _ } })
+        @expect(&t, sync::with{ guarded = hub, run = is_closing{ thread, _ } })
         @expect(&t, slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "fresh.txt" } })
-        sync::with{ guarded = &hub, run = set_agent{ thread, agent = hub::Run::idle, _ } }
+        sync::with{ guarded = hub, run = set_agent{ thread, agent = hub::Run::idle, _ } }
         task::wait{ &threads, task = &reverting } iferr err{ error } { slot_tests::fail_with{ &t, error } }
         @expect(&t, not slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "fresh.txt" } })
     }
@@ -296,17 +298,18 @@ namespace ckpt_safety_tests {
         defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
         let data = scene.data
         let mut hb = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
-        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, hub, data, project, agent = proto::Agent::claude, more = false }
         @require(&t, thread != 0)
         let slot = try join{ heap = &h, a = scene.pool, b = "1" }
-        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn = 1 }, _ } }
+        try sync::with{ guarded = hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn = 1 }, _ } }
         try write{ &fs, heap = &h, dir = slot, name = "one.txt", bytes = "1\n" }
-        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
-        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, &hub }
-        let one = try sync::with{ guarded = &hub, run = ckpt_tests::get_last{ thread, _ } }
+        try sync::with{ guarded = hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
+        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub }
+        let one = try sync::with{ guarded = hub, run = ckpt_tests::get_last{ thread, _ } }
         // The stop: the marker written, nothing else.
         try write{ &fs, heap = &h, dir = slot, name = "two.txt", bytes = "2\n" }
         let mut said: slot::Said
@@ -316,13 +319,14 @@ namespace ckpt_safety_tests {
         try ckpt::write_ref_to{ &proc, &fs, dir = slot, ref = "refs/agent-ckpt/1/reverting", oid = marker, &said }
 
         let mut h2 = heap::new{ &mem }
-        let mut loaded = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
-        defer sync::with{ guarded = &loaded, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &loaded, run = store::load{ &threads, &fs, &mem, data, _ } }
-        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub = &loaded }
+        let loaded = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
+        defer sync::free{ guarded = loaded }
+        defer sync::with{ guarded = loaded, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = loaded, run = store::load{ &threads, &fs, &mem, data, _ } }
+        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub = loaded }
         @expect(&t, not slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "two.txt" } })
         @expect(&t, slot_tests::is_there{ &fs, path = try join{ heap = &h, a = slot, b = "one.txt" } })
-        let log: []u8 = try sync::with{ guarded = &loaded, run = agent_tests::read_log{ &mem, thread, _ } }
+        let log: []u8 = try sync::with{ guarded = loaded, run = agent_tests::read_log{ &mem, thread, _ } }
         @expect(&t, slot_tests::has{ text = log, part = "\"type\":\"reverted\",\"turn\":1," })
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["for-each-ref", "refs/agent-ckpt/1/reverting"] } == "")
         @expect(&t, try ask{ &proc, &fs, heap = &h, dir = scene.repo, args = ["show", "refs/agent-ckpt/1/before-revert-1:two.txt"] } == "2")
@@ -338,17 +342,18 @@ namespace ckpt_safety_tests {
         defer slot_tests::clear_scene{ &proc, &fs, &mem, scene }
         let data = scene.data
         let mut hb = heap::new{ &mem }
-        let mut hub = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
-        defer sync::with{ guarded = &hub, run = hub::close_files{ &fs, _ } }
-        let project = try sync::with{ guarded = &hub, run = hub::add_project{ repo = scene.repo, _ } }
-        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, &hub, data, project, agent = proto::Agent::claude, more = false }
+        let hub = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &hb } }
+        defer sync::free{ guarded = hub }
+        defer sync::with{ guarded = hub, run = hub::close_files{ &fs, _ } }
+        let project = try sync::with{ guarded = hub, run = hub::add_project{ repo = scene.repo, _ } }
+        let thread = slot_tests::start{ &t, &threads, &proc, &fs, &mem, hub, data, project, agent = proto::Agent::claude, more = false }
         @require(&t, thread != 0)
         let slot = try join{ heap = &h, a = scene.pool, b = "1" }
-        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn = 1 }, _ } }
+        try sync::with{ guarded = hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_started{ turn = 1 }, _ } }
         try write{ &fs, heap = &h, dir = slot, name = "one.txt", bytes = "1\n" }
-        try sync::with{ guarded = &hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
-        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, &hub }
-        let one = try sync::with{ guarded = &hub, run = ckpt_tests::get_last{ thread, _ } }
+        try sync::with{ guarded = hub, run = ckpt_tests::record{ &fs, &mem, thread, event = proto::Event::turn_ended{ turn = 1, end = proto::TurnEnd::done, usage = proto::Usage{ input_tokens = 0, output_tokens = 0, cost_usd = null } }, _ } }
+        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub }
+        let one = try sync::with{ guarded = hub, run = ckpt_tests::get_last{ thread, _ } }
         // The files before the revert: two.txt too. The revert runs whole, then the stop: no event.
         try write{ &fs, heap = &h, dir = slot, name = "two.txt", bytes = "2\n" }
         let mut said: slot::Said
@@ -358,18 +363,19 @@ namespace ckpt_safety_tests {
         let first_saved: []u8 = first.saved.hex[..first.saved.len]
 
         let mut h2 = heap::new{ &mem }
-        let mut loaded = sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
-        defer sync::with{ guarded = &loaded, run = hub::close_files{ &fs, _ } }
-        try sync::with{ guarded = &loaded, run = store::load{ &threads, &fs, &mem, data, _ } }
-        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub = &loaded }
-        let log: []u8 = try sync::with{ guarded = &loaded, run = agent_tests::read_log{ &mem, thread, _ } }
+        let loaded = try sync::make(hub::Hub){ &threads, value = hub::new{ heap = &h2 } }
+        defer sync::free{ guarded = loaded }
+        defer sync::with{ guarded = loaded, run = hub::close_files{ &fs, _ } }
+        try sync::with{ guarded = loaded, run = store::load{ &threads, &fs, &mem, data, _ } }
+        ckpt_tests::save_due{ &t, &threads, &proc, &fs, &mem, &clock, hub = loaded }
+        let log: []u8 = try sync::with{ guarded = loaded, run = agent_tests::read_log{ &mem, thread, _ } }
         let mut sb = utf8::builder{ realloc = heap::alloc, heap = &h }
         try utf8::push_fmt{ b = &sb, text = @fmt("\"saved\":\"{}\",\"ref\":\"{}\"", first_saved, first_ref) }
         @expect(&t, slot_tests::has{ text = log, part = utf8::view{ b = sb }.bytes })
         // Its undo: two.txt back.
-        let n = try sync::with{ guarded = &loaded, run = ckpt_tests::find_last_revert{ thread, _ } }
+        let n = try sync::with{ guarded = loaded, run = ckpt_tests::find_last_revert{ thread, _ } }
         @require(&t, n > 0)
-        @expect(&t, ckpt::undo_thread{ &threads, &proc, &fs, &mem, hub = &loaded, thread, turn = 1, undo = n, sure = true, time = 9, &said } is ok{ value == true })
+        @expect(&t, ckpt::undo_thread{ &threads, &proc, &fs, &mem, hub = loaded, thread, turn = 1, undo = n, sure = true, time = 9, &said } is ok{ value == true })
         @expect(&t, slot_tests::read{ &fs, heap = &h, path = try join{ heap = &h, a = slot, b = "two.txt" } } == "2\n")
     }
 }

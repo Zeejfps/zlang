@@ -46,12 +46,13 @@ sleeps. The device takes its buffer 1,024 frames at a time, so the queue swings 
 37 and 60 ms; a frame of any length leaves it there. Changes to the mixer are heard 40-80 ms
 later.
 
-**The lock.** The Mixer is one structure the game and the task use, guarded by a mutex in it (`m.lock`).
-Every public `mix::` fn takes the lock for its own work (so the game's calls change nothing), and
+**The lock.** The Mixer is one structure the game and the task use, so both have a `mix::Shared`, a
+`sync::Guarded` of its address: a handle, which the task is given.
+Every public `mix::` fn takes the lock for its own work, and
 `mix::render` holds it for one block's mixing at a time, never across SDL's calls or a sleep. A
 game call waits at most for the block being mixed (well under a millisecond for 40 voices). The
-lock isn't recursive: inside mix.ctx only the public fns lock, and what they call (`stop_voice`,
-`take_voice`, `voice_of`) doesn't. Windows' slim lock isn't fair: a thread that unlocks and locks
+lock isn't recursive: inside mix.ctx only the public fns lock, each by the fn of its name with `_in`, and what
+those call (`stop_voice`, `take_voice`, `voice_of`) doesn't. Windows' slim lock isn't fair: a thread that unlocks and locks
 again at once can keep it, so the pump sleeps between top-ups (mixtest's stress check yields
 between blocks for the same reason). A command queue would avoid
 the waiting altogether; it isn't needed while a block is this quick.
@@ -77,8 +78,8 @@ it sees it, and the total at the end.
 4 ms sleep at once, and its next look at `task::check_cancelled` returns. The handle is
 `play::run`'s local `pump`, which `play::close_sound` gets too: deferred right after the mixer
 starts, it stops the task and closes the device before anything set up earlier is undone, and the
-handle's own scope would cancel the task if nothing had. The device is shared with the task through
-a pointer, as with a thread: the game reads `pumping` and `underruns` meanwhile.
+handle's own scope would cancel the task if nothing had. The task has a copy of the device; what
+both use of it is a handle, the mixer and `underruns`, a `sync::Atomic`.
 
 **Without the task.** A program that doesn't take `Threads` (the tools: sndplay, menurun,
 movietest, pazaakplay), or a game whose task couldn't start, calls `audio::update` once a frame

@@ -10,6 +10,10 @@ game goes on with the new code in about a second.
 libraries at run time, and building one that C calls, is [dylibs.md](dylibs.md); plugins are built
 on its loader.
 
+**To settle first:** rules 10 and 11 rest on loans and on what the escape check followed, which the language no
+longer has ([task-rule.md](task-rule.md)): a value that comes from a plugin isn't tied to its handle now, so a
+reload needs another way to find what still points into the old plugin.
+
 *Done when:* a test host loads a plugin, calls it, has its source edited, rebuilds and reloads it
 while running, and calls the new code with its state intact; a stale plugin, a changed host and a
 plugin that fails to compile each give an error that names the cause and the old code goes on
