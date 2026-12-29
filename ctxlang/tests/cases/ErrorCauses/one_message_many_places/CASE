@@ -1,0 +1,43 @@
+// Errors of one message are one error, at the first of their places with the others on the line
+// under it, a file named once before those in it that follow each other. Two mistakes may say
+// the same, as `one` and `two` do: both places are there. An error with notes stands alone, since
+// its notes are about its own place, as `keep_a`'s and `keep_b`'s are.
+//# $ ctxc check {dir}/prog
+//# exit: 1
+//# stderr:
+//| {dir}/prog/a.ctx:4:27: error: expected i32, got bool
+//|   and at 1 more place: {dir}/prog/a.ctx:5:27
+//| {dir}/prog/a.ctx:17:25: error: struct `Pos` is missing `file`: `..` at the end takes it from its default
+//|   and at 3 more places: {dir}/prog/a.ctx:17:58; {dir}/prog/b.ctx:2:16, 3:43
+//| {dir}/prog/a.ctx:9:5: error: returned value holds the address of local `bytes`
+//|   {dir}/prog/a.ctx:8:5: note: `bytes` is declared here
+//| {dir}/prog/a.ctx:13:5: error: returned value holds the address of local `bytes`
+//|   {dir}/prog/a.ctx:12:5: note: `bytes` is declared here
+//| check: 4 errors in 8 places; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code; 1 of them has a fix that `ctxc check --fix` applies
+
+// `run` shows them the same way.
+//# $ ctxc run {dir}/prog
+//# exit: 1
+//# stderr:
+//| {dir}/prog/a.ctx:4:27: error: expected i32, got bool
+//|   and at 1 more place: {dir}/prog/a.ctx:5:27
+//| {dir}/prog/a.ctx:17:25: error: struct `Pos` is missing `file`: `..` at the end takes it from its default
+//|   and at 3 more places: {dir}/prog/a.ctx:17:58; {dir}/prog/b.ctx:2:16, 3:43
+//| {dir}/prog/a.ctx:9:5: error: returned value holds the address of local `bytes`
+//|   {dir}/prog/a.ctx:8:5: note: `bytes` is declared here
+//| {dir}/prog/a.ctx:13:5: error: returned value holds the address of local `bytes`
+//|   {dir}/prog/a.ctx:12:5: note: `bytes` is declared here
+
+// With --json each place has its own object, with its own end and fixes, and the summary counts them.
+//# $ ctxc check --json {dir}/prog
+//# exit: 1
+//# stderr has:
+//| {"type":"diagnostic","severity":"error","file":"{dir}/prog/a.ctx","line":4,"column":27,"end_line":4,"end_column":31,"message":"expected i32, got bool","notes":[],"fixes":[]}
+//| {"type":"diagnostic","severity":"error","file":"{dir}/prog/a.ctx","line":5,"column":27,"end_line":5,"end_column":31,"message":"expected i32, got bool","notes":[],"fixes":[]}
+//|
+//# stderr lacks:
+//| more place
+//# $ ctxc run --json {dir}/prog
+//# exit: 1
+//# stderr has:
+//| {"type":"summary","errors":8,"more":false,"waiting":["order","tasks","consts"]}

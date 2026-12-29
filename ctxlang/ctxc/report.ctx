@@ -9,13 +9,18 @@
 //   PATH:LINE:COL: error: MESSAGE
 //     PATH:LINE:COL: note: MESSAGE
 //
+// with errors of one message shown once, and the places of the others on a line under it:
+//
+//   PATH:LINE:COL: error: MESSAGE
+//     and at 3 more places: PATH:LINE:COL, LINE:COL; PATH:LINE:COL
+//
 // and with `--json` a JSON object on a line of its own for each error (`write_diagnostic`), and
 // one that sums up after them (`summary`), written as JSON Lines with std's json::Writer. Both
 // go to standard error. An error about the whole program, such as a missing `main`, is at the
-// start of its first file. If the cap dropped some (diag::CAP), a last line says so, or the
-// summary does.
+// start of its first file. If there are more different errors than are shown (diag::CAP), a last
+// line says so, or the summary does.
 
-use std::{Io, alloc, arena, io, json, list, slice, utf8}
+use std::{Io, alloc, arena, io, json, list, map, slice, utf8}
 
 namespace report {
     type Heap = arena::Arena
@@ -44,14 +49,14 @@ namespace report {
     struct Entry { at: Place, msg: []u8, notes: []Note, lacks: []u8, fixes: []Fix }
 
     // What a command that checks several programs has gathered (`ctxc check`): each entry
-    // once, however many of the programs have it; whether the cap dropped others; and which
+    // once, however many of the programs have it; and which
     // checks waited for a program without errors (check::WAIT_ORDER and the others). regions:
     // the memory the entries point into, each analysis's own (main.ctx, analyze), for a
     // command that checks more than once to give back with them (drive.ctx, `check`).
-    struct Found { entries: list::List(Entry, Heap), dropped: bool, waiting: u8, regions: list::List(alloc::Bytes, Heap) }
+    struct Found { entries: list::List(Entry, Heap), waiting: u8, regions: list::List(alloc::Bytes, Heap) }
 
     fn found { heap: *mut Heap } -> Found {
-        return Found{ entries = list::new(Entry){ realloc = arena::alloc, heap }, dropped = false, waiting = 0, regions = list::new(alloc::Bytes){ realloc = arena::alloc, heap } }
+        return Found{ entries = list::new(Entry){ realloc = arena::alloc, heap }, waiting = 0, regions = list::new(alloc::Bytes){ realloc = arena::alloc, heap } }
     }
 
     // Adds to found the entries of from that it doesn't have, and the regions they point into.
@@ -125,10 +130,52 @@ namespace report {
                and slice::eq_bytes{ a = a.at.path, b = b.at.path } and slice::eq_bytes{ a = a.msg, b = b.msg }
     }
 
-    // Writes es to standard error, as text or as JSON. As text, whether the cap dropped
-    // others comes after them; as JSON the summary says it, which the caller writes
-    // (`summary`), once it knows the whole of what it reports.
-    fn write { mut io: Io, mut heap: Heap, es: []Entry, dropped: bool, as_json: bool } {
+    // For each of es, the index of the first with its message, its own if there is none before
+    // it: the errors that are shown as one. An error with notes stands alone, since its notes
+    // are about its own place.
+    fn firsts { mut heap: Heap, es: []Entry } -> []usize {
+        let out = try! alloc::make(usize, Heap){ realloc = arena::alloc, &heap, count = es.len }
+        let mut seen = map::make([]u8, usize){ realloc = arena::alloc, &heap }
+        for e at i in es {
+            out[i] = i
+            if e.notes.len > 0 { continue }
+            if let first = map::get{ m = seen, key = e.msg } { out[i] = first } else { try! map::put{ m = &seen, key = e.msg, value = i } }
+        }
+        return out
+    }
+
+    // How many different errors es are, as `firsts` tells them apart.
+    fn count_different { mut heap: Heap, es: []Entry } -> usize {
+        let mut n: usize = 0
+        for first at i in firsts{ &heap, es } {
+            if first == i { n = n + 1 }
+        }
+        return n
+    }
+
+    // What a command but `check` shows of the errors it found: those of the first diag::CAP
+    // different ones, with all their places, and whether there are more.
+    struct Shown { es: []Entry, more: bool }
+
+    fn first { mut heap: Heap, es: []Entry } -> Shown {
+        let first = firsts{ &heap, es }
+        let in = try! alloc::make(bool, Heap){ realloc = arena::alloc, &heap, count = es.len }
+        let mut out = list::new(Entry){ realloc = arena::alloc, &heap }
+        let mut n: usize = 0
+        for e at i in es {
+            if first[i] == i {
+                n = n + 1
+                in[i] = n <= diag::CAP
+            }
+            if in[first[i]] { try! list::push{ list = &out, item = e } }
+        }
+        return Shown{ es = list::items{ list = out }, more = n > diag::CAP }
+    }
+
+    // Writes es to standard error, as text or as JSON. As text, that there are more comes after
+    // them; as JSON the summary says it, which the caller writes (`summary`), once it knows the
+    // whole of what it reports.
+    fn write { mut io: Io, mut heap: Heap, es: []Entry, more: bool, as_json: bool } {
         if as_json {
             let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
             for e in es {
@@ -139,10 +186,17 @@ namespace report {
             return
         }
         let mut out = utf8::builder{ realloc = arena::alloc, &heap }
-        for e in es { text{ &out, e } }
-        // How many more isn't known: a body is checked twice, and an error that was dropped
-        // twice was counted twice.
-        if dropped {
+        let first = firsts{ &heap, es }
+        let others = try! alloc::make(usize, Heap){ realloc = arena::alloc, &heap, count = es.len }
+        for f at i in first {
+            if f != i { others[f] = others[f] + 1 }
+        }
+        for e at i in es {
+            if first[i] != i { continue }
+            text{ &out, e }
+            if others[i] > 0 { places{ &out, es, first, of = i, count = others[i] } }
+        }
+        if more {
             try! utf8::push_fmt{ b = &out, text = @fmt("ctxc: more than {} errors: these are the first {}, and `ctxc check` reports every one\n", diag::CAP, diag::CAP) }
         }
         io::write{ &io, to = io::Stream::err, bytes = utf8::view{ b = out }.bytes }
@@ -154,6 +208,24 @@ namespace report {
         for n in e.notes {
             try! utf8::push_fmt{ b = &out, text = @fmt("  {}:{}:{}: note: {}\n", n.at.path, n.at.line, n.at.col, n.msg) }
         }
+    }
+
+    // The line under error `of` with the places of the `count` others that are the same error,
+    // each file named once before those in it that follow each other:
+    // "  and at 3 more places: a.ctx:4:12, 9:3; b.ctx:1:7".
+    fn places { mut out: utf8::Builder(Heap), es: []Entry, first: []usize, of: usize, count: usize } {
+        try! utf8::push_fmt{ b = &out, text = @fmt("  and at {} more {}", count, if count == 1 { "place" } else { "places" }) }
+        let mut path = ""
+        for e at i in es {
+            if i == of or first[i] != of { continue }
+            if path.len > 0 and slice::eq_bytes{ a = path, b = e.at.path } {
+                try! utf8::push_fmt{ b = &out, text = @fmt(", {}:{}", e.at.line, e.at.col) }
+            } else {
+                try! utf8::push_fmt{ b = &out, text = @fmt("{} {}:{}:{}", if path.len == 0 { ":" } else { ";" }, e.at.path, e.at.line, e.at.col) }
+            }
+            path = e.at.path
+        }
+        try! utf8::push{ b = &out, s = utf8::from_literal{ "\n" } }
     }
 
     // e as a JSON object (spec §21, rule 9), which goes on a line of its own:
@@ -235,23 +307,23 @@ namespace report {
     }
 
     // The record that ends a command's diagnostics as JSON, on standard error: how many
-    // errors it reported, whether the cap dropped others (`more`), and which checks waited for
+    // errors it reported, whether there were others (`more`), and which checks waited for
     // a program without errors, by name (`waiting`: `order`, `tasks`, `consts`). After it,
     // under `ctxc run`, standard error is the program's.
     //
     //   {"type":"summary","errors":2,"more":false,"waiting":["order","tasks","consts"]}
-    fn summary { mut io: Io, mut heap: Heap, errors: usize, dropped: bool, waiting: u8 } {
+    fn summary { mut io: Io, mut heap: Heap, errors: usize, more: bool, waiting: u8 } {
         let mut writer = json::new_writer{ realloc = arena::alloc, &heap }
-        try! write_summary{ &writer, errors, dropped, waiting }
+        try! write_summary{ &writer, errors, more, waiting }
         try! json::end_line{ &writer }
         io::write{ &io, to = io::Stream::err, bytes = json::view{ writer } }
     }
 
-    fn write_summary { mut writer: json::Writer(Heap), errors: usize, dropped: bool, waiting: u8 } -> ! {
+    fn write_summary { mut writer: json::Writer(Heap), errors: usize, more: bool, waiting: u8 } -> ! {
         try json::begin_object{ &writer }
         try json::write_key{ &writer, key = "type" };   try json::write_string{ &writer, s = "summary" }
         try json::write_key{ &writer, key = "errors" }; try json::write_u64{ &writer, n = errors }
-        try json::write_key{ &writer, key = "more" };   try json::write_bool{ &writer, value = dropped }
+        try json::write_key{ &writer, key = "more" };   try json::write_bool{ &writer, value = more }
         try json::write_key{ &writer, key = "waiting" }
         try json::begin_array{ &writer }
         let names: [3][]u8 = ["order", "tasks", "consts"]

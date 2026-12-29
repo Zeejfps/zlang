@@ -1,4 +1,4 @@
-// `ctxc run` shows the first 100 errors and says there are more; `ctxc check` shows every one.
+// `ctxc run` shows the first 100 different errors and says there are more; `ctxc check` shows every one.
 // many.ctx has 102, the literals 300 to 401. Only the lines around the cap are stated: the
 // others differ by their numbers alone.
 //# $ ctxc run {dir}/many.ctx
@@ -16,6 +16,16 @@
 //| {dir}/many.ctx:102:20: error: literal 400 does not fit in u8
 //| {dir}/many.ctx:103:20: error: literal 401 does not fit in u8
 //| check: 102 errors; not checked until the program has no other error: the order of a call's fields, what tasks borrow, consts computed by running code
+//|
+//# stderr lacks:
+//| more than 100
+
+// The 100 are of different errors, each with all its places: 150 of one don't hide the next.
+//# $ ctxc run {dir}/repeated.ctx
+//# exit: 1
+//# stderr has:
+//| , 151:12, 152:12
+//| {dir}/repeated.ctx:153:20: error: literal 300 does not fit in u8
 //|
 //# stderr lacks:
 //| more than 100

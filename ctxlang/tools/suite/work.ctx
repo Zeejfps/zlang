@@ -354,19 +354,59 @@ namespace work {
 
     // The errors a step expects of ctxc, as its standard error: the `errors:` block, or a line
     // for each `//~ error`, and under it one for each `//~ note` after it; null if it expects
-    // none.
+    // none. ctxc shows errors of one message without notes as one, at the first, with the places
+    // of the others on the line under it (spec §21, rule 7), so these are written so too.
     fn expected_errors { mut r: Run, mut heap: Heap, step: case::Step } -> ?[]u8 {
         if let block = step.errors { return filled{ &r, &heap, s = block } }
         if not case::has_errors{ ms = step.markers } { return null }
         let mut b = text{ &heap }
-        for m in step.markers {
+        for m at i in step.markers {
             if m.note {
                 try! utf8::push_fmt{ &b, text = @fmt("  {}:{}:{}: note: {}\n", m.file, m.line, m.col, m.text) }
             } else if not m.panic {
+                if said_before{ ms = step.markers, i } { continue }
                 try! utf8::push_fmt{ &b, text = @fmt("{}:{}:{}: error: {}\n", m.file, m.line, m.col, m.text) }
+                push_other_places{ &b, ms = step.markers, i }
             }
         }
         return utf8::view{ b }.bytes
+    }
+
+    // Whether the error ms[i] states has no notes, so that ctxc shows it with others that say
+    // the same.
+    fn groups { ms: []case::Marker, i: usize } -> bool {
+        return not ms[i].note and not ms[i].panic and not (i + 1 < ms.len and ms[i + 1].note)
+    }
+
+    fn said_before { ms: []case::Marker, i: usize } -> bool {
+        if not groups{ ms, i } { return false }
+        for j in 0..i {
+            if groups{ ms, i = j } and ms[j].text == ms[i].text { return true }
+        }
+        return false
+    }
+
+    // The line under error ms[i] with the places of the later ones that say the same, if any.
+    fn push_other_places { mut b: utf8::Builder(Heap), ms: []case::Marker, i: usize } {
+        if not groups{ ms, i } { return }
+        let mut count: usize = 0
+        for j in i + 1..ms.len {
+            if groups{ ms, i = j } and ms[j].text == ms[i].text { count = count + 1 }
+        }
+        if count == 0 { return }
+        try! utf8::push_fmt{ &b, text = @fmt("  and at {} more {}", count, if count == 1 { "place" } else { "places" }) }
+        let mut file = ""
+        for j in i + 1..ms.len {
+            let m = ms[j]
+            if not groups{ ms, i = j } or m.text != ms[i].text { continue }
+            if m.file == file {
+                try! utf8::push_fmt{ &b, text = @fmt(", {}:{}", m.line, m.col) }
+            } else {
+                try! utf8::push_fmt{ &b, text = @fmt("{} {}:{}:{}", if file.len == 0 { ":" } else { ";" }, m.file, m.line, m.col) }
+            }
+            file = m.file
+        }
+        try! utf8::push_fmt{ &b, text = @fmt("\n") }
     }
 
     fn errors_line { step: case::Step } -> u32 {

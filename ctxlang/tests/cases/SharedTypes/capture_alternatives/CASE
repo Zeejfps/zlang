@@ -4,5 +4,4 @@
 //# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
 //# errors:
 //| main.ctx:58:5: error: `c` is shared with what was lent into `t` at 57:16: until `t` is ended, it is given only as `&c` to shared accesses, `mut` fields of its shared type without `alone`
-//| main.ctx:59:5: error: `c` is shared with what was lent into `t` at 57:16: until `t` is ended, it is given only as `&c` to shared accesses, `mut` fields of its shared type without `alone`
-//| main.ctx:60:5: error: `c` is shared with what was lent into `t` at 57:16: until `t` is ended, it is given only as `&c` to shared accesses, `mut` fields of its shared type without `alone`
+//|   and at 2 more places: main.ctx:59:5, 60:5

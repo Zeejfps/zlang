@@ -33,4 +33,4 @@ fn main {} {
 
 //# errors:
 //| pointer_replaced_values.ctx:15:14: error: `f` isn't known here, and its type says it keeps `name into w`: a bind that gives `w` would hide where, which no type says; give `w` when calling `f` instead
-//| pointer_replaced_values.ctx:23:14: error: `f` isn't known here, and its type says it keeps `name into w`: a bind that gives `w` would hide where, which no type says; give `w` when calling `f` instead
+//|   and at 1 more place: pointer_replaced_values.ctx:23:14

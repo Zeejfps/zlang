@@ -1,0 +1,4 @@
+fn other {} -> u32 {
+    let p = Pos{ line = 3 }
+    return line_of{ p } + line_of{ p = Pos{ line = 4 } }
+}

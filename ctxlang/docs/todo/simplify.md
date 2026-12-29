@@ -1,7 +1,7 @@
 # Making ctxlang simpler for agents
 
 What to take out of ctxlang, and what to change, so that an agent makes a change in a large program for less.
-Item 1 is done. The rest is a proposal: none of it is decided or built.
+Items 1 and 2 are done, but for what item 2 names. The rest is a proposal: none of it is decided or built.
 
 ## What it rests on
 
@@ -66,20 +66,20 @@ arithmetic, not a result.
 
 *What it costs.* An agent that needs a topic reads one more file.
 
-### 2. One error for each cause
+### 2. One error for each cause (done, but for the allocator's)
 
-*Today.* An allocator with a wrong signature is an error at every use, up to 69 times. A new field in a struct was 223 errors in 14
-runs. After a syntax error, everything the broken part declares is an unknown name: 159 of the 280 errors
-about unknown names came in a build with a syntax error.
+An error is shown once now, with all its places on the line under it (spec §21, rule 7), and the 100 errors that `ctxc run` shows are
+100 different ones.
 
-*Change.*
-- An error whose cause is a declaration is given at the declaration, once, with the number of places it affects and the first
-  three.
-- After a syntax error in a file, unknown names that the file might declare aren't reported.
-- `ctxc check --fix` is what the core reference tells agents to run. Only 33 runs used it, though it fixes the most common errors
-  by itself.
+*Before.* An allocator with a wrong signature was an error at every use, up to 69 times, and one build gave 129 errors for one
+mistake. 65% of all errors repeated a message of the same build word for word.
 
-*What it costs.* Nothing for the language.
+*What it gives.* The 1,832 errors that agents were shown in 300 changes would have been 556. Hiding what follows from a syntax
+error, or from another error on the line, which this guide first proposed, would have removed 14 more, and could hide a real
+mistake: not done. The errors are about 1,200 characters a change, so this saves little by itself. It shows what is wrong.
+
+*Left.* The allocator's error is still at a use, not at the allocator, and `ctxc check --fix` leaves `fresh` out of the
+contract it writes for one in an `api.ctx`.
 
 ### 3. No `use` for std
 

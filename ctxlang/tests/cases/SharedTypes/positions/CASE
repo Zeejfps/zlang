@@ -5,13 +5,11 @@
 //# program: main.ctx lib/counter/api.ctx lib/counter/counter.ctx
 //# errors:
 //| main.ctx:8:8: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never an optional's payload
+//|   and at 1 more place: main.ctx:25:5
 //| main.ctx:9:8: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a pointer's or a slice's target: give its place as `&x` to a `mut` field instead
+//|   and at 2 more places: main.ctx:12:6, 24:5
 //| main.ctx:10:7: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a union's or an error's payload: only a constructor's `E!T` holds one, which `try` places at once
-//| main.ctx:11:7: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a union's or an error's payload: only a constructor's `E!T` holds one, which `try` places at once
-//| main.ctx:12:6: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a pointer's or a slice's target: give its place as `&x` to a `mut` field instead
+//|   and at 2 more places: main.ctx:11:7, 26:5
 //| main.ctx:13:7: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a const's value
 //| main.ctx:14:12: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a static, which starts as its zero value
 //| main.ctx:15:6: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never passed to a read-only field: make the field `mut`, and give it `&x`
-//| main.ctx:24:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a pointer's or a slice's target: give its place as `&x` to a `mut` field instead
-//| main.ctx:25:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never an optional's payload
-//| main.ctx:26:5: error: counter::Counter is a shared type, so outside module `lib/counter` a value of it is never a union's or an error's payload: only a constructor's `E!T` holds one, which `try` places at once

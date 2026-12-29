@@ -216,4 +216,5 @@ arena::reset{ heap = &scratch }
   the others pass.
 - `ctxc run DIR -- ARGS` builds and runs; `ctxc exe DIR -o OUT` builds; `ctxc test DIR [NAME]` runs the `#test` functions.
 - `ctxc where DIR words::count` says where a name is declared.
-- One mistake can give many errors. Fix the one at a declaration, and check again.
+- An error shown with `and at N more places:` is one message at all of them. One change may mend them all, as a default for a
+  new field does.

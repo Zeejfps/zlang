@@ -175,7 +175,7 @@ namespace drive {
             if i == 0 { first = exe }
         }
         // The executable is built: what standard error has from here on is the program's.
-        if d.json { report::summary{ &io, &heap, errors = 0, dropped = false, waiting = 0 } }
+        if d.json { report::summary{ &io, &heap, errors = 0, more = false, waiting = 0 } }
         if not run { return 0 }
 
         let mut argv = list::new([]u8){ realloc = arena::alloc, &heap }
@@ -268,10 +268,10 @@ namespace drive {
                 }
             }
         }
-        report::write{ &io, &heap, es, dropped = false, as_json = d.json }
+        report::write{ &io, &heap, es, more = false, as_json = d.json }
         if d.json {
             // No summary after a failure that isn't an error of the program's: its line says why.
-            if es.len > 0 or not failed { report::summary{ &io, &heap, errors = es.len, dropped = false, waiting = found.waiting } }
+            if es.len > 0 or not failed { report::summary{ &io, &heap, errors = es.len, more = false, waiting = found.waiting } }
             return @as(_, es.len > 0 or failed)
         }
         let mut line = utf8::builder{ realloc = arena::alloc, &heap }
@@ -279,17 +279,19 @@ namespace drive {
             if failed { return 1 }
             try! utf8::push{ b = &line, s = utf8::from_literal{ "check: no errors\n" } }
         } else {
-            try! utf8::push_fmt{ b = &line, text = @fmt("check: {} {}", es.len, if es.len == 1 { "error" } else { "errors" }) }
+            let n = report::count_different{ &heap, es }
+            try! utf8::push_fmt{ b = &line, text = @fmt("check: {} {}", n, if n == 1 { "error" } else { "errors" }) }
+            if n < es.len { try! utf8::push_fmt{ b = &line, text = @fmt(" in {} places", es.len) } }
             let names: [3]utf8::String = [utf8::from_literal{ "the order of a call's fields" }, utf8::from_literal{ "what tasks borrow" }, utf8::from_literal{ "consts computed by running code" }]
-            let mut n: usize = 0
+            let mut said: usize = 0
             for name at k in names {
                 if found.waiting & (@as(u8, 1) << @as(u8, k)) == 0 { continue }
-                try! utf8::push{ b = &line, s = if n == 0 { utf8::from_literal{ "; not checked until the program has no other error: " } } else { utf8::from_literal{ ", " } } }
+                try! utf8::push{ b = &line, s = if said == 0 { utf8::from_literal{ "; not checked until the program has no other error: " } } else { utf8::from_literal{ ", " } } }
                 try! utf8::push{ b = &line, s = name }
-                n = n + 1
+                said = said + 1
             }
             // What `--fix` would do, said where it wasn't asked for.
-            let fixable = count_safe{ es }
+            let fixable = count_safe{ &heap, es }
             if fixable > 0 and not fix { try! utf8::push_fmt{ b = &line, text = @fmt("; {} of them {} a fix that `ctxc check --fix` applies", fixable, if fixable == 1 { "has" } else { "have" }) } }
             try! utf8::push{ b = &line, s = utf8::from_literal{ "\n" } }
         }
@@ -342,7 +344,8 @@ namespace drive {
         let mut links: []ir::Link = slice::empty(ir::Link){}
         let mut found = report::found{ &heap }
         let r = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = if api { Mode::api } else { Mode::where }, out = what, argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = 0, copy = 0, made = &units, &links, texts = all.texts, denied = all.denied, places = all.places, testing = false, &found, std_own = false }
-        report::write{ &io, &heap, es = list::items{ list = found.entries }, dropped = found.dropped, as_json = false }
+        let shown = report::first{ &heap, es = list::items{ list = found.entries } }
+        report::write{ &io, &heap, shown.es, shown.more, as_json = false }
         return r
     }
 
@@ -392,7 +395,7 @@ namespace drive {
                 report::take{ &found, from = reported }
                 return 0
             }
-            tell{ &io, &heap, d, found = reported, all = true }
+            tell{ &io, &heap, d, found = reported, waiting = 0, all = true }
             return code
         }
         let mut i: usize = 0
@@ -429,13 +432,17 @@ namespace drive {
         return slice::eq_bytes{ a = at, b = std_dir } or (at.len > std_dir.len and at[std_dir.len] == '/' and slice::eq_bytes{ a = at[..std_dir.len], b = std_dir })
     }
 
-    // How many of es have a fix that is safe, in a file of the program's own.
-    fn count_safe { es: []report::Entry } -> usize {
+    // How many of the different errors es are (report::firsts) have a fix, at any of their
+    // places, that is safe and in a file of the program's own.
+    fn count_safe { mut heap: Heap, es: []report::Entry } -> usize {
+        let counted = try! alloc::make(bool, Heap){ realloc = arena::alloc, &heap, count = es.len }
         let mut n: usize = 0
-        for e in es {
-            for f in e.fixes {
+        for first at i in report::firsts{ &heap, es } {
+            if counted[first] { continue }
+            for f in es[i].fixes {
                 if f.safe and all_own{ f } {
                     n = n + 1
+                    counted[first] = true
                     break
                 }
             }
@@ -754,7 +761,7 @@ namespace drive {
             try! list::push{ list = &built, item = exe }
         }
         let exes = list::items{ list = built }
-        if d.json { report::summary{ &io, &heap, errors = 0, dropped = false, waiting = 0 } }
+        if d.json { report::summary{ &io, &heap, errors = 0, more = false, waiting = 0 } }
         let mut result: i32 = 0
         for exe at k in exes {
             if exes.len > 1 {
@@ -988,19 +995,18 @@ namespace drive {
     fn describe { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut heap: Heap, d: Driver, path: []u8, mut targets: list::List(Target, Heap), mut why: Why } -> i32 {
         let mut found = report::found{ &heap }
         let code = gather{ &io, &fs, &mem, &proc, &threads, &heap, d, path, &targets, &found, &why }
-        tell{ &io, &heap, d, found, all = false }
+        tell{ &io, &heap, d, found, waiting = 0, all = false }
         return code
     }
 
     // Writes the errors in found, if it has any, and with --json the summary after them: all of
-    // them, for `check`, which reports every error, or else the first diag::CAP.
-    fn tell { mut io: Io, mut heap: Heap, d: Driver, found: report::Found, all: bool } {
-        let mut es = list::items{ list = found.entries }
-        if es.len == 0 { return }
-        let dropped = not all and es.len > diag::CAP
-        if dropped { es = es[..diag::CAP] }
-        report::write{ &io, &heap, es, dropped, as_json = d.json }
-        if d.json { report::summary{ &io, &heap, errors = es.len, dropped, waiting = 0 } }
+    // them, for `check`, which reports every error, or else the first diag::CAP different ones.
+    fn tell { mut io: Io, mut heap: Heap, d: Driver, found: report::Found, waiting: u8, all: bool } {
+        let every = list::items{ list = found.entries }
+        if every.len == 0 { return }
+        let shown = if all { report::Shown{ es = every, more = false } } else { report::first{ &heap, es = every } }
+        report::write{ &io, &heap, shown.es, shown.more, as_json = d.json }
+        if d.json { report::summary{ &io, &heap, errors = shown.es.len, shown.more, waiting } }
     }
 
     // Adds the executables to build from the program at path to targets: those its build program
@@ -1127,7 +1133,8 @@ namespace drive {
         }
         let mut found = report::found{ &heap }
         let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = list::items{ list = paths }, std_files = std.len, extras, mode = Mode::interp, out = if end > at + 1 { "program" } else { stem{ path = base{ path } } }, argv, env = list::items{ list = env }, stack, size = 0, copy = 0, made = &units, &links, texts = slice::empty([]u8){}, denied = slice::empty(bool){}, places = slice::empty([]u8){}, testing = false, &found, std_own = false }
-        report::write{ &io, &heap, es = list::items{ list = found.entries }, dropped = found.dropped, as_json = false }
+        let shown = report::first{ &heap, es = list::items{ list = found.entries } }
+        report::write{ &io, &heap, shown.es, shown.more, as_json = false }
         return code
     }
 
@@ -1567,8 +1574,8 @@ namespace drive {
     fn report_at { mut io: Io, mut heap: Heap, as_json: bool, path: []u8, text: []u8, at: u32, msg: []u8 } {
         let p = source::position{ text, lines = source::line_starts{ text, &heap }, offset = at }
         let e = report::Entry{ at = report::Place{ path, line = p.line, col = p.col, end_line = p.line, end_col = p.col }, msg, notes = slice::empty(report::Note){}, lacks = "", fixes = slice::empty(report::Fix){} }
-        report::write{ &io, &heap, es = one_entry{ &heap, e }, dropped = false, as_json }
-        if as_json { report::summary{ &io, &heap, errors = 1, dropped = false, waiting = 0 } }
+        report::write{ &io, &heap, es = one_entry{ &heap, e }, more = false, as_json }
+        if as_json { report::summary{ &io, &heap, errors = 1, more = false, waiting = 0 } }
     }
 
     fn one_entry { mut heap: Heap, e: report::Entry } -> []report::Entry {
@@ -2140,8 +2147,7 @@ namespace drive {
         let code = analyze{ &io, &fs, &mem, &proc, &threads, paths = all.paths, std_files = d.std.len, extras = d.extras, mode = Mode::units, out = "", argv = slice::empty([]u8){}, env = slice::empty([]u8){}, stack = 0, size = d.unit, copy = if level == 0 { 0 } else { d.copy }, made = &units, &links,texts = all.texts, denied = all.denied, places = all.places, testing, &found, std_own = false }
         if code != 0 {
             explain{ &io, &fs, &heap, d, &found, origin, files }
-            report::write{ &io, &heap, es = list::items{ list = found.entries }, dropped = found.dropped, as_json = d.json }
-            if d.json and found.entries.len > 0 { report::summary{ &io, &heap, errors = found.entries.len, dropped = found.dropped, waiting = found.waiting } }
+            tell{ &io, &heap, d, found, found.waiting, all = false }
             why = Why::errors
             return null
         }

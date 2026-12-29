@@ -30,5 +30,5 @@ fn main {} {}
 //# errors:
 //| unknown_rebind_ends.ctx:9:14: error: `f` isn't known here, and its type says it keeps `captures into out`: a bind that gives `out` would hide where, which no type says; give `out` when calling `f` instead
 //| unknown_rebind_ends.ctx:14:17: error: `copy` isn't known here, and its type says it keeps `src into dst`: a bind that gives `src` would hide where, which no type says; give `src` when calling `copy` instead
-//| unknown_rebind_ends.ctx:19:17: error: `copy` isn't known here, and its type says it keeps `src into dst`: a bind that gives `src` would hide where, which no type says; give `src` when calling `copy` instead
+//|   and at 1 more place: unknown_rebind_ends.ctx:19:17
 //| unknown_rebind_ends.ctx:24:17: error: `copy` isn't known here, and its type says it keeps `src into dst`: a bind that gives `dst` would hide where, which no type says; give `dst` when calling `copy` instead

@@ -18,8 +18,7 @@
 // FILE... (FILE among them), or FILE alone; a build program's with std's extras (main.ctx,
 // `builds`). A file of std's is checked in std, with its own layer, and no program. Checking
 // must not panic. It may report any number of errors: a cut can remove declarations that the
-// rest of the program uses, and each use is an error (diag::CAP keeps what an editor is shown
-// in bounds). With --every N, only every Nth copy is checked: a copy takes as long to check as
+// rest of the program uses, and each use is an error. With --every N, only every Nth copy is checked: a copy takes as long to check as
 // its whole program does, about 0.4 s for ctxc's.
 //
 // It prints a line for each copy that fails, then `done N` with the number of copies. With -v it

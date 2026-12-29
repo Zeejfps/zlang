@@ -93,7 +93,7 @@
 //# $ ctxc run .
 //# exit: 1
 //# stderr has:
-//| src/main.ctx:1:100: error: one of many
+//| src/main.ctx:1:100: error: 1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
 //| ctxc: more than 100 errors: these are the first 100, and `ctxc check` reports every one
 //# stderr lacks:
 //| src/main.ctx:1:101:
@@ -104,7 +104,7 @@
 //# $ ctxc check .
 //# exit: 1
 //# stderr has:
-//| src/main.ctx:1:101: error: one of many
+//| src/main.ctx:1:101: error: 11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
 //| check: 101 errors
 //|
 

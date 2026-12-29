@@ -27,7 +27,7 @@ fn build { mut b: Build } {
 
 **Check before you build.** `ctxc check DIR` reports every compile error, of each executable
 and its `#test` fns, and builds nothing (§21). Its last line is `check: no errors` or
-`check: N errors`, with the checks those errors still hold back: fix, and check until it says
+`check: N errors` (`in M places`, where one message has several, which are listed under it once), with the checks those errors still hold back: fix, and check until it says
 `no errors`. An error about two places has the other as a note indented under it (where the
 local is declared, the other argument). `--json` on `check`, `run`, `exe` and `test` writes each
 error as a JSON object on a line of standard error (`file`, `line`, `column`, `end_line`,
