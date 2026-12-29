@@ -81,8 +81,8 @@ namespace zultree3 {
         let lang = ui.lang
         let panel = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::GROW, height = ui::GROW, .. } }
         {
-            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 10.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
-            ui::add_spacer{ &ui }
+            // At the left, as there is no title; its icon above the groups' arrows.
+            let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, height = ui::fix{ size = 30.0 }, padding = ui::Insets{ left = 6.0, right = 4.0, .. }, gap = 4.0, align_y = ui::Align::center, border = ui::color_sides{ color = t.border }, border_width = ui::Insets{ bottom = t.border_width, .. }, .. } }
             let anchor = ui::make_id{ ui, name = "add repo" }
             let pressed = add_flat_button{ &ui, name = "add repo", icon = ui::lucide::folder_plus, tip = tr::repos_add{ lang }, enabled = true }
             let menu = ui::begin_button_menu{ &ui, id = "add menu", anchor, open = pressed, opts = ui::Opts{ .. } }
@@ -253,13 +253,11 @@ namespace zultree3 {
                 }
             }
             repo{ id, fold, place } => {
-                add_guides{ &ui, place, arrow = fold != Fold::none }
-                if place.depth == 0 { add_room{ &ui, pixels = ui::to_pixels{ ui, length = REPO_INDENT - ui.theme.gap } } }
-                if place.depth == 0 or fold != Fold::none { on_arrow = add_arrow{ &ui, fold, name = "fold", slot = ARROW } }
+                on_arrow = add_branching{ &ui, left = REPO_INDENT, depth = place.depth, continues = place.continues, last = place.last, fold }
                 show_repo_row{ &ui, &app, list, repo = id, place, renaming, folded = fold == Fold::folded }
             }
             inside{ inside, place } => {
-                add_guides{ &ui, place, arrow = false }
+                _ = add_branching{ &ui, left = REPO_INDENT, depth = place.depth, continues = place.continues, last = place.last, fold = Fold::none }
                 show_inside_row{ &ui, inside }
             }
         }
@@ -311,13 +309,16 @@ namespace zultree3 {
         return it.clicked
     }
 
-    // The lines that lead to a row under a repo, from below its arrow. Without an `arrow` they go on over its room, so that the icons of a
-    // level are below each other.
-    fn add_guides { mut ui: ui::Ui, place: Place, arrow: bool } {
-        if place.depth == 0 { return }
-        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, padding = ui::Insets{ left = REPO_INDENT, .. }, .. } }
-        ui::add_tree_guides{ &ui, depth = place.depth, continues = place.continues, last = place.last, guides = ui::TreeGuides{ step = 16.0, at = 6.0, tick = true, more = if arrow { 0.0 } else { ARROW + ui.theme.gap }, .. } }
+    // What is before the icon of a row of a tree, here and in Branches, `left` units in: the lines that lead to it
+    // and its arrow. An arrow is right above the line of what is under it. Without one the lines go on over its room,
+    // so that the icons of a level are below each other. Whether the arrow was clicked.
+    fn add_branching { mut ui: ui::Ui, left: f32, depth: u32, continues: u64, last: bool, fold: Fold } -> bool {
+        let row = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = ui::GROW, padding = ui::Insets{ left, .. }, gap = 0.0, .. } }
+        let leads = depth > 0 and fold == Fold::none
+        ui::add_tree_guides{ &ui, depth, continues, last, guides = ui::TreeGuides{ step = 16.0, at = ARROW * 0.5, tick = true, more = if leads { ARROW } else { 0.0 }, .. } }
+        let clicked = if leads { false } else { add_arrow{ &ui, fold, name = "fold", slot = ARROW } }
         ui::end{ &ui, scope = row }
+        return clicked
     }
 
     fn show_repo_row { mut ui: ui::Ui, mut app: App, list: ui::List, repo: u64, place: Place, renaming: bool, folded: bool } {
