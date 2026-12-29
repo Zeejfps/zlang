@@ -155,7 +155,7 @@ namespace build {
     //   exe ID NAME ROOT    sources ID DIR    optimize ID LEVEL    paths ID 0|1    console ID 0|1
     //   link ID LIB    framework ID NAME    libpath ID PATH    needs ID PROGRAM_ID
     //   deny ID COUNT, then COUNT of except ID DIR
-    //   gen ID NAME SIZE, then SIZE bytes of text and a line break
+    //   gen ID NAME SIZE, then SIZE bytes of text and a line break    embed ID NAME PATH
     //   error FILE LINE COL SIZE, then SIZE bytes of message and a line break
 
     // Permission to describe a build (api.ctx), with build's state for the whole program, in
@@ -282,6 +282,44 @@ namespace build {
         check{ &b, exe }
         record{ &b, kind = "console", exe, a = if on { "0" } else { "1" }, more = "" }
     }
+
+    fn embed_file { mut b: Build, exe: Exe, name: []u8, path: []u8 } {
+        check{ &b, exe }
+        field{ s = name, what = "name" }
+        field{ s = path, what = "path" }
+        // A const's name, and the name of the file that declares it.
+        for c at i in name {
+            if not (ascii::is_alnum{ c } or c == '_') or (i == 0 and ascii::is_digit{ c }) { rt::fail{ msg = "build: a const's name can hold only ASCII letters, digits and _, and not start with a digit" } }
+        }
+        if names_word{ name, word = "build" } { rt::fail{ msg = "build: a file name cannot be build" } }
+        if names_word{ name, word = "api" } { rt::fail{ msg = "build: a file name cannot be api" } }
+        record{ &b, kind = "embed", exe, a = name, more = path }
+    }
+
+    // What the driver says in CTX_BUILD_DIR, as ASCII with `%XX` for the rest (ctxc/drive.ctx,
+    // `escaped`); a build program run by hand has none, and its paths are from where it runs.
+    fn find_dir { mut b: Build, into: []mut u8 } -> []u8 {
+        let mut dir = "."
+        let set = getenv{ &b, name = "CTX_BUILD_DIR" }
+        if set is some{ value } and c::len{ s = value } > 0 { dir = c::bytes{ s = value } }
+        let mut n: usize = 0
+        let mut i: usize = 0
+        while i < dir.len {
+            if n == into.len { rt::fail{ msg = "build: no room for the directory's path" } }
+            if dir[i] == '%' and i + 2 < dir.len {
+                into[n] = hex_digit{ c = dir[i + 1] } * 16 + hex_digit{ c = dir[i + 2] }
+                i = i + 3
+            } else {
+                into[n] = dir[i]
+                i = i + 1
+            }
+            n = n + 1
+        }
+        return into[..n]
+    }
+
+    // The value of a digit `escaped` wrote: 0 to 9, or A to F.
+    fn hex_digit { c: u8 } -> u8 { return if c <= '9' { c - '0' } else { c - 'A' + 10 } }
 
     // The system the driver says in CTX_BUILD_OS (ctxc/drive.ctx, `build_program`), which is
     // another than this program runs on for `ctxc check --os`; a build program run by hand has

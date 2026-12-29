@@ -1,0 +1,37 @@
+// The DLLs a Windows executable imports, in lower case, a line each: its import table's names.
+use std::{Args, Fs, Io, Mem, arena, ascii, fs, io, mem}
+
+fn u16_at { b: []u8, at: usize } -> usize { return @as(usize, b[at]) | (@as(usize, b[at + 1]) << 8) }
+fn u32_at { b: []u8, at: usize } -> usize { return u16_at{ b, at } | (u16_at{ b, at = at + 2 } << 16) }
+
+// Where in the file the address `rva` is: in the section that holds it.
+fn find_place { b: []u8, sections: usize, count: usize, rva: usize } -> usize {
+    for i in 0..count {
+        let s = sections + i * 40
+        let start = u32_at{ b, at = s + 12 }
+        if rva >= start and rva < start + u32_at{ b, at = s + 16 } { return rva - start + u32_at{ b, at = s + 20 } }
+    }
+    @panic("an address in no section")
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> ! {
+    let mut heap = arena::new{ buf = mem::reserve{ &mem, size = 67108864 } ifnull { return } }
+    let b = try fs::read_all{ &fs, &heap, realloc = arena::alloc, path = args[0] }
+    // The COFF header is after "PE\0\0"; then the optional header, whose second directory, at 120,
+    // is the import table; then the sections.
+    let coff = u32_at{ b, at = 60 } + 4
+    let sections = coff + 20 + u16_at{ b, at = coff + 16 }
+    let count = u16_at{ b, at = coff + 2 }
+    let mut at = find_place{ b, sections, count, rva = u32_at{ b, at = coff + 20 + 120 } }
+    // An entry a DLL, of 20 bytes with its name's address at 12, up to one of zeros.
+    while u32_at{ b, at = at + 12 } != 0 {
+        let mut k = find_place{ b, sections, count, rva = u32_at{ b, at = at + 12 } }
+        while b[k] != 0 {
+            let c: [1]u8 = [ascii::to_lower{ c = b[k] }]
+            io::print_fmt{ &io, text = @fmt("{}", c[..]) }
+            k = k + 1
+        }
+        io::print_fmt{ &io, text = @fmt("\n") }
+        at = at + 20
+    }
+}

@@ -10,6 +10,7 @@ fn build { mut b: Build } {
     build::framework{ &b, exe, name = "Cocoa" }
     build::lib_path{ &b, exe, path = "/opt/lib" }
     build::hide_console{ &b, exe, on = true }
+    build::embed_file{ &b, exe, name = "ICONS", path = "../icons.ttf" }
     build::gen_file{ &b, exe, name = "g", text = "a\tb\nc" }
 }
 
@@ -22,6 +23,7 @@ fn build { mut b: Build } {
 //| framework\t0\tCocoa
 //| libpath\t0\t/opt/lib
 //| console\t0\t0
+//| embed\t0\tICONS\t../icons.ttf
 //| gen\t0\tg\t5
 //| a\tb
 //| c

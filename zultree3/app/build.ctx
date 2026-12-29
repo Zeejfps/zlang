@@ -9,6 +9,7 @@ use build::Build
 // `kotor/tools/ctxc test zultree3/app tour_tests` for the scripts of tour/, which run the app over the
 // demonstration repositories and take its pictures, ui/out/zultree3-*.png.
 #build::sources{ dir = "../../ui/sdl/build" }
+#build::sources{ dir = "../../ui/native/build" }
 #build::sources{ dir = "../../json_gen" }
 #build::sources{ dir = "../../l10n/build" }
 #build::sources{ dir = "../../l10n/gen" }
@@ -23,16 +24,11 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     // The emulator's library, which vt/get_library.sh gets: without it this says so.
     if not vt_build::add{ &b, &fs, &mem, exe, dir = "../vt" } { return 1 }
     ui_sdl_build::add_sources{ &b, exe, dir = "../../ui/sdl" }
-    match build::os{ &b } {
-        macos => {
-            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }
-            build::link{ &b, exe, lib = "SDL2" }
-        }
-        windows => { build::link{ &b, exe, lib = "SDL2" } }
-        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
-    }
-    build::link{ &b, exe, lib = "freetype" }
-    build::link{ &b, exe, lib = "harfbuzz" }
+    // SDL, FreeType and HarfBuzz in the executable itself, and the icons' font: nothing is to be shipped beside it.
+    // The libraries are what ui/native/get_libraries.sh gets: without them this says so.
+    if not ui_native_build::link_static{ &b, &fs, exe, dir = "../../ui/native" } { return 1 }
+    build::embed_file{ &b, exe, name = "LUCIDE_FONT", path = "../../ui/icons/lucide/lucide.ttf" }
+    build::embed_file{ &b, exe, name = "LICENSES", path = "../LICENSES.txt" }
     build::optimize{ &b, exe, level = 2 }
     // No console window on Windows: the app is started from a shortcut or the desktop.
     build::hide_console{ &b, exe, on = true }

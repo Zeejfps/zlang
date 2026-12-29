@@ -1,0 +1,48 @@
+// ui_sdl: Windows' part of common/console.ctx: kernel32's console calls, and the C library's file
+// descriptors 1 and 2, which std's io writes to and which a GUI-subsystem program starts without.
+namespace ui_sdl {
+    extern fn AttachConsole { mut sdl: Sdl, process: u32 } -> i32
+    extern fn FreeConsole { mut sdl: Sdl } -> i32
+    #c_symbol{ name = "GetStdHandle" }
+    extern fn get_std_handle { mut sdl: Sdl, which: u32 } -> u64
+    #c_symbol{ name = "SetStdHandle" }
+    extern fn set_std_handle { mut sdl: Sdl, which: u32, handle: u64 } -> i32
+    #c_symbol{ name = "_open" }
+    extern fn open_descriptor { mut sdl: Sdl, name: cstr, flags: i32 } -> i32
+    #c_symbol{ name = "_dup2" }
+    extern fn copy_descriptor { mut sdl: Sdl, from: i32, to: i32 } -> i32
+    #c_symbol{ name = "_close" }
+    extern fn close_descriptor { mut sdl: Sdl, descriptor: i32 } -> i32
+
+    const PARENT_PROCESS: u32 = 0xFFFFFFFF             // AttachConsole's ATTACH_PARENT_PROCESS
+    const STD_STREAMS: [3]u32 = [4294967286, 4294967285, 4294967284]     // input, output and error: -10, -11, -12
+    const NO_HANDLE: u64 = 0xFFFFFFFFFFFFFFFF
+    const WRITE_BYTES: i32 = 0x8001                    // _O_WRONLY | _O_BINARY
+
+    fn attach_windows_console { mut sdl: Sdl } -> bool {
+        // An output it was given, a file or a pipe, stays.
+        for which in STD_STREAMS[1..] {
+            let given = get_std_handle{ &sdl, which }
+            if given != 0 and given != NO_HANDLE { return false }
+        }
+        if AttachConsole{ &sdl, process = PARENT_PROCESS } == 0 { return false }
+        write_output_to{ &sdl, name = "CONOUT$" }
+        return true
+    }
+
+    fn leave_windows_console { mut sdl: Sdl } {
+        // Not closed: the next file opened would be descriptor 1, and what is printed would go to it.
+        write_output_to{ &sdl, name = "NUL" }
+        _ = FreeConsole{ &sdl }
+        // The console's handles, which nothing it starts may be given any more.
+        for which in STD_STREAMS { _ = set_std_handle{ &sdl, which, handle = 0 } }
+    }
+
+    // Standard output and error to the device `name`.
+    fn write_output_to { mut sdl: Sdl, name: cstr } {
+        let to = open_descriptor{ &sdl, name, flags = WRITE_BYTES }
+        if to < 0 { return }
+        for own in [1, 2] { if to != own { _ = copy_descriptor{ &sdl, from = to, to = own } } }
+        if to > 2 { _ = close_descriptor{ &sdl, descriptor = to } }
+    }
+}

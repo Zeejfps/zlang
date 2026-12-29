@@ -139,6 +139,15 @@ namespace build {
     // generates.
     fn gen_file { mut b: Build, exe: Exe, name: []u8, text: []u8 }
 
+    // Gives exe the bytes of the file at `path`, whatever they are, as `const NAME: []u8` at the
+    // top level: a font or a picture that is then in the executable, and needs no file beside it.
+    // The const is a file of exe's, NAME.ctx, as gen_file's are, which the driver writes itself
+    // from the file as it is at each build, so a megabyte costs some hundredths of a second. NAME
+    // is ASCII letters, digits and `_`, doesn't start with a digit, and as gen_file's isn't
+    // `build` or `api`, nor another generated file's of exe. A file that can't be read fails the
+    // build. Each unit of C that names the const has the bytes, so name it in one function.
+    fn embed_file { mut b: Build, exe: Exe, name: []u8, path: []u8 }
+
     // Reports an error in the program's code at line `line` and column `col` of `file`, as
     // ctxc reports its own: a generator that finds a mistake in what it reads, as an
     // attribute it can't take, says so here, and goes on, to report every one it finds in
@@ -196,6 +205,12 @@ namespace build {
     // The operating system the build is for: the one it runs on, or the one `ctxc check --os`
     // checks the program for.
     fn os { mut b: Build } -> Os
+
+    // build.ctx's directory, as a path from the working directory, written into `into`: `.`, or the
+    // path as ctxc was given it. A build program's own paths are from there, but `fs` reads from the
+    // working directory, so a build program that looks at a file, as for a library that must have
+    // been fetched, joins the file's path to it. Panics if `into` is too short.
+    fn find_dir { mut b: Build, into: []mut u8 } -> []u8
 
     // ---- declarations (declarations.ctx)
 

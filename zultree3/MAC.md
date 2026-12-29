@@ -18,7 +18,15 @@ The first gives the C compiler and git. Then, from the repository's root:
 bash zultree3/vt/get_library.sh
 ```
 
-This gets the terminal's library, checks its checksum and puts it in `zultree3/vt/library/macos`. Once is enough.
+This gets the terminal's library, checks its checksum and puts it in `zultree3/vt/library/macos`. Then:
+
+```
+bash ui/native/get_libraries.sh
+```
+
+This gets the sources of SDL, FreeType and HarfBuzz, checks them, builds them with Xcode's tools and puts the static
+libraries in `ui/native/library/macos`. The app is linked with these; the tests of `ui/` use Homebrew's. Once is enough
+for each script.
 
 ## Run the tests
 
@@ -63,7 +71,10 @@ bash kotor/tools/ctxc exe zultree3/app -o ui/out/zultree3-mac
 ui/out/zultree3-mac
 ```
 
-Start it from the repository's root: the icons' font is read from `ui/icons`.
+That is one file with nothing beside it: it can be copied anywhere and started from any folder. To see that it needs only
+macOS' own libraries: `otool -L ui/out/zultree3-mac` should name nothing outside `/usr/lib` and `/System`. If the linking
+fails, `link_static` in `ui/native/build/libraries.ctx` has the list of the frameworks SDL needs: it was written from SDL's own
+configure script and has never been tried. `zultree3-mac --licenses` prints the licences of what is in it.
 
 ## Look at by hand
 

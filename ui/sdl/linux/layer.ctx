@@ -75,6 +75,12 @@ namespace ui_sdl {
         return host.watch.native.connection != null or has_zenity_out{ folders = host.folders.* }
     }
 
+    // ---- the terminal it was started from (common/console.ctx): it has it already
+
+    fn attach_native_console { mut sdl: Sdl } -> bool { return false }
+
+    fn leave_native_console { mut sdl: Sdl } {}
+
     // ---- what the host does as it polls (common/host.ctx)
 
     fn reap_native_children { mut sdl: Sdl, mut host: Host } {}

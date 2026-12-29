@@ -404,7 +404,7 @@ under the pointer sets the look. A test reads the look from the driver's `reques
 `ui::paint_icon{ &ui, icon, size, rect, color }` (pixels), or give a button or a menu item
 `opts.icon`; never put a symbol character (`×`, `▾`, `⋮`, `✓`, `+`) in a label for one. A program
 adds the font with `ui_fonts::add_icon_face{ &lib, path }` (null: Lucide's, from the repository's
-root) and passes it to `make_text_ui`, as ui/desk's programs do through `ui_desk::add_icons`
+root; or a program on ui/desk has its bytes in itself, `build::embed_file` and `Options.icon_font`) and passes it to `make_text_ui`, as ui/desk's programs do through `ui_desk::add_icons`
 (`--icons PATH`). Without an icon font the stock marks (check, x, chevrons, vertical ellipsis) are
 lines and other icons nothing, which is no problem. The scripted tests' Ui has the tests' icon font
 (`ui_test::make_test_icon_font`, a 16-pixel square for every character from U+E000 to U+E8FF), so a
@@ -765,6 +765,10 @@ ui/
                                    its icons and a language)
   icons/lucide/                    Lucide's icon font, vendored (lucide-static's lucide.ttf and
                                    codepoints.json, unchanged), its LICENSE (ISC) and VERSION
+  native/                          SDL, FreeType and HarfBuzz as static libraries: get_libraries.sh fetches, checks and
+                                   builds them once into library/ (git-ignored), and a build program links them with
+                                   `ui_native_build::link_static{ &b, &fs, exe, dir }` in place of the installed ones
+                                   (`link_system{ &b, exe }`): the executable then needs neither them nor a DLL beside it
   shaders/    (GLSL)               ZGF's four shader pairs; canvas_glyph has a distance-field branch, each part
                                    of it marked `distance field (ui)`
   gl/         namespace ui_gl      the OpenGL 4.1 backend

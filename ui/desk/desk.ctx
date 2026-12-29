@@ -312,9 +312,18 @@ namespace ui_desk {
 
     // ---- the icon font
 
-    // The program's icon font (`--icons PATH`, else Lucide's: ui_fonts::add_icon_face). Without it,
-    // said on the console, the program goes on with its marks drawn as lines.
+    // The program's icon font: `--icons PATH`, else the bytes the program gave (Options.icon_font), else
+    // Lucide's file (ui_fonts::add_icon_face). Without it, said on the console, the program goes on
+    // with its marks drawn as lines.
     fn add_icons { mut io: Io, mut lib: ui_fonts::Library, program: []u8, opts: Options } -> ?ui_fonts::Face {
+        if opts.icons == null {
+            if let data = opts.icon_font {
+                return ui_fonts::add_face{ &lib, data, index = 0 } iferr err{ error } {
+                    io::print_fmt{ &io, text = @fmt("{}: can't read its own icon font: {}; the marks are drawn as lines\n", program, error) }
+                    return null
+                }
+            }
+        }
         let icons = ui_fonts::add_icon_face{ &lib, path = opts.icons }
         if icons.face == null {
             let why = if icons.missing { "no icon font at" } else { "not an icon font the library can read:" }

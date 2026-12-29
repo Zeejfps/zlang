@@ -64,6 +64,12 @@ namespace ui_sdl {
 
     fn is_native_watching { host: Host } -> bool { return false }
 
+    // ---- the terminal it was started from (common/console.ctx)
+
+    fn attach_native_console { mut sdl: Sdl } -> bool { return attach_windows_console{ &sdl } }
+
+    fn leave_native_console { mut sdl: Sdl } { leave_windows_console{ &sdl } }
+
     // ---- what the host does as it polls (common/host.ctx)
 
     fn reap_native_children { mut sdl: Sdl, mut host: Host } {}
