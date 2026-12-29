@@ -184,14 +184,23 @@ namespace zultree3 {
         }
         if row.kind != RefKind::remote { ui::add_icon{ &ui, icon, size = t.font_size, color } }
         let font = if current { ui::get_style_font{ theme = t, style = ui::FontStyle::bold } } else { t.font }
+        // What is beside the name takes about this much at most.
+        let beside = ui::to_pixels{ ui, length = 40.0 + 16.0 * @as(f32, row.depth) + (if row.kind == RefKind::branch { 50.0 } else { 0.0 }) + (if current { 10.0 } else { 0.0 }) }
+        let cut = if let r = ui::get_rect{ ui, id } { ui::measure_text{ &ui, font, size = ui::to_font_size{ ui, size = t.font_size }, text } > r.w - beside } else { false }
+        if cut { ui::add_tooltip{ &ui, anchor = id, text = whole } }
         // Without an id: a press on it is the row's.
         let slot = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::GROW, .. } }
-        ui::add_text{ &ui, text, style = ui::TextStyle{ font, color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        // The branch checked out is on the badge it has in History.
+        if current {
+            let look = get_badge_look{ theme = t, badge = Badge{ kind = BadgeKind::branch, index = row.index, current, .. } }
+            let badge = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = if cut { ui::GROW } else { ui::FIT }, padding = ui::Insets{ left = 5.0, right = 5.0, .. }, fill = look.fill, radius = ui::round{ radius = 3.0 }, .. } }
+            ui::add_text{ &ui, text, style = ui::TextStyle{ font, color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+            ui::end{ &ui, scope = badge }
+        } else {
+            ui::add_text{ &ui, text, style = ui::TextStyle{ font, color = ink, overflow = ui::Overflow::ellipsis, .. }, box = ui::Box{ .. } }
+        }
         ui::end{ &ui, scope = slot }
         ui::describe_text{ &ui, id = name_id, role = ui::Role::label, label = "name", value = 0.0, flags = (if current { ui::NODE_SELECTED } else { 0 }) | (if elsewhere { ui::NODE_DISABLED } else { 0 }), text }
-        // What is beside the name takes about this much at most.
-        let beside = ui::to_pixels{ ui, length = 40.0 + 16.0 * @as(f32, row.depth) + (if row.kind == RefKind::branch { 50.0 } else { 0.0 }) }
-        if let r = ui::get_rect{ ui, id } { if ui::measure_text{ &ui, font, size = ui::to_font_size{ ui, size = t.font_size }, text } > r.w - beside { ui::add_tooltip{ &ui, anchor = id, text = whole } } }
         if row.kind == RefKind::branch { show_branch_sync{ &ui, app, name = whole, tracking = list::items{ list = refs.branches }[row.index].tracking, current } }
         return on_arrow
     }
