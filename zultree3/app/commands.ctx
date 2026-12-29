@@ -330,6 +330,8 @@ namespace zultree3 {
         }
         let bar = ui::begin_menu_bar{ &ui, opts = ui::Opts{ box, .. } }
         if titled { add_app_icon{ &ui, &app } }
+        // In the higher title bar a menu's name has room above and below the colour it has when it is open.
+        let names = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ height = if titled { ui::fix{ size = 26.0 } } else { ui::GROW }, gap = if titled { 2.0 } else { 0.0 }, align_y = ui::Align::center, .. } }
         for menu in [Menu::file, Menu::repo, Menu::view] {
             let label = match menu { file => tr::menu_file{ lang }, repo => tr::menu_repo{ lang }, else => tr::menu_view{ lang } }
             let scope = ui::begin_menu{ &ui, label, opts = ui::Opts{ id = match menu { file => "menu file", repo => "menu repo", else => "menu view" }, .. } }
@@ -342,6 +344,7 @@ namespace zultree3 {
             }
             ui::end{ &ui, scope }
         }
+        ui::end{ &ui, scope = names }
         ui::add_spacer{ &ui }
         // Back and Forward, through History, Changes and the opened tabs.
         for command in [Command::back, Command::forward] {
@@ -363,7 +366,7 @@ namespace zultree3 {
         let side = ui::to_pixels{ ui, length = 18.0 }
         let texels = @as(u32, side)
         let image = ui_pic::show_rendition{ &ui, heap = app.heap, source = app.mark.pixels, r = &app.mark.view, width = texels, height = texels }
-        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 26.0 }, height = ui::fix_pixels{ size = side }, .. } }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 24.0 }, height = ui::fix_pixels{ size = side }, .. } }
         if let i = image { ui::paint_region{ &ui, rect = ui::Rect{ x = 0, y = 0, w = side, h = side }, region = ui::Region{ image = i, width = side, height = side, .. }, tint = ui::Color{ r = 255, g = 255, b = 255, .. } } }
         ui::end{ &ui, scope = el }
     }
