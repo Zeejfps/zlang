@@ -38,7 +38,9 @@ namespace zultree3 {
         let own = work::get_profile{ work = app.work, repo }
         let used = if let p = own { p.id } else { 0 }
         let count = store::count_profiles{ store = app.store }
+        // Done at the end: either gives Work other profiles, and `own` is of those it has.
         let mut chosen: u64 = 0
+        let mut unpins = false
         for i in 0..count {
             let p = store::get_profile{ store = app.store, at = i }
             let key = ui::push_key{ &ui, key = p.id }
@@ -48,7 +50,7 @@ namespace zultree3 {
         }
         if count > 0 { ui::add_menu_separator{ &ui } }
         let pinned = store::get_pinned{ store = app.store, repo } != 0
-        if ui::add_menu_item{ &ui, label = tr::identity_auto{ lang }, opts = ui::Opts{ id = "auto detect", icon = ui::lucide::globe, enabled = pinned, .. } } { unpin_profile{ &app, repo } }
+        if ui::add_menu_item{ &ui, label = tr::identity_auto{ lang }, opts = ui::Opts{ id = "auto detect", icon = ui::lucide::globe, enabled = pinned, .. } } { unpins = true }
         if let p = own {
             let whole = git::trim{ text = p.author }.len > 0 and git::trim{ text = p.email }.len > 0
             if ui::add_menu_item{ &ui, label = tr::identity_write{ lang }, opts = ui::Opts{ id = "write identity", icon = ui::lucide::pin, enabled = whole, .. } } { write_identity{ &app, repo, profile = p } }
@@ -56,6 +58,7 @@ namespace zultree3 {
         ui::add_menu_separator{ &ui }
         if ui::add_menu_item{ &ui, label = tr::identity_manage{ lang }, opts = ui::Opts{ id = "manage profiles", icon = ui::lucide::settings, .. } } { open_profiles{ &app, profile = used } }
         if chosen != 0 { pin_profile{ &app, repo, profile = chosen } }
+        if unpins { unpin_profile{ &app, repo } }
     }
 
     fn pin_profile { mut app: App, repo: u64, profile: u64 } {

@@ -6,7 +6,7 @@ click "unstaged/files/#0"
 frames 4
 # Another program writes b.txt while it holds here.
 shot {root}/hold.png
-frames 1
+await "unstaged/title" "(2)"
 value "unstaged/title" 2
 expect "unstaged/files/#0" selected
 # Nothing goes on moving after.
@@ -19,7 +19,7 @@ click "Discard"
 frames 3
 expect "discard part/go" enabled
 shot {root}/hold.png
-frames 2
+await "discard part/status" "changed since"
 expect "discard part/go" disabled
 shot {shot}-changed.png
 key escape

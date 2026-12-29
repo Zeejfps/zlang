@@ -301,7 +301,7 @@ namespace tour_tests {
         try commit_all{ &proc, &fs, &b, message = "First" }
         try put{ &fs, b, name = "a.txt", bytes = try write_lines{ heap = &h, marked = [5, 35] } }
         let run = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = "watch", script = "changes_watch.txt", data = "", repo = REPO, more = ["--hold", try store::join_texts{ heap = &h, texts = [b.d.root, "/hold.png"] }], .. } }
-        // The app holds at a picture until it is deleted: half a second for it to see what was done.
+        // The app holds at a picture until it is deleted. Then its script waits until it has seen what was done.
         for turn in 0..2 {
             let hold = try store::join_texts{ heap = &h, texts = [b.d.root, "/hold.png"] }
             for _ in 0..1000 {
@@ -309,7 +309,6 @@ namespace tour_tests {
                 thread::sleep{ &threads, nanoseconds = 10000000 }
             }
             if turn == 0 { try put{ &fs, b, name = "b.txt", bytes = "2\n" } } else { try put{ &fs, b, name = "a.txt", bytes = try write_lines{ heap = &h, marked = [5, 7, 35] } } }
-            thread::sleep{ &threads, nanoseconds = 500000000 }
             try fs::remove{ &fs, path = hold }
         }
         try finish{ &t, &proc, &fs, d = &b.d, run }
