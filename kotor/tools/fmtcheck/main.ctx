@@ -8,7 +8,7 @@
 // (mount and unmount every module, checking the heap returns to where it was). Without --only,
 // all of them. -v prints a line for every failure and more detail. Exits 1 if anything failed.
 
-use std::{Args, Fs, Io, Mem, alloc, arena, crc32, heap, io, mem, slice, utf8, fmt}
+use std::{Args, Fs, Io, Mem, alloc, arena, counting, crc32, heap, io, mem, slice, utf8, fmt}
 
 const DEFAULT_GAME: []u8 = "F:/Steam/steamapps/common/swkotor"
 
@@ -205,10 +205,11 @@ fn check_twoda { mut io: Io, t: *mut Twoda, mut scratch: arena::Arena, copy: cor
 }
 
 // Mounts and unmounts every module in modules/, checking that each mount finds the module's
-// .ifo and that std's heap returns to the same live bytes afterwards (no leak across hours of
-// module changes). This program has one thread, so the process-wide count is this work's.
+// .ifo and that the manager's memory returns to the same live bytes afterwards (no leak across
+// hours of module changes).
 fn check_modules { mut io: Io, mut fs: Fs, mut heap: heap::Heap, game: []u8, verbose: bool } -> u64 {
-    let mut rm = res::open{ &fs, &heap, game } iferr err{ error } {
+    let mut counted = counting::new{ realloc = heap::alloc, &heap }
+    let mut rm = res::open_over{ &fs, realloc = counting::alloc(heap::Heap), heap = &counted, game } iferr err{ error } {
         io::print_fmt{ &io, text = @fmt("res FAIL: open: {}\n", error) }
         return 1
     }
@@ -240,7 +241,7 @@ fn check_modules { mut io: Io, mut fs: Fs, mut heap: heap::Heap, game: []u8, ver
             failed = failed + 1
         }
         res::unmount_module{ &fs, &rm }
-        let live = heap::count_live{ mem = heap.mem }.bytes
+        let live = counted.bytes
         let expected = base ifnull live
         base = expected
         if live != expected {
@@ -248,8 +249,7 @@ fn check_modules { mut io: Io, mut fs: Fs, mut heap: heap::Heap, game: []u8, ver
             failed = failed + 1
         }
     }
-    let counts = heap::count_live{ mem = heap.mem }
-    io::print_fmt{ &io, text = @fmt("res: {} modules mounted and unmounted, {} failures; heap {} bytes live, peak {}\n", mounted, failed, counts.bytes, counts.peak) }
+    io::print_fmt{ &io, text = @fmt("res: {} modules mounted and unmounted, {} failures; heap {} bytes live, peak {}\n", mounted, failed, counted.bytes, counted.peak) }
     return failed
 }
 

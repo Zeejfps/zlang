@@ -6,7 +6,7 @@
 // leaves the writer exactly as it was; `clear` writes again in the same memory, and `free` gives
 // it all back. An infinity or a NaN is not_finite, and a container past DEPTH_MOST too_deep.
 
-use std::{Io, Mem, alloc, fixed, heap, io, json, math}
+use std::{Io, Mem, alloc, counting, fixed, heap, io, json, math}
 
 // Reads `input` and writes each token again.
 fn copy(S) { input: []u8, mut writer: json::Writer(S) } -> ! {
@@ -83,8 +83,8 @@ fn same(S) { a: json::Writer(S), b: json::Writer(S) } -> bool {
 
 fn main { mut io: Io, mut mem: Mem } -> ! {
     let mut h = heap::new{ &mem }
-    let before = heap::count_live{ mem }
-    let mut writer = json::new_writer{ realloc = heap::alloc, heap = &h }
+    let mut counted = counting::new{ realloc = heap::alloc, heap = &h }
+    let mut writer = json::new_writer{ realloc = counting::alloc(heap::Heap), heap = &counted }
     try write_all{ &writer }
     let all = json::view{ writer }
     io::print_fmt{ &io, text = @fmt("{}\n{} bytes, done {}\n", all, all.len, json::is_done{ writer }) }
@@ -124,13 +124,12 @@ fn main { mut io: Io, mut mem: Mem } -> ! {
 
     // `clear` writes the next text in the same memory, with no new block.
     let memory = writer.bytes
-    let live = heap::count_live{ mem }
+    let live = counted
     json::clear{ &writer }
     try json::begin_array{ &writer }
     try json::write_string{ &writer, s = "again" }
     try json::end_array{ &writer }
-    let now = heap::count_live{ mem }
-    io::print_fmt{ &io, text = @fmt("{} same memory {}, same blocks {}\n", json::view{ writer }, writer.bytes.ptr == memory.ptr and writer.bytes.len == memory.len, now.blocks == live.blocks and now.bytes == live.bytes) }
+    io::print_fmt{ &io, text = @fmt("{} same memory {}, same blocks {}\n", json::view{ writer }, writer.bytes.ptr == memory.ptr and writer.bytes.len == memory.len, counted.blocks == live.blocks and counted.bytes == live.bytes and counted.peak == live.peak) }
 
     // From empty to megabytes: a string of 1 MiB, then 3000 of 1000 bytes, each of which needs
     // escaping, so that what is written is more than what is given.
@@ -155,8 +154,7 @@ fn main { mut io: Io, mut mem: Mem } -> ! {
 
     // `free` gives every byte back, and the writer may write again.
     json::free{ &writer }
-    let after = heap::count_live{ mem }
-    io::print_fmt{ &io, text = @fmt("freed {} {}\n", after.bytes == before.bytes and after.blocks == before.blocks, json::view{ writer }.len) }
+    io::print_fmt{ &io, text = @fmt("freed {} {}\n", counted.bytes == 0 and counted.blocks == 0, json::view{ writer }.len) }
     try json::write_null{ &writer }
     io::print_fmt{ &io, text = @fmt("{}\n", json::view{ writer }) }
     json::free{ &writer }

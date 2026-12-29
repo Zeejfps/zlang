@@ -4,9 +4,9 @@
 // starting tasks; a reader asked to stop fails with `cancelled`, and a reader whose deadline
 // passes with `deadline_passed`, the group left running, but a failure held already is given
 // first; wait_all_failures whose waiter is cancelled stops the group, as wait_all does,
-// and gives what its tasks failed with; and std's heap has every byte back after each.
+// and gives what its tasks failed with, in a slice that frees whole.
 
-use std::{Io, Threads, alloc, heap, io, os, task, thread, utf8}
+use std::{Io, Threads, alloc, counting, heap, io, os, task, thread, utf8}
 
 error bad{ n: u64 }
 
@@ -119,31 +119,21 @@ fn collector { mut threads: Threads } -> !u64 {
     try task::start_concurrent_in{ &threads, group = &g, run = fail_after{ &threads, ms = 0, n = 8, _ } }
     try task::start_concurrent_in{ &threads, group = &g, run = nap{ &threads, ms = 30000, &ended, _ } }
     let mut h = heap::new{ mem = &threads }
-    let es = try task::wait_all_failures(heap::Heap){ &threads, group = &g, realloc = heap::alloc, heap = &h }
+    let mut counted = counting::new{ realloc = heap::alloc, heap = &h }
+    let es = try task::wait_all_failures{ &threads, group = &g, realloc = counting::alloc(heap::Heap), heap = &counted }
     let mut sum: u64 = 0
     for e in es { sum = sum * 1000 + name_of{ e } }
-    _ = alloc::resize(error, heap::Heap){ realloc = heap::alloc, heap = &h, mem = es, count = 0 }
+    _ = alloc::resize(error){ realloc = counting::alloc(heap::Heap), heap = &counted, mem = es, count = 0 }
+    if counted.blocks != 0 { return 1 }
     return sum
 }
 
-fn check_heap { mut io: Io, threads: Threads, before: heap::Live, what: []u8 } {
-    let now = heap::count_live{ mem = threads }
-    if now.bytes == before.bytes and now.blocks == before.blocks {
-        io::print_fmt{ &io, text = @fmt("{}: no leak\n", what) }
-    } else {
-        io::print_fmt{ &io, text = @fmt("{}: {} bytes in {} blocks left\n", what, now.bytes - before.bytes, now.blocks - before.blocks) }
-    }
-}
-
 fn main { mut io: Io, mut threads: Threads } -> i32 {
-    let before = heap::count_live{ mem = threads }
     in_order{ &io, &threads } iferr { return 1 }
-    check_heap{ &io, threads, before, what = "in order" }
 
     let mut rep: task::Task(!u64)
     task::start_concurrent{ &threads, task = &rep, run = reporter{ &threads, _ } } iferr { return 2 }
     io::print_fmt{ &io, text = @fmt("reporter read: {}\n", task::wait{ &threads, task = &rep } iferr { 0 }) }
-    check_heap{ &io, threads, before, what = "reporter" }
 
     let mut r: task::Task(!bool)
     task::start_concurrent{ &threads, task = &r, run = reader{ &threads, _ } } iferr { return 3 }
@@ -157,16 +147,13 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
             }
         }
     }
-    check_heap{ &io, threads, before, what = "reader" }
 
     deadlines{ &io, &threads } iferr { return 4 }
-    check_heap{ &io, threads, before, what = "deadlines" }
 
     let mut c: task::Task(!u64)
     task::start_concurrent{ &threads, task = &c, run = collector{ &threads, _ } } iferr { return 5 }
     thread::sleep{ &threads, nanoseconds = 50 * MILLISECOND }
     io::print_fmt{ &io, text = @fmt("collector: {}\n", task::cancel{ &threads, task = &c } iferr { 0 }) }
-    check_heap{ &io, threads, before, what = "collector" }
     return 0
 }
 
@@ -174,15 +161,10 @@ fn main { mut io: Io, mut threads: Threads } -> i32 {
 //# stdout:
 //| in order: 1 2 3
 //| the nap ended: true
-//| in order: no leak
 //| reporter read: 6
-//| reporter: no leak
 //| reader: cancelled
-//| reader: no leak
 //| deadline: failure 7
 //| deadline: passed
 //| deadline: in time true
 //| deadline: group running true
-//| deadlines: no leak
 //| collector: 8100
-//| collector: no leak

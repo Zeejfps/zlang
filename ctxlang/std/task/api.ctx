@@ -51,7 +51,7 @@ namespace std {
             failed: bool,               // stop: whether `error` holds the first error of its tasks
             cancelling: bool,           // whether it is being cancelled: new tasks start cancelled
             error: !,                   // stop: the first error of its tasks
-            held: []mut error,          // keep: the failures held, a ring on std's heap; empty before the first
+            held: []mut error,          // keep: the failures held, a ring in the table's memory; empty before the first
             oldest: u32,                // keep: the index in `held` of the oldest failure held
             count: u32,                 // keep: how many failures `held` holds
             dropped: u64,               // keep: failures not held, past the most or for want of memory

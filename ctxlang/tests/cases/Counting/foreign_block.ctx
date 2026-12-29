@@ -1,0 +1,17 @@
+// std's counting (std/counting.ctx) panics for a block larger than all it has given out, which it
+// can't have given out itself.
+
+use std::{Mem, alloc, counting, heap}
+
+fn main { mut mem: Mem } -> ! {
+    let mut h = heap::new{ &mem }
+    let mut counted = counting::new{ realloc = heap::alloc, heap = &h }
+    let a = try alloc::make(u8){ realloc = heap::alloc, heap = &h, count = 10 }
+    _ = alloc::resize(u8){ realloc = counting::alloc(heap::Heap), heap = &counted, mem = a, count = 0 }
+}
+
+//# panic: std/counting.ctx:39:39: panic: counting::alloc: a block that this didn't give out
+//# path:
+//|   at std::counting::alloc(std::heap::Heap) (std/counting.ctx:39:39)
+//|   at std::alloc::resize(u8, std::counting::Counting(std::heap::Heap)) (std/alloc.ctx:29:32)
+//|   at main (foreign_block.ctx:10:26)

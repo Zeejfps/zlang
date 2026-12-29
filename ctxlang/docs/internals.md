@@ -337,12 +337,13 @@ A `Group`'s `failures` setting says what a failing task does to the others (spec
 asks the others to stop (`stop_group`), and is `wait_all`'s result. `Failures::keep` is for a
 group whose tasks fail alone, as a server's connections do:
 
-- **What is held.** A failing task's error is copied, under the table's mutex, into a ring on
-  std's heap that the group owns (`held`, `oldest`, `count`), which starts empty, grows from 4 by
+- **What is held.** A failing task's error is copied, under the table's mutex, into a ring that
+  the group owns (`held`, `oldest`, `count`), in a record from the same free lists as the binds'
+  records, so `task` takes nothing from any heap. It starts empty, grows from 4 by
   doubling up to the bound, `kept` or `KEPT` (64) for 0, and keeps its order when it grows. A
   task run at once fails into it the same way, and broadcasts `t.groups`, which a worker's end
   broadcasts too, so a waiting reader wakes either way.
-- **Past the bound, the oldest stay.** A failure past it, or one the heap has no room for, is
+- **Past the bound, the oldest stay.** A failure past it, or one there is no memory for, is
   counted in `dropped` and dropped. What is held is then the first failures, in order, which are
   the likeliest to say what went wrong, and holding never overwrites what a reader hasn't seen;
   a ring that dropped the oldest would keep the latest instead, and lose the cause. The count is

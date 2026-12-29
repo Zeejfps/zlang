@@ -11,7 +11,7 @@
 // links and animation lists are two flat arrays the nodes slice, so a dialogue is a handful of
 // allocations in the session heap, all given back by `free`.
 
-use std::{alloc, heap, slice}
+use std::{alloc, counting, heap, slice}
 
 namespace dlg {
     error no_such_dialog
@@ -108,17 +108,20 @@ namespace dlg {
     // Where the flat arrays are filled.
     struct Cursor { links: []mut Link, link_at: usize, anims: []mut Anim, anim_at: usize }
 
-    // Reads the DLG called `name` from the resources, in the session heap. Free it with `free`.
+    // The session heap, counting: what loaded dialogues hold of it (w.dialog_heap).
+    type Heap = counting::Counting(heap::Heap)
+
+    // Reads the DLG called `name` from the resources, in w.dialog_heap. Free it with `free`.
     fn load { mut w: world::World, name: resref::ResRef } -> !Dialog {
         let mut key = name
-        let bytes = try res::load{ fs = &w.fs, rm = w.rm.*, name = resref::bytes{ r = &key }, kind = restype::Type::dlg, realloc = heap::alloc, heap = w.heap } ifnull { return no_such_dialog }
-        let doc = gff::parse{ data = bytes, realloc = heap::alloc, heap = w.heap } iferr err{ error } {
-            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = bytes, count = 0 }
+        let bytes = try res::load{ fs = &w.fs, rm = w.rm.*, name = resref::bytes{ r = &key }, kind = restype::Type::dlg, realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap } ifnull { return no_such_dialog }
+        let doc = gff::parse{ data = bytes, realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap } iferr err{ error } {
+            _ = alloc::resize(u8, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, mem = bytes, count = 0 }
             return error
         }
-        defer gff::free{ doc, realloc = heap::alloc, heap = w.heap }
+        defer gff::free{ doc, realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap }
         return build{ &w, doc, bytes } iferr err{ error } {
-            _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = bytes, count = 0 }
+            _ = alloc::resize(u8, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, mem = bytes, count = 0 }
             return error
         }
     }
@@ -144,11 +147,11 @@ namespace dlg {
             nanims = nanims + list_len{ doc, s = reply_structs[i], label = "AnimList" }
             i = i + 1
         }
-        let entries = try alloc::make(Node, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = entry_structs.len }
-        let replies = try alloc::make(Node, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = reply_structs.len }
-        let stunts = try alloc::make(Stunt, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = stunt_structs.len }
-        let links = try alloc::make(Link, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = nlinks }
-        let anims = try alloc::make(Anim, heap::Heap){ realloc = heap::alloc, heap = w.heap, count = nanims }
+        let entries = try alloc::make(Node, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, count = entry_structs.len }
+        let replies = try alloc::make(Node, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, count = reply_structs.len }
+        let stunts = try alloc::make(Stunt, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, count = stunt_structs.len }
+        let links = try alloc::make(Link, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, count = nlinks }
+        let anims = try alloc::make(Anim, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, count = nanims }
         let mut d = Dialog{
             bytes, entries, replies, starting = links[..start_structs.len], stunts, links, anims,
             camera_model = resref_of{ doc, s = root, label = "CameraModel" },
@@ -343,12 +346,12 @@ namespace dlg {
 
     // Gives a dialogue's memory back.
     fn free { mut w: world::World, mut d: Dialog } {
-        _ = alloc::resize(Node, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = d.entries, count = 0 }
-        _ = alloc::resize(Node, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = d.replies, count = 0 }
-        _ = alloc::resize(Stunt, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = d.stunts, count = 0 }
-        _ = alloc::resize(Link, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = d.links, count = 0 }
-        _ = alloc::resize(Anim, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = d.anims, count = 0 }
-        _ = alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = w.heap, mem = d.bytes, count = 0 }
+        _ = alloc::resize(Node, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, mem = d.entries, count = 0 }
+        _ = alloc::resize(Node, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, mem = d.replies, count = 0 }
+        _ = alloc::resize(Stunt, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, mem = d.stunts, count = 0 }
+        _ = alloc::resize(Link, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, mem = d.links, count = 0 }
+        _ = alloc::resize(Anim, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, mem = d.anims, count = 0 }
+        _ = alloc::resize(u8, Heap){ realloc = counting::alloc(heap::Heap), heap = &w.dialog_heap, mem = d.bytes, count = 0 }
         d.entries = slice::empty(Node){}
         d.replies = slice::empty(Node){}
         d.stunts = slice::empty(Stunt){}

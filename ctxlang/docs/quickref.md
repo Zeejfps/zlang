@@ -324,8 +324,11 @@ let p = try alloc::new(Point, arena::Arena){ realloc = arena::alloc, &heap, valu
 ```
 
 - An allocator is a function, `alloc::Fn(S)`, over state `S` the caller holds (§14, rule 3).
-  std has three: the arena; fixed, a caller's buffer as one block that grows in place up to the
+  std has four: the arena; fixed, a caller's buffer as one block that grows in place up to the
   buffer's end (`let mut heap = fixed::new{ buf = mem[..] }`, then `realloc = fixed::alloc, &heap`);
+  counting, over any other, whose fields `bytes`, `blocks` and `peak` say what it has live, for a
+  leak check (`let mut counted = counting::new{ realloc = heap::alloc, heap = &h }`, then
+  `realloc = counting::alloc(heap::Heap), heap = &counted`);
   and the heap, the platform's general-purpose allocator
   (`let mut heap = heap::new{ &mem }`, then `realloc = heap::alloc, &heap`), whose blocks any
   `Heap` frees, from any thread: each task makes its own. `heap::count_live{ mem }` reads the
@@ -410,7 +413,7 @@ unchecked way is a pointer taken before the start, `let p: *mut Shared = &shared
 use under a mutex or with atomics (`run = bump{ shared = p, _ }`); an array through a slice of
 it. Places through a pointer or a slice aren't checked (§15, Tasks, rule 9).
 A group's first failure cancels the others; `let mut g = task::Group{ failures =
-task::Failures::keep, .. }` keeps them instead, on std's heap, at most `kept` at once (0 for 64),
+task::Failures::keep, .. }` keeps them instead, at most `kept` at once (0 for 64),
 for `task::wait_failure{ &threads, group = &g }` (the oldest, or null once the group is empty) and
 `task::wait_all_failures(S){ &threads, group = &g, realloc, &heap }` (all of them, in a slice the
 caller frees); `task::count_dropped` counts those past the bound.

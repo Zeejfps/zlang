@@ -1,7 +1,7 @@
 // basetest: checks of lib/base's data helpers (le, text, resref, ci, path, heap) on hand-made
 // inputs. Prints each failure and a count; exits 1 if any failed.
 
-use std::{Fs, Io, Mem, arena, fs, heap, io, list, map, slice}
+use std::{Fs, Io, Mem, arena, counting, fs, heap, io, list, map, slice}
 
 struct Tally { run: u32, failed: u32 }
 
@@ -136,29 +136,26 @@ fn check_resref { mut io: Io, mut t: Tally } {
 }
 
 fn check_heap { mut io: Io, mut mem: Mem, mut t: Tally } {
-    let start = heap::count_live{ mem }
     let mut heap = heap::new{ &mem }
-    let mut xs = list::new(u64){ realloc = heap::alloc, &heap }
+    let mut counted = counting::new{ realloc = heap::alloc, &heap }
+    let mut xs = list::new(u64){ realloc = counting::alloc(heap::Heap), heap = &counted }
     let mut i: u64 = 0
     while i < 100000 {
         list::push{ list = &xs, item = i } iferr { break }
         i = i + 1
     }
     let items = list::items{ list = xs }
-    let grown = heap::count_live{ mem }
-    expect{ &io, &t, ok = items.len == 100000 and items[99999] == 99999 and grown.blocks == start.blocks + 1 and grown.bytes >= start.bytes + 800000, what = "heap list growth" }
+    expect{ &io, &t, ok = items.len == 100000 and items[99999] == 99999 and counted.blocks == 1 and counted.bytes >= 800000, what = "heap list growth" }
     list::free{ list = &xs }
-    let freed = heap::count_live{ mem }
-    expect{ &io, &t, ok = freed.bytes == start.bytes and freed.blocks == start.blocks and freed.peak >= start.bytes + 800000, what = "heap frees" }
-    let mut m = map::new(resref::ResRef, u32){ realloc = heap::alloc, &heap, hash = resref::hash, eq = resref::eq }
+    expect{ &io, &t, ok = counted.bytes == 0 and counted.blocks == 0 and counted.peak >= 800000, what = "heap frees" }
+    let mut m = map::new(resref::ResRef, u32){ realloc = counting::alloc(heap::Heap), heap = &counted, hash = resref::hash, eq = resref::eq }
     map::put{ m = &m, key = resref::truncate{ name = "Module" }, value = 7 } iferr {}
     let got = map::get{ m, key = resref::truncate{ name = "module" } } ifnull 0
     expect{ &io, &t, ok = got == 7, what = "map with resref keys" }
     map::free{ m = &m }
     // std's heap gives alignments above 16 too, zeroed like the rest.
-    let big = heap::alloc{ &heap, mem = slice::empty(u8){}, new = 64, align = 32 } ifnull slice::empty(u8){}
-    expect{ &io, &t, ok = big.len == 64 and @addr(big.ptr) % 32 == 0 and big[0] == 0 and big[63] == 0 and heap::count_live{ mem }.bytes == start.bytes + 64, what = "alignment over 16" }
-    _ = heap::alloc{ &heap, mem = big, new = 0, align = 32 }
-    let end = heap::count_live{ mem }
-    expect{ &io, &t, ok = end.bytes == start.bytes and end.blocks == start.blocks, what = "heap back where it started" }
+    let big = counting::alloc{ heap = &counted, mem = slice::empty(u8){}, new = 64, align = 32 } ifnull slice::empty(u8){}
+    expect{ &io, &t, ok = big.len == 64 and @addr(big.ptr) % 32 == 0 and big[0] == 0 and big[63] == 0 and counted.bytes == 64, what = "alignment over 16" }
+    _ = counting::alloc{ heap = &counted, mem = big, new = 0, align = 32 }
+    expect{ &io, &t, ok = counted.bytes == 0 and counted.blocks == 0, what = "heap back where it started" }
 }

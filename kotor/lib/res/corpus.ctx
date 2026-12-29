@@ -20,20 +20,20 @@ namespace corpus {
 
     fn each { mut fs: Fs, h: *mut heap::Heap, game: []u8, want: &fn{ kind: u16 } -> bool, visit: &fn{ copy: Copy, data: []u8 } } -> !Totals {
         let mut w = Walk{ h, buf = slice::empty(u8){}, totals = Totals{ archives = 0, copies = 0, visited = 0, bytes = 0 } }
-        defer res::free_bytes{ h, b = w.buf }
+        defer res::free_bytes{ realloc = heap::alloc, h, b = w.buf }
 
-        let chitin = try res::find_in{ &fs, h, dir = game, name = "chitin.key" }
+        let chitin = try res::find_in{ realloc = heap::alloc, &fs, h, dir = game, name = "chitin.key" }
         if chitin != null {
-            defer res::free_bytes{ h, b = chitin }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = chitin }
             try walk_key{ &fs, &w, game, path = chitin, want, visit }
         }
         let subdirs = ["texturepacks", "modules", "lips", "rims"]
         let mut d: usize = 0
         while d < subdirs.len {
-            let dir = try res::find_in{ &fs, h, dir = game, name = subdirs[d] }
+            let dir = try res::find_in{ realloc = heap::alloc, &fs, h, dir = game, name = subdirs[d] }
             d = d + 1
             if dir == null { continue }
-            defer res::free_bytes{ h, b = dir }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = dir }
             let names = try list_dir{ &fs, h, dir }
             defer free_names{ h, names }
             let mut i: usize = 0
@@ -43,24 +43,24 @@ namespace corpus {
                 if ci::ends_with{ s = n, suffix = ".erf" } or ci::ends_with{ s = n, suffix = ".mod" } or
                     ci::ends_with{ s = n, suffix = ".rim" } or ci::ends_with{ s = n, suffix = ".sav" } {
                     let p = try path::join{ realloc = heap::alloc, heap = h, dir, name = n }
-                    defer res::free_bytes{ h, b = p }
+                    defer res::free_bytes{ realloc = heap::alloc, h, b = p }
                     try walk_archive{ &fs, &w, path = p, want, visit, nested = false }
                 }
             }
         }
-        let patch = try res::find_in{ &fs, h, dir = game, name = "patch.erf" }
+        let patch = try res::find_in{ realloc = heap::alloc, &fs, h, dir = game, name = "patch.erf" }
         if patch != null {
-            defer res::free_bytes{ h, b = patch }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = patch }
             try walk_archive{ &fs, &w, path = patch, want, visit, nested = false }
         }
-        let override_ = try res::find_in{ &fs, h, dir = game, name = "override" }
+        let override_ = try res::find_in{ realloc = heap::alloc, &fs, h, dir = game, name = "override" }
         if override_ != null {
-            defer res::free_bytes{ h, b = override_ }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = override_ }
             try walk_loose{ &fs, &w, dir = override_, want, visit }
         }
-        let saves = try res::find_in{ &fs, h, dir = game, name = "saves" }
+        let saves = try res::find_in{ realloc = heap::alloc, &fs, h, dir = game, name = "saves" }
         if saves != null {
-            defer res::free_bytes{ h, b = saves }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = saves }
             let names = try list_dir{ &fs, h, dir = saves }
             defer free_names{ h, names }
             let mut i: usize = 0
@@ -68,7 +68,7 @@ namespace corpus {
                 let n = name_at{ names, i }
                 i = i + 1
                 let slot = try path::join{ realloc = heap::alloc, heap = h, dir = saves, name = n }
-                defer res::free_bytes{ h, b = slot }
+                defer res::free_bytes{ realloc = heap::alloc, h, b = slot }
                 let is_file = fs::size{ &fs, path = slot } is ok
                 if is_file { continue }                                    // not a save slot
                 let files = list_dir{ &fs, h, dir = slot } iferr { continue }
@@ -78,7 +78,7 @@ namespace corpus {
                     let f = name_at{ names = files, i = k }
                     k = k + 1
                     let p = try path::join{ realloc = heap::alloc, heap = h, dir = slot, name = f }
-                    defer res::free_bytes{ h, b = p }
+                    defer res::free_bytes{ realloc = heap::alloc, h, b = p }
                     if ci::ends_with{ s = f, suffix = ".sav" } {
                         try walk_archive{ &fs, &w, path = p, want, visit, nested = true }
                     } else {
@@ -96,22 +96,22 @@ namespace corpus {
     fn walk_key { mut fs: Fs, mut w: Walk, game: []u8, path: []u8, want: &fn{ kind: u16 } -> bool, visit: &fn{ copy: Copy, data: []u8 } } -> ! {
         let h = w.h
         let data = try fs::read_all{ &fs, heap = h, realloc = heap::alloc, path }
-        defer res::free_bytes{ h, b = data }
+        defer res::free_bytes{ realloc = heap::alloc, h, b = data }
         let k = try key::parse{ data, realloc = heap::alloc, heap = h }
         defer _ = alloc::resize(key::Bif, heap::Heap){ realloc = heap::alloc, heap = h, mem = k.bifs, count = 0 }
         defer _ = alloc::resize(key::Entry, heap::Heap){ realloc = heap::alloc, heap = h, mem = k.entries, count = 0 }
         let mut b: usize = 0
         while b < k.bifs.len {
             let bif = k.bifs[b]
-            let full = try res::find_path{ &fs, h, dir = game, rel = bif.name } ifnull { return key::bad_bif }
-            defer res::free_bytes{ h, b = full }
+            let full = try res::find_path{ realloc = heap::alloc, &fs, h, dir = game, rel = bif.name } ifnull { return key::bad_bif }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = full }
             let file = try fs::open{ &fs, path = full, mode = fs::Mode::read }
             defer _ = fs::close{ &fs, file }
             let mut head: [20]u8
             let got = try fs::read_at{ &fs, file, offset = 0, into = head[..] }
             let bh = try key::parse_bif_header{ data = head[..got] }
-            let table = try res::read_block{ &fs, h, file, offset = bh.table_at, len = @as(usize, bh.count) * key::BIF_ENTRY }
-            defer res::free_bytes{ h, b = table }
+            let table = try res::read_block{ realloc = heap::alloc, &fs, h, file, offset = bh.table_at, len = @as(usize, bh.count) * key::BIF_ENTRY }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = table }
             w.totals.archives = w.totals.archives + 1
             let mut i: usize = 0
             while i < k.entries.len {
@@ -162,11 +162,11 @@ namespace corpus {
             let hd = try rim::parse_header{ data = head[..n] }
             let table = hd.count * 32 ifoverflow { return rim::bad_table }
             if table > size { return rim::bad_table }
-            let keys = try res::read_block{ &fs, h, file, offset = hd.keys_at, len = @as(usize, hd.count) * rim::KEY }
-            defer res::free_bytes{ h, b = keys }
+            let keys = try res::read_block{ realloc = heap::alloc, &fs, h, file, offset = hd.keys_at, len = @as(usize, hd.count) * rim::KEY }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = keys }
             return try rim::parse_members{ h = hd, keys, base = 0, size, realloc = heap::alloc, heap = h }
         }
-        return try res::read_erf_members{ &fs, h, file, base, size }
+        return try res::read_erf_members{ realloc = heap::alloc, &fs, h, file, base, size }
     }
 
     fn walk_members { mut fs: Fs, mut w: Walk, file: fs::File, path: []u8, inner: []u8, members: []res::Member, want: &fn{ kind: u16 } -> bool, visit: &fn{ copy: Copy, data: []u8 } } -> ! {
@@ -191,7 +191,7 @@ namespace corpus {
             let n = name_at{ names, i }
             i = i + 1
             let p = try path::join{ realloc = heap::alloc, heap = h, dir, name = n }
-            defer res::free_bytes{ h, b = p }
+            defer res::free_bytes{ realloc = heap::alloc, h, b = p }
             try walk_file{ &fs, &w, path = p, name = n, want, visit }
         }
     }
@@ -273,7 +273,7 @@ namespace corpus {
     }
 
     fn free_names { h: *mut heap::Heap, names: Names } {
-        res::free_bytes{ h, b = names.pool }
+        res::free_bytes{ realloc = heap::alloc, h, b = names.pool }
         _ = alloc::resize(res::Span, heap::Heap){ realloc = heap::alloc, heap = h, mem = names.spans, count = 0 }
     }
 }

@@ -8,7 +8,7 @@
 // Pass the world as `mut w: world::World` (from a `*mut World`: `w = ptr`); never read-only, which
 // would copy it.
 
-use std::{Fs, Io, alloc, arena, heap, list, map, math as libm, slice, io}
+use std::{Fs, Io, alloc, arena, counting, heap, list, map, math as libm, slice, io}
 
 namespace world {
     error no_table{ name: []u8 }
@@ -84,6 +84,7 @@ namespace world {
         fs: Fs,
         io: Io,
         heap: *mut heap::Heap,
+        dialog_heap: counting::Counting(heap::Heap),   // `heap`, counting what loaded dialogues hold of it
         rm: *mut res::Manager,
         mod_arena: *mut arena::Arena,       // module memory: reset when the module is left
         scratch: *mut arena::Arena,         // frame memory: reset after each frame
@@ -195,7 +196,7 @@ namespace world {
         let mut blank_events: rules::Events
         let globals = try globals::make{ heap, table = tables.globalcat }
         let w = World{
-            fs, io, heap, rm, mod_arena = module_arena, scratch,
+            fs, io, heap, dialog_heap = counting::new{ realloc = heap::alloc, heap }, rm, mod_arena = module_arena, scratch,
             objects = obj::new_table{ heap },
             queue = events::new_queue{ heap },
             scripts = scripts::new_cache{ heap },

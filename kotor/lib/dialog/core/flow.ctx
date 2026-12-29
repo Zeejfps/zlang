@@ -7,7 +7,7 @@
 //   dlg::update{ &w, &vm }                                                // each frame
 //   dlg::choose{ &w, &vm, choice = 0 }                                    // the player picks
 
-use std::{heap, list, math as libm, io}
+use std::{list, math as libm, io}
 
 namespace dlg {
     // The cycle of camera angles an angle-0 node takes (9.1): stepped down by one per node sent.
@@ -854,7 +854,7 @@ namespace dlg {
         free{ &w, d = &w.conversation.d }
         if w.log.dialog {
             world::prefix{ &w }
-            io::print_fmt{ io = &w.io, text = @fmt("dialog heap live {} bytes after {}\n", heap::count_live{ mem = w.heap.mem }.bytes, resref::write{ r = w.conversation.name, _ }) }
+            io::print_fmt{ io = &w.io, text = @fmt("dialog heap live {} bytes after {}\n", w.dialog_heap.bytes, resref::write{ r = w.conversation.name, _ }) }
         }
         w.conversation.d = Dialog{ .. }
         w.conversation.active = false

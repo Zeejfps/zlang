@@ -127,6 +127,11 @@ fn check_all { mut w: world::World, module: []u8, seen: *mut map::Map(u64, u8, h
         }
         check_one{ &w, d = &d, name, module, t }
         dlg::free{ &w, d = &d }
+        if w.dialog_heap.blocks != 0 {
+            t.failed = t.failed + 1
+            io::print_fmt{ io = &w.io, text = @fmt("{}: {} bytes in {} blocks not freed\n", resref::write{ r = name, _ }, w.dialog_heap.bytes, w.dialog_heap.blocks) }
+            return
+        }
     }
     arena::reset{ heap = w.scratch }
 }

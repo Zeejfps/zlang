@@ -24,7 +24,8 @@
 // its archive. Archive files stay open while mounted. rims/ is never mounted: everything in it is
 // in chitin too (resources.md, "Our engine").
 //
-// Memory: the manager's index lives in the heap::Heap it is opened with, which must outlive it.
+// Memory: the manager's index lives in the allocator it is opened with, which must outlive it:
+// std's heap (`open`), or any other (`open_over`).
 // What `read` and `load` return comes from the caller's allocator and is the caller's.
 
 use std::{Fs, alloc, fs, heap, list, map, os, slice}
@@ -66,7 +67,7 @@ namespace res {
 
     struct Span { start: u32, len: u32 }
 
-    struct Source {
+    struct SourceOver(H) {
         id: u32,                                // stable while mounted; Locs name it
         class: Class,
         owner: Owner,
@@ -76,7 +77,7 @@ namespace res {
         names: []mut Span,                      // a directory's file names, or a KEY's BIF names, in pool
         pool: alloc::Bytes,
         members: []mut Member,
-        index: map::Map(Key, u32, heap::Heap),  // key to member
+        index: map::Map(Key, u32, H),  // key to member
     }
 
     // The install's directories that exist, by their names on disk; empty if absent.
@@ -91,33 +92,44 @@ namespace res {
         streamsounds: alloc::Bytes,
     }
 
-    struct Manager {
-        heap: *mut heap::Heap,
+    // The manager over an allocator of the caller's, `realloc` with its state `heap`: a leak check
+    // gives it std's counting. The game's, over std's heap, is a `Manager`.
+    struct ManagerOver(H) {
+        realloc: alloc::Fn(H),
+        heap: *mut H,
         game: alloc::Bytes,
         dirs: Dirs,
-        sources: list::List(Source, heap::Heap),   // in search order
+        sources: list::List(SourceOver(H), H),   // in search order
         next_id: u32,
         module: alloc::Bytes,                       // the mounted module's name, or empty
         quality: u32,                               // the texture pack row in use
     }
+
+    type Manager = ManagerOver(heap::Heap)
 
     // Where a resource was found: valid while its source stays mounted.
     struct Loc { source: u32, member: u32, size: u32, class: Class }
 
     // ---- opening
 
+    // As open_over, on std's heap.
+    fn open { mut fs: Fs, heap: *mut heap::Heap, game: []u8 } -> !Manager {
+        return try open_over{ &fs, realloc = heap::alloc, heap, game }
+    }
+
     // Opens the game in directory `game`: Override/, chitin.key, patch.erf, the stream folders,
     // and the texture packs of swkotor.ini's Texture Quality (texpacks.2da's row; 0 if unset).
-    fn open { mut fs: Fs, heap: *mut heap::Heap, game: []u8 } -> !Manager {
-        let mut rm = Manager{
+    fn open_over(H) { mut fs: Fs, realloc: alloc::Fn(H), heap: *mut H, game: []u8 } -> !ManagerOver(H) {
+        let mut rm = ManagerOver(H){
+            realloc,
             heap,
-            game = try copy_bytes{ h = heap, b = game },
+            game = try copy_bytes{ realloc, h = heap, b = game },
             dirs = Dirs{
                 override_ = slice::empty(u8){}, modules = slice::empty(u8){}, lips = slice::empty(u8){},
                 packs = slice::empty(u8){}, movies = slice::empty(u8){}, streamwaves = slice::empty(u8){},
                 streammusic = slice::empty(u8){}, streamsounds = slice::empty(u8){},
             },
-            sources = list::new(Source, heap::Heap){ realloc = heap::alloc, heap },
+            sources = list::new(SourceOver(H), H){ realloc, heap },
             next_id = 1,
             module = slice::empty(u8){},
             quality = 0,
@@ -125,62 +137,62 @@ namespace res {
         let mut ok = false
         defer { if not ok { close{ &fs, &rm } } }
 
-        rm.dirs.override_ = try find_in{ &fs, h = heap, dir = game, name = "override" } ifnull slice::empty(u8){}
-        rm.dirs.modules = try find_in{ &fs, h = heap, dir = game, name = "modules" } ifnull slice::empty(u8){}
-        rm.dirs.lips = try find_in{ &fs, h = heap, dir = game, name = "lips" } ifnull slice::empty(u8){}
-        rm.dirs.packs = try find_in{ &fs, h = heap, dir = game, name = "texturepacks" } ifnull slice::empty(u8){}
-        rm.dirs.movies = try find_in{ &fs, h = heap, dir = game, name = "movies" } ifnull slice::empty(u8){}
-        rm.dirs.streamwaves = try find_in{ &fs, h = heap, dir = game, name = "streamwaves" } ifnull slice::empty(u8){}
-        rm.dirs.streammusic = try find_in{ &fs, h = heap, dir = game, name = "streammusic" } ifnull slice::empty(u8){}
-        rm.dirs.streamsounds = try find_in{ &fs, h = heap, dir = game, name = "streamsounds" } ifnull slice::empty(u8){}
+        rm.dirs.override_ = try find_in{ realloc, &fs, h = heap, dir = game, name = "override" } ifnull slice::empty(u8){}
+        rm.dirs.modules = try find_in{ realloc, &fs, h = heap, dir = game, name = "modules" } ifnull slice::empty(u8){}
+        rm.dirs.lips = try find_in{ realloc, &fs, h = heap, dir = game, name = "lips" } ifnull slice::empty(u8){}
+        rm.dirs.packs = try find_in{ realloc, &fs, h = heap, dir = game, name = "texturepacks" } ifnull slice::empty(u8){}
+        rm.dirs.movies = try find_in{ realloc, &fs, h = heap, dir = game, name = "movies" } ifnull slice::empty(u8){}
+        rm.dirs.streamwaves = try find_in{ realloc, &fs, h = heap, dir = game, name = "streamwaves" } ifnull slice::empty(u8){}
+        rm.dirs.streammusic = try find_in{ realloc, &fs, h = heap, dir = game, name = "streammusic" } ifnull slice::empty(u8){}
+        rm.dirs.streamsounds = try find_in{ realloc, &fs, h = heap, dir = game, name = "streamsounds" } ifnull slice::empty(u8){}
 
         // In the engine's start-up order (resman.md, 0x005f8550), less the absent Xbox and NWN
         // sources and rims/.
         if rm.dirs.override_.len > 0 { try mount_dir{ &fs, &rm, path = rm.dirs.override_, owner = Owner::game } }
-        let chitin = try find_in{ &fs, h = heap, dir = game, name = "chitin.key" } ifnull { return no_chitin }
-        defer free_bytes{ h = heap, b = chitin }
+        let chitin = try find_in{ realloc, &fs, h = heap, dir = game, name = "chitin.key" } ifnull { return no_chitin }
+        defer free_bytes{ realloc, h = heap, b = chitin }
         try mount_key{ &fs, &rm, path = chitin }
         if rm.dirs.override_.len > 0 {
-            let textures = try find_archive{ &fs, h = heap, dir = rm.dirs.override_, stem = "textures" }
+            let textures = try find_archive{ realloc, &fs, h = heap, dir = rm.dirs.override_, stem = "textures" }
             if textures != null {
-                defer free_bytes{ h = heap, b = textures }
+                defer free_bytes{ realloc, h = heap, b = textures }
                 try mount_erf{ &fs, &rm, path = textures, base = 0, size = null, class = Class::erf1, owner = Owner::game }
             }
         }
-        let patch = try find_in{ &fs, h = heap, dir = game, name = "patch.erf" }
+        let patch = try find_in{ realloc, &fs, h = heap, dir = game, name = "patch.erf" }
         if patch != null {
-            defer free_bytes{ h = heap, b = patch }
+            defer free_bytes{ realloc, h = heap, b = patch }
             try mount_erf{ &fs, &rm, path = patch, base = 0, size = null, class = Class::erf1, owner = Owner::game }
         }
         if rm.dirs.movies.len > 0 { try mount_dir{ &fs, &rm, path = rm.dirs.movies, owner = Owner::game } }
         if rm.dirs.streamwaves.len > 0 { try mount_dir{ &fs, &rm, path = rm.dirs.streamwaves, owner = Owner::game } }
         if rm.dirs.streammusic.len > 0 { try mount_dir{ &fs, &rm, path = rm.dirs.streammusic, owner = Owner::game } }
 
-        try mount_texture_packs{ &fs, &rm, quality = try ini_quality{ &fs, h = heap, game } }
+        try mount_texture_packs{ &fs, &rm, quality = try ini_quality{ realloc, &fs, h = heap, game } }
         ok = true
         return rm
     }
 
     // Unmounts everything and frees the manager's memory.
-    fn close { mut fs: Fs, mut rm: Manager } {
+    fn close(H) { mut fs: Fs, mut rm: ManagerOver(H) } {
         let h = rm.heap
         let items = list::items{ list = rm.sources }
         let mut i: usize = 0
         while i < items.len {
-            free_source{ &fs, h, src = &items[i] }
+            free_source{ realloc = rm.realloc, &fs, h, src = &items[i] }
             i = i + 1
         }
         list::free{ list = &rm.sources }
-        free_bytes{ h, b = rm.game }
-        free_bytes{ h, b = rm.module }
-        free_bytes{ h, b = rm.dirs.override_ }
-        free_bytes{ h, b = rm.dirs.modules }
-        free_bytes{ h, b = rm.dirs.lips }
-        free_bytes{ h, b = rm.dirs.packs }
-        free_bytes{ h, b = rm.dirs.movies }
-        free_bytes{ h, b = rm.dirs.streamwaves }
-        free_bytes{ h, b = rm.dirs.streammusic }
-        free_bytes{ h, b = rm.dirs.streamsounds }
+        free_bytes{ realloc = rm.realloc, h, b = rm.game }
+        free_bytes{ realloc = rm.realloc, h, b = rm.module }
+        free_bytes{ realloc = rm.realloc, h, b = rm.dirs.override_ }
+        free_bytes{ realloc = rm.realloc, h, b = rm.dirs.modules }
+        free_bytes{ realloc = rm.realloc, h, b = rm.dirs.lips }
+        free_bytes{ realloc = rm.realloc, h, b = rm.dirs.packs }
+        free_bytes{ realloc = rm.realloc, h, b = rm.dirs.movies }
+        free_bytes{ realloc = rm.realloc, h, b = rm.dirs.streamwaves }
+        free_bytes{ realloc = rm.realloc, h, b = rm.dirs.streammusic }
+        free_bytes{ realloc = rm.realloc, h, b = rm.dirs.streamsounds }
         rm.game = slice::empty(u8){}
         rm.module = slice::empty(u8){}
         rm.dirs = Dirs{
@@ -191,11 +203,11 @@ namespace res {
     }
 
     // swkotor.ini's [Graphics Options] Texture Quality, 0 if the file or the key is missing.
-    fn ini_quality { mut fs: Fs, h: *mut heap::Heap, game: []u8 } -> !u32 {
-        let p = try find_in{ &fs, h, dir = game, name = "swkotor.ini" } ifnull { return 0 }
-        defer free_bytes{ h, b = p }
-        let data = fs::read_all{ &fs, heap = h, realloc = heap::alloc, path = p } iferr { return 0 }
-        defer free_bytes{ h, b = data }
+    fn ini_quality(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, game: []u8 } -> !u32 {
+        let p = try find_in{ realloc, &fs, h, dir = game, name = "swkotor.ini" } ifnull { return 0 }
+        defer free_bytes{ realloc, h, b = p }
+        let data = fs::read_all{ &fs, heap = h, realloc, path = p } iferr { return 0 }
+        defer free_bytes{ realloc, h, b = data }
         let v = ini::get{ data, section = "Graphics Options", key = "Texture Quality" } ifnull { return 0 }
         let n = text::scan_int{ s = v } ifnull 0
         if n < 0 or n > 3 { return 0 }
@@ -210,7 +222,7 @@ namespace res {
     // `save` if it holds one (a SAVEGAME.sav; empty for none), else <m>.rim unless a .mod was
     // mounted. Unmounts the module mounted before. Fails with no_module if there is neither a .mod
     // nor a .rim.
-    fn mount_module { mut fs: Fs, mut rm: Manager, name: []u8, save: []u8 } -> ! {
+    fn mount_module(H) { mut fs: Fs, mut rm: ManagerOver(H), name: []u8, save: []u8 } -> ! {
         unmount_module{ &fs, &rm }
         let h = rm.heap
         let mut ok = false
@@ -219,69 +231,69 @@ namespace res {
         if name.len + 8 > buf.len { return no_module }
 
         if rm.dirs.lips.len > 0 {
-            let loc = try find_archive{ &fs, h, dir = rm.dirs.lips, stem = concat{ a = name, b = "_loc", into = buf[..] } }
+            let loc = try find_archive{ realloc = rm.realloc, &fs, h, dir = rm.dirs.lips, stem = concat{ a = name, b = "_loc", into = buf[..] } }
             if loc != null {
-                defer free_bytes{ h, b = loc }
+                defer free_bytes{ realloc = rm.realloc, h, b = loc }
                 try mount_erf{ &fs, &rm, path = loc, base = 0, size = null, class = Class::erf2, owner = Owner::module }
             }
-            let global = try find_archive{ &fs, h, dir = rm.dirs.lips, stem = "localization" }
+            let global = try find_archive{ realloc = rm.realloc, &fs, h, dir = rm.dirs.lips, stem = "localization" }
             if global != null {
-                defer free_bytes{ h, b = global }
+                defer free_bytes{ realloc = rm.realloc, h, b = global }
                 try mount_erf{ &fs, &rm, path = global, base = 0, size = null, class = Class::erf2, owner = Owner::module }
             }
         }
         let mut have_mod = false
         let mut have_area = false
         if rm.dirs.modules.len > 0 {
-            let packed = try find_in{ &fs, h, dir = rm.dirs.modules, name = concat{ a = name, b = ".mod", into = buf[..] } }
+            let packed = try find_in{ realloc = rm.realloc, &fs, h, dir = rm.dirs.modules, name = concat{ a = name, b = ".mod", into = buf[..] } }
             if packed != null {
-                defer free_bytes{ h, b = packed }
+                defer free_bytes{ realloc = rm.realloc, h, b = packed }
                 try mount_erf{ &fs, &rm, path = packed, base = 0, size = null, class = Class::erf2, owner = Owner::module }
                 have_mod = true
                 have_area = true
             } else {
-                let rest = try find_in{ &fs, h, dir = rm.dirs.modules, name = concat{ a = name, b = "_s.rim", into = buf[..] } }
+                let rest = try find_in{ realloc = rm.realloc, &fs, h, dir = rm.dirs.modules, name = concat{ a = name, b = "_s.rim", into = buf[..] } }
                 if rest != null {
-                    defer free_bytes{ h, b = rest }
+                    defer free_bytes{ realloc = rm.realloc, h, b = rest }
                     try mount_rim{ &fs, &rm, path = rest, owner = Owner::module }
                 }
             }
         }
         if save.len > 0 {
-            let at = try find_saved_module{ &fs, h, save, name }
+            let at = try find_saved_module{ realloc = rm.realloc, &fs, h, save, name }
             if at != null {
                 try mount_erf{ &fs, &rm, path = save, base = at.offset, size = at.size, class = Class::erf2, owner = Owner::module }
                 have_area = true
             }
         }
         if not have_area and not have_mod and rm.dirs.modules.len > 0 {
-            let area = try find_in{ &fs, h, dir = rm.dirs.modules, name = concat{ a = name, b = ".rim", into = buf[..] } }
+            let area = try find_in{ realloc = rm.realloc, &fs, h, dir = rm.dirs.modules, name = concat{ a = name, b = ".rim", into = buf[..] } }
             if area != null {
-                defer free_bytes{ h, b = area }
+                defer free_bytes{ realloc = rm.realloc, h, b = area }
                 try mount_rim{ &fs, &rm, path = area, owner = Owner::module }
                 have_area = true
             }
         }
         if not have_area { return no_module }
-        rm.module = try copy_bytes{ h, b = name }
+        rm.module = try copy_bytes{ realloc = rm.realloc, h, b = name }
         ok = true
     }
 
     // Unmounts the module's sources, if one is mounted.
-    fn unmount_module { mut fs: Fs, mut rm: Manager } {
+    fn unmount_module(H) { mut fs: Fs, mut rm: ManagerOver(H) } {
         unmount_owner{ &fs, &rm, owner = Owner::module }
-        free_bytes{ h = rm.heap, b = rm.module }
+        free_bytes{ realloc = rm.realloc, h = rm.heap, b = rm.module }
         rm.module = slice::empty(u8){}
     }
 
     // The module `name`'s saved state in the saved game at `save`: its member `<name>.sav`.
-    fn find_saved_module { mut fs: Fs, h: *mut heap::Heap, save: []u8, name: []u8 } -> !?Member {
+    fn find_saved_module(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, save: []u8, name: []u8 } -> !?Member {
         if name.len > resref::MAX { return null }
         let file = try fs::open{ &fs, path = save, mode = fs::Mode::read }
         defer _ = fs::close{ &fs, file }
         let size = try file_size32{ &fs, path = save }
-        let members = try read_erf_members{ &fs, h, file, base = 0, size }
-        defer _ = alloc::resize(Member, heap::Heap){ realloc = heap::alloc, heap = h, mem = members, count = 0 }
+        let members = try read_erf_members{ realloc, &fs, h, file, base = 0, size }
+        defer _ = alloc::resize(Member, H){ realloc, heap = h, mem = members, count = 0 }
         let want = resref::truncate{ name }
         let mut i: usize = 0
         while i < members.len {
@@ -296,17 +308,17 @@ namespace res {
     // Mounts the texture packs of row `quality` of texpacks.2da, as the engine does for swkotor.ini's
     // Texture Quality (resources.md, "Texture packs"): above 3 means 0, and 3 has no row, so no
     // pack. Replaces the packs mounted before.
-    fn mount_texture_packs { mut fs: Fs, mut rm: Manager, quality: u32 } -> ! {
+    fn mount_texture_packs(H) { mut fs: Fs, mut rm: ManagerOver(H), quality: u32 } -> ! {
         unmount_owner{ &fs, &rm, owner = Owner::packs }
         let row = if quality > 3 { 0 } else { quality }
         rm.quality = row
         if row == 3 or rm.dirs.packs.len == 0 { return }
         let h = rm.heap
         let loc = find{ rm, name = "texpacks", kind = restype::Type::twoda } ifnull { return }
-        let data = try read{ &fs, rm, loc, realloc = heap::alloc, heap = h }
-        defer free_bytes{ h, b = data }
-        let t = try twoda::parse{ data, realloc = heap::alloc, heap = h }
-        defer twoda::free{ t, realloc = heap::alloc, heap = h }
+        let data = try read{ &fs, rm, loc, realloc = rm.realloc, heap = h }
+        defer free_bytes{ realloc = rm.realloc, h, b = data }
+        let t = try twoda::parse{ data, realloc = rm.realloc, heap = h }
+        defer twoda::free{ t, realloc = rm.realloc, heap = h }
         let mut texture: [64]u8
         let mut gui: [64]u8
         let tn = copy_name{ s = twoda::get_string{ t, row = row, column = "texture" } ifnull "", into = texture[..] }
@@ -316,10 +328,10 @@ namespace res {
         try mount_pack{ &fs, &rm, stem = gn }
     }
 
-    fn mount_pack { mut fs: Fs, mut rm: Manager, stem: []u8 } -> ! {
+    fn mount_pack(H) { mut fs: Fs, mut rm: ManagerOver(H), stem: []u8 } -> ! {
         if stem.len == 0 { return }
-        let p = try find_archive{ &fs, h = rm.heap, dir = rm.dirs.packs, stem } ifnull { return }
-        defer free_bytes{ h = rm.heap, b = p }
+        let p = try find_archive{ realloc = rm.realloc, &fs, h = rm.heap, dir = rm.dirs.packs, stem } ifnull { return }
+        defer free_bytes{ realloc = rm.realloc, h = rm.heap, b = p }
         try mount_erf{ &fs, &rm, path = p, base = 0, size = null, class = Class::erf2, owner = Owner::packs }
     }
 
@@ -333,16 +345,16 @@ namespace res {
 
     // The resource `name` (at most 16 bytes, any case) of type `kind` in the first source that
     // has it, or null.
-    fn find { rm: Manager, name: []u8, kind: restype::Type } -> ?Loc {
+    fn find(H) { rm: ManagerOver(H), name: []u8, kind: restype::Type } -> ?Loc {
         if name.len > resref::MAX or name.len == 0 { return null }
         return find_key{ rm, key = Key{ name = resref::truncate{ name }, kind = @as(u16, kind) } }
     }
 
-    fn find_ref { rm: Manager, name: resref::ResRef, kind: restype::Type } -> ?Loc {
+    fn find_ref(H) { rm: ManagerOver(H), name: resref::ResRef, kind: restype::Type } -> ?Loc {
         return find_key{ rm, key = Key{ name, kind = @as(u16, kind) } }
     }
 
-    fn find_key { rm: Manager, key: Key } -> ?Loc {
+    fn find_key(H) { rm: ManagerOver(H), key: Key } -> ?Loc {
         let items = list::items{ list = rm.sources }
         let mut i: usize = 0
         while i < items.len {
@@ -356,12 +368,12 @@ namespace res {
     }
 
     // The resource's bytes, in memory from `realloc`.
-    fn read(S) { mut fs: Fs, rm: Manager, loc: Loc, realloc: alloc::Fn(S), mut heap: S } -> !alloc::Bytes {
+    fn read(S, H) { mut fs: Fs, rm: ManagerOver(H), loc: Loc, realloc: alloc::Fn(S), mut heap: S } -> !alloc::Bytes {
         let src = source_by_id{ rm, id = loc.source } ifnull { return stale }
         let m = src.members[loc.member]
         if src.class == Class::dir {
-            let p = try path::join{ realloc = heap::alloc, heap = rm.heap, dir = src.path, name = name_of{ src, i = m.file } }
-            defer free_bytes{ h = rm.heap, b = p }
+            let p = try path::join{ realloc = rm.realloc, heap = rm.heap, dir = src.path, name = name_of{ src, i = m.file } }
+            defer free_bytes{ realloc = rm.realloc, h = rm.heap, b = p }
             return try fs::read_all{ &fs, &heap, realloc, path = p }
         }
         let out = try alloc::make(u8, S){ realloc, &heap, count = m.size }
@@ -378,7 +390,7 @@ namespace res {
 
     // Reads part of the resource, from `offset` bytes into it, into `into`: for streaming a large
     // one. Returns how many bytes; fewer than into.len only at its end.
-    fn read_part { mut fs: Fs, rm: Manager, loc: Loc, offset: u32, into: []mut u8 } -> !usize {
+    fn read_part(H) { mut fs: Fs, rm: ManagerOver(H), loc: Loc, offset: u32, into: []mut u8 } -> !usize {
         let src = source_by_id{ rm, id = loc.source } ifnull { return stale }
         let m = src.members[loc.member]
         if offset >= m.size { return 0 }
@@ -394,7 +406,7 @@ namespace res {
     }
 
     // Finds and reads a resource: null if no source has it.
-    fn load(S) { mut fs: Fs, rm: Manager, name: []u8, kind: restype::Type, realloc: alloc::Fn(S), mut heap: S } -> !?alloc::Bytes {
+    fn load(S, H) { mut fs: Fs, rm: ManagerOver(H), name: []u8, kind: restype::Type, realloc: alloc::Fn(S), mut heap: S } -> !?alloc::Bytes {
         let loc = find{ rm, name, kind } ifnull { return null }
         return try read{ &fs, rm, loc, realloc, &heap }
     }
@@ -406,7 +418,7 @@ namespace res {
     // it asks which class of source holds the name as tpc, dds, 4pc and tga, ranks the classes
     // directory > RIM > ERF > KEY, and loads the TPC when its class ranks at least as high as the
     // best of the others'. Otherwise the TGA (or, if there is none, the best of dds and 4pc).
-    fn find_texture { rm: Manager, name: []u8 } -> ?Texture {
+    fn find_texture(H) { rm: ManagerOver(H), name: []u8 } -> ?Texture {
         let tpc = find{ rm, name, kind = restype::Type::tpc }
         let dds = find{ rm, name, kind = restype::Type::dds }
         let fourpc = find{ rm, name, kind = restype::Type::fourpc }
@@ -439,7 +451,7 @@ namespace res {
 
     // Every resource of type `kind` the search can find, once each, where the search finds it
     // (the first source that has the name), in search order, in memory from `realloc`.
-    fn list_type(S) { rm: Manager, kind: restype::Type, realloc: alloc::Fn(S), mut heap: S } -> ![]mut Found {
+    fn list_type(S, H) { rm: ManagerOver(H), kind: restype::Type, realloc: alloc::Fn(S), mut heap: S } -> ![]mut Found {
         let id = @as(u16, kind)
         let mut seen = map::new(resref::ResRef, u8, S){ realloc, heap = &heap, hash = resref::hash, eq = resref::eq }
         defer map::free{ m = &seen }
@@ -470,20 +482,20 @@ namespace res {
 
     // The path of the file or directory a Loc's source is: an archive, or for a directory source
     // the directory. Empty for a stale Loc.
-    fn source_path { rm: Manager, loc: Loc } -> []u8 {
+    fn source_path(H) { rm: ManagerOver(H), loc: Loc } -> []u8 {
         let src = source_by_id{ rm, id = loc.source } ifnull { return rm.game[..0] }
         return src.path
     }
 
     // The file inside the source that holds the resource: a KEY's BIF (`data\models.bif`), a
     // directory's file name; empty for an ERF or a RIM.
-    fn member_file { rm: Manager, loc: Loc } -> []u8 {
+    fn member_file(H) { rm: ManagerOver(H), loc: Loc } -> []u8 {
         let src = source_by_id{ rm, id = loc.source } ifnull { return rm.game[..0] }
         if src.names.len == 0 { return src.path[..0] }
         return name_of{ src, i = src.members[loc.member].file }
     }
 
-    fn member_of { rm: Manager, loc: Loc } -> ?Member {
+    fn member_of(H) { rm: ManagerOver(H), loc: Loc } -> ?Member {
         let src = source_by_id{ rm, id = loc.source } ifnull { return null }
         return src.members[loc.member]
     }
@@ -497,7 +509,7 @@ namespace res {
     // The path of voice-over `name`: streamwaves/<1-5>/<6-11>/<name>.wav for a 16-character name
     // that starts with `n` and whose second character isn't `_`, else streamwaves/<name>.wav.
     // Characters counted from 0. Whether the file exists isn't checked.
-    fn voice_path(S) { rm: Manager, name: []u8, realloc: alloc::Fn(S), mut heap: S } -> !alloc::Bytes {
+    fn voice_path(S, H) { rm: ManagerOver(H), name: []u8, realloc: alloc::Fn(S), mut heap: S } -> !alloc::Bytes {
         let nested = name.len == 16 and (name[0] == 'n' or name[0] == 'N') and name[1] != '_'
         let rel = try alloc::make(u8, S){ realloc, &heap, count = name.len + 4 + if nested { 13 } else { 0 } }
         defer _ = alloc::resize(u8, S){ realloc, &heap, mem = rel, count = 0 }
@@ -514,11 +526,11 @@ namespace res {
     }
 
     // streammusic/<name>.wav and streamsounds/<name>.wav.
-    fn music_path(S) { rm: Manager, name: []u8, realloc: alloc::Fn(S), mut heap: S } -> !alloc::Bytes {
+    fn music_path(S, H) { rm: ManagerOver(H), name: []u8, realloc: alloc::Fn(S), mut heap: S } -> !alloc::Bytes {
         return try stream_file{ dir = rm.dirs.streammusic, name, realloc, &heap }
     }
 
-    fn sound_path(S) { rm: Manager, name: []u8, realloc: alloc::Fn(S), mut heap: S } -> !alloc::Bytes {
+    fn sound_path(S, H) { rm: ManagerOver(H), name: []u8, realloc: alloc::Fn(S), mut heap: S } -> !alloc::Bytes {
         return try stream_file{ dir = rm.dirs.streamsounds, name, realloc, &heap }
     }
 
@@ -540,16 +552,16 @@ namespace res {
     // A directory: every file in it (not its subdirectories), named as the engine names them:
     // the resref is the name up to the first `.`, cut to 16 bytes; the type the three characters
     // after it. Files with no `.`, a leading `.` or an unknown type are skipped.
-    fn mount_dir { mut fs: Fs, mut rm: Manager, path: []u8, owner: Owner } -> ! {
+    fn mount_dir(H) { mut fs: Fs, mut rm: ManagerOver(H), path: []u8, owner: Owner } -> ! {
         let h = rm.heap
-        let mut src = try new_source{ h, class = Class::dir, owner, path }
-        let mut pool = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = h }
-        let mut names = list::new(Span, heap::Heap){ realloc = heap::alloc, heap = h }
-        let mut members = list::new(Member, heap::Heap){ realloc = heap::alloc, heap = h }
+        let mut src = try new_source{ realloc = rm.realloc, h, class = Class::dir, owner, path }
+        let mut pool = list::new(u8, H){ realloc = rm.realloc, heap = h }
+        let mut names = list::new(Span, H){ realloc = rm.realloc, heap = h }
+        let mut members = list::new(Member, H){ realloc = rm.realloc, heap = h }
         let mut ok = false
         defer {
             if not ok {
-                free_source{ &fs, h, src = &src }
+                free_source{ realloc = rm.realloc, &fs, h, src = &src }
                 list::free{ list = &pool }
                 list::free{ list = &names }
                 list::free{ list = &members }
@@ -583,26 +595,26 @@ namespace res {
     }
 
     // An ERF at `path`, or nested in it at `base` with `size` bytes (a module's state in a save).
-    fn mount_erf { mut fs: Fs, mut rm: Manager, path: []u8, base: u32, size: ?u32, class: Class, owner: Owner } -> ! {
+    fn mount_erf(H) { mut fs: Fs, mut rm: ManagerOver(H), path: []u8, base: u32, size: ?u32, class: Class, owner: Owner } -> ! {
         let h = rm.heap
         let file = try fs::open{ &fs, path, mode = fs::Mode::read }
         let total = size ifnull (file_size32{ &fs, path } iferr err{ error } {
             _ = fs::close{ &fs, file }
             return error
         })
-        let members = read_erf_members{ &fs, h, file, base, size = total } iferr err{ error } {
+        let members = read_erf_members{ realloc = rm.realloc, &fs, h, file, base, size = total } iferr err{ error } {
             _ = fs::close{ &fs, file }
             return error
         }
-        let mut src = new_source{ h, class, owner, path } iferr err{ error } {
-            _ = alloc::resize(Member, heap::Heap){ realloc = heap::alloc, heap = h, mem = members, count = 0 }
+        let mut src = new_source{ realloc = rm.realloc, h, class, owner, path } iferr err{ error } {
+            _ = alloc::resize(Member, H){ realloc = rm.realloc, heap = h, mem = members, count = 0 }
             _ = fs::close{ &fs, file }
             return error
         }
         src.members = members
         src.base = base
-        src.files = alloc::make(fs::File, heap::Heap){ realloc = heap::alloc, heap = h, count = 1 } iferr err{ error } {
-            free_source{ &fs, h, src = &src }
+        src.files = alloc::make(fs::File, H){ realloc = rm.realloc, heap = h, count = 1 } iferr err{ error } {
+            free_source{ realloc = rm.realloc, &fs, h, src = &src }
             _ = fs::close{ &fs, file }
             return error
         }
@@ -610,35 +622,35 @@ namespace res {
         try add_source{ &fs, &rm, src }
     }
 
-    fn read_erf_members { mut fs: Fs, h: *mut heap::Heap, file: fs::File, base: u32, size: u32 } -> ![]mut Member {
+    fn read_erf_members(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, file: fs::File, base: u32, size: u32 } -> ![]mut Member {
         let mut head: [160]u8
         let got = try fs::read_at{ &fs, file, offset = base, into = head[..] }
         let hd = try erf::parse_header{ data = head[..got] }
         let n = @as(usize, hd.count)
         let table = n * 32 ifoverflow { return erf::bad_table }
         if table > size { return erf::bad_table }
-        let keys = try read_block{ &fs, h, file, offset = @as(u64, base) + hd.keys_at, len = n * erf::KEY }
-        defer free_bytes{ h, b = keys }
-        let resources = try read_block{ &fs, h, file, offset = @as(u64, base) + hd.resources_at, len = n * erf::RESOURCE }
-        defer free_bytes{ h, b = resources }
-        return try erf::parse_members{ h = hd, keys, resources, base, size, realloc = heap::alloc, heap = h }
+        let keys = try read_block{ realloc, &fs, h, file, offset = @as(u64, base) + hd.keys_at, len = n * erf::KEY }
+        defer free_bytes{ realloc, h, b = keys }
+        let resources = try read_block{ realloc, &fs, h, file, offset = @as(u64, base) + hd.resources_at, len = n * erf::RESOURCE }
+        defer free_bytes{ realloc, h, b = resources }
+        return try erf::parse_members{ h = hd, keys, resources, base, size, realloc, heap = h }
     }
 
-    fn mount_rim { mut fs: Fs, mut rm: Manager, path: []u8, owner: Owner } -> ! {
+    fn mount_rim(H) { mut fs: Fs, mut rm: ManagerOver(H), path: []u8, owner: Owner } -> ! {
         let h = rm.heap
         let file = try fs::open{ &fs, path, mode = fs::Mode::read }
-        let members = read_rim_members{ &fs, h, file, path } iferr err{ error } {
+        let members = read_rim_members{ realloc = rm.realloc, &fs, h, file, path } iferr err{ error } {
             _ = fs::close{ &fs, file }
             return error
         }
-        let mut src = new_source{ h, class = Class::rim, owner, path } iferr err{ error } {
-            _ = alloc::resize(Member, heap::Heap){ realloc = heap::alloc, heap = h, mem = members, count = 0 }
+        let mut src = new_source{ realloc = rm.realloc, h, class = Class::rim, owner, path } iferr err{ error } {
+            _ = alloc::resize(Member, H){ realloc = rm.realloc, heap = h, mem = members, count = 0 }
             _ = fs::close{ &fs, file }
             return error
         }
         src.members = members
-        src.files = alloc::make(fs::File, heap::Heap){ realloc = heap::alloc, heap = h, count = 1 } iferr err{ error } {
-            free_source{ &fs, h, src = &src }
+        src.files = alloc::make(fs::File, H){ realloc = rm.realloc, heap = h, count = 1 } iferr err{ error } {
+            free_source{ realloc = rm.realloc, &fs, h, src = &src }
             _ = fs::close{ &fs, file }
             return error
         }
@@ -646,7 +658,7 @@ namespace res {
         try add_source{ &fs, &rm, src }
     }
 
-    fn read_rim_members { mut fs: Fs, h: *mut heap::Heap, file: fs::File, path: []u8 } -> ![]mut Member {
+    fn read_rim_members(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, file: fs::File, path: []u8 } -> ![]mut Member {
         let size = try file_size32{ &fs, path }
         let mut head: [120]u8
         let got = try fs::read_at{ &fs, file, offset = 0, into = head[..] }
@@ -654,25 +666,25 @@ namespace res {
         let n = @as(usize, hd.count)
         let table = n * 32 ifoverflow { return rim::bad_table }
         if table > size { return rim::bad_table }
-        let keys = try read_block{ &fs, h, file, offset = hd.keys_at, len = n * rim::KEY }
-        defer free_bytes{ h, b = keys }
-        return try rim::parse_members{ h = hd, keys, base = 0, size, realloc = heap::alloc, heap = h }
+        let keys = try read_block{ realloc, &fs, h, file, offset = hd.keys_at, len = n * rim::KEY }
+        defer free_bytes{ realloc, h, b = keys }
+        return try rim::parse_members{ h = hd, keys, base = 0, size, realloc, heap = h }
     }
 
     // chitin.key and its BIFs. A key whose BIF entry is missing or outside the BIF is left out.
-    fn mount_key { mut fs: Fs, mut rm: Manager, path: []u8 } -> ! {
+    fn mount_key(H) { mut fs: Fs, mut rm: ManagerOver(H), path: []u8 } -> ! {
         let h = rm.heap
-        let data = try fs::read_all{ &fs, heap = h, realloc = heap::alloc, path }
-        defer free_bytes{ h, b = data }
-        let k = try key::parse{ data, realloc = heap::alloc, heap = h }
-        defer _ = alloc::resize(key::Bif, heap::Heap){ realloc = heap::alloc, heap = h, mem = k.bifs, count = 0 }
-        defer _ = alloc::resize(key::Entry, heap::Heap){ realloc = heap::alloc, heap = h, mem = k.entries, count = 0 }
+        let data = try fs::read_all{ &fs, heap = h, realloc = rm.realloc, path }
+        defer free_bytes{ realloc = rm.realloc, h, b = data }
+        let k = try key::parse{ data, realloc = rm.realloc, heap = h }
+        defer _ = alloc::resize(key::Bif, H){ realloc = rm.realloc, heap = h, mem = k.bifs, count = 0 }
+        defer _ = alloc::resize(key::Entry, H){ realloc = rm.realloc, heap = h, mem = k.entries, count = 0 }
 
-        let mut src = try new_source{ h, class = Class::key, owner = Owner::game, path }
+        let mut src = try new_source{ realloc = rm.realloc, h, class = Class::key, owner = Owner::game, path }
         let mut ok = false
-        defer { if not ok { free_source{ &fs, h, src = &src } } }
-        src.names = try alloc::make(Span, heap::Heap){ realloc = heap::alloc, heap = h, count = k.bifs.len }
-        let mut pool = list::new(u8, heap::Heap){ realloc = heap::alloc, heap = h }
+        defer { if not ok { free_source{ realloc = rm.realloc, &fs, h, src = &src } } }
+        src.names = try alloc::make(Span, H){ realloc = rm.realloc, heap = h, count = k.bifs.len }
+        let mut pool = list::new(u8, H){ realloc = rm.realloc, heap = h }
         defer list::free{ list = &pool }
         let mut i: usize = 0
         while i < k.bifs.len {
@@ -684,14 +696,14 @@ namespace res {
 
         // Open each BIF and read its variable table. The files array grows as BIFs open, so a
         // failure part way closes only those.
-        let mut files = list::new(fs::File, heap::Heap){ realloc = heap::alloc, heap = h }
-        let mut tables = list::new(alloc::Bytes, heap::Heap){ realloc = heap::alloc, heap = h }
-        let mut sizes = list::new(u64, heap::Heap){ realloc = heap::alloc, heap = h }
+        let mut files = list::new(fs::File, H){ realloc = rm.realloc, heap = h }
+        let mut tables = list::new(alloc::Bytes, H){ realloc = rm.realloc, heap = h }
+        let mut sizes = list::new(u64, H){ realloc = rm.realloc, heap = h }
         defer {
             let ts = list::items{ list = tables }
             let mut j: usize = 0
             while j < ts.len {
-                free_bytes{ h, b = ts[j] }
+                free_bytes{ realloc = rm.realloc, h, b = ts[j] }
                 j = j + 1
             }
             list::free{ list = &tables }
@@ -710,8 +722,8 @@ namespace res {
         }
         i = 0
         while i < k.bifs.len {
-            let full = try find_path{ &fs, h, dir = rm.game, rel = k.bifs[i].name } ifnull { return key::bad_bif }
-            defer free_bytes{ h, b = full }
+            let full = try find_path{ realloc = rm.realloc, &fs, h, dir = rm.game, rel = k.bifs[i].name } ifnull { return key::bad_bif }
+            defer free_bytes{ realloc = rm.realloc, h, b = full }
             let size = try fs::size{ &fs, path = full }
             let file = try fs::open{ &fs, path = full, mode = fs::Mode::read }
             list::push{ list = &files, item = file } iferr err{ error } {
@@ -722,15 +734,15 @@ namespace res {
             let mut head: [20]u8
             let got = try fs::read_at{ &fs, file, offset = 0, into = head[..] }
             let bh = try key::parse_bif_header{ data = head[..got] }
-            let table = try read_block{ &fs, h, file, offset = bh.table_at, len = @as(usize, bh.count) * key::BIF_ENTRY }
+            let table = try read_block{ realloc = rm.realloc, &fs, h, file, offset = bh.table_at, len = @as(usize, bh.count) * key::BIF_ENTRY }
             list::push{ list = &tables, item = table } iferr err{ error } {
-                free_bytes{ h, b = table }
+                free_bytes{ realloc = rm.realloc, h, b = table }
                 return error
             }
             i = i + 1
         }
 
-        let mut members = list::new(Member, heap::Heap){ realloc = heap::alloc, heap = h }
+        let mut members = list::new(Member, H){ realloc = rm.realloc, heap = h }
         defer { if not ok { list::free{ list = &members } } }
         try list::reserve{ list = &members, extra = k.entries.len }
         let ts = list::items{ list = tables }
@@ -751,22 +763,22 @@ namespace res {
 
     // ---- sources
 
-    fn new_source { h: *mut heap::Heap, class: Class, owner: Owner, path: []u8 } -> !Source {
-        return Source{
+    fn new_source(H) { realloc: alloc::Fn(H), h: *mut H, class: Class, owner: Owner, path: []u8 } -> !SourceOver(H) {
+        return SourceOver(H){
             id = 0, class, owner,
-            path = try copy_bytes{ h, b = path },
+            path = try copy_bytes{ realloc, h, b = path },
             base = 0,
             files = slice::empty(fs::File){},
             names = slice::empty(Span){},
             pool = slice::empty(u8){},
             members = slice::empty(Member){},
-            index = map::new(Key, u32, heap::Heap){ realloc = heap::alloc, heap = h, hash = hash_key, eq = eq_key },
+            index = map::new(Key, u32, H){ realloc, heap = h, hash = hash_key, eq = eq_key },
         }
     }
 
     // Indexes `src`'s members and puts it in the search order: after every source of an earlier
     // class, before the others of its own (newest first). On failure, frees `src`.
-    fn add_source { mut fs: Fs, mut rm: Manager, src: Source } -> ! {
+    fn add_source(H) { mut fs: Fs, mut rm: ManagerOver(H), src: SourceOver(H) } -> ! {
         let mut s = src
         let mut i: usize = 0
         while i < s.members.len {
@@ -774,7 +786,7 @@ namespace res {
             // The first of a name wins inside one source.
             if not map::has{ m = s.index, key = k } {
                 map::put{ m = &s.index, key = k, value = @trunc(u32, i) } iferr err{ error } {
-                    free_source{ &fs, h = rm.heap, src = &s }
+                    free_source{ realloc = rm.realloc, &fs, h = rm.heap, src = &s }
                     return error
                 }
             }
@@ -783,7 +795,7 @@ namespace res {
         s.id = rm.next_id
         rm.next_id = rm.next_id + 1
         list::push{ list = &rm.sources, item = s } iferr err{ error } {
-            free_source{ &fs, h = rm.heap, src = &s }
+            free_source{ realloc = rm.realloc, &fs, h = rm.heap, src = &s }
             return error
         }
         let items = list::items{ list = rm.sources }
@@ -795,13 +807,13 @@ namespace res {
         items[j] = s
     }
 
-    fn unmount_owner { mut fs: Fs, mut rm: Manager, owner: Owner } {
+    fn unmount_owner(H) { mut fs: Fs, mut rm: ManagerOver(H), owner: Owner } {
         let items = list::items{ list = rm.sources }
         let mut kept: usize = 0
         let mut i: usize = 0
         while i < items.len {
             if items[i].owner == owner {
-                free_source{ &fs, h = rm.heap, src = &items[i] }
+                free_source{ realloc = rm.realloc, &fs, h = rm.heap, src = &items[i] }
             } else {
                 items[kept] = items[i]
                 kept = kept + 1
@@ -811,17 +823,17 @@ namespace res {
         rm.sources.len = kept
     }
 
-    fn free_source { mut fs: Fs, h: *mut heap::Heap, src: *mut Source } {
+    fn free_source(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, src: *mut SourceOver(H) } {
         let mut i: usize = 0
         while i < src.files.len {
             _ = fs::close{ &fs, file = src.files[i] }
             i = i + 1
         }
-        _ = alloc::resize(fs::File, heap::Heap){ realloc = heap::alloc, heap = h, mem = src.files, count = 0 }
-        _ = alloc::resize(Span, heap::Heap){ realloc = heap::alloc, heap = h, mem = src.names, count = 0 }
-        _ = alloc::resize(Member, heap::Heap){ realloc = heap::alloc, heap = h, mem = src.members, count = 0 }
-        free_bytes{ h, b = src.pool }
-        free_bytes{ h, b = src.path }
+        _ = alloc::resize(fs::File, H){ realloc, heap = h, mem = src.files, count = 0 }
+        _ = alloc::resize(Span, H){ realloc, heap = h, mem = src.names, count = 0 }
+        _ = alloc::resize(Member, H){ realloc, heap = h, mem = src.members, count = 0 }
+        free_bytes{ realloc, h, b = src.pool }
+        free_bytes{ realloc, h, b = src.path }
         map::free{ m = &src.index }
         src.files = slice::empty(fs::File){}
         src.names = slice::empty(Span){}
@@ -830,7 +842,7 @@ namespace res {
         src.path = slice::empty(u8){}
     }
 
-    fn source_by_id { rm: Manager, id: u32 } -> ?*mut Source {
+    fn source_by_id(H) { rm: ManagerOver(H), id: u32 } -> ?*mut SourceOver(H) {
         let items = list::items{ list = rm.sources }
         let mut i: usize = 0
         while i < items.len {
@@ -840,7 +852,7 @@ namespace res {
         return null
     }
 
-    fn name_of { src: *Source, i: u32 } -> []u8 {
+    fn name_of(H) { src: *SourceOver(H), i: u32 } -> []u8 {
         let sp = src.names[i]
         return src.pool[sp.start..sp.start + sp.len]
     }
@@ -849,26 +861,26 @@ namespace res {
 
     // The entry of directory `dir` called `name`, ignoring case, joined to `dir`: its path with
     // the entry's own spelling. Null if there is none, or no such directory.
-    fn find_in { mut fs: Fs, h: *mut heap::Heap, dir: []u8, name: []u8 } -> !?alloc::Bytes {
+    fn find_in(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, dir: []u8, name: []u8 } -> !?alloc::Bytes {
         let mut d = os::dir_open{ &fs, path = dir } iferr { return null }
         defer os::dir_close{ &fs, dir = &d }
         while true {
             let e = try os::dir_next{ &fs, dir = &d } ifnull { break }
-            if ci::eq{ a = e, b = name } { return try path::join{ realloc = heap::alloc, heap = h, dir, name = e } }
+            if ci::eq{ a = e, b = name } { return try path::join{ realloc, heap = h, dir, name = e } }
         }
         return null
     }
 
     // An archive `stem` in `dir` with the first extension of .nwm, .mod, .sav, .erf, .hak that
     // exists, as the engine's ERF opener tries them.
-    fn find_archive { mut fs: Fs, h: *mut heap::Heap, dir: []u8, stem: []u8 } -> !?alloc::Bytes {
+    fn find_archive(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, dir: []u8, stem: []u8 } -> !?alloc::Bytes {
         let exts = [".nwm", ".mod", ".sav", ".erf", ".hak"]
         let mut i: usize = 0
         while i < exts.len {
             // No file's name is longer than 255 bytes.
             let mut buf: [255]u8
             if stem.len + exts[i].len > buf.len { return null }
-            let p = try find_in{ &fs, h, dir, name = concat{ a = stem, b = exts[i], into = buf[..] } }
+            let p = try find_in{ realloc, &fs, h, dir, name = concat{ a = stem, b = exts[i], into = buf[..] } }
             if p != null { return p }
             i = i + 1
         }
@@ -876,18 +888,18 @@ namespace res {
     }
 
     // `rel`, a path under `dir` with `\` or `/` between its parts, each part found ignoring case.
-    fn find_path { mut fs: Fs, h: *mut heap::Heap, dir: []u8, rel: []u8 } -> !?alloc::Bytes {
-        let mut cur = try copy_bytes{ h, b = dir }
+    fn find_path(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, dir: []u8, rel: []u8 } -> !?alloc::Bytes {
+        let mut cur = try copy_bytes{ realloc, h, b = dir }
         let mut start: usize = 0
         let mut i: usize = 0
         while i <= rel.len {
             if i == rel.len or rel[i] == '\\' or rel[i] == '/' {
                 if i > start {
-                    let next = find_in{ &fs, h, dir = cur, name = rel[start..i] } iferr err{ error } {
-                        free_bytes{ h, b = cur }
+                    let next = find_in{ realloc, &fs, h, dir = cur, name = rel[start..i] } iferr err{ error } {
+                        free_bytes{ realloc, h, b = cur }
                         return error
                     }
-                    free_bytes{ h, b = cur }
+                    free_bytes{ realloc, h, b = cur }
                     cur = next ifnull { return null }
                 }
                 start = i + 1
@@ -911,27 +923,27 @@ namespace res {
 
     // `len` bytes of `file` at `offset`, in memory from the heap; fails with short_read if the file
     // ends first.
-    fn read_block { mut fs: Fs, h: *mut heap::Heap, file: fs::File, offset: u64, len: usize } -> !alloc::Bytes {
-        let buf = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = h, count = len }
+    fn read_block(H) { mut fs: Fs, realloc: alloc::Fn(H), h: *mut H, file: fs::File, offset: u64, len: usize } -> !alloc::Bytes {
+        let buf = try alloc::make(u8, H){ realloc, heap = h, count = len }
         let n = fs::read_at{ &fs, file, offset, into = buf } iferr err{ error } {
-            free_bytes{ h, b = buf }
+            free_bytes{ realloc, h, b = buf }
             return error
         }
         if n < len {
-            free_bytes{ h, b = buf }
+            free_bytes{ realloc, h, b = buf }
             return short_read
         }
         return buf
     }
 
-    fn copy_bytes { h: *mut heap::Heap, b: []u8 } -> !alloc::Bytes {
-        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = h, count = b.len }
+    fn copy_bytes(H) { realloc: alloc::Fn(H), h: *mut H, b: []u8 } -> !alloc::Bytes {
+        let out = try alloc::make(u8, H){ realloc, heap = h, count = b.len }
         slice::copy(u8){ dst = out, src = b }
         return out
     }
 
-    fn free_bytes { h: *mut heap::Heap, b: alloc::Bytes } {
+    fn free_bytes(H) { realloc: alloc::Fn(H), h: *mut H, b: alloc::Bytes } {
         if b.len == 0 { return }
-        _ = heap::alloc{ heap = h, mem = b, new = 0, align = 1 }
+        _ = realloc{ heap = h, mem = b, new = 0, align = 1 }
     }
 }

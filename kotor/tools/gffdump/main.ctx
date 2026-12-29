@@ -103,7 +103,7 @@ fn main { mut io: Io, mut fs: Fs, mut mem: Mem, args: Args } -> i32 {
                 continue
             }
         }
-        defer res::free_bytes{ h = &heap, b = data }
+        defer res::free_bytes{ realloc = heap::alloc, h = &heap, b = data }
         let doc = gff::parse{ data, realloc = heap::alloc, &heap } iferr err{ error } {
             io::print_fmt{ &io, text = @fmt("gffdump: {}: not a GFF: {}\n", name, error) }
             failed = 1
