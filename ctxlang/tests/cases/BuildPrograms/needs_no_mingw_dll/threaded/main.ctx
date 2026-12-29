@@ -1,0 +1,14 @@
+// Sums on tasks, whose threads each have the thread locals of std's.
+use std::{Io, Threads, io, sync, task}
+
+fn add { n: u64, sum: sync::Guarded(u64) } -> ! { sync::with{ guarded = sum, run = add_to{ n, _ } } }
+fn add_to { mut value: u64, n: u64 } { value = value + n }
+
+fn main { mut io: Io, mut threads: Threads } -> ! {
+    let sum = try sync::make{ &threads, value = @as(u64, 0) }
+    defer sync::free{ guarded = sum }
+    let mut g = task::Group{ .. }
+    for n in 1..101 { task::start_in{ &threads, group = &g, run = add{ n = @as(u64, n), sum, _ } } }
+    try task::wait_all{ &threads, group = &g }
+    io::println_u64{ &io, n = sync::get{ guarded = sum } }
+}

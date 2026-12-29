@@ -21,6 +21,8 @@
 //   --unsettled          a scripted run waits for what is read, and not for what is done: to see it on its way
 //   --headless, --script PATH, --frames N, --shot PATH, --font PATH, --icons PATH    as every
 //                        program on ui/desk takes them (ui/desk/options.ctx)
+//                        (without --icons, the icons are the ones in the executable)
+//   --licenses           prints the licences of what is in the executable (../LICENSES.txt), and stops
 //   --shots DIR          when it stops, every window's last frame as DIR/zultree3-dock-NAME.png
 //
 // A scripted run waits before each frame until git has done all it was asked for, so that a picture
@@ -48,8 +50,17 @@ fn main {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
     mut sdl: ui_sdl::Sdl, mut fonts: ui_fonts::Fonts, mut library: vt::Library, args: Args,
 } -> i32 {
+    // It has no console of its own: started from a terminal, it prints there until its tasks start.
+    let attached = ui_sdl::attach_console{ &sdl }
+    for a in args {
+        if a == "--licenses" {
+            io::print{ &io, s = utf8::of{ chars = LICENSES } }
+            io::flush{ &io }
+            return 0
+        }
+    }
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--shell WORD]... [--replay FILE] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH]" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--shell WORD]... [--replay FILE] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH] | zultree3 --licenses" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -92,6 +103,8 @@ fn main {
     let lang = choose_language{ forced = opts.host.lang, language = store.settings.language, system = system_lang }
     _ = ui_fonts::add_fallback_files{ &lib, script = l10n::get_script_for{ lang } }
 
+    io::flush{ &io }
+    if attached { ui_sdl::leave_console{ &sdl } }
     let mut work = work::make{ &proc, &threads, heap = &h, options = work::Options{ .. } } iferr err{ error } {
         io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) }
         return 1
@@ -211,6 +224,7 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
         }
     }
     ui_desk::finish_options{ opts = &o.host }
+    o.host.icon_font = LUCIDE_FONT
     return o
 }
 

@@ -172,7 +172,7 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [x] Packages for any program, at the top of the repository: `term/` (the emulator, the sessions, the view), `git/`,
       `diffview/` and `trash/`. What named zultree3 in them is a setting. `work/`, `store/` and `app/` stay here.
       zultree and zultree2 stay as they are.
-- [ ] The app as one file: SDL, FreeType and HarfBuzz linked in, the icon font in the program. The text fonts are
+- [x] The app as one file: SDL, FreeType and HarfBuzz linked in, the icon font in the program. The text fonts are
       the system's.
 - [ ] Changes and History, each whole in its own tab; the Commit and Diff panels go.
       One view for both, `the files of a change`: every file under the other in one scroll, each with a header

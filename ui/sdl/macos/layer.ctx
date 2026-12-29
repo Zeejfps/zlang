@@ -63,6 +63,12 @@ namespace ui_sdl {
 
     fn is_native_watching { host: Host } -> bool { return false }
 
+    // ---- the terminal it was started from (common/console.ctx): it has it already
+
+    fn attach_native_console { mut sdl: Sdl } -> bool { return false }
+
+    fn leave_native_console { mut sdl: Sdl } {}
+
     // ---- what the host does as it polls (common/host.ctx)
 
     // osascript's children that ended, reaped.

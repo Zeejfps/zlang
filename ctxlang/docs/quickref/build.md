@@ -13,6 +13,8 @@ use build::Build
 ...
 // file: gffdump/main.ctx
 fn main {} { _ = lib::answer{} }
+// file: gffdump/logo.png
+(a picture)
 // file: lib/lib.ctx
 namespace lib { fn answer {} -> i32 { return 42 } }
 -->
@@ -21,6 +23,7 @@ fn build { mut b: Build } {
     let exe = build::exe{ &b, name = "gffdump", root = "." }   // this directory's own .ctx files
     build::add_sources{ &b, exe, dir = "../lib" }             // a directory and all below it
     build::link{ &b, exe, lib = "SDL2" }                      // a C library
+    build::embed_file{ &b, exe, name = "LOGO", path = "logo.png" }   // its bytes, as `const LOGO: []u8`
     build::optimize{ &b, exe, level = 2 }                     // optional: -O2
 }
 ```

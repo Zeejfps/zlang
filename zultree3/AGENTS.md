@@ -45,14 +45,35 @@ kotor/tools/ctxc test git lanes                # the tests whose names contain a
 - Run independent slow commands side by side. Any one test should finish in seconds.
 - Test what you changed. Do not run other packages' suites unless your change can break them.
 
+## The one file
+
+The app is one executable with nothing beside it: SDL, FreeType, HarfBuzz and the terminal's library are linked into it,
+and the icons' font and the licences are in it (`app/build.ctx`). Its text is in the system's fonts, and it runs the
+`git` on PATH. Two scripts get the libraries, once, checked by their checksums:
+
+```
+bash term/vt/get_library.sh                                      # the terminal's
+bash ui/native/get_libraries.sh                                      # SDL, FreeType and HarfBuzz: about a minute
+kotor/tools/ctxc exe zultree3/app -o ui/out/zultree3-one/zultree3.exe    # Windows; elsewhere without .exe
+```
+
+- Windows: it needs only Windows' own DLLs (`objdump -p FILE | grep "DLL Name"` lists them). It opens no console. Started
+  from a terminal it prints there until its window opens, and the terminal doesn't wait for it.
+- Linux: it needs SDL's shared library too, `libSDL2-2.0.so.0`, the system's (`apt install libsdl2-2.0-0`): built without
+  the headers of X11, Wayland and the sound servers, SDL would lack them.
+- macOS: [MAC.md](MAC.md).
+- [LICENSES.txt](LICENSES.txt) has the licences of what is in it, and `zultree3 --licenses` prints them. Whoever changes a
+  version in one of the scripts, or adds a library or a font, changes it too.
+
 ## On Linux
 
 The Mac's page is [MAC.md](MAC.md). On Ubuntu, from the repository's root:
 
 ```
-sudo apt install gcc git curl xz-utils libsdl2-2.0-0 libfreetype-dev libharfbuzz-dev xdg-utils
-bash term/vt/get_library.sh                    # the terminal's library, built from its source: some minutes, once
-bash kotor/tools/ctxc test git                 # the tests, as above
+sudo apt install gcc g++ git curl xz-utils libsdl2-2.0-0 xdg-utils
+bash term/vt/get_library.sh                # the terminal's library, built from its source: some minutes, once
+bash ui/native/get_libraries.sh                # FreeType and HarfBuzz, built from theirs, once
+bash kotor/tools/ctxc test zultree3/git        # the tests, as above
 bash kotor/tools/ctxc run zultree3/app         # the app
 ```
 

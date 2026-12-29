@@ -1,0 +1,76 @@
+// The C libraries ui/ is over, SDL2, FreeType and HarfBuzz, linked into a program, for a build program:
+//
+//   #build::sources{ dir = "deps/zlang/ui/native/build" }
+//   fn build { mut b: Build, mut fs: Fs } -> i32 {
+//       let exe = build::exe{ &b, name = "app", root = "src" }
+//       if not ui_native_build::link_static{ &b, &fs, exe, dir = "deps/zlang/ui/native" } { return 1 }
+//
+// links the static libraries get_libraries.sh got: the program needs none of them installed nor beside
+// it, but for SDL on Linux, whose shared library is the system's. Or
+//
+//   ui_native_build::link_system{ &b, exe }
+//
+// links those installed: MSYS2's DLLs, Homebrew's and the system's libraries. It needs nothing fetched.
+use std::{Fs, Os, fs, io, slice, target}
+use build::Build
+
+namespace ui_native_build {
+    // Links exe with the libraries get_libraries.sh got for build::os, and with what of the system's they
+    // need. `dir` is ui/native's path from build.ctx's directory. False, after saying what to run, if they
+    // aren't there. A check for another system (`ctxc check --os`) needs none.
+    fn link_static { mut b: Build, mut fs: Fs, exe: build::Exe, dir: []u8 } -> bool {
+        let system = build::os{ &b }
+        let mut top: [4096]u8
+        let base = build::find_dir{ &b, into = top[..] }
+        let name = match system { windows => "library/windows", macos => "library/macos", linux => "library/linux" }
+        let mut near: [4096]u8
+        let mut whole: [4096]u8
+        let mut file: [4096]u8
+        let folder = join{ buf = near[..], a = dir, b = name }
+        // The file that is written last, once the libraries are there.
+        let path = join{ buf = file[..], a = join{ buf = whole[..], a = base, b = folder }, b = "VERSION" }
+        let mut found = true
+        _ = fs::size{ &fs, path } iferr { found = false; 0 }
+        if not found and system == target::OS {
+            io::eprint_fmt{ io = &b, text = @fmt("ui: SDL, FreeType and HarfBuzz as static libraries aren't in {} yet.\nui: run `bash ui/native/get_libraries.sh` once (in Git Bash on Windows): it fetches, checks and builds them.\n", folder) }
+            return false
+        }
+        // Only static libraries are in the folder, and it is looked in first, so each is linked from it.
+        if found { build::lib_path{ &b, exe, path = folder } }
+        build::link{ &b, exe, lib = if system == Os::linux { ":libSDL2-2.0.so.0" } else { "SDL2" } }
+        build::link{ &b, exe, lib = "freetype" }
+        build::link{ &b, exe, lib = "harfbuzz" }
+        // What SDL's own sdl2.pc names for a static link.
+        match system {
+            windows => { for lib in ["dinput8", "gdi32", "winmm", "imm32", "ole32", "oleaut32", "setupapi", "version", "uuid", "user32", "shell32", "advapi32"] { build::link{ &b, exe, lib } } }
+            macos => {
+                build::link{ &b, exe, lib = "iconv" }
+                for name in ["Cocoa", "Carbon", "IOKit", "CoreVideo", "CoreAudio", "AudioToolbox", "ForceFeedback", "GameController", "CoreHaptics", "Metal", "QuartzCore"] { build::framework{ &b, exe, name } }
+            }
+            linux => {}
+        }
+        return true
+    }
+
+    // Links exe with the libraries installed on the system.
+    fn link_system { mut b: Build, exe: build::Exe } {
+        match build::os{ &b } {
+            macos => {
+                build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }
+                build::link{ &b, exe, lib = "SDL2" }
+            }
+            windows => { build::link{ &b, exe, lib = "SDL2" } }
+            linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
+        }
+        build::link{ &b, exe, lib = "freetype" }
+        build::link{ &b, exe, lib = "harfbuzz" }
+    }
+
+    fn join { buf: []mut u8, a: []u8, b: []u8 } -> []u8 {
+        let n = a.len + 1 + b.len
+        slice::copy(u8){ dst = buf[..a.len], src = a }
+        buf[a.len] = '/'
+        slice::copy(u8){ dst = buf[a.len + 1..n], src = b }
+        return buf[..n]
+    }
+}
