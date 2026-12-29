@@ -118,6 +118,7 @@ namespace ui_sdl {
         dropped: ?*mut u8,                         // the path of the last DROPFILE handed over, SDL's, freed at the next event
         notices: *mut Notices,                     // desktop notifications (notify.ctx), on the heap
         folders: *mut Folders,                     // the folder picker's asks, a window each (folder.ctx), on the heap
+        icon: ?*mut Surface = null,                // the picture its windows have as their icon (set_icon)
         veil: Veil = Veil::none,                   // how the main window is kept off the screen until `reveal_window`
     }
 
@@ -227,6 +228,22 @@ namespace ui_sdl {
         return host
     }
 
+    // Gives the host's windows, those there are and those opened after, a picture as their icon: `rgba`
+    // is `side` by `side` pixels, copied. Not on Windows, where SDL gives a window the icon that is in
+    // the executable, which has every size drawn for itself, nor where windows have none (Wayland,
+    // whose icon is the one of the program's .desktop file). On macOS it is the Dock's.
+    fn set_icon { mut sdl: Sdl, mut host: Host, rgba: []mut u8, side: i32 } {
+        if target::OS == Os::windows or host.offscreen { return }
+        if side < 1 or rgba.len < @as(usize, side) * @as(usize, side) * 4 { return }
+        let from = SDL_CreateRGBSurfaceWithFormatFrom{ &sdl, pixels = rgba.ptr, width = side, height = side, depth = 32, pitch = side * 4, format = PIXELFORMAT_RGBA32 } ifnull { return }
+        defer SDL_FreeSurface{ &sdl, surface = from }
+        // The copy is SDL's: the pixels may go.
+        let own = SDL_ConvertSurfaceFormat{ &sdl, surface = from, format = PIXELFORMAT_RGBA32, flags = 0 } ifnull { return }
+        if let old = host.icon { SDL_FreeSurface{ &sdl, surface = old } }
+        host.icon = own
+        for w in host.windows { if let window = w.sdl { SDL_SetWindowIcon{ &sdl, window, icon = own } } }
+    }
+
     // Whether the main window is cloaked now, or shown again: only where the platform can (its
     // layer's `cloak_native`).
     fn cloak_main { mut sdl: Sdl, host: Host, cloak: bool } -> bool {
@@ -325,6 +342,8 @@ namespace ui_sdl {
     // an owner's owned windows down with it), the context, and what the host made.
     fn close_window { mut sdl: Sdl, mut host: Host } {
         free_cursors{ &sdl, looks = &host.looks }
+        if let icon = host.icon { SDL_FreeSurface{ &sdl, surface = icon } }
+        host.icon = null
         drop_long_paste{ &sdl, &host }
         drop_image{ &sdl, &host }
         drop_dropped{ &sdl, &host }
@@ -425,7 +444,7 @@ namespace ui_sdl {
     fn set_window_size { mut sdl: Sdl, host: Host, window: Window, width: i32, height: i32, pointer_scale: f32 } {
         let w = get_sdl_window{ host, window } ifnull { return }
         let s = if pointer_scale > 0.0 { 1.0 / pointer_scale } else { 1.0 }
-        SDL_SetWindowSize{ &sdl, window = w, w = @max(1, to_int{ v = @as(f32, width) * s }), h = @max(1, to_int{ v = @as(f32, height) * s }) }
+        put_size{ &sdl, host, window, w, width = @max(1, to_int{ v = @as(f32, width) * s }), height = @max(1, to_int{ v = @as(f32, height) * s }) }
     }
 
     // The least size the user can make a window, in device pixels as `set_window_size` takes

@@ -117,6 +117,7 @@ namespace ui_sdl {
         let w = SDL_CreateWindow{ &sdl, title, x = rect.x, y = rect.y, w = @max(1, rect.w), h = @max(1, rect.h), flags } ifnull {
             return failed{ call = "SDL_CreateWindow" }
         }
+        if let icon = host.icon { SDL_SetWindowIcon{ &sdl, window = w, icon } }
         host.raises = host.raises + 1
         host.windows[slot] = WindowSlot{
             sdl = w, id = SDL_GetWindowID{ &sdl, window = w }, generation = host.windows[slot].generation +% 1, kind,
@@ -506,7 +507,29 @@ namespace ui_sdl {
 
     fn put_spot { mut sdl: Sdl, host: Host, window: Window, spot: Spot } {
         let w = get_sdl_window{ host, window } ifnull { return }
-        SDL_SetWindowSize{ &sdl, window = w, w = spot.width, h = spot.height }
         SDL_SetWindowPosition{ &sdl, window = w, x = spot.x, y = spot.y }
+        if is_drawn_whole{ &sdl, host, window, w } {
+            let mut y: i32 = 0
+            SDL_GetWindowPosition{ &sdl, window = w, x = null, y = &y }
+            if y != spot.y { SDL_SetWindowPosition{ &sdl, window = w, x = spot.x, y = ui::add_pixels{ a = spot.y, b = ui::sub_pixels{ a = spot.y, b = y } } } }
+        }
+        put_size{ &sdl, host, window, w, width = spot.width, height = spot.height }
+    }
+
+    // Makes a window's client area `width` by `height`, in window coordinates.
+    fn put_size { mut sdl: Sdl, host: Host, window: Window, w: *mut SdlWindow, width: i32, height: i32 } {
+        SDL_SetWindowSize{ &sdl, window = w, w = width, h = height }
+        if not is_drawn_whole{ &sdl, host, window, w } { return }
+        let mut h: i32 = 0
+        SDL_GetWindowSize{ &sdl, window = w, w = null, h = &h }
+        if h != height { SDL_SetWindowSize{ &sdl, window = w, w = width, h = @max(1, ui::add_pixels{ a = height, b = ui::sub_pixels{ a = height, b = h } }) } }
+    }
+
+    // Whether the window's title bar is the program's (extend_title_bar), a part of its client area. SDL
+    // places and sizes a window by its style, which still has the system's title bar, so it puts the
+    // window that much too high and makes it that much too tall: what it made is measured and put right.
+    // A maximised window is as large as the system makes it.
+    fn is_drawn_whole { mut sdl: Sdl, host: Host, window: Window, w: *mut SdlWindow } -> bool {
+        return window == MAIN_WINDOW and get_title_bar{ &sdl, host }.enabled and (SDL_GetWindowFlags{ &sdl, window = w } & WINDOW_MAXIMIZED) == 0
     }
 }

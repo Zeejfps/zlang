@@ -96,6 +96,7 @@ namespace ui_sdl {
 
     extern fn SDL_CreateWindow { mut sdl: Sdl, title: cstr, x: i32, y: i32, w: i32, h: i32, flags: u32 } -> ?*mut SdlWindow
     extern fn SDL_DestroyWindow { mut sdl: Sdl, window: *mut SdlWindow }
+    extern fn SDL_SetWindowIcon { mut sdl: Sdl, window: *mut SdlWindow, icon: *mut Surface }
     extern fn SDL_SetWindowTitle { mut sdl: Sdl, window: *mut SdlWindow, title: *u8 }
     extern fn SDL_GetWindowSize { mut sdl: Sdl, window: *mut SdlWindow, w: ?*mut i32, h: ?*mut i32 }
     extern fn SDL_SetWindowSize { mut sdl: Sdl, window: *mut SdlWindow, w: i32, h: i32 }
@@ -201,6 +202,7 @@ namespace ui_sdl {
     extern fn SDL_CreateColorCursor { mut sdl: Sdl, surface: *mut Surface, hot_x: i32, hot_y: i32 } -> ?*mut Cursor
     // A surface over pixels the caller keeps (SDL 2.0.5), `pitch` bytes a row.
     extern fn SDL_CreateRGBSurfaceWithFormatFrom { mut sdl: Sdl, pixels: *mut u8, width: i32, height: i32, depth: i32, pitch: i32, format: u32 } -> ?*mut Surface
+    extern fn SDL_ConvertSurfaceFormat { mut sdl: Sdl, surface: *mut Surface, format: u32, flags: u32 } -> ?*mut Surface
     extern fn SDL_FreeSurface { mut sdl: Sdl, surface: *mut Surface }
     extern fn SDL_SetCursor { mut sdl: Sdl, cursor: *mut Cursor }
     extern fn SDL_FreeCursor { mut sdl: Sdl, cursor: *mut Cursor }

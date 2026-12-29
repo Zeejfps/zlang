@@ -76,6 +76,8 @@ namespace zultree3 {
         live: bool = false,             // it goes on; a run given its time has only that one
         changes: u64 = 0,               // goes up when a window's frame changed what others show
         quit: bool = false,
+        title: ui::TitleBar = ui::TitleBar{ .. },                  // the main window's, where the app draws it itself
+        mark: ui_pic::Picture = ui_pic::Picture{ .. },             // the icon in it
     }
 
     fn make_app { heap: *mut heap::Heap, store: store::Store, work: work::Work, terminals: Terminals, windows: bool, lang: l10n::Lang } -> App {

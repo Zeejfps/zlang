@@ -1,0 +1,2 @@
+// The executable's icon on Windows, the first and only one in it, which SDL gives each window too.
+1 ICON "zultree.ico"

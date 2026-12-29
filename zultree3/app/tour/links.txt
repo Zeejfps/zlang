@@ -44,11 +44,15 @@ click "commits/#3/Commit"
 key enter
 frames 4
 # Back goes through the tabs one was in, and Forward again.
-click "go back"
+key left_bracket ctrl
 frames 3
-click "go back"
+key left_bracket ctrl
 frames 3
-expect "go forward" enabled
+click "menu view"
+frames 3
+expect "menu view/view.forward" enabled
+key escape
+frames 3
 key right_bracket ctrl
 frames 3
 # Another repo has its own commit, and this one its own when one comes back.
