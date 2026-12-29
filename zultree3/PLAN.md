@@ -166,6 +166,17 @@ Each step ends with its tests passing and one local commit on the branch `zultre
       stay as they are.
 - [ ] The app as one file: SDL, FreeType and HarfBuzz linked in, the icon font in the program. The text fonts are
       the system's.
+- [ ] Changes and History, each whole in its own tab; the Commit and Diff panels go.
+      One view for both, `the files of a change`: every file under the other in one scroll, each with a header
+      (arrow, status, path, lines added and removed) over its diff; the header of the file being read stays at
+      the top; a diff is read when it comes near, off the window's thread, and only what is seen is drawn.
+      - Changes, as GitBench's Diff layout: the file tree at the left, the files' diffs beside it, the commit
+        box or the operation in progress below. A file is compared with the last commit, whatever is staged;
+        its checkbox is what is staged of it: nothing, part or all. "N of M files staged" beside the box.
+        A file in conflict has its conflict view in its place.
+      - History: the commit picked is at the right, its message, author, hash and parents on top, its files
+        below, folded, so that they are the list of files; the arrow of one opens its diff there.
+      - A commit opened in a tab of its own is the same view, with the file tree when it is wide enough.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.
