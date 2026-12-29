@@ -233,17 +233,19 @@ namespace git {
 
     // What became of a discard. `in_the_way`: there is something else where one of the files goes
     // (`path`), which would be lost with it, so that file was left; the others are done.
-    // `not_thrown`: the caller's `away` couldn't take the file at `path`, and nothing after it was
-    // done, no tracked file's either.
+    // `not_thrown`: the caller's `away` couldn't take the file at `path`. Others that are untracked may be
+    // gone, and nothing else was done: no tracked file's changes are.
     union Discarded { done, in_the_way{ path: Span }, not_thrown{ path: Span } }
 
-    // Throws an untracked file, or a folder with a repository of its own, away: `path` is in full.
-    // False if it couldn't. The app's puts it in the system's trash; delete_for_good deletes it.
-    type Away = &fn{ mut proc: Proc, mut fs: Fs, path: []u8 } -> bool
+    // Throws untracked files, and folders with a repository of their own, away: `paths` are in full. All at
+    // once, as there may be very many. The place in `paths` of one it couldn't; null for none.
+    // The app's puts them in the system's trash; delete_for_good deletes them.
+    type Away = &fn{ mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize
 
     // An Away, once `heap` is bound: there is no way back.
-    fn delete_for_good { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
-        return delete_path{ &proc, &fs, heap, path } is ok
+    fn delete_for_good { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize {
+        for path at i in paths { if delete_path{ &proc, &fs, heap, path } is err { return i } }
+        return null
     }
 
     // Puts the files at `paths` back to what the index has, losing what was changed since:
@@ -324,14 +326,36 @@ namespace git {
         defer list::free{ list = &at }
         let mut blocked = make_text{ heap }
         defer list::free{ list = &blocked }
+        let mut thrown = make_args{ heap }            // of `untracked`, those to be thrown away
+        defer list::free{ list = &thrown }
+        let mut places = make_text{ heap }            // where each is, in full, in `spans`
+        defer list::free{ list = &places }
+        let mut spans = list::new(Span){ realloc = heap::alloc, heap }
+        defer list::free{ list = &spans }
+        // Files of one folder come after each other, and have one way there.
+        let mut folder: ?[]u8 = null
+        let mut detour: ?usize = null
         for path in list::items{ list = untracked } {
-            if let end = try find_detour{ &fs, heap, dir, path } {
+            let own = get_folder{ path }
+            if folder == null or folder != own {
+                detour = try find_detour{ &fs, heap, dir, path }
+                folder = own
+            }
+            if let end = detour {
                 if blocked.len == 0 { _ = try add_text{ text = &blocked, bytes = path[..end] } }
                 continue
             }
             try join_path{ dir, path, into = &full }
-            if not away{ &proc, &fs, path = list::items{ list = full } } {
+            try list::push{ list = &thrown, item = path }
+            try list::push{ list = &spans, item = try add_text{ text = &places, bytes = list::items{ list = full } } }
+        }
+        if thrown.len > 0 {
+            let mut full_paths = make_args{ heap }
+            defer list::free{ list = &full_paths }
+            for span in list::items{ list = spans } { try list::push{ list = &full_paths, item = view{ text = places, span } } }
+            if let i = away{ &proc, &fs, paths = list::items{ list = full_paths } } {
                 try std::task::check{ cancel = &fs }
+                let path = list::items{ list = thrown }[i]
                 try say{ &said, words = path }
                 return Discarded::not_thrown{ path = Span{ at = 0, len = path.len } }
             }

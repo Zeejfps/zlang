@@ -13,14 +13,12 @@ namespace git_stage_tests {
     }
 
     // Notes what is thrown away, a line each, and deletes it.
-    fn note_away { mut noted: git::Text, mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
-        try! git::push_fmt{ into = &noted, text = @fmt("{}\n", path) }
-        return git::delete_path{ &proc, &fs, heap = noted.heap, path } is ok
+    fn note_away { mut noted: git::Text, mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize {
+        for path in paths { try! git::push_fmt{ into = &noted, text = @fmt("{}\n", path) } }
+        return git::delete_for_good{ heap = noted.heap, &proc, &fs, paths }
     }
 
-    fn refuse { mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
-        return false
-    }
+    fn refuse { mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize { return 0 }
 
     #test
     fn stages_and_unstages_just_the_paths { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {

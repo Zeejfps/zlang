@@ -199,14 +199,18 @@ namespace git {
 
     // An Away for clear_stashed: `top` is where a path from the top folder begins in one in full, unless
     // join_path has written that the longer way.
-    fn delete_saved { heap: *mut heap::Heap, saved: map::Map([]u8, bool, heap::Heap), top: usize, mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
+    fn delete_saved { heap: *mut heap::Heap, saved: map::Map([]u8, bool, heap::Heap), top: usize, mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize {
         let mut own = make_text{ heap }
         defer list::free{ list = &own }
-        _ = add_text{ text = &own, bytes = path } iferr { return false }
-        let text = list::items{ list = own }
-        if is_windows{ &proc } { for &c in text { if c == '\\' { c = '/' } } }
-        let from = if starts_with{ text, prefix = "//?/UNC/" } { top + 6 } else if starts_with{ text, prefix = "//?/" } { top + 4 } else { top }
-        return not map::has{ m = saved, key = text[from..] } or delete_for_good{ heap, &proc, &fs, path }
+        for path at i in paths {
+            list::clear{ list = &own }
+            _ = add_text{ text = &own, bytes = path } iferr { return i }
+            let text = list::items{ list = own }
+            if is_windows{ &proc } { for &c in text { if c == '\\' { c = '/' } } }
+            let from = if starts_with{ text, prefix = "//?/UNC/" } { top + 6 } else if starts_with{ text, prefix = "//?/" } { top + 4 } else { top }
+            if map::has{ m = saved, key = text[from..] } and delete_path{ &proc, &fs, heap, path } is err { return i }
+        }
+        return null
     }
 
     // The place in the list of the stash `oid`, and git's text for it, added to `text`; null when it

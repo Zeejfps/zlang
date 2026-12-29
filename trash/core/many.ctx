@@ -1,0 +1,198 @@
+// Many files thrown away at once.
+//
+//   throw_all       files and folders, in full, all moved to the trash; or the place of one that couldn't be
+//   fold_paths      the same as fewer: a folder with nothing else in it, for all that is in it
+//
+// Of the ways to the bin one file at a time is by far the slowest: on Windows about 18 ms for each, 6 ms with many in
+// one operation of the shell's, and half a second for a folder of 3000.
+
+use std::{Fs, Os, Proc, fs, heap, list, map, target, task}
+
+namespace trash {
+    // Fewer than this go one by one, so that each is in the trash by its own name.
+    const FOLD_FROM: usize = 64
+    // So many are in one operation of the shell's: a task that is asked to stop does between two.
+    const AT_ONCE: usize = 200
+
+    // What is thrown away as one: a path that was given, or a folder with nothing else in it.
+    struct Piece { path: []u8, folded: bool }
+
+    // Throws all of `paths` away: null, or the place in it of one that couldn't be, when others may be gone. What
+    // can't be is where it was.
+    fn throw_all { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8 } -> !?usize {
+        let mut pieces = list::new(Piece){ realloc = heap::alloc, heap }
+        defer list::free{ list = &pieces }
+        let mut own = list::new(Text){ realloc = heap::alloc, heap }          // the paths that a folder was taken apart to
+        defer {
+            for &text in list::items{ list = own } { list::free{ list = &text } }
+            list::free{ list = &own }
+        }
+        try fold_paths{ &fs, heap, paths, into = &pieces }
+        let mut at: usize = 0
+        while at < pieces.len {
+            try task::check{ cancel = &fs }
+            let some = list::items{ list = pieces }[at..@min(at + AT_ONCE, pieces.len)]
+            let end = try throw_some{ &proc, &fs, heap, pieces = some }
+            let left{ first, full } = end else {
+                at = at + some.len
+                continue
+            }
+            let piece = some[first]
+            // A folder that is open somewhere: what is in it goes, all but the way to that.
+            if not piece.folded or full { return find_first{ paths, piece = piece.path } }
+            at = at + first + 1
+            try take_apart{ &fs, heap, paths, folder = piece.path, into = &pieces, own = &own }
+        }
+        return null
+    }
+
+    // `first`: the first that is still there; `full`: the bin doesn't take it.
+    union Thrown { all, left{ first: usize, full: bool } }
+
+    fn throw_some { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, pieces: []Piece } -> !Thrown {
+        if target::OS != Os::windows {
+            for p at i in pieces {
+                try task::check{ cancel = &fs }
+                throw_away{ &proc, &fs, heap, path = p.path } iferr { return Thrown::left{ first = i, full = false } }
+            }
+            return Thrown::all
+        }
+        let mut plain = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &plain }
+        for p at i in pieces {
+            // These are given a plain name first, each by itself.
+            if starts_with{ text = p.path, prefix = VERBATIM } { recycle_odd{ &fs, heap, path = p.path, recycle = recycle{ _ } } iferr { return Thrown::left{ first = i, full = false } } } else { try list::push{ list = &plain, item = p.path } }
+        }
+        if plain.len == 0 { return Thrown::all }
+        let mut full = false
+        if recycle_many{ &fs, heap, paths = list::items{ list = plain }, &full } is ok { return Thrown::all }
+        for p at i in pieces { if fs::get_kind{ &fs, path = p.path } is ok { return Thrown::left{ first = i, full } } }
+        return refused
+    }
+
+    // What is in the folder `folder`, each to be thrown away by itself.
+    fn take_apart { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, folder: []u8, mut into: list::List(Piece, heap::Heap), mut own: list::List(Text, heap::Heap) } -> ! {
+        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder } iferr { return }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            let mut text = make_text{ heap }
+            push_fmt{ into = &text, text = @fmt("{}/{}", folder, e.name) } iferr err{ error } {
+                list::free{ list = &text }
+                return error
+            }
+            list::push{ list = &own, item = text } iferr err{ error } {
+                list::free{ list = &text }
+                return error
+            }
+            let path = list::items{ list = text }
+            // One that was given, as a repository in the folder, goes whole or not at all.
+            let mut given = false
+            for p in paths { if p == path { given = true } }
+            try list::push{ list = &into, item = Piece{ path, folded = e.kind == fs::Kind::directory and not given } }
+        }
+    }
+
+    fn find_first { paths: [][]u8, piece: []u8 } -> usize {
+        for p at i in paths { if starts_with{ text = p, prefix = piece } and (p.len == piece.len or p[piece.len] == '/') { return i } }
+        return 0
+    }
+
+    // ---- folders for what is in them
+
+    // `paths` as pieces, each once. A folder is one where all that is in it, on disk, is given or is such a folder
+    // itself, or an empty one: so nothing goes that wasn't asked for, as a file that git ignores. A link is never
+    // looked behind.
+    fn fold_paths { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, mut into: list::List(Piece, heap::Heap) } -> ! {
+        // Each path given, and each folder found to be whole; true for a folder.
+        let mut whole = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &whole }
+        let mut folders = list::new([]u8){ realloc = heap::alloc, heap }      // those of `whole`
+        defer list::free{ list = &folders }
+        let mut most: usize = 0
+        for p in paths {
+            try map::put{ m = &whole, key = p, value = false }
+            most = @max(most, p.len)
+        }
+        if paths.len >= FOLD_FROM { try find_whole{ &fs, heap, paths, most, &whole, &folders } }
+        let mut taken = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &taken }
+        for p in paths {
+            if is_in_whole{ whole, path = p } or map::has{ m = taken, key = p } { continue }
+            try map::put{ m = &taken, key = p, value = true }
+            try list::push{ list = &into, item = Piece{ path = p, folded = false } }
+        }
+        for f in list::items{ list = folders } { if not is_in_whole{ whole, path = f } { try list::push{ list = &into, item = Piece{ path = f, folded = true } } } }
+    }
+
+    fn is_in_whole { whole: map::Map([]u8, bool, heap::Heap), path: []u8 } -> bool { return map::has{ m = whole, key = find_folder{ path } ifnull { return false } } }
+
+    // The folder a path is in; null at the top of a drive or a disk, which never goes, and for a path whose names
+    // Windows would read as others.
+    fn find_folder { path: []u8 } -> ?[]u8 {
+        if starts_with{ text = path, prefix = VERBATIM } { return null }
+        let at = find_last_byte{ text = path, byte = '/' } ifnull { return null }
+        for c at i in path[..at] { if (c == '/' or c == '\\') and i + 1 < at { return path[..at] } }
+        return null
+    }
+
+    // The deepest first, by the length of their paths: a folder's is longer than that of the one it is in.
+    fn find_whole { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, most: usize, mut whole: map::Map([]u8, bool, heap::Heap), mut folders: list::List([]u8, heap::Heap) } -> ! {
+        let mut levels = list::new(list::List([]u8, heap::Heap)){ realloc = heap::alloc, heap }       // by length
+        defer {
+            for &l in list::items{ list = levels } { list::free{ list = &l } }
+            list::free{ list = &levels }
+        }
+        for _ in 0..most + 1 { try list::push{ list = &levels, item = list::new([]u8){ realloc = heap::alloc, heap } } }
+        let mut seen = map::make([]u8, bool){ realloc = heap::alloc, heap }
+        defer map::free{ m = &seen }
+        for p in paths { try note_folder{ path = p, &levels, &seen } }
+        let mut name = make_text{ heap }
+        defer list::free{ list = &name }
+        for k in 0..most + 1 {
+            let level = most - k
+            let mut i: usize = 0
+            while i < list::items{ list = levels }[level].len {
+                let folder = list::items{ list = list::items{ list = levels }[level] }[i]
+                i = i + 1
+                if not try is_whole{ &fs, heap, folder, whole, &name } { continue }
+                try map::put{ m = &whole, key = folder, value = true }
+                try list::push{ list = &folders, item = folder }
+                try note_folder{ path = folder, &levels, &seen }
+            }
+        }
+    }
+
+    fn note_folder { path: []u8, mut levels: list::List(list::List([]u8, heap::Heap), heap::Heap), mut seen: map::Map([]u8, bool, heap::Heap) } -> ! {
+        let folder = find_folder{ path } ifnull { return }
+        if map::has{ m = seen, key = folder } { return }
+        try map::put{ m = &seen, key = folder, value = true }
+        try list::push{ list = &list::items{ list = levels }[folder.len], item = folder }
+    }
+
+    fn is_whole { mut fs: Fs, heap: *mut heap::Heap, folder: []u8, whole: map::Map([]u8, bool, heap::Heap), mut name: Text } -> !bool {
+        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder } iferr err{ error } {
+            if error is task::cancelled { return error }
+            return false
+        }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            list::clear{ list = &name }
+            try add_text{ text = &name, bytes = folder }
+            try add_text{ text = &name, bytes = "/" }
+            try add_text{ text = &name, bytes = e.name }
+            let path = list::items{ list = name }
+            if map::has{ m = whole, key = path } { continue }
+            if e.kind != fs::Kind::directory or not try is_empty{ &fs, heap, path } { return false }
+        }
+        return true
+    }
+
+    fn is_empty { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> !bool {
+        let entries = fs::list_entries{ &fs, heap, realloc = heap::alloc, path } iferr err{ error } {
+            if error is task::cancelled { return error }
+            return false
+        }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        return entries.len == 0
+    }
+}

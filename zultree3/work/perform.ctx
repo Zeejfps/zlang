@@ -107,8 +107,8 @@ namespace work {
     }
 
     // A git::Away: the system's trash. What it can't take stays.
-    fn throw_away { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
-        return trash::throw_away{ &proc, &fs, heap, path } is ok
+    fn throw_away { heap: *mut heap::Heap, mut proc: Proc, mut fs: Fs, paths: [][]u8 } -> ?usize {
+        return trash::throw_all{ &proc, &fs, heap, paths } iferr 0
     }
 
     fn say_done { yes: bool } -> Outcome { return if yes { Outcome::done } else { Outcome::not_done } }

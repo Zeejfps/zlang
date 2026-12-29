@@ -1,6 +1,7 @@
 // The system's trash.
 //
 //   throw_away    a file or a folder, in full, moved there; or it fails, and the file is as it was
+//   throw_all     many (many.ctx)
 //
 // Windows: the shell's IFileOperation, on the calling thread, which is made a single-threaded COM
 // apartment for as long. The shell deletes for good, and says nothing, what its bin can't take: a
@@ -126,9 +127,10 @@ namespace trash {
     type Perform = extern fn{ mut fs: Fs, this: *mut u8 } -> i32
     type WasAborted = extern fn{ mut fs: Fs, this: *mut u8, aborted: *mut i32 } -> i32
 
-    // An IFileOperationProgressSink, a local of recycle's, which outlives the operation: nothing
-    // counts its references. `thrown`: the bin has the file; `lost`: it was deleted outright.
-    struct Sink { table: *[SINK_METHODS]*u8, thrown: bool, lost: bool }
+    // An IFileOperationProgressSink, a local of recycle_many's, which outlives the operation: nothing
+    // counts its references. `thrown`: how many the bin has; `lost`: one was deleted outright; `full`: one was
+    // to be, as the bin doesn't take it, and was refused.
+    struct Sink { table: *[SINK_METHODS]*u8, thrown: usize, lost: bool, full: bool }
 
     #c_callback
     fn sink_query { this: *mut Sink, iid: *Guid, out: *mut ?*mut Sink } -> i32 {
@@ -149,13 +151,15 @@ namespace trash {
 
     #c_callback
     fn sink_pre_delete { this: *mut Sink, flags: u32, item: ?*mut u8 } -> i32 {
-        return if flags & TO_BIN != 0 { S_OK } else { E_ABORT }
+        if flags & TO_BIN != 0 { return S_OK }
+        this.full = true
+        return E_ABORT
     }
 
     #c_callback
     fn sink_post_delete { this: *mut Sink, flags: u32, item: ?*mut u8, result: i32, in_bin: ?*mut u8 } -> i32 {
         if result >= 0 {
-            if in_bin != null { this.thrown = true } else { this.lost = true }
+            if in_bin != null { this.thrown = this.thrown + 1 } else { this.lost = true }
         }
         return S_OK
     }
@@ -201,9 +205,15 @@ namespace trash {
         return find_call{ &fs, library = loaded, name } ifnull { return refused }
     }
 
-    // The shell knows no verbatim path: it never gets one.
     fn recycle { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
-        if starts_with{ text = path, prefix = VERBATIM } { return refused }
+        let mut full = false
+        try recycle_many{ &fs, heap, paths = [path], &full }
+    }
+
+    // All in one operation, which ends at the first that fails: some may be in the bin then. `full`: that one was too
+    // much for the bin. The shell knows no verbatim path: it never gets one.
+    fn recycle_many { mut fs: Fs, heap: *mut heap::Heap, paths: [][]u8, mut full: bool } -> ! {
+        for path in paths { if starts_with{ text = path, prefix = VERBATIM } { return refused } }
         let enter = @cast(CoInitialize, try find_in{ &fs, heap, library = "ole32.dll", name = "CoInitializeEx" })
         let leave = @cast(CoUninitialize, try find_in{ &fs, heap, library = "ole32.dll", name = "CoUninitialize" })
         if enter{ &fs, reserved = null, flags = APARTMENT } < 0 { return refused }
@@ -211,8 +221,6 @@ namespace trash {
         let create = @cast(CoCreate, try find_in{ &fs, heap, library = "ole32.dll", name = "CoCreateInstance" })
         let make_item = @cast(MakeItem, try find_in{ &fs, heap, library = "shell32.dll", name = "SHCreateItemFromParsingName" })
 
-        let mut wide = try widen{ heap, text = path }
-        defer list::free{ list = &wide }
         let class = CLSID_FILE_OPERATION
         let iid = IID_FILE_OPERATION
         let item_iid = IID_SHELL_ITEM
@@ -220,10 +228,6 @@ namespace trash {
         if create{ &fs, class = &class, outer = null, context = IN_PROCESS, iid = &iid, out = &made } < 0 { return refused }
         let operation = made ifnull { return refused }
         defer release{ &fs, object = operation }
-        let mut found: ?*mut u8 = null
-        if make_item{ &fs, path = wide.items.ptr, context = null, iid = &item_iid, out = &found } < 0 { return refused }
-        let item = found ifnull { return refused }
-        defer release{ &fs, object = item }
 
         let agree: extern fn{ this: *mut Sink } -> i32 = sink_agree
         let query: extern fn{ this: *mut Sink, iid: *Guid, out: *mut ?*mut Sink } -> i32 = sink_query
@@ -236,14 +240,24 @@ namespace trash {
         table[2] = @cast(*u8, count)
         table[SINK_PRE_DELETE] = @cast(*u8, before)
         table[SINK_POST_DELETE] = @cast(*u8, after)
-        let mut sink = Sink{ table = &table, thrown = false, lost = false }
+        let mut sink = Sink{ table = &table, thrown = 0, lost = false, full = false }
 
         if @cast(SetFlags, get_method{ object = operation, index = OPERATION_SET_FLAGS }){ &fs, this = operation, flags = QUIETLY_TO_BIN } < 0 { return refused }
-        if @cast(DeleteItem, get_method{ object = operation, index = OPERATION_DELETE }){ &fs, this = operation, item, sink = &sink } < 0 { return refused }
+        for path in paths {
+            let mut wide = try widen{ heap, text = path }
+            defer list::free{ list = &wide }
+            let mut found: ?*mut u8 = null
+            if make_item{ &fs, path = wide.items.ptr, context = null, iid = &item_iid, out = &found } < 0 { return refused }
+            let item = found ifnull { return refused }
+            // The operation has a reference of its own.
+            defer release{ &fs, object = item }
+            if @cast(DeleteItem, get_method{ object = operation, index = OPERATION_DELETE }){ &fs, this = operation, item, sink = &sink } < 0 { return refused }
+        }
         let result = @cast(Perform, get_method{ object = operation, index = OPERATION_PERFORM }){ &fs, this = operation }
         let mut aborted: i32 = 0
         _ = @cast(WasAborted, get_method{ object = operation, index = OPERATION_WAS_ABORTED }){ &fs, this = operation, aborted = &aborted }
-        if result < 0 or aborted != 0 or sink.lost or not sink.thrown { return refused }
+        full = sink.full
+        if result < 0 or aborted != 0 or sink.lost or sink.thrown < paths.len { return refused }
     }
 
     // ---- Linux

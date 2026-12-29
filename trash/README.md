@@ -4,8 +4,10 @@ Moves a file or a folder to the system's trash, or fails and leaves it as it was
 
 ```
 try trash::throw_away{ &proc, &fs, heap = &h, path }      // a full path; trash::refused where it can't
+try trash::throw_all{ &proc, &fs, heap = &h, paths }      // many, far sooner than one by one: null, or the place of one it couldn't
 ```
 
+- Of many, a folder with nothing else in it goes as one, and is one in the trash.
 - Windows: the shell's recycle bin. What the bin can't take is refused, never deleted.
 - Linux: the freedesktop.org trash, in the user's folder or at the top of the file's own file system.
 - macOS: Finder is asked. The system asks the user once whether it may.
