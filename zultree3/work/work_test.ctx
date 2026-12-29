@@ -1,4 +1,4 @@
-// work's tests, on small repositories of the scene's (../git/scene_test.ctx): their git reads none
+// work's tests, on small repositories of the scene's (git/core/scene_test.ctx): their git reads none
 // of the user's settings. Nothing sleeps: a test waits for the wake, under a deadline that fails it.
 
 use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, sync, task}
@@ -110,7 +110,7 @@ namespace work_tests {
     #test
     fn reads_and_keeps_versions { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-reads" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-reads" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\ntwo\n", message = "second" }
@@ -159,7 +159,7 @@ namespace work_tests {
     #test
     fn sees_changes_from_outside { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-outside" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-outside" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = ".gitignore", bytes = "out/\n", message = "first" }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "second" }
@@ -205,7 +205,7 @@ namespace work_tests {
     #test
     fn does_actions_in_order { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-order" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-order" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         try scene::write{ &fs, &s, path = "b.txt", bytes = "b\n" }
@@ -292,7 +292,7 @@ namespace work_tests {
     #test
     fn acts_side_by_side { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-beside" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-beside" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         let other = try scene::join{ heap = &h, a = s.root, b = "other" }
@@ -375,7 +375,7 @@ namespace work_tests {
     #test
     fn answers_asks { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-asks" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-asks" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         try scene::git{ &proc, &fs, &t, &s, args = ["branch", "side"] }
@@ -468,7 +468,7 @@ namespace work_tests {
     #test
     fn drops_what_an_action_made_stale { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-stale" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-stale" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
@@ -514,7 +514,7 @@ namespace work_tests {
     #test
     fn cancels { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-cancel" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-cancel" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         try add_hook{ &fs, &proc, &t, &s, dir = s.dir, script = "#!/bin/sh\ntouch ../began\nsleep 60\n" }
@@ -558,7 +558,7 @@ namespace work_tests {
     #test
     fn follows_folders_that_go_and_come { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-folders" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-folders" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         let copy = try scene::join{ heap = &h, a = s.root, b = "copy" }
@@ -632,7 +632,7 @@ namespace work_tests {
     #test
     fn quits_in_the_middle { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-quit" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-quit" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         let to = try scene::join{ heap = &h, a = s.root, b = "cloned" }
@@ -697,7 +697,7 @@ namespace work_tests {
     #test
     fn fetches_in_the_background { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-fetch" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-fetch" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         let remote = try scene::add_origin{ &proc, &fs, &t, &s }
@@ -740,7 +740,7 @@ namespace work_tests {
     #test
     fn commits_as_a_profile { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-profile" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-profile" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "origin", "git@github.com:acme/x.git"] }
@@ -789,7 +789,7 @@ namespace work_tests {
     #test
     fn signs_in_and_out { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-accounts" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-accounts" } ifnull { return }
         defer scene::end{ &fs, &s }
         let f = try fake::start{ &t, &fs, &s, accounts = "github.com ann\n" } ifnull { return }
         let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
@@ -851,7 +851,7 @@ namespace work_tests {
     #test
     fn signs_in_as_the_profile { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-signs" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-signs" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "origin", "https://github.com/acme/x.git"] }
@@ -899,7 +899,7 @@ namespace work_tests {
     #test
     fn pages_history_and_searches { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-pages" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-pages" } ifnull { return }
         defer scene::end{ &fs, &s }
         let mut stream = git::make_text{ heap = &h }
         for i in 0..1100 {
@@ -947,7 +947,7 @@ namespace work_tests {
     #test
     fn clones_and_merges { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-clone" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-clone" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "side"] }
@@ -1013,7 +1013,7 @@ namespace work_tests {
     #test
     fn shares_the_slots { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-slots" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-slots" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
@@ -1056,7 +1056,7 @@ namespace work_tests {
     #test
     fn looks_again_at_the_focus { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-focus" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-focus" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a.txt", bytes = "one\n", message = "first" }
         let mut work = try work::make{ &proc, &threads, heap = &h, options = work::Options{ env = s.said.env, .. } }
@@ -1095,7 +1095,7 @@ namespace work_tests {
     #test
     fn asks_before_it_loses { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-loss" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-loss" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = ".gitignore", bytes = "*.o\n", message = "first" }
         try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "second" }

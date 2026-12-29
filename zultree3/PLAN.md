@@ -119,14 +119,23 @@ working with agents.
 
 ```
 zultree3/
-  git/        reads and actions through the git program; the graph's lanes; no UI, no state
-  store/      repos, groups, profiles and settings on disk; no UI
+  store/      repos, groups, profiles and settings on disk, and what zultree3 calls its own there; no UI
   work/       runs git's work on tasks, holds what is known of each repo, watches for changes; no UI
-  diffview/   the diff view and the file tree, over ui/code (copied from zultree/diffview)
   app/        the desktop app
   demo/       makes the demonstration repositories
-  fakegcm/    a credential manager for the tests, which never run the user's
 ```
+
+At the top of the repository, for any program, each with a README.md:
+
+```
+git/          reads and actions through the git program; the graph's lanes; no UI, no state
+  fakegcm/    a credential manager for the tests, which never run the user's
+diffview/     the diff view and the file tree, over ui/code
+term/         the terminal: the emulator, the sessions and the view
+trash/        moving a file to the system's trash
+```
+
+They name nothing of zultree3, which gives them its names: `store::GIT_NAMES` for git, `term::Options` for a terminal.
 
 `work/` is the only one that starts tasks. `app/` never calls `git/` itself: it asks `work/` and
 draws what `work/` holds.
@@ -160,10 +169,9 @@ Each step ends with its tests passing and one local commit on the branch `zultre
 - [ ] `main` merged in, with its new rules for tasks (`ctxlang/docs/todo/task-rule.md`): a task gets copies and
       handles, no pointers, and contracts are gone. `work/`, `term/`, `git/`, `app/`, and `watch` and `pty` in std
       are converted, and every suite runs once with `--check-memory`.
-- [ ] Packages for any program, moved to the top of the repository with nothing else changed: `term/`
-      (the emulator, the sessions, the view), `git/`, `diffview/`, and moving to the trash. What names
-      zultree3 in them becomes a setting. `work/`, `store/` and `app/` stay here. zultree and zultree2
-      stay as they are.
+- [x] Packages for any program, at the top of the repository: `term/` (the emulator, the sessions, the view), `git/`,
+      `diffview/` and `trash/`. What named zultree3 in them is a setting. `work/`, `store/` and `app/` stay here.
+      zultree and zultree2 stay as they are.
 - [ ] 12. Shortcuts dialog, and a pass over the whole app on real repos: looks, speed, keyboard.
 - [ ] 13. Linux: the tests and the window. Then the Mac: how to build and run it there, for the owner to
       try, and what that finds.

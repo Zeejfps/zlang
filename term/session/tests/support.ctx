@@ -1,0 +1,105 @@
+// What term's tests share: a session with the fake program in it (../fake/main.ctx), and waiting for what it shows. A wait
+// is for the window's wake, under a deadline that fails the test; none sleeps to let something happen.
+
+use std::{Mem, Test, Threads, heap, list, sync, task, test, utf8}
+
+namespace term_tests {
+    const SECOND: u64 = 1000000000
+    const MS: u64 = 1000000
+
+    // The window: what the tasks wake.
+    type Bell = sync::Guarded(u64)
+
+    struct World { heap: *mut heap::Heap, terminals: term::Terminals, theme: vt::Theme, program: []u8 }
+
+    error no_program
+    fn make_world { mut t: Test, mut mem: Mem, mut threads: Threads } -> !World {
+        // Never freed: a test is a process of its own.
+        let mut h = heap::new{ &mem }
+        let copy = h
+        let heap = try std::alloc::new{ realloc = heap::alloc, heap = &h, value = copy }
+        let gray = vt::Rgb{ r = 200, g = 200, b = 200 }
+        let theme = vt::Theme{ foreground = gray, background = vt::Rgb{ r = 10, g = 10, b = 10 }, cursor = gray, palette = [gray; 16], dark = true }
+        return World{ heap, terminals = try term::make{ &threads, heap }, theme, program = test::program{ &t, name = "faketerm" } ifnull { return no_program } }
+    }
+
+    fn ring { bell: Bell } { sync::with{ guarded = bell, run = count_ring{ _ } } }
+    fn count_ring { mut value: u64 } { value = value + 1 }
+    fn is_past { seen: u64, value: u64 } -> bool { return value > seen }
+    fn get_value { mut value: u64 } -> !u64 { return value }
+
+    // What the tests see of a session, kept as the app's window would.
+    struct View { s: term::Session, rings: u64 = 0, bells: u32 = 0, clipboard: list::List(u8, heap::Heap), copied: list::List(u8, heap::Heap), ask: ?usize = null, found: ?term::Found = null, frames: u64 = 0 }
+
+    fn make_view { world: World, s: term::Session } -> View {
+        return View{ s, clipboard = list::new(u8){ realloc = heap::alloc, heap = world.heap }, copied = list::new(u8){ realloc = heap::alloc, heap = world.heap }, .. }
+    }
+
+    fn set { mut to: list::List(u8, heap::Heap), text: []u8 } {
+        list::clear{ list = &to }
+        for c in text { try! list::push{ list = &to, item = c } }
+    }
+
+    fn look { mut v: View } {
+        let news = term::take_news{ session = v.s }
+        if news.bell { v.bells = v.bells + 1 }
+        if let text = news.clipboard { set{ to = &v.clipboard, text } }
+        if let text = news.copied { set{ to = &v.copied, text } }
+        if let ask = news.ask { v.ask = ask.lines }
+        if let found = news.found { v.found = found }
+        if term::take_frame{ session = v.s } != null { v.frames = v.frames + 1 }
+    }
+
+    // Looks at each wake until `ready` holds of what is seen.
+    error too_late
+    fn wait_until { mut threads: Threads, bell: Bell, mut v: View, ready: &fn{ v: View } -> bool } -> ! {
+        while true {
+            let rings = sync::get(u64){ guarded = bell }
+            look{ &v }
+            if ready{ v } { return }
+            _ = task::run_within{ cancel = &threads, nanoseconds = 20 * SECOND, run = await_ring{ &threads, bell, seen = rings, _ } } iferr { return too_late }
+        }
+    }
+
+    fn await_ring { mut threads: Threads, bell: Bell, seen: u64 } -> !u64 {
+        return try sync::when{ &threads, guarded = bell, ready = is_past{ seen, _ }, run = get_value{ _ } }
+    }
+
+    // The screen's rows as text, each ended by a line feed but for one that wraps.
+    fn write_screen { s: term::Session, mut into: utf8::Builder(heap::Heap) } {
+        utf8::clear{ b = &into }
+        for line in vt::get_lines{ frame = term::get_frame{ session = s }.* } {
+            for run in vt::get_runs{ line } { try! utf8::push_bytes{ b = &into, bytes = vt::get_text{ line, run } } }
+            if not line.wraps { try! utf8::push_bytes{ b = &into, bytes = "\n" } }
+        }
+    }
+
+    fn count_in { text: []u8, part: []u8 } -> usize {
+        let mut count: usize = 0
+        for i in 0..text.len { if text.len - i >= part.len and text[i..i + part.len] == part { count = count + 1 } }
+        return count
+    }
+
+    fn shows { v: View, text: []u8 } -> bool {
+        let mut h = v.clipboard.heap.*
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = &h }
+        defer utf8::free{ &b }
+        write_screen{ s = v.s, into = &b }
+        return count_in{ text = utf8::view{ b }.bytes, part = text } > 0
+    }
+
+    fn has_ended { v: View } -> bool { return term::get_state{ session = v.s } is exited | failed }
+    // It may have ended by the time the window looks.
+    fn has_begun { v: View } -> bool { return not (term::get_state{ session = v.s } is starting) }
+
+    fn type_text { s: term::Session, text: []u8 } {
+        for c at i in text {
+            let key = if c == '\r' { vt::Key::enter } else { vt::Key::none }
+            term::send_key{ session = s, key = vt::KeyPress{ key, text = if c == '\r' { "" } else { text[i..i + 1] }, letter = @as(u32, c), .. } }
+        }
+    }
+
+    fn make_options { world: World, run: term::Run } -> term::Options {
+        return term::Options{ run, theme = world.theme, size = vt::Size{ columns = 100, rows = 30, .. }, name = "term-tests", version = "0.1", .. }
+    }
+}

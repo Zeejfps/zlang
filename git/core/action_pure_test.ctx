@@ -1,0 +1,146 @@
+// What the actions read of git's words, on text alone; and that they give their memory back.
+
+use std::{Fs, Mem, Proc, Test, Threads, heap, list}
+
+namespace git_action_pure_tests {
+    #test
+    fn progress { mut t: Test } {
+        let first = git::read_progress{ line = "Receiving objects:  12% (12/100), 1.50 MiB | 500.00 KiB/s" }
+        @require(&t, first != null)
+        @expect(&t, first == git::Progress{ phase = git::Phase::receiving, remote = false, percent = 12, done = 12, total = 100, bytes = 1572864, rate = 512000 })
+        let second = git::read_progress{ line = "remote: Enumerating objects: 5, done.        " }
+        @require(&t, second != null)
+        @expect(&t, second.phase == git::Phase::enumerating and second.remote and second.done == 5 and second.total == 0)
+        let third = git::read_progress{ line = "Something else: 100% (3/3), done." }
+        @require(&t, third != null)
+        @expect(&t, third.phase == git::Phase::other and third.percent == 100)
+        for line in ["", "fatal: 5 things", "error: 100%", "Cloning into 'x'...", "Counting objects: many", "remote: 12", "Receiving objects:  12% (12/", "Receiving objects:  12% (a/b)", "hint: 5"] {
+            @expect(&t, git::read_progress{ line } == null)
+        }
+    }
+
+    #test
+    fn words_and_refusals { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut into = git::make_text{ heap = &h }
+        try git::clean_words{ raw = "remote: Counting objects:  50% (1/2)\rremote: Counting objects: 100% (2/2), done.\nold\rnew   \nfatal: no\r\n\n", into = &into }
+        @expect(&t, list::items{ list = into } == list::items{ list = try to_text{ heap = &h, bytes = "new\nfatal: no\n" } })
+        let words: [_][]u8 = ["fatal: could not read Username for 'https://x': terminal prompts disabled", "fatal: Authentication failed for 'https://x/'", "fatal: unable to access 'https://x/': The requested URL returned error: 403", "git@x: Permission denied (publickey,password).", "Host key verification failed.\nfatal: Could not read from remote repository."]
+        let whys: [_]git::SignIn = [git::SignIn::no_password, git::SignIn::refused, git::SignIn::refused, git::SignIn::key, git::SignIn::host]
+        for w at i in words { @expect(&t, git::read_sign_in{ words = w } == whys[i]) }
+        @expect(&t, git::read_sign_in{ words = "error: open(\"a\"): Permission denied" } == null)
+
+        // What push says of each ref.
+        let out: []u8 = "To ../origin\n=\trefs/heads/a:refs/heads/a\t[up to date]\n!\trefs/heads/b:refs/heads/b\t[rejected] (fetch first)\n!\t(delete):refs/heads/c\t[rejected] (stale info)\n!\trefs/heads/d:refs/heads/d\t[remote rejected] (pre-receive hook declined)\n-\t:refs/heads/e\t[deleted]\n!\trefs/tags/v:refs/tags/v\t[rejected] (already exists)\nDone\n"
+        @expect(&t, git::find_push_end{ out, ref = "refs/heads/a" } is up_to_date)
+        @expect(&t, git::find_push_end{ out, ref = "refs/heads/b" } is moved)
+        @expect(&t, git::find_push_end{ out, ref = "refs/heads/c" } is moved)
+        @expect(&t, git::find_push_end{ out, ref = "refs/heads/d" } is refused)
+        @expect(&t, git::find_push_end{ out, ref = "refs/heads/e" } is done)
+        @expect(&t, git::find_push_end{ out, ref = "refs/tags/v" } is exists)
+        @expect(&t, git::find_push_end{ out, ref = "refs/heads/z" } == null)
+    }
+
+    fn to_text { heap: *mut heap::Heap, bytes: []u8 } -> !git::Text {
+        let mut text = git::make_text{ heap }
+        _ = try git::add_text{ &text, bytes }
+        return text
+    }
+
+    #test
+    fn ssh_commands { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        for command in ["ssh", "/usr/bin/ssh -v", "'C:/Program Files/OpenSSH/ssh.exe' -i x", "\"C:\\x\\SSH.EXE\""] {
+            @expect(&t, (git::get_quiet_option{ command } ifnull "") == "-o BatchMode=yes")
+        }
+        @expect(&t, (git::get_quiet_option{ command = "\"C:/PuTTY/plink.exe\" -i x" } ifnull "") == "-batch")
+        for command in ["", "my-wrapper ssh", "sshpass -f x ssh"] { @expect(&t, git::get_quiet_option{ command } == null) }
+        let mut into = git::make_text{ heap = &h }
+        let span = try git::write_ssh_command{ path = "C:/Users/O'Neil/.ssh/id", &into }
+        @expect(&t, git::view{ text = into, span } == "ssh -i 'C:/Users/O'\\''Neil/.ssh/id' -o IdentitiesOnly=yes")
+    }
+
+    #test
+    fn urls { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let cases: [_][3][]u8 = [
+            ["https://github.com/a/b.git", "https://github.com/a/b.git", "git@github.com:a/b.git"],
+            ["https://Zee:secret@github.com/a/b", "https://Zee:secret@github.com/a/b", "git@github.com:a/b"],
+            ["https://example.com:8443/a/b.git", "https://example.com:8443/a/b.git", "git@example.com:a/b.git"],
+            ["git@github.com:a/b.git", "https://github.com/a/b.git", "git@github.com:a/b.git"],
+            ["ssh://me@example.com:2222/a/b.git", "https://example.com/a/b.git", "ssh://me@example.com:2222/a/b.git"],
+            ["git://example.com/a/b", "https://example.com/a/b", "git@example.com:a/b"],
+        ]
+        for c in cases {
+            for to at i in [git::Transport::https, git::Transport::ssh] {
+                let mut into = git::make_text{ heap = &h }
+                let span = try git::convert_url{ url = c[0], to, &into }
+                @require(&t, span != null)
+                @expect(&t, git::view{ text = into, span } == c[i + 1])
+            }
+        }
+        for url in ["", "C:/repos/x", "../x", "/srv/x.git", "https://github.com"] {
+            let mut into = git::make_text{ heap = &h }
+            @expect(&t, try git::convert_url{ url, to = git::Transport::ssh, &into } == null)
+        }
+    }
+
+    fn change_everything { mut proc: Proc, mut fs: Fs, mut threads: Threads, heap: *mut heap::Heap, mut said: git::Said, dir: []u8, bare: []u8, copy: []u8, oid: git::Oid } -> ! {
+        let tell = git::tell_no_one
+        try git::stage{ &proc, &fs, &said, dir, paths = ["a"] }
+        try git::unstage{ &proc, &fs, &said, dir, paths = ["a"], base = git::Base::head }
+        _ = try git::create_stash{ &proc, &fs, &said, dir, options = git::StashOptions{ message = "x", paths = ["a"], .. } }
+        _ = try git::discard{ &proc, &fs, &said, dir, paths = ["a", "b"], away = git::delete_for_good{ heap, _ } }
+        _ = try git::commit{ &proc, &fs, &said, dir, message = "m", options = git::CommitOptions{ empty = true, .. } }
+        _ = try git::create_branch{ &proc, &fs, &said, dir, name = "n", start = "HEAD", checkout = true }
+        _ = try git::merge{ &proc, &fs, &said, dir, name = "main", options = git::MergeOptions{ .. } }
+        let mut preview = git::make_preview{ heap }
+        defer git::free_preview{ &preview }
+        try git::preview_merge{ &proc, &fs, &said, dir, name = "main", &preview }
+        _ = try git::cherry_pick{ &proc, &fs, &said, dir, oids = [oid], parent = 0 }
+        _ = try git::abort_operation{ &proc, &fs, &said, dir }
+        _ = try git::publish{ &proc, &fs, &said, dir, name = "n", remote = "origin", branch = "n", follow = true, tell = tell{ _ } }
+        try git::fetch{ &proc, &fs, &said, dir, options = git::FetchOptions{ .. }, tell = tell{ _ } }
+        _ = try git::pull{ &proc, &fs, &said, dir, strategy = git::Strategy::ask, autostash = false, tell = tell{ _ } }
+        _ = try git::push{ &proc, &fs, &said, dir, name = "n", force = git::Force::no, tell = tell{ _ } }
+        _ = try git::checkout_branch{ &proc, &fs, &said, dir, name = "main" }
+        let mut deletions = git::make_deletions{ heap }
+        defer git::free_deletions{ &deletions }
+        try git::delete_branches{ &proc, &fs, &said, dir, unwanted = [git::Unwanted{ local = "n", force = true, remote = "origin", branch = "n", expected = null }], &deletions, tell = tell{ _ } }
+        let mut ends = git::make_remote_ends{ heap }
+        defer git::free_remote_ends{ &ends }
+        _ = try git::create_tag{ &proc, &fs, &said, dir, name = "v", oid, message = "x", remotes = ["origin"], &ends, tell = tell{ _ } }
+        _ = try git::delete_tag{ &proc, &fs, &said, dir, name = "v", remotes = ["origin"], &ends, tell = tell{ _ } }
+        _ = try git::clone{ &proc, &fs, &threads, &said, url = bare, path = copy, options = git::CloneOptions{ .. }, tell = tell{ _ } }
+    }
+
+    #test
+    fn actions_give_their_memory_back { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut h = heap::new{ &mem }
+        // The system keeps some memory of its own from first use, so a leak is what every round keeps.
+        try scene::fill_spares{ &mem }
+        let mut kept = true
+        for _ in 0..4 {
+            let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "action-memory" } ifnull { return }
+            defer scene::end{ &fs, &s }
+            try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "1\n", message = "one" }
+            let remote = try scene::add_origin{ &proc, &fs, &t, &s }
+            let oid = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+            try scene::write{ &fs, &s, path = "a", bytes = "2\n" }
+            try scene::write{ &fs, &s, path = "b", bytes = "2\n" }
+            let copy = try scene::join{ heap = &h, a = s.root, b = "made/copy" }
+            let before = heap::count_live{ mem }
+            let mut said = git::make_said{ heap = &h, names = s.said.names }
+            said.env = s.said.env
+            try change_everything{ &proc, &fs, &threads, heap = &h, &said, dir = s.dir, bare = remote.bare, copy, oid }
+            @expect(&t, git::stage{ &proc, &fs, &said, dir = remote.bare, paths = ["x"] } is err)
+            @expect(&t, git::merge{ &proc, &fs, &said, dir = s.dir, name = "nothing", options = git::MergeOptions{ .. } } is git::git_failed)
+            git::free_said{ &said }
+            if heap::count_live{ mem } <= before {
+                kept = false
+                break
+            }
+        }
+        @expect(&t, not kept)
+    }
+}

@@ -1,0 +1,35 @@
+use build::Build
+
+// The diff view and the files' list in a window of their own, to look at and to photograph. How to
+// run it: the top of main.ctx.
+#build::sources{ dir = "../../ui/sdl/build" }
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "diffview_sample", root = "." }
+    build::add_sources{ &b, exe, dir = "../core" }
+    build::add_sources{ &b, exe, dir = "../../ui/core" }
+    build::add_sources{ &b, exe, dir = "../../l10n/runtime" }
+    build::add_sources{ &b, exe, dir = "../../ui/widgets" }
+    build::add_sources{ &b, exe, dir = "../../ui/code" }
+    build::add_sources{ &b, exe, dir = "../../syntax/core" }
+    build::add_sources{ &b, exe, dir = "../../ui/stage" }
+    build::add_sources{ &b, exe, dir = "../../ui/fonts" }
+    build::add_sources{ &b, exe, dir = "../../ui/gl" }
+    ui_sdl_build::add_sources{ &b, exe, dir = "../../ui/sdl" }
+    build::add_sources{ &b, exe, dir = "../../ui/desk" }
+    build::add_sources{ &b, exe, dir = "../../ui/record" }
+    build::add_sources{ &b, exe, dir = "../../ui/test" }
+    build::add_sources{ &b, exe, dir = "../../ui/tests/support" }
+    build::add_sources{ &b, exe, dir = "../../ui/tests/scene" }
+    build::add_sources{ &b, exe, dir = "../../png" }
+    match build::os{ &b } {
+        macos => {
+            build::lib_path{ &b, exe, path = "/opt/homebrew/lib" }        // Homebrew's SDL2, FreeType and HarfBuzz
+            build::link{ &b, exe, lib = "SDL2" }
+        }
+        windows => { build::link{ &b, exe, lib = "SDL2" } }
+        linux => { build::link{ &b, exe, lib = ":libSDL2-2.0.so.0" } }
+    }
+    build::link{ &b, exe, lib = "freetype" }
+    build::link{ &b, exe, lib = "harfbuzz" }
+    build::optimize{ &b, exe, level = 2 }
+}

@@ -1,0 +1,29 @@
+// trash's files, for a build program: core/, and the folder of the system the build is for. A build program takes
+// it with the attribute, and adds trash through it, never as one folder:
+//
+//   #build::sources{ dir = "../trash/build" }
+//   fn build { mut b: Build } {
+//       let exe = build::exe{ &b, name = "app", root = "." }
+//       trash_build::add_sources{ &b, exe, dir = "../trash" }
+//   }
+use std::slice
+use build::Build
+
+namespace trash_build {
+    // Adds trash's files for build::os to exe. `dir` is trash's path from build.ctx's directory, as
+    // build::add_sources takes one.
+    fn add_sources { mut b: Build, exe: build::Exe, dir: []u8 } {
+        add_part{ &b, exe, dir, part = "core" }
+        add_part{ &b, exe, dir, part = if build::os{ &b } == std::Os::windows { "windows" } else { "posix" } }
+    }
+
+    // dir/part, added; build::add_sources writes it out at once, so it is built here.
+    fn add_part { mut b: Build, exe: build::Exe, dir: []u8, part: []u8 } {
+        let mut path: [4096]u8
+        let n = dir.len + 1 + part.len
+        slice::copy(u8){ dst = path[..dir.len], src = dir }
+        path[dir.len] = '/'
+        slice::copy(u8){ dst = path[dir.len + 1..n], src = part }
+        build::add_sources{ &b, exe, dir = path[..n] }
+    }
+}

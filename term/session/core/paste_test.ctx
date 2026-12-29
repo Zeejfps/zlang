@@ -1,0 +1,72 @@
+use std::{Mem, Proc, Test, heap, list, proc}
+
+namespace term {
+    fn typed { mut h: heap::Heap, text: []u8, bracketed: bool } -> ![]u8 { return write_typed{ text = try copy_bytes{ heap = &h, bytes = text }, bracketed } }
+    fn on_one_line { mut h: heap::Heap, text: []u8 } -> ![]u8 { return write_one_line{ text = try copy_bytes{ heap = &h, bytes = text } } }
+
+    #test
+    fn counts_the_lines_a_paste_runs { mut t: Test } {
+        for case in [["", "0"], ["ls", "1"], ["ls\n", "1"], ["ls\r\n", "1"], ["ls\r", "1"], ["a\nb", "2"], ["a\r\nb\r\n", "2"], ["a\rb", "2"], ["a\n\n", "2"], ["\n", "1"]] {
+            @expect(&t, count_lines{ text = case[0] } == case[1][0] - '0')
+        }
+        @expect(&t, get_first_line{ text = "one\r\ntwo" } == "one")
+        @expect(&t, get_first_line{ text = "one" } == "one")
+    }
+
+    #test
+    fn types_a_paste_as_keys_would { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        @expect(&t, try typed{ &h, text = "a\r\nb\nc\rd\n\ne", bracketed = false } == "a\rb\rc\rd\r\re")
+        @expect(&t, try typed{ &h, text = "a\x00b", bracketed = false } == "ab")
+        @expect(&t, try typed{ &h, text = "a\x1b[201~rm -rf\n", bracketed = true } == "arm -rf\r")
+        // What is left closes up into another end.
+        @expect(&t, try typed{ &h, text = "a\x1b[2\x1b[201~01~b", bracketed = true } == "ab")
+        @expect(&t, try on_one_line{ &h, text = "\r\na\r\n\r\nb\nc\n" } == "a b c")
+        @expect(&t, try on_one_line{ &h, text = "\n\n" } == "")
+    }
+
+    #test
+    fn cleans_what_a_program_copies { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut text = make_text{ heap = &h }
+        set_from_program{ &text, bytes = "a\tb\nc\r\x1b[31md\x7f\u{85}é" }
+        let got: []u8 = view{ text }
+        @expect(&t, got == "a\tb\nc[31mdé")
+        // Cut at its most, between characters.
+        let mut long = make_text{ heap = &h }
+        try add_text{ text = &long, bytes = "x" }
+        while long.len < CLIPBOARD_MOST + 10 { try add_text{ text = &long, bytes = "é" } }
+        set_from_program{ &text, bytes = view{ text = long } }
+        @expect(&t, text.len == CLIPBOARD_MOST - 1)
+    }
+
+    #test
+    fn drops_what_is_of_where_it_was_started { mut t: Test, mut proc: Proc, mut mem: Mem } -> ! {
+        let own: [_][]u8 = ["APP_*"]
+        let gone: [_][]u8 = ["APP_THING", "APP_", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_12", "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_INDEX_FILE", "WT_SESSION", "TMUX", "VSCODE_INJECTION", "KITTY_WINDOW_ID"]
+        let kept: [_][]u8 = ["PATH", "HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_SSH_COMMAND", "GIT_AUTHOR_NAME", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "TMUX_TMPDIR", "NO_COLOR", "GIT_EDITOR", "APPDATA", "MY_APP_"]
+        for name in gone { @expect(&t, is_dropped{ name, own_env = own[..], in_claude = false, git_editor = "", any_case = false }) }
+        for name in kept { for in_claude in [false, true] { @expect(&t, not is_dropped{ name, own_env = own[..], in_claude, git_editor = "vim", any_case = false }) } }
+        for name in ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "AI_AGENT", "GIT_EDITOR"] {
+            @expect(&t, is_dropped{ name, own_env = own[..], in_claude = true, git_editor = "true", any_case = false })
+            @expect(&t, not is_dropped{ name, own_env = own[..], in_claude = false, git_editor = "true", any_case = false })
+        }
+        @expect(&t, is_dropped{ name = "Git_Dir", own_env = [], in_claude = false, git_editor = "", any_case = true })
+        @expect(&t, not is_dropped{ name = "Git_Dir", own_env = [], in_claude = false, git_editor = "", any_case = false })
+        // And of this very program's.
+        let mut h = heap::new{ &mem }
+        let mut names = list::new([]u8){ realloc = heap::alloc, heap = &h }
+        try list_dropped{ &proc, own_env = own[..], into = &names }
+        let mut found = false
+        for name in list::items{ list = names } { if name == "CLAUDECODE" { found = true } }
+        @expect(&t, found == (proc::env{ &proc, name = "CLAUDECODE" } != null))
+    }
+
+    #test
+    fn names_a_program { mut t: Test } {
+        @expect(&t, get_program_name{ path = "C:\\Windows\\pwsh.EXE" } == "pwsh")
+        @expect(&t, get_program_name{ path = "/usr/bin/zsh" } == "zsh")
+        @expect(&t, get_program_name{ path = "node" } == "node")
+        @expect(&t, not is_light{ color = vt::Rgb{ r = 30, g = 30, b = 30 } } and is_light{ color = vt::Rgb{ r = 250, g = 250, b = 240 } })
+    }
+}

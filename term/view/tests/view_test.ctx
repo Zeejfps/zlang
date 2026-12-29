@@ -1,0 +1,152 @@
+// The view over a session that plays what a program wrote, in the tests' font, whose cells are 8 by 16 pixels: what it
+// shows, and what the keyboard, the mouse and the wheel make of it.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, arena, heap, list, mem, sync, task}
+
+namespace termview_tests {
+    type Bell = sync::Guarded(u64)
+    fn ring { bell: Bell } { sync::with{ guarded = bell, run = count_ring{ _ } } }
+    fn count_ring { mut value: u64 } { value = value + 1 }
+
+    struct Rig {
+        ui: ui::Ui, d: ui_test::Driver, fonts: ui::CellFonts, view: termview::View = termview::View{ .. }, session: term::Session,
+        asked: termview::Asked = termview::Asked{ .. }, restarts: u32 = 0, menus: u32 = 0, own: u32 = 0, link: list::List(u8, heap::Heap), copied: list::List(u8, heap::Heap),
+    }
+
+    const GRAY: vt::Rgb = vt::Rgb{ r = 200, g = 200, b = 200 }
+
+    fn pick_use { stroke: ui::KeyStroke } -> termview::KeyUse {
+        if stroke.key == ui::Key::tab and stroke.mods == ui::MOD_CTRL { return termview::KeyUse::left }
+        if stroke.key == ui::Key::page_up and stroke.mods == ui::MOD_SHIFT { return termview::KeyUse::act{ act = termview::Act::page_up } }
+        if stroke.key == ui::Key::c and stroke.mods == ui::MOD_CTRL | ui::MOD_SHIFT { return termview::KeyUse::act{ act = termview::Act::copy } }
+        return if stroke.key == ui::Key::w and stroke.mods == ui::MOD_CTRL | ui::MOD_SHIFT { termview::KeyUse::own{ code = 7 } } else { termview::KeyUse::terminal }
+    }
+
+    fn show_rig { mut ui: ui::Ui, mut r: RigParts } {
+        let look = termview::Look{ fonts = r.fonts, size = 16.0, theme = vt::Theme{ foreground = GRAY, background = vt::Rgb{ .. }, cursor = GRAY, palette = [GRAY; 16], dark = true }, selection = ui::Color{ b = 255, a = 90, .. }, link = ui::Color{ .. }, told = true, .. }
+        let all = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::column, box = ui::Box{ width = ui::fix{ size = 200.0 }, height = ui::fix{ size = 100.0 }, .. } }
+        let asked = termview::show{ &ui, view = r.view, session = r.session, look, seat = termview::Seat{ front = true, keyed = true, now = @as(f64, ui::get_time{ ui }), .. }, keys = pick_use{ _ } }
+        ui::end{ &ui, scope = all }
+        r.asked.* = asked
+        if asked.restart { r.restarts.* = r.restarts.* + 1 }
+        if asked.menu { r.menus.* = r.menus.* + 1 }
+        if let code = asked.own { r.own.* = code }
+        if let url = asked.link { for c in url { list::push{ list = r.link, item = c } iferr {} } }
+    }
+
+    struct RigParts { fonts: ui::CellFonts, view: *mut termview::View, session: term::Session, asked: *mut termview::Asked, restarts: *mut u32, menus: *mut u32, own: *mut u32, link: *mut list::List(u8, heap::Heap) }
+
+    // What the session's tasks have done is taken before each frame, as a program's window does when it is woken.
+    fn step { mut r: Rig, mut threads: Threads, count: u32 } {
+        for _ in 0..count {
+            std::thread::sleep{ &threads, nanoseconds = 2000000 }
+            if let text = term::take_news{ session = r.session }.copied {
+                list::clear{ list = &r.copied }
+                for c in text { list::push{ list = &r.copied, item = c } iferr {} }
+            }
+            if term::take_frame{ session = r.session } != null { termview::note_frame{ view = &r.view } }
+            let mut parts = RigParts{ fonts = r.fonts, view = &r.view, session = r.session, asked = &r.asked, restarts = &r.restarts, menus = &r.menus, own = &r.own, link = &r.link }
+            ui_test::step_frames{ d = &r.d, ui = &r.ui, show = show_rig{ r = &parts, _ }, count = 1 }
+        }
+    }
+
+    // Frames until `ready`, for some seconds at most.
+    fn await { mut r: Rig, mut threads: Threads, ready: &fn{ r: Rig } -> bool } -> bool {
+        for _ in 0..500 {
+            if ready{ r } { return true }
+            step{ &r, &threads, count = 1 }
+        }
+        return false
+    }
+
+    fn get_shown { r: Rig } -> []u8 { return (ui::find_node{ ui = r.ui, path = "terminal" } ifnull { return "" }).text }
+    fn begins { r: Rig, text: []u8 } -> bool { let shown = get_shown{ r }; return shown.len >= text.len and shown[..text.len] == text }
+    fn has_ended { r: Rig } -> bool { return term::get_state{ session = r.session } is exited }
+    fn has_copied { r: Rig, text: []u8 } -> bool { return list::items{ list = r.copied } == text }
+    fn has_first { r: Rig, first: u64 } -> bool { return term::get_frame{ session = r.session }.head.view.first == first }
+
+    // A place in the middle of a cell, in the window.
+    fn point { mut r: Rig, column: i32, row: i32 } { _ = ui_test::move_pointer{ ui = &r.ui, x = 8 + column * 8 + 4, y = 6 + row * 16 + 8 } }
+    fn press { mut r: Rig, button: u8, down: bool } { _ = ui_test::push_button{ ui = &r.ui, button, down, clicks = 1 } }
+    fn hold { mut r: Rig, mods: u8 } { _ = ui::push_event{ ui = &r.ui, event = ui::Event::key{ key = ui::Key::none, down = mods != 0, repeat = false, mods } } }
+
+    #test
+    fn shows_and_works_a_session { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock, mut library: vt::Library } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut arena = arena::new{ buf = mem::reserve{ &mem, size = 1 << 28 } ifnull { return std::alloc::out_of_memory } }
+        let bell = try sync::make(u64){ &threads, value = 0 }
+        let mut crew = task::Group{ .. }
+        let mut terminals = try term::make{ &threads, heap = &h }
+        defer term::quit{ &terminals, &threads, group = &crew }
+        try term::start{ &threads, &terminals, group = &crew, wake = ring{ bell, _ } }
+        let mut text = make_text{ heap = &h }
+        for i in 0..30 { for c in "line\r\n" { try list::push{ list = &text, item = c } } }
+        for c in "one \x1b]8;;https://a.b/c\x1b\\two\x1b]8;;\x1b\\ \x1b]8;;evil:x\x1b\\three\x1b]8;;\x1b\\" { try list::push{ list = &text, item = c } }
+        let theme = vt::Theme{ foreground = GRAY, background = vt::Rgb{ .. }, cursor = GRAY, palette = [GRAY; 16], dark = true }
+        let session = try term::open{ &proc, &fs, &threads, &clock, &library, &terminals, group = &crew, options = term::Options{ run = term::Run::recording{ bytes = list::items{ list = text }, ends = 0 }, name = "termview-tests", theme, size = vt::Size{ columns = 20, rows = 4, .. }, .. } }
+
+        let mut ui = try ui::make{ realloc = arena::alloc, heap = &arena, cap = ui::Capacity{ .. } }
+        ui::give_heap{ &ui, heap = &h }
+        let font = ui::add_font{ &ui, font = try ui_test::make_test_font{ realloc = arena::alloc, heap = &arena } } ifnull { return std::alloc::out_of_memory }
+        let mut r = Rig{ ui, d = try ui_test::make_driver{ realloc = arena::alloc, heap = &arena, width = 200, height = 100, scale = 1.0, dt = 0.0166, clipboard = 1024 }, fonts = ui::CellFonts{ regular = font, .. }, session, link = make_text{ heap = &h }, copied = make_text{ heap = &h }, .. }
+        @require(&t, await{ &r, &threads, ready = has_ended{ _ } })
+        @require(&t, await{ &r, &threads, ready = begins{ text = "line\nline\nline\none two three", _ } })
+        let node = ui::find_node{ ui = r.ui, path = "terminal" } ifnull { return std::alloc::out_of_memory }
+        @expect(&t, node.flags & ui::NODE_FOCUSED != 0)
+        step{ &r, &threads, count = 3 }
+        @expect(&t, r.view.size == vt::Size{ columns = 22, rows = 5, cell_width = 8, cell_height = 16 })
+
+        // A drag selects, and what is copied is told by the session.
+        point{ &r, column = 0, row = 3 }
+        step{ &r, &threads, count = 2 }
+        press{ &r, button = 0, down = true }
+        step{ &r, &threads, count = 1 }
+        point{ &r, column = 6, row = 3 }
+        step{ &r, &threads, count = 2 }
+        press{ &r, button = 0, down = false }
+        step{ &r, &threads, count = 2 }
+        _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::c, mods = ui::MOD_CTRL | ui::MOD_SHIFT }
+        @expect(&t, await{ &r, &threads, ready = has_copied{ text = "ne two", _ } } or await{ &r, &threads, ready = has_copied{ text = "one tw", _ } })
+
+        // Ctrl and a click open a link that is one to open; without Ctrl, or of another sort, nothing.
+        for c in [[5, 0, 0], [10, 1, 0], [5, 1, 1]] {
+            hold{ &r, mods = if c[1] == 1 { ui::MOD_CTRL } else { 0 } }
+            point{ &r, column = c[0], row = 3 }
+            step{ &r, &threads, count = 2 }
+            press{ &r, button = 0, down = true }
+            step{ &r, &threads, count = 1 }
+            press{ &r, button = 0, down = false }
+            step{ &r, &threads, count = 2 }
+            @expect(&t, (r.link.len > 0) == (c[2] == 1))
+        }
+        hold{ &r, mods = 0 }
+        let link: []u8 = list::items{ list = r.link }
+        @expect(&t, link == "https://a.b/c")
+        // The right button asks for a menu, once.
+        press{ &r, button = 1, down = true }
+        step{ &r, &threads, count = 2 }
+        press{ &r, button = 1, down = false }
+        step{ &r, &threads, count = 2 }
+        @expect(&t, r.menus == 1)
+
+        // The history, by the wheel and by a key of the program's choice.
+        let bottom = term::get_frame{ session }.head.view.first
+        @require(&t, bottom > 10)
+        _ = ui_test::turn_wheel{ ui = &r.ui, dx = 0.0, dy = 1.0 }
+        @expect(&t, await{ &r, &threads, ready = has_first{ first = bottom - 3, _ } })
+        _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::page_up, mods = ui::MOD_SHIFT }
+        @expect(&t, await{ &r, &threads, ready = has_first{ first = bottom - 8, _ } })
+
+        // Ended, Enter asks for another, but not one that is held; the program's own come back to it, and what it keeps is left.
+        _ = ui::push_event{ ui = &r.ui, event = ui::Event::key{ key = ui::Key::enter, down = true, repeat = true, mods = 0 } }
+        step{ &r, &threads, count = 1 }
+        @expect(&t, r.restarts == 0)
+        _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::enter, mods = 0 }
+        _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::w, mods = ui::MOD_CTRL | ui::MOD_SHIFT }
+        _ = ui_test::tap_key{ ui = &r.ui, key = ui::Key::tab, mods = ui::MOD_CTRL }
+        step{ &r, &threads, count = 1 }
+        @expect(&t, r.restarts == 1 and r.own == 7 and ui::has_shortcuts{ ui = r.ui })
+        @expect(&t, r.ui.stats.dropped == 0 and r.ui.stats.problems == 0)
+        termview::leave{ view = &r.view, session }
+    }
+}

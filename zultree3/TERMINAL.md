@@ -36,33 +36,14 @@ text to a terminal from elsewhere in the app, and anything about agents.
 
 ## How it is made
 
-```
-the shell  <->  std's pty  <->  term/ (a task)  ->  the emulator  ->  a frame  ->  app/ draws it
-                                      ^                                                 |
-                                      +------------------ keys, mouse, paste -----------+
-```
-
 | Part | What it is |
 |---|---|
 | `ctxlang/std` `pty` | a program on a pseudo-terminal: start, read, write, resize, end. ConPTY on Windows, a pty on Linux and macOS |
-| `zultree3/vt/` | libghostty-vt from ctxlang: bytes in; out come a frame's rows and cells, the cursor, the title, replies, selection, and what keys, mouse and paste are as bytes. No tasks, no UI |
-| `zultree3/term/` | a session: a shell, its emulator and its task; the frame the window draws. No UI |
+| `term/` | the emulator, the sessions and the view, for any program: [its README](../term/README.md) |
 | `ui/` | text on a grid of cells: every cell whole pixels, boxes and blocks drawn as shapes so that they join |
-| `zultree3/termview/` | a session shown and worked: drawing, scrolling, keyboard, mouse, links. It knows nothing of the app |
 | `zultree3/app/` | the tab, its commands, menus and dialogs |
 
-- A session's task reads the shell and feeds the emulator. The window takes the newest frame, under a
-  lock held only for that, and draws it. A shell that writes without end slows itself down, not the
-  window.
-- `term::Session` is a handle (`#shared`): a pointer to what the session's tasks and the window share, each part under
-  one of its two locks or one task's own (`term/core/session.ctx` says which). Its keeper, the task that has it from its
-  start, frees it, once the window has closed it and its other tasks have ended.
-- The tasks wake the window through one task, which has a copy of `wake`.
-- A frame is taken only when something changed; an idle terminal draws nothing.
-- What a program draws between "begin" and "end" of an update is shown whole, or after 150 ms.
-- The emulator is libghostty-vt 1.1 (MIT), a release checked by its checksum. Windows and macOS use the
-  project's own builds; Linux builds its source. Its files aren't in the repository: a script gets
-  them, once. A program that doesn't use the terminal doesn't need them.
+`app/terminals.ctx` gives a session its names: `TERM_PROGRAM` is `zultree`, and no shell gets `ZULTREE3_*`.
 
 ## Its keys
 
@@ -82,33 +63,21 @@ link.
 
 ## Tests
 
-- GitBench's recorded sessions (Claude Code, vim, less, git log) are played into the emulator and the
-  screens compared with the ones checked by hand there. Differences are looked at one by one.
-- The pty: echo, exit codes, resize, a program that writes without end, one that ends while it is
-  written to, cancel at any point, no process or handle left behind.
+- The emulator, the sessions and the view have their own (`term/README.md`); the pty's are std's.
 - The tab: scripted, over a small program of ours that writes what the test says. A headless run opens nothing
   outside itself: it says what it would have opened (`outside`).
 
 ## Steps
 
-- [x] T1. The trial: `vt/`, the recorded sessions, a picture of them, and a measure of its speed. Then
+- [x] T1. The trial: `term/vt/`, the recorded sessions, a picture of them, and a measure of its speed. Then
       libghostty-vt stays, or an emulator of our own in ctxlang takes its place behind the same calls.
 - [x] T2. `pty` in std, for the three systems.
 - [x] T3. The cell grid in `ui/`.
-- [x] T4. `term/`: sessions.
+- [x] T4. `term/session/`: sessions.
 - [x] T5. The tab: starting, drawing, keyboard, mouse, selection, paste, scrolling.
 - [x] T6. The rest: titles, renaming, links, the dialogs, the menus' items, settings (font size, lines
       of scrollback, the shell), and a pass with real programs.
 - [x] T7. Linux, and what can be checked for the Mac from here.
-
-## Known
-
-- On Windows, git without a pager (`git --no-pager log`, `git add -p`) shows accented letters wrongly. It writes
-  UTF-8 to a console whose code page isn't, 437 for one. That is git's and the console's; GitBench
-  does nothing about it either. `chcp 65001` in the shell puts it right. With a pager they are right.
-- On Windows, a resize while a program runs may cut a row that is wider, and fill its end with its last colour: the
-  console host sends it so.
-- Git Bash and Python's prompt lose emoji that are typed. PowerShell, cmd and Node have them.
 
 ## Open
 

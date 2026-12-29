@@ -9,7 +9,8 @@
 2. `kotor/AGENTS.md`: the building and style rules.
 3. `ui/AGENTS.md`, for anything that draws. Its rules hold here: units, verbs for function names,
    words as messages, no parsing of ctxlang outside the compiler.
-4. The package you change, and zultree2's version of it where there is one.
+4. The package you change, and zultree2's version of it where there is one. `git/`, `term/`, `diffview/` and `trash/`
+   are at the top of the repository, for any program: each has a README.md, and none may name anything of zultree3.
 
 GitBench (`G:/Dev/C#/GitBench`) is the reference for behaviour: `zdev/Zdev.Git/` is its git code,
 `GitBench/Features/` its screens, `GitBench/Localization/Strings/en.json` its words. Its comments
@@ -34,10 +35,10 @@ idea of your own goes in your report, not in the app.
 In Git Bash, from the worktree's root:
 
 ```
-kotor/tools/ctxc check zultree3/git            # every error, nothing built: use it while writing
-kotor/tools/ctxc check --os linux zultree3/git # the same for another system: linux, macos or windows
-kotor/tools/ctxc test zultree3/git             # a package's tests
-kotor/tools/ctxc test zultree3/git lanes       # the tests whose names contain a word
+kotor/tools/ctxc check git                     # every error, nothing built: use it while writing
+kotor/tools/ctxc check --os linux git          # the same for another system: linux, macos or windows
+kotor/tools/ctxc test git                      # a package's tests
+kotor/tools/ctxc test git lanes                # the tests whose names contain a word
 ```
 
 - Search with `git grep`, never `grep -r` from the root: the tree holds very large untracked files.
@@ -50,8 +51,8 @@ The Mac's page is [MAC.md](MAC.md). On Ubuntu, from the repository's root:
 
 ```
 sudo apt install gcc git curl xz-utils libsdl2-2.0-0 libfreetype-dev libharfbuzz-dev xdg-utils
-bash zultree3/vt/get_library.sh                # the terminal's library, built from its source: some minutes, once
-bash kotor/tools/ctxc test zultree3/git        # the tests, as above
+bash term/vt/get_library.sh                    # the terminal's library, built from its source: some minutes, once
+bash kotor/tools/ctxc test git                 # the tests, as above
 bash kotor/tools/ctxc run zultree3/app         # the app
 ```
 
@@ -66,10 +67,11 @@ bash kotor/tools/ctxc run zultree3/app         # the app
   dates, and never read or write the user's git settings. They never use a real repository for
   anything that writes, and never the network: a remote is a bare repository in a folder.
 - A test never runs the user's Git Credential Manager, not even to list: its accounts are theirs. The
-  repositories of `scene` and `demo` have none (`ZULTREE3_GCM=none`); `fake::start` and `fake::set_up`
-  (`git/account_test.ctx`) give them the tests' own, `fakegcm/`.
+  repositories of `scene` and `demo` have none (`ZULTREE3_GCM=none`). `scene::start` sets the variable of the
+  `names` it is given, so here they are always `store::GIT_NAMES`. `fake::start` and `fake::set_up`
+  (`git/core/account_test.ctx`) give them the tests' own, `git/fakegcm/`.
 - A test skips, and says why, when `git` is not there.
-- A terminal in a test runs `term/fake`, never the user's shell or profile. A script waits for its screen with
+- A terminal in a test runs `term/session/fake`, never the user's shell or profile. A script waits for its screen with
   `await "terminal 1" TEXT` (`app/tour/terminal_test.ctx`).
 - What can be clicked is clicked in a script at least once, each part of a row that does something of its own by
   itself (`click "repos/#4/fold"`), not only reached by its keys.

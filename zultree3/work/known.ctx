@@ -1,7 +1,7 @@
 // What is known of a repository, and how well.
 //
 //   Seen             what the app is given: not read yet, ready, or failed
-//   Summary, History, Ongoing, Identity       what isn't a type of ../git as it is
+//   Summary, History, Ongoing, Identity       what isn't a type of git's as it is
 //   Part             what Work keeps of each, inside
 
 use std::{heap, list}

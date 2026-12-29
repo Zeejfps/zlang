@@ -1,5 +1,5 @@
-// Terminals in the app: their keys, mouse, selection, pastes and endings, over term's fake shell (../../term/fake), and
-// their looks, over what programs once wrote (../../vt/tests/recordings). No test runs the user's shell.
+// Terminals in the app: their keys, mouse, selection, pastes and endings, over term's fake shell (term/session/fake), and
+// their looks, over what programs once wrote (term/vt/tests/recordings). No test runs the user's shell.
 
 use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, test}
 
@@ -32,7 +32,7 @@ namespace tour_tests {
             }
             return error
         }
-        let mut d = demo::Demo{ heap = &h, root, said = git::make_said{ heap = &h } }
+        let mut d = demo::Demo{ heap = &h, root, said = git::make_said{ heap = &h, names = store::GIT_NAMES } }
         d.said.env = try demo::make_env{ d, when = demo::NOW }
         let dark: [2][]u8 = ["--theme", "dark"]
         let light: [2][]u8 = ["--theme", "light"]
@@ -89,7 +89,7 @@ namespace tour_tests {
             }
             return error
         }
-        let mut d = demo::Demo{ heap = &h, root, said = git::make_said{ heap = &h } }
+        let mut d = demo::Demo{ heap = &h, root, said = git::make_said{ heap = &h, names = store::GIT_NAMES } }
         d.said.env = try demo::make_env{ d, when = demo::NOW }
         let mut all = list::new(Running){ realloc = heap::alloc, heap = &h }
         for look in [
@@ -102,7 +102,7 @@ namespace tour_tests {
             Look{ name = "terminal-git-log-light", recording = "git-log", ends = "", says = "stability", more = ["--theme", "light"] },
         ] {
             // As it was before the program gave the screen back.
-            let whole = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try store::join_texts{ heap = &h, texts = [test::dir{ &t }, "/../../vt/tests/recordings/", look.recording, ".bin"] } }
+            let whole = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = try store::join_texts{ heap = &h, texts = [test::dir{ &t }, "/../../../term/vt/tests/recordings/", look.recording, ".bin"] } }
             let mut end: usize = 0
             while look.ends.len > 0 { end = end + 1 + (git::find_text{ text = whole[end..], part = look.ends } ifnull { break }) }
             let bytes = if end > 0 { whole[..end - 1] } else { whole }

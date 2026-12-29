@@ -149,7 +149,7 @@ namespace tour_tests {
         // As a clone makes its own folder, whose program has ended; and one that only looks like it.
         let token: []u8 = "zultree3-1a2b-3c4d"
         let mut own = git::make_text{ heap = &h }
-        try git::push_own_path{ into = &own, parent = try store::join_texts{ heap = &h, texts = [b.d.root, "/repos"] }, token }
+        try git::push_own_path{ into = &own, names = store::GIT_NAMES, parent = try store::join_texts{ heap = &h, texts = [b.d.root, "/repos"] }, token }
         try fs::make_dir{ &fs, path = list::items{ list = own } }
         _ = try fs::write_all{ &fs, path = try store::join_texts{ heap = &h, texts = [list::items{ list = own }, "/owner"] }, bytes = token }
         try demo::make_folder{ &fs, d = b.d, path = "/repos/.z3-mine" }

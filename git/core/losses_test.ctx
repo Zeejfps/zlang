@@ -1,0 +1,523 @@
+// What an action would lose, that git has no copy of: named before anything is done, kept unless the
+// caller says it may go, and never reached through a link.
+
+use std::{Fs, Mem, Proc, Test, fs, heap, list}
+
+namespace git_loss_tests {
+    // `a`, `d/b`, `keep` and `.gitignore` (`*.o`, `ignored`, `node_modules`) on main; `other` has `new.o`,
+    // `out/x.o` and `plain` besides, and a file `ignored`.
+    fn start { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
+        let mut s = try scene::start{ &proc, &fs, &t, heap, names = scene::NAMES, name } ifnull { return null }
+        try scene::write{ &fs, &s, path = ".gitignore", bytes = "*.o\nignored\nnode_modules\n" }
+        for path in ["a", "d/b", "keep"] { try scene::write{ &fs, &s, path, bytes = "one\n" } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "."] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "first"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
+        for path in ["new.o", "out/x.o", "plain", "ignored"] { try scene::write{ &fs, &s, path, bytes = "theirs\n" } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-f", "."] }
+        try scene::set_time{ &s }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "theirs"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        return s
+    }
+
+    fn stash { mut proc: Proc, mut fs: Fs, mut s: scene::Scene, untracked: bool } -> !git::Stashed {
+        return try git::create_stash{ &proc, &fs, said = &s.said, dir = s.dir, options = git::StashOptions{ untracked, .. } }
+    }
+
+    // A1.
+    #test
+    fn stashing_keeps_what_it_does_not_save { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-stash" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        // A folder where a file was, and a file where a folder was.
+        try scene::delete{ &proc, &fs, &s, path = "a" }
+        try scene::write{ &fs, &s, path = "a/x", bytes = "mine\n" }
+        try scene::delete{ &proc, &fs, &s, path = "d" }
+        try scene::write{ &fs, &s, path = "d", bytes = "mine\n" }
+        @expect(&t, stash{ &proc, &fs, &s, untracked = false } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "folder a/, file d")
+        for autostash in [true] {
+            @expect(&t, git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ autostash, .. } } is git::would_lose)
+            try scene::commit{ &proc, &fs, &t, &s, path = "keep", bytes = "two\n", message = "second" }
+            @expect(&t, git::rebase{ &proc, &fs, said = &s.said, dir = s.dir, onto = "other", autostash } is git::would_lose)
+        }
+        @expect(&t, try scene::read{ &fs, &s, path = "a/x" } == "mine\n")
+        @expect(&t, try scene::read{ &fs, &s, path = "d" } == "mine\n")
+        // Only some files: what is in the way of others is no matter.
+        try scene::write{ &fs, &s, path = "keep", bytes = "three\n" }
+        @expect(&t, try git::create_stash{ &proc, &fs, said = &s.said, dir = s.dir, options = git::StashOptions{ paths = ["keep"], .. } } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "a/x" } == "mine\n")
+
+        // Untracked files are saved with it; ignored ones aren't.
+        try scene::write{ &fs, &s, path = "a/y.o", bytes = "mine\n" }
+        @expect(&t, stash{ &proc, &fs, &s, untracked = true } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "folder a/")
+        try scene::delete{ &proc, &fs, &s, path = "a/y.o" }
+        @expect(&t, try stash{ &proc, &fs, &s, untracked = true } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "one\n")
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["show", "stash@{0}^3:a/x", "stash@{0}^3:d"] } == "mine\nmine")
+
+        // Told that it may go, it goes.
+        try scene::delete{ &proc, &fs, &s, path = "a" }
+        try scene::write{ &fs, &s, path = "a/x", bytes = "mine\n" }
+        @expect(&t, stash{ &proc, &fs, &s, untracked = false } is git::would_lose)
+        try scene::accept{ &s }
+        @expect(&t, try stash{ &proc, &fs, &s, untracked = false } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "one\n")
+    }
+
+    // A2.
+    #test
+    fn a_hard_reset_names_what_is_in_the_way { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-reset" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let other = try scene::find{ &proc, &fs, &t, &s, name = "other" }
+        for path in ["plain", "new.o", "beside"] { try scene::write{ &fs, &s, path, bytes = "mine\n" } }
+        @expect(&t, git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = other, mode = git::ResetMode::hard } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file new.o, file plain")
+        @expect(&t, try scene::read{ &fs, &s, path = "plain" } == "mine\n")
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["log", "-1", "--format=%s"] } == "first")
+        // Accepted one by one: what is left is named.
+        try scene::accept{ &s }
+        let both = s.said.accept
+        s.said.accept = both[1..]
+        @expect(&t, git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = other, mode = git::ResetMode::hard } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file new.o")
+        s.said.accept = both
+        try git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = other, mode = git::ResetMode::hard }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "?? beside")
+        s.said.accept = []
+
+        // A tracked file only on disk under another case is that file still.
+        try scene::git{ &proc, &fs, &t, &s, args = ["mv", "keep", "Keep"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "case"] }
+        try git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = other, mode = git::ResetMode::hard }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "?? beside")
+
+        if not git::is_windows{ &proc } { return }
+        // An untracked folder with a junction in it, where a file goes.
+        try scene::git{ &proc, &fs, &t, &s, args = ["reset", "-q", "--hard", "HEAD~1"] }
+        try scene::write{ &fs, &s, path = "plain/x", bytes = "mine\n" }
+        try scene::link_outside{ &proc, &fs, &t, &s, path = "plain/j" }
+        @expect(&t, git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = other, mode = git::ResetMode::hard } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "folder plain/")
+        try scene::accept{ &s }
+        try git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = other, mode = git::ResetMode::hard }
+        @expect(&t, try scene::read{ &fs, &s, path = "plain" } == "theirs\n")
+        @expect(&t, try scene::is_precious{ &fs, &s })
+    }
+
+    // A3, of a checkout and a merge.
+    #test
+    fn an_ignored_folder_with_a_junction { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-junction" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        if not git::is_windows{ &proc } { std::test::skip{ &t, why = "junctions are Windows'" } }
+        try scene::write{ &fs, &s, path = "ignored/x", bytes = "mine\n" }
+        try scene::link_outside{ &proc, &fs, &t, &s, path = "ignored/j" }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "folder ignored/")
+        @expect(&t, git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ .. } } is git::would_lose)
+        @expect(&t, try scene::is_precious{ &fs, &s })
+        try scene::accept{ &s }
+        @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "ignored" } == "theirs\n")
+        @expect(&t, try scene::is_precious{ &fs, &s })
+        s.said.accept = []
+
+        // A junction where a tracked folder was: nothing is written into what it points to.
+        try scene::delete{ &proc, &fs, &s, path = "d" }
+        try scene::link_outside{ &proc, &fs, &t, &s, path = "d" }
+        let main = try scene::find{ &proc, &fs, &t, &s, name = "main" }
+        @expect(&t, git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = main, mode = git::ResetMode::hard } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "link d")
+        try scene::accept{ &s }
+        try git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = main, mode = git::ResetMode::hard }
+        @expect(&t, try scene::read{ &fs, &s, path = "d/b" } == "one\n")
+        @expect(&t, try scene::is_precious{ &fs, &s })
+    }
+
+    // A4, and its sibling in a stash of untracked files.
+    #test
+    fn an_untracked_junction { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-discard" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        if not git::is_windows{ &proc } { std::test::skip{ &t, why = "junctions are Windows'" } }
+        try scene::link_outside{ &proc, &fs, &t, &s, path = "j" }
+        try scene::write{ &fs, &s, path = "mine", bytes = "mine\n" }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "?? j/precious\n?? mine")
+        let r = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["j/precious", "mine"], away = git::delete_for_good{ heap = &h, _ } }
+        @require(&t, r is in_the_way)
+        if r is in_the_way{ path } { @expect(&t, git::view{ text = s.said.err, span = path } == "j") }
+        @expect(&t, try scene::is_precious{ &fs, &s })
+        @expect(&t, not try scene::is_there{ &fs, &s, path = "mine" })
+        @expect(&t, stash{ &proc, &fs, &s, untracked = true } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "link j")
+        @expect(&t, try scene::is_precious{ &fs, &s })
+    }
+
+    // A5. `foo.`, which Windows takes for `foo`.
+    #test
+    fn a_name_that_ends_in_a_dot { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-dot" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        for path in ["foo", "bar /x", "nul"] {
+            let mut full = git::make_text{ heap = &h }
+            if path == "bar /x" {
+                try git::join_path{ dir = s.dir, path = "bar ", into = &full }
+                try fs::make_dir{ &fs, path = list::items{ list = full } }
+            }
+            try git::join_path{ dir = s.dir, path, into = &full }
+            _ = try fs::write_all{ &fs, path = list::items{ list = full }, bytes = "plain\n" }
+        }
+        let mut dotted = git::make_text{ heap = &h }
+        try git::join_path{ dir = s.dir, path = "foo.", into = &dotted }
+        _ = try fs::write_all{ &fs, path = list::items{ list = dotted }, bytes = "dotted, and longer\n" }
+        let mut text = git::make_text{ heap = &h }
+        let found = try git::read_side{ &proc, &fs, said = &s.said, dir = s.dir, place = git::Place::disk, path = "foo.", most = 1000, into = &text }
+        @expect(&t, found is bytes{ span == git::Span{ at = 0, len = 19 } })
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["foo.", "bar /x", "nul"], away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "foo" } == "plain\n")
+        @expect(&t, fs::get_kind{ &fs, path = list::items{ list = dotted } } is fs::not_found)
+        // A folder with such names goes whole.
+        let mut inner = git::make_text{ heap = &h }
+        try git::join_path{ dir = s.dir, path = "bar ", into = &inner }
+        try git::delete_path{ &proc, &fs, heap = &h, path = list::items{ list = inner } }
+        @expect(&t, fs::get_kind{ &fs, path = list::items{ list = inner } } is fs::not_found)
+    }
+
+    // A10: each action that checks files out, over an ignored file that is the user's.
+    #test
+    fn ignored_files_are_named { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-ignored" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "undone", "other"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["rm", "-q", "new.o"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "without it"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::write{ &fs, &s, path = "new.o", bytes = "mine\n" }
+        let other = try scene::find{ &proc, &fs, &t, &s, name = "other" }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file new.o")
+        @expect(&t, git::checkout_commit{ &proc, &fs, said = &s.said, dir = s.dir, oid = other } is git::would_lose)
+        @expect(&t, git::create_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "n", start = "other", checkout = true } is git::would_lose)
+        @expect(&t, git::move_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "n", oid = other, checkout = true } is git::would_lose)
+        // Both ways of a merge: the branch moves up, or there is a commit on each side.
+        @expect(&t, git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ .. } } is git::would_lose)
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "two\n", message = "ours" }
+        @expect(&t, git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ .. } } is git::would_lose)
+        @expect(&t, git::rebase{ &proc, &fs, said = &s.said, dir = s.dir, onto = "other", autostash = false } is git::would_lose)
+        @expect(&t, git::cherry_pick{ &proc, &fs, said = &s.said, dir = s.dir, oids = [other], parent = 0 } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file new.o")
+        @expect(&t, try scene::read{ &fs, &s, path = "new.o" } == "mine\n")
+        // A file that comes and goes on the way of a rebase is written all the same.
+        @expect(&t, git::cherry_pick{ &proc, &fs, said = &s.said, dir = s.dir, oids = [other, try scene::find{ &proc, &fs, &t, &s, name = "undone" }], parent = 0 } is git::would_lose)
+
+        // One that git itself refuses is git's to refuse, and named too.
+        try scene::write{ &fs, &s, path = "plain", bytes = "mine\n" }
+        @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is would_overwrite)
+        @expect(&t, git::get_message{ said = s.said } == "plain")
+        try scene::delete{ &proc, &fs, &s, path = "plain" }
+
+        // Undoing the commit that deleted it.
+        try scene::delete{ &proc, &fs, &s, path = "new.o" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "undone"] }
+        try scene::write{ &fs, &s, path = "new.o", bytes = "mine\n" }
+        let undone = try scene::find{ &proc, &fs, &t, &s, name = "undone" }
+        @expect(&t, git::revert{ &proc, &fs, said = &s.said, dir = s.dir, oids = [undone], parent = 0 } is git::would_lose)
+        @expect(&t, try scene::read{ &fs, &s, path = "new.o" } == "mine\n")
+        // Told that it may go.
+        try scene::accept{ &s }
+        @expect(&t, try git::revert{ &proc, &fs, said = &s.said, dir = s.dir, oids = [undone], parent = 0 } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "new.o" } == "theirs\n")
+    }
+
+    // A10, of a pull, a remote's branch and a stash; and going on after a conflict.
+    #test
+    fn ignored_files_are_named_by_the_rest { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-pull" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let remote = try scene::add_origin{ &proc, &fs, &t, &s }
+        // A stash that has it staged.
+        try scene::write{ &fs, &s, path = "s.o", bytes = "stashed\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-f", "s.o"] }
+        let stashed = try stash{ &proc, &fs, &s, untracked = false }
+        @require(&t, stashed is done)
+        try scene::write{ &fs, &s, path = "s.o", bytes = "mine\n" }
+        if stashed is done{ oid } {
+            @expect(&t, git::apply_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = false } is git::would_lose)
+            @expect(&t, git::pop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = true } is git::would_lose)
+        }
+        @expect(&t, try scene::losses{ s } == "file s.o")
+        @expect(&t, try scene::read{ &fs, &s, path = "s.o" } == "mine\n")
+
+        let mut peer = s
+        peer.dir = remote.peer
+        try scene::write{ &fs, s = &peer, path = "p.o", bytes = "theirs\n" }
+        try scene::git{ &proc, &fs, &t, s = &peer, args = ["add", "-f", "p.o"] }
+        try scene::git{ &proc, &fs, &t, s = &peer, args = ["commit", "-q", "-m", "theirs"] }
+        try scene::git{ &proc, &fs, &t, s = &peer, args = ["push", "-q", "origin", "main", "main:apart"] }
+        s.said = peer.said
+        try scene::write{ &fs, &s, path = "p.o", bytes = "mine\n" }
+        let tell = git::tell_no_one
+        @expect(&t, git::pull{ &proc, &fs, said = &s.said, dir = s.dir, strategy = git::Strategy::ask, autostash = false, tell = tell{ _ } } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file p.o")
+        @expect(&t, git::checkout_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "apart", remote = "origin", branch = "apart", track = true } is git::would_lose)
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "two\n", message = "ours" }
+        for strategy in [git::Strategy::merge, git::Strategy::rebase] { @expect(&t, git::pull{ &proc, &fs, said = &s.said, dir = s.dir, strategy, autostash = false, tell = tell{ _ } } is git::would_lose) }
+        @expect(&t, try scene::read{ &fs, &s, path = "p.o" } == "mine\n")
+        try scene::accept{ &s }
+        @expect(&t, try git::pull{ &proc, &fs, said = &s.said, dir = s.dir, strategy = git::Strategy::rebase, autostash = false, tell = tell{ _ } } is merged{ how == git::Merged::done })
+        @expect(&t, try scene::read{ &fs, &s, path = "p.o" } == "theirs\n")
+        s.said.accept = []
+
+        // A rebase that stops, and has a file still to write that comes to be in the way meanwhile.
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "long", "other~1"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "long\n", message = "clashes" }
+        try scene::write{ &fs, &s, path = "late.o", bytes = "theirs\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-f", "late.o"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "late"] }
+        @expect(&t, try git::rebase{ &proc, &fs, said = &s.said, dir = s.dir, onto = "main", autostash = false } is conflicts)
+        try scene::write{ &fs, &s, path = "late.o", bytes = "mine\n" }
+        @expect(&t, try git::resolve{ &proc, &fs, said = &s.said, dir = s.dir, path = "a", bytes = "both\n" } is done)
+        @expect(&t, git::continue_operation{ &proc, &fs, said = &s.said, dir = s.dir } is git::would_lose)
+        @expect(&t, git::abort_operation{ &proc, &fs, said = &s.said, dir = s.dir } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file late.o")
+        @expect(&t, try scene::read{ &fs, &s, path = "late.o" } == "mine\n")
+        try scene::delete{ &proc, &fs, &s, path = "late.o" }
+        @expect(&t, try git::abort_operation{ &proc, &fs, said = &s.said, dir = s.dir } is done)
+    }
+
+    // B16: a stash whose untracked file's folder is a file now.
+    #test
+    fn a_stash_finds_a_file_where_a_folder_goes { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-apply" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::write{ &fs, &s, path = "n/x", bytes = "x\n" }
+        try scene::write{ &fs, &s, path = "a", bytes = "two\n" }
+        let stashed = try stash{ &proc, &fs, &s, untracked = true }
+        try scene::write{ &fs, &s, path = "n", bytes = "mine\n" }
+        if stashed is done{ oid } { @expect(&t, try git::apply_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = false } is applied{ how == git::Merged::would_overwrite }) }
+        @expect(&t, git::get_message{ said = s.said } == "n")
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "?? n")
+    }
+
+    // `main` has renamed the folder `old` to `new`; `other` adds `old/x`, which git then puts at `new/x`: and
+    // that is an ignored file of the user's.
+    fn start_renamed { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
+        let mut s = try scene::start{ &proc, &fs, &t, heap, names = scene::NAMES, name } ifnull { return null }
+        try scene::write{ &fs, &s, path = ".gitignore", bytes = "x\n" }
+        for path in ["old/a", "old/b", "c"] { try scene::write{ &fs, &s, path, bytes = path } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "."] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "first"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
+        try scene::write{ &fs, &s, path = "old/x", bytes = "theirs\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-f", "old/x"] }
+        try scene::set_time{ &s }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "adds x"] }
+        // One that comes with it, in front, and one after.
+        try scene::commit{ &proc, &fs, &t, &s, path = "c", bytes = "theirs\n", message = "changes c" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["mv", "old", "new"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "renames"] }
+        // Where a merge would only suggest it, it stops and has written the file all the same.
+        try scene::write{ &fs, &s, path = "new/x", bytes = "mine\n" }
+        return s
+    }
+
+    // Second review, B.
+    #test
+    fn a_renamed_folder_is_followed { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start_renamed{ &t, &proc, &fs, heap = &h, name = "loss-renamed" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        if try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["merge-tree", "--write-tree", "--merge-base=HEAD^{tree}", "HEAD^{tree}", "HEAD^{tree}"] } != 0 { std::test::skip{ &t, why = "needs git 2.45" } }
+        let adds = try scene::find{ &proc, &fs, &t, &s, name = "other~1" }
+        let changes = try scene::find{ &proc, &fs, &t, &s, name = "other" }
+        @expect(&t, git::cherry_pick{ &proc, &fs, said = &s.said, dir = s.dir, oids = [adds], parent = 0 } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file new/x")
+        @expect(&t, git::cherry_pick{ &proc, &fs, said = &s.said, dir = s.dir, oids = [changes, adds], parent = 0 } is git::would_lose)
+        @expect(&t, git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ .. } } is git::would_lose)
+        // The other way round: `other` goes on what main has.
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "other"] }
+        try scene::write{ &fs, &s, path = "new/x", bytes = "mine\n" }
+        @expect(&t, git::rebase{ &proc, &fs, said = &s.said, dir = s.dir, onto = "main", autostash = false } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file new/x")
+        // Of more commits than are each merged first.
+        for i in 0..git::STEPS_MOST + 1 {
+            let mut name = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &name, text = @fmt("more{}", i) }
+            try scene::commit{ &proc, &fs, &t, &s, path = list::items{ list = name }, bytes = "x", message = "more" }
+        }
+        @expect(&t, git::rebase{ &proc, &fs, said = &s.said, dir = s.dir, onto = "main", autostash = false } is git::would_lose)
+        // Undoing the commit that took the file away, and a stash that has it.
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-B", "gone", "other"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["rm", "-q", "old/x"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "removes x"] }
+        let removes = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        @expect(&t, git::revert{ &proc, &fs, said = &s.said, dir = s.dir, oids = [removes], parent = 0 } is git::would_lose)
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main~1"] }
+        try scene::write{ &fs, &s, path = "old/x", bytes = "stashed\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-f", "old/x"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["stash", "-q"] }
+        let stashed = try scene::find{ &proc, &fs, &t, &s, name = "refs/stash" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::write{ &fs, &s, path = "new/x", bytes = "mine\n" }
+        @expect(&t, git::apply_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = stashed, index = false } is git::would_lose)
+        @expect(&t, try scene::read{ &fs, &s, path = "new/x" } == "mine\n")
+    }
+
+    // Second review, E.
+    #test
+    fn what_the_index_does_not_say { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-promised" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let head = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        let other = try scene::find{ &proc, &fs, &t, &s, name = "other" }
+        try scene::write{ &fs, &s, path = "n", bytes = "mine\n" }
+        try scene::write{ &fs, &s, path = "plain", bytes = "mine\n" }
+        // And one that is really staged with nothing in it, which is the index's.
+        try scene::write{ &fs, &s, path = "empty", bytes = "" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "empty"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-N", "n", "plain"] }
+        @expect(&t, git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = head, mode = git::ResetMode::hard } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file n, file plain")
+        @expect(&t, git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = other, mode = git::ResetMode::hard } is git::would_lose)
+        @expect(&t, try scene::read{ &fs, &s, path = "n" } == "mine\n" and try scene::read{ &fs, &s, path = "plain" } == "mine\n")
+        // A checkout that has one of them.
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is git::would_lose)
+        @expect(&t, try scene::read{ &fs, &s, path = "plain" } == "mine\n")
+        try scene::git{ &proc, &fs, &t, &s, args = ["reset", "-q"] }
+        for path in ["n", "plain", "empty"] { try scene::delete{ &proc, &fs, &s, path } }
+
+        // Changes git was told not to look for.
+        try scene::git{ &proc, &fs, &t, &s, args = ["update-index", "--assume-unchanged", "a", "keep"] }
+        try scene::write{ &fs, &s, path = "a", bytes = "mine\n" }
+        try scene::write{ &fs, &s, path = "d/b", bytes = "mine\n" }
+        @expect(&t, stash{ &proc, &fs, &s, untracked = false } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file a")
+        @expect(&t, stash{ &proc, &fs, &s, untracked = true } is git::would_lose)
+        @expect(&t, git::reset{ &proc, &fs, said = &s.said, dir = s.dir, oid = head, mode = git::ResetMode::hard } is git::would_lose)
+        @expect(&t, git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ autostash = true, .. } } is git::would_lose)
+        // Discarding another leaves it be.
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["d/b", "a"], away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "mine\n" and try scene::read{ &fs, &s, path = "d/b" } == "one\n")
+        // One of the others alone.
+        try scene::write{ &fs, &s, path = "d/b", bytes = "mine\n" }
+        @expect(&t, try git::create_stash{ &proc, &fs, said = &s.said, dir = s.dir, options = git::StashOptions{ paths = ["d/b"], .. } } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "mine\n")
+    }
+
+    // Second review, G: what was accepted is what was there.
+    #test
+    fn only_what_was_named_goes { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-digest" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::write{ &fs, &s, path = "ignored/x", bytes = "mine\n" }
+        try scene::write{ &fs, &s, path = "new.o", bytes = "mine\n" }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is git::would_lose)
+        try scene::accept{ &s }
+        try scene::write{ &fs, &s, path = "ignored/later", bytes = "more\n" }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "folder ignored/")
+        try scene::delete{ &proc, &fs, &s, path = "ignored/later" }
+        // As long as it was, and not the same.
+        try scene::write{ &fs, &s, path = "new.o", bytes = "MINE\n" }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file new.o")
+        try scene::write{ &fs, &s, path = "new.o", bytes = "mine\n" }
+        @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is done)
+        s.said.accept = []
+
+        // Each once, however often it is written on the way.
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "twice", "main"] }
+        for text in ["1", "2"] {
+            try scene::write{ &fs, &s, path = "again.o", bytes = text }
+            try scene::git{ &proc, &fs, &t, &s, args = ["add", "-f", "again.o"] }
+            try scene::set_time{ &s }
+            try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", text] }
+        }
+        try scene::git{ &proc, &fs, &t, &s, args = ["rm", "-q", "again.o"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "gone again"] }
+        try scene::write{ &fs, &s, path = "again.o", bytes = "mine\n" }
+        @expect(&t, git::rebase{ &proc, &fs, said = &s.said, dir = s.dir, onto = "other", autostash = false } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file again.o")
+
+        if not git::is_windows{ &proc } { return }
+        // A link that may go stays while git refuses for another reason.
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::link_outside{ &proc, &fs, &t, &s, path = "ignored" }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is git::would_lose)
+        try scene::accept{ &s }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-B", "both", "other"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "theirs\n", message = "a too" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        if not try scene::is_there{ &fs, &s, path = "ignored" } { try scene::link_outside{ &proc, &fs, &t, &s, path = "ignored" } }
+        try scene::write{ &fs, &s, path = "a", bytes = "mine\n" }
+        @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "both" } is would_overwrite)
+        @expect(&t, git::get_message{ said = s.said } == "a")
+        @expect(&t, try git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "both", options = git::MergeOptions{ .. } } is would_overwrite)
+        try scene::write{ &fs, &s, path = ".git/index.lock", bytes = "" }
+        try scene::write{ &fs, &s, path = "a", bytes = "one\n" }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "both" } is git::locked)
+        try scene::delete{ &proc, &fs, &s, path = ".git/index.lock" }
+        @expect(&t, try scene::is_there{ &fs, &s, path = "ignored" } and try scene::is_precious{ &fs, &s })
+        @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "both" } is done)
+        @expect(&t, try scene::is_precious{ &fs, &s })
+    }
+
+    // Second review, H.
+    #test
+    fn what_is_not_in_the_way { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "loss-none" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        // A folder for a file and a file for a folder, in one stash.
+        try scene::delete{ &proc, &fs, &s, path = "a" }
+        try scene::write{ &fs, &s, path = "a/x", bytes = "x\n" }
+        try scene::delete{ &proc, &fs, &s, path = "d" }
+        try scene::write{ &fs, &s, path = "d", bytes = "d\n" }
+        let made = try stash{ &proc, &fs, &s, untracked = true }
+        @require(&t, made is done)
+        if made is done{ oid } {
+            // One of them changed since is in the way.
+            try scene::write{ &fs, &s, path = "a", bytes = "mine\n" }
+            @expect(&t, try git::pop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = false } is applied{ how == git::Merged::would_overwrite })
+            @expect(&t, git::get_message{ said = s.said } == "a")
+            try scene::write{ &fs, &s, path = "a", bytes = "one\n" }
+            try scene::write{ &fs, &s, path = "d/mine", bytes = "mine\n" }
+            @expect(&t, try git::pop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = false } is applied{ how == git::Merged::would_overwrite })
+            @expect(&t, try scene::read{ &fs, &s, path = "a" } == "one\n")
+            try scene::delete{ &proc, &fs, &s, path = "d/mine" }
+            @expect(&t, try git::pop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = false } is applied{ how == git::Merged::done })
+        }
+        @expect(&t, try scene::read{ &fs, &s, path = "a/x" } == "x\n" and try scene::read{ &fs, &s, path = "d" } == "d\n")
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["stash", "list"] } == "")
+
+        // Outside of a sparse checkout nothing is written.
+        try scene::git{ &proc, &fs, &t, &s, args = ["clean", "-q", "-fd"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["reset", "-q", "--hard"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["sparse-checkout", "set", "d"] }
+        try scene::write{ &fs, &s, path = "out/x.o", bytes = "mine\n" }
+        @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "out/x.o" } == "mine\n")
+        // Within it is another matter.
+        try scene::delete{ &proc, &fs, &s, path = "out" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::write{ &fs, &s, path = "new.o", bytes = "mine\n" }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "other" } is git::would_lose)
+        @expect(&t, try scene::losses{ s } == "file new.o")
+    }
+}

@@ -1,4 +1,4 @@
-// A terminal's tab: its session's view, which is ../termview, the line under it once its shell has ended, and its
+// A terminal's tab: its session's view, which is term/view, the line under it once its shell has ended, and its
 // menu.
 //
 //   show_terminal    all of it, in a panel of the dock

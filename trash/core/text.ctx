@@ -1,0 +1,79 @@
+// The texts trash works with, and the names that Windows reads as others.
+
+use std::{alloc, ascii, fmt, heap, list, proc, slice, utf8}
+use std::Proc
+
+namespace trash {
+    // A list of bytes on the heap.
+    type Text = list::List(u8, heap::Heap)
+
+    fn make_text { heap: *mut heap::Heap } -> Text { return list::new(u8){ realloc = heap::alloc, heap } }
+
+    // `bytes` added to the end of `text`.
+    fn add_text { mut text: Text, bytes: []u8 } -> ! {
+        try list::reserve{ list = &text, extra = bytes.len }
+        slice::copy(u8){ dst = text.items[text.len..text.len + bytes.len], src = bytes }
+        text.len = text.len + bytes.len
+    }
+
+    // `text` written at the end of `into`.
+    fn push_fmt { mut into: Text, text: fmt::Writer(alloc::Error) } -> ! {
+        let mut b = utf8::builder{ realloc = heap::alloc, heap = into.heap }
+        defer utf8::free{ &b }
+        try utf8::push_fmt{ &b, text }
+        try add_text{ text = &into, bytes = utf8::view{ b }.bytes }
+    }
+
+    fn starts_with { text: []u8, prefix: []u8 } -> bool { return text.len >= prefix.len and text[..prefix.len] == prefix }
+
+    fn starts_with_any_case { text: []u8, prefix: []u8 } -> bool {
+        if text.len < prefix.len { return false }
+        for c at i in prefix { if ascii::to_lower{ c = text[i] } != ascii::to_lower{ c } { return false } }
+        return true
+    }
+
+    fn find_last_byte { text: []u8, byte: u8 } -> ?usize {
+        for i in 0..text.len { if text[text.len - 1 - i] == byte { return text.len - 1 - i } }
+        return null
+    }
+
+    // `text` without the line breaks and blanks at its end.
+    fn trim_end { text: []u8 } -> []u8 {
+        let mut n = text.len
+        while n > 0 and (text[n - 1] == '\n' or text[n - 1] == '\r' or text[n - 1] == ' ' or text[n - 1] == '\t') { n = n - 1 }
+        return text[..n]
+    }
+
+    // `path` without the separators at its end (one is kept for a root, `/`).
+    fn trim_separators { path: []u8 } -> []u8 {
+        let mut end = path.len
+        while end > 1 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
+        return path[..end]
+    }
+
+    // Whether Windows takes the name for another: it ends in a dot or a blank, or is a device's.
+    fn is_odd_name { name: []u8 } -> bool {
+        if name.len == 0 or name == "." or name == ".." { return false }
+        let last = name[name.len - 1]
+        if last == '.' or last == ' ' { return true }
+        let mut dot: usize = 0
+        while dot < name.len and name[dot] != '.' { dot = dot + 1 }
+        let stem = trim_end{ text = name[..dot] }
+        for device in ["con", "prn", "aux", "nul", "conin$", "conout$"] { if stem.len == device.len and starts_with_any_case{ text = stem, prefix = device } { return true } }
+        if stem.len < 4 { return false }
+        for port in ["com", "lpt"] { if starts_with_any_case{ text = stem, prefix = port } and (stem.len == 4 and stem[3] is '0'..='9' or stem[3] == 0xC2) { return true } }
+        return false
+    }
+
+    // What `child` writes to its standard output, added to `out`, and its exit code once it has ended.
+    fn read_child { mut proc: Proc, mut child: proc::Child, mut out: Text } -> !i32 {
+        let pipe = child.stdout ifnull { return 0 }
+        while true {
+            try list::reserve{ list = &out, extra = 4096 }
+            let n = try proc::read{ &proc, pipe, into = out.items[out.len..] }
+            if n == 0 { break }
+            out.len = out.len + n
+        }
+        return try proc::wait{ &proc, &child }
+    }
+}

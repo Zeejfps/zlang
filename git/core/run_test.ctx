@@ -1,0 +1,85 @@
+// Running git: its words when it fails, output cut at a most, input, and a task that is cancelled.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, sync, task}
+
+namespace git_run_tests {
+    #test
+    fn a_failure_has_gits_words { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "words" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut out = git::make_text{ heap = &h }
+        let r = git::run{ &proc, &fs, said = &s.said, dir = s.dir, doing = "try", call = git::Call{ args = ["log", "nothing-here", "--"], .. }, &out }
+        @require(&t, r is git::git_failed)
+        if r is git::git_failed{ step } {
+            let words = step.bytes
+            @expect(&t, words == "try")
+        }
+        @expect(&t, s.said.code == 128)
+        @expect(&t, git::find_text{ text = git::get_message{ said = s.said }, part = "nothing-here" } != null)
+        // A folder that isn't there.
+        @expect(&t, git::find_repo{ &proc, &fs, said = &s.said, dir = try scene::join{ heap = &h, a = s.root, b = "none" } } is git::git_failed)
+        @expect(&t, git::get_message{ said = s.said }.len > 0)
+    }
+
+    fn take_some { mut seen: usize, bytes: []u8 } -> bool {
+        seen = seen + bytes.len
+        return seen < 100000
+    }
+
+    // More on git's input and its standard error than a pipe holds, output cut and streamed.
+    #test
+    fn much_goes_through { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "much" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut names = git::make_text{ heap = &h }
+        for i in 0..20000 { try git::push_fmt{ into = &names, text = @fmt("no-such-name-{:08}\n", i) } }
+        let mut out = git::make_text{ heap = &h }
+        let stdin: []u8 = list::items{ list = names }
+        let call = git::Call{ args = ["cat-file", "--batch-check"], stdin, .. }
+        let end = try git::run_git{ &proc, &fs, said = &s.said, dir = s.dir, call, &out, most = git::NO_MOST }
+        @expect(&t, end.code == 0 and not end.cut and out.len == 20000 * 30)
+        list::clear{ list = &out }
+        let part = try git::run_git{ &proc, &fs, said = &s.said, dir = s.dir, call, &out, most = 1000 }
+        @expect(&t, part.cut and out.len == 1000)
+        let mut seen: usize = 0
+        let streamed = try git::run_streaming{ &proc, &fs, said = &s.said, dir = s.dir, call, each = take_some{ &seen, _ } }
+        @expect(&t, streamed.cut and seen >= 100000)
+        let loud = try git::run_git{ &proc, &fs, said = &s.said, dir = s.dir, call = git::Call{ args = ["-c", "alias.loud=!i=0; while [ $i -lt 4000 ]; do echo 'a line of fifty characters on the standard error' >&2; i=$((i+1)); done; exit 3", "loud"], .. }, &out, most = git::NO_MOST }
+        @expect(&t, loud.code == 3)
+        @expect(&t, s.said.err.len >= 4000 * 49)
+    }
+
+    fn run_slow { mut proc: Proc, mut fs: Fs, lent: scene::Lent, dir: []u8 } -> ! {
+        let said = sync::take{ owned = lent }
+        let mut out = git::make_text{ heap = said.heap }
+        defer list::free{ list = &out }
+        try git::run{ &proc, &fs, said = said, dir, doing = "wait", call = git::Call{ args = ["-c", "alias.slow=!echo > began; sleep 2; echo > ended", "slow"], .. }, &out }
+    }
+
+    // A cancelled call returns at once, and neither git nor what it started goes on.
+    #test
+    fn a_cancelled_task_leaves_no_git { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "cancel" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let began = try scene::join{ heap = &h, a = s.dir, b = "began" }
+        let ended = try scene::join{ heap = &h, a = s.dir, b = "ended" }
+        let from = clock::read_monotonic{ &clock }
+        {
+            let mut call: task::Task(!)
+            try task::start_concurrent{ &threads, task = &call, run = run_slow{ &proc, &fs, lent = scene::lend{ said = &s.said }, dir = s.dir, _ } }
+            while fs::get_kind{ &fs, path = began } is err and clock::read_monotonic{ &clock } - from < 20000000000 {
+                std::thread::sleep{ &threads, nanoseconds = 10000000 }
+            }
+            let asked = clock::read_monotonic{ &clock }
+            let r = task::cancel{ &threads, task = &call }
+            @expect(&t, r is task::cancelled)
+            @expect(&t, clock::read_monotonic{ &clock } - asked < 1000000000)
+        }
+        @require(&t, fs::get_kind{ &fs, path = began } is ok)
+        std::thread::sleep{ &threads, nanoseconds = 2500000000 }
+        @expect(&t, fs::get_kind{ &fs, path = ended } is fs::not_found)
+    }
+}

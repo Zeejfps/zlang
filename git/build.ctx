@@ -1,0 +1,12 @@
+use build::Build
+
+// git's tests: `kotor/tools/ctxc test git` from the repository's root. They need git on PATH, and skip
+// without it. How a program adds the package: README.md.
+fn build { mut b: Build } -> i32 {
+    let exe = build::exe{ &b, name = "git_tests", root = "core" }
+    // In the place of the credential manager, whose accounts are the user's.
+    let fake = build::exe{ &b, name = "fakegcm", root = "fakegcm" }
+    build::tests_need{ &b, exe, program = fake }
+    build::deny_unchecked{ &b, exe, except = [] }
+    return 0
+}

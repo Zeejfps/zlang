@@ -1,0 +1,228 @@
+// Branches: where HEAD goes, and that no commit or change is lost without a word.
+
+use std::{Fs, Mem, Proc, Test, heap, list}
+
+namespace git_branch_tests {
+    // `main` with two commits, `old` at the first.
+    fn start { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
+        let mut s = try scene::start{ &proc, &fs, &t, heap, names = scene::NAMES, name } ifnull { return null }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "one\n", message = "first" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "old"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "two\n", message = "second" }
+        return s
+    }
+
+    fn head { mut t: Test, mut proc: Proc, mut fs: Fs, mut s: scene::Scene } -> ![]u8 {
+        return try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "--abbrev-ref", "HEAD"] }
+    }
+
+    fn is_done { how: git::Switched } -> bool {
+        return how is done{ warned == false }
+    }
+
+    #test
+    fn creates_and_checks_out { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "branches" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        @expect(&t, is_done{ how = try git::create_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "a/b", start = "old", checkout = false } })
+        @expect(&t, try head{ &t, &proc, &fs, &s } == "main")
+        @expect(&t, try git::create_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "a/b", start = "HEAD", checkout = false } is exists)
+        @expect(&t, try git::create_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "a/b", start = "HEAD", checkout = true } is exists)
+        @expect(&t, is_done{ how = try git::create_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "new", start = "HEAD", checkout = true } })
+        @expect(&t, try head{ &t, &proc, &fs, &s } == "new")
+        for bad in ["-D", "", "a b", "HEAD", "a..b"] {
+            @expect(&t, git::create_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = bad, start = "HEAD", checkout = false } is git::bad_name)
+            @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = bad } is git::bad_name)
+            @expect(&t, git::delete_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = bad, force = true } is git::bad_name)
+        }
+        @expect(&t, git::create_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "x", start = "--orphan", checkout = true } is git::bad_name)
+
+        // A change that is in the way stays; the branch isn't left.
+        try scene::write{ &fs, &s, path = "a", bytes = "mine\n" }
+        @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "old" } is would_overwrite)
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "mine\n")
+        @expect(&t, try head{ &t, &proc, &fs, &s } == "new")
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "a"] }
+
+        // A branch with a file's name, and a tag's; and what is only a commit is no branch.
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "a-file", "old"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a-file", bytes = "x\n", message = "third" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["tag", "a-file"] }
+        @expect(&t, is_done{ how = try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "a-file" } })
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["symbolic-ref", "HEAD"] } == "refs/heads/a-file")
+        let first = try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "old"] }
+        @expect(&t, git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = first } is git::git_failed)
+
+        // A hook that fails after it.
+        try scene::write{ &fs, &s, path = ".git/hooks/post-checkout", bytes = "#!/bin/sh\necho 'the hook says no'\nexit 1\n" }
+        if git::is_windows{ &proc } {
+            @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "main" } is done{ warned == true })
+            @expect(&t, git::find_text{ text = git::get_message{ said = s.said }, part = "the hook says no" } != null)
+        }
+    }
+
+    #test
+    fn a_first_branch_is_renamed_by_creating { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "unborn-branch" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        @expect(&t, is_done{ how = try git::create_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "begin", start = "HEAD", checkout = true } })
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["symbolic-ref", "HEAD"] } == "refs/heads/begin")
+    }
+
+    #test
+    fn moves_and_attaches { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "moving" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let first = try scene::find{ &proc, &fs, &t, &s, name = "old" }
+        let second = try scene::find{ &proc, &fs, &t, &s, name = "main" }
+        @expect(&t, try git::is_ancestor{ &proc, &fs, said = &s.said, dir = s.dir, old = "old", new = "main" })
+        @expect(&t, not try git::is_ancestor{ &proc, &fs, said = &s.said, dir = s.dir, old = "main", new = "old" })
+        // The one checked out isn't moved under its files.
+        @expect(&t, try git::move_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "main", oid = first, checkout = false } is in_worktree)
+        @expect(&t, try scene::find{ &proc, &fs, &t, &s, name = "main" } == second)
+
+        @expect(&t, try git::attach_head{ &proc, &fs, said = &s.said, dir = s.dir, name = "old" } is not_detached)
+        @expect(&t, is_done{ how = try git::checkout_commit{ &proc, &fs, said = &s.said, dir = s.dir, oid = second } })
+        @expect(&t, try head{ &t, &proc, &fs, &s } == "HEAD")
+        @expect(&t, try git::attach_head{ &proc, &fs, said = &s.said, dir = s.dir, name = "none" } is no_branch)
+        // `old` is behind HEAD, and comes up to it.
+        @expect(&t, try git::attach_head{ &proc, &fs, said = &s.said, dir = s.dir, name = "old" } is switched)
+        @expect(&t, try scene::find{ &proc, &fs, &t, &s, name = "old" } == second)
+        // `main` is past HEAD: its last commit isn't dropped.
+        _ = try git::checkout_commit{ &proc, &fs, said = &s.said, dir = s.dir, oid = first }
+        @expect(&t, try git::attach_head{ &proc, &fs, said = &s.said, dir = s.dir, name = "main" } is diverged)
+        @expect(&t, try scene::find{ &proc, &fs, &t, &s, name = "main" } == second)
+        @expect(&t, is_done{ how = try git::move_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "old", oid = first, checkout = true } })
+        @expect(&t, try head{ &t, &proc, &fs, &s } == "old")
+
+        // Checked out in another worktree: found, and neither moved, deleted nor checked out here.
+        let tree = try scene::join{ heap = &h, a = s.root, b = "tree" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["worktree", "add", "-q", tree, "main"] }
+        for checkout in [true, false] {
+            let held = try git::move_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "main", oid = first, checkout }
+            @require(&t, held is in_worktree)
+            if held is in_worktree{ path } { @expect(&t, git::is_same_path{ a = git::view{ text = s.said.err, span = path }, b = tree, windows = true }) }
+        }
+        @expect(&t, try git::checkout_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "main" } is in_worktree)
+        let kept = try git::delete_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "main", force = true }
+        @require(&t, kept is checked_out)
+        if kept is checked_out{ path } { @expect(&t, git::is_same_path{ a = git::view{ text = s.said.err, span = path }, b = tree, windows = true }) }
+        @expect(&t, try scene::find{ &proc, &fs, &t, &s, name = "main" } == second)
+    }
+
+    #test
+    fn renames_follows_and_deletes { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "renaming" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let remote = try scene::add_origin{ &proc, &fs, &t, &s }
+        @expect(&t, not try git::rename_branch{ &proc, &fs, said = &s.said, dir = s.dir, old = "old", new = "main" })
+        @expect(&t, try git::rename_branch{ &proc, &fs, said = &s.said, dir = s.dir, old = "old", new = "older" })
+        @expect(&t, try git::rename_branch{ &proc, &fs, said = &s.said, dir = s.dir, old = "older", new = "Older" })
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["for-each-ref", "--format=%(refname:short)", "refs/heads"] } == "Older\nmain")
+
+        let upstream: [_][]u8 = ["for-each-ref", "--format=%(upstream)", "refs/heads/Older"]
+        try git::set_upstream{ &proc, &fs, said = &s.said, dir = s.dir, name = "Older", follow = git::Follow::remote{ remote = "origin", branch = "main" } }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = upstream[..] } == "refs/remotes/origin/main")
+        try git::set_upstream{ &proc, &fs, said = &s.said, dir = s.dir, name = "Older", follow = git::Follow::local{ branch = "main" } }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = upstream[..] } == "refs/heads/main")
+        for _ in 0..2 { try git::set_upstream{ &proc, &fs, said = &s.said, dir = s.dir, name = "Older", follow = git::Follow::nothing } }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = upstream[..] } == "")
+
+        // A branch with a commit of its own stays, but by force.
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "mine"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "b", bytes = "x\n", message = "mine alone" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["push", "-q", "origin", "mine", "mine:second", "mine:third"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        @expect(&t, try git::delete_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "mine", force = false } is not_merged)
+        @expect(&t, try git::delete_branch{ &proc, &fs, said = &s.said, dir = s.dir, name = "none", force = false } is missing)
+
+        // Many: `mine` stays here, and so on the remote; `second` has moved there since; `third` is
+        // gone from there.
+        let mine = try scene::find{ &proc, &fs, &t, &s, name = "mine" }
+        try scene::push_from_peer{ &proc, &fs, &t, &s, remote, branch = "second", path = "c", bytes = "theirs\n" }
+        try scene::run_in{ &proc, &fs, &t, &s, dir = remote.peer, args = ["push", "-q", "origin", ":third"] }
+        let mut deletions = git::make_deletions{ heap = &h }
+        let unwanted: [_]git::Unwanted = [
+            git::Unwanted{ local = "mine", remote = "origin", branch = "mine", expected = mine, .. },
+            git::Unwanted{ local = "Older", .. },
+            git::Unwanted{ remote = "origin", branch = "second", expected = mine, .. },
+            git::Unwanted{ remote = "origin", branch = "third", expected = mine, .. },
+            git::Unwanted{ local = "main", force = true, .. },
+        ]
+        try git::delete_branches{ &proc, &fs, said = &s.said, dir = s.dir, unwanted = unwanted[..], &deletions, tell = git::tell_no_one{ _ } }
+        let all = list::items{ list = deletions.all }
+        @require(&t, all.len == 5)
+        @expect(&t, all[0].local.end is not_merged and all[0].remote.end is not_asked)
+        @expect(&t, git::find_text{ text = git::view{ text = deletions.text, span = all[0].local.words }, part = "not fully merged" } != null)
+        @expect(&t, all[1].local.end is done and all[1].remote.end is not_asked)
+        @expect(&t, all[2].remote.end is moved)
+        @expect(&t, all[3].remote.end is missing)
+        @require(&t, all[4].local.end is checked_out)
+        if all[4].local.end is checked_out{ path } { @expect(&t, git::is_same_path{ a = git::view{ text = deletions.text, span = path }, b = s.dir, windows = true }) }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"] } == "main\nmine\norigin/main\norigin/mine\norigin/second")
+        // By force, on both sides.
+        try git::delete_branches{ &proc, &fs, said = &s.said, dir = s.dir, unwanted = [git::Unwanted{ local = "mine", force = true, remote = "origin", branch = "mine", expected = mine }], &deletions, tell = git::tell_no_one{ _ } }
+        let both = list::items{ list = deletions.all }[0]
+        @expect(&t, both.local.end is done and both.remote.end is done)
+        // Nothing else has what is on this one.
+        @expect(&t, git::delete_remote_branch{ &proc, &fs, said = &s.said, dir = s.dir, remote = "origin", branch = "second", expected = null, tell = git::tell_no_one{ _ } } is git::would_lose)
+        try scene::accept{ &s }
+        @expect(&t, try git::delete_remote_branch{ &proc, &fs, said = &s.said, dir = s.dir, remote = "origin", branch = "second", expected = null, tell = git::tell_no_one{ _ } } is done)
+        @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = remote.bare, args = ["for-each-ref", "--format=%(refname)"] } == "refs/heads/main")
+    }
+
+    #test
+    fn a_remotes_branch_with_commits_of_its_own { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "remote-alone" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let remote = try scene::add_origin{ &proc, &fs, &t, &s }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "far"] }
+        for text in ["1", "2", "3"] { try scene::commit{ &proc, &fs, &t, &s, path = "far", bytes = text, message = text } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["push", "-q", "origin", "far"] }
+        // What only stands for it holds nothing.
+        try scene::git{ &proc, &fs, &t, &s, args = ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/far"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["branch", "-q", "-D", "far"] }
+        @expect(&t, git::delete_remote_branch{ &proc, &fs, said = &s.said, dir = s.dir, remote = "origin", branch = "far", expected = null, tell = git::tell_no_one{ _ } } is git::would_lose)
+        @require(&t, s.said.losses.all.len == 1)
+        let loss = list::items{ list = s.said.losses.all }[0]
+        @expect(&t, loss.kind == git::LossKind::commit and loss.count == 3)
+        @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = remote.bare, args = ["for-each-ref", "--format=%(refname)"] } == "refs/heads/far\nrefs/heads/main")
+        // With leave it goes.
+        s.said.accept = [git::Accepted{ name = try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "origin/far"] }, commit = loss.commit, digest = 0 }]
+        @expect(&t, try git::delete_remote_branch{ &proc, &fs, said = &s.said, dir = s.dir, remote = "origin", branch = "far", expected = null, tell = git::tell_no_one{ _ } } is done)
+        @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = remote.bare, args = ["for-each-ref", "--format=%(refname)"] } == "refs/heads/main")
+        s.said.accept = []
+    }
+
+    #test
+    fn follows_a_remotes_branch { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "remote-branch" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let remote = try scene::add_origin{ &proc, &fs, &t, &s }
+        @expect(&t, is_done{ how = try git::checkout_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "here", remote = "origin", branch = "main", track = true } })
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["rev-parse", "--abbrev-ref", "here@{u}"] } == "origin/main")
+        @expect(&t, try git::checkout_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "here", remote = "origin", branch = "main", track = true } is exists)
+        @expect(&t, is_done{ how = try git::checkout_remote{ &proc, &fs, said = &s.said, dir = s.dir, name = "apart", remote = "origin", branch = "main", track = false } })
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["for-each-ref", "--format=%(upstream)", "refs/heads/apart"] } == "")
+
+        try scene::push_from_peer{ &proc, &fs, &t, &s, remote, branch = "main", path = "c", bytes = "theirs\n" }
+        let tell = git::tell_no_one
+        @expect(&t, try git::fast_forward{ &proc, &fs, said = &s.said, dir = s.dir, name = "main", remote = "origin", branch = "main", tell = tell{ _ } } is done)
+        @expect(&t, try git::fast_forward{ &proc, &fs, said = &s.said, dir = s.dir, name = "main", remote = "origin", branch = "main", tell = tell{ _ } } is up_to_date)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["log", "-1", "--format=%s", "main"] } == "from a peer")
+        @expect(&t, try git::fast_forward{ &proc, &fs, said = &s.said, dir = s.dir, name = "here", remote = ".", branch = "main", tell = tell{ _ } } is done)
+        try scene::commit{ &proc, &fs, &t, &s, path = "b", bytes = "x\n", message = "apart" }
+        @expect(&t, try git::fast_forward{ &proc, &fs, said = &s.said, dir = s.dir, name = "apart", remote = "origin", branch = "main", tell = tell{ _ } } is checked_out)
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        let apart = try scene::find{ &proc, &fs, &t, &s, name = "apart" }
+        @expect(&t, try git::fast_forward{ &proc, &fs, said = &s.said, dir = s.dir, name = "apart", remote = "origin", branch = "main", tell = tell{ _ } } is diverged)
+        @expect(&t, try scene::find{ &proc, &fs, &t, &s, name = "apart" } == apart)
+    }
+}

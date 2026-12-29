@@ -1,4 +1,4 @@
-// GitHub accounts in the profiles, with a credential manager of the tests' own (../../fakegcm), which is also the
+// GitHub accounts in the profiles, with a credential manager of the tests' own (git/fakegcm), which is also the
 // server that lets nobody in: the scripts are accounts_*.txt.
 
 use std::{Clock, Fs, Mem, Proc, Test, Threads, fs, heap, list, thread}
@@ -25,7 +25,7 @@ namespace tour_tests {
     fn signs_in_from_a_fetch { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
         let mut b = try make_github{ &t, &proc, &fs, &clock, heap = &h, name = "accounts" } ifnull { return }
-        let f = try fake::set_up{ &t, &fs, heap = &h, root = b.d.root, config = "git.config", env = &b.d.said.env, accounts = "github.com ann\n" } ifnull { return }
+        let f = try fake::set_up{ &t, &fs, heap = &h, root = b.d.root, config = "git.config", env = &b.d.said.env, names = store::GIT_NAMES, accounts = "github.com ann\n" } ifnull { return }
         try fake::put{ &fs, f, name = "login", bytes = "now ann-acme" }
         try drive{ &t, &proc, &fs, &b, script = "accounts_fetch.txt", name = "accounts", data = "" }
         let log = try fake::take_log{ &fs, f }
@@ -45,7 +45,7 @@ namespace tour_tests {
     fn a_sign_in_is_stopped { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut threads: Threads } -> ! {
         let mut h = heap::new{ &mem }
         let mut b = try make_github{ &t, &proc, &fs, &clock, heap = &h, name = "accounts-stop" } ifnull { return }
-        let f = try fake::set_up{ &t, &fs, heap = &h, root = b.d.root, config = "git.config", env = &b.d.said.env, accounts = "" } ifnull { return }
+        let f = try fake::set_up{ &t, &fs, heap = &h, root = b.d.root, config = "git.config", env = &b.d.said.env, names = store::GIT_NAMES, accounts = "" } ifnull { return }
         try fake::put{ &fs, f, name = "login", bytes = "wait ann" }
         let hold = try store::join_texts{ heap = &h, texts = [b.d.root, "/hold.png"] }
         let run = try start{ &t, &proc, &fs, d = b.d, app = b.app, tour = Tour{ name = "accounts-stop", script = "accounts_stop.txt", data = "", repo = REPO, more = ["--unsettled", "--hold", hold], .. } }
@@ -71,7 +71,7 @@ namespace tour_tests {
         let mut h = heap::new{ &mem }
         let mut b = try make_github{ &t, &proc, &fs, &clock, heap = &h, name = "accounts-looks" } ifnull { return }
         let bare = b.d
-        let f = try fake::set_up{ &t, &fs, heap = &h, root = b.d.root, config = "git.config", env = &b.d.said.env, accounts = "github.com ann\ngithub.com ann-acme\n" } ifnull { return }
+        let f = try fake::set_up{ &t, &fs, heap = &h, root = b.d.root, config = "git.config", env = &b.d.said.env, names = store::GIT_NAMES, accounts = "github.com ann\ngithub.com ann-acme\n" } ifnull { return }
         try fake::put{ &fs, f, name = "login", bytes = "refuse" }
         let mut runs = list::new(Running){ realloc = heap::alloc, heap = &h }
         for theme in ["dark", "light"] { for large in [false, true] {

@@ -13,15 +13,16 @@ use build::Build
 #build::sources{ dir = "../../l10n/build" }
 #build::sources{ dir = "../../l10n/gen" }
 #build::sources{ dir = "../../l10n/runtime" }
-#build::sources{ dir = "../vt/build" }
+#build::sources{ dir = "../../term/vt/build" }
+#build::sources{ dir = "../../trash/build" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree3", root = "." }
-    for dir in ["../git", "../store", "../work", "../../json_gen/codec", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/picture", "../../image/core", "../../ui/code", "../../syntax/core", "../../ui/markdown", "../../md/core", "../diffview/core", "../../ui/stage", "../../ui/fonts", "../../ui/gl", "../../ui/desk", "../../ui/test", "../../png", "../term/core", "../termview/core"] {
+    for dir in ["../../git/core", "../store", "../work", "../../json_gen/codec", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/picture", "../../image/core", "../../ui/code", "../../syntax/core", "../../ui/markdown", "../../md/core", "../../diffview/core", "../../ui/stage", "../../ui/fonts", "../../ui/gl", "../../ui/desk", "../../ui/test", "../../png", "../../term/session/core", "../../term/view/core"] {
         build::add_sources{ &b, exe, dir }
     }
-    build::add_sources{ &b, exe, dir = if build::os{ &b } == std::Os::windows { "../trash_calls/windows" } else { "../trash_calls/posix" } }
-    // The emulator's library, which vt/get_library.sh gets: without it this says so.
-    if not vt_build::add{ &b, &fs, &mem, exe, dir = "../vt" } { return 1 }
+    trash_build::add_sources{ &b, exe, dir = "../../trash" }
+    // The emulator's library, which term/vt/get_library.sh gets: without it this says so.
+    if not vt_build::add{ &b, &fs, &mem, exe, dir = "../../term/vt" } { return 1 }
     ui_sdl_build::add_sources{ &b, exe, dir = "../../ui/sdl" }
     match build::os{ &b } {
         macos => {
@@ -39,15 +40,15 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     if not json_gen::generate{ &b, &fs, &mem, exe } or not l10n::generate{ &b, &fs, &mem, exe, dir = "strings" } { return 1 }
 
     let tour = build::exe{ &b, name = "zultree3_tour", root = "tour" }
-    for dir in ["../demo", "../git", "../store", "../../json_gen/codec", "../../png"] { build::add_sources{ &b, exe = tour, dir } }
+    for dir in ["../demo", "../../git/core", "../store", "../../json_gen/codec", "../../png"] { build::add_sources{ &b, exe = tour, dir } }
     if not json_gen::generate{ &b, &fs, &mem, exe = tour } { return 1 }
     build::tests_need{ &b, exe = tour, program = exe }
     // In the place of the credential manager, whose accounts are the user's.
-    let fake = build::exe{ &b, name = "fakegcm", root = "../fakegcm" }
+    let fake = build::exe{ &b, name = "fakegcm", root = "../../git/fakegcm" }
     for own in [exe, tour] { build::tests_need{ &b, exe = own, program = fake } }
-    // In the place of the shell, which is the user's too: ../term/fake/main.ctx.
-    let shell = build::exe{ &b, name = "faketerm", root = "../term/fake" }
-    build::add_sources{ &b, exe = shell, dir = if build::os{ &b } == std::Os::windows { "../term/fake/windows" } else { "../term/fake/posix" } }
+    // In the place of the shell, which is the user's too: term/session/fake/main.ctx.
+    let shell = build::exe{ &b, name = "faketerm", root = "../../term/session/fake" }
+    build::add_sources{ &b, exe = shell, dir = if build::os{ &b } == std::Os::windows { "../../term/session/fake/windows" } else { "../../term/session/fake/posix" } }
     build::tests_need{ &b, exe = tour, program = shell }
     return 0
 }

@@ -1,0 +1,208 @@
+// What this program has left behind where it was ended in the middle of a clone or a new worktree, by a
+// crash or a power cut.
+//
+//   list_leftovers   those in a folder, and in a repository
+//   clear_leftover   does away with one
+//
+// Both begin in a folder of our own, `.SHORT-1a2b3c` (Names), beside the place it is for (make_own_folder), which goes
+// when the call is over. The file `owner` in it has the call's token, from which its name comes, and is
+// locked for as long as the program runs that made it: the system lets go of the lock when that ends,
+// however it does. So one whose `owner` can be locked is nobody's any more. A worktree's lock has the same
+// token for its reason: while its call runs that folder is there, beside it, and can't be locked.
+//
+// A git that the program had started may go on for a while. It is only at what is to go, or at the files of
+// a worktree, which stay.
+
+use std::{Fs, Proc, fs, heap, list}
+
+namespace git {
+    // `folder`: one of our own, with what wasn't yet in its place. `worktree`: it is in its place, and only
+    // its lock is left. Files may be missing in it, which its status shows.
+    union Leftover { folder{ path: Span }, worktree{ path: Span } }
+
+    struct Leftovers { text: Text, all: list::List(Leftover, heap::Heap) }
+
+    fn make_leftovers { heap: *mut heap::Heap } -> Leftovers {
+        return Leftovers{ text = make_text{ heap }, all = list::new(Leftover){ realloc = heap::alloc, heap } }
+    }
+
+    fn free_leftovers { mut leftovers: Leftovers } {
+        list::free{ list = &leftovers.text }
+        list::free{ list = &leftovers.all }
+    }
+
+    // Whose a folder is. `none`: there is none, or it isn't ours. `running`: its program runs, or it can't be
+    // told. `over`: the lock is ours now, to be closed.
+    union Owner { none, running, over{ lock: fs::File } }
+
+    // Whose the folder `path` is, for the program of `names`; its token into `token` (emptied first) where that is over.
+    fn take_owner { mut fs: Fs, names: Names, path: []u8, mut token: Text } -> !Owner {
+        list::clear{ list = &token }
+        let mut file = make_text{ heap = token.heap }
+        defer list::free{ list = &file }
+        try join_path{ dir = path, path = OWNER, into = &file }
+        let own = list::items{ list = file }
+        // Opening it to lock it would make it.
+        if try look_at{ &fs, path = own } != fs::Kind::file { return Owner::none }
+        let lock = fs::open_locked{ &fs, path = own } iferr err{ error } {
+            if error is std::task::cancelled | std::task::deadline_passed { return error }
+            return Owner::running
+        } ifnull { return Owner::running }
+        read_rest{ &fs, file = lock, into = &token } iferr err{ error } {
+            fs::close{ &fs, file = lock } iferr {}
+            return error
+        }
+        if is_token{ names, text = list::items{ list = token } } and try is_folder_of{ heap = token.heap, names, path, token = list::items{ list = token } } { return Owner::over{ lock } }
+        fs::close{ &fs, file = lock } iferr {}
+        return Owner::none
+    }
+
+    // As make_token writes them for the program of `names`: `NAME-1a2b-3c4d`.
+    fn is_token { names: Names, text: []u8 } -> bool {
+        let head = names.name.len
+        if not starts_with{ text, prefix = names.name } or text.len == head or text[head] != '-' { return false }
+        let rest = text[head + 1..]
+        let dash = find_byte{ text = rest, byte = '-' } ifnull { return false }
+        if dash == 0 or dash + 1 == rest.len { return false }
+        for c at i in rest { if i != dash and read_hex{ c } == null { return false } }
+        return true
+    }
+
+    // Whether a folder's name starts as push_own_path has it for the program of `names`.
+    fn has_own_start { names: Names, name: []u8 } -> bool {
+        let most = names.short.len + 2
+        return name.len >= most and name[0] == '.' and name[1..most - 1] == names.short and name[most - 1] == '-'
+    }
+
+    // Whether `path` has the name that the folder of `token`'s call has.
+    fn is_folder_of { heap: *mut heap::Heap, names: Names, path: []u8, token: []u8 } -> !bool {
+        let mut own = make_text{ heap }
+        defer list::free{ list = &own }
+        try push_own_path{ into = &own, names, parent = get_parent{ path }, token }
+        return is_same_path{ a = list::items{ list = own }, b = path, windows = true }
+    }
+
+    // The folder of `token`'s call, whose worktree is at `path`, into `into`: the one it is still in, or the
+    // one beside it.
+    fn find_folder_of { names: Names, path: []u8, token: []u8, mut into: Text } -> ! {
+        let parent = get_parent{ path }
+        list::clear{ list = &into }
+        if try is_folder_of{ heap = into.heap, names, path = parent, token } { _ = try add_text{ text = &into, bytes = parent } } else { try push_own_path{ &into, names, parent, token } }
+    }
+
+    // What was left behind in the folder `beside` (empty: the one that `dir` is in), and in the repository
+    // at `dir`, into `leftovers` (emptied first): only what no program that runs is at.
+    fn list_leftovers { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, beside: []u8, mut leftovers: Leftovers } -> ! {
+        let heap = said.heap
+        list::clear{ list = &leftovers.text }
+        list::clear{ list = &leftovers.all }
+        let mut token = make_text{ heap }
+        defer list::free{ list = &token }
+        let parent = if beside.len > 0 { trim_separators{ path = beside } } else { get_parent{ path = dir } }
+        let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = parent }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            if e.kind != fs::Kind::directory or not has_own_start{ names = said.names, name = e.name } { continue }
+            let mut path = make_text{ heap }
+            defer list::free{ list = &path }
+            try push_fmt{ into = &path, text = @fmt("{}/{}", parent, e.name) }
+            if try take_owner{ &fs, names = said.names, path = list::items{ list = path }, &token } is over{ lock } {
+                fs::close{ &fs, file = lock } iferr {}
+                try list::push{ list = &leftovers.all, item = Leftover::folder{ path = try add_text{ text = &leftovers.text, bytes = list::items{ list = path } } } }
+            }
+        }
+        let mut trees = make_worktrees{ heap }
+        defer free_worktrees{ worktrees = &trees }
+        try read_worktrees{ &proc, &fs, &said, dir, worktrees = &trees }
+        for tree in list::items{ list = trees.all } {
+            let reason = view{ text = trees.text, span = tree.locked ifnull { continue } }
+            if not is_token{ names = said.names, text = reason } { continue }
+            let path = view{ text = trees.text, span = tree.path }
+            let mut own = make_text{ heap }
+            defer list::free{ list = &own }
+            try find_folder_of{ names = said.names, path, token = reason, into = &own }
+            let folder = list::items{ list = own }
+            let owner = try take_owner{ &fs, names = said.names, path = folder, &token }
+            if owner is running { continue }
+            if owner is over{ lock } {
+                fs::close{ &fs, file = lock } iferr {}
+                // Still in it: that goes with it.
+                if try is_folder_of{ heap, names = said.names, path = get_parent{ path }, token = reason } {
+                    let mut known = false
+                    for one in list::items{ list = leftovers.all } { if one is folder{ path = other } { if try is_same_folder{ &proc, &fs, heap, a = view{ text = leftovers.text, span = other }, b = folder } { known = true } } }
+                    if not known { try list::push{ list = &leftovers.all, item = Leftover::folder{ path = try add_text{ text = &leftovers.text, bytes = folder } } } }
+                    continue
+                }
+            }
+            try list::push{ list = &leftovers.all, item = Leftover::worktree{ path = try add_text{ text = &leftovers.text, bytes = path } } }
+        }
+    }
+
+    // Does away with the leftover at `path`, as list_leftovers names it: a folder goes, with git's note of a
+    // worktree in it; a worktree is unlocked. False where there is none by now, or a program is at it:
+    // nothing is done. One with something else in it, or that can't be deleted, is left_behind, and
+    // Said.left_over names it. `dir` is the repository the worktree is of.
+    fn clear_leftover { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, path: []u8 } -> !bool {
+        try check_full_path{ path }
+        begin_notes{ &said }
+        let heap = said.heap
+        let mut token = make_text{ heap }
+        defer list::free{ list = &token }
+        let folder = trim_separators{ path }
+        match try take_owner{ &fs, names = said.names, path = folder, &token } {
+            running => { return false }
+            over{ lock } => {
+                // Locked until it is all but gone, so that no other program does the same.
+                let result = empty_folder{ &proc, &fs, said, folder, token = list::items{ list = token } }
+                fs::close{ &fs, file = lock } iferr {}
+                let mut left = make_text{ heap }
+                defer list::free{ list = &left }
+                if try result and try delete_tree{ &fs, heap, dir = folder, &left } { return true }
+                try leave{ &said, name = folder }
+                return left_behind
+            }
+            none => {}
+        }
+        let mut trees = make_worktrees{ heap }
+        defer free_worktrees{ worktrees = &trees }
+        try read_worktrees{ &proc, &fs, &said, dir, worktrees = &trees }
+        for tree in list::items{ list = trees.all } {
+            let reason = view{ text = trees.text, span = tree.locked ifnull { continue } }
+            if not is_token{ names = said.names, text = reason } or not try is_same_folder{ &proc, &fs, heap, a = view{ text = trees.text, span = tree.path }, b = folder } { continue }
+            let mut own = make_text{ heap }
+            defer list::free{ list = &own }
+            try find_folder_of{ names = said.names, path = view{ text = trees.text, span = tree.path }, token = reason, into = &own }
+            let owner = try take_owner{ &fs, names = said.names, path = list::items{ list = own }, &token }
+            if owner is running { return false }
+            if owner is over{ lock } { fs::close{ &fs, file = lock } iferr {} }
+            try unlock_worktree{ &proc, &fs, &said, dir, path = view{ text = trees.text, span = tree.path } }
+            if owner is over { _ = try clear_leftover{ &proc, &fs, &said, dir, path = list::items{ list = own } } }
+            return true
+        }
+        return false
+    }
+
+    // Empties a folder of ours of the repository or the worktree in it, and does away with git's note of
+    // that. False, with nothing deleted, if there is anything else in it.
+    fn empty_folder { mut proc: Proc, mut fs: Fs, said: Said, folder: []u8, token: []u8 } -> !bool {
+        let heap = said.heap
+        let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = folder }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries { if e.name != OWNER and e.name != "r" and e.name != ".git" { return false } }
+        let mut inner = make_text{ heap }
+        defer list::free{ list = &inner }
+        try join_path{ dir = folder, path = "r", into = &inner }
+        let own = list::items{ list = inner }
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        let to = if try has_token{ &fs, heap, folder = own, token } { try read_git_link{ &fs, dir = own, into = &link } } else { null }
+        // It has no files until it is in its place.
+        if not try delete_checkout{ &proc, &fs, said, dir = own, at = null } { return false }
+        if let note = to {
+            let mut left = make_text{ heap }
+            defer list::free{ list = &left }
+            return try delete_tree{ &fs, heap, dir = view{ text = link, span = note }, &left }
+        }
+        return true
+    }
+}

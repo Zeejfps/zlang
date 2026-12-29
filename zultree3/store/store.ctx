@@ -6,6 +6,7 @@
 //   repos.ctx             the repos and groups, their order, what is kept of each
 //   profiles.ctx          the profiles, and which one a remote's URL is
 //   settings.ctx          the settings, changed shortcuts
+//   names.ctx             what zultree3 calls its own on disk
 //   file.ctx              a file read and written whole, as the store's own is: for the dock's layout
 //
 // Everything is in one file, `store.json`. A change is made in memory at once and only marks the

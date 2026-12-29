@@ -1,0 +1,19 @@
+use std::{Fs, Mem}
+use build::Build
+
+// term's tests: `kotor/tools/ctxc test term/session` from the repository's root, once term/vt/get_library.sh has got
+// the emulator. A program that uses term adds its core/ and vt, as here.
+#build::sources{ dir = "../vt/build" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "term_tests", root = "tests" }
+    let system: []u8 = if build::os{ &b } == std::Os::windows { "tests_windows" } else { "tests_posix" }
+    build::add_sources{ &b, exe, dir = "core" }
+    build::add_sources{ &b, exe, dir = system }
+    if not vt_build::add{ &b, &fs, &mem, exe, dir = "../vt" } { return 1 }
+    let fake = build::exe{ &b, name = "faketerm", root = "fake" }
+    build::add_sources{ &b, exe = fake, dir = if build::os{ &b } == std::Os::windows { "fake/windows" } else { "fake/posix" } }
+    // Unchecked operations only where the tasks share, and where a system is called.
+    build::deny_unchecked{ &b, exe, except = ["core", system, "../vt/core"] }
+    build::tests_need{ &b, exe, program = fake }
+    return 0
+}

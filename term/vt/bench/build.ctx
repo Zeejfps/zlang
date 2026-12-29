@@ -1,0 +1,11 @@
+use std::{Fs, Mem}
+use build::Build
+
+// How fast vt is, and what it holds: `kotor/tools/ctxc run term/vt/bench` from the repository's root.
+#build::sources{ dir = "../build" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "vt_bench", root = "." }
+    if not vt_build::add{ &b, &fs, &mem, exe, dir = ".." } { return 1 }
+    build::optimize{ &b, exe, level = 2 }
+    return 0
+}

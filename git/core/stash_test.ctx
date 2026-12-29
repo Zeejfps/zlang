@@ -1,0 +1,164 @@
+// Stashes and tags.
+
+use std::{Fs, Mem, Proc, Test, heap, list}
+
+namespace git_stash_action_tests {
+    fn stash { mut t: Test, mut proc: Proc, mut fs: Fs, mut s: scene::Scene, options: git::StashOptions } -> !git::Oid {
+        let r = try git::create_stash{ &proc, &fs, said = &s.said, dir = s.dir, options }
+        @require(&t, r is done)
+        if r is done{ oid } { return oid }
+        return git::Oid{ .. }
+    }
+
+    fn list_messages { mut t: Test, mut proc: Proc, mut fs: Fs, mut s: scene::Scene } -> ![]u8 {
+        return try scene::ask{ &proc, &fs, &t, &s, args = ["stash", "list", "--format=%gs"] }
+    }
+
+    #test
+    fn stashes_a_staged_deletion_and_a_rename { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "stash-gone" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        for path in ["gone", "old", "kept"] { try scene::commit{ &proc, &fs, &t, &s, path, bytes = path, message = path } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["rm", "-q", "gone"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["mv", "old", "new"] }
+        try scene::write{ &fs, &s, path = "kept", bytes = "changed" }
+        let oid = try stash{ &t, &proc, &fs, &s, options = git::StashOptions{ message = "some", paths = ["gone", "new", "old"], .. } }
+        // What wasn't picked is as it was, and the rest as HEAD has it.
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == " M kept")
+        @expect(&t, try git::apply_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = false } is applied{ how == git::Merged::done })
+        @expect(&t, not try scene::is_there{ &fs, &s, path = "gone" } and not try scene::is_there{ &fs, &s, path = "old" } and try scene::read{ &fs, &s, path = "new" } == "old")
+        // Kept staged, they stay so; and where git makes no stash.
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-A", "gone", "old", "new"] }
+        _ = try stash{ &t, &proc, &fs, &s, options = git::StashOptions{ message = "kept", keep_index = true, paths = ["gone", "new", "old"], .. } }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["status", "--porcelain", "--no-renames"] } == "D  gone\n M kept\nA  new\nD  old")
+        try scene::write{ &fs, &s, path = ".git/refs/stash.lock", bytes = "" }
+        @expect(&t, git::create_stash{ &proc, &fs, said = &s.said, dir = s.dir, options = git::StashOptions{ paths = ["gone"], .. } } is err)
+        @expect(&t, git::starts_with{ text = try scene::ask{ &proc, &fs, &t, &s, args = ["status", "--porcelain", "--no-renames"] }, prefix = "D  gone\n" })
+    }
+
+    #test
+    fn stashes_by_their_commit { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "stash-actions" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "first" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "b", bytes = "0\n", message = "second" }
+        @expect(&t, try git::create_stash{ &proc, &fs, said = &s.said, dir = s.dir, options = git::StashOptions{ .. } } is nothing)
+        try scene::write{ &fs, &s, path = "a", bytes = "1\n" }
+        try scene::write{ &fs, &s, path = "b", bytes = "1\n" }
+        try scene::write{ &fs, &s, path = "new", bytes = "new\n" }
+        // Only one file; the others stay as they are.
+        let one = try stash{ &t, &proc, &fs, &s, options = git::StashOptions{ message = "-one", paths = ["a"], .. } }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == " M b\n?? new")
+        let two = try stash{ &t, &proc, &fs, &s, options = git::StashOptions{ message = "two", untracked = true, .. } }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "")
+        try scene::write{ &fs, &s, path = "b", bytes = "staged\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "b"] }
+        let three = try stash{ &t, &proc, &fs, &s, options = git::StashOptions{ keep_index = true, .. } }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "M  b")
+        try scene::git{ &proc, &fs, &t, &s, args = ["reset", "-q", "--hard"] }
+
+        // Another program drops the first of the list: each is still found by its commit.
+        try scene::git{ &proc, &fs, &t, &s, args = ["stash", "drop", "-q"] }
+        @expect(&t, not try git::drop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = three })
+        @expect(&t, try git::apply_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = three, index = false } is gone)
+        @expect(&t, not try git::rename_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = three, message = "x" })
+        @expect(&t, try list_messages{ &t, &proc, &fs, &s } == "On main: two\nOn main: -one")
+        // A drop at a place another stash has taken puts that one back.
+        @expect(&t, not try git::drop_at{ &proc, &fs, said = &s.said, dir = s.dir, index = 0, oid = one })
+        @expect(&t, try list_messages{ &t, &proc, &fs, &s } == "On main: two\nOn main: -one")
+
+        @expect(&t, try git::rename_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = one, message = "uno" })
+        @expect(&t, try list_messages{ &t, &proc, &fs, &s } == "On main: uno\nOn main: two")
+        @expect(&t, try git::rename_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = one, message = "eins: zwei" })
+        @expect(&t, try list_messages{ &t, &proc, &fs, &s } == "On main: eins: zwei\nOn main: two")
+
+        // In the way: nothing changes. In conflict: the stash stays.
+        try scene::write{ &fs, &s, path = "b", bytes = "mine\n" }
+        let blocked = try git::pop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = two, index = false }
+        @expect(&t, blocked is applied{ how == git::Merged::would_overwrite })
+        @expect(&t, try scene::read{ &fs, &s, path = "b" } == "mine\n")
+        // An untracked file in the way: the tracked ones aren't brought back without it.
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "b"] }
+        try scene::write{ &fs, &s, path = "new", bytes = "mine\n" }
+        @expect(&t, try git::apply_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = two, index = false } is applied{ how == git::Merged::would_overwrite })
+        @expect(&t, git::get_message{ said = s.said } == "new")
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "?? new")
+        try git::delete_path{ &proc, &fs, heap = &h, path = try scene::join{ heap = &h, a = s.dir, b = "new" } }
+        try scene::write{ &fs, &s, path = "b", bytes = "mine\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-qam", "mine"] }
+        let clash = try git::pop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = two, index = false }
+        @expect(&t, clash is applied{ how == git::Merged::conflicts })
+        @expect(&t, try list_messages{ &t, &proc, &fs, &s } == "On main: eins: zwei\nOn main: two")
+        @expect(&t, try git::apply_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = one, index = false } is applied{ how == git::Merged::busy })
+        @expect(&t, try git::abort_operation{ &proc, &fs, said = &s.said, dir = s.dir } is done)
+        @expect(&t, try git::pop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = one, index = true } is applied{ how == git::Merged::done })
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "1\n")
+        @expect(&t, try list_messages{ &t, &proc, &fs, &s } == "On main: two")
+        @expect(&t, try git::drop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid = two })
+    }
+
+    // More paths than git itself can hand on: the same comes of it.
+    #test
+    fn stashes_any_number_of_paths { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "stash-many" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut paths = git::make_args{ heap = &h }
+        for i in 0..400 {
+            let mut name = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &name, text = @fmt("a fairly long name of a folder/{:0100}", i) }
+            try list::push{ list = &paths, item = try list::take{ list = &name } }
+        }
+        let all = list::items{ list = paths }
+        // The last half untracked, and one staged as new; `kept` isn't among them.
+        for path in all[..200] { try scene::write{ &fs, &s, path, bytes = "0\n" } }
+        try scene::write{ &fs, &s, path = "kept", bytes = "0\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "."] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "first"] }
+        for path in all { try scene::write{ &fs, &s, path, bytes = "1\n" } }
+        try scene::write{ &fs, &s, path = "kept", bytes = "1\n" }
+        try scene::write{ &fs, &s, path = "new", bytes = "1\n" }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = [all[0], all[399]] }
+        let oid = try stash{ &t, &proc, &fs, &s, options = git::StashOptions{ untracked = true, paths = all, .. } }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == " M kept\n?? new")
+        @expect(&t, try git::pop_stash{ &proc, &fs, said = &s.said, dir = s.dir, oid, index = false } is applied{ how == git::Merged::done })
+        for path in [all[0], all[199], all[200], all[399]] { @expect(&t, try scene::read{ &fs, &s, path } == "1\n") }
+    }
+
+    #test
+    fn tags { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "tag-actions" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "first" }
+        let remote = try scene::add_origin{ &proc, &fs, &t, &s }
+        try scene::git{ &proc, &fs, &t, &s, args = ["remote", "add", "nowhere", try scene::join{ heap = &h, a = s.root, b = "nowhere" }] }
+        let oid = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        let mut ends = git::make_remote_ends{ heap = &h }
+        let tell = git::tell_no_one
+        @expect(&t, try git::create_tag{ &proc, &fs, said = &s.said, dir = s.dir, name = "v1", oid, message = "", remotes = [], &ends, tell = tell{ _ } })
+        @expect(&t, not try git::create_tag{ &proc, &fs, said = &s.said, dir = s.dir, name = "v1", oid, message = "again", remotes = ["origin"], &ends, tell = tell{ _ } })
+        @expect(&t, git::create_tag{ &proc, &fs, said = &s.said, dir = s.dir, name = "-d", oid, message = "", remotes = [], &ends, tell = tell{ _ } } is git::bad_name)
+        // One remote that can't be reached doesn't keep it from the other.
+        @expect(&t, try git::create_tag{ &proc, &fs, said = &s.said, dir = s.dir, name = "v2", oid, message = "-two\n\n#2\n", remotes = ["nowhere", "origin"], &ends, tell = tell{ _ } })
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["for-each-ref", "--format=%(objecttype) %(contents)", "refs/tags/v2"] } == "tag -two\n\n#2")
+        @require(&t, ends.all.len == 2)
+        @expect(&t, list::items{ list = ends.all }[0].end is failed and list::items{ list = ends.all }[0].words.len > 0)
+        @expect(&t, list::items{ list = ends.all }[1].end is done)
+
+        // Moved here, the remote's stays.
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "1\n", message = "second" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["tag", "-f", "v2"] }
+        try git::push_tag{ &proc, &fs, said = &s.said, dir = s.dir, name = "v2", remotes = ["origin"], &ends, tell = tell{ _ } }
+        @expect(&t, list::items{ list = ends.all }[0].end is exists)
+        try scene::run_in{ &proc, &fs, &t, &s, dir = remote.bare, args = ["branch", "v2"] }
+        @expect(&t, try git::delete_tag{ &proc, &fs, said = &s.said, dir = s.dir, name = "v2", remotes = ["origin"], &ends, tell = tell{ _ } })
+        @expect(&t, list::items{ list = ends.all }[0].end is done)
+        @expect(&t, not try git::delete_tag{ &proc, &fs, said = &s.said, dir = s.dir, name = "v2", remotes = [], &ends, tell = tell{ _ } })
+        // The branch of its name is still there, and the other tag.
+        @expect(&t, try scene::ask_in{ &proc, &fs, &t, &s, dir = remote.bare, args = ["for-each-ref", "--format=%(refname)"] } == "refs/heads/main\nrefs/heads/v2")
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["tag"] } == "v1")
+    }
+}

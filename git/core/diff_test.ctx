@@ -1,0 +1,148 @@
+// A file's diff from every source, and whole files from every place.
+
+use std::{Fs, Mem, Proc, Test, heap, list}
+
+namespace git_diff_tests {
+    // A diff's lines as a patch has them, without its hunks' numbers.
+    fn write_lines { heap: *mut heap::Heap, diff: git::Diff } -> ![]u8 {
+        let mut out = git::make_text{ heap }
+        for l in list::items{ list = diff.lines } {
+            let sign = match l.kind { context => " ", added => "+", removed => "-" }
+            try git::push_fmt{ into = &out, text = @fmt("{}{}\n", sign, git::view{ text = diff.text, span = l.text }) }
+        }
+        return try list::take{ list = &out }
+    }
+
+    #test
+    fn each_source_has_its_diff { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "diff" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut d = git::make_diff{ heap = &h }
+        let plain = git::DiffOptions{ .. }
+        let path: []u8 = "d é/a b.txt"
+        try scene::commit{ &proc, &fs, &t, &s, path, bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n", message = "one" }
+        let one = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::commit{ oid = one }, path, from = null, options = plain, diff = &d }
+        @expect(&t, d.body is text and d.lines.len == 9)
+        try scene::commit{ &proc, &fs, &t, &s, path, bytes = "1\n2\n3\n4\nfive\n6\n7\n8\n9\n", message = "two" }
+        let two = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::commit{ oid = two }, path, from = null, options = git::DiffOptions{ context = 1, .. }, diff = &d }
+        let mut text = try write_lines{ heap = &h, diff = d }
+        @expect(&t, text == " 4\n-5\n+five\n 6\n")
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::between{ old = two, new = one }, path, from = null, options = git::DiffOptions{ context = 0, .. }, diff = &d }
+        text = try write_lines{ heap = &h, diff = d }
+        @expect(&t, text == "-five\n+5\n")
+
+        try scene::write{ &fs, &s, path, bytes = "1\n2\n3\n4\nfive\n6\n7\n8\nnine" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-A"] }
+        try scene::write{ &fs, &s, path, bytes = "1\n2 \n3\n4\nfive\n6\n7\n8\nnine" }
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::staged, path, from = null, options = plain, diff = &d }
+        text = try write_lines{ heap = &h, diff = d }
+        @expect(&t, text == " 6\n 7\n 8\n-9\n+nine\n")
+        @expect(&t, list::items{ list = d.lines }[4].no_newline and not list::items{ list = d.lines }[3].no_newline)
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::unstaged, path, from = null, options = git::DiffOptions{ context = 0, .. }, diff = &d }
+        text = try write_lines{ heap = &h, diff = d }
+        @expect(&t, text == "-2\n+2 \n")
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::unstaged, path, from = null, options = git::DiffOptions{ spaces = git::Spaces::all, .. }, diff = &d }
+        @expect(&t, d.body is nothing and d.hunks.len == 0)
+
+        for name in ["-u x", "bin"] {
+            try scene::write{ &fs, &s, path = name, bytes = if name == "bin" { "\0" } else { "u\nv" } }
+            try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::untracked, path = name, from = null, options = plain, diff = &d }
+            let file = d.file
+            @require(&t, file != null)
+            @expect(&t, file.change is added and git::view{ text = d.text, span = file.path } == name)
+            if name == "bin" { @expect(&t, d.body is binary) } else {
+                text = try write_lines{ heap = &h, diff = d }
+                @expect(&t, text == "+u\n+v\n")
+            }
+        }
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::untracked, path = "-u x", from = null, options = git::DiffOptions{ most = 150, .. }, diff = &d }
+        @expect(&t, d.body is too_large)
+        @expect(&t, git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::untracked, path = "../repo/bin", from = null, options = plain, diff = &d } is git::bad_path)
+    }
+
+    // A renamed file against its old self, with a new file at its old path; a mode alone; and the
+    // Git LFS pointers a diff is of.
+    #test
+    fn renames_modes_and_pointers { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "rename" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut d = git::make_diff{ heap = &h }
+        let plain = git::DiffOptions{ .. }
+        try scene::commit{ &proc, &fs, &t, &s, path = "old", bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n", message = "one" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["mv", "old", "new"] }
+        try scene::write{ &fs, &s, path = "new", bytes = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-A"] }
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::staged, path = "new", from = "old", options = plain, diff = &d }
+        let file = d.file
+        @require(&t, file != null)
+        @expect(&t, file.change is renamed and d.lines.len == 4)
+
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "moved"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["update-index", "--chmod=+x", "new"] }
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::staged, path = "new", from = null, options = plain, diff = &d }
+        let executable = d.file
+        @require(&t, executable != null)
+        @expect(&t, d.body is nothing and executable.old_mode == 33188 and executable.new_mode == 33261)
+
+        let before: []u8 = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 5\n"
+        let after: []u8 = "version https://git-lfs.github.com/spec/v1\noid sha256:5d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 7\n"
+        try scene::commit{ &proc, &fs, &t, &s, path = "p.png", bytes = before, message = "pointer" }
+        try scene::write{ &fs, &s, path = "p.png", bytes = after }
+        try git::read_diff{ &proc, &fs, said = &s.said, dir = s.dir, source = git::Source::unstaged, path = "p.png", from = null, options = plain, diff = &d }
+        let old = d.old_lfs
+        let new = d.new_lfs
+        @require(&t, old != null and new != null)
+        @expect(&t, old.size == 5 and new.size == 7)
+        let mut into = git::make_text{ heap = &h }
+        let common = try scene::join{ heap = &h, a = s.dir, b = ".git" }
+        @expect(&t, try git::read_lfs_object{ &fs, common_dir = common, pointer = old, most = 100, &into } is missing)
+        @expect(&t, try git::read_lfs_object{ &fs, common_dir = common, pointer = old, most = 4, &into } is too_large)
+        try scene::write{ &fs, &s, path = ".git/lfs/objects/4d/7a/4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393", bytes = "hello" }
+        @expect(&t, try git::read_lfs_object{ &fs, common_dir = common, pointer = old, most = 100, &into } is bytes)
+        @expect(&t, into.len == 5)
+    }
+
+    fn expect_side { mut t: Test, mut proc: Proc, mut fs: Fs, mut s: scene::Scene, place: git::Place, path: []u8, bytes: []u8 } -> ! {
+        let mut into = git::make_text{ heap = s.heap }
+        defer list::free{ list = &into }
+        _ = try git::add_text{ text = &into, bytes = "before" }
+        let found = try git::read_side{ &proc, &fs, said = &s.said, dir = s.dir, place, path, most = 1000, &into }
+        @require(&t, found is bytes)
+        if found is bytes{ span } {
+            let got = git::view{ text = into, span }
+            @expect(&t, got == bytes)
+        }
+    }
+
+    #test
+    fn whole_files_from_each_place { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "sides2" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let path: []u8 = "x y/é z"
+        try scene::commit{ &proc, &fs, &t, &s, path, bytes = "first\0\n", message = "one" }
+        try scene::commit{ &proc, &fs, &t, &s, path, bytes = "", message = "two" }
+        let two = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        try scene::write{ &fs, &s, path, bytes = "index" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-A"] }
+        try scene::write{ &fs, &s, path, bytes = "disk\r\n" }
+        try expect_side{ &t, &proc, &fs, &s, place = git::Place::disk, path, bytes = "disk\r\n" }
+        try expect_side{ &t, &proc, &fs, &s, place = git::Place::index, path, bytes = "index" }
+        try expect_side{ &t, &proc, &fs, &s, place = git::Place::head, path, bytes = "" }
+        try expect_side{ &t, &proc, &fs, &s, place = git::Place::commit{ oid = two }, path, bytes = "" }
+        try expect_side{ &t, &proc, &fs, &s, place = git::Place::parent{ oid = two }, path, bytes = "first\0\n" }
+        let mut into = git::make_text{ heap = &h }
+        for place in [git::Place::index, git::Place::disk, git::Place::head] {
+            // A folder, and nothing.
+            for other in ["x y", "none"] { @expect(&t, try git::read_side{ &proc, &fs, said = &s.said, dir = s.dir, place, path = other, most = 10, &into } is missing) }
+        }
+        @expect(&t, try git::read_side{ &proc, &fs, said = &s.said, dir = s.dir, place = git::Place::index, path, most = 4, &into } == git::Found::too_large{ size = 5 })
+        @expect(&t, try git::read_side{ &proc, &fs, said = &s.said, dir = s.dir, place = git::Place::disk, path, most = 4, &into } == git::Found::too_large{ size = 6 })
+        @expect(&t, into.len == 0)
+        @expect(&t, try git::read_versions{ &proc, &fs, said = &s.said, dir = s.dir, path, most = 100, &into } == null)
+    }
+}

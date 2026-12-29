@@ -1,0 +1,447 @@
+// Running git. Everything the package reads comes through here.
+//
+//   run            git with a Call's arguments, its standard output added to a list, up to a most
+//   run_streaming  the same, its output given to a fn as it comes
+//   run_together   several gits at once, their outputs one after another
+//   start_run, read_run, end_run, stop_run   the steps of the others
+//
+// Those are for reads. What changes a repository goes through act (act.ctx).
+//
+// Every fn of the package takes the capabilities, the folder and a Said, and keeps nothing between
+// calls. `Said` is the caller's: it holds the heap the call works in, and after a failure git's exit
+// code and its own words (get_message). A git that ran and failed is the error git_failed, whose
+// `step` says what it was doing; one that didn't start fails as std's proc does (proc::not_found:
+// no git on PATH).
+//
+// git runs as `git -C DIR`, with settings the user's config can't change the meaning of
+// (GIT_CONFIG), and never asks for a password. It needs git 2.36 or newer. Its standard error goes
+// to a file in the system's temporary folder, and what it reads comes from another, so no pipe but
+// its output can fill and stop it. Both files are deleted as soon as they are open.
+//
+// In a task asked to stop, or past a deadline, a call fails with task::cancelled or
+// task::deadline_passed, and git is ended first, with every program it started. The task can't touch
+// a file any more either: what is still to be cleared up is noted in the Said, and settle (settle.ctx)
+// does it. Call that after every call that may have been stopped.
+
+use std::{Fs, Proc, alloc, fs, heap, list, proc}
+
+namespace git {
+    // Settings every git runs with, over the user's: paths as they are, no colour, no pager, UTF-8
+    // messages, no signature text in a log, and diffs in the one form the package reads.
+    const GIT_CONFIG: [_][]u8 = [
+        "--no-pager",
+        "-c", "core.quotePath=false",
+        "-c", "color.ui=false",
+        "-c", "i18n.logOutputEncoding=UTF-8",
+        "-c", "log.showSignature=false",
+        "-c", "log.showRoot=true",
+        "-c", "diff.noprefix=false",
+        "-c", "diff.mnemonicPrefix=false",
+        "-c", "diff.suppressBlankEmpty=false",
+        "-c", "advice.detachedHead=false",
+    ]
+
+    // A read's, besides: `git diff` writes the index when it finds files whose times alone have
+    // changed, though it is told to take no locks, and a watch of the repository would see that.
+    const READ_CONFIG: [_][]u8 = ["-c", "diff.autoRefreshIndex=false"]
+
+    // git never asks for a password, and a read takes no lock that the user's own git would wait for.
+    const GIT_ENV: [_][]u8 = ["GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"]
+    // An action's: it locks as git does, no editor opens (`:` is git's own word for none: the text
+    // it has made is taken as it is), and its messages are in English, as the package reads them.
+    // An ssh, whatever runs it, asks through the user's SSH_ASKPASS or not at all: there is no
+    // terminal for it to wait at.
+    const ACTION_ENV: [_][]u8 = ["GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=force", "GIT_EDITOR=:", "GIT_SEQUENCE_EDITOR=:", "GIT_MERGE_AUTOEDIT=no", "LANGUAGE=C", "LC_MESSAGES=C"]
+    // Besides GIT_ENV, for a call whose words the package reads.
+    const GIT_ENV_ENGLISH: [_][]u8 = ["LC_ALL=C", "LANGUAGE=C"]
+
+    // Variables that make git work on another repository than the folder's, or on another part of it,
+    // or read paths another way. A program started by a git hook has them; no git here gets them.
+    const FOREIGN: [_][]u8 = [
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_INDEX_FILE", "GIT_INDEX_VERSION",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_REFLOG_ACTION",
+        "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    ]
+
+    // Output without a most.
+    const NO_MOST: usize = 0x7FFFFFFFFFFFFFFF
+
+    // git ran and failed at `step`; the Said has its words.
+    error git_failed{ step: strlit }
+    // git's output isn't what this package knows.
+    error bad_output{ step: strlit }
+
+    // What the program calls its own in what this package writes, so that it is known again, by a later run
+    // too, and another program's is let be (leftover.ctx). They are the program's to choose, once: under
+    // others it doesn't know what it left behind before.
+    //
+    //   name       of its files in the temporary folder, `NAME-git-0.tmp`, and of a call (make_token)
+    //   short      of the folders it makes beside a place, `.SHORT-1a2b3c`, short as git makes long paths in
+    //              them, and of its own index in a repository, `SHORT-index`
+    //   manager    the environment variable that names another credential manager (account.ctx)
+    //
+    // Each has letters, digits, `-` and `_`, one at least.
+    struct Names { name: []u8, short: []u8, manager: []u8 }
+
+    fn is_plain_name { name: []u8 } -> bool {
+        for c in name { if not (c is 'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_') { return false } }
+        return name.len > 0
+    }
+
+    // The caller's side of a call: its heap; the program's `names`; the environment each git gets
+    // besides this program's and GIT_ENV, `NAME=VALUE` entries that stay the caller's; and what git last said. `lock` is
+    // the lock file an action that failed with `locked` found taken.
+    //
+    // `accept` is the caller's too: what an action may lose, as an earlier one that failed with
+    // would_lose named it. `losses` are the names (losses.ctx). `aside`: settle has put changes in
+    // the list of stashes, which an action had put aside and not brought back. `undos` and `strays`
+    // are what settle is to do; a Said made beside this one (make_aside) has the same `strays`.
+    // `left_over`: what a failed action had begun to make and settle has let be, as it couldn't tell it
+    // from another's, or it has something of the user's in it, or it couldn't be deleted: a path or a ref
+    // a line.
+    struct Said {
+        heap: *mut heap::Heap, names: Names, env: [][]u8, code: i32, err: Text, lock: Text,
+        accept: []Accepted, losses: Losses, aside: ?Oid, left_over: Text, undos: Undos, strays: ?*mut Strays, owns_strays: bool,
+    }
+
+    // `names` stay the caller's: constants, most often.
+    fn make_said { heap: *mut heap::Heap, names: Names } -> Said {
+        for name in [names.name, names.short, names.manager] { if not is_plain_name{ name } { @panic("git: a name in Names is empty, or has more than letters, digits, - and _") } }
+        // Without memory for it nothing is noted, and nothing can be: the calls fail too.
+        let strays: ?*mut Strays = alloc::new(Strays, heap::Heap){ realloc = heap::alloc, heap, value = Strays{ numbers = [0; STRAYS_MOST], count = 0, child = null } } iferr { null }
+        return Said{ heap, names, env = [], code = 0, err = make_text{ heap }, lock = make_text{ heap }, accept = [], losses = make_losses{ heap }, aside = null, left_over = make_text{ heap }, undos = make_undos{ heap }, strays, owns_strays = true }
+    }
+
+    // A Said beside `said`, that runs the same git: free it with free_said.
+    fn make_aside { said: Said } -> Said {
+        let heap = said.heap
+        return Said{ heap, names = said.names, env = said.env, code = 0, err = make_text{ heap }, lock = make_text{ heap }, accept = said.accept, losses = make_losses{ heap }, aside = null, left_over = make_text{ heap }, undos = make_undos{ heap }, strays = said.strays, owns_strays = false }
+    }
+
+    fn free_said { mut said: Said } {
+        list::free{ list = &said.err }
+        list::free{ list = &said.lock }
+        free_losses{ losses = &said.losses }
+        free_undos{ undos = &said.undos }
+        list::free{ list = &said.left_over }
+        if not said.owns_strays { return }
+        if let strays = said.strays { alloc::free(Strays, heap::Heap){ realloc = heap::alloc, heap = said.heap, p = strays } }
+        said.strays = null
+    }
+
+    // What git wrote to its standard error, without the line breaks at its end.
+    fn get_message { said: Said } -> []u8 {
+        return trim_end{ text = list::items{ list = said.err } }
+    }
+
+    // A run of git: its arguments, and what it reads from its standard input. `literal`: the paths
+    // in its arguments are paths, not patterns (hooks inherit that, so a call that runs any hasn't
+    // it). `english`: git's words are read by the package, so they are not in the user's language.
+    // `may_fail`: in run_together, those after it go on when it fails. `action`: it changes the
+    // repository (ACTION_ENV, not GIT_ENV). `env`: entries for this call, over all the others.
+    // `program`: the path of another program to run in git's place, with these arguments alone and in no
+    // folder of its own; what it starts isn't ended with it.
+    struct Call { program: []u8 = "", args: [][]u8, stdin: []u8 = "", literal: bool = true, english: bool = false, may_fail: bool = false, action: bool = false, env: [][]u8 = [] }
+
+    // A git that runs: read its output with read_run, then end_run it, or stop_run it.
+    struct Run { child: proc::Child, err: fs::File }
+
+    // How a git ended: its exit code, and whether its output was longer than the most, and cut there
+    // (git is then stopped, and `code` is 0).
+    struct End { code: i32, cut: bool }
+
+    // Starts git in `dir`.
+    fn start_run { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call } -> !Run {
+        let err = try open_scratch{ &proc, &fs, heap = said.heap, names = said.names, strays = said.strays }
+        let child = launch{ &proc, &fs, &said, dir, call, stdout = proc::Stdio::pipe, stderr = proc::Stdio::file{ file = err } } iferr err{ error } {
+            _ = fs::close{ &fs, file = err } iferr {}
+            return error
+        }
+        return Run{ child, err }
+    }
+
+    // Starts git in `dir`, its output going where it is told.
+    fn launch { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call, stdout: proc::Stdio, stderr: proc::Stdio } -> !proc::Child {
+        said.code = 0
+        list::clear{ list = &said.err }
+        let mut argv = list::new([]u8){ realloc = heap::alloc, heap = said.heap }
+        defer list::free{ list = &argv }
+        if call.program.len > 0 {
+            try list::push{ list = &argv, item = call.program }
+            for a in call.args { try list::push{ list = &argv, item = a } }
+            return try spawn_git{ &proc, &fs, heap = said.heap, names = said.names, extra = said.env, strays = said.strays, argv = list::items{ list = argv }, call, stdout, stderr }
+        }
+        try list::push{ list = &argv, item = "git" }
+        try list::push{ list = &argv, item = "-C" }
+        try list::push{ list = &argv, item = dir }
+        for a in GIT_CONFIG { try list::push{ list = &argv, item = a } }
+        if not call.action { for a in READ_CONFIG { try list::push{ list = &argv, item = a } } }
+        if call.literal { try list::push{ list = &argv, item = "--literal-pathspecs" } }
+        for a in call.args { try list::push{ list = &argv, item = a } }
+        return try spawn_git{ &proc, &fs, heap = said.heap, names = said.names, extra = said.env, strays = said.strays, argv = list::items{ list = argv }, call, stdout, stderr }
+    }
+
+    // `entry` in `env`, in place of one of the same name.
+    fn set_env { mut env: list::List([]u8, heap::Heap), entry: []u8 } -> ! {
+        let name = entry[..(find_byte{ text = entry, byte = '=' } ifnull (entry.len - 1)) + 1]
+        for &e in list::items{ list = env } {
+            if starts_with{ text = e, prefix = name } {
+                e = entry
+                return
+            }
+        }
+        try list::push{ list = &env, item = entry }
+    }
+
+    fn spawn_git { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, names: Names, extra: [][]u8, strays: ?*mut Strays, argv: [][]u8, call: Call, stdout: proc::Stdio, stderr: proc::Stdio } -> !proc::Child {
+        // A group, so that stopping git stops what it started too; what it leaves running when it
+        // ends by itself (its file watcher) goes on.
+        let mut env = list::new([]u8){ realloc = heap::alloc, heap }
+        defer list::free{ list = &env }
+        let mut charset = make_text{ heap }
+        defer list::free{ list = &charset }
+        for e in extra { try set_env{ &env, entry = e } }
+        if call.action {
+            for e in ACTION_ENV { try set_env{ &env, entry = e } }
+            // LC_ALL would win over LC_MESSAGES; its charset stays, for the hooks' programs.
+            let all = proc::env{ &proc, name = "LC_ALL" } ifnull ""
+            if all.len > 0 {
+                try push_fmt{ into = &charset, text = @fmt("LC_CTYPE={}", all) }
+                try set_env{ &env, entry = list::items{ list = charset } }
+                try set_env{ &env, entry = "LC_ALL=" }
+            }
+        } else {
+            for e in GIT_ENV { try set_env{ &env, entry = e } }
+        }
+        if call.english { for e in GIT_ENV_ENGLISH { try set_env{ &env, entry = e } } }
+        for e in call.env { try set_env{ &env, entry = e } }
+        // An action is apart from this program's terminal too: what a hook or a sign-in would ask there
+        // fails, where it would wait for ever.
+        let mut options = proc::Options{ env = list::items{ list = env }, unset_env = FOREIGN[..], detached = call.action, stdin = proc::Stdio::ignore, stdout, stderr, group = true, leftovers = proc::Leftovers::keep, .. }
+        if call.stdin.len == 0 { return try proc::spawn{ &proc, argv, options } }
+        let input = try open_scratch{ &proc, &fs, heap, names, strays }
+        defer _ = fs::close{ &fs, file = input } iferr {}
+        _ = try fs::write{ &fs, file = input, bytes = call.stdin }
+        try fs::seek{ &fs, file = input, offset = 0 }
+        options.stdin = proc::Stdio::file{ file = input }
+        return try proc::spawn{ &proc, argv, options }
+    }
+
+    // What `run` writes to its standard output, all of it, added to `out`, up to `most` bytes: true
+    // if there was more. After a failure the run is still to be stopped.
+    fn read_run { mut proc: Proc, run: Run, mut out: Text, most: usize } -> !bool {
+        let pipe = run.child.stdout ifnull { return false }
+        let from = out.len
+        while true {
+            try list::reserve{ list = &out, extra = 65536 }
+            let n = try proc::read{ &proc, pipe, into = out.items[out.len..] }
+            if n == 0 { return false }
+            out.len = out.len + n
+            if out.len - from > most {
+                out.len = from + most
+                return true
+            }
+        }
+        return false
+    }
+
+    // Waits for `run` to end: its exit code, which the Said has too, with its words.
+    fn end_run { mut proc: Proc, mut fs: Fs, mut said: Said, mut run: Run } -> !i32 {
+        said.code = proc::wait{ &proc, child = &run.child } iferr err{ error } {
+            stop_run{ &proc, &fs, &run }
+            return error
+        }
+        defer _ = fs::close{ &fs, file = run.err } iferr {}
+        list::clear{ list = &said.err }
+        // git wrote through a copy of the handle, which shares its position: back to the start.
+        try fs::seek{ &fs, file = run.err, offset = 0 }
+        while true {
+            try list::reserve{ list = &said.err, extra = 1024 }
+            let n = try fs::read{ &fs, file = run.err, into = said.err.items[said.err.len..] }
+            if n == 0 { break }
+            said.err.len = said.err.len + n
+        }
+        return said.code
+    }
+
+    // Ends `run` at once, with what it started. Works in a task asked to stop too.
+    fn stop_run { mut proc: Proc, mut fs: Fs, mut run: Run } {
+        _ = proc::kill{ &proc, child = run.child } iferr {}
+        proc::release{ &proc, child = &run.child }
+        _ = fs::close{ &fs, file = run.err } iferr {}
+    }
+
+    // Runs git in `dir`, its standard output added to `out`, up to `most` bytes of it.
+    fn run_git { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call, mut out: Text, most: usize } -> !End {
+        let mut run = try start_run{ &proc, &fs, &said, dir, call }
+        let cut = read_run{ &proc, run, &out, most } iferr err{ error } {
+            stop_run{ &proc, &fs, &run }
+            return error
+        }
+        if cut {
+            stop_run{ &proc, &fs, &run }
+            return End{ code = 0, cut = true }
+        }
+        return End{ code = try end_run{ &proc, &fs, &said, &run }, cut = false }
+    }
+
+    // run_git without a most, for a call whose only good exit code is 0: any other is git_failed.
+    // `doing` is what it is for, in words ("read the status").
+    fn run { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, doing: strlit, call: Call, mut out: Text } -> ! {
+        let end = try run_git{ &proc, &fs, &said, dir, call, &out, most = NO_MOST }
+        if end.code != 0 { return git_failed{ step = doing } }
+    }
+
+    // Runs git in `dir`, each piece of its standard output given to `each` as it comes. git is
+    // stopped once `each` returns false (`cut`).
+    fn run_streaming { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, call: Call, each: &fn{ bytes: []u8 } -> bool } -> !End {
+        let mut run = try start_run{ &proc, &fs, &said, dir, call }
+        let done = stream_run{ &proc, run, each } iferr err{ error } {
+            stop_run{ &proc, &fs, &run }
+            return error
+        }
+        if not done {
+            stop_run{ &proc, &fs, &run }
+            return End{ code = 0, cut = true }
+        }
+        return End{ code = try end_run{ &proc, &fs, &said, &run }, cut = false }
+    }
+
+    fn stream_run { mut proc: Proc, run: Run, each: &fn{ bytes: []u8 } -> bool } -> !bool {
+        let pipe = run.child.stdout ifnull { return true }
+        let mut chunk: [32768]u8
+        while true {
+            let n = try proc::read{ &proc, pipe, into = chunk[..] }
+            if n == 0 { return true }
+            if not each{ bytes = chunk[..n] } { return false }
+        }
+        return true
+    }
+
+    // How one of several gits ended: its exit code, and where its output ends; it starts where the
+    // one before ends.
+    struct RunEnd { code: i32, to: usize }
+
+    // Runs `calls` in `dir` side by side, at most 8, all their output added to `out`, each one's
+    // after the one's before; how call i ended is ends[i]. The Said has the words of the first that
+    // failed, the others being stopped, or of the last.
+    fn run_together { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, calls: []Call, ends: []mut RunEnd, mut out: Text } -> ! {
+        let mut runs: [8]?Run = [null; 8]
+        let done = follow_runs{ &proc, &fs, &said, dir, calls, ends, runs = runs[..], &out }
+        for left in runs {
+            if let r = left {
+                let mut run = r
+                stop_run{ &proc, &fs, &run }
+            }
+        }
+        if done is err{ error } { return error }
+    }
+
+    // run_together's work: a run that isn't over when it returns is left in `runs`.
+    fn follow_runs { mut proc: Proc, mut fs: Fs, mut said: Said, dir: []u8, calls: []Call, ends: []mut RunEnd, runs: []mut ?Run, mut out: Text } -> ! {
+        for call at i in calls {
+            runs[i] = try start_run{ &proc, &fs, &said, dir, call }
+            ends[i] = RunEnd{ code = 0, to = 0 }
+        }
+        for i in 0..calls.len {
+            let mut run = runs[i] ifnull { continue }
+            _ = try read_run{ &proc, run, &out, most = NO_MOST }
+            runs[i] = null
+            ends[i] = RunEnd{ code = try end_run{ &proc, &fs, &said, &run }, to = out.len }
+            if ends[i].code != 0 and i + 1 < calls.len and not calls[i].may_fail { return }
+        }
+    }
+
+    // A new file, open to read and write, that is gone from its folder already and from the disk
+    // once closed. A task asked to stop just then can't delete it: settle does.
+    fn open_scratch { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, names: Names, strays: ?*mut Strays } -> !fs::File {
+        return try open_scratch_twice{ &proc, &fs, heap, names, strays, watcher = null }
+    }
+
+    // open_scratch, and in `watcher` the same file opened again to read, with a place of its own in
+    // it: what a git that writes to the first has written so far.
+    fn open_scratch_twice { mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, names: Names, strays: ?*mut Strays, watcher: ?*mut fs::File } -> !fs::File {
+        let mut path = make_text{ heap }
+        defer list::free{ list = &path }
+        let mut k: u32 = 0
+        while true {
+            try write_scratch_path{ &proc, names, k, into = &path }
+            let own = list::items{ list = path }
+            let file = fs::open{ &fs, path = own, mode = fs::Mode::create_private } iferr err{ error } {
+                // Another call's, or (Windows) one still being deleted.
+                if not (error is fs::exists | fs::permission_denied) or k > 100000 { return error }
+                k = k + 1
+                continue
+            }
+            let watched = watch_scratch{ &fs, path = own, watcher }
+            if fs::remove{ &fs, path = own } is err and strays != null {
+                if strays.count < STRAYS_MOST {
+                    strays.numbers[strays.count] = k
+                    strays.count = strays.count + 1
+                }
+            }
+            if watched is err{ error } {
+                _ = fs::close{ &fs, file } iferr {}
+                return error
+            }
+            return file
+        }
+        return fs::not_found
+    }
+
+    // The k-th of the files in the temporary folder that a call may take, in `into` (emptied first).
+    fn write_scratch_path { mut proc: Proc, names: Names, k: u32, mut into: Text } -> ! {
+        let windows = is_windows{ &proc }
+        let dir: []u8 = (if windows { proc::env{ &proc, name = "TEMP" } } else { proc::env{ &proc, name = "TMPDIR" } }) ifnull (if windows { "." } else { "/tmp" })
+        list::clear{ list = &into }
+        try push_fmt{ &into, text = @fmt("{}/{}-git-{}.tmp", trim_separators{ path = dir }, names.name, k) }
+    }
+
+    // Files in the temporary folder that a call couldn't delete, by their numbers. A task that is
+    // asked to stop opens no more, so it leaves one at most; the rest of the room is for a virus
+    // scanner's holding on to one.
+    const STRAYS_MOST: usize = 64
+
+    // `child` is a git that is being ended (stop_action).
+    struct Strays { numbers: [STRAYS_MOST]u32, count: usize, child: ?proc::Child }
+
+    fn watch_scratch { mut fs: Fs, path: []u8, watcher: ?*mut fs::File } -> ! {
+        if watcher != null { watcher.* = try fs::open{ &fs, path, mode = fs::Mode::read } }
+    }
+
+    fn is_windows { mut proc: Proc } -> bool {
+        return proc::os{ &proc } == std::Os::windows
+    }
+
+    // `path` without the separators at its end (one is kept for a root, `/`).
+    fn trim_separators { path: []u8 } -> []u8 {
+        let mut end = path.len
+        while end > 1 and (path[end - 1] == '/' or path[end - 1] == '\\') { end = end - 1 }
+        return path[..end]
+    }
+
+    // ---- a file's path in a repository
+
+    // A path that is empty, absolute, or leaves the repository's folder.
+    error bad_path
+
+    // `path`, from the repository's top folder, as git writes it, in `into` (emptied first): with
+    // `/`, on Windows for each `\` too.
+    fn make_git_path { mut proc: Proc, path: []u8, mut into: Text } -> ![]u8 {
+        list::clear{ list = &into }
+        _ = try add_text{ text = &into, bytes = path }
+        let own = list::items{ list = into }
+        if is_windows{ &proc } { for &c in own { if c == '\\' { c = '/' } } }
+        if own.len == 0 or own[0] == '/' or fs::has_root{ path = own } { return bad_path }
+        let mut from: usize = 0
+        for i in 0..own.len + 1 {
+            if i < own.len and own[i] == 0 { return bad_path }
+            if i < own.len and own[i] != '/' { continue }
+            let part: []u8 = own[from..i]
+            if part == ".." or part == "." { return bad_path }
+            from = i + 1
+        }
+        return own
+    }
+}

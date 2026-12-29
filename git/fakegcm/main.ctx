@@ -1,0 +1,179 @@
+// A Git Credential Manager for the tests, which never run the user's: it keeps names in a file, opens no
+// browser and has no secrets. It is also the server that wants a password, and the credential helper that
+// git asks for one, so that a test sees which account git asks for without a network.
+//
+//   fakegcm --version
+//   fakegcm github list|login|logout ...     as GCM has them, so far as ../core/account.ctx uses them
+//   fakegcm get|store|erase                  a git's credential helper; it knows no password
+//   fakegcm remote URL                       what git talks to in the place of an https server (`ext::`):
+//                                            it asks git for the URL's password, and lets nobody in
+//   fakegcm browser                          what `login` starts, which goes on for a few seconds
+//
+// All of it is in the folder that the environment names in FAKE_GCM:
+//
+//   accounts   a line for each, `HOST NAME`
+//   login      how the next sign-in goes: `now NAME`; `wait NAME`, once there is a file `go`; `refuse`; `fail`
+//   log        the arguments of every run, a line each, but for --version, browser and remote; of `get` also
+//              the host and the name that git asks for: `get github.com ann`
+//   running, page   locked while a sign-in, and its browser, run
+
+use std::{Args, Fs, Io, Mem, Proc, Threads, arena, fs, io, mem, proc, thread, utf8}
+
+// `heap`: for all it makes, which goes with the program.
+struct Fake { heap: *mut arena::Arena, dir: []u8 }
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, args: Args } -> i32 {
+    let mut h = arena::new{ buf = mem::pages{ &mem, size = 1 << 20 } ifnull { return 2 } }
+    if args.len == 0 { return 2 }
+    if args[0] == "--version" {
+        io::println_fmt{ &io, text = @fmt("2.5.0+fake") }
+        return 0
+    }
+    let dir = proc::env{ &proc, name = "FAKE_GCM" } ifnull {
+        io::eprintln_fmt{ &io, text = @fmt("fakegcm: no FAKE_GCM") }
+        return 2
+    }
+    let fake = Fake{ heap = &h, dir }
+    return run{ &io, &fs, &proc, &threads, fake, args } iferr err{ error } {
+        io::eprintln_fmt{ &io, text = @fmt("fakegcm: {}", error) }
+        return 2
+    }
+}
+
+fn join { fake: Fake, a: []u8, b: []u8 } -> ![]u8 {
+    let mut text = utf8::builder{ realloc = arena::alloc, heap = fake.heap }
+    try utf8::push_fmt{ b = &text, text = @fmt("{}{}", a, b) }
+    return utf8::view{ b = text }.bytes
+}
+
+fn read { mut fs: Fs, fake: Fake, name: []u8 } -> ![]u8 {
+    return fs::read_all{ &fs, heap = fake.heap, realloc = arena::alloc, path = try join{ fake, a = fake.dir, b = name } } iferr { return "" }
+}
+
+fn add_line { mut fs: Fs, fake: Fake, name: []u8, line: []u8 } -> ! {
+    let file = try fs::open{ &fs, path = try join{ fake, a = fake.dir, b = name }, mode = fs::Mode::append }
+    _ = try fs::write{ &fs, file, bytes = try join{ fake, a = line, b = "\n" } }
+    try fs::close{ &fs, file }
+}
+
+fn trim { text: []u8 } -> []u8 {
+    let mut n = text.len
+    while n > 0 and text[n - 1] <= ' ' { n = n - 1 }
+    return text[..n]
+}
+
+// The next of `text`'s lines from `at`, null after the last.
+fn next { text: []u8, mut at: usize } -> ?[]u8 {
+    if at >= text.len { return null }
+    let from = at
+    while at < text.len and text[at] != '\n' { at = at + 1 }
+    let line = trim{ text = text[from..at] }
+    at = at + 1
+    return line
+}
+
+fn starts { text: []u8, with: []u8 } -> bool { return text.len >= with.len and text[..with.len] == with }
+
+fn run { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, fake: Fake, args: Args } -> !i32 {
+    if args[0] == "browser" {
+        let lock = (try fs::open_locked{ &fs, path = try join{ fake, a = fake.dir, b = "/page" } }) ifnull { return 1 }
+        thread::sleep{ &threads, nanoseconds = 4000000000 }
+        try fs::close{ &fs, file = lock }
+        return 0
+    }
+    if args[0] == "remote" and args.len > 1 { return try refuse{ &io, &proc, fake, url = args[1] } }
+    if args[0] == "get" or args[0] == "store" or args[0] == "erase" {
+        let mut buf: [4096]u8
+        let mut host: []u8 = ""
+        let mut name: []u8 = "-"
+        while true {
+            let line = trim{ text = (io::read_line{ &io, into = buf[..] } ifnull { break }).bytes }
+            if line.len == 0 { break }
+            if starts{ text = line, with = "host=" } { host = try join{ fake, a = line[5..], b = "" } }
+            if starts{ text = line, with = "username=" } { name = try join{ fake, a = line[9..], b = "" } }
+        }
+        try add_line{ &fs, fake, name = "/log", line = try join{ fake, a = try join{ fake, a = args[0], b = " " }, b = try join{ fake, a = try join{ fake, a = host, b = " " }, b = name } } }
+        return 0
+    }
+    if args.len < 2 or args[0] != "github" { return 1 }
+    let mut whole: []u8 = "github"
+    let mut host: []u8 = "github.com"
+    let mut name: []u8 = ""
+    for i in 1..args.len {
+        whole = try join{ fake, a = try join{ fake, a = whole, b = " " }, b = args[i] }
+        if args[i] == "--url" and i + 1 < args.len { host = args[i + 1]["https://".len..] }
+        if args[i] == "--username" and i + 1 < args.len { name = args[i + 1] }
+    }
+    try add_line{ &fs, fake, name = "/log", line = whole }
+    let accounts = try read{ &fs, fake, name = "/accounts" }
+    let own = try join{ fake, a = host, b = " " }
+    let mut at: usize = 0
+    if args[1] == "list" {
+        while true {
+            let line = next{ text = accounts, &at } ifnull { break }
+            if starts{ text = line, with = own } { io::println_fmt{ &io, text = @fmt("{}", line[own.len..]) } }
+        }
+        return 0
+    }
+    if args[1] == "logout" and args.len > 2 {
+        let gone = try join{ fake, a = own, b = args[2] }
+        let mut left: []u8 = ""
+        let mut found = false
+        while true {
+            let line = next{ text = accounts, &at } ifnull { break }
+            if line == gone { found = true } else { left = try join{ fake, a = try join{ fake, a = left, b = line }, b = "\n" } }
+        }
+        if not found {
+            io::eprintln_fmt{ &io, text = @fmt("warning: no such account '{}' found.", args[2]) }
+            return -1
+        }
+        _ = try fs::write_all{ &fs, path = try join{ fake, a = fake.dir, b = "/accounts" }, bytes = left }
+        return 0
+    }
+    if args[1] == "login" { return try login{ &io, &fs, &proc, &threads, fake, host = own, name, accounts } }
+    return 1
+}
+
+fn login { mut io: Io, mut fs: Fs, mut proc: Proc, mut threads: Threads, fake: Fake, host: []u8, name: []u8, accounts: []u8 } -> !i32 {
+    let lock = (try fs::open_locked{ &fs, path = try join{ fake, a = fake.dir, b = "/running" } }) ifnull { return 1 }
+    let how = trim{ text = try read{ &fs, fake, name = "/login" } }
+    if how == "refuse" {
+        io::eprintln_fmt{ &io, text = @fmt("fatal: Missing 'code' in response.") }
+        return -1
+    }
+    if how == "fail" {
+        io::eprintln_fmt{ &io, text = @fmt("fatal: Unable to reach the server.") }
+        return -1
+    }
+    let mut who = name
+    if starts{ text = how, with = "wait " } {
+        let mut page = try proc::spawn{ &proc, argv = [proc::exe_path{ &proc }, "browser"], options = proc::Options{ stdin = proc::Stdio::ignore, stdout = proc::Stdio::ignore, stderr = proc::Stdio::ignore, .. } }
+        proc::release{ &proc, child = &page }
+        let go = try join{ fake, a = fake.dir, b = "/go" }
+        let mut tries: u32 = 0
+        while not (fs::get_kind{ &fs, path = go } is ok) {
+            tries = tries + 1
+            if tries > 3000 { return 1 }
+            thread::sleep{ &threads, nanoseconds = 20000000 }
+        }
+    }
+    if who.len == 0 and how.len > 5 { who = trim{ text = how[(if starts{ text = how, with = "now " } { 4 } else { 5 })..] } }
+    let line = try join{ fake, a = host, b = who }
+    let mut at: usize = 0
+    let mut there = false
+    while true { if (next{ text = accounts, &at } ifnull { break }) == line { there = true } }
+    if not there { try add_line{ &fs, fake, name = "/accounts", line } }
+    try fs::close{ &fs, file = lock }
+    return 0
+}
+
+// As git's own https does: it asks git's credential helpers, and says what came of it.
+fn refuse { mut io: Io, mut proc: Proc, fake: Fake, url: []u8 } -> !i32 {
+    let mut child = try proc::spawn{ &proc, argv = ["git", "credential", "fill"], options = proc::Options{ stdin = proc::Stdio::pipe, stdout = proc::Stdio::ignore, .. } }
+    if let pipe = child.stdin {
+        _ = proc::write{ &proc, pipe, bytes = try join{ fake, a = try join{ fake, a = "url=", b = url }, b = "\n\n" } } iferr {}
+        proc::close{ &proc, pipe = &child.stdin }
+    }
+    if try proc::wait{ &proc, &child } == 0 { io::eprintln_fmt{ &io, text = @fmt("fatal: Authentication failed for '{}'", url) } }
+    return 1
+}

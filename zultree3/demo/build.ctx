@@ -6,7 +6,7 @@ use build::Build
 #build::sources{ dir = "../../json_gen" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree3_demo", root = "." }
-    build::add_sources{ &b, exe, dir = "../git" }
+    build::add_sources{ &b, exe, dir = "../../git/core" }
     build::add_sources{ &b, exe, dir = "../store" }
     build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
     build::add_sources{ &b, exe, dir = "../../png" }

@@ -3,21 +3,21 @@ use build::Build
 
 // The tests of zultree3's work package: `kotor/tools/ctxc test zultree3/work work_tests` from the
 // repository's root. They need git on PATH, and skip without it. A program that uses the package
-// adds this directory, ../trash_calls as here, ../git, ../store and json_gen/codec, and runs json_gen::generate, the same.
+// adds this directory, trash as here, git/core, ../store and json_gen/codec, and runs json_gen::generate, the same.
 #build::sources{ dir = "../../json_gen" }
+#build::sources{ dir = "../../trash/build" }
 fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     let exe = build::exe{ &b, name = "zultree3_work", root = "." }
-    build::add_sources{ &b, exe, dir = "trash" }
-    let calls: []u8 = if build::os{ &b } == std::Os::windows { "../trash_calls/windows" } else { "../trash_calls/posix" }
-    build::add_sources{ &b, exe, dir = calls }
-    build::add_sources{ &b, exe, dir = "../git" }
+    trash_build::add_sources{ &b, exe, dir = "../../trash" }
+    build::add_sources{ &b, exe, dir = "../../git/core" }
     build::add_sources{ &b, exe, dir = "../store" }
     build::add_sources{ &b, exe, dir = "../../json_gen/codec" }
     // In the place of the credential manager, whose accounts are the user's.
-    let fake = build::exe{ &b, name = "fakegcm", root = "../fakegcm" }
+    let fake = build::exe{ &b, name = "fakegcm", root = "../../git/fakegcm" }
     build::tests_need{ &b, exe, program = fake }
-    // trash/ calls the Windows shell, through COM.
-    build::deny_unchecked{ &b, exe, except = ["trash", calls] }
+    // trash calls the Windows shell, through COM.
+    let calls: []u8 = if build::os{ &b } == std::Os::windows { "../../trash/windows" } else { "../../trash/posix" }
+    build::deny_unchecked{ &b, exe, except = ["../../trash/core", calls] }
     if not json_gen::generate{ &b, &fs, &mem, exe } { return 1 }
     return 0
 }

@@ -1,0 +1,445 @@
+// What a program tells the terminal and asks of it: titles, the clipboard, folders, links, replies; updates
+// shown whole; frames and which of their lines changed; and bytes that are cut anywhere, or are no terminal's.
+
+use std::{Mem, Test, heap}
+
+namespace vt_tests {
+    const DOCS: []u8 = "https://example.com/docs"
+    #test
+    fn titles { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 40, rows = 2 }
+        @expect(&t, vt::get_title{ terminal = s.t.* } == "")
+        @expect(&t, vt::take_news{ terminal = s.t } == vt::News{ .. })
+        try feed{ &s, text = "\x1b]0;my session\x07" }
+        @expect(&t, vt::get_title{ terminal = s.t.* } == "my session")
+        @expect(&t, vt::take_news{ terminal = s.t } == vt::News{ title = true, .. })
+        @expect(&t, vt::take_news{ terminal = s.t } == vt::News{ .. })
+        // OSC 1 names the icon alone.
+        try feed{ &s, text = "\x1b]1;icon\x07\x1b]2;window\x1b\\rest" }
+        @expect(&t, vt::get_title{ terminal = s.t.* } == "window")
+        @expect(&t, try row_text{ s, row = 0 } == "rest")
+        try feed{ &s, text = "\x1b]0;first\x07\x1b]0;naïve — Ω\x07" }
+        @expect(&t, vt::get_title{ terminal = s.t.* } == "naïve — Ω")
+        try feed{ &s, text = "\x1b]0;my se" }
+        try feed{ &s, text = "ssion" }
+        try feed{ &s, text = "\x07" }
+        @expect(&t, vt::get_title{ terminal = s.t.* } == "my session")
+        try feed{ &s, text = "\x1b]0;C:\\Windows\\system32\\cmd.exe\x07" }
+        @expect(&t, vt::get_title{ terminal = s.t.* } == "C:\\Windows\\system32\\cmd.exe")
+        try feed{ &s, text = "\x1b]0;\x07" }
+        @expect(&t, vt::get_title{ terminal = s.t.* } == "")
+        // It is one line of UTF-8 whatever is in it.
+        try feed{ &s, text = "\x1b]0;a\xFF\xC3(b\x07" }
+        _ = try std::utf8::from{ bytes = vt::get_title{ terminal = s.t.* } }
+        try feed{ &s, text = "\x1b]0;gone\x07\x1bc" }
+        @expect(&t, vt::get_title{ terminal = s.t.* } == "")
+        @expect(&t, vt::take_news{ terminal = s.t }.title)
+    }
+
+    #test
+    fn the_bell { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 40, rows = 2 }
+        try feed{ &s, text = "a\x07\x07b" }
+        @expect(&t, vt::take_news{ terminal = s.t } == vt::News{ bell = true, .. })
+        @expect(&t, try row_text{ s, row = 0 } == "ab")
+    }
+
+    struct Told { text: []u8, path: []u8, host: []u8 = "" }
+
+    #test
+    fn the_folder { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 40, rows = 2 }
+        for c in [
+            Told{ text = "\x1b]7;file://box/home/zee/a%20b%C3%A9\x07", path = "/home/zee/a bé", host = "box" }, Told{ text = "\x1b]7;file:///C:/Dev/x%25\x1b\\", path = "C:/Dev/x%", .. }, Told{ text = "\x1b]7;file:///tmp/100%\x07", path = "/tmp/100%", .. },
+            Told{ text = "\x1b]9;9;C:\\Dev\x07", path = "C:\\Dev", .. }, Told{ text = "\x1b]1337;CurrentDir=/srv\x07", path = "/srv", .. }, Told{ text = "\x1b]7;file://box\x07", path = "", host = "box" }, Told{ text = "\x1b]7;\x07", path = "", .. },
+        ] {
+            try feed{ &s, text = c.text }
+            @expect(&t, vt::take_news{ terminal = s.t }.folder)
+            @expect(&t, vt::get_folder{ terminal = s.t.* }.path == c.path)
+            @expect(&t, vt::get_folder{ terminal = s.t.* }.host == c.host)
+        }
+    }
+
+    #test
+    fn the_clipboard { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 40, rows = 2 }
+        try feed{ &s, text = "\x1b]52;c;Y29waWVk\x1b\\after" }
+        @expect(&t, vt::take_news{ terminal = s.t } == vt::News{ clipboard = true, .. })
+        @expect(&t, vt::get_clipboard{ terminal = s.t.*, primary = false } == "copied")
+        @expect(&t, try row_text{ s, row = 0 } == "after")
+        try feed{ &s, text = "\x1b]52;p;aGk=\x07" }
+        @expect(&t, vt::take_news{ terminal = s.t } == vt::News{ primary = true, .. })
+        @expect(&t, vt::get_clipboard{ terminal = s.t.*, primary = true } == "hi")
+        @expect(&t, vt::get_clipboard{ terminal = s.t.*, primary = false } == "copied")
+        try feed{ &s, text = "\x1b]52;;aGk=\x07" }
+        @expect(&t, vt::take_news{ terminal = s.t }.clipboard)
+        // "naïve — Ω", a byte at a time; and the last of two is what the clipboard has.
+        try feed_bytes{ &s, text = "\x1b]52;c;bmHDr3ZlIOKAlCDOqQ==\x1b\\", size = 1 }
+        @expect(&t, vt::get_clipboard{ terminal = s.t.*, primary = false } == "naïve — Ω")
+        try feed{ &s, text = "\x1b]52;c;Zmlyc3Q=\x07\x1b]52;c;c2Vjb25k\x07" }
+        @expect(&t, vt::get_clipboard{ terminal = s.t.*, primary = false } == "second")
+        _ = vt::take_news{ terminal = s.t }
+        // What isn't base64 is nothing, and what isn't UTF-8 becomes it.
+        try feed{ &s, text = "\x1b]52;c;not!valid!base64\x07" }
+        @expect(&t, not vt::take_news{ terminal = s.t }.clipboard)
+        try feed{ &s, text = "\x1b]52;c;wyg=\x07" }
+        _ = try std::utf8::from{ bytes = vt::get_clipboard{ terminal = s.t.*, primary = false } }
+        // No program reads it, and one that asks isn't left waiting.
+        @expect(&t, try ask{ &s, text = "\x1b]52;c;?\x1b\\" } == "\x1b]52;c;\x1b\\")
+        @expect(&t, try ask{ &s, text = "\x1b]52;p;?\x07" } == "\x1b]52;p;\x07")
+    }
+
+    #test
+    fn replies { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open_with{ &mem, &library, options = vt::Options{ size = vt::Size{ columns = 20, rows = 6, cell_width = 9, cell_height = 18 }, theme = get_theme{}, .. } }
+        @expect(&t, try ask{ &s, text = "hello\r\n" } == "")
+        @expect(&t, try ask{ &s, text = "\x1b[3;5H\x1b[6n" } == "\x1b[3;5R")
+        @expect(&t, try ask{ &s, text = "\x1b[H\x1b[5n\x1b[6n" } == "\x1b[0n\x1b[1;1R")
+        @expect(&t, try ask{ &s, text = "plain text" } == "")
+        @expect(&t, try ask{ &s, text = "\x1b[H\x1b[6" } == "")
+        @expect(&t, try ask{ &s, text = "n" } == "\x1b[1;1R")
+        @expect(&t, try ask{ &s, text = "\x1b[c" } == "\x1b[?62;22c")
+        @expect(&t, try ask{ &s, text = "\x1b[>c" } == "\x1b[>1;0;0c")
+        // The colours, as they are drawn: a program finds out by them whether it is light or dark.
+        @expect(&t, try ask{ &s, text = "\x1b]10;?\x1b\\" } == "\x1b]10;rgb:1f1f/2929/3737\x1b\\")
+        @expect(&t, try ask{ &s, text = "\x1b]11;?\x1b\\" } == "\x1b]11;rgb:ffff/8080/0000\x1b\\")
+        @expect(&t, try ask{ &s, text = "\x1b]12;?\x1b\\" } == "\x1b]12;rgb:4f4f/4646/e5e5\x1b\\")
+        @expect(&t, try ask{ &s, text = "\x1b]10;?;?\x1b\\" } == "\x1b]10;rgb:1f1f/2929/3737\x1b\\\x1b]11;rgb:ffff/8080/0000\x1b\\")
+        @expect(&t, try ask{ &s, text = "\x1b]11;?\x07\x1b[6n" } == "\x1b]11;rgb:ffff/8080/0000\x07\x1b[1;1R")
+        @expect(&t, try ask{ &s, text = "\x1b[?996n" } == "\x1b[?997;2n")
+        // Its size, in cells and in pixels.
+        @expect(&t, try ask{ &s, text = "\x1b[18t" } == "\x1b[8;6;20t")
+        @expect(&t, try ask{ &s, text = "\x1b[14t" } == "\x1b[4;108;180t")
+        @expect(&t, try ask{ &s, text = "\x1b[16t" } == "\x1b[6;18;9t")
+        // A title isn't read back: it would come as if typed.
+        @expect(&t, try ask{ &s, text = "\x1b]0;rm -rf\x07\x1b[21t" } == "")
+        // A mode, and one there isn't.
+        @expect(&t, try ask{ &s, text = "\x1b[?2026$p" } == "\x1b[?2026;2$y")
+        @expect(&t, try ask{ &s, text = "\x1b[?31337$p" } == "\x1b[?31337;0$y")
+    }
+
+    #test
+    fn a_new_theme { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 2 }
+        try feed{ &s, text = "\x1b[?2031hx" }
+        _ = vt::take_output{ terminal = s.t }
+        let mut theme = get_theme{}
+        theme.background = vt::Rgb{ r = 1, g = 2, b = 3 }
+        theme.dark = true
+        try vt::set_theme{ terminal = s.t, theme }
+        @expect(&t, vt::take_output{ terminal = s.t } == "\x1b[?997;1n")
+        @expect(&t, try ask{ &s, text = "\x1b]11;?\x07" } == "\x1b]11;rgb:0101/0202/0303\x07")
+        @expect(&t, s.frame.head.background == theme.background)
+    }
+
+    // ---- links
+
+    #test
+    fn links { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 2 }
+        try feed{ &s, text = "see \x1b]8;;https://example.com/docs\x1b\\docs\x1b]8;;\x1b\\ now" }
+        @expect(&t, try row_text{ s, row = 0 } == "see docs now")
+        for x in 0..12 { @expect(&t, (cell_at{ s, column = x, row = 0 }.link == DOCS) == (x >= 4 and x < 8)) }
+        // A reset of the style doesn't end it, erasing does, and a wide character has it on both halves.
+        try feed{ &s, text = "\x1bc\x1b]8;;https://example.com/docs\x1b\\\x1b[4ma\x1b[0mb世\x1b]8;;\x1b\\c" }
+        for x in 0..5 { @expect(&t, (cell_at{ s, column = x, row = 0 }.link == DOCS) == (x < 4)) }
+        try feed{ &s, text = "\x1b[2K" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.link == "")
+        // Left open it goes on; closed with parameters it is closed; another ends the one before.
+        try feed{ &s, text = "\x1bc\x1b]8;;https://example.com/docs\x1b\\docs and more" }
+        @expect(&t, cell_at{ s, column = 12, row = 0 }.link == DOCS)
+        try feed{ &s, text = "\x1b]8;id=x;\x1b\\\x1bc\x1b]8;;https://a.example\x1b\\a\x1b]8;;https://b.example\x1b\\b\x1b]8;;\x1b\\c" }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.link == "https://a.example")
+        @expect(&t, cell_at{ s, column = 1, row = 0 }.link == "https://b.example")
+        @expect(&t, cell_at{ s, column = 2, row = 0 }.link == "")
+        // One that is no link leaves the open one as it is.
+        try feed{ &s, text = "\x1bc\x1b]8;;https://example.com/docs\x1b\\a\x1b]8;malformed\x1b\\b\x1b]8\x1b\\c\x1b]8;;\x1b\\" }
+        for x in 0..3 { @expect(&t, cell_at{ s, column = x, row = 0 }.link == DOCS) }
+        // A byte at a time.
+        try feed_bytes{ &s, text = "\x1bc\x1b]8;id=x;https://example.com/docs\x1b\\docs\x1b]8;;\x1b\\ plain", size = 1 }
+        for x in 0..8 { @expect(&t, (cell_at{ s, column = x, row = 0 }.link == DOCS) == (x < 4)) }
+    }
+
+    #test
+    fn a_link_too_long_is_none { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 2 }
+        let mut long = std::utf8::builder{ realloc = heap::alloc, heap = s.heap }
+        try std::utf8::push_literal{ b = &long, s = "\x1b]8;;https://example.com/" }
+        for _ in 0..9000 { try std::utf8::push_literal{ b = &long, s = "a" } }
+        try std::utf8::push_literal{ b = &long, s = "\x1b\\b" }
+        try feed{ &s, text = std::utf8::view{ b = long }.bytes }
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.text == "b")
+        @expect(&t, cell_at{ s, column = 0, row = 0 }.link == "")
+    }
+
+    // ---- resizing
+
+    #test
+    fn lines_wrap_again { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 4 }
+        try feed{ &s, text = "\x1b]8;;https://example.com/docs\x1b\\\x1b[1;31mabcdefghij\x1b[22;4;32mklmno\x1b[0m\x1b]8;;\x1b\\\r\n" }
+        try resize{ &s, columns = 5, rows = 4 }
+        @expect(&t, try row_text{ s, row = 0 } == "abcde")
+        @expect(&t, try row_text{ s, row = 1 } == "fghij")
+        @expect(&t, try row_text{ s, row = 2 } == "klmno")
+        @expect(&t, not line_of{ s, row = 0 }.continues and line_of{ s, row = 1 }.continues and line_of{ s, row = 2 }.continues)
+        for y in 0..2 {
+            let c = cell_at{ s, column = 4, row = y }
+            @expect(&t, c.link == DOCS and c.style == vt::Style{ foreground = vt::Ink::palette{ index = 1 }, bold = true, .. })
+        }
+        @expect(&t, cell_at{ s, column = 4, row = 2 }.link == DOCS)
+        @expect(&t, cell_at{ s, column = 4, row = 2 }.style == vt::Style{ foreground = vt::Ink::palette{ index = 2 }, underline = vt::Underline::single, .. })
+        try resize{ &s, columns = 15, rows = 4 }
+        @expect(&t, try row_text{ s, row = 0 } == "abcdefghijklmno")
+        @expect(&t, try row_text{ s, row = 1 } == "")
+        @expect(&t, cell_at{ s, column = 14, row = 0 }.style.foreground == vt::Ink::palette{ index = 2 })
+        @expect(&t, s.frame.head.columns == 15 and s.frame.head.rows == 4 and s.frame.lines.len == 4)
+    }
+
+    #test
+    fn a_resize_keeps_the_history { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 10, rows = 2 }
+        try feed{ &s, text = "one\r\ntwo\r\nthree\r\n" }
+        try resize{ &s, columns = 10, rows = 3 }
+        @expect(&t, try history_text{ &s, row = 0 } == "one")
+        @expect(&t, count_history{ s } == 1)                   // a row came back
+        // Behind ConPTY none does: its own screen has no history to take one from.
+        let mut c = try open_with{ &mem, &library, options = vt::Options{ size = vt::Size{ columns = 10, rows = 2, .. }, theme = get_theme{}, conpty = true, .. } }
+        try feed{ s = &c, text = "one\r\ntwo\r\nthree\r\n" }
+        try resize{ s = &c, columns = 10, rows = 3 }
+        @expect(&t, count_history{ s = c } == 2)
+        @expect(&t, try row_text{ s = c, row = 0 } == "three")
+    }
+
+    // GitBench's gaps 18 and 19: the window resized while a full-screen program is up, and the shell's cursor after.
+    #test
+    fn a_resize_under_a_full_screen_program { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        for rows in [12, 40] {
+            let mut s = try open{ &mem, &library, columns = 80, rows = 24 }
+            for _ in 0..30 { vt::write{ terminal = s.t, bytes = "normal line\r\n" } }
+            try feed{ &s, text = "PROMPT> \x1b[?1049happ" }
+            try resize{ &s, columns = 80, rows }
+            try feed{ &s, text = "\x1b[?1049lAFTER" }
+            let at = cursor_at{ s }
+            @require(&t, at.row < rows)
+            @expect(&t, try row_text{ s, row = at.row } == "PROMPT> AFTER")
+        }
+        let mut s = try open{ &mem, &library, columns = 80, rows = 6 }
+        try feed{ &s, text = "\x1b[1;60H\x1b7" }
+        try resize{ &s, columns = 20, rows = 6 }
+        try feed{ &s, text = "\x1b8" }
+        @expect(&t, cursor_at{ s }.column < 20)
+    }
+
+    #test
+    fn sizes_no_window_has { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 0, rows = 0 }
+        try feed{ &s, text = "漢字 e\u{301}\x1b[99;99H" }
+        @expect(&t, s.frame.head.columns == 1 and s.frame.lines.len == 1)
+        try vt::resize{ terminal = s.t, size = vt::Size{ columns = 65535, rows = 65535, cell_width = 0, cell_height = 4000000000 } }
+        try feed{ &s, text = "x" }
+        @expect(&t, s.frame.head.columns == 2000 and s.frame.lines.len == 1000)
+        try resize{ &s, columns = 1, rows = 1 }
+        @expect(&t, s.frame.lines.len == 1)
+    }
+
+    // ---- frames
+
+    #test
+    fn only_what_changed_is_new { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 6 }
+        try feed{ &s, text = "a\r\nb\r\nc" }
+        let before = s.frame.stamp
+        @expect(&t, not try vt::take_frame{ terminal = s.t, frame = &s.frame })
+        try feed{ &s, text = "\x1b[?25h" }
+        @expect(&t, s.frame.stamp == before)
+        let mut stamps: [6]u64
+        for y in 0..6 { stamps[y] = line_of{ s, row = y }.stamp }
+        try feed{ &s, text = "\x1b[5;1Hhello" }
+        // The rows the cursor left and came to may count as changed; the others don't.
+        for y in [0, 1, 3, 5] { @expect(&t, line_of{ s, row = y }.stamp == stamps[y]) }
+        @expect(&t, line_of{ s, row = 4 }.stamp != stamps[4])
+        // A mode alone changes no line, but the frame.
+        for y in 0..6 { stamps[y] = line_of{ s, row = y }.stamp }
+        try feed{ &s, text = "\x1b[?2004h" }
+        for y in 0..6 { @expect(&t, line_of{ s, row = y }.stamp == stamps[y]) }
+        @expect(&t, s.frame.head.modes.bracketed_paste)
+        // Scrolling moves lines, which keep their id.
+        let third = line_of{ s, row = 2 }.id
+        try feed{ &s, text = "\x1b[6;1H\n" }
+        @expect(&t, line_of{ s, row = 1 }.id == third)
+        @expect(&t, try row_text{ s, row = 1 } == "c")
+    }
+
+    // Two frames taken in turn, as a task and a window have, each come to the same as one taken every time.
+    #test
+    fn frames_in_turn { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 30, rows = 5 }
+        let mut other = vt::make_frame{ heap = s.heap }
+        let pieces: [8][]u8 = ["one\r\n", "\x1b[31mtwo\x1b[0m\r\n", "\x1b[2;2Hx", "\x1b[?1049hfull", "\x1b[5;1H\x1b]8;;https://example.com/docs\x1b\\link\x1b]8;;\x1b\\", "\x1b[?1049l", "three\r\nfour\r\nfive\r\nsix\r\nseven", "\x1b[2J"]
+        for round in 0..3 {
+            for piece at i in pieces {
+                vt::write{ terminal = s.t, bytes = piece }
+                if (i + round) % 2 == 0 { _ = try vt::take_frame{ terminal = s.t, frame = &other }; continue }
+                try feed{ &s, text = "" }
+                _ = try vt::take_frame{ terminal = s.t, frame = &other }
+                @require(&t, other.lines.len == s.frame.lines.len)
+                @expect(&t, other.head == s.frame.head)
+                for line at y in vt::get_lines{ frame = other } {
+                    @expect(&t, line.stamp == line_of{ s, row = y }.stamp)
+                    @expect(&t, try line_text{ heap = s.heap, line } == try row_text{ s, row = y })
+                    @expect(&t, line.runs.len == line_of{ s, row = y }.runs.len)
+                }
+            }
+        }
+    }
+
+    #test
+    fn an_update_is_shown_whole { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut s = try open{ &mem, &library, columns = 20, rows = 2 }
+        // The frame is the one the program left at its start, though more came in the same write.
+        try feed{ &s, text = "before\x1b[?2026h\x1b[2J\x1b[Hhalf" }
+        @expect(&t, vt::is_held{ terminal = s.t.* })
+        @expect(&t, try row_text{ s, row = 0 } == "before")
+        try feed{ &s, text = " and half" }
+        @expect(&t, try row_text{ s, row = 0 } == "before")
+        try feed{ &s, text = "\x1b[?2026l" }
+        @expect(&t, not vt::is_held{ terminal = s.t.* })
+        @expect(&t, try row_text{ s, row = 0 } == "half and half")
+        // One that ends as the next starts: the finished one is shown.
+        try feed{ &s, text = "\x1b[?2026h\x1b[2J\x1b[Hsecond\x1b[?2026l\x1b[?2026h\x1b[2Jthird" }
+        @expect(&t, try row_text{ s, row = 0 } == "second")
+        // The caller gives up on one that never ends; the program's own end after that does nothing.
+        vt::end_hold{ terminal = s.t }
+        try feed{ &s, text = "" }
+        @expect(&t, not vt::is_held{ terminal = s.t.* })
+        @expect(&t, try row_text{ s, row = 0 } == "      third")
+        try feed{ &s, text = "\x1b[?2026l!" }
+        @expect(&t, try row_text{ s, row = 0 } == "      third!")
+        // A resize ends one.
+        try feed{ &s, text = "\x1b[?2026h" }
+        try resize{ &s, columns = 21, rows = 2 }
+        @expect(&t, not vt::is_held{ terminal = s.t.* })
+        // A held frame keeps its links, though the terminal is past them.
+        try feed{ &s, text = "\x1bc\x1b]8;;https://example.com/docs\x1b\\docs\x1b]8;;\x1b\\\x1b[?2026h\x1b[2J\x1b[Hgone" }
+        @expect(&t, cell_at{ s, column = 1, row = 0 } == Cell{ text = "o", link = DOCS, .. })
+    }
+
+    // ---- bytes cut anywhere, and bytes that are no terminal's
+
+    #test
+    fn cut_anywhere { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let session: []u8 = "\x1b[2J\x1b[H\x1b[1;38;2;255;0;0mhello\x1b[0m\r\nwörld 漢\x1b[?25l\x1b]0;title\x07\x1b[3;5H*"
+        let mut whole = try open{ &mem, &library, columns = 20, rows = 4 }
+        try feed{ s = &whole, text = session }
+        for size in [1, 2, 3, 5] {
+            let mut s = try open{ &mem, &library, columns = 20, rows = 4 }
+            try feed_bytes{ &s, text = session, size }
+            for y in 0..4 { @expect(&t, try row_text{ s, row = y } == try row_text{ s = whole, row = y }) }
+            @expect(&t, cell_at{ s, column = 0, row = 0 }.style == cell_at{ s = whole, column = 0, row = 0 }.style)
+            @expect(&t, s.frame.head == whole.frame.head)
+            @expect(&t, vt::get_title{ terminal = s.t.* } == "title")
+        }
+        try feed{ s = &whole, text = "\x1b[38m\x1b[38;2m\x1b[38;2;1mX" }
+        try feed{ s = &whole, text = "\x1bca\xC3(b" }
+        let text = try row_text{ s = whole, row = 0 }
+        @expect(&t, text[0] == 'a' and text[text.len - 1] == 'b')
+        try feed{ s = &whole, text = "\x1bc\x1b]0;a title that never ends" }
+        try feed{ s = &whole, text = "\x07visible" }
+        @expect(&t, try row_text{ s = whole, row = 0 } == "visible")
+    }
+
+    // Random bytes, and random pieces of what terminals understand, in chunks of any size, with resizes, scrolling
+    // and selecting between them. A longer run: `ctxc test term/vt garbage -- 200000`.
+    #test
+    fn garbage_does_no_harm { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let args = std::test::args{ &t }
+        let rounds = if args.len > 0 { std::utf8::parse_u64{ s = std::utf8::of{ chars = args[0] } } ifnull 4000 } else { 4000 }
+        let mut s = try open_with{ &mem, &library, options = vt::Options{ size = vt::Size{ columns = 80, rows = 24, .. }, theme = get_theme{}, scrollback = 200, .. } }
+        let before = heap::count_live{ mem }
+        let mut r: u64 = 0x9E3779B97F4A7C15
+        let mut buf: [512]u8
+        let pieces: [40][]u8 = ["\x1b[", "\x1b]", "\x1bP", "\x1b_", "\x1b\\", "\x07", ";", ":", "?", "h", "l", "m", "H", "J", "K", "L", "M", "@", "P", "X", "S", "T", "r", "1049", "2026", "2027", "69", "65535", "99999999999", "38;2;", "8;;http://x/", "\u{1F468}\u{200D}\u{1F469}", "\u{301}\u{301}\u{301}", "漢", "\r\n", "\x1bM", "\x1b7", "\x1b8", "\x1bc", "Ga=T,f=32,s=1,v=1;AAAA"]
+        for round in 0..rounds {
+            let mut n: usize = 0
+            while n < 400 {
+                r = next_random{ r }
+                if round % 3 == 0 { buf[n] = @trunc(u8, r >> 24); n = n + 1; continue }
+                let piece = pieces[(r >> 20) % 40]
+                std::slice::copy(u8){ dst = buf[n..n + piece.len], src = piece }
+                n = n + piece.len
+                if r % 5 == 0 { buf[n] = '0' + @as(u8, (r >> 40) % 10); n = n + 1 }
+            }
+            let cut = (r >> 9) % n
+            vt::write{ terminal = s.t, bytes = buf[..cut] }
+            vt::write{ terminal = s.t, bytes = buf[cut..n] }
+            r = next_random{ r }
+            let x = @as(f64, (r >> 8) % 700)
+            let y = @as(f64, (r >> 24) % 400)
+            match r % 16 {
+                0 => { try vt::resize{ terminal = s.t, size = vt::Size{ columns = @as(u16, 1 + (r >> 30) % 140), rows = @as(u16, 1 + (r >> 40) % 50), .. } } }
+                1 => { vt::scroll{ terminal = s.t, to = vt::Scroll::lines{ count = @as(i64, (r >> 30) % 100) - 50 } } }
+                2 => { vt::start_selection{ terminal = s.t, x, y, by = match (r >> 50) % 3 { 0 => vt::Unit::letter, 1 => vt::Unit::word, else => vt::Unit::line } } }
+                3 | 4 => { _ = vt::drag_selection{ terminal = s.t, x, y, block = r & 32 != 0 } }
+                5 => {
+                    let copied = try vt::copy_selection{ realloc = heap::alloc, heap = s.heap, terminal = s.t }
+                    _ = try std::alloc::resize{ realloc = heap::alloc, heap = s.heap, mem = copied, count = 0 }
+                }
+                6 => { _ = try vt::set_search{ terminal = s.t, text = "x" }; _ = try vt::find_next{ terminal = s.t, newer = false } }
+                7 => { _ = try vt::send_mouse{ terminal = s.t, event = vt::MouseEvent{ action = vt::MouseAction::press, button = vt::Button::left, x = @as(f32, x), y = @as(f32, y), .. } } }
+                else => {}
+            }
+            _ = vt::take_output{ terminal = s.t }
+            if vt::is_held{ terminal = s.t.* } and r & 64 == 0 { vt::end_hold{ terminal = s.t } }
+            _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+            // What a window goes by, in every frame.
+            if round % 16 == 0 {
+                for line in vt::get_lines{ frame = s.frame } {
+                    let mut at: usize = 0
+                    for run in vt::get_runs{ line } {
+                        @require(&t, run.column == at and run.columns > 0)
+                        at = at + run.columns
+                        let text = try std::utf8::from{ bytes = vt::get_text{ line, run } }
+                        let letters = std::utf8::count{ s = text }
+                        @require(&t, match run.shape { narrow => letters == run.columns, wide => letters * 2 == run.columns, cluster => run.columns <= 2 })
+                    }
+                }
+            }
+        }
+        vt::write{ terminal = s.t, bytes = "\x1b\\\x07\x18\x1bcstill here" }
+        vt::end_hold{ terminal = s.t }
+        _ = try vt::take_frame{ terminal = s.t, frame = &s.frame }
+        vt::scroll{ terminal = s.t, to = vt::Scroll::bottom }
+        try resize{ &s, columns = 40, rows = 5 }
+        @expect(&t, try row_text{ s, row = 0 } == "still here")
+        @expect(&t, heap::count_live{ mem } < before + 8000000)
+    }
+
+    fn next_random { r: u64 } -> u64 {
+        let mut x = r
+        x = x ^ (x <<% 13)
+        x = x ^ (x >> 7)
+        return x ^ (x <<% 17)
+    }
+
+    #test
+    fn closing_gives_everything_back { mut t: Test, mut mem: Mem, mut library: vt::Library } -> ! {
+        let mut h = heap::new{ &mem }
+        // By what the system says is in use, which on Linux has some of what was freed: so it is for growth
+        // that this looks, of terminals of a megabyte each. core/library_test.ctx counts the library's to the byte.
+        let mut before: usize = 0
+        for i in 0..8 {
+            if i == 4 { before = heap::count_live{ mem } }
+            let term = try vt::open{ &library, heap = &h, options = vt::Options{ theme = get_theme{}, .. } }
+            let mut frame = vt::make_frame{ heap = &h }
+            for _ in 0..2000 { vt::write{ terminal = term, bytes = "\x1b]0;t\x07\x1b]8;;http://a/\x1b\\\x1b[31mline 漢 e\u{301}\x1b[0m\x1b]8;;\x1b\\\x1b[6n\r\n" } }
+            _ = try vt::take_frame{ terminal = term, &frame }
+            vt::start_selection{ terminal = term, x = 2.0, y = 2.0, by = vt::Unit::word }
+            _ = try vt::set_search{ terminal = term, text = "line" }
+            _ = try vt::find_next{ terminal = term, newer = false }
+            vt::free_frame{ &frame }
+            vt::close{ terminal = term }
+        }
+        @expect(&t, heap::count_live{ mem } <= before + 300000)
+    }
+}

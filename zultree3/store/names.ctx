@@ -1,0 +1,7 @@
+// What zultree3 calls its own on the disk of its user: `.z3-1a2b3c` beside a clone that is being made,
+// `zultree3-git-0.tmp` in the temporary folder. A version with others would not know what an older one left
+// behind where it crashed, and would leave it there.
+
+namespace store {
+    const GIT_NAMES: git::Names = git::Names{ name = "zultree3", short = "z3", manager = "ZULTREE3_GCM" }
+}

@@ -1,0 +1,221 @@
+// Taking a checkout away again that git has just written, or was still writing.
+//
+//   delete_checkout   the folder with all in it, but only while all of that is git's own
+//
+// It is where the user asked for it by then, so they may have saved a file in it, or committed there.
+// What counts is what is on the disk against the commit whose files git was writing: git's own index may
+// not be there yet, or be the user's.
+//
+//   a file that git doesn't know, an ignored one too, is the user's
+//   a file as git writes it, or the beginning of that, is git's, which writes a file from its start
+//   a file that isn't there hasn't been written yet
+//   a commit that no remote's branch has, and that isn't that one, is the user's
+//
+// Every file is read for that: a file's time and size are no proof. What can't be told is the user's.
+
+use std::{Fs, Proc, alloc, fs, heap, list, task}
+
+namespace git {
+    // Deletes the repository or the worktree in `dir`, with its files, which are those of `at`; null: it has
+    // no files yet. False if there is anything else in it, and then nothing is deleted; or if something of
+    // it couldn't be.
+    fn delete_checkout { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, at: ?Oid } -> !bool {
+        let heap = said.heap
+        if try look_at{ &fs, path = dir } == null { return true }
+        let mut files = make_text{ heap }
+        defer list::free{ list = &files }
+        let own = gather_own{ &proc, &fs, said, dir, at, &files } iferr err{ error } {
+            if error is task::cancelled | task::deadline_passed | alloc::out_of_memory { return error }
+            return false
+        }
+        if not own { return false }
+        // Only those, one by one: a file that has come since stays, and its folder.
+        let mut left = make_text{ heap }
+        defer list::free{ list = &left }
+        let mut fields = Fields{ text = list::items{ list = files }, .. }
+        while true {
+            let path = cut{ text = fields.text, span = next_field{ &fields } ifnull { break } }
+            let kind = try look_at{ &fs, path } ifnull { continue }
+            match kind {
+                directory => { if ends_with{ text = path, suffix = "/.git" } { _ = try delete_tree{ &fs, heap, dir = path, &left } } }
+                link => { delete_link{ &fs, path } iferr {} }
+                else => { fs::remove{ &fs, path } iferr {} }
+            }
+        }
+        try task::check{ cancel = &fs }
+        return try delete_hollow{ &fs, heap, dir }
+    }
+
+    // Deletes the folder `dir` if there is nothing in it but folders of the same sort: true if it is gone.
+    fn delete_hollow { mut fs: Fs, heap: *mut heap::Heap, dir: []u8 } -> !bool {
+        let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        for e in entries {
+            if e.kind != fs::Kind::directory { continue }
+            let mut path = make_text{ heap }
+            defer list::free{ list = &path }
+            try join_path{ dir, path = e.name, into = &path }
+            _ = try delete_hollow{ &fs, heap, dir = list::items{ list = path } }
+        }
+        return fs::remove_dir{ &fs, path = dir } is ok
+    }
+
+    // Adds to `files` the path in full of each file of the checkout in `dir`, and of its submodules', its
+    // `.git` last, with a NUL after each. False if there is anything there that isn't git's.
+    fn gather_own { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, at: ?Oid, mut files: Text } -> !bool {
+        let heap = said.heap
+        let mut link = make_text{ heap }
+        defer list::free{ list = &link }
+        // A submodule's folder before git has begun with it.
+        let own = try read_git_link{ &fs, dir, into = &link } ifnull { return try is_hollow{ &fs, heap, dir } }
+        let git_dir = view{ text = link, span = own }
+        // Told the repository, git can't take one around it for this; and an index of our own.
+        let mut texts = make_text{ heap }
+        defer list::free{ list = &texts }
+        let mut index_name = make_text{ heap }
+        defer list::free{ list = &index_name }
+        try push_fmt{ into = &index_name, text = @fmt("{}-index", said.names.short) }
+        let mut spans: [3]Span
+        for name at i in ["GIT_DIR=", "GIT_WORK_TREE=", "GIT_INDEX_FILE="] {
+            let from = texts.len
+            try push_fmt{ into = &texts, text = @fmt("{}{}", name, if i == 1 { dir } else { git_dir }) }
+            if i == 2 { try push_fmt{ into = &texts, text = @fmt("/{}", list::items{ list = index_name }) } }
+            spans[i] = Span{ at = from, len = texts.len - from }
+        }
+        let mut env = make_args{ heap }
+        defer list::free{ list = &env }
+        try add_args{ args = &env, more = said.env }
+        for span in spans { try list::push{ list = &env, item = view{ text = texts, span } } }
+        // Nothing is to be fetched for this.
+        try list::push{ list = &env, item = "GIT_LFS_SKIP_SMUDGE=1" }
+        let mut aside = make_aside{ said }
+        defer free_said{ said = &aside }
+        aside.env = list::items{ list = env }
+        let mut index = make_text{ heap }
+        defer list::free{ list = &index }
+        try make_note_path{ git_dir, name = list::items{ list = index_name }, into = &index }
+        defer fs::remove{ &fs, path = list::items{ list = index } } iferr {}
+
+        if let commit = at {
+            if not try gather_files{ &proc, &fs, said = aside, dir, git_dir, commit, &files } { return false }
+        } else {
+            let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir }
+            defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+            for e in entries {
+                if e.name == ".git" { continue }
+                let mut path = make_text{ heap }
+                defer list::free{ list = &path }
+                try join_path{ dir, path = e.name, into = &path }
+                if e.kind != fs::Kind::directory or not try is_hollow{ &fs, heap, dir = list::items{ list = path } } { return false }
+            }
+        }
+        try push_fmt{ into = &files, text = @fmt("{}/.git\0", trim_separators{ path = dir }) }
+        return true
+    }
+
+    // gather_own's, of the files of `commit`. `said` has the environment for it.
+    fn gather_files { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, git_dir: []u8, commit: Oid, mut files: Text } -> !bool {
+        let heap = said.heap
+        let mut hex: [HEX_MOST]u8
+        let target = format_oid{ oid = commit, into = hex[..] }
+        let mut out = make_text{ heap }
+        defer list::free{ list = &out }
+        let mut args = make_args{ heap }
+        defer list::free{ list = &args }
+        try add_args{ &args, more = ["rev-list", "--max-count=1"] }
+        if try ask_commit{ &proc, &fs, said, dir, name = "HEAD" } != null { try list::push{ list = &args, item = "HEAD" } }
+        // A worktree's branches and stashes are the repository's, and stay with it.
+        if not try has_note{ &fs, heap, git_dir, name = "commondir" } { try add_args{ &args, more = ["--branches", "--glob=refs/stas[h]"] } }
+        try add_args{ &args, more = ["--not", "--remotes", target] }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = list::items{ list = args }, .. }, &out } != 0 or out.len > 0 { return false }
+
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["read-tree", target], .. }, &out } != 0 { return false }
+        list::clear{ list = &out }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--no-renames", "--ignore-submodules=all"], .. }, &out } != 0 { return false }
+        let mut changes = Fields{ text = list::items{ list = out }, .. }
+        while true {
+            // `XY PATH`: Y is the file against the index.
+            let change = cut{ text = changes.text, span = next_field{ fields = &changes } ifnull { break } }
+            if change.len < 4 or change[1] == '?' or change[1] == '!' { return false }
+            if change[1] == ' ' or change[1] == 'D' { continue }
+            if not try is_beginning{ &proc, &fs, said, dir, target, path = change[3..] } { return false }
+        }
+
+        let mut tracked = make_text{ heap }
+        defer list::free{ list = &tracked }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["ls-files", "--stage", "-z"], .. }, out = &tracked } != 0 { return false }
+        // git may take a junction for the folder it points to: what is in that is the user's.
+        if try finds_link{ &fs, heap, top = dir, dir, tracked = list::items{ list = tracked } } { return false }
+        let mut fields = Fields{ text = list::items{ list = tracked }, .. }
+        while true {
+            // `MODE HASH STAGE\tPATH`
+            let record = cut{ text = fields.text, span = next_field{ &fields } ifnull { return true } }
+            let tab = find_byte{ text = record, byte = '\t' } ifnull { return false }
+            let mut path = make_text{ heap }
+            defer list::free{ list = &path }
+            try join_path{ dir, path = record[tab + 1..], into = &path }
+            let full = list::items{ list = path }
+            if starts_with{ text = record, prefix = "160000 " } {
+                let kind = try look_at{ &fs, path = full } ifnull { continue }
+                if kind != fs::Kind::directory { return false }
+                let hash = record[7..]
+                let recorded = read_oid{ text = hash[..find_byte{ text = hash, byte = ' ' } ifnull hash.len] } ifnull { return false }
+                if not try gather_module{ &proc, &fs, said, dir = full, recorded, &files } { return false }
+                continue
+            }
+            try push_fmt{ into = &files, text = @fmt("{}\0", full) }
+        }
+        return true
+    }
+
+    // gather_own of the submodule in `dir`, which is to be at `recorded`: until it has that commit it has no
+    // files.
+    fn gather_module { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, recorded: Oid, mut files: Text } -> !bool {
+        let mut hex: [HEX_MOST]u8
+        // By the environment of whoever asked first, not of the repository around it.
+        let mut own = make_aside{ said }
+        defer free_said{ said = &own }
+        own.env = said.env[..said.env.len - 4]
+        let mut link = make_text{ heap = said.heap }
+        defer list::free{ list = &link }
+        if try read_git_link{ &fs, dir, into = &link } == null { return try is_hollow{ &fs, heap = said.heap, dir } }
+        let there = try ask_commit{ &proc, &fs, said = own, dir, name = format_oid{ oid = recorded, into = hex[..] } }
+        return try gather_own{ &proc, &fs, said = own, dir, at = there, &files }
+    }
+
+    // Whether the file `path` holds nothing but the beginning, or all, of what git writes there for `target`.
+    fn is_beginning { mut proc: Proc, mut fs: Fs, said: Said, dir: []u8, target: []u8, path: []u8 } -> !bool {
+        let mut full = make_text{ heap = said.heap }
+        defer list::free{ list = &full }
+        try join_path{ dir, path, into = &full }
+        let mut disk = make_text{ heap = said.heap }
+        defer list::free{ list = &disk }
+        if not (try read_disk{ &fs, path = list::items{ list = full }, most = NO_MOST, into = &disk } is bytes) { return false }
+        let mut name = make_text{ heap = said.heap }
+        defer list::free{ list = &name }
+        try push_fmt{ into = &name, text = @fmt("{}:{}", target, path) }
+        let mut whole = make_text{ heap = said.heap }
+        defer list::free{ list = &whole }
+        if try ask{ &proc, &fs, said, dir, call = Call{ args = ["cat-file", "--filters", list::items{ list = name }], .. }, out = &whole } != 0 { return false }
+        return starts_with{ text = list::items{ list = whole }, prefix = list::items{ list = disk } }
+    }
+
+    // Whether there is a link in `dir` or under it that git doesn't track as one, paths being from `top`.
+    // A submodule is looked at by itself.
+    fn finds_link { mut fs: Fs, heap: *mut heap::Heap, top: []u8, dir: []u8, tracked: []u8 } -> !bool {
+        let entries = try fs::list_entries{ &fs, heap, realloc = heap::alloc, path = dir }
+        defer fs::free_entries{ heap, realloc = heap::alloc, entries }
+        if dir.len > top.len { for e in entries { if e.name == ".git" { return false } } }
+        for e in entries {
+            if e.name == ".git" or e.kind != fs::Kind::directory and e.kind != fs::Kind::link { continue }
+            let mut path = make_text{ heap }
+            defer list::free{ list = &path }
+            try join_path{ dir, path = e.name, into = &path }
+            let own = list::items{ list = path }
+            if e.kind == fs::Kind::link {
+                if not is_tracked_link{ tracked, path = own[top.len + 1..] } { return true }
+            } else if try finds_link{ &fs, heap, top, dir = own, tracked } { return true }
+        }
+        return false
+    }
+}

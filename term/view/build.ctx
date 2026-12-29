@@ -1,0 +1,14 @@
+use std::{Fs, Mem}
+use build::Build
+
+// termview's tests: `kotor/tools/ctxc test term/view` from the repository's root, once term/vt/get_library.sh has got
+// the emulator. They run no shell: a session plays what a program would write. A program that uses termview adds
+// its core/, with ../session's, vt as here, and ui's core and widgets.
+#build::sources{ dir = "../vt/build" }
+fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
+    let exe = build::exe{ &b, name = "termview_tests", root = "tests" }
+    for dir in ["core", "../session/core", "../../ui/core", "../../l10n/runtime", "../../ui/widgets", "../../ui/test"] { build::add_sources{ &b, exe, dir } }
+    if not vt_build::add{ &b, &fs, &mem, exe, dir = "../vt" } { return 1 }
+    build::deny_unchecked{ &b, exe, except = ["../../ui/core", "../session/core", "../vt/core"] }
+    return 0
+}

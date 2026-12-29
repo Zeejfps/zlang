@@ -12,7 +12,7 @@ namespace work_tests {
     #test
     fn leftovers_are_found_and_cleared { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
         let mut h = heap::new{ &mem }
-        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, name = "work-leftover" } ifnull { return }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-leftover" } ifnull { return }
         defer scene::end{ &fs, &s }
         try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "first" }
         let mut token = git::make_text{ heap = &h }
@@ -59,5 +59,45 @@ namespace work_tests {
         work::quit{ &work, &threads, &clock, group = &crew }
         work::free{ &work }
         sync::free{ guarded = woken }
+    }
+
+    // What an older zultree3 has left: its names as they are on disk, written out here so that a change of
+    // store::GIT_NAMES or of how git makes names of them fails.
+    #test
+    fn an_older_ones_leftovers_are_known { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = store::GIT_NAMES, name = "work-older" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "first" }
+        let folder = try scene::join{ heap = &h, a = s.root, b = ".z3-c80c9e" }
+        try fs::make_dir{ &fs, path = folder }
+        _ = try fs::write_all{ &fs, path = try scene::join{ heap = &h, a = folder, b = "owner" }, bytes = "zultree3-1a2b-3c4d" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["clone", "-q", "--no-checkout", s.dir, try scene::join{ heap = &h, a = folder, b = "r" }] }
+        let tree = try scene::join{ heap = &h, a = s.root, b = "tree" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["worktree", "add", "-q", "--detach", "--lock", "--reason", "zultree3-5e6f-7a8b", tree] }
+        // The same but for the token's sum.
+        let other = try scene::join{ heap = &h, a = s.root, b = ".z3-c80c9f" }
+        try fs::make_dir{ &fs, path = other }
+        _ = try fs::write_all{ &fs, path = try scene::join{ heap = &h, a = other, b = "owner" }, bytes = "zultree3-1a2b-3c4d" }
+
+        let mut found = git::make_leftovers{ heap = &h }
+        try git::list_leftovers{ &proc, &fs, said = &s.said, dir = s.dir, beside = "", leftovers = &found }
+        @require(&t, found.all.len == 2)
+        let all = list::items{ list = found.all }
+        @expect(&t, if all[0] is folder{ path } { git::view{ text = found.text, span = path } == folder } else { false })
+        @expect(&t, if all[1] is worktree{ path } { git::view{ text = found.text, span = path } == tree } else { false })
+        for path in [folder, tree] { @expect(&t, try git::clear_leftover{ &proc, &fs, said = &s.said, dir = s.dir, path }) }
+        @expect(&t, not try git::clear_leftover{ &proc, &fs, said = &s.said, dir = s.dir, path = other })
+        @expect(&t, fs::get_kind{ &fs, path = folder } is fs::not_found and fs::get_kind{ &fs, path = other } is ok)
+        @expect(&t, fs::get_kind{ &fs, path = try scene::join{ heap = &h, a = tree, b = "a" } } is ok)
+        try git::list_leftovers{ &proc, &fs, said = &s.said, dir = s.dir, beside = "", leftovers = &found }
+        @expect(&t, found.all.len == 0)
+
+        let mut path = git::make_text{ heap = &h }
+        try git::write_scratch_path{ &proc, names = store::GIT_NAMES, k = 7, into = &path }
+        @expect(&t, git::ends_with{ text = list::items{ list = path }, suffix = "/zultree3-git-7.tmp" })
+        try git::make_token{ &proc, &fs, said = s.said, into = &path }
+        @expect(&t, git::starts_with{ text = list::items{ list = path }, prefix = "zultree3-" })
+        @expect(&t, store::GIT_NAMES.short == "z3" and store::GIT_NAMES.manager == "ZULTREE3_GCM")
     }
 }

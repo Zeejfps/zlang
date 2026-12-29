@@ -1,0 +1,93 @@
+// Prints, for a terminal of 200 by 60 with 10000 lines of history: megabytes read a second, of plain text, of
+// coloured text and of the recorded Claude Code session; the time a frame takes when all, some and nothing
+// changed; the memory the history takes; and how long a search of it and opening a terminal take.
+
+use std::{Args, Clock, Fs, Io, Mem, clock, fs, heap, io, utf8}
+
+const COLUMNS: u16 = 200
+const ROWS: u16 = 60
+
+fn open { mut library: vt::Library, heap: *mut heap::Heap } -> !*mut vt::Terminal {
+    let gray = vt::Rgb{ r = 200, g = 200, b = 200 }
+    let theme = vt::Theme{ foreground = gray, background = vt::Rgb{ .. }, cursor = gray, palette = [gray; 16], dark = true }
+    return try vt::open{ &library, heap, options = vt::Options{ size = vt::Size{ columns = COLUMNS, rows = ROWS, .. }, theme, .. } }
+}
+
+fn main { mut io: Io, mut fs: Fs, mut mem: Mem, mut clock: Clock, mut library: vt::Library, args: Args } -> ! {
+    let mut heap = heap::new{ &mem }
+    let mut plain = utf8::builder{ realloc = heap::alloc, &heap }
+    defer utf8::free{ b = &plain }
+    let mut coloured = utf8::builder{ realloc = heap::alloc, &heap }
+    defer utf8::free{ b = &coloured }
+    for i in 0..2000 {
+        try utf8::push_fmt{ b = &plain, text = @fmt("{:>6} the quick brown fox jumps over the lazy dog, and over a line of plain text of the usual length\r\n", i) }
+        // As a build's or git's: a few words a line in a colour, some 24-bit.
+        try utf8::push_fmt{ b = &coloured, text = @fmt("\x1b[32m{:>6}\x1b[0m \x1b[1;34msrc/main.ctx\x1b[0m:\x1b[33m{}\x1b[0m: \x1b[38;2;{};120;200mthe quick\x1b[39m brown \x1b[4mfox\x1b[24m jumps \x1b[48;5;{}mover\x1b[49m it\r\n", i, i % 97, i % 200, i % 250) }
+    }
+    let path: []u8 = if args.len > 0 { args[0] } else { "term/vt/tests/recordings/claude.bin" }
+    let claude = try fs::read_all{ &fs, &heap, realloc = heap::alloc, path }
+    defer _ = heap::alloc{ &heap, mem = claude, new = 0, align = 1 }
+
+    let term = try open{ &library, heap = &heap }
+    try measure_write{ &io, &clock, &library, heap = &heap, name = "plain text", bytes = utf8::view{ b = plain }.bytes }
+    try measure_write{ &io, &clock, &library, heap = &heap, name = "coloured text", bytes = utf8::view{ b = coloured }.bytes }
+    try measure_write{ &io, &clock, &library, heap = &heap, name = "Claude Code's recording", bytes = claude }
+
+    let mut frame = vt::make_frame{ heap = &heap }
+    let screen = utf8::view{ b = coloured }.bytes
+    vt::write{ terminal = term, bytes = screen }
+    _ = try vt::take_frame{ terminal = term, &frame }
+    let mut spent: [4]u64
+    for i in 0..TIMES {
+        // Every line written again; the screen scrolled by one; one line; nothing.
+        vt::write{ terminal = term, bytes = "\x1b[H" }
+        vt::write{ terminal = term, bytes = screen[..9000] }
+        spent[0] = spent[0] + try time_frame{ &clock, term, &frame }
+        vt::write{ terminal = term, bytes = "\x1b[60;1H\nmore" }
+        spent[1] = spent[1] + try time_frame{ &clock, term, &frame }
+        vt::write{ terminal = term, bytes = if i % 2 == 0 { "\x1b[30;10Hone line" } else { "\x1b[30;10Honeother" } }
+        spent[2] = spent[2] + try time_frame{ &clock, term, &frame }
+        spent[3] = spent[3] + try time_frame{ &clock, term, &frame }
+    }
+    let names: [4][]u8 = ["every line changed", "scrolled by one line", "one line changed", "nothing changed"]
+    for name at i in names { io::println_fmt{ &io, text = @fmt("frame of {}x{}, {:<22} {:>8.1} us", COLUMNS, ROWS, name, @as(f64, spent[i]) / @as(f64, TIMES) / 1000.0) } }
+
+    for kind in 0..2 {
+        let t = try open{ &library, heap = &heap }
+        let empty = vt::count_memory{ terminal = t.* }
+        for _ in 0..6 { vt::write{ terminal = t, bytes = if kind == 0 { utf8::view{ b = plain }.bytes } else { screen } } }
+        io::println_fmt{ &io, text = @fmt("history of 10000 lines and more, {:<14} {:>6.1} MB (an empty terminal {:.1})", if kind == 0 { "plain" } else { "coloured" }, @as(f64, vt::count_memory{ terminal = t.* }) / 1e6, @as(f64, empty) / 1e6) }
+        vt::close{ terminal = t }
+    }
+    let mut from = clock::read_monotonic{ &clock }
+    let found = try vt::set_search{ terminal = term, text = "over it" }
+    let searched = clock::read_monotonic{ &clock } - from
+    from = clock::read_monotonic{ &clock }
+    vt::close{ terminal = try open{ &library, heap = &heap } }
+    io::println_fmt{ &io, text = @fmt("a search of the history, {} found: {:.1} ms; a terminal opened and closed: {:.2} ms", found, @as(f64, searched) / 1e6, @as(f64, clock::read_monotonic{ &clock } - from) / 1e6) }
+    vt::free_frame{ &frame }
+    vt::close{ terminal = term }
+}
+
+const TIMES: u64 = 2000
+
+fn time_frame { mut clock: Clock, term: *mut vt::Terminal, mut frame: vt::Frame } -> !u64 {
+    let start = clock::read_monotonic{ &clock }
+    _ = try vt::take_frame{ terminal = term, &frame }
+    return clock::read_monotonic{ &clock } - start
+}
+
+fn measure_write { mut io: Io, mut clock: Clock, mut library: vt::Library, heap: *mut heap::Heap, name: []u8, bytes: []u8 } -> ! {
+    let term = try open{ &library, heap }
+    let mut total: u64 = 0
+    let start = clock::read_monotonic{ &clock }
+    let mut took: u64 = 0
+    while took < 500000000 {
+        vt::write{ terminal = term, bytes }
+        _ = vt::take_output{ terminal = term }
+        total = total + bytes.len
+        took = clock::read_monotonic{ &clock } - start
+    }
+    io::println_fmt{ &io, text = @fmt("{:<24} {:>7.0} MB/s", name, @as(f64, total) * 1000.0 / @as(f64, took)) }
+    vt::close{ terminal = term }
+}

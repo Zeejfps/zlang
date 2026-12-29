@@ -15,10 +15,10 @@ brew install sdl2 freetype harfbuzz
 The first gives the C compiler and git. Then, from the repository's root:
 
 ```
-bash zultree3/vt/get_library.sh
+bash term/vt/get_library.sh
 ```
 
-This gets the terminal's library, checks its checksum and puts it in `zultree3/vt/library/macos`. Once is enough.
+This gets the terminal's library, checks its checksum and puts it in `term/vt/library/macos`. Once is enough.
 
 ## Run the tests
 
@@ -26,13 +26,14 @@ From the repository's root. The first command also builds the compiler.
 
 ```
 bash kotor/tools/ctxc test ctxlang/std/tests pty watch
-bash kotor/tools/ctxc test zultree3/git
+bash kotor/tools/ctxc test git
+bash kotor/tools/ctxc test trash
 bash kotor/tools/ctxc test zultree3/store
 bash kotor/tools/ctxc test zultree3/work
-bash kotor/tools/ctxc test zultree3/diffview
-bash kotor/tools/ctxc test zultree3/vt
-bash kotor/tools/ctxc test zultree3/term
-bash kotor/tools/ctxc test zultree3/termview
+bash kotor/tools/ctxc test diffview
+bash kotor/tools/ctxc test term/vt
+bash kotor/tools/ctxc test term/session
+bash kotor/tools/ctxc test term/view
 bash kotor/tools/ctxc test ui/tests/cells
 bash kotor/tools/ctxc test ui/tests/input
 bash kotor/tools/ctxc test ui/tests/sdl

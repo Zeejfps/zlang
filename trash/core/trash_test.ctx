@@ -1,0 +1,158 @@
+use std::{Fs, Mem, Proc, Test, fs, heap, list, proc, test}
+
+namespace trash_tests {
+    fn is_windows { mut proc: Proc } -> bool { return proc::os{ &proc } == std::Os::windows }
+
+    fn ends_with { text: []u8, suffix: []u8 } -> bool { return text.len >= suffix.len and text[text.len - suffix.len..] == suffix }
+
+    // `dir/path`, in `into` (emptied first): on Windows, where the name is an odd one, as `\\?\C:\dir\path`.
+    fn join { dir: []u8, path: []u8, mut into: trash::Text } -> ! {
+        list::clear{ list = &into }
+        if std::target::OS != std::Os::windows or not trash::is_odd_name{ name = path } { return try trash::push_fmt{ &into, text = @fmt("{}/{}", dir, path) } }
+        try trash::push_fmt{ &into, text = @fmt("{}{}\\{}", trash::VERBATIM, dir, path) }
+        for &c in list::items{ list = into } { if c == '/' { c = '\\' } }
+    }
+
+    // Deletes the file, or the folder with the files in it, at `path`, if there is one.
+    fn delete_all { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
+        let kind = fs::get_kind{ &fs, path } iferr err{ error } {
+            if error is fs::not_found { return }
+            return error
+        }
+        if kind != fs::Kind::directory { return try fs::remove{ &fs, path } }
+        for e in try fs::list_entries{ &fs, heap, realloc = heap::alloc, path } {
+            let mut own = trash::make_text{ heap }
+            try join{ dir = path, path = e.name, into = &own }
+            try fs::remove{ &fs, path = list::items{ list = own } }
+        }
+        try fs::remove_dir{ &fs, path }
+    }
+
+    // Takes and gives back blocks of every small size. glibc keeps some that were freed at hand for their
+    // thread and counts them as in use (heap::count_live), so it has as many of each as it will before
+    // what is live is counted.
+    fn fill_spares { mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut blocks: [16][65][]mut u8
+        for &row in blocks { for &block at i in row { block = try std::alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap = &h, count = 8 + 16 * i } } }
+        for row in blocks { for block in row { _ = std::alloc::resize(u8, heap::Heap){ realloc = heap::alloc, heap = &h, mem = block, count = 0 } } }
+    }
+
+    #test
+    fn writes_a_note { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut out = trash::make_text{ heap = &h }
+        try trash::write_note{ path = "/home/ann/a b%é.txt", now = "2026-12-28T10:00:00", into = &out }
+        let text: []u8 = list::items{ list = out }
+        @expect(&t, text == "[Trash Info]\nPath=/home/ann/a%20b%25%C3%A9.txt\nDeletionDate=2026-12-28T10:00:00\n")
+    }
+
+    // `foo.` is no other file's name on its way to the bin.
+    #test
+    fn gives_odd_names_a_plain_one { mut t: Test, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut out = trash::make_text{ heap = &h }
+        let cases: [_][2][]u8 = [
+            ["\\\\?\\C:\\repo\\foo.", "C:\\repo\\foo~1"],
+            ["\\\\?\\C:\\repo\\bar \\deep\\x.txt", "C:\\repo\\x.txt~1"],
+            ["\\\\?\\UNC\\host\\share\\nul", "\\\\host\\share\\nul~1"],
+            ["\\\\?\\C:\\repo\\...", "C:\\repo\\file~1"],
+        ]
+        for c in cases {
+            try trash::write_plain{ path = c[0], k = 1, into = &out }
+            let text: []u8 = list::items{ list = out }
+            @expect(&t, text == c[1])
+        }
+    }
+
+    fn refuse { mut asked: trash::Text, mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! {
+        try trash::push_fmt{ into = &asked, text = @fmt("{}\n", path) }
+        return trash::refused
+    }
+
+    fn delete { mut fs: Fs, heap: *mut heap::Heap, path: []u8 } -> ! { try fs::remove{ &fs, path } }
+
+    // The shell is asked for plain paths alone, and a file it doesn't take has its own name
+    // again.
+    #test
+    fn a_refused_file_keeps_its_name { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        if not is_windows{ &proc } { test::skip{ &t, why = "every name is plain but on Windows" } }
+        let temp: []u8 = proc::env{ &proc, name = "TEMP" } ifnull "."
+        let mut root = trash::make_text{ heap = &h }
+        try trash::push_fmt{ into = &root, text = @fmt("{}/trash-test", temp) }
+        let dir = list::items{ list = root }
+        try delete_all{ &fs, heap = &h, path = dir }
+        try fs::make_dir{ &fs, path = dir }
+        defer { delete_all{ &fs, heap = &h, path = dir } iferr {} }
+        for name in ["foo", "foo~1", "foo.", "nul"] {
+            let mut path = trash::make_text{ heap = &h }
+            try join{ dir, path = name, into = &path }
+            _ = try fs::write_all{ &fs, path = list::items{ list = path }, bytes = name }
+        }
+        for name in ["foo.", "nul"] {
+            let mut path = trash::make_text{ heap = &h }
+            try join{ dir, path = name, into = &path }
+            let own: []u8 = list::items{ list = path }
+            @expect(&t, trash::starts_with{ text = own, prefix = trash::VERBATIM })
+            let mut asked = trash::make_text{ heap = &h }
+            @expect(&t, trash::recycle_odd{ &fs, heap = &h, path = own, recycle = refuse{ &asked, _ } } is trash::refused)
+            let text: []u8 = list::items{ list = asked }
+            @expect(&t, trash::find_last_byte{ text, byte = '?' } == null and ends_with{ text, suffix = if name == "nul" { "\\nul~1\n" } else { "\\foo~2\n" } })
+            let bytes: []u8 = try fs::read_all{ &fs, heap = &h, realloc = heap::alloc, path = own }
+            @expect(&t, bytes == name)
+            try trash::recycle_odd{ &fs, heap = &h, path = own, recycle = delete{ _ } }
+            @expect(&t, fs::get_kind{ &fs, path = own } is fs::not_found)
+        }
+        let entries = try fs::list_entries{ &fs, heap = &h, realloc = heap::alloc, path = dir }
+        @expect(&t, entries.len == 2)
+        let mut odd = trash::make_text{ heap = &h }
+        try join{ dir, path = "x.", into = &odd }
+        @expect(&t, trash::recycle{ &fs, heap = &h, path = list::items{ list = odd } } is trash::refused)
+    }
+
+    // The shell keeps some memory of its own in its first ten or so rounds, so a leak is what every
+    // round keeps.
+    #test
+    fn refuses_what_is_not_there { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        try fill_spares{ &mem }
+        let mut kept = true
+        for _ in 0..60 {
+            let before = heap::count_live{ mem }
+            @expect(&t, trash::throw_away{ &proc, &fs, heap = &h, path = "relative.txt" } is trash::refused)
+            if is_windows{ &proc } { @expect(&t, trash::throw_away{ &proc, &fs, heap = &h, path = "C:/trash no such folder/x.txt" } is trash::refused) }
+            if heap::count_live{ mem } <= before {
+                kept = false
+                break
+            }
+        }
+        @expect(&t, not kept)
+    }
+
+    // Puts a file in the user's own trash, so only when asked: `ctxc test trash throws -- trash`.
+    #test
+    fn throws_a_file_away { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let args = test::args{ &t }
+        if args.len == 0 or args[0] != "trash" { test::skip{ &t, why = "it puts a file in your trash: give `trash` after --" } }
+        let mut h = heap::new{ &mem }
+        let temp: []u8 = proc::env{ &proc, name = if is_windows{ &proc } { "TEMP" } else { "HOME" } } ifnull "/tmp"
+        let mut path = trash::make_text{ heap = &h }
+        try trash::push_fmt{ into = &path, text = @fmt("{}/trash tést.txt", temp) }
+        let full: []u8 = list::items{ list = path }
+        _ = try fs::write_all{ &fs, path = full, bytes = "thrown away by a test of trash\n" }
+        try trash::throw_away{ &proc, &fs, heap = &h, path = full }
+        @expect(&t, fs::get_kind{ &fs, path = full } is fs::not_found)
+        // One beside it whose name Windows reads as its.
+        _ = try fs::write_all{ &fs, path = full, bytes = "stays\n" }
+        let mut odd = trash::make_text{ heap = &h }
+        try join{ dir = temp, path = "trash tést.txt.", into = &odd }
+        _ = try fs::write_all{ &fs, path = list::items{ list = odd }, bytes = "thrown away by a test of trash\n" }
+        if is_windows{ &proc } {
+            try trash::throw_away{ &proc, &fs, heap = &h, path = list::items{ list = odd } }
+            @expect(&t, fs::get_kind{ &fs, path = list::items{ list = odd } } is fs::not_found)
+            @expect(&t, fs::get_kind{ &fs, path = full } is ok)
+        }
+        try delete_all{ &fs, heap = &h, path = full }
+    }
+}

@@ -1,0 +1,518 @@
+// A session, and the window's side of it. api.ctx says what each call does.
+//
+// Who owns what
+//
+//   emulator    the vt::Terminal, under `screen`. The reader has it to parse, the keeper to do what was
+//               asked for, and the window for take_frame alone.
+//   box         between the tasks and the window: requests, bytes for the program, news. Under `lock`, which is held only to add to a
+//               list or to take one whole. Where both locks are held, `screen` was taken first.
+//   the rest    marked below: one task's, or the window's.
+//
+// Which task does what
+//
+//   the keeper  one a session, from open until all of it is freed: starts the program, does the requests, keeps the
+//               time of what waits, ends the others and closes the terminal (keeper.ctx)
+//   the reader  waits for what the program writes, and parses it (streams.ctx)
+//   the waiter  waits for the program to end, which may be before the terminal does
+//   the writer  only while there is something to write, since a program that doesn't read holds it up
+//
+// A write or a read is stopped only by a cancel of its very task, and a cancel waits for the task: hence the
+// keeper, which none of these holds up.
+//
+// How the window never waits
+//
+//   Its calls add to the box. take_frame takes `screen`, and is let in next: the reader parses in
+//   pieces of PIECE bytes, some 50 microseconds each, and looks at `wanted` between them. What the keeper does for
+//   long is announced by `busy`: then there is no frame, and the window is woken after.
+
+use std::{Clock, Fs, Proc, Threads, alloc, condition, heap, list, mutex, sync, task}
+
+namespace term {
+    type Text = list::List(u8, heap::Heap)
+
+    struct Terminals { heap: *mut heap::Heap, door: sync::Guarded(Door), all: list::List(Session, heap::Heap) }
+
+    // Between the sessions' tasks and the one that wakes the window. `kept`: the sessions there still are, closed
+    // ones too. Freed by `quit`, once every task has ended.
+    struct Door { rung: bool = false, stop: bool = false, kept: usize = 0 }
+
+    // #shared, as it is a pointer that the window and the session's four tasks all have. That is right because whoever
+    // reaches what is Inside takes the lock that is written there, or is the one task the field is marked for. The
+    // keeper owns it and frees it: after `close` or `quit` has told it to stop, by which the window has given its own
+    // up, and once its reader, waiter and writer have ended, which their handles in run_program see to.
+    #shared
+    struct Session { at: *mut Inside }
+
+    struct Inside {
+        heap: *mut heap::Heap,
+        door: sync::Guarded(Door),
+        start: Start,                           // the keeper's
+
+        // Under `screen`.
+        screen: mutex::Mutex,
+        turn: condition::Condition,             // who was wanted has left
+        emulator: *mut vt::Terminal,
+        held_since: u64 = 0,                    // when the update that is being drawn began; 0 for none
+        // Atomic.
+        wanted: u32 = 0,                        // how many are to have `screen` before the reader has it again
+        looking: u32 = 0,                       // the window is to have it before the keeper does something long
+        busy: u32 = 0,
+        told: u32 = 0,                          // the window was woken for a frame, and hasn't asked for it
+        focused: u32 = 0,
+
+        // The box, under `lock`.
+        lock: mutex::Mutex,
+        rings: condition::Condition,            // the keeper waits on it
+        rung: bool = false,
+        stop: bool = false,
+        requests: list::List(Request, heap::Heap),
+        size: vt::Size,                         // as last asked for
+        out: Text,                              // for the program
+        out_open: bool = true,                  // there is a program that may read it
+        writing: bool = false,                  // a writer runs
+        reading: Reading,
+        exit: ?Exit,
+        news: Posted,
+        news_told: bool = false,
+
+        // The window's.
+        seen: Posted,
+        frame: vt::Frame,
+        selected: bool = false,
+        state: State,
+        title: Text, name: Text, folder: Text, host: Text,
+    }
+
+    // What the keeper starts the program with: copies of the options.
+    struct Start { run: Run, texts: list::List([]mut u8, heap::Heap), argv: list::List([]u8, heap::Heap), env: list::List([]u8, heap::Heap), own_env: list::List([]u8, heap::Heap), folder: []u8 = "", program: []u8 = "", version: []u8 = "", light: bool, grace: u64 }
+
+    // `over`: nothing holds the terminal any more, and all was read.
+    union Reading { going, over, failed{ why: error } }
+    union Exit { code{ code: i32 }, unknown{ why: error } }
+
+    // News on its way: a text counts where its flag is set.
+    struct Posted {
+        state: ?State,
+        title: bool = false, name: bool = false, folder: bool = false, bell: bool = false, clipboard: bool = false, copied: bool = false,
+        ask: ?usize = null, found: ?Found = null,
+        titled: Text, named: Text, folder_path: Text, host: Text, clip: Text, copy: Text, first: Text,
+    }
+
+    // Texts are the request's own, on the heap.
+    union Request {
+        key{ press: vt::KeyPress, text: []mut u8, copies: bool },
+        mouse{ event: vt::MouseEvent },
+        wheel{ lines: i32, x: f32, y: f32, mods: vt::Mods },
+        focus{ on: bool },
+        paste{ text: []mut u8 },
+        answer{ how: Answer },
+        scroll{ to: vt::Scroll },
+        start_selection{ x: f64, y: f64, by: vt::Unit },
+        drag_selection{ x: f64, y: f64, block: bool },
+        end_selection, select_all, clear_selection, copy,
+        search{ text: []mut u8 },
+        find{ newer: bool },
+        theme{ theme: vt::Theme },
+        scrollback{ lines: u32 },
+    }
+
+    fn make_text { heap: *mut heap::Heap } -> Text { return list::new(u8){ realloc = heap::alloc, heap } }
+
+    fn make_posted { heap: *mut heap::Heap } -> Posted {
+        return Posted{ state = null, titled = make_text{ heap }, named = make_text{ heap }, folder_path = make_text{ heap }, host = make_text{ heap }, clip = make_text{ heap }, copy = make_text{ heap }, first = make_text{ heap }, .. }
+    }
+
+    // Ready for more news, with the memory it has.
+    fn clear_posted { mut posted: Posted } {
+        posted.state = null
+        posted.title = false
+        posted.name = false
+        posted.folder = false
+        posted.bell = false
+        posted.clipboard = false
+        posted.copied = false
+        posted.ask = null
+        posted.found = null
+    }
+
+    fn free_posted { mut posted: Posted } {
+        list::free{ list = &posted.titled }
+        list::free{ list = &posted.named }
+        list::free{ list = &posted.folder_path }
+        list::free{ list = &posted.host }
+        list::free{ list = &posted.clip }
+        list::free{ list = &posted.copy }
+        list::free{ list = &posted.first }
+    }
+
+    // `text` becomes `bytes`; empty if there is no memory for it.
+    fn set_text { mut text: Text, bytes: []u8 } {
+        list::clear{ list = &text }
+        add_text{ &text, bytes } iferr {}
+    }
+
+    fn add_text { mut text: Text, bytes: []u8 } -> ! {
+        try list::reserve{ list = &text, extra = bytes.len }
+        let at = text.len
+        std::slice::copy(u8){ dst = text.items[at..at + bytes.len], src = bytes }
+        text.len = at + bytes.len
+    }
+
+    fn view { text: Text } -> []u8 { return list::items{ list = text } }
+
+    fn copy_bytes { heap: *mut heap::Heap, bytes: []u8 } -> ![]mut u8 {
+        let out = try alloc::make(u8, heap::Heap){ realloc = heap::alloc, heap, count = bytes.len }
+        std::slice::copy(u8){ dst = out, src = bytes }
+        return out
+    }
+
+    fn free_bytes { heap: *mut heap::Heap, bytes: []mut u8 } {
+        _ = try! alloc::resize{ realloc = heap::alloc, heap, mem = bytes, count = 0 }
+    }
+
+    // ---- making and freeing
+
+    fn make { mut threads: Threads, heap: *mut heap::Heap } -> !Terminals {
+        return Terminals{ heap, door = try sync::make{ &threads, value = Door{ .. } }, all = list::new(Session){ realloc = heap::alloc, heap } }
+    }
+
+    fn start { mut threads: Threads, mut terminals: Terminals, mut group: task::Group, wake: &thread fn{} } -> ! {
+        try task::start_concurrent_in{ &threads, &group, run = answer_door{ &threads, door = terminals.door, wake, _ } }
+    }
+
+    // Has a copy of `wake`, which no struct can hold: the sessions' tasks reach the window through this one.
+    fn answer_door { mut threads: Threads, door: sync::Guarded(Door), wake: &thread fn{} } -> ! {
+        while not try sync::when{ &threads, guarded = door, ready = is_called{ _ }, run = take_call{ _ } } { wake{} }
+    }
+
+    fn is_called { value: Door } -> bool { return value.rung or value.stop }
+
+    // Whether it is to stop.
+    fn take_call { mut value: Door } -> !bool {
+        value.rung = false
+        return value.stop
+    }
+
+    fn wake { door: sync::Guarded(Door) } { sync::with{ guarded = door, run = ring_door{ _ } } }
+    fn ring_door { mut value: Door } { value.rung = true }
+    fn stop_door { mut value: Door } { value.stop = true }
+
+    fn open {
+        mut proc: Proc, mut fs: Fs, mut threads: Threads, mut clock: Clock, mut library: vt::Library,
+        mut terminals: Terminals, mut group: task::Group, options: Options,
+    } -> !Session {
+        let heap = terminals.heap
+        try list::reserve{ list = &terminals.all, extra = 1 }
+        let behind_conpty = std::proc::os{ &proc } == std::Os::windows and not (options.run is recording)
+        let emulator = try vt::open{ &library, heap, options = vt::Options{ size = options.size, theme = options.theme, scrollback = options.scrollback, conpty = behind_conpty, option_is_alt = options.option_is_alt } }
+        let session = try_make{ heap, door = terminals.door, emulator, options } iferr err{ error } {
+            vt::close{ terminal = emulator }
+            return error
+        }
+        count_session{ door = terminals.door, more = true }
+        task::start_concurrent_in{ &threads, &group, run = keep_session{ &proc, &fs, &threads, &clock, session, _ } } iferr err{ error } {
+            count_session{ door = terminals.door, more = false }
+            free_session{ s = session.at }
+            return error
+        }
+        try! list::push{ list = &terminals.all, item = session }
+        return session
+    }
+
+    fn count_session { door: sync::Guarded(Door), more: bool } { sync::with{ guarded = door, run = count_one{ more, _ } } }
+    fn count_one { mut value: Door, more: bool } { value.kept = if more { value.kept + 1 } else { value.kept - 1 } }
+
+    fn count_closing { terminals: Terminals } -> usize { return sync::get{ guarded = terminals.door }.kept - terminals.all.len }
+
+    fn try_make { heap: *mut heap::Heap, door: sync::Guarded(Door), emulator: *mut vt::Terminal, options: Options } -> !Session {
+        let mut start = try copy_start{ heap, options }
+        let at = alloc::new(Inside, heap::Heap){ realloc = heap::alloc, heap, value = Inside{
+            heap, door, start, emulator,
+            screen = mutex::make{}, turn = condition::make{}, lock = mutex::make{}, rings = condition::make{},
+            requests = list::new(Request){ realloc = heap::alloc, heap }, size = options.size, state = State::starting, reading = Reading::going, exit = null,
+            out = make_text{ heap }, news = make_posted{ heap }, seen = make_posted{ heap }, frame = vt::make_frame{ heap },
+            title = make_text{ heap }, name = make_text{ heap }, folder = make_text{ heap }, host = make_text{ heap }, ..
+        } } iferr err{ error } {
+            free_start{ &start }
+            return error
+        }
+        return Session{ at }
+    }
+
+    fn copy_start { heap: *mut heap::Heap, options: Options } -> !Start {
+        let mut start = Start{
+            run = Run::shell, texts = list::new([]mut u8){ realloc = heap::alloc, heap }, argv = list::new([]u8){ realloc = heap::alloc, heap }, env = list::new([]u8){ realloc = heap::alloc, heap }, own_env = list::new([]u8){ realloc = heap::alloc, heap },
+            light = is_light{ color = options.theme.background }, grace = options.grace, ..
+        }
+        fill_start{ heap, &start, options } iferr err{ error } {
+            free_start{ &start }
+            return error
+        }
+        return start
+    }
+
+    fn fill_start { heap: *mut heap::Heap, mut start: Start, options: Options } -> ! {
+        start.folder = try keep_text{ heap, &start, text = options.folder }
+        start.program = try keep_text{ heap, &start, text = options.name }
+        start.version = try keep_text{ heap, &start, text = options.version }
+        for entry in options.env {
+            let own = try keep_text{ heap, &start, text = entry }
+            try list::push{ list = &start.env, item = own }
+        }
+        for name in options.own_env {
+            let own = try keep_text{ heap, &start, text = name }
+            try list::push{ list = &start.own_env, item = own }
+        }
+        match options.run {
+            shell => {}
+            program{ argv } => {
+                start.run = Run::program{ argv = [] }           // its words are in `argv`
+                for word in argv {
+                    let own = try keep_text{ heap, &start, text = word }
+                    try list::push{ list = &start.argv, item = own }
+                }
+            }
+            recording{ bytes, ends } => { start.run = Run::recording{ bytes = try keep_text{ heap, &start, text = bytes }, ends } }
+        }
+    }
+
+    fn keep_text { heap: *mut heap::Heap, mut start: Start, text: []u8 } -> ![]u8 {
+        try list::reserve{ list = &start.texts, extra = 1 }
+        let own = try copy_bytes{ heap, bytes = text }
+        try! list::push{ list = &start.texts, item = own }
+        return own
+    }
+
+    fn free_start { mut start: Start } {
+        for text in list::items{ list = start.texts } { free_bytes{ heap = start.texts.heap, bytes = text } }
+        list::free{ list = &start.texts }
+        list::free{ list = &start.argv }
+        list::free{ list = &start.env }
+        list::free{ list = &start.own_env }
+    }
+
+    // The keeper's last act, once no other task has it.
+    fn free_session { s: *mut Inside } {
+        let heap = s.heap
+        vt::close{ terminal = s.emulator }
+        vt::free_frame{ frame = &s.frame }
+        for request in list::items{ list = s.requests } { free_request{ heap, request } }
+        list::free{ list = &s.requests }
+        list::free{ list = &s.out }
+        free_posted{ posted = &s.news }
+        free_posted{ posted = &s.seen }
+        list::free{ list = &s.title }
+        list::free{ list = &s.name }
+        list::free{ list = &s.folder }
+        list::free{ list = &s.host }
+        free_start{ start = &s.start }
+        mutex::free{ mutex = &s.screen }
+        mutex::free{ mutex = &s.lock }
+        condition::free{ condition = &s.turn }
+        condition::free{ condition = &s.rings }
+        alloc::free{ realloc = heap::alloc, heap, p = s }
+    }
+
+    fn free_request { heap: *mut heap::Heap, request: Request } {
+        match request {
+            key{ text } | paste{ text } | search{ text } => { free_bytes{ heap, bytes = text } }
+            else => {}
+        }
+    }
+
+    fn close { mut terminals: Terminals, session: Session } {
+        for one at i in list::items{ list = terminals.all } {
+            if one.at != session.at { continue }
+            let last = list::pop{ list = &terminals.all } ifnull { return }
+            if i < terminals.all.len { list::at{ list = terminals.all, i }.* = last }
+            tell_stop{ s = session.at }
+            return
+        }
+    }
+
+    // The keeper may free it from then on.
+    fn tell_stop { s: *mut Inside } {
+        mutex::lock{ mutex = &s.lock }
+        s.stop = true
+        ring{ s }
+        mutex::unlock{ mutex = &s.lock }
+    }
+
+    fn quit { mut terminals: Terminals, mut threads: Threads, mut group: task::Group } {
+        for session in list::items{ list = terminals.all } { tell_stop{ s = session.at } }
+        list::free{ list = &terminals.all }
+        sync::with{ guarded = terminals.door, run = stop_door{ _ } }
+        // What each waits for has a bound of its own: pty::close's.
+        task::wait_all{ &threads, &group } iferr {}
+        sync::free{ guarded = terminals.door }
+    }
+
+    // ---- the window's requests
+
+    // Wakes the keeper. Under `lock`.
+    fn ring { s: *mut Inside } {
+        s.rung = true
+        condition::signal{ condition = &s.rings }
+    }
+
+    // What there is no memory for is dropped.
+    fn ask { s: *mut Inside, request: Request } {
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        list::push{ list = &s.requests, item = request } iferr {
+            free_request{ heap = s.heap, request }
+            return
+        }
+        ring{ s }
+    }
+
+    fn ask_key { s: *mut Inside, key: vt::KeyPress, copies: bool } {
+        let text = copy_bytes{ heap = s.heap, bytes = key.text } iferr { return }
+        let press = vt::KeyPress{ key = key.key, action = key.action, mods = key.mods, text, letter = key.letter }
+        ask{ s, request = Request::key{ press, text, copies } }
+    }
+
+    fn send_key { session: Session, key: vt::KeyPress } { ask_key{ s = session.at, key, copies = false } }
+    fn copy_or_send_key { session: Session, key: vt::KeyPress } { ask_key{ s = session.at, key, copies = true } }
+    fn send_mouse { session: Session, event: vt::MouseEvent } { ask{ s = session.at, request = Request::mouse{ event } } }
+    fn turn_wheel { session: Session, lines: i32, x: f32, y: f32, mods: vt::Mods } { ask{ s = session.at, request = Request::wheel{ lines, x, y, mods } } }
+
+    fn set_focus { session: Session, focused: bool } {
+        let now: u32 = if focused { 1 } else { 0 }
+        if @atomic_exchange(&session.at.focused, now) == now { return }
+        ask{ s = session.at, request = Request::focus{ on = focused } }
+    }
+
+    fn paste { session: Session, text: []u8 } {
+        if text.len == 0 { return }
+        let own = copy_bytes{ heap = session.at.heap, bytes = text } iferr { return }
+        ask{ s = session.at, request = Request::paste{ text = own } }
+    }
+
+    fn answer_paste { session: Session, answer: Answer } { ask{ s = session.at, request = Request::answer{ how = answer } } }
+    fn scroll { session: Session, to: vt::Scroll } { ask{ s = session.at, request = Request::scroll{ to } } }
+    fn start_selection { session: Session, x: f64, y: f64, by: vt::Unit } { ask{ s = session.at, request = Request::start_selection{ x, y, by } } }
+    fn drag_selection { session: Session, x: f64, y: f64, block: bool } { ask{ s = session.at, request = Request::drag_selection{ x, y, block } } }
+    fn end_selection { session: Session } { ask{ s = session.at, request = Request::end_selection } }
+    fn select_all { session: Session } { ask{ s = session.at, request = Request::select_all } }
+    fn clear_selection { session: Session } { ask{ s = session.at, request = Request::clear_selection } }
+    fn copy { session: Session } { ask{ s = session.at, request = Request::copy } }
+
+    fn search { session: Session, text: []u8 } {
+        let own = copy_bytes{ heap = session.at.heap, bytes = text } iferr { return }
+        ask{ s = session.at, request = Request::search{ text = own } }
+    }
+
+    fn find_next { session: Session, newer: bool } { ask{ s = session.at, request = Request::find{ newer } } }
+
+    fn resize { session: Session, size: vt::Size } {
+        let s = session.at
+        mutex::lock{ mutex = &s.lock }
+        defer mutex::unlock{ mutex = &s.lock }
+        if s.size == size { return }
+        s.size = size
+        ring{ s }
+    }
+
+    fn set_theme { session: Session, theme: vt::Theme } { ask{ s = session.at, request = Request::theme{ theme } } }
+    fn set_scrollback { session: Session, lines: u32 } { ask{ s = session.at, request = Request::scrollback{ lines } } }
+
+    // ---- what the window sees
+
+    fn take_frame { session: Session } -> ?*vt::Frame {
+        let s = session.at
+        // Whatever changes from here on wakes the window again.
+        @atomic_store(&s.told, 0)
+        _ = @atomic_add(&s.looking, 1)
+        if @atomic_load(&s.busy) != 0 {
+            _ = @atomic_subtract(&s.looking, 1)
+            return null
+        }
+        _ = @atomic_add(&s.wanted, 1)
+        mutex::lock{ mutex = &s.screen }
+        let newer = vt::take_frame{ terminal = s.emulator, frame = &s.frame } iferr { false }
+        s.selected = vt::has_selection{ terminal = s.emulator.* }
+        _ = @atomic_subtract(&s.looking, 1)
+        leave{ s }
+        return if newer { &s.frame } else { null }
+    }
+
+    fn get_frame { session: Session } -> *vt::Frame { return &session.at.frame }
+    fn has_selection { session: Session } -> bool { return session.at.selected }
+
+    fn take_news { session: Session } -> News {
+        let s = session.at
+        clear_posted{ posted = &s.seen }
+        mutex::lock{ mutex = &s.lock }
+        let seen = s.seen
+        s.seen = s.news
+        s.news = seen
+        s.news_told = false
+        mutex::unlock{ mutex = &s.lock }
+
+        let n = &s.seen
+        if let state = n.state { s.state = state }
+        if n.title { set_text{ text = &s.title, bytes = view{ text = n.titled } } }
+        if n.name { set_text{ text = &s.name, bytes = view{ text = n.named } } }
+        if n.folder {
+            set_text{ text = &s.folder, bytes = view{ text = n.folder_path } }
+            set_text{ text = &s.host, bytes = view{ text = n.host } }
+        }
+        return News{
+            state = n.state != null, title = n.title or n.name, folder = n.folder, bell = n.bell,
+            clipboard = if n.clipboard { view{ text = n.clip } } else { null }, copied = if n.copied { view{ text = n.copy } } else { null },
+            ask = if let lines = n.ask { Ask{ lines, first = view{ text = n.first } } } else { null }, found = n.found,
+        }
+    }
+
+    fn get_state { session: Session } -> State { return session.at.state }
+    fn get_title { session: Session } -> []u8 { return view{ text = session.at.title } }
+    fn get_name { session: Session } -> []u8 { return view{ text = session.at.name } }
+    fn get_folder { session: Session } -> vt::Folder { return vt::Folder{ path = view{ text = session.at.folder }, host = view{ text = session.at.host } } }
+
+    // ---- the tasks' ways in
+
+    // `screen` for the keeper and the window, before the reader. leave lets it go.
+    fn enter { s: *mut Inside } {
+        _ = @atomic_add(&s.wanted, 1)
+        mutex::lock{ mutex = &s.screen }
+    }
+
+    fn leave { s: *mut Inside } {
+        _ = @atomic_subtract(&s.wanted, 1)
+        mutex::unlock{ mutex = &s.screen }
+        condition::broadcast{ condition = &s.turn }
+    }
+
+    // As enter, for what takes long, after the window if it is on its way: from here on it doesn't wait.
+    fn enter_long { mut threads: Threads, s: *mut Inside } {
+        @atomic_store(&s.busy, 1)
+        enter{ s }
+        // The window may turn back rather than come, without a word: so it is looked at again each time.
+        while @atomic_load(&s.looking) != 0 { _ = condition::wait_for{ &threads, condition = &s.turn, mutex = &s.screen, nanoseconds = 100000 } }
+    }
+
+    fn leave_long { s: *mut Inside } {
+        leave{ s }
+        @atomic_store(&s.busy, 0)
+        tell_frame{ s }
+    }
+
+    // `screen` for the reader. It isn't counted in `wanted`.
+    fn enter_last { s: *mut Inside } {
+        mutex::lock{ mutex = &s.screen }
+        while @atomic_load(&s.wanted) != 0 { condition::wait{ condition = &s.turn, mutex = &s.screen } }
+    }
+
+    // There may be a newer frame.
+    fn tell_frame { s: *mut Inside } {
+        if @atomic_exchange(&s.told, 1) == 0 { wake{ door = s.door } }
+    }
+
+    // News was added. Under `lock`; whether the window is to be woken once it isn't held.
+    fn tell_news { s: *mut Inside } -> bool {
+        let first = not s.news_told
+        s.news_told = true
+        return first
+    }
+}

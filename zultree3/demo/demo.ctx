@@ -59,7 +59,7 @@ namespace demo {
     fn begin_demo { mut fs: Fs, heap: *mut heap::Heap, folder: []u8 } -> !Demo {
         let full = try fs::make_absolute{ &fs, heap, realloc = heap::alloc, path = folder }
         for &c in full { if c == '\\' { c = '/' } }
-        let mut d = Demo{ heap, root = full, said = git::make_said{ heap } }
+        let mut d = Demo{ heap, root = full, said = git::make_said{ heap, names = store::GIT_NAMES } }
         try clear_folder{ &fs, d }
         for c at i in full {
             if c != '/' or i < 3 { continue }
@@ -79,7 +79,7 @@ namespace demo {
 
     fn make_one { mut proc: Proc, mut fs: Fs, mut mem: Mem, root: []u8, env: [][]u8, which: Which } -> ! {
         let mut h = heap::new{ &mem }
-        let mut d = Demo{ heap = &h, root, said = git::make_said{ heap = &h } }
+        let mut d = Demo{ heap = &h, root, said = git::make_said{ heap = &h, names = store::GIT_NAMES } }
         d.said.env = env
         match which {
             harbor => { try make_harbor{ &proc, &fs, &d } }
@@ -137,7 +137,7 @@ namespace demo {
             try list::push{ list = &env, item = try list::take{ list = &entry } }
         }
         try list::push{ list = &env, item = try store::join_texts{ heap = d.heap, texts = ["GIT_CONFIG_GLOBAL=", d.root, "/git.config"] } }
-        // Without a credential manager, as the user's own has their accounts (../git/account.ctx).
+        // Without a credential manager, as the user's own has their accounts (git/core/account.ctx).
         for fixed in ["GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=true", "GIT_TERMINAL_PROMPT=0", "ZULTREE3_GCM=none"] { try list::push{ list = &env, item = fixed } }
         return try list::take{ list = &env }
     }

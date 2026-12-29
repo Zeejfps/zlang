@@ -1,0 +1,11 @@
+use build::Build
+
+// trash's tests: `kotor/tools/ctxc test trash` from the repository's root. How a program adds the package:
+// build/sources.ctx.
+#build::sources{ dir = "build" }
+fn build { mut b: Build } {
+    let exe = build::exe{ &b, name = "trash_tests", root = "core" }
+    trash_build::add_sources{ &b, exe, dir = "." }
+    // The Windows shell is called through COM.
+    build::deny_unchecked{ &b, exe, except = ["core", if build::os{ &b } == std::Os::windows { "windows" } else { "posix" }] }
+}

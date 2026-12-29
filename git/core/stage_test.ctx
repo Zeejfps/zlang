@@ -1,0 +1,232 @@
+// Staging, unstaging and discarding: each touches the files it is given and no other.
+
+use std::{Fs, Mem, Proc, Test, fs, heap, list}
+
+namespace git_stage_tests {
+    // `a`, `d/b`, `gone` and `kept`, committed.
+    fn start { mut t: Test, mut proc: Proc, mut fs: Fs, heap: *mut heap::Heap, name: []u8 } -> !?scene::Scene {
+        let mut s = try scene::start{ &proc, &fs, &t, heap, names = scene::NAMES, name } ifnull { return null }
+        for path in ["a", "d/b", "gone", "kept"] { try scene::write{ &fs, &s, path, bytes = "one\n" } }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "."] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "first"] }
+        return s
+    }
+
+    // Notes what is thrown away, a line each, and deletes it.
+    fn note_away { mut noted: git::Text, mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
+        try! git::push_fmt{ into = &noted, text = @fmt("{}\n", path) }
+        return git::delete_path{ &proc, &fs, heap = noted.heap, path } is ok
+    }
+
+    fn refuse { mut proc: Proc, mut fs: Fs, path: []u8 } -> bool {
+        return false
+    }
+
+    #test
+    fn stages_and_unstages_just_the_paths { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "stage" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::write{ &fs, &s, path = "a", bytes = "two\n" }
+        try scene::write{ &fs, &s, path = "kept", bytes = "two\n" }
+        try scene::write{ &fs, &s, path = "d/new [x].txt", bytes = "new\n" }
+        try scene::write{ &fs, &s, path = "d/new x.txt", bytes = "new\n" }
+        try fs::remove{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "gone" } }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a", "gone", "d/new [x].txt"] }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "M  a\nA  \"d/new [x].txt\"\nD  gone\n M kept\n?? \"d/new x.txt\"")
+        try git::unstage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a", "gone", "kept"], base = git::Base::head }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == " M a\nA  \"d/new [x].txt\"\n D gone\n M kept\n?? \"d/new x.txt\"")
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "two\n")
+        for bad in ["../a", "", "/a", "d/../a"] {
+            @expect(&t, git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = [bad] } is git::bad_path)
+        }
+        @expect(&t, git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = [".git/config"] } is err)
+
+        // A file that became a folder: the file's deletion and what is in the folder are apart.
+        try fs::remove{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "a" } }
+        try scene::write{ &fs, &s, path = "a/inner", bytes = "inner\n" }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["ls-files", "a", "a/inner"] } == "")
+        try git::unstage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], base = git::Base::head }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["ls-files", "a", "a/inner"] } == "a")
+    }
+
+    #test
+    fn a_branch_without_commits_and_amending { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "unborn-stage" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::write{ &fs, &s, path = "a", bytes = "one\n" }
+        try scene::write{ &fs, &s, path = "b", bytes = "one\n" }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a", "b"] }
+        try git::unstage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], base = git::Base::head }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "A  b\n?? a")
+        let mut amend = git::make_amend{ heap = &h }
+        @expect(&t, not try git::read_amend{ &proc, &fs, said = &s.said, dir = s.dir, &amend })
+
+        // Amending the first commit, and a later one.
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-q", "-m", "first\n\nmore of it"] }
+        @require(&t, try git::read_amend{ &proc, &fs, said = &s.said, dir = s.dir, &amend })
+        @expect(&t, git::view{ text = amend.text, span = amend.message } == "first\n\nmore of it")
+        @require(&t, amend.files.len == 2)
+        @expect(&t, list::items{ list = amend.files }[0].change is added)
+        @expect(&t, list::items{ list = amend.files }[1].lines is text{ added == 1 })
+        try git::unstage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], base = git::Base::parent }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "D  a\n?? a")
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "b", bytes = "two\n", message = "second" }
+        try git::unstage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["b"], base = git::Base::parent }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["show", ":b"] } == "one")
+        @expect(&t, try scene::read{ &fs, &s, path = "b" } == "two\n")
+    }
+
+    #test
+    fn discards_just_the_paths { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "discard" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        let mut noted = git::make_text{ heap = &h }
+        // Staged, then changed again: back to what is staged.
+        try scene::write{ &fs, &s, path = "a", bytes = "staged\n" }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        try scene::write{ &fs, &s, path = "a", bytes = "changed\n" }
+        try scene::write{ &fs, &s, path = "kept", bytes = "changed\n" }
+        try fs::remove{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "gone" } }
+        try scene::write{ &fs, &s, path = "new", bytes = "new\n" }
+        try scene::write{ &fs, &s, path = "new too", bytes = "new\n" }
+        try scene::write{ &fs, &s, path = "promised", bytes = "promised\n" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["add", "-N", "promised"] }
+        // `d/b` has no change: it is named, and must not be taken for an untracked file.
+        let r = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a", "gone", "new", "promised", "d/b", "no such file"], away = note_away{ &noted, _ } }
+        @expect(&t, r is done)
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "M  a\n M kept\n?? \"new too\"")
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "staged\n")
+        @expect(&t, try scene::read{ &fs, &s, path = "kept" } == "changed\n")
+        @expect(&t, try scene::read{ &fs, &s, path = "d/b" } == "one\n")
+        let mut want = git::make_text{ heap = &h }
+        try git::push_fmt{ into = &want, text = @fmt("{}/new\n{}/promised\n", s.dir, s.dir) }
+        @expect(&t, list::items{ list = noted } == list::items{ list = want })
+
+        // What can't be thrown away stays, and so does all else.
+        let kept = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["kept", "new too"], away = refuse{ _ } }
+        @require(&t, kept is not_thrown)
+        if kept is not_thrown{ path } { @expect(&t, git::view{ text = s.said.err, span = path } == "new too") }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "M  a\n M kept\n?? \"new too\"")
+
+        // A folder where a deleted file was: its own files stay, until they are discarded too.
+        try fs::remove{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = "gone" } }
+        try scene::write{ &fs, &s, path = "gone/precious", bytes = "precious\n" }
+        let blocked = try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["gone", "kept"], away = note_away{ &noted, _ } }
+        @require(&t, blocked is in_the_way)
+        if blocked is in_the_way{ path } { @expect(&t, git::view{ text = s.said.err, span = path } == "gone") }
+        @expect(&t, try scene::read{ &fs, &s, path = "gone/precious" } == "precious\n")
+        @expect(&t, try scene::read{ &fs, &s, path = "kept" } == "one\n")
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["gone", "gone/precious"], away = note_away{ &noted, _ } } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "gone" } == "one\n")
+
+        // A file where a deleted file's folder was.
+        try git::delete_path{ &proc, &fs, heap = &h, path = try scene::join{ heap = &h, a = s.dir, b = "d" } }
+        try scene::write{ &fs, &s, path = "d", bytes = "precious\n" }
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["d/b"], away = note_away{ &noted, _ } } is in_the_way)
+        @expect(&t, try scene::read{ &fs, &s, path = "d" } == "precious\n")
+    }
+
+    #test
+    fn discards_a_conflict_and_a_rename { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "discard-conflict" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
+        try scene::write{ &fs, &s, path = "gone", bytes = "theirs\n" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "theirs\n", message = "theirs" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["commit", "-qam", "theirs too"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["rm", "-q", "gone"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "ours\n", message = "ours" }
+        _ = try scene::try_in{ &proc, &fs, &s, dir = s.dir, args = ["merge", "-q", "other"] }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "UU a\nDU gone")
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a", "gone"], away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "")
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "ours\n")
+        @expect(&t, try scene::read{ &fs, &s, path = "gone" } == "(none)")
+        try scene::git{ &proc, &fs, &t, &s, args = ["merge", "--abort"] }
+
+        // A renamed file's change since: under its new name.
+        try scene::git{ &proc, &fs, &t, &s, args = ["mv", "a", "moved"] }
+        try scene::write{ &fs, &s, path = "moved", bytes = "changed\n" }
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["moved", "a"], away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "D  a\nA  moved")
+        @expect(&t, try scene::read{ &fs, &s, path = "moved" } == "ours\n")
+    }
+
+    // More paths than a command line takes, some of them not ASCII.
+    #test
+    fn takes_any_number_of_paths { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "many-paths" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        // Git for Windows takes no path of more than 260 characters without it, and the temporary folder may be a long one.
+        try scene::git{ &proc, &fs, &t, &s, args = ["config", "core.longpaths", "true"] }
+        let mut paths = git::make_args{ heap = &h }
+        for i in 0..400 {
+            let mut name = git::make_text{ heap = &h }
+            try git::push_fmt{ into = &name, text = @fmt("a fairly long name of a folder/файл-日本語-{:0100}", i) }
+            let path = try list::take{ list = &name }
+            try scene::write{ &fs, &s, path, bytes = "x\n" }
+            try list::push{ list = &paths, item = path }
+        }
+        let all = list::items{ list = paths }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = all }
+        let mut status = git::make_status{ heap = &h }
+        try git::read_status{ &proc, &fs, said = &s.said, dir = s.dir, &status }
+        @expect(&t, status.staged.len == 400 and status.unstaged.len == 0)
+        try git::unstage{ &proc, &fs, said = &s.said, dir = s.dir, paths = all, base = git::Base::head }
+        try git::read_status{ &proc, &fs, said = &s.said, dir = s.dir, &status }
+        @expect(&t, status.staged.len == 0 and status.unstaged.len == 400)
+        @expect(&t, try git::discard{ &proc, &fs, said = &s.said, dir = s.dir, paths = all, away = git::delete_for_good{ heap = &h, _ } } is done)
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "")
+    }
+
+    // A repository whose hashes are SHA-256.
+    #test
+    fn longer_hashes { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "sha256" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::run_in{ &proc, &fs, &t, &s, dir = s.root, args = ["init", "-q", "--object-format=sha256", "long"] }
+        s.dir = try scene::join{ heap = &h, a = s.root, b = "long" }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "0\n", message = "first" }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "-b", "other"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "1\n", message = "second" }
+        try git::unstage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"], base = git::Base::parent }
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "MM a")
+        try scene::git{ &proc, &fs, &t, &s, args = ["reset", "-q", "--hard"] }
+        try scene::git{ &proc, &fs, &t, &s, args = ["checkout", "-q", "main"] }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "2\n", message = "third" }
+        @expect(&t, try git::merge{ &proc, &fs, said = &s.said, dir = s.dir, name = "other", options = git::MergeOptions{ .. } } is conflicts)
+        @expect(&t, try git::take_both{ &proc, &fs, said = &s.said, dir = s.dir, path = "a" } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "2\n1\n")
+        @expect(&t, try git::continue_operation{ &proc, &fs, said = &s.said, dir = s.dir } is done)
+    }
+
+    #test
+    fn applies_patches { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try start{ &t, &proc, &fs, heap = &h, name = "patch" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::write{ &fs, &s, path = "a", bytes = "one\ntwo\n" }
+        let mut out = git::make_text{ heap = &h }
+        try git::run{ &proc, &fs, said = &s.said, dir = s.dir, doing = "diff", call = git::Call{ args = ["diff"], .. }, &out }
+        let patch = list::items{ list = out }
+        @expect(&t, try git::apply_patch{ &proc, &fs, said = &s.said, dir = s.dir, patch, to = git::Target::index, reverse = false } is done)
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "M  a")
+        @expect(&t, try git::apply_patch{ &proc, &fs, said = &s.said, dir = s.dir, patch, to = git::Target::index, reverse = false } is no_match)
+        @expect(&t, git::get_message{ said = s.said }.len > 0)
+        @expect(&t, try git::apply_patch{ &proc, &fs, said = &s.said, dir = s.dir, patch, to = git::Target::disk, reverse = true } is done)
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "one\n")
+        @expect(&t, try git::apply_patch{ &proc, &fs, said = &s.said, dir = s.dir, patch, to = git::Target::index, reverse = true } is done)
+        @expect(&t, try scene::status{ &proc, &fs, &t, &s } == "")
+        @expect(&t, git::apply_patch{ &proc, &fs, said = &s.said, dir = s.dir, patch = "nonsense", to = git::Target::index, reverse = false } is git::git_failed)
+    }
+}

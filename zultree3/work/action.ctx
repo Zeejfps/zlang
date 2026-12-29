@@ -6,7 +6,7 @@
 //   get_effect       what it makes stale, whether it talks to a remote, and whom it is done as. Pure.
 //
 // What each does, and what its fields and its results are, is said at the fn of the same name in
-// ../git.
+// git/core.
 
 namespace work {
     union Action {
@@ -92,7 +92,7 @@ namespace work {
     // says there why. The Spans of the others are of the Report's words.
     //
     // `would_lose`: nothing was done, as something git has no copy of would be lost, which `losses` name
-    // (../git/losses.ctx): files, folders and links in the way, commits that nothing else has. Tell the
+    // (git/core/losses.ctx): files, folders and links in the way, commits that nothing else has. Tell the
     // user, and if they say so do it by act_anyway, with these.
     union Outcome {
         done,

@@ -1,0 +1,140 @@
+// What is run in a terminal, and the environment it gets.
+//
+// Every program gets this program's environment, and
+//
+//   TERM, COLORTERM         what it can be drawn: 256 colours, and 24-bit ones
+//   TERM_PROGRAM, TERM_PROGRAM_VERSION     who draws it: Options.name and Options.version
+//   COLORFGBG               whether the background is light, for programs that don't ask the terminal
+//
+// and doesn't get what is said of where this program was started, not of the user (is_dropped):
+//
+//   - this program's own: Options.own_env.
+//   - a git command's, if one started this program: its -c settings (GIT_CONFIG_PARAMETERS, and GIT_CONFIG_COUNT
+//     with its keys and values) and its repository (what `git rev-parse --local-env-vars` lists), by which
+//     every git in the shell would work on that one. GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM and GIT_CONFIG_NOSYSTEM stay:
+//     they are where a user's settings are.
+//   - another terminal's: which window, pane or session it was, by which programs go by what that one can do.
+//   - a Claude Code session's, if this program was started in one, which has CLAUDECODE: every CLAUDE_CODE_*
+//     and the few it sets besides; else a Claude Code in the shell takes itself for a part of that session.
+//     Outside one, CLAUDE_CODE_* are the user's settings, and stay.
+
+use std::{Proc, heap, list, proc, pty, utf8}
+
+namespace term {
+    // The names that go, whole or, with a `*`, by their beginning.
+    const OF_GIT: [_][]u8 = [
+        "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_*", "GIT_CONFIG_VALUE_*",
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_INTERNAL_SUPER_PREFIX",
+    ]
+    const OF_TERMINALS: [_][]u8 = [
+        "WT_SESSION", "WT_PROFILE_ID", "TERM_SESSION_ID", "TERMINFO", "WINDOWID", "COLUMNS", "LINES", "TMUX", "TMUX_PANE", "STY",
+        "ITERM_*", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION", "KITTY_*", "ALACRITTY_*", "WEZTERM_*", "GHOSTTY_*", "KONSOLE_*", "ConEmu*",
+        "VSCODE_*",
+    ]
+    const OF_CLAUDE: [_][]u8 = ["CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "NoDefaultCurrentDirectoryInExePath"]
+
+    // Whether `names` has `name`; on Windows whatever the case.
+    fn has_name { names: [][]u8, name: []u8, any_case: bool } -> bool {
+        for n in names {
+            if n.len == 0 { continue }
+            let whole = n[n.len - 1] != '*'
+            let part = if whole { n } else { n[..n.len - 1] }
+            if name.len < part.len or (whole and name.len != part.len) { continue }
+            if is_same{ a = name[..part.len], b = part, any_case } { return true }
+        }
+        return false
+    }
+
+    fn is_same { a: []u8, b: []u8, any_case: bool } -> bool {
+        if a.len != b.len { return false }
+        for c at i in a { if c != b[i] and not (any_case and to_lower{ c } == to_lower{ c = b[i] }) { return false } }
+        return true
+    }
+
+    fn to_lower { c: u8 } -> u8 { return if c >= 'A' and c <= 'Z' { c + 32 } else { c } }
+
+    fn is_dropped { name: []u8, own_env: [][]u8, in_claude: bool, git_editor: []u8, any_case: bool } -> bool {
+        if has_name{ names = own_env, name, any_case } or has_name{ names = OF_GIT[..], name, any_case } or has_name{ names = OF_TERMINALS[..], name, any_case } { return true }
+        // Claude Code has git open no editor, by one that does nothing.
+        return in_claude and (has_name{ names = OF_CLAUDE[..], name, any_case } or (is_same{ a = name, b = "GIT_EDITOR", any_case } and git_editor == "true"))
+    }
+
+    // The names of this program's variables that a program in a terminal doesn't get.
+    fn list_dropped { mut proc: Proc, own_env: [][]u8, mut into: list::List([]u8, heap::Heap) } -> ! {
+        let any_case = proc::os{ &proc } == std::Os::windows
+        let in_claude = proc::env{ &proc, name = "CLAUDECODE" } != null
+        let git_editor = proc::env{ &proc, name = "GIT_EDITOR" } ifnull ""
+        for entry in proc::environment{ &proc } {
+            // Windows has hidden ones that begin with "=".
+            let mut end: usize = 1
+            while end < entry.len and entry[end] != '=' { end = end + 1 }
+            if end >= entry.len { continue }
+            if is_dropped{ name = entry[..end], own_env, in_claude, git_editor, any_case } { try list::push{ list = &into, item = entry[..end] } }
+        }
+    }
+
+    // By the usual weights of the three for brightness.
+    fn is_light { color: vt::Rgb } -> bool { return (299 * @as(u32, color.r) + 587 * @as(u32, color.g) + 114 * @as(u32, color.b)) / 1000 >= 128 }
+
+    // What the shell is on this system: each is tried until one is found.
+    fn list_shells { mut proc: Proc } -> [3][2][]u8 {
+        return match proc::os{ &proc } {
+            windows => [["pwsh.exe", "-NoLogo"], ["powershell.exe", "-NoLogo"], [name_shell{ &proc, variable = "ComSpec", otherwise = "cmd.exe" }, ""]],
+            linux => [[name_shell{ &proc, variable = "SHELL", otherwise = "/bin/bash" }, ""], ["/bin/bash", ""], ["/bin/sh", ""]],
+            macos => [[name_shell{ &proc, variable = "SHELL", otherwise = "/bin/zsh" }, "-l"], ["/bin/zsh", "-l"], ["/bin/sh", "-l"]],
+        }
+    }
+
+    fn name_shell { mut proc: Proc, variable: []u8, otherwise: []u8 } -> []u8 {
+        let named = proc::env{ &proc, name = variable } ifnull ""
+        return if named.len > 0 { named } else { otherwise }
+    }
+
+    // Starts what `start` says, and gives its name for people.
+    fn start_program { mut proc: Proc, mut heap: heap::Heap, start: Start, size: vt::Size, mut name: Text } -> !pty::Pty {
+        let mut dropped = list::new([]u8){ realloc = heap::alloc, &heap }
+        defer list::free{ list = &dropped }
+        try list_dropped{ &proc, own_env = list::items{ list = start.own_env }, into = &dropped }
+        let mut program = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &program }
+        try utf8::push_fmt{ b = &program, text = @fmt("TERM_PROGRAM={}", start.program) }
+        let mut version = utf8::builder{ realloc = heap::alloc, &heap }
+        defer utf8::free{ b = &version }
+        try utf8::push_fmt{ b = &version, text = @fmt("TERM_PROGRAM_VERSION={}", start.version) }
+
+        let mut env = list::new([]u8){ realloc = heap::alloc, &heap }
+        defer list::free{ list = &env }
+        let colors: []u8 = if start.light { "COLORFGBG=0;15" } else { "COLORFGBG=15;0" }
+        for entry in ["TERM=xterm-256color", "COLORTERM=truecolor", utf8::view{ b = program }.bytes, utf8::view{ b = version }.bytes, colors] { try list::push{ list = &env, item = entry } }
+        for entry in list::items{ list = start.env } { try list::push{ list = &env, item = entry } }
+
+        let options = pty::Options{ env = list::items{ list = env }, unset_env = list::items{ list = dropped }, dir = start.folder, size = to_pty_size{ size }, grace = start.grace, .. }
+        if start.argv.len > 0 {
+            let argv: [][]u8 = list::items{ list = start.argv }
+            set_text{ text = &name, bytes = get_program_name{ path = argv[0] } }
+            return try pty::spawn{ &proc, argv, options }
+        }
+        let shells = list_shells{ &proc }
+        for shell in shells {
+            let argv: [][]u8 = shell[..if shell[1].len > 0 { 2 } else { 1 }]
+            set_text{ text = &name, bytes = get_program_name{ path = shell[0] } }
+            return pty::spawn{ &proc, argv, options } iferr err{ error } {
+                if error is proc::not_found { continue }
+                return error
+            }
+        }
+        return proc::not_found
+    }
+
+    fn get_program_name { path: []u8 } -> []u8 {
+        let mut from: usize = 0
+        for c at i in path { if c == '/' or c == '\\' { from = i + 1 } }
+        let file = path[from..]
+        return if file.len > 4 and is_same{ a = file[file.len - 4..], b = ".exe", any_case = true } { file[..file.len - 4] } else { file }
+    }
+
+    fn to_pty_size { size: vt::Size } -> pty::Size {
+        return pty::Size{ columns = size.columns, rows = size.rows, width = size.columns * size.cell_width, height = size.rows * size.cell_height }
+    }
+}

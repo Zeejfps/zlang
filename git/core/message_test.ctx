@@ -1,0 +1,129 @@
+// Committing, the lock file another git holds, and what an action's git is run with.
+
+use std::{Clock, Fs, Mem, Proc, Test, Threads, clock, fs, heap, list, proc, sync, task}
+
+namespace git_commit_action_tests {
+    fn commit { mut proc: Proc, mut fs: Fs, mut s: scene::Scene, message: []u8, amend: bool } -> !git::Committed {
+        return try git::commit{ &proc, &fs, said = &s.said, dir = s.dir, message, options = git::CommitOptions{ amend, .. } }
+    }
+
+    fn write_hook { mut proc: Proc, mut fs: Fs, mut t: Test, mut s: scene::Scene, name: []u8, body: []u8 } -> ! {
+        try scene::write{ &fs, &s, path = try scene::concat{ heap = s.heap, a = ".git/hooks/", b = name }, bytes = body }
+        if git::is_windows{ &proc } { return }
+        _ = try proc::run{ &proc, argv = ["chmod", "+x", try scene::join{ heap = s.heap, a = s.dir, b = try scene::concat{ heap = s.heap, a = ".git/hooks/", b = name } }], env = [] }
+    }
+
+    #test
+    fn commits_and_amends { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "commit-actions" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        @expect(&t, try commit{ &proc, &fs, &s, message = "nothing yet", amend = false } is nothing_staged)
+        try scene::write{ &fs, &s, path = "a", bytes = "one\n" }
+        @expect(&t, try commit{ &proc, &fs, &s, message = "nothing yet", amend = false } is nothing_staged)
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        @expect(&t, try commit{ &proc, &fs, &s, message = " \n", amend = false } is no_message)
+        let first = try commit{ &proc, &fs, &s, message = "-x: the first\n\n#1 stays, é too\n", amend = false }
+        @require(&t, first is done)
+        if first is done{ oid } { @expect(&t, oid == try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }) }
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["log", "--format=%B"] } == "-x: the first\n\n#1 stays, é too")
+        @expect(&t, try commit{ &proc, &fs, &s, message = "again", amend = true } is done)
+        @expect(&t, try scene::ask{ &proc, &fs, &t, &s, args = ["log", "--format=%s"] } == "again")
+
+        // Hooks: what one writes comes back with the commit, and one that refuses has its words. They
+        // don't inherit what the package's reads run with.
+        try write_hook{ &proc, &fs, &t, &s, name = "pre-commit", body = "#!/bin/sh\necho \"literal=$GIT_LITERAL_PATHSPECS locks=$GIT_OPTIONAL_LOCKS\"\n" }
+        try scene::write{ &fs, &s, path = "a", bytes = "two\n" }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        @expect(&t, try commit{ &proc, &fs, &s, message = "hooked", amend = false } is done)
+        @expect(&t, git::get_message{ said = s.said } == "literal= locks=")
+        try write_hook{ &proc, &fs, &t, &s, name = "pre-commit", body = "#!/bin/sh\necho 'not like this'\nexit 1\n" }
+        try scene::write{ &fs, &s, path = "a", bytes = "three\n" }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        @expect(&t, commit{ &proc, &fs, &s, message = "refused", amend = false } is git::git_failed)
+        @expect(&t, git::get_message{ said = s.said } == "not like this")
+        @expect(&t, try git::commit{ &proc, &fs, said = &s.said, dir = s.dir, message = "past it", options = git::CommitOptions{ skip_hooks = true, .. } } is done)
+    }
+
+    #test
+    fn says_who_is_missing_and_what_is_locked { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "locked" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "one\n", message = "first" }
+        try scene::write{ &fs, &s, path = "a", bytes = "two\n" }
+        let lock = try scene::join{ heap = &h, a = s.dir, b = ".git/index.lock" }
+        _ = try fs::write_all{ &fs, path = lock, bytes = "" }
+        @expect(&t, git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] } is git::locked)
+        @expect(&t, git::is_same_path{ a = git::get_lock{ said = s.said }, b = lock, windows = git::is_windows{ &proc } })
+        let named = try scene::concat{ heap = &h, a = git::get_lock{ said = s.said }, b = "" }
+
+        // Only that file, and only a lock: nothing else goes by this.
+        for other in ["a", ".git/config", ".git/none.lock", ".git/../a.lock"] {
+            let r = try git::remove_lock{ &proc, &fs, said = &s.said, dir = s.dir, path = try scene::join{ heap = &h, a = s.dir, b = other }, sure = true }
+            @expect(&t, r is not_a_lock or r is gone)
+        }
+        @expect(&t, try scene::read{ &fs, &s, path = "a" } == "two\n")
+        try scene::write{ &fs, &s, path = "mine.lock", bytes = "mine\n" }
+        @expect(&t, try git::remove_lock{ &proc, &fs, said = &s.said, dir = s.dir, path = try scene::join{ heap = &h, a = s.dir, b = "mine.lock" }, sure = true } is not_a_lock)
+        @expect(&t, try git::remove_lock{ &proc, &fs, said = &s.said, dir = s.dir, path = named, sure = true } is done)
+        @expect(&t, try git::remove_lock{ &proc, &fs, said = &s.said, dir = s.dir, path = named, sure = true } is gone)
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+
+        // The config's lock, whose message names the config.
+        _ = try fs::write_all{ &fs, path = try scene::join{ heap = &h, a = s.dir, b = ".git/config.lock" }, bytes = "" }
+        @expect(&t, git::write_profile{ &proc, &fs, said = &s.said, dir = s.dir, profile = git::Profile{ name = "B", email = "b@x", .. } } is git::locked)
+        @expect(&t, git::ends_with{ text = git::get_lock{ said = s.said }, suffix = "/.git/config.lock" })
+        @expect(&t, try git::remove_lock{ &proc, &fs, said = &s.said, dir = s.dir, path = try scene::concat{ heap = &h, a = git::get_lock{ said = s.said }, b = "" }, sure = true } is done)
+
+        // No name to commit as.
+        let mut env = git::make_args{ heap = &h }
+        for e in s.said.env { if not git::starts_with{ text = e, prefix = "GIT_CONFIG_GLOBAL=" } { try list::push{ list = &env, item = e } } }
+        try list::push{ list = &env, item = try scene::concat{ heap = &h, a = "GIT_CONFIG_GLOBAL=", b = try scene::join{ heap = &h, a = s.root, b = "none" } } }
+        s.said.env = try list::take{ list = &env }
+        try scene::git{ &proc, &fs, &t, &s, args = ["config", "user.useConfigOnly", "true"] }
+        @expect(&t, try commit{ &proc, &fs, &s, message = "nobody's", amend = false } is no_identity)
+    }
+
+    fn commit_slowly { mut proc: Proc, mut fs: Fs, mut threads: Threads, lent: scene::Lent, dir: []u8 } -> !git::Committed {
+        let said = sync::take{ owned = lent }
+        defer git::settle{ &proc, &fs, &threads, said = said }
+        return try git::commit{ &proc, &fs, said = said, dir, message = "slow", options = git::CommitOptions{ .. } }
+    }
+
+    // An action whose task is asked to stop leaves no git, nor a hook it started, and no commit.
+    #test
+    fn a_cancelled_commit_leaves_nothing_running { mut t: Test, mut proc: Proc, mut fs: Fs, mut mem: Mem, mut threads: Threads, mut clock: Clock } -> ! {
+        let mut h = heap::new{ &mem }
+        let mut s = try scene::start{ &proc, &fs, &t, heap = &h, names = scene::NAMES, name = "cancel-commit" } ifnull { return }
+        defer scene::end{ &fs, &s }
+        try scene::commit{ &proc, &fs, &t, &s, path = "a", bytes = "one\n", message = "first" }
+        let head = try scene::find{ &proc, &fs, &t, &s, name = "HEAD" }
+        try write_hook{ &proc, &fs, &t, &s, name = "pre-commit", body = "#!/bin/sh\necho > began\nfor i in 1 2 3 4 5 6; do for k in 1 2 3 4 5 6 7 8 9 10; do sleep 1; echo $i$k >> beats; done; done\n" }
+        try scene::write{ &fs, &s, path = "a", bytes = "two\n" }
+        try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        let began = try scene::join{ heap = &h, a = s.dir, b = "began" }
+        let from = clock::read_monotonic{ &clock }
+        {
+            let mut call: task::Task(!git::Committed)
+            try task::start_concurrent{ &threads, task = &call, run = commit_slowly{ &proc, &fs, &threads, lent = scene::lend{ said = &s.said }, dir = s.dir, _ } }
+            while fs::get_kind{ &fs, path = began } is err and clock::read_monotonic{ &clock } - from < 20000000000 { std::thread::sleep{ &threads, nanoseconds = 10000000 } }
+            // The commit's own git is one of those that keep a lock from being removed unasked.
+            @expect(&t, try git::count_gits{ &proc, heap = &h } > 0)
+            @expect(&t, task::cancel{ &threads, task = &call } is task::cancelled)
+        }
+        @require(&t, fs::get_kind{ &fs, path = began } is ok)
+        // The hook, which writes every second for a minute, has written its last.
+        let beats = try scene::read{ &fs, &s, path = "beats" }
+        std::thread::sleep{ &threads, nanoseconds = 3000000000 }
+        @expect(&t, try scene::read{ &fs, &s, path = "beats" } == beats)
+        @expect(&t, try scene::find{ &proc, &fs, &t, &s, name = "HEAD" } == head)
+        // The lock it may have left is found, and can go.
+        let next = git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        if next is git::locked {
+            let lock = try scene::concat{ heap = &h, a = git::get_lock{ said = s.said }, b = "" }
+            @expect(&t, try git::remove_lock{ &proc, &fs, said = &s.said, dir = s.dir, path = lock, sure = true } is done)
+            try git::stage{ &proc, &fs, said = &s.said, dir = s.dir, paths = ["a"] }
+        }
+    }
+}

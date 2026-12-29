@@ -1,5 +1,5 @@
-// The terminals: each an opened tab (tabs.ctx) with a shell in it, over ../term. Its look is
-// terminal_view.ctx over ../termview, what is asked about it terminal_dialogs.ctx.
+// The terminals: each an opened tab (tabs.ctx) with a shell in it, over term/session. Its look is
+// terminal_view.ctx over term/view, what is asked about it terminal_dialogs.ctx.
 //
 //   new_terminal         opens one in a folder of a repo
 //   follow_terminals     the host's, each turn: starts what is to start, takes what they tell, and lets go
@@ -15,7 +15,7 @@ use std::{Clock, Fs, Proc, Threads, fs, heap, list, task}
 namespace zultree3 {
     // What new terminals run: the user's shell, unless the program was told otherwise (main.ctx's --shell and
     // --replay).
-    // A replay is as large as ../vt/tests/recordings were, whatever the tab is.
+    // A replay is as large as term/vt/tests/recordings were, whatever the tab is.
     const REPLAY_COLUMNS: u16 = 120
     const REPLAY_ROWS: u16 = 34
     struct ShellChoice { argv: [][]u8 = [], replay: ?[]u8 = null }
@@ -209,11 +209,14 @@ namespace zultree3 {
             own.rows = REPLAY_ROWS
         }
         t.lines = app.store.settings.terminal.lines
-        t.session = term::open{ &proc, &fs, &threads, &clock, &library, terminals = &app.terminals.crew, &group, options = term::Options{ run, folder = list::items{ list = t.folder }, version = "3", size = own, theme = make_terminal_theme{ dark = t.dark }, scrollback = t.lines, .. } } iferr err{ error } {
+        t.session = term::open{ &proc, &fs, &threads, &clock, &library, terminals = &app.terminals.crew, &group, options = term::Options{ run, folder = list::items{ list = t.folder }, name = "zultree", version = "3", own_env = OWN_ENV[..], size = own, theme = make_terminal_theme{ dark = t.dark }, scrollback = t.lines, .. } } iferr err{ error } {
             t.state = term::State::failed{ why = error }
             return
         }
     }
+
+    // This program's own variables, which no program in a terminal gets.
+    const OWN_ENV: [_][]u8 = ["ZULTREE3_*"]
 
     // The program told at the start goes before the setting's, and that before the user's shell.
     fn choose_run { choice: ShellChoice, own: [][]u8 } -> term::Run {

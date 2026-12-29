@@ -33,7 +33,7 @@
 //   detached.ctx      HEAD on no branch, over the branches        leftovers.ctx  what a crash left
 //   hold.ctx          the answer before, while the next is read    dates.ctx, measures.ctx
 //   terminals.ctx     the terminals: opening, following and closing them; terminal_view.ctx a terminal's tab,
-//                     over ../termview; terminal_dialogs.ctx what is asked of them
+//                     over term/view; terminal_dialogs.ctx what is asked of them
 //   status_bar.ctx, notices.ctx, welcome.ctx, theme.ctx, keys.ctx
 
 use std::{Fs, fs, heap, list}

@@ -1,0 +1,54 @@
+# The diff view's walk through, photographed: sizes are those of --scale 1.
+#   kotor/tools/ctxc run diffview/sample -- --headless --script diffview/sample/tour.txt
+frames 4
+# Lines picked by a drag over the numbers: a removed one to an added one two rows on.
+move 330 370
+down
+frames 1
+move 330 410
+frames 1
+up
+frames 2
+shot ui/out/diffview-picked.png
+click "line actions/Stage"
+frames 3
+shot ui/out/diffview-patch.png
+key escape
+frames 2
+# Hidden lines opened: the program is asked for the text, then they show.
+click next
+click next
+click next
+click next
+frames 2
+click "diff/#1/all"
+click "diff/#2/all"
+frames 3
+shot ui/out/diffview-opened.png
+# Side by side, a hunk under the pointer.
+click "Side by side"
+frames 3
+move 900 400
+frames 2
+shot ui/out/diffview-split.png
+# Finding.
+click find
+frames 2
+type "unit"
+frames 2
+key enter
+frames 3
+shot ui/out/diffview-find.png
+key escape
+click "Side by side"
+click Wrap
+frames 3
+# Selected across lines.
+move 560 200
+down
+frames 1
+move 700 260
+frames 2
+up
+frames 2
+shot ui/out/diffview-select.png
