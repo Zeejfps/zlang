@@ -8,7 +8,10 @@
 // ClosePseudoConsole. That is called when the program ends, on a thread of Windows' pool, since it
 // waits there until the output has been read.
 //
-// The program is in a Job Object, which ends what is in it when this program ends or closes it.
+// The program is in a Job Object, by which what it started is found, and which ends nothing by itself. Of
+// those, `close` ends the ones that are on this console: Windows tells the console host of a process, and
+// this terminal's is the one that this program started for it (find_host). If this program ends without
+// closing, the host sees its pipes end, and closes the console as when its window is closed.
 
 namespace std {
     namespace os {
@@ -19,6 +22,8 @@ namespace std {
             input: u64,                     // and of the one it reads
             lock: Mutex,                    // held for `console`, which pty_ended may close as another task resizes it
             console: u64,                   // the HPCON; 0 once it is closed
+            host: u64,                      // the console host's process, once find_host has found it, and its id; 0 until then
+            host_id: u64,
             wait: u64,                      // the pool's wait for the program's end, before 11 24H2; 0 for none
             grace: u64,
         }
@@ -77,7 +82,7 @@ namespace std {
                 ClosePseudoConsole{ &proc, console }
                 return error
             }
-            terminal.* = Terminal{ child, output = output.ours, input = input.ours, lock = mutex_make{}, console, wait = 0, grace }
+            terminal.* = Terminal{ child, output = output.ours, input = input.ours, lock = mutex_make{}, console, host = 0, host_id = 0, wait = 0, grace }
             started = true
             let kernel32 = KERNEL32
             if let release = find_release{ &proc, module = GetModuleHandleW{ &proc, name = &kernel32[0] }, name = "ReleasePseudoConsole" } {
@@ -111,8 +116,10 @@ namespace std {
             close_console{ &proc, terminal = @cast(*mut Terminal, at) }
         }
 
-        // Closes the console, if it isn't closed. Its programs get CTRL_CLOSE_EVENT.
+        // Closes the console, if it isn't closed. Its programs get CTRL_CLOSE_EVENT. The host is looked for
+        // first, as it ends with them.
         fn close_console { mut proc: Proc, terminal: *mut Terminal } {
+            _ = visit_attached{ &proc, terminal, end = false }
             mutex_lock{ mutex = &terminal.lock }
             let console = terminal.console
             terminal.console = 0
@@ -146,8 +153,9 @@ namespace std {
         }
 
         // The output's pipe is closed first, so that nothing waits for it to be read: not the host, nor
-        // ClosePseudoConsole, which before 11 24H2 waits for the host. Then the programs are told
-        // (CTRL_CLOSE_EVENT), given the rest of `grace`, and ended with their job.
+        // ClosePseudoConsole, which before 11 24H2 waits for the host. Then the programs on the console are
+        // told (CTRL_CLOSE_EVENT), given the rest of `grace`, and ended. The others in the job go on, as
+        // its handle is all that is closed (close_child).
         fn pty_close { mut proc: Proc, terminal: *mut Terminal } {
             let until = tick_count_of{ &proc } + millis{ nanoseconds = terminal.grace }
             _ = close_handle{ &proc, handle = terminal.output }
@@ -156,11 +164,9 @@ namespace std {
             _ = close_handle{ &proc, handle = terminal.input }
             let child = terminal.child
             _ = WaitForSingleObject{ &proc, handle = child.id, ms = ms_until{ &proc, until } }
-            await_job{ &proc, job = child.group, until }
-            _ = TerminateJobObject{ &proc, job = child.group, code = @as(u32, proc::KILLED) }
-            let gone = tick_count_of{ &proc } + JOB_WAIT
-            _ = WaitForSingleObject{ &proc, handle = child.id, ms = ms_until{ &proc, until = gone } }
-            await_job{ &proc, job = child.group, until = gone }
+            await_attached{ &proc, terminal, end = false, until }
+            await_attached{ &proc, terminal, end = true, until = tick_count_of{ &proc } + ENDED_WAIT }
+            if terminal.host != 0 { _ = close_handle{ &proc, handle = terminal.host } }
             close_child{ &proc, child }
             c_free{ &proc, p = @cast(*mut u8, terminal) }
         }
@@ -169,26 +175,107 @@ namespace std {
         extern fn tick_count_of { mut proc: Proc } -> u64
 
         // How long pty_close waits, in milliseconds, for processes it has ended to be gone.
-        const JOB_WAIT: u64 = 1000
+        const ENDED_WAIT: u64 = 1000
 
         fn ms_until { mut proc: Proc, until: u64 } -> u32 {
             let now = tick_count_of{ &proc }
             return if now >= until { 0 } else { @as(u32, @min(until - now, @as(u64, INFINITE - 1))) }
         }
 
-        // Waits until nothing runs in `job`, or the time `until`. Windows signals nothing for that (a
-        // completion port aside), so it looks, more and more seldom.
-        fn await_job { mut proc: Proc, job: u64, until: u64 } {
+        // Waits until nothing is left on the console, or the time `until`; with `end`, ending what is. Windows
+        // signals nothing for that, so it looks, more and more seldom.
+        fn await_attached { mut proc: Proc, terminal: *mut Terminal, end: bool, until: u64 } {
             let mut nap: u32 = 1
-            while true {
-                let mut info = JobAccounting{ times = [0; 4], counts = [0; 4] }
-                if QueryInformationJobObject{ &proc, job, class = JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &info, size = @as(u32, @size_of(JobAccounting)), returned = null } == 0 { return }
-                if info.counts[2] == 0 { return }
+            while visit_attached{ &proc, terminal, end } > 0 {
                 let left = ms_until{ &proc, until }
                 if left == 0 { return }
                 proc_sleep{ &proc, ms = @min(nap, left) }
                 nap = @min(nap * 2, 16)
             }
+        }
+
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST: how many there are, how many of them are in `ids`, and those.
+        struct JobIds { assigned: u32, listed: u32, ids: [1024]u64 }
+        const JOB_OBJECT_BASIC_PROCESS_ID_LIST: i32 = 3
+
+        #c_symbol{ name = "QueryInformationJobObject" }
+        extern fn list_job { mut proc: Proc, job: u64, class: i32, mut info: JobIds, size: u32, returned: ?*mut u32 } -> i32
+        #c_symbol{ name = "OpenProcess" }
+        extern fn open_process { mut proc: Proc, access: u32, inherit: i32, id: u32 } -> u64
+        extern fn IsProcessInJob { mut proc: Proc, process: u64, job: u64, mut inside: i32 } -> i32
+
+        // PROCESS_QUERY_LIMITED_INFORMATION and SYNCHRONIZE, and PROCESS_TERMINATE.
+        const LOOK: u32 = 0x101000
+        const PROCESS_TERMINATE: u32 = 1
+
+        // How many processes are on the terminal: the program itself, wherever it is, and those in its job
+        // that are attached to its console. With `end` they are ended. Of more than fit in a JobIds the
+        // rest is seen once those have ended.
+        fn visit_attached { mut proc: Proc, terminal: *mut Terminal, end: bool } -> usize {
+            let job = terminal.child.group
+            let mut found: JobIds
+            _ = list_job{ &proc, job, class = JOB_OBJECT_BASIC_PROCESS_ID_LIST, info = &found, size = @as(u32, @size_of(JobIds)), returned = null }
+            let own = GetProcessId{ &proc, process = terminal.child.id }
+            let mut count: usize = 0
+            for id in found.ids[..@min(@as(usize, found.listed), found.ids.len)] {
+                let mut process = open_process{ &proc, access = LOOK | PROCESS_TERMINATE, inherit = 0, id = @trunc(u32, id) }
+                // One that may not be ended, as an administrator's.
+                if process == 0 { process = open_process{ &proc, access = LOOK, inherit = 0, id = @trunc(u32, id) } }
+                if process == 0 { continue }
+                defer _ = close_handle{ &proc, handle = process }
+                // Another process may have the id by now.
+                let mut inside: i32 = 0
+                if IsProcessInJob{ &proc, process, job, &inside } == 0 or inside == 0 { continue }
+                if WaitForSingleObject{ &proc, handle = process, ms = 0 } == 0 { continue }
+                if not is_attached{ &proc, terminal, process } and id != @as(u64, own) { continue }
+                count = count + 1
+                if end { _ = TerminateProcess{ &proc, process, code = @as(u32, proc::KILLED) } }
+            }
+            return count
+        }
+
+        // Whether `process` is on the terminal's console, whose host is found by the first that is: a host that
+        // this program started, and not for a console of its own.
+        fn is_attached { mut proc: Proc, terminal: *mut Terminal, process: u64 } -> bool {
+            let id = host_of{ &proc, process }
+            if id == 0 { return false }
+            if terminal.host != 0 { return id == terminal.host_id }
+            if id == host_of{ &proc, process = GetCurrentProcess{ &proc } } { return false }
+            let host = open_process{ &proc, access = LOOK, inherit = 0, id = @trunc(u32, id) }
+            if host == 0 { return false }
+            // PROCESS_BASIC_INFORMATION, whose last field is the id of the process that started it.
+            let mut basic: [6]u64 = [0; 6]
+            if query_process{ &proc, process = host, class = PROCESS_BASIC_INFORMATION, info = &basic[0], size = 48 } < 0 or basic[5] != @as(u64, GetCurrentProcessId{ &proc }) {
+                _ = close_handle{ &proc, handle = host }
+                return false
+            }
+            // While this handle is open no other process gets the host's id.
+            terminal.host = host
+            terminal.host_id = id
+            return true
+        }
+
+        // The id of the console host of `process`; 0 without a console. A process that was just started has its
+        // starter's until it has begun.
+        fn host_of { mut proc: Proc, process: u64 } -> u64 {
+            let mut id: u64 = 0
+            if query_process{ &proc, process, class = PROCESS_CONSOLE_HOST_PROCESS, info = &id, size = 8 } < 0 { return 0 }
+            return id & ~@as(u64, 3)                    // the low bits say other things
+        }
+
+        type QueryFn = extern fn{ mut proc: Proc, process: u64, class: i32, info: *mut u64, size: u32, returned: ?*mut u32 } -> i32
+        #c_symbol{ name = "GetProcAddress" }
+        extern fn find_query { mut proc: Proc, module: u64, name: cstr } -> ?QueryFn
+        const PROCESS_BASIC_INFORMATION: i32 = 0
+        const PROCESS_CONSOLE_HOST_PROCESS: i32 = 49
+        // "ntdll.dll" and a zero.
+        const NTDLL: [10]u16 = [110, 116, 100, 108, 108, 46, 100, 108, 108, 0]
+
+        // An NTSTATUS, below 0 for a failure.
+        fn query_process { mut proc: Proc, process: u64, class: i32, info: *mut u64, size: u32 } -> i32 {
+            let ntdll = NTDLL
+            let query = find_query{ &proc, module = GetModuleHandleW{ &proc, name = &ntdll[0] }, name = "NtQueryInformationProcess" } ifnull { return -1 }
+            return query{ &proc, process, class, info, size, returned = null }
         }
     }
 }

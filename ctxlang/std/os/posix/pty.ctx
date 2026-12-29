@@ -22,6 +22,7 @@ namespace std {
         extern fn ptsname_r { mut proc: Proc, fd: i32, name: *mut u8, size: usize } -> i32
         extern fn tcgetattr { mut proc: Proc, fd: i32, settings: *mut Settings } -> i32
         extern fn tcsetattr { mut proc: Proc, fd: i32, when: i32, settings: *Settings } -> i32
+        extern fn tcgetpgrp { mut proc: Proc, fd: i32 } -> i32
         extern fn waitid { mut proc: Proc, kind: i32, id: u32, info: *mut [128]u8, options: i32 } -> i32
 
         // struct winsize, whose cells come rows first.
@@ -141,36 +142,45 @@ namespace std {
         }
 
         // Closing the master is what closing a terminal's window does: the system sends SIGHUP to the
-        // program, its session's leader, and to the foreground group, and what they write from then
-        // on fails rather than waits. A shell passes it on to its jobs; what is left of the session
-        // once the program has ended is told here. Then it is all ended, before the program is
-        // reaped.
+        // program, its session's leader, and once that has ended to the foreground group; what they
+        // write from then on fails rather than waits. A shell passes it on to its jobs. The foreground
+        // group is told here at once, for a program that doesn't end. Then what is still there of the
+        // program's own group and the foreground group is ended, but what ignores SIGHUP, as nohup has
+        // it. Jobs in the background are the shell's to tell. The program is reaped last.
         fn pty_close { mut proc: Proc, terminal: *mut Terminal } {
             let pid = terminal.pid
             let until = deadline{ &proc, nanoseconds = terminal.grace }
+            let front = tcgetpgrp{ &proc, fd = terminal.master }
             sys::stop_reader{ &proc, terminal }
             _ = close_fd{ &proc, fd = terminal.master }
-            let found = sys::await_exit{ &proc, pid, nanoseconds = terminal.grace, cancel = 0 } iferr { TIMED_OUT }
-            if found == EXITED and sys::signal_session{ &proc, session = pid, signal = SIGHUP } > 0 {
-                _ = sys::signal_session{ &proc, session = pid, signal = sys::SIGCONT }      // for one that is stopped
-                await_session{ &proc, session = pid, signal = 0, until }
+            let ends = Ends{ session = pid, front = if front > 0 { front } else { pid } }
+            if ends.front != pid {
+                _ = sys::signal_group{ &proc, session = pid, group = front, signal = SIGHUP }
+                _ = sys::signal_group{ &proc, session = pid, group = front, signal = sys::SIGCONT }     // for one that is stopped
             }
-            _ = c_kill{ &proc, pid = 0 - pid, signal = SIGKILL }
-            await_session{ &proc, session = pid, signal = SIGKILL, until = deadline{ &proc, nanoseconds = SESSION_WAIT } }
+            _ = sys::await_exit{ &proc, pid, nanoseconds = terminal.grace, cancel = 0 } iferr { TIMED_OUT }
+            await_groups{ &proc, ends, signal = 0, until }
+            await_groups{ &proc, ends, signal = SIGKILL, until = deadline{ &proc, nanoseconds = ENDED_WAIT } }
             // Reaped now, or once it ends: what another user runs (sudo) this one may not end.
             release{ &proc, child = proc::Child{ id = @as(u64, pid), group = 0, cleanup = 0, stdin = null, stdout = null, stderr = null, .. } }
             c_free{ &proc, p = @cast(*mut u8, terminal) }
         }
 
         // How long pty_close waits for processes it has ended to be gone.
-        const SESSION_WAIT: u64 = 1000000000
+        const ENDED_WAIT: u64 = 1000000000
 
-        // Sends `signal` (0 for none) to what runs of the session, until nothing does, or the time
-        // `until`: again each time, as one may have started another meanwhile. Nothing tells a program
-        // of the end of processes that aren't its children, so it looks, more and more seldom.
-        fn await_session { mut proc: Proc, session: i32, signal: i32, until: u64 } {
+        // What pty_close ends: of the session, its leader's group and the one that was in front.
+        struct Ends { session: i32, front: i32 }
+
+        // Sends `signal` (0 for none) to what runs of them, until nothing does, or the time `until`: again
+        // each time, as one may have started another meanwhile. Nothing tells a program of the end of
+        // processes that aren't its children, so it looks, more and more seldom.
+        fn await_groups { mut proc: Proc, ends: Ends, signal: i32, until: u64 } {
             let mut nap: u64 = 1000000
-            while sys::signal_session{ &proc, session, signal } > 0 {
+            while true {
+                let mut count = sys::signal_group{ &proc, session = ends.session, group = ends.session, signal }
+                if ends.front != ends.session { count = count + sys::signal_group{ &proc, session = ends.session, group = ends.front, signal } }
+                if count == 0 { return }
                 let left = remaining{ &proc, deadline = until }
                 if left == 0 { return }
                 let t = Timespec{ sec = 0, nsec = @as(i64, @min(nap, left)) }

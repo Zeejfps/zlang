@@ -759,12 +759,20 @@ terminal), so that it is found, its arguments quoted and its errors told as `pro
   keeps the program from ending. So a thread reads the master from the start into a ring of 1 MiB, and
   `read` takes from it. This was measured on a Mac by another program (GitBench's terminal), whose
   answer it is too. std's has been compiled for macOS, and not run there.
-- **`close`** closes the master, for which the system sends SIGHUP to the session's leader and its
-  foreground group. After the leader has ended, or `grace`, it finds what is left by the session's id,
-  in /proc or by `getsid`, since a shell gives each job a process group of its own; tells it (SIGHUP,
-  SIGCONT), and ends it (SIGKILL) until nothing is found. The leader is reaped last, so that its id,
-  the session's, can't be another's meanwhile; that is also why `wait` leaves it unreaped. On Windows
-  the Job Object is all of it.
+- **`close` on Linux and macOS** closes the master, for which the system sends SIGHUP to the session's
+  leader and, once that has ended, to its foreground group (`tcgetpgrp`, asked before), which is told here
+  too. After the leader has ended, or `grace`, it ends (SIGKILL) what is left of those two groups in the
+  session, as /proc or `getsid` tell of them, but for what ignores SIGHUP (SigIgn, or `p_sigignore`),
+  since that is what `nohup` does. Jobs in the background are left to the shell, as when a window is
+  closed. The leader is reaped last, so that its id, the session's, can't be another's meanwhile; that is
+  also why `wait` leaves it unreaped.
+- **`close` on Windows** ends what is on the console. No call tells which processes are, but from inside
+  the console, so the program's Job Object, which limits nothing, gives those it started, and
+  `NtQueryInformationProcess` (class 49, ProcessConsoleHostProcess, not documented, there since Windows 7)
+  the console host of each: the one that is a child of this program, and not its own console's, is the
+  terminal's. Without that call only the program itself would be ended here; the host still tells the
+  others, and Windows ends each that hasn't gone 5 seconds later. That is also what happens when this
+  program ends without `close`.
 
 Its tests (std/tests/pty.ctx) run the test program itself on the terminals, as std/tests/pty_child.ctx
 says, whose `#test_main` leaves all else to std's runner.

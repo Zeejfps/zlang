@@ -378,8 +378,8 @@ namespace pty_tests {
         return count
     }
 
-    // A program that pays no heed to the terminal's closing is ended, and what it started, in groups
-    // of their own, with it; also by a task that was cancelled.
+    // Programs that pay no heed to the terminal's closing are ended, with what they started on it; also
+    // by a task that was cancelled.
     #test
     fn ends_what_does_not_end_by_itself { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
         let mut heap = heap::new{ &mem }
@@ -391,13 +391,50 @@ namespace pty_tests {
         @expect(&t, task::cancel{ &threads, task = &running } is task::cancelled)
         for id in ids {
             @expect(&t, id != 0)
-            // Ended, and gone within moments.
-            for _ in 0..1000 {
-                if not pty_system::is_running{ &proc, id } { break }
-                thread::sleep{ &threads, nanoseconds = 5000000 }
-            }
-            @expect(&t, not pty_system::is_running{ &proc, id })
+            @expect(&t, ends_soon{ &proc, &threads, id })
         }
+    }
+
+    // Whether process `id` is gone within moments.
+    fn ends_soon { mut proc: Proc, mut threads: Threads, id: u32 } -> bool {
+        for _ in 0..1000 {
+            if not pty_system::is_running{ &proc, id } { return true }
+            thread::sleep{ &threads, nanoseconds = 5000000 }
+        }
+        return false
+    }
+
+    // What isn't on the terminal goes on when it is closed: a program that let go of it, as one with
+    // windows of its own never had it, and what nohup started, where there is that.
+    #test
+    fn leaves_what_is_not_on_it { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let kinds: [][]u8 = if is_windows{ &proc } { ["away"] } else { ["away", "nohup"] }
+        for kind in kinds {
+            let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "beside", kind], options = pty::Options{ grace = 50000000, .. } }
+            let mut heard = hear{ heap = &heap, pty }
+            let mut ids: [2]u32 = [0; 2]
+            while find_ids{ heard, into = ids[..] } < 2 { read_more{ &proc, &heard } iferr { break } }
+            pty::close{ &proc, pty }
+            @expect(&t, ids[1] != 0)
+            @expect(&t, ends_soon{ &proc, &threads, id = ids[0] })
+            // If closing ended it, it is as gone as the other.
+            @expect(&t, ids[1] != 0 and pty_system::is_running{ &proc, id = ids[1] })
+            if ids[1] != 0 { pty_system::end_process{ &proc, id = ids[1] } }
+        }
+    }
+
+    // A program that ends without closing its terminals: what is on them ends, as the system closes them.
+    #test
+    fn a_crash_closes_its_terminals { mut t: Test, mut proc: Proc, mut mem: Mem, mut threads: Threads } -> ! {
+        let mut heap = heap::new{ &mem }
+        let pty = try pty::spawn{ &proc, argv = [find_child{ &proc }, "--pty-child", "crash"], options = make_options{} }
+        defer pty::close{ &proc, pty }
+        let mut heard = hear{ heap = &heap, pty }
+        try read_all{ &proc, &heard }
+        let mut ids: [1]u32 = [0]
+        @expect(&t, find_ids{ heard, into = ids[..] } == 1)
+        @expect(&t, ids[0] != 0 and ends_soon{ &proc, &threads, id = ids[0] })
     }
 
     fn run_deaf { mut proc: Proc, mut heap: Heap, child: []u8, ids: []mut u32, mut ready: sync::Atomic(bool) } -> ! {

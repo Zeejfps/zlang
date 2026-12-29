@@ -1,11 +1,16 @@
 // What pty's tests run on a pseudo-terminal (pty.ctx): this test program again, whose first argument
 // after `--pty-child` says what it does there. It says `ready` once it has begun, where a test waits for that.
 
-use std::{Args, Fs, Io, Mem, Proc, Stop, Test, Threads, fs, io, proc, stop, task, test, thread, utf8}
+use std::{Args, Fs, Io, Mem, Proc, Stop, Test, Threads, fs, io, proc, pty, stop, task, test, thread, utf8}
 
 namespace pty_child {
     fn say { mut io: Io, text: []u8 } {
         io::write{ &io, to = io::Stream::out, bytes = text }
+        io::flush{ &io }
+    }
+
+    fn say_id { mut io: Io, mut proc: Proc } {
+        io::println_fmt{ &io, text = @fmt("id {}.", pty_system::read_id{ &proc }) }
         io::flush{ &io }
     }
 
@@ -146,16 +151,47 @@ namespace pty_child {
         }
         if what == "deaf" {
             // Never reads, never ends by itself, and pays no heed to being asked to; nor does what it
-            // starts, in a group of its own, which starts one more.
-            pty_system::ignore_hangup{ &proc }
+            // starts, which starts one more.
+            pty_system::catch_hangup{ &proc }
             let left = number{ args, at = 1 }
-            io::println_fmt{ &io, text = @fmt("id {}.", pty_system::read_id{ &proc }) }
-            io::flush{ &io }
+            say_id{ &io, &proc }
             if left > 0 {
                 let less: []u8 = if left == 2 { "1" } else { "0" }
-                _ = try start_other{ &proc, args = ["deaf", less], group = true }
+                _ = try start_other{ &proc, args = ["deaf", less], group = pty_system::ENDS_GROUPS }
             }
             while true { thread::sleep{ &threads, nanoseconds = 60000000000 } }
+        }
+        if what == "beside" {
+            // Starts what isn't to end with the terminal, and stays. Its id comes through a pipe, once it
+            // is off the terminal.
+            say_id{ &io, &proc }
+            let mut child = try proc::spawn{ &proc, argv = [proc::exe_path{ &proc }, "--pty-child", args[1]], options = proc::Options{ stdout = proc::Stdio::pipe, .. } }
+            let mut buf: [64]u8
+            let n = try proc::read{ &proc, pipe = child.stdout ifnull { return 1 }, into = buf[..] }
+            say{ &io, text = buf[..n] }
+            thread::sleep{ &threads, nanoseconds = 60000000000 }
+            return 0
+        }
+        if what == "away" or what == "nohup" or what == "stay" {
+            if what == "away" { pty_system::leave_terminal{ &proc } }
+            if what == "nohup" { pty_system::ignore_hangup{ &proc } }
+            say_id{ &io, &proc }
+            thread::sleep{ &threads, nanoseconds = 60000000000 }
+            return 0
+        }
+        if what == "crash" {
+            // Ends with a program running on a terminal of its own, which it says the id of.
+            let pty = try pty::spawn{ &proc, argv = [proc::exe_path{ &proc }, "--pty-child", "stay"], options = pty::Options{ .. } }
+            let mut buf: [4096]u8
+            let mut text: []u8 = ""
+            while text.len == 0 {
+                let n = try pty::read{ &proc, pty, into = buf[..] }
+                if n == 0 { return 1 }
+                let some: []u8 = buf[..n]
+                for i in 0..n { if some[i..].len > 4 and some[i..i + 3] == "id " { text = some[i..] } }
+            }
+            say{ &io, text }
+            return 0
         }
         if what == "leave" {
             // Ends at once, and what it leaves on the terminal says its last words after that.

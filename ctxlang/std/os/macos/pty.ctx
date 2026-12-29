@@ -167,9 +167,9 @@ namespace std {
             }
         }
 
-        // Sends `signal`, or none for 0, to each process of `session` that hasn't ended. Returns how
-        // many there were.
-        fn signal_session { mut proc: os::Proc, session: i32, signal: i32 } -> usize {
+        // Sends `signal`, or none for 0, to each process of `group` in `session` that hasn't ended, but those
+        // other than the session's leader that ignore SIGHUP. Returns how many there were.
+        fn signal_group { mut proc: os::Proc, session: i32, group: i32, signal: i32 } -> usize {
             let mem = os::c_malloc{ &proc, size = PIDS_MOST * 4 } ifnull { return 0 }
             defer os::c_free{ &proc, p = mem }
             let bytes = list_processes{ &proc, kind = PROC_ALL_PIDS, info = 0, buffer = mem, size = @as(i32, PIDS_MOST * 4) }
@@ -178,11 +178,25 @@ namespace std {
             for pid in @slice(@cast(*i32, mem), @as(usize, bytes) / 4) {
                 if pid <= 0 or getsid{ &proc, pid } != session { continue }
                 let info = read_info{ &proc, pid } ifnull { continue }
-                if info.ended { continue }
+                if info.ended or info.group != @as(u64, group) { continue }
+                if pid != session and ignores_hangup{ &proc, pid } { continue }
                 count = count + 1
                 if signal != 0 { _ = os::c_kill{ &proc, pid, signal } }
             }
             return count
+        }
+
+        #c_symbol{ name = "sysctl" }
+        extern fn read_process { mut proc: os::Proc, name: *[4]i32, name_len: u32, old: *mut [162]u32, mut size: usize, new: ?*u8, new_size: usize } -> i32
+
+        // Whether `pid` ignores SIGHUP, signal 1: the lowest bit of p_sigignore, a u32 at 232 of the
+        // struct kinfo_proc, of 648 bytes, that sysctl gives for CTL_KERN, KERN_PROC, KERN_PROC_PID.
+        fn ignores_hangup { mut proc: os::Proc, pid: i32 } -> bool {
+            let name: [4]i32 = [1, 14, 1, pid]
+            let mut info: [162]u32
+            let mut size: usize = 648
+            if read_process{ &proc, name = &name, name_len = 4, old = &info, &size, new = null, new_size = 0 } != 0 or size != 648 { return false }
+            return info[58] & 1 == 1
         }
     }
 }

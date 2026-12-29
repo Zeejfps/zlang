@@ -78,6 +78,21 @@ namespace pty_system {
         return 1
     }
 
+    // Whether what is in a process group of its own ends with the terminal.
+    const ENDS_GROUPS: bool = true
+
+    extern fn FreeConsole { mut proc: Proc } -> i32
+    fn leave_terminal { mut proc: Proc } { _ = FreeConsole{ &proc } }
+
+    fn catch_hangup { mut proc: Proc } { ignore_hangup{ &proc } }
+
+    extern fn TerminateProcess { mut proc: Proc, process: u64, code: u32 } -> i32
+    fn end_process { mut proc: Proc, id: u32 } {
+        let handle = OpenProcess{ &proc, access = 1, inherit = 0, id }
+        _ = TerminateProcess{ &proc, process = handle, code = 1 }
+        _ = close_handle{ &proc, handle }
+    }
+
     // Goes on when the terminal is closed, and for Ctrl-C.
     fn ignore_hangup { mut proc: Proc } { _ = set_handler{ &proc, handler = on_event, add = 1 } }
 

@@ -25,9 +25,10 @@ namespace std {
             return try os::read_master{ &proc, &cancel, master = terminal.master, into }
         }
 
-        // Sends `signal`, or none for 0, to each process of `session` that hasn't ended, as /proc tells
-        // of them. Returns how many there were.
-        fn signal_session { mut proc: os::Proc, session: i32, signal: i32 } -> usize {
+        // Sends `signal`, or none for 0, to each process of `group` in `session` that hasn't ended, as /proc
+        // tells of them, but those other than the session's leader that ignore SIGHUP. Returns how many
+        // there were.
+        fn signal_group { mut proc: os::Proc, session: i32, group: i32, signal: i32 } -> usize {
             let dir = proc_opendir{ &proc, path = "/proc" }
             if dir == 0 { return 0 }
             defer _ = proc_closedir{ &proc, dir }
@@ -41,11 +42,31 @@ namespace std {
                 let n = read_small_file{ &proc, path = p, into = text[..] }
                 if n < 0 { continue }
                 let stat = parse_stat{ text = text[..@as(usize, n)] } ifnull { continue }
-                if stat.session != @as(u64, session) or stat.ended { continue }
+                if stat.session != @as(u64, session) or stat.group != @as(u64, group) or stat.ended { continue }
+                if pid != @as(u64, session) and ignores_hangup{ &proc, pid } { continue }
                 count = count + 1
                 if signal != 0 { _ = os::c_kill{ &proc, pid = @as(i32, pid), signal } }
             }
             return count
         }
+
+        // Whether `pid` ignores SIGHUP, signal 1: the lowest bit of SigIgn in its /proc/PID/status, a
+        // number in base 16.
+        fn ignores_hangup { mut proc: os::Proc, pid: u64 } -> bool {
+            let mut path: [48]u8
+            let stat = c::bytes{ s = stat_path{ into = &path, pid } }.len
+            slice::copy(u8){ dst = path[stat..stat + 3], src = "us\0" }
+            let mut buf: [4096]u8
+            let n = read_small_file{ &proc, path = @cast(cstr, &path[0]), into = buf[..] }
+            let text: []u8 = buf[..@as(usize, @max(n, 0))]
+            let name = "SigIgn:\t"
+            for i in 0..text.len {
+                if text.len - i < name.len + 16 { return false }
+                if text[i..i + name.len] == name { return hex_digit{ c = text[i + name.len + 15] } & 1 == 1 }
+            }
+            return false
+        }
+
+        fn hex_digit { c: u8 } -> u8 { return if c <= '9' { c -% '0' } else { c -% 'a' +% 10 } }
     }
 }

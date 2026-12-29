@@ -50,7 +50,23 @@ namespace pty_system {
         return [@as(u32, w.columns), @as(u32, w.rows)]
     }
 
-    // Goes on when the terminal is closed, and for Ctrl-C.
+    // Whether what is in a process group of its own ends with the terminal.
+    const ENDS_GROUPS: bool = false
+
+    extern fn setsid { mut proc: Proc } -> i32
+    fn leave_terminal { mut proc: Proc } { _ = setsid{ &proc } }
+
+    #c_symbol{ name = "signal" }
+    extern fn set_handler { mut proc: Proc, signal: i32, handler: extern fn{ signal: i32 } } -> u64
+    #c_callback{ any_thread = true }
+    fn on_signal { signal: i32 } {}
+
+    // Goes on when the terminal is closed, without ignoring that.
+    fn catch_hangup { mut proc: Proc } { _ = set_handler{ &proc, signal = 1, handler = on_signal } }
+
+    fn end_process { mut proc: Proc, id: u32 } { _ = kill{ &proc, pid = @as(i32, id), signal = 9 } }
+
+    // Goes on when the terminal is closed, as what nohup starts, and for Ctrl-C.
     fn ignore_hangup { mut proc: Proc } {
         _ = signal{ &proc, signal = 1, handler = 1 }
         _ = signal{ &proc, signal = 2, handler = 1 }
