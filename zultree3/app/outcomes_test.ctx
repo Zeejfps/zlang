@@ -4,7 +4,7 @@ use std::{Mem, Test, heap, list}
 
 namespace zultree3_tests {
     fn make_report { heap: *mut heap::Heap, action: work::Action, outcome: work::Outcome, words: []u8 } -> work::Report {
-        return work::Report{ ticket = 1, repo = 1, action, outcome, words = zultree3::make_text_of{ heap, text = words }, lock = git::make_text{ heap }, aside = null, keep = work::make_keep{ heap } }
+        return work::Report{ ticket = 1, repo = 1, action, outcome, words = zultree3::make_text_of{ heap, text = words }, lock = git::make_text{ heap }, aside = null, left_over = git::make_text{ heap }, keep = work::make_keep{ heap } }
     }
 
     #test
