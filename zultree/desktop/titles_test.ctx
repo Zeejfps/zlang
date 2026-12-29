@@ -158,8 +158,8 @@ namespace long_title_tests {
         @expect(&t, tabs.widest == most)
         // the list: an item no wider than its most, wider than a tab
         @expect(&t, item.rect.w > most and item.rect.w <= ui::to_pixels{ ui, length = ui::DOCK_TAB_MOST * ui::DOCK_LIST_MOST })
-        // every title drawn cut, none whole
-        @expect(&t, drawn.whole == 0 and drawn.other == 0 and drawn.cut >= 4)
+        // every title drawn cut, none whole: two in the list and one in the strip, which is scrolled to the tab shown
+        @expect(&t, drawn.whole == 0 and drawn.other == 0 and drawn.cut >= 3)
         @expect(&t, ui.stats.problems == 0 and ui.stats.dropped == 0)
     }
 
