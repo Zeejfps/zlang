@@ -26,6 +26,10 @@ saved. View > Reset layout puts it back.
 ### Panels
 
 Every tab has an icon before its name, in the strip and wherever else it is named (`get_tab_icon`).
+
+On Windows 11 the title bar is the app's own: its icon, the menus, Back and Forward, and the window's
+buttons in one row, which the window is moved by (`show_menu_bar`). Elsewhere the menus are a row under
+the system's title bar. The icon is `icon/`: a fir that is a Z.
 Each panel exists once, hides when closed, and comes back from the View menu or its key.
 
 | Tab | Shows |

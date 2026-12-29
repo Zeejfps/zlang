@@ -16,6 +16,7 @@
 //   --timing             when it stops, how long its frames took: made, laid out and handed to GL
 //   --shell WORD         what new terminals run in place of the user's shell; again for each of its arguments
 //   --replay FILE        new terminals play FILE, what a program once wrote, in place of a shell, on 120 by 34 cells
+//   --title-bar          a headless run draws the title bar too, which is the app's own on Windows 11
 //   --hold PATH          a scripted run stands still while a file is at PATH, for another program to do
 //                        something meanwhile that the app is to see
 //   --unsettled          a scripted run waits for what is read, and not for what is done: to see it on its way
@@ -44,7 +45,7 @@ const WRITE_AFTER: u64 = 1000000000
 // The longest a scripted frame waits for git, in nanoseconds.
 const PATIENCE: u64 = 20000000000
 
-struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false, shell: [16][]u8 = [""; 16], shell_len: usize = 0, replay: ?[]u8 = null }
+struct Options { host: ui_desk::Options, app_data: ?[]u8 = null, repo: ?[]u8 = null, shots: ?[]u8 = null, now: u64 = 0, theme: ?ui::ThemeChoice = null, sized: bool = false, timing: bool = false, hold: ?[]u8 = null, unsettled: bool = false, shell: [16][]u8 = [""; 16], shell_len: usize = 0, replay: ?[]u8 = null, title_bar: bool = false }
 
 fn main {
     mut io: Io, mut fs: Fs, mut mem: Mem, mut proc: Proc, mut threads: Threads, mut clock: Clock,
@@ -60,7 +61,7 @@ fn main {
         }
     }
     let opts = read_options{ &io, args } ifnull {
-        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--shell WORD]... [--replay FILE] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH] | zultree3 --licenses" } }
+        io::eprintln{ &io, s = utf8::from_literal{ "usage: zultree3 [--app-data DIR] [--repo PATH] [--now SECONDS] [--theme dark|light|system] [--scale S] [--size WxH] [--lang TAG] [--headless] [--script PATH] [--frames N] [--shot PATH] [--shots DIR] [--timing] [--title-bar] [--shell WORD]... [--replay FILE] [--hold PATH] [--unsettled] [--font PATH] [--icons PATH] | zultree3 --licenses" } }
         return 2
     }
     let mut folder_buf: [4096]u8
@@ -144,6 +145,7 @@ fn main {
     zultree3::list_repos{ &app } iferr err{ error } { io::eprint_fmt{ &io, text = @fmt("zultree3: {}\n", error) } }
     zultree3::note_condition{ &app }
     if let path = opts.repo { open_path{ &fs, &app, path } }
+    app.mark = ui_pic::read_picture{ heap = &h, bytes = MARK_PNG, kind = image::Kind::png, limits = image::Limits{ .. } } iferr { ui_pic::Picture{ .. } }
     let mut log: [16384]u8
     let mut shell = Shell{ app = &app, folder, lang, system_lang, forced_lang = opts.host.lang, theme = opts.theme, chosen = app.store.settings.theme, scale = opts.host.scale, clock_now = opts.now, frozen, scripted = opts.host.script != null, hold = opts.hold, unsettled = opts.unsettled, timing = opts.timing, times = list::new(u32){ realloc = heap::alloc, heap = &h }, .. }
     let code = run{ &io, &sdl, lib = fonts_lib, &clock, &proc, &threads, &fs, woken, &library, group = &keepers, &shell, heap = &arena, clip_heap = &h, opts, face, icons, styles, mono, log = log[..] } iferr err{ error } {
@@ -183,6 +185,11 @@ fn read_options { mut io: Io, args: Args } -> ?Options {
         if args[i] == "--size" { o.sized = true }
         if args[i] == "--unsettled" {
             o.unsettled = true
+            i = i + 1
+            continue
+        }
+        if args[i] == "--title-bar" {
+            o.title_bar = true
             i = i + 1
             continue
         }
@@ -304,6 +311,7 @@ fn run {
     let mut d = try ui_desk::open{ &sdl, realloc = arena::alloc, &heap, program = PROGRAM, title = "zultree", opts = host, least_width = 480.0, least_height = 320.0, log }
     defer ui_desk::close{ desk = &d, &sdl }
     d.provider = ui_fonts::get_provider{ lib = &lib }
+    dress_window{ &shell, desk = &d, &sdl, size = ui_desk::Size{ width = host.width, height = host.height }, drawn = opts.title_bar }
     // Other tests go on beside a headless run, and so does the user.
     if d.headless { ui_sdl::keep_clipboard_apart{ host = &d.host } }
     shell.app.outside.stands_in = d.headless
@@ -330,7 +338,8 @@ fn run {
     shell.system_dark = ui_sdl::get_system_theme{ &sdl, host = &d.host } == ui_sdl::SystemTheme::dark
     shell.docks = try ui_desk::open_docks{ desk = &d, &sdl, zoom = opts.host.scale, opacity = 0.6, title = tr::window_title{ lang = shell.lang } }
     follow_scale{ &shell, desk = &d }
-    let failed = ui_desk::run{ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = host, program = take_turn{ &shell, &clock, &proc, &threads, woken, &library, &group, _ } }
+    let mut resized = Resized{ shell = &shell }
+    let failed = ui_desk::run_live(Resized){ desk = &d, &sdl, &io, &fs, &heap, uis = uis[..], opts = host, session = &resized, redraw = redraw_window, program = take_turn{ &shell, &clock, &proc, &threads, woken, &library, &group, _ } }
     follow_place{ &shell, desk = &d, &sdl }
     if shell.placed and shell.place.known { zultree3::keep_window_place{ store = &shell.app.store, place = shell.place } }
     if let dir = opts.shots {
@@ -392,6 +401,7 @@ fn take_turn {
                 return ui_desk::Reply{ .. }
             }
             let root = ui_desk::find_window_root{ docks, window } ifnull { return ui_desk::Reply{ .. } }
+            follow_title{ &shell, desk, &sdl, window }
             let before = app.changes
             let layout = app.tabs.layout
             let mut own = docks
@@ -426,9 +436,56 @@ fn take_turn {
                 if took { return ui_desk::Reply{ changed = true, .. } }
             }
         }
-        drawn => {}
+        drawn{ window } => { if window == ui_sdl::MAIN_WINDOW { ui_sdl::set_title_region{ host = desk.host, ui, title = app.title } } }
     }
     return ui_desk::Reply{ .. }
+}
+
+// A window drawn while its edge is dragged, when Windows keeps the loop to itself: laid out anew and
+// no more, as what was pressed or typed, and the work that is done, are the next turn's.
+struct Resized { shell: *mut Shell }
+
+fn redraw_window { mut session: Resized, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, mut io: Io, mut fs: Fs, mut ui: ui::Ui, turn: ui_desk::Turn } -> ui_desk::Reply {
+    match turn {
+        frame{ window } => {
+            let docks = session.shell.docks ifnull { return ui_desk::Reply{ .. } }
+            let root = ui_desk::find_window_root{ docks, window } ifnull { return ui_desk::Reply{ .. } }
+            ui.lang = session.shell.lang
+            follow_title{ shell = &session.shell.*, desk, &sdl, window }
+            let mut own = docks
+            zultree3::show_window{ &ui, &fs, app = &session.shell.app.*, root, windows = &own.windows, active = ui_sdl::get_focused_window{ host = desk.host } == window }
+            session.shell.docks = own
+        }
+        drawn{ window } => { if window == ui_sdl::MAIN_WINDOW { ui_sdl::set_title_region{ host = desk.host, ui, title = session.shell.app.title } } }
+        else => {}
+    }
+    return ui_desk::Reply{ .. }
+}
+
+// The window's icon and, where it can be the app's, its title bar (app.title). `drawn`: a headless run
+// draws one too.
+fn dress_window { mut shell: Shell, mut desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, size: ui_desk::Size, drawn: bool } {
+    let heap = shell.app.heap
+    if desk.headless {
+        shell.app.title.enabled = drawn
+        return
+    }
+    if let icon = (image::decode{ realloc = heap::alloc, heap, bytes = ICON_PNG, kind = image::Kind::png, limits = image::Limits{ .. } } iferr { null }) {
+        let mut own = icon
+        ui_sdl::set_icon{ &sdl, host = &desk.host, rgba = own.rgba, side = @as(i32, own.width) }
+        image::free_pixels{ realloc = heap::alloc, heap, pixels = &own }
+    }
+    let dark = ui_sdl::get_system_theme{ &sdl, host = &desk.host } == ui_sdl::SystemTheme::dark
+    let choice = shell.theme ifnull get_choice{ theme = shell.app.store.settings.theme }
+    let theme = zultree3::make_theme{ dark = ui::is_choice_dark{ choice, system_dark = dark } }
+    // What was the system's title bar is the app's room now, which the size is not to have grown by.
+    if ui_sdl::extend_title_bar{ &sdl, host = &desk.host, color = ui::get_chrome{ theme } } { ui_desk::fit_window{ &desk, &sdl, slot = 0, width = size.width, height = size.height } }
+}
+
+// The title bar as the system has it now: whether the window is maximised, and the button under the pointer.
+fn follow_title { mut shell: Shell, desk: ui_desk::Desk, mut sdl: ui_sdl::Sdl, window: ui_sdl::Window } {
+    if desk.headless or window != ui_sdl::MAIN_WINDOW { return }
+    shell.app.title = ui_sdl::get_title_bar{ &sdl, host = desk.host }
 }
 
 // A frame for the window of a root of the dock: a terminal in it has changed.

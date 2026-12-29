@@ -34,6 +34,9 @@ namespace zultree3 {
     const CTRL: u8 = ui::MOD_CTRL
     const CTRL_SHIFT: u8 = ui::MOD_CTRL | ui::MOD_SHIFT
 
+    // The height of the title bar the app draws itself.
+    const TITLE_HEIGHT: f32 = 36.0
+
     const COMMAND_COUNT: usize = 45
 
     const COMMANDS: [COMMAND_COUNT]CommandInfo = [
@@ -313,9 +316,20 @@ namespace zultree3 {
         if picked { run_command{ &app, command, repo } }
     }
 
+    // The menus and, where the window's title bar is the app's to draw (Windows 11), all of that: the
+    // icon at its left, and at its right the buttons that minimise, maximise and close the window, which
+    // it is moved by between them.
     fn show_menu_bar { mut ui: ui::Ui, mut app: App } {
         let lang = ui.lang
-        let bar = ui::begin_menu_bar{ &ui, opts = ui::Opts{ box = ui::Box{ fill = ui::get_chrome{ theme = ui.theme }, .. }, .. } }
+        let titled = app.title.enabled
+        app.title.id = if titled { ui::make_id{ ui, name = "menu bar" } } else { ui::NO_ID }
+        let mut box = ui::Box{ fill = ui::get_chrome{ theme = ui.theme }, .. }
+        if titled {
+            box.height = ui::fix{ size = TITLE_HEIGHT }
+            box.padding = ui::Insets{ left = 10.0, .. }
+        }
+        let bar = ui::begin_menu_bar{ &ui, opts = ui::Opts{ box, .. } }
+        if titled { add_app_icon{ &ui, &app } }
         for menu in [Menu::file, Menu::repo, Menu::view] {
             let label = match menu { file => tr::menu_file{ lang }, repo => tr::menu_repo{ lang }, else => tr::menu_view{ lang } }
             let scope = ui::begin_menu{ &ui, label, opts = ui::Opts{ id = match menu { file => "menu file", repo => "menu repo", else => "menu view" }, .. } }
@@ -336,6 +350,21 @@ namespace zultree3 {
             let tip = write_tip{ &ui, words, keys = get_keys{ app, command } }
             if add_flat_button{ &ui, name = if command == Command::back { "go back" } else { "go forward" }, icon = info.icon ifnull ui::lucide::chevron_left, tip, enabled = can_use{ app, command, repo = 0 } } { run_command{ &app, command, repo = 0 } }
         }
+        if titled {
+            let apart = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 10.0 }, .. } }
+            ui::end{ &ui, scope = apart }
+            ui::add_caption_buttons{ &ui, title = app.title, width = 46.0 }
+        }
         ui::end{ &ui, scope = bar }
+    }
+
+    // The app's icon, at the pixels it takes, with the room to the first menu.
+    fn add_app_icon { mut ui: ui::Ui, mut app: App } {
+        let side = ui::to_pixels{ ui, length = 18.0 }
+        let texels = @as(u32, side)
+        let image = ui_pic::show_rendition{ &ui, heap = app.heap, source = app.mark.pixels, r = &app.mark.view, width = texels, height = texels }
+        let el = ui::begin_element{ &ui, id = ui::NO_ID, axis = ui::Axis::row, box = ui::Box{ width = ui::fix{ size = 26.0 }, height = ui::fix_pixels{ size = side }, .. } }
+        if let i = image { ui::paint_region{ &ui, rect = ui::Rect{ x = 0, y = 0, w = side, h = side }, region = ui::Region{ image = i, width = side, height = side, .. }, tint = ui::Color{ r = 255, g = 255, b = 255, .. } } }
+        ui::end{ &ui, scope = el }
     }
 }

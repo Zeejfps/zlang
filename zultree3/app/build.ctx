@@ -30,6 +30,13 @@ fn build { mut b: Build, mut fs: Fs, mut mem: Mem } -> i32 {
     if not ui_native_build::link_static{ &b, &fs, exe, dir = "../../ui/native" } { return 1 }
     build::embed_file{ &b, exe, name = "LUCIDE_FONT", path = "../../ui/icons/lucide/lucide.ttf" }
     build::embed_file{ &b, exe, name = "LICENSES", path = "../LICENSES.txt" }
+    // The icon (../icon/make.sh): Windows has it from the executable, elsewhere the window is given it.
+    build::embed_file{ &b, exe, name = "ICON_PNG", path = "../icon/zultree.png" }
+    build::embed_file{ &b, exe, name = "MARK_PNG", path = "../icon/mark.png" }
+    if build::os{ &b } == std::Os::windows {
+        build::lib_path{ &b, exe, path = "../icon/windows" }
+        build::link{ &b, exe, lib = ":zultree.res.o" }
+    }
     build::optimize{ &b, exe, level = 2 }
     // No console window on Windows: the app is started from a shortcut or the desktop.
     build::hide_console{ &b, exe, on = true }
